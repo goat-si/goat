@@ -1,4 +1,3 @@
-// Shared appearance recovery actions (Settings, Command Palette, the Desktop View menu and the guard bar).
 import { DEFAULT_THEME_PALETTE_ID } from "../appearanceThemeImport.ts";
 import { sendAppearanceThemeAction, setActiveThemePalette } from "../appearanceHostSync.ts";
 

@@ -55,10 +55,8 @@ function setState(id: string, state: DeniedUndo["state"]): void {
   releaseJoinUndo(id);
 }
 
-/**
- * How long this computer blocks the one just denied. undefined: it cannot be taken back here (an older host or Pen does
- * not list it). null: the host was asked and did not answer, so Undo is offered without a time.
- */
+/** `undefined` suppresses Undo for an unavailable block. On a transient failure, `null`
+ * allows Undo without displaying a duration. */
 async function blockedFor(computer: DeniedComputer): Promise<number | null | undefined> {
   const { config, fetchImpl } = getCloudAccountHttpBridge();
   if (!config) return undefined;

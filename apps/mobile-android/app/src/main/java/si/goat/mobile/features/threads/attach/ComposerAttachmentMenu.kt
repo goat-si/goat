@@ -43,6 +43,8 @@ fun ComposerAttachmentMenuButton(
     createCameraOutputUri: (Context) -> Uri? = CameraCaptureUriStore::createPendingCaptureUri,
     /** Opens the secret sheet. The menu has no secret row while this is null. */
     onAddSecret: (() -> Unit)? = null,
+    /** Key refreshed whenever composer model/persistence selection changes so `+` menu check stays live. */
+    persistenceSyncKey: Any? = null,
 ) {
     val navigator = LocalGoatNavigator.current
     val scope = rememberCoroutineScope()
@@ -55,7 +57,7 @@ fun ComposerAttachmentMenuButton(
         mutableStateOf<ThreadPersistenceState?>(null)
     }
 
-    LaunchedEffect(hostCalls, environmentId, threadId) {
+    LaunchedEffect(hostCalls, environmentId, threadId, persistenceSyncKey) {
         fileCapability = when (val cap = hostCalls.getComposerFileAttachmentCapability(environmentId)) {
             is CoreValueResult.Success -> cap.value
             is CoreValueResult.Failure -> null

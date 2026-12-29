@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { noteIdleReclaimCandidate } from "../../lib/idleMemoryReclaim";
 import { createMarkdownRenderer, unmountedMarkdownForTest } from "./markdownRenderer";
 
 const create = () =>
@@ -46,5 +47,16 @@ describe("markdown renderer cache", () => {
       expect(unmountedMarkdownForTest().bytes).toBeLessThanOrEqual(4 * 1024 * 1024);
     }
     expect(unmountedMarkdownForTest().entries).toBeGreaterThan(1);
+  });
+
+  it("clears the unmounted cache when the window hides or memory watchdog runs", () => {
+    const render = create();
+    for (const reason of ["window-hidden", "memory-watchdog"] as const) {
+      const el = render(`reclaim-${reason}`);
+      render.retain(`reclaim-${reason}`, el)();
+      expect(unmountedMarkdownForTest().entries).toBeGreaterThan(0);
+      noteIdleReclaimCandidate(reason);
+      expect(unmountedMarkdownForTest()).toEqual({ entries: 0, bytes: 0 });
+    }
   });
 });

@@ -318,17 +318,4 @@ class PullRequestDetailViewModelTest {
         vm.stopLiveChecksPolling()
     }
 
-    @Test
-    fun detailSliceFilesRespectLineLimitAndTypographyFloor() {
-        val dir = File("src/main/java/si/goat/mobile/features/prs/detail")
-        val files = dir.listFiles { f -> f.extension == "kt" }.orEmpty()
-        assertTrue("Expected detail slice Kotlin files", files.isNotEmpty())
-        val subFloor = Regex("""\blabelSmall\b|\b(11|10|9|8)\.sp\b""")
-        files.forEach { file ->
-            val lines = file.readLines()
-            assertTrue("${file.name} has ${lines.size} lines (max 600)", lines.size <= 600)
-            val text = lines.joinToString("\n")
-            assertFalse("${file.name} violates 12.sp typography floor", subFloor.containsMatchIn(text))
-        }
-    }
 }

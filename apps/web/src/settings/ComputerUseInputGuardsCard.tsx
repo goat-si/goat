@@ -1,7 +1,5 @@
 import { HostErrorText } from "../i18n/HostErrorText";
-// Settings > Computer use > one boolean host setting card: strict input guards (cuaStrictInputGuards)
-// (host default OFF, opt-in) or screen capture (enableComputerScreenCapture, Part 90 G-01; host
-// default ON) (crates/goat2-contracts/src/settings.rs). Kept apart from the page's enable card.
+// The host defaults to screen capture on and strict input guards off (settings.rs).
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { HostSettingsWithCursor } from "../host/computerUseViewModel.ts";
 import { useClient } from "../host/HostProvider.tsx";

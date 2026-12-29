@@ -1,12 +1,7 @@
-//! The in-band `auth:<seq>:<token>` entitlement renewal strings.
-//!
-//! Owner: lane P1-A (proto). Ports: `pen/internal/wire/authrefresh.go` (the four strings), the node's side
-//! `pen/internal/relay/uplink.go:412-416,560-617` (`RefreshAuth`, `authReply`) and `pen/internal/relay/socket.go:178-189`
-//! (`printableReason`), and the relay's side `pen/internal/relayserver/authrefresh.go:42-110` (`renewUplinkAuth`).
-//!
-//! After authentication a relay that takes renewals sends [`CAP`]; the node then sends `auth:<seq>:<token>` on the
-//! live uplink, and the relay answers `auth-ok:<seq>:<exp>` or `auth-no:<seq>:<reason>` (contract "Entitlement renewal on
-//! the uplink", v1.21).
+//! In-band renewal (v1.21, `pen/internal/wire/authrefresh.go`). After authentication and [`CAP`],
+//! the node sends `auth:<seq>:<token>`. The relay returns `auth-ok:<seq>:<exp>` or `auth-no:<seq>:<reason>`.
+//! See `pen/internal/relay/uplink.go:412-416,560-617`, `pen/internal/relay/socket.go:178-189`
+//! and `pen/internal/relayserver/authrefresh.go:42-110`.
 
 use std::time::Duration;
 
@@ -40,8 +35,7 @@ impl std::fmt::Display for NotAToken {
 
 impl std::error::Error for NotAToken {}
 
-/// The node's renewal line for sequence number `seq` (the node numbers renewals from 1 on each socket,
-/// `uplink.go:574`). The token is trimmed of white space as Go does.
+/// Trim the token as Go does and number renewals from 1 per socket (`uplink.go:574`).
 pub fn request(seq: u64, token: &str) -> Result<String, NotAToken> {
     let token = token.trim_matches(go_space);
     if token.is_empty() || token.contains(['\r', '\n', ':']) {
@@ -50,9 +44,8 @@ pub fn request(seq: u64, token: &str) -> Result<String, NotAToken> {
     Ok(format!("{PREFIX}{seq}:{token}"))
 }
 
-/// A renewal line as the relay reads it (`authrefresh.go:43-48`): the sequence number (1 to 20 ASCII digits, kept as
-/// text) and the token (everything after the second ':'). `None` for a text without the `auth:` prefix (not a renewal
-/// at all) or with a bad sequence number, on which the relay closes the uplink 1003 (`CodeUnsupported`).
+/// Keep 1–20 ASCII sequence digits as text and everything after the second colon as the token.
+/// Missing `auth:` or invalid sequence returns `None`. Invalid sequences close 1003 (`authrefresh.go:43-48`).
 pub fn parse_request(text: &str) -> Option<(&str, &str)> {
     // The relay dispatches on the prefix before it parses (`relayserver.go:1821`): no prefix, no renewal.
     let rest = text.strip_prefix(PREFIX)?;
@@ -105,8 +98,7 @@ pub fn parse_relay_text(text: &str) -> RelayText<'_> {
     } else {
         return RelayText::Other;
     };
-    // authReply strips the ok prefix and then the no prefix (so "auth-ok:auth-no:..." loses both) and cuts at the
-    // first ':'; RefreshAuth cuts the reason after it.
+    // Go strips both prefixes in order, even in `auth-ok:auth-no:...`, before splitting at the first colon.
     let rest = if ok {
         rest.strip_prefix(NO_PREFIX).unwrap_or(rest)
     } else {

@@ -2,11 +2,8 @@ import { GOAT_THREAD_LINK_PROTOCOL, THREAD_LINK_PROTOCOLS } from "@goat2/contrac
 import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-/**
- * Agents mention another thread in Markdown as `[title](goat-thread://v1/<threadId>)`. The id is
- * the reference and resolves in the environment of the message that holds it. Titles change, so
- * clients show the thread's current title; the label only stands in for a thread they cannot see.
- */
+/** Resolve goat-thread IDs in the message's environment. Titles can change, so use the link label
+ * only when the current thread title is unavailable. */
 const THREAD_LINK_PROTOCOL = GOAT_THREAD_LINK_PROTOCOL;
 const THREAD_LINK_HREF_PREFIX = `${THREAD_LINK_PROTOCOL}://v1/`;
 const THREAD_LINK_HREF_PREFIXES = THREAD_LINK_PROTOCOLS.map((protocol) => `${protocol}://v1/`);

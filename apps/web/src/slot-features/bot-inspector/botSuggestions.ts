@@ -1,17 +1,12 @@
-// Bot inspector > Suggested (PRD v3 A1): at most two next connection steps, each one a flow the app really has
-// (Settings > Channels > Slack, the Routines page), chosen only from states the app has read. A state still loading or
-// out of reach suggests nothing, so a card never claims a gap that is not there. Adding a computer or pairing a phone
-// is not offered here; those flows live in Settings > Machines and Settings > System > Devices.
+// Suggest Slack or routines only after confirming a gap. Loading and unreachable states prove nothing.
 import type { ChannelsHubState, SlackHubState } from "./connectStatus.ts";
 
 export type SuggestionId = "connect-slack" | "create-routine";
 
-/** At most this many cards (A1: max 1-2). */
 export const SUGGESTED_LIMIT = 2;
 
 export interface SuggestionInputs {
   readonly slack: SlackHubState;
-  /** Unified bot channel status (Slack, Discord, Telegram) when supported by the host. */
   readonly channels?: ChannelsHubState | undefined;
   /** This bot's routines (bound to its chat), or null while unknown (loading, offline, unsupported). */
   readonly routineCount: number | null;

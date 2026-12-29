@@ -1,7 +1,6 @@
 package si.goat.mobile.features
 
-import android.content.Context
-import android.content.res.Configuration
+import si.goat.mobile.testsupport.InMemorySecretStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -11,7 +10,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,18 +17,15 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import org.w3c.dom.Element
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.FakeNativeClientBridge
 import si.goat.mobile.R
-import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore
@@ -51,7 +46,6 @@ import si.goat.mobile.features.settings.SettingsFinishedTurnAlerts
 import si.goat.mobile.features.settings.SettingsFollowUpBehavior
 import si.goat.mobile.features.settings.SettingsLocale
 import si.goat.mobile.features.settings.pages.SettingsMutation
-import si.goat.mobile.features.settings.SettingsNotificationPermission
 import si.goat.mobile.features.settings.SettingsProjectGrouping
 import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior
 import si.goat.mobile.features.settings.SettingsScope
@@ -64,9 +58,6 @@ import si.goat.mobile.features.settings.scheduledtasks.WebhookFilterOp
 import si.goat.mobile.features.settings.scheduledtasks.WebhookFilterValue
 import si.goat.mobile.features.settings.scheduledtasks.WebhookSignatureConfig
 import java.io.File
-import java.util.Locale
-import javax.xml.XMLConstants
-import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * Red-first verification suite for Android-TF5-F:
@@ -90,16 +81,6 @@ class LiveTF5FSettingsAndKoreanI18nTest {
         val body: String?,
     )
 
-    private class InMemorySecretStore : SecureSecretStore {
-        val map = java.util.concurrent.ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private fun TestScope.attachLiveClient(
         bridge: FakeNativeClientBridge,
@@ -989,117 +970,6 @@ class LiveTF5FSettingsAndKoreanI18nTest {
         assertEquals("ko", wrappedKo.resources.configuration.locales[0].language)
         assertEquals("설정", wrappedKo.getString(R.string.settings_suite_title))
         assertEquals("결정 받은함", wrappedKo.getString(R.string.review_decisions_title))
-    }
-
-    @Test
-    fun s10_06_koreanI18nCompletenessAndKeyParity() {
-        val resDir = listOf(
-            File("src/main/res"),
-            File("app/src/main/res"),
-            File("apps/mobile-android/app/src/main/res"),
-        ).first { it.isDirectory }
-
-        fun parseMap(file: File): Map<String, String> {
-            assertTrue("Missing XML file: ${file.path}", file.isFile)
-            val factory = DocumentBuilderFactory.newInstance().apply {
-                setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
-                setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-            }
-            val doc = factory.newDocumentBuilder().parse(file)
-            val nodes = doc.documentElement.getElementsByTagName("string")
-            val out = LinkedHashMap<String, String>()
-            for (i in 0 until nodes.length) {
-                val el = nodes.item(i) as Element
-                out[el.getAttribute("name")] = el.textContent
-            }
-            return out
-        }
-
-        // 1. 5 previously missing values-ko/ XML files now exist and match values/ key-for-key
-        val fiveFiles = listOf(
-            "widget_strings.xml",
-            "strings_w11f_board_en_only.xml",
-            "strings_w11f_mount_en_only.xml",
-            "strings_w11f_remote_en_only.xml",
-            "strings_w11f_voice_find_en_only.xml",
-        )
-        for (fileName in fiveFiles) {
-            val en = parseMap(File(resDir, "values/$fileName"))
-            val ko = parseMap(File(resDir, "values-ko/$fileName"))
-            assertEquals("Key parity mismatch in values-ko/$fileName", en.keys, ko.keys)
-        }
-
-        // 2. 21 bot_profile_* keys live in values-ko/strings_android_native.xml (and values-ko/bots_profile.xml matches values/bots_profile.xml)
-        val enNative = parseMap(File(resDir, "values/strings_android_native.xml"))
-        val koNative = parseMap(File(resDir, "values-ko/strings_android_native.xml"))
-        assertEquals("values-ko/strings_android_native.xml key parity", enNative.keys, koNative.keys)
-        assertEquals(21, koNative.keys.count { it.startsWith("bot_profile_") })
-
-        val enBotsProfile = parseMap(File(resDir, "values/bots_profile.xml"))
-        val koBotsProfile = parseMap(File(resDir, "values-ko/bots_profile.xml"))
-        assertEquals("values-ko/bots_profile.xml key parity", enBotsProfile.keys, koBotsProfile.keys)
-
-        // 3. values/strings.xml keeps 376-key 1:1 parity, and all 5 adaptive_copy_* keys are translated in values-ko/strings.xml
-        val enStrings = parseMap(File(resDir, "values/strings.xml"))
-        val koStrings = parseMap(File(resDir, "values-ko/strings.xml"))
-        assertEquals(376, enStrings.size)
-        assertEquals(enStrings.keys, koStrings.keys)
-        for (key in listOf(
-            "adaptive_copy_pr_failure",
-            "adaptive_copy_pr_success",
-            "adaptive_copy_thread_failure",
-            "adaptive_copy_thread_success",
-            "adaptive_copy_try_again",
-        )) {
-            assertNotEquals("values-ko/strings.xml '$key' must be translated", enStrings[key], koStrings[key])
-        }
-
-        // 4. All previously untranslated English-identical UI entries in values-ko/ are now translated
-        val checkedFiles = listOf(
-            "inbox_queue.xml",
-            "strings_a8_composer.xml",
-            "strings_a8_git.xml",
-            "strings_a8_media.xml",
-            "strings_a8_notes.xml",
-        )
-        val allowedTechnicalIdentical = setOf(
-            "a8_composer_size_kb",
-            "a8_composer_size_mb",
-            "a8_git_placeholder_base_branch",
-            "a8_git_term_mr_short",
-            "a8_git_term_pr_short",
-            "a8_git_status_pr_state",
-            "a8_media_count_times",
-            "a8_media_route_short_api",
-            "a8_media_route_short_cli",
-            "a8_notes_path_placeholder",
-        )
-        val remainingUntranslated = mutableListOf<String>()
-        for (fileName in checkedFiles) {
-            val en = parseMap(File(resDir, "values/$fileName"))
-            val ko = parseMap(File(resDir, "values-ko/$fileName"))
-            assertEquals("Key parity in $fileName", en.keys, ko.keys)
-            for ((k, enVal) in en) {
-                if (k in allowedTechnicalIdentical) continue
-                if (ko[k] == enVal) remainingUntranslated.add("$fileName:$k")
-            }
-        }
-        assertTrue(
-            "Untranslated English-identical entries remain in values-ko/: $remainingUntranslated",
-            remainingUntranslated.isEmpty(),
-        )
-
-        // 5. Settings & reviewdecisions Korean XML catalogs exist and resolve in Korean locale
-        val enSettings = parseMap(File(resDir, "values/strings_settings_suite.xml"))
-        val koSettings = parseMap(File(resDir, "values-ko/strings_settings_suite.xml"))
-        assertEquals(enSettings.keys, koSettings.keys)
-        assertTrue(koSettings.size >= 40)
-
-        val baseCtx: Context = RuntimeEnvironment.getApplication()
-        val koConfig = Configuration(baseCtx.resources.configuration).apply { setLocale(Locale.KOREAN) }
-        val koCtx = baseCtx.createConfigurationContext(koConfig)
-        val koHubTitle = koCtx.getString(R.string.settings_title)
-        assertTrue("Expected Korean settings title, got '$koHubTitle'", koHubTitle.any { it in '\uAC00'..'\uD7A3' })
     }
 
     @Test

@@ -296,6 +296,8 @@ pub(super) type TestConnect = std::sync::Arc<
 >;
 
 #[cfg(test)]
+mod direct_link_tests;
+#[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
 mod standby_tests;

@@ -1,7 +1,4 @@
-// The multi-viewer Fit pill (lane T2, fitPill.ts): while another device leads a shared PTY's size, a recessed pill
-// floats over the pane. A click makes this pane lead again: it nudges the pane's width for two frames, so the
-// terminal surface measures itself, debounces, and sends its own full grid as the PTY's new size. Nothing here
-// computes a grid of its own, so the PTY always gets exactly what this surface draws.
+// Nudge the width for two frames so the terminal measures and sends its actual grid to reclaim the shared PTY size.
 import "../i18n/groups/terminals.ts";
 import type { RefObject } from "react";
 import { focusMuxTerminal, useTerminalRuntime } from "../surfaces.ts";

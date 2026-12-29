@@ -1,7 +1,4 @@
-// One app's page in App Connections: what it can do, what the person does next, and once connected the account, a new
-// sign-in and disconnect. Google apps start here on purpose: until GOAT has its own approved Google client the person
-// makes one (the host says so with requiresAppRegistration and ownClientIds). When the host ships an approved client those
-// two facts change and the same page shows the plain sign-in button.
+// The host's registration requirements and saved client IDs determine whether Google needs setup before sign-in.
 import type { ConnectorToolSummary, ExternalActionClass } from "@goat2/contracts-rs";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "../components/ui/button.tsx";
@@ -159,7 +156,6 @@ const ACCESS: readonly { readonly cls: ExternalActionClass; readonly label: WebT
   { cls: "high_risk_one_shot", label: "appConnections.access.risk", asks: true },
 ];
 
-/** What the app lets GOAT do, as counts of plain kinds. The names behind them are the app's own technical ones. */
 function AccessList({ tools }: { readonly tools: readonly ConnectorToolSummary[] }) {
   const t = useWebT();
   return (
@@ -319,10 +315,7 @@ function GoogleConnect(props: PageProps) {
   );
 }
 
-/**
- * Signing in to an app the person already has. A Google app asks about its content first when that is not settled for the
- * AI that answers now: at once where signing in is all there is to do, else after the click.
- */
+/** Ask for missing Google consent immediately when sign-in is the only action, otherwise on click. */
 function SignInAgain(props: PageProps & { readonly asksAtOnce?: boolean; readonly quiet?: boolean }) {
   const { entry, live, busy, onSwitchAi, asksAtOnce = false, quiet = false } = props;
   const t = useWebT();

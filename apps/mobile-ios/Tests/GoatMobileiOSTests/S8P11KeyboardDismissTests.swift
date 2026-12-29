@@ -6,22 +6,13 @@ import XCTest
 /// SwiftUI's tap from firing), and the question card's custom answer gives up focus with it
 /// (RN ThreadDetailScreen.tsx:1393-1425, PendingUserInputBody.tsx:100-140).
 final class S8P11KeyboardDismissTests: XCTestCase {
-    private func source(_ file: String) throws -> String {
-        try String(
-            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .deletingLastPathComponent().appendingPathComponent("Sources/Features/Threads/Detail/\(file)"),
-            encoding: .utf8
-        )
-    }
-
     func testTheFeedTapIsAUIKitRecognizerThatDoesNotCancelTouches() throws {
-        XCTAssertTrue(try source("ThreadDetailView.swift").contains("ThreadFeedTapRecognizer"))
-        let recognizer = try source("ThreadFeedTapRecognizer.swift")
+        let recognizer = try ComposerSourceScan.threadDetailFile("ThreadFeedTapRecognizer.swift")
         XCTAssertTrue(recognizer.contains("cancelsTouchesInView = false"))
     }
 
     func testTheCustomAnswerLetsGoOfFocusOnADismissRequest() throws {
-        let card = try source("ThreadPendingQuestionCard.swift")
+        let card = try ComposerSourceScan.threadDetailFile("ThreadPendingQuestionCard.swift")
         XCTAssertTrue(card.contains(".focused($focusedQuestionID"))
         XCTAssertTrue(card.contains("onChange(of: dismissRequests)"))
     }

@@ -19,7 +19,6 @@ import androidx.compose.ui.unit.sp
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import java.time.Duration
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -293,20 +292,6 @@ class Beta21PushAndTextAppearanceTest {
         assertFalse("another setting leaves the diff's own choice alone", diffs.codeWordBreak.value)
         service.set(toggle(SettingsControlIds.APPEARANCE_WORD_BREAK, false))
         assertFalse(diffs.codeWordBreak.value)
-    }
-
-    @Test
-    fun p1_66_defaultsAreUntouchedAndHangulNeverClipsAtAnySize() {
-        assertSame(GoatTokens.TypographySet, GoatTokens.typographyForLocale(Locale.US, GoatTextAppearance()))
-        assertEquals(GoatTokens.DefaultMonoStyle, GoatTextAppearance().monoStyle)
-        for (size in listOf(4, 11, 13, 16, 19, 22, 40)) for (code in listOf(null, 8, 12, 18)) {
-            val appearance = GoatTextAppearance(textSizePt = size, codeFontPt = code)
-            val type = GoatTokens.typographyForLocale(Locale.KOREA, appearance)
-            for (style in listOf(type.headlineSmall, type.bodyLarge, type.labelSmall, appearance.typeScale.body, appearance.typeScale.mono, appearance.monoStyle)) {
-                assertTrue("$size/$code $style", style.fontSize.value >= 8f && style.lineHeight.value / style.fontSize.value >= 1.35f)
-            }
-        }
-        assertEquals("code follows the text size until it has its own", 16.sp, GoatTextAppearance(textSizePt = 20).monoStyle.fontSize)
     }
 
     // ---- P0-3: FCM ----

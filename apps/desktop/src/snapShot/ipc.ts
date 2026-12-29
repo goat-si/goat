@@ -322,8 +322,7 @@ export function installMacSnapShotIpc<TEvent extends MacSnapShotIpcEvent = MacSn
     includeContext: boolean,
     source: DesktopSnapShotTriggerSource,
   ): Promise<MacSnapShotContext | undefined> => {
-    // Only shortcut captures read frontmost external app context (clicking inside GOAT's composer
-    // would otherwise describe GOAT itself), and respect the user's includeAccessibility opt-out.
+    // Only a shortcut can identify the external app. Clicking the composer makes GOAT frontmost.
     if (source !== "shortcut" || !includeContext || !settings.includeAccessibility || !supported) {
       return undefined;
     }
@@ -342,7 +341,6 @@ export function installMacSnapShotIpc<TEvent extends MacSnapShotIpcEvent = MacSn
     inFlight = true;
     broadcastEvent({ type: "capturing", source, mode: captureOptions.mode });
     try {
-      // Start frontmost context lookup immediately for shortcut captures without blocking screencapture.
       const contextPromise = readContextBestEffort(captureOptions.includeContext !== false, source);
       const result = await captureFn(captureOptions, deps);
       const context = await contextPromise;

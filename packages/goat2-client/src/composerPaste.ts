@@ -1,5 +1,3 @@
-// Unified long-text paste classification, .txt attachment chip metadata, and 1-click reverse-state inline unwrap
-// shared across Web, Desktop, and Mobile. Pure ESNext (no DOM, React, Electron, or React Native dependencies).
 import { cyrb53 } from "./composerAttachmentPolicy.ts";
 import { utf8Length } from "./terminalChatBridge.ts";
 
@@ -332,7 +330,6 @@ export function canUnwrapPastedTextInline(
   return chars <= maxUnwrapChars && currentDraftChars + separatorOverhead + chars <= maxInputChars;
 }
 
-/** Builds deterministic `.txt` chip metadata shared by Web and Mobile. */
 export function buildPastedTextChipMeta(
   text: string,
   existingNames: ReadonlyArray<string> = [],

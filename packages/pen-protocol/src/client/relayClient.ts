@@ -7,6 +7,8 @@ export const RELAY_LIMITS = Object.freeze({
   message: 1024 * 1024,
   ackEvery: 64 * 1024,
   pingMs: 30_000,
+  /** Closes 4408 after this long with no pong or valid inbound binary message (2 * pingMs). */
+  silenceMs: 60_000,
   /** Held before a session takes the link. */
   heldMessages: 64,
   heldBytes: 1024 * 1024,
@@ -147,6 +149,8 @@ class Link implements RelayLink {
   #receiver: ((message: Uint8Array) => void) | undefined;
   #onClose: ((code: number) => void) | undefined;
   #pingTimer: Timer | undefined;
+  #watchdogTimer: Timer | undefined;
+  #lastHeard = 0;
   #recheckTimer: Timer | undefined;
   #stallSince: number | undefined;
   #writers: Array<{ resolve: () => void; reject: (error: unknown) => void }> = [];
@@ -228,23 +232,45 @@ class Link implements RelayLink {
       this.close(4402);
       return;
     }
+    this.#lastHeard = this.clock.now();
     this.#schedulePing();
+    this.#scheduleWatchdog();
     this.#resolveOpened(this);
   }
 
   #schedulePing(): void {
     this.#pingTimer = this.clock.setTimer(RELAY_LIMITS.pingMs, () => {
+      this.#pingTimer = undefined;
       if (this.#state !== "open") return;
       this.#sendControl("ping");
       if (this.#state === "open") this.#schedulePing();
     });
   }
 
+  #scheduleWatchdog(): void {
+    const now = this.clock.now();
+    if (now < this.#lastHeard) this.#lastHeard = now;
+    const remaining = RELAY_LIMITS.silenceMs - (now - this.#lastHeard);
+    if (remaining <= 0) {
+      this.close(4408);
+      return;
+    }
+    this.#watchdogTimer = this.clock.setTimer(remaining, () => {
+      this.#watchdogTimer = undefined;
+      if (this.#state !== "open") return;
+      this.#scheduleWatchdog();
+    });
+  }
+
   #onMessage(data: unknown): void {
     if (this.#state !== "open") return;
     if (typeof data === "string") {
-      if (data === "pong") this.#resolvePong();
-      else this.close(1003);
+      if (data === "pong") {
+        this.#lastHeard = this.clock.now();
+        this.#resolvePong();
+      } else {
+        this.close(1003);
+      }
       return;
     }
     const bytes = toBytes(data);
@@ -256,6 +282,7 @@ class Link implements RelayLink {
       this.close(1009);
       return;
     }
+    this.#lastHeard = this.clock.now();
     this.#received += bytes.length;
     if (this.#received - this.#acked >= RELAY_LIMITS.ackEvery) {
       this.#acked = this.#received;
@@ -475,7 +502,11 @@ class Link implements RelayLink {
     this.#state = "closed";
     this.#closeCode = code;
     this.#pingTimer?.cancel();
+    this.#pingTimer = undefined;
+    this.#watchdogTimer?.cancel();
+    this.#watchdogTimer = undefined;
     this.#recheckTimer?.cancel();
+    this.#recheckTimer = undefined;
     const error = this.#closedError();
     if (wasConnecting) {
       this.#rejectOpened(local ? new PenError("dial-abandoned", "the dial was abandoned") : error);

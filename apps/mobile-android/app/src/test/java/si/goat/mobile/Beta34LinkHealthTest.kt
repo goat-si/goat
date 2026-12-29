@@ -130,11 +130,15 @@ class Beta34LinkHealthTest {
         SupervisorFleetBinding by inner, SupervisorLinkBinding {
         val heard = mutableListOf<String>()
         var next: List<SupervisorAction> = emptyList()
+        var onReturn: List<SupervisorAction> = emptyList()
+        var onOpened: List<SupervisorAction> = emptyList()
         var deadlineMs: Long? = null
         var blockedUntilMs: Long? = null
         override val link: SupervisorLinkBinding get() = this
         override val ownsKeepaliveDeadline = true
         override fun tick(nowMs: Long): List<SupervisorAction> { heard += "tick"; return inner.tick(nowMs) + next.also { next = emptyList() } }
+        override fun setForeground(active: Boolean, nowMs: Long) = inner.setForeground(active, nowMs) + if (active) onReturn else emptyList()
+        override fun onSocketConnected(environmentId: String, nowMs: Long) = inner.onSocketConnected(environmentId, nowMs) + onOpened
         override fun setForegroundKeepaliveEnabled(enabled: Boolean, nowMs: Long) { heard += "keepalive $enabled" }
         override fun setParallelReplacementEnabled(enabled: Boolean, nowMs: Long) { heard += "parallel $enabled" }
         override fun onForegroundWake(nowMs: Long) { heard += "wake" }
@@ -205,6 +209,24 @@ class Beta34LinkHealthTest {
         wires.recorder.next = listOf(SupervisorAction.CloseSocket(ENV, inUse, SupervisorEvictionKind.IDLE))
         wires.reconnect.tickSupervisor(30)
         assertEquals(1, wires.evictions)
+    }
+
+    /** An answer from a notification opened it. The supervisor hears of it now, and may give its slot to it. */
+    @Test
+    fun aConnectionFromTheBackgroundIsNotDialledAgainAndEndsTheOneItPushesOut() = runTest(UnconfinedTestDispatcher()) {
+        val wires = Wires(this)
+        var pushedOut = 0
+        wires.reconnect.registerKeepaliveMonitor(LiveGoatCoreClientReconnect.SocketMonitor(
+            "other", false, { true }, { 0L }, { "question" }, {}, {}, {}, { pushedOut += 1 }, { false },
+        ))
+        wires.reconnect.setForeground(false)
+        wires.isUp = true
+        wires.reconnect.onConnected(ENV)
+        wires.recorder.onReturn = listOf(SupervisorAction.DialSocket(ENV, "leg-2", 0))
+        wires.recorder.onOpened = listOf(SupervisorAction.CloseSocket("other", "other-leg", SupervisorEvictionKind.IDLE))
+        wires.reconnect.setForeground(true)
+        assertEquals("No second dial", emptyList<Pair<String, String?>>(), wires.seconds)
+        assertEquals("The other one ends", 1, pushedOut)
     }
 
     @Test

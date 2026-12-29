@@ -1,7 +1,5 @@
-// Settings > Bots (S2e): the Identity and Instructions cards. Drafts live on the page per bot (kept across bot switches);
-// only touched fields are drafted, so the rest follow the host's profile. A save sends only what changed with update_bot,
-// keeps the draft when the host refuses or the connection drops, and on success drops only what it sent: edits typed while
-// it was in flight stay.
+// Keep touched fields per bot across switches and failed saves.
+// Clear only the submitted edits on success so typing during a save survives.
 import { useId } from "react";
 import type { BotFace, BotProfile } from "@goat2/contracts-rs";
 import { V1BotFaceAt } from "../../surfaces.ts";

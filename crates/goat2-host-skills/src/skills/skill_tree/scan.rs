@@ -68,8 +68,7 @@ impl Tree {
     }
 }
 
-/// Reads the folder at `root`, None when nothing is there. Links in it are noted and not followed. A link at `root`, a
-/// pipe, socket or device, and a folder with too much in it are errors.
+/// Record links without following them. Reject linked roots, special files and excessive size.
 pub(super) fn scan(root: &Path) -> io::Result<Option<Tree>> {
     let meta = match fs::symlink_metadata(root) {
         Ok(meta) => meta,

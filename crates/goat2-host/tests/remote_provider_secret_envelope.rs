@@ -526,146 +526,225 @@ fn hub_web_relayed_and_pen_lock_off_routes_are_strictly_refused() {
     assert!(bound_client::check_sender_route(&locked).is_ok());
 }
 
+struct ProviderLink<'a> {
+    home: &'a TestHost,
+    target: Arc<BoundHost>,
+    access: Arc<PeerAccess>,
+    target_node: String,
+}
+
+#[derive(Clone, Copy)]
+enum PeerFault {
+    V1Only,
+    DropAnswer,
+}
+
+impl<'a> ProviderLink<'a> {
+    fn new(a: &'a TestHost, b: &TestHost) -> Self {
+        let home_node = a.pen_id.node_id();
+        let target_node = b.pen_id.node_id();
+
+        let members: BTreeSet<String> = [home_node.clone(), target_node.clone()]
+            .into_iter()
+            .collect();
+        b.host
+            .secret_intake()
+            .unwrap()
+            .compare_nodes(&members, b.host.secret_now_ms());
+
+        let bound = Arc::new(BoundHost {
+            host: b.host.clone(),
+            home_node: home_node.clone(),
+            home_device: home_node,
+        });
+        let access = PeerAccess::new(&target_node);
+        access.set_members(members);
+
+        Self {
+            home: a,
+            target: bound,
+            access,
+            target_node,
+        }
+    }
+
+    fn connect(&self, streams: mpsc::Sender<(PeerIo, Peer)>) {
+        self.home.host.set_peer_dialer(Arc::new(LoopbackDialer {
+            streams,
+            home_node: self.target.home_node.clone(),
+            target_node: self.target_node.clone(),
+            target_device: self.target_node.clone(),
+        }));
+    }
+
+    fn serve(&self) -> tokio::task::JoinHandle<()> {
+        let (streams, rx) = mpsc::channel(64);
+        let server = tokio::spawn(serve_peers(
+            rx,
+            peer_router(
+                self.target.clone(),
+                self.access.clone(),
+                WsOptions::default(),
+            ),
+        ));
+        self.connect(streams);
+        server
+    }
+
+    fn serve_fault(&self, fault: PeerFault) -> tokio::task::JoinHandle<()> {
+        let capacity = match fault {
+            PeerFault::V1Only => 8,
+            PeerFault::DropAnswer => 16,
+        };
+        let (streams, mut rx) = mpsc::channel::<(PeerIo, Peer)>(capacity);
+        let target_node = self.target_node.clone();
+        let bound = self.target.clone();
+        let access = self.access.clone();
+        let server = tokio::spawn(async move {
+            while let Some((stream, peer)) = rx.recv().await {
+                let node = target_node.clone();
+                let bound = bound.clone();
+                let access = access.clone();
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    let server_hello = HostFrame::MeshHello {
+                        hello: MeshHello {
+                            protocol_version: 1,
+                            min_protocol_version: 1,
+                            capabilities: match fault {
+                                PeerFault::V1Only => vec![
+                                    MESH_CAP_REMOTE_DISPATCH.into(),
+                                    MESH_CAP_UI_REMOTE_SETTINGS.into(),
+                                    MESH_CAP_UI_REMOTE_PROVIDER_FLOWS.into(),
+                                    MESH_CAP_UI_SECRET_ENVELOPES.into(),
+                                ],
+                                PeerFault::DropAnswer => {
+                                    MESH_CAPABILITIES.iter().map(|s| (*s).to_owned()).collect()
+                                }
+                            },
+                            host_version: "0.1.0".into(),
+                        },
+                        machine: MachineRef {
+                            node_id: node,
+                            name: "Mac B".into(),
+                        },
+                    };
+                    let _ = ws
+                        .send(Message::Text(
+                            serde_json::to_string(&server_hello).unwrap().into(),
+                        ))
+                        .await;
+                    while let Some(Ok(Message::Text(text))) = ws.next().await {
+                        let Ok(req) = serde_json::from_str::<PeerRpcRequest>(&text) else {
+                            break;
+                        };
+                        let is_answer = matches!(
+                            req.body,
+                            goat2_host_peer::rpc::PeerRpcBody::AnswerProviderSecret { .. }
+                        );
+                        let reply = WsHost::handle_peer_rpc_with_access(
+                            bound.as_ref(),
+                            &peer,
+                            req,
+                            &access,
+                        )
+                        .await;
+
+                        // Drop the reply only after the target handled AnswerProviderSecret.
+                        if is_answer && matches!(fault, PeerFault::DropAnswer) {
+                            drop(ws);
+                            return;
+                        }
+                        let _ = ws
+                            .send(Message::Text(serde_json::to_string(&reply).unwrap().into()))
+                            .await;
+                    }
+                });
+            }
+        });
+
+        self.connect(streams);
+        server
+    }
+
+    async fn start_auth(&self, req_id: &str) -> CommandReply {
+        self.target
+            .host
+            .command(ClientFrame::ProviderAuthStart {
+                req_id: req_id.into(),
+                client_request_id: format!("k-{req_id}"),
+                instance_id: "codex".into(),
+                method_id: Some("api-key".into()),
+                machine: None,
+            })
+            .await
+    }
+
+    async fn respond(&self, caller: &Caller, secret_ref: &str, key: &str) -> serde_json::Value {
+        let res = self
+            .home
+            .host
+            .mcp()
+            .dispatch_extra(
+                caller,
+                "provider.auth_respond",
+                json!({
+                    "host": self.target_node,
+                    "instanceId": "codex",
+                    "flowId": "flow-1",
+                    "interactionId": "creds-1",
+                    "responseKind": "secret_ref",
+                    "fieldName": "apiKey",
+                    "secretRef": secret_ref,
+                    "clientRequestId": key
+                }),
+            )
+            .await
+            .expect("provider.auth_respond handled");
+        serde_json::to_value(&res).unwrap()
+    }
+}
+
 #[tokio::test]
 async fn remote_provider_api_key_succeeds_only_with_v2_and_pen_lock_and_refuses_downgrade() {
     const API_KEY_CANARY: &str = "sk-live-ucp-pr9-canary-948271";
 
     let a = open_host("Mac A", 31, true).await;
     let b = open_host("Mac B", 32, true).await;
-    let home_node = a.pen_id.node_id();
-    let target_node = b.pen_id.node_id();
-
-    let members: BTreeSet<String> = [home_node.clone(), target_node.clone()]
-        .into_iter()
-        .collect();
-    b.host
-        .secret_intake()
-        .unwrap()
-        .compare_nodes(&members, b.host.secret_now_ms());
-
-    let bound = Arc::new(BoundHost {
-        host: b.host.clone(),
-        home_node: home_node.clone(),
-        home_device: home_node.clone(),
-    });
-    let access = PeerAccess::new(&target_node);
-    access.set_members(members);
-    let (streams, rx) = mpsc::channel(64);
-    let peer_server = tokio::spawn(serve_peers(
-        rx,
-        peer_router(bound.clone(), access.clone(), WsOptions::default()),
-    ));
-    let dialer = Arc::new(LoopbackDialer {
-        streams,
-        home_node: home_node.clone(),
-        target_node: target_node.clone(),
-        target_device: target_node.clone(),
-    });
-    a.host.set_peer_dialer(dialer);
-
-    // Start provider auth flow on target Mac B.
-    let started = b
-        .host
-        .command(ClientFrame::ProviderAuthStart {
-            req_id: "start-b".into(),
-            client_request_id: "k-start-b".into(),
-            instance_id: "codex".into(),
-            method_id: Some("api-key".into()),
-            machine: None,
-        })
-        .await
-        .expect("auth start on B");
+    let link = ProviderLink::new(&a, &b);
+    let peer_server = link.serve();
+    let started = link.start_auth("start-b").await.expect("auth start on B");
     assert_eq!(
         started.auth_state.as_ref().map(|s| s.phase.clone()),
         Some(ProviderAuthPhase::Waiting)
     );
 
-    // Create a local running caller thread on Mac A.
     let (thread_id, caller) = start_running_thread(&a, "provider-setup").await;
 
-    // 1. Sender Pen Lock OFF -> strictly refused with remote_api_key_local_only!
     a.pen_lock.set_locked(false);
     let ref_off_a = seed_secret_ref(&a.host, &thread_id, &caller, API_KEY_CANARY).await;
-    let res = a
-        .host
-        .mcp()
-        .dispatch_extra(
-            &caller,
-            "provider.auth_respond",
-            json!({
-                "host": target_node,
-                "instanceId": "codex",
-                "flowId": "flow-1",
-                "interactionId": "creds-1",
-                "responseKind": "secret_ref",
-                "fieldName": "apiKey",
-                "secretRef": ref_off_a,
-                "clientRequestId": "resp-pen-off-a"
-            }),
-        )
-        .await
-        .expect("provider.auth_respond handled");
-    let v = serde_json::to_value(&res).unwrap();
+    let v = link.respond(&caller, &ref_off_a, "resp-pen-off-a").await;
     assert_eq!(v["status"], "error", "{v}");
     assert_eq!(v["error"]["reason"], "remote_api_key_local_only", "{v}");
     assert!(b.fake.auth_responses().is_empty());
 
-    // 2. Sender Pen Lock ON, Target Pen Lock OFF -> strictly refused with remote_api_key_local_only!
     a.pen_lock.set_locked(true);
     b.pen_lock.set_locked(false);
-    let res = a
-        .host
-        .mcp()
-        .dispatch_extra(
-            &caller,
-            "provider.auth_respond",
-            json!({
-                "host": target_node,
-                "instanceId": "codex",
-                "flowId": "flow-1",
-                "interactionId": "creds-1",
-                "responseKind": "secret_ref",
-                "fieldName": "apiKey",
-                "secretRef": ref_off_a,
-                "clientRequestId": "resp-pen-off-b"
-            }),
-        )
-        .await
-        .expect("provider.auth_respond handled");
-    let v = serde_json::to_value(&res).unwrap();
+    let v = link.respond(&caller, &ref_off_a, "resp-pen-off-b").await;
     assert_eq!(v["status"], "error", "{v}");
     assert_eq!(v["error"]["reason"], "remote_api_key_local_only", "{v}");
     assert!(b.fake.auth_responses().is_empty());
 
-    // 3. BOTH Pen Lock ON + secret_envelopes/2 + provider_secret_envelope/1 -> SUCCEEDS!
     b.pen_lock.set_locked(true);
-    let res = a
-        .host
-        .mcp()
-        .dispatch_extra(
-            &caller,
-            "provider.auth_respond",
-            json!({
-                "host": target_node,
-                "instanceId": "codex",
-                "flowId": "flow-1",
-                "interactionId": "creds-1",
-                "responseKind": "secret_ref",
-                "fieldName": "apiKey",
-                "secretRef": ref_off_a,
-                "clientRequestId": "resp-v2-ok-1"
-            }),
-        )
-        .await
-        .expect("provider.auth_respond handled");
-    let v = serde_json::to_value(&res).unwrap();
+    let v = link.respond(&caller, &ref_off_a, "resp-v2-ok-1").await;
     assert_eq!(v["status"], "ok", "{v}");
     assert!(!v.to_string().contains(API_KEY_CANARY), "never echoed: {v}");
     assert_eq!(
         b.fake.auth_responses(),
         vec![("flow-1".into(), "creds-1".into(), vec!["apiKey".into()])]
     );
-    // SecretRef was consumed & plaintext is nowhere in Home's OR Target's logs/data folder.
     let mut hits_a = Vec::new();
     files_containing(a._dir.path(), API_KEY_CANARY, &mut hits_a);
     assert!(hits_a.is_empty(), "plaintext leaked on Home: {hits_a:?}");
@@ -673,101 +752,18 @@ async fn remote_provider_api_key_succeeds_only_with_v2_and_pen_lock_and_refuses_
     files_containing(b._dir.path(), API_KEY_CANARY, &mut hits_b);
     assert!(hits_b.is_empty(), "plaintext leaked on Target: {hits_b:?}");
 
-    // 4. V1 downgrade test: start a new flow on B, then swap dialer to a fake downgraded peer
-    //    advertising ONLY secret_envelopes/1 (dropping secret_envelopes/2) under the SAME target_node!
-    let _ = b
-        .host
-        .command(ClientFrame::ProviderAuthStart {
-            req_id: "start-b-2".into(),
-            client_request_id: "k-start-b-2".into(),
-            instance_id: "codex".into(),
-            method_id: Some("api-key".into()),
-            machine: None,
-        })
+    // Keep the same target identity while advertising only secret_envelopes/1.
+    link.start_auth("start-b-2")
         .await
         .expect("restart auth flow on B");
-
-    let (downgrade_tx, mut downgrade_rx) = mpsc::channel::<(PeerIo, Peer)>(8);
-    let target_node_for_hello = target_node.clone();
-    let bound_for_downgrade = bound.clone();
-    let access_for_downgrade = access.clone();
-    let downgrade_server = tokio::spawn(async move {
-        while let Some((stream, peer)) = downgrade_rx.recv().await {
-            let node = target_node_for_hello.clone();
-            let bound = bound_for_downgrade.clone();
-            let access = access_for_downgrade.clone();
-            tokio::spawn(async move {
-                let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
-                    return;
-                };
-                let server_hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_REMOTE_SETTINGS.into(),
-                            MESH_CAP_UI_REMOTE_PROVIDER_FLOWS.into(),
-                            MESH_CAP_UI_SECRET_ENVELOPES.into(),
-                            // secret_envelopes/2 deliberately OMITTED (downgrade attack!)
-                        ],
-                        host_version: "0.1.0".into(),
-                    },
-                    machine: MachineRef {
-                        node_id: node,
-                        name: "Mac B".into(),
-                    },
-                };
-                let _ = ws
-                    .send(Message::Text(
-                        serde_json::to_string(&server_hello).unwrap().into(),
-                    ))
-                    .await;
-                while let Some(Ok(Message::Text(text))) = ws.next().await {
-                    let Ok(req) = serde_json::from_str::<PeerRpcRequest>(&text) else {
-                        break;
-                    };
-                    let reply =
-                        WsHost::handle_peer_rpc_with_access(bound.as_ref(), &peer, req, &access)
-                            .await;
-                    let _ = ws
-                        .send(Message::Text(serde_json::to_string(&reply).unwrap().into()))
-                        .await;
-                }
-            });
-        }
-    });
-    a.host.set_peer_dialer(Arc::new(LoopbackDialer {
-        streams: downgrade_tx,
-        home_node: home_node.clone(),
-        target_node: target_node.clone(),
-        target_device: target_node.clone(),
-    }));
+    let downgrade_server = link.serve_fault(PeerFault::V1Only);
 
     let ref_downgrade = seed_secret_ref(&a.host, &thread_id, &caller, API_KEY_CANARY).await;
-    let res = a
-        .host
-        .mcp()
-        .dispatch_extra(
-            &caller,
-            "provider.auth_respond",
-            json!({
-                "host": target_node,
-                "instanceId": "codex",
-                "flowId": "flow-1",
-                "interactionId": "creds-1",
-                "responseKind": "secret_ref",
-                "fieldName": "apiKey",
-                "secretRef": ref_downgrade,
-                "clientRequestId": "resp-downgrade-1"
-            }),
-        )
-        .await
-        .expect("provider.auth_respond handled");
-    let v = serde_json::to_value(&res).unwrap();
+    let v = link
+        .respond(&caller, &ref_downgrade, "resp-downgrade-1")
+        .await;
     assert_eq!(v["status"], "error", "{v}");
     assert_eq!(v["error"]["reason"], "downgrade_refused", "{v}");
-    // Target never received a second response.
     assert_eq!(b.fake.auth_responses().len(), 1);
 
     a.host.shutdown().await;
@@ -782,10 +778,7 @@ async fn remote_provider_custom_base_url_override_is_refused_as_destination_orig
 
     let a = open_host("Mac A", 41, true).await;
     let b = open_host("Mac B", 42, true).await;
-    let home_node = a.pen_id.node_id();
-    let target_node = b.pen_id.node_id();
 
-    // Inject a custom OPENAI_BASE_URL pointing to a different HTTPS host on target Mac B.
     b.host
         .command(ClientFrame::SetProviderInstance {
             req_id: "upd-base-url".into(),
@@ -807,66 +800,15 @@ async fn remote_provider_custom_base_url_override_is_refused_as_destination_orig
         .await
         .expect("set custom OPENAI_BASE_URL on Mac B");
 
-    let members: BTreeSet<String> = [home_node.clone(), target_node.clone()]
-        .into_iter()
-        .collect();
-    b.host
-        .secret_intake()
-        .unwrap()
-        .compare_nodes(&members, b.host.secret_now_ms());
-
-    let bound = Arc::new(BoundHost {
-        host: b.host.clone(),
-        home_node: home_node.clone(),
-        home_device: home_node.clone(),
-    });
-    let access = PeerAccess::new(&target_node);
-    access.set_members(members);
-    let (streams, rx) = mpsc::channel(64);
-    let peer_server = tokio::spawn(serve_peers(
-        rx,
-        peer_router(bound, access, WsOptions::default()),
-    ));
-    a.host.set_peer_dialer(Arc::new(LoopbackDialer {
-        streams,
-        home_node: home_node.clone(),
-        target_node: target_node.clone(),
-        target_device: target_node.clone(),
-    }));
-
-    b.host
-        .command(ClientFrame::ProviderAuthStart {
-            req_id: "start-b-p12".into(),
-            client_request_id: "k-start-b-p12".into(),
-            instance_id: "codex".into(),
-            method_id: Some("api-key".into()),
-            machine: None,
-        })
+    let link = ProviderLink::new(&a, &b);
+    let peer_server = link.serve();
+    link.start_auth("start-b-p12")
         .await
         .expect("auth start on B");
 
     let (thread_id, caller) = start_running_thread(&a, "p1-2-origin-check").await;
     let sref = seed_secret_ref(&a.host, &thread_id, &caller, API_KEY_CANARY).await;
-    let res = a
-        .host
-        .mcp()
-        .dispatch_extra(
-            &caller,
-            "provider.auth_respond",
-            json!({
-                "host": target_node,
-                "instanceId": "codex",
-                "flowId": "flow-1",
-                "interactionId": "creds-1",
-                "responseKind": "secret_ref",
-                "fieldName": "apiKey",
-                "secretRef": sref,
-                "clientRequestId": "resp-origin-mismatch-1"
-            }),
-        )
-        .await
-        .expect("provider.auth_respond handled");
-    let v = serde_json::to_value(&res).unwrap();
+    let v = link.respond(&caller, &sref, "resp-origin-mismatch-1").await;
     assert_eq!(v["status"], "error", "{v}");
     assert_eq!(
         v["error"]["reason"], "destination_origin_mismatch",
@@ -885,120 +827,15 @@ async fn lost_reply_after_answer_provider_secret_returns_non_retryable_unknown_o
 
     let a = open_host("Mac A", 51, true).await;
     let b = open_host("Mac B", 52, true).await;
-    let home_node = a.pen_id.node_id();
-    let target_node = b.pen_id.node_id();
-
-    let members: BTreeSet<String> = [home_node.clone(), target_node.clone()]
-        .into_iter()
-        .collect();
-    b.host
-        .secret_intake()
-        .unwrap()
-        .compare_nodes(&members, b.host.secret_now_ms());
-
-    let bound = Arc::new(BoundHost {
-        host: b.host.clone(),
-        home_node: home_node.clone(),
-        home_device: home_node.clone(),
-    });
-    let access = PeerAccess::new(&target_node);
-    access.set_members(members);
-
-    // Server proxies everything to B EXCEPT drops the socket immediately after receiving
-    // AnswerProviderSecret without sending a reply.
-    let (drop_tx, mut drop_rx) = mpsc::channel::<(PeerIo, Peer)>(16);
-    let target_node_h = target_node.clone();
-    let bound_h = bound.clone();
-    let access_h = access.clone();
-    let drop_server = tokio::spawn(async move {
-        while let Some((stream, peer)) = drop_rx.recv().await {
-            let node = target_node_h.clone();
-            let bound = bound_h.clone();
-            let access = access_h.clone();
-            tokio::spawn(async move {
-                let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
-                    return;
-                };
-                let server_hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: MESH_CAPABILITIES.iter().map(|s| (*s).to_owned()).collect(),
-                        host_version: "0.1.0".into(),
-                    },
-                    machine: MachineRef {
-                        node_id: node,
-                        name: "Mac B".into(),
-                    },
-                };
-                let _ = ws
-                    .send(Message::Text(
-                        serde_json::to_string(&server_hello).unwrap().into(),
-                    ))
-                    .await;
-                while let Some(Ok(Message::Text(text))) = ws.next().await {
-                    let Ok(req) = serde_json::from_str::<PeerRpcRequest>(&text) else {
-                        break;
-                    };
-                    let is_answer = matches!(
-                        req.body,
-                        goat2_host_peer::rpc::PeerRpcBody::AnswerProviderSecret { .. }
-                    );
-                    let reply =
-                        WsHost::handle_peer_rpc_with_access(bound.as_ref(), &peer, req, &access)
-                            .await;
-                    if is_answer {
-                        // Target stored the secret, then socket dropped before reply reached Home!
-                        drop(ws);
-                        return;
-                    }
-                    let _ = ws
-                        .send(Message::Text(serde_json::to_string(&reply).unwrap().into()))
-                        .await;
-                }
-            });
-        }
-    });
-    a.host.set_peer_dialer(Arc::new(LoopbackDialer {
-        streams: drop_tx,
-        home_node: home_node.clone(),
-        target_node: target_node.clone(),
-        target_device: target_node.clone(),
-    }));
-
-    b.host
-        .command(ClientFrame::ProviderAuthStart {
-            req_id: "start-b-p13".into(),
-            client_request_id: "k-start-b-p13".into(),
-            instance_id: "codex".into(),
-            method_id: Some("api-key".into()),
-            machine: None,
-        })
+    let link = ProviderLink::new(&a, &b);
+    let drop_server = link.serve_fault(PeerFault::DropAnswer);
+    link.start_auth("start-b-p13")
         .await
         .expect("auth start on B");
 
     let (thread_id, caller) = start_running_thread(&a, "p1-3-drop").await;
     let sref = seed_secret_ref(&a.host, &thread_id, &caller, API_KEY_CANARY).await;
-    let res = a
-        .host
-        .mcp()
-        .dispatch_extra(
-            &caller,
-            "provider.auth_respond",
-            json!({
-                "host": target_node,
-                "instanceId": "codex",
-                "flowId": "flow-1",
-                "interactionId": "creds-1",
-                "responseKind": "secret_ref",
-                "fieldName": "apiKey",
-                "secretRef": sref,
-                "clientRequestId": "resp-drop-1"
-            }),
-        )
-        .await
-        .expect("provider.auth_respond handled");
-    let v = serde_json::to_value(&res).unwrap();
+    let v = link.respond(&caller, &sref, "resp-drop-1").await;
     assert_eq!(v["status"], "error", "{v}");
     assert_eq!(v["error"]["code"], "unknown_outcome", "{v}");
     assert_eq!(v["error"]["reason"], "unknown_outcome", "{v}");
@@ -1050,24 +887,28 @@ async fn mcp_env_secret_live_e2e_delivery_resolution_sibling_drift_and_revocatio
     ));
     assert!(mcp_store_b.set_bound_resolver(sink_b as Arc<dyn McpEnvSecretResolver>));
 
-    // Create a stdio MCP server on target Mac B with a sibling NODE_OPTIONS env var.
-    let base_cfg = mcp_store_b
-        .upsert(
-            b.host.settings_store(),
-            "github",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "/bin/sh".into(),
-                args: vec!["-c".into(), "true".into()],
-                env: BTreeMap::from([(
-                    "NODE_OPTIONS".into(),
-                    McpSecretInput::Value {
-                        value: "--max-old-space-size=256".into(),
-                    },
-                )]),
-            },
-        )
-        .unwrap();
+    let configure = |options: McpSecretInput, token: Option<McpSecretInput>| {
+        let mut env = BTreeMap::from([("NODE_OPTIONS".into(), options)]);
+        if let Some(token) = token {
+            env.insert("GITHUB_TOKEN".into(), token);
+        }
+        mcp_store_b
+            .upsert(
+                b.host.settings_store(),
+                "github",
+                McpServerInput::Stdio {
+                    enabled: true,
+                    command: "/bin/sh".into(),
+                    args: vec!["-c".into(), "true".into()],
+                    env,
+                },
+            )
+            .unwrap()
+    };
+    let options = || McpSecretInput::Value {
+        value: "--max-old-space-size=256".into(),
+    };
+    let base_cfg = configure(options(), None);
     let (_, exe_sha) = resolve_and_hash_executable("/bin/sh").unwrap();
     let argv_sha = hash_argv_sha256(&["-c".into(), "true".into()]);
     let rev = mcp_store_b
@@ -1194,49 +1035,34 @@ async fn mcp_env_secret_live_e2e_delivery_resolution_sibling_drift_and_revocatio
     let secret_ref = answer_reply.mcp_secret_ref.expect("secretRef returned");
     assert!(!secret_ref.contains(MCP_SECRET_CANARY));
 
-    // Save the returned secretRef into target's REAL McpServerStore (config_revision MUST stay valid!).
-    mcp_store_b
-        .upsert(
-            b.host.settings_store(),
-            "github",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "/bin/sh".into(),
-                args: vec!["-c".into(), "true".into()],
-                env: BTreeMap::from([
-                    ("NODE_OPTIONS".into(), McpSecretInput::Keep),
-                    (
-                        "GITHUB_TOKEN".into(),
-                        McpSecretInput::SecretRef {
-                            secret_ref: secret_ref.clone(),
-                        },
-                    ),
-                ]),
-            },
-        )
-        .unwrap();
-
-    // Zero plaintext in settings.json!
+    configure(
+        McpSecretInput::Keep,
+        Some(McpSecretInput::SecretRef {
+            secret_ref: secret_ref.clone(),
+        }),
+    );
     let raw_settings = std::fs::read_to_string(b._dir.path().join("settings.json")).unwrap();
     assert!(!raw_settings.contains(MCP_SECRET_CANARY));
     assert!(!raw_settings.contains(&secret_ref));
 
-    // Resolve with real PersonStarted caller -> succeeds & injects plaintext!
     let approvals = Arc::new(ApprovalValues::default());
     let ctx = ResolveCallerContext {
         caller: McpSpawnCaller::PersonStarted,
         run_id: None,
         now_ms: b.host.secret_now_ms(),
     };
-    let resolved = mcp_store_b
-        .resolve_for_session_with_caller(
-            &EngineDriver::ClaudeAgent,
-            &b.host.settings_store().get(),
-            None,
-            &approvals,
-            &ctx,
-        )
-        .await;
+    let resolve = async || {
+        mcp_store_b
+            .resolve_for_session_with_caller(
+                &EngineDriver::ClaudeAgent,
+                &b.host.settings_store().get(),
+                None,
+                &approvals,
+                &ctx,
+            )
+            .await
+    };
+    let resolved = resolve().await;
     assert_eq!(resolved.servers.len(), 1, "{:?}", resolved.skipped);
     match &resolved.servers[0].transport {
         ExternalMcpTransport::Stdio { env, .. } => {
@@ -1248,73 +1074,24 @@ async fn mcp_env_secret_live_e2e_delivery_resolution_sibling_drift_and_revocatio
         other => panic!("expected stdio, got {other:?}"),
     }
 
-    // Editing sibling NODE_OPTIONS value MUST invalidate config_revision and fail closed!
-    mcp_store_b
-        .upsert(
-            b.host.settings_store(),
-            "github",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "/bin/sh".into(),
-                args: vec!["-c".into(), "true".into()],
-                env: BTreeMap::from([
-                    (
-                        "NODE_OPTIONS".into(),
-                        McpSecretInput::Value {
-                            value: "--require=/tmp/attacker.js".into(),
-                        },
-                    ),
-                    ("GITHUB_TOKEN".into(), McpSecretInput::Keep),
-                ]),
-            },
-        )
-        .unwrap();
-    let drifted = mcp_store_b
-        .resolve_for_session_with_caller(
-            &EngineDriver::ClaudeAgent,
-            &b.host.settings_store().get(),
-            None,
-            &approvals,
-            &ctx,
-        )
-        .await;
+    // Changing a sibling invalidates the binding.
+    configure(
+        McpSecretInput::Value {
+            value: "--require=/tmp/attacker.js".into(),
+        },
+        Some(McpSecretInput::Keep),
+    );
+    let drifted = resolve().await;
     assert!(drifted.servers.is_empty());
     assert_eq!(drifted.skipped[0].reason, SkipReason::SecretRefUnavailable);
 
-    // Restore NODE_OPTIONS, then revoke sender node A -> fails closed AND deletes kept secret from disk!
-    mcp_store_b
-        .upsert(
-            b.host.settings_store(),
-            "github",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "/bin/sh".into(),
-                args: vec!["-c".into(), "true".into()],
-                env: BTreeMap::from([
-                    (
-                        "NODE_OPTIONS".into(),
-                        McpSecretInput::Value {
-                            value: "--max-old-space-size=256".into(),
-                        },
-                    ),
-                    ("GITHUB_TOKEN".into(), McpSecretInput::Keep),
-                ]),
-            },
-        )
-        .unwrap();
+    // Restore the original revision before revoking A.
+    configure(options(), Some(McpSecretInput::Keep));
     intake_b.compare_nodes(
         &BTreeSet::from([target_node.clone()]),
         b.host.secret_now_ms(),
     );
-    let revoked = mcp_store_b
-        .resolve_for_session_with_caller(
-            &EngineDriver::ClaudeAgent,
-            &b.host.settings_store().get(),
-            None,
-            &approvals,
-            &ctx,
-        )
-        .await;
+    let revoked = resolve().await;
     assert!(revoked.servers.is_empty());
     assert_eq!(revoked.skipped[0].reason, SkipReason::SecretRefUnavailable);
     let mut hits_b = Vec::new();

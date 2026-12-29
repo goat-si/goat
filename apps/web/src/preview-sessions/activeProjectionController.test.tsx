@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { publishCardRevision } from "../host/cardRevisions.ts";
+import { publishCardRevision } from "@goat2/client/card-sync";
 import { item } from "../host/fakeHost.ts";
 import { HostProvider, type HostContextValue } from "../host/HostProvider.tsx";
 import { emptyState, emptyThread } from "../host/store.ts";

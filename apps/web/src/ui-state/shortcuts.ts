@@ -1,5 +1,4 @@
 // Essential daily keyboard shortcuts for GOAT 2 (matching GOAT v1 DEFAULT_KEYBINDINGS in packages/shared/src/keybindings.ts).
-// Pure resolver + DOM guard helpers so every shortcut and IME/input/modal guard is directly unit-tested.
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -102,10 +101,7 @@ export interface DailyShortcutLookup {
     },
   ) => string | null;
   readonly isDefaultCommandBinding?: ((command: string) => boolean) | undefined;
-  /**
-   * Commands bound to this event's key without Cmd/Ctrl/Alt, when clauses not evaluated, read without touching the
-   * DOM (the live keybindings index). Without it the plain-typing fast path asks resolveCommand in every focus context.
-   */
+  /** The bare-key index skips DOM reads and when-clause evaluation. Without it, probe every focus context. */
   readonly unmodifiedKeyCommands?: ((event: ShortcutKeyEventLike) => ReadonlyArray<string>) | undefined;
 }
 
@@ -113,9 +109,7 @@ function currentPlatform(): string {
   return typeof navigator === "undefined" ? "" : navigator.platform;
 }
 
-// Whether resolveDailyShortcut turns a lookup command into an action at all: asked of the resolver itself (no focus,
-// no overlay, a running turn), so the answer follows its switch. Commands it ignores (usage.cost on the plain c key,
-// files.pageDown) can never make a plain key a daily shortcut.
+// Probe the resolver in a permissive context so the cache tracks its switch without duplicating the command list.
 const PROBE_EVENT: ShortcutKeyEventLike = { key: "", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false };
 const PROBE_CONTEXT: DailyShortcutContext = {
   platform: "", inTerminal: false, inEditable: false, inNonComposerInput: false, inContentEditable: false,
@@ -132,13 +126,8 @@ export function isDailyShortcutCommand(command: string): boolean {
   return daily;
 }
 
-/**
- * Cheap pre-check for the window keydown path: false only when resolveDailyShortcut cannot return an action for this
- * event whatever the DOM looks like, so plain typing (letters, Space, Backspace, Hangul) skips the store snapshot and
- * readDomShortcutContext's closest() walks and document-wide overlay query. Cmd/Ctrl/Alt chords, Escape and ? always
- * pass. Any other key passes only when the lookup binds it to a daily command (a user's bare-key binding, the default
- * F6), found through the lookup's cached unmodifiedKeyCommands index.
- */
+// Skip the store snapshot, closest() walks and overlay query for plain typing only if no focus context
+// could match. Bare keys can still trigger custom bindings or defaults such as F6.
 export function mayMatchDailyShortcutEvent(
   event: ShortcutKeyEventLike,
   lookup?: DailyShortcutLookup,
@@ -173,7 +162,6 @@ export function modShortcutLabel(key: string, platform: string = currentPlatform
   return isMacPlatform(platform) || platform === "" ? `⌘${key}` : `Ctrl+${key}`;
 }
 
-/** Resolves a keyboard event into a daily GOAT 2 shortcut action, or null if guarded/unmatched. */
 export function resolveDailyShortcut(
   event: ShortcutKeyEventLike,
   ctx: DailyShortcutContext,
@@ -181,8 +169,7 @@ export function resolveDailyShortcut(
 ): DailyShortcutAction | null {
   if (event.defaultPrevented || event.repeat) return null;
   const mac = isMacPlatform(ctx.platform);
-  // Never fire plain/non-command keys during IME composition (CJK / dead keys);
-  // Cmd/Ctrl command chords remain active even when a Korean/CJK syllable is mid-composition.
+  // Keep Cmd/Ctrl chords active during CJK or dead-key composition, but ignore plain keys.
   if (!event.metaKey && !event.ctrlKey && isImeComposingEvent(event)) return null;
   if (ctx.inKeybindingCapture) return null;
 
@@ -360,8 +347,7 @@ export function resolveDailyShortcut(
   if (!mod) return null;
   if (persistence) return { type: "toggle_persistence" };
 
-  // Cmd+Alt+B -> toggle right panel (v1 rightPanel.toggle); Cmd+Alt+U -> toggle Activity/Projects sidebar view;
-  // Cmd+Alt+1..9 (Ctrl+Alt+1..9 off macOS) -> the far-left rail's Nth destination.
+  // Mod+Alt+1..9 selects a rail destination. Mod+1..9 selects an inner sidebar item.
   if (event.altKey) {
     if (!event.shiftKey && (key === "b" || event.code === "KeyB")) return ctx.hasOverlay ? null : { type: "toggle_right_panel" };
     if (!event.shiftKey && (key === "u" || event.code === "KeyU")) {
@@ -377,7 +363,6 @@ export function resolveDailyShortcut(
     return null;
   }
 
-  // Shift+Mod daily shortcuts (v1 DEFAULT_KEYBINDINGS).
   if (event.shiftKey) {
     if (key === "[" || key === "{" || event.code === "BracketLeft") {
       if (ctx.hasOverlay) return null;
@@ -410,7 +395,6 @@ export function resolveDailyShortcut(
     return null;
   }
 
-  // Cmd+K (macOS) / Ctrl+K (Windows/Linux) -> open/toggle command palette globally, gated when another overlay is active.
   if (key === "k" || event.code === "KeyK") {
     return canToggleCommandPalette ? { type: "open_command_palette" } : null;
   }
@@ -427,7 +411,6 @@ export function resolveDailyShortcut(
     return { type: "toggle_right_panel" };
   }
 
-  // Cmd+O -> open active thread/project workspace in favorite editor (v1 editor.openFavorite).
   if (key === "o" || event.code === "KeyO") {
     if (ctx.hasOverlay || (event.ctrlKey && ctx.inTerminal)) return null;
     return { type: "open_favorite_editor" };
@@ -444,13 +427,11 @@ export function resolveDailyShortcut(
   // Terminal owns Cmd+N, Cmd+D, Cmd+W while focused.
   if (ctx.inTerminal) return null;
 
-  // Cmd+N -> new thread (v1 chat.new; guarded while modal/confirm dialog is open).
   if (key === "n" || event.code === "KeyN") {
     if (ctx.hasOverlay) return null;
     return { type: "new_thread" };
   }
 
-  // Cmd+D -> toggle diff/changes pane (v1 diff.toggle; guarded while modal/overlay is open).
   if (key === "d" || event.code === "KeyD") {
     return ctx.hasOverlay ? null : { type: "toggle_diff" };
   }
@@ -471,13 +452,11 @@ export function resolveDailyShortcut(
     return { type: "navigate_history", direction: "forward" };
   }
 
-  // Cmd+, (macOS) / Ctrl+, (Windows/Linux) -> open Settings (guarded while overlay or terminal is focused).
   if (key === "," || event.code === "Comma") {
     if (ctx.hasOverlay) return null;
     return { type: "open_settings" };
   }
 
-  // Cmd+U (macOS) / Ctrl+U (Windows/Linux) -> toggle Usage screen (guarded while overlay or terminal is focused).
   if (key === "u" || event.code === "KeyU") {
     if (ctx.hasOverlay) return null;
     return { type: "open_usage" };
@@ -587,7 +566,6 @@ export function hasActiveBrowserPreview(doc?: Document | null): boolean {
   return false;
 }
 
-/** True when a keyboard event should trigger in-page find for an active browser preview tab. */
 export function isPreviewFindShortcut(
   event: ShortcutKeyEventLike,
   ctx: DailyShortcutContext & { readonly hasActivePreview?: boolean | undefined },
@@ -602,7 +580,6 @@ export function isPreviewFindShortcut(
   return mod && !event.shiftKey && !event.altKey && (key === "f" || event.code === "KeyF");
 }
 
-/** Dispatches in-page browser preview find on Mod+F when a preview tab is active. */
 export function handlePreviewFindShortcut(
   event: ShortcutKeyEventLike & { preventDefault(): void },
   opts?: {
@@ -627,10 +604,7 @@ export function handlePreviewFindShortcut(
   return true;
 }
 
-/**
- * Resolves the previous or next visible thread ID without wrapping (adapted from GOAT 1
- * apps/web/src/components/Sidebar.logic.ts:1222-1244 @916b5ccc1b2).
- */
+/** Stop at the ends of the visible list (GOAT 1 Sidebar.logic.ts:1222-1244 @916b5ccc1b2). */
 export function resolveAdjacentThreadId(input: {
   readonly threadIds: ReadonlyArray<string>;
   readonly currentThreadId: string | null;
@@ -649,7 +623,6 @@ export function resolveAdjacentThreadId(input: {
   return currentIndex < threadIds.length - 1 ? (threadIds[currentIndex + 1] ?? null) : null;
 }
 
-// The sidebar thread order readers live beside the other Cmd+1..9 slot readers (sidebarJump.ts).
 export { hasMountedSidebarThreadList, visibleSidebarThreadIds } from "./sidebarJump.ts";
 
 const PIN_ORDER_DIGITS = "abcdefghijklmnopqrstuvwxyz";
@@ -848,10 +821,7 @@ export interface DeriveSidebarThreadIdsInput {
   readonly nowMs?: number | undefined;
 }
 
-/**
- * Derives ordered visible sidebar thread IDs directly from live cards + persisted scope/sort settings
- * when the sidebar is collapsed (`ThreadSidebarList` unmounted), keeping Cmd+Shift+[/] and Cmd+1..9 working.
- */
+/** Reconstruct visible order for navigation and digit shortcuts when the collapsed sidebar is unmounted. */
 export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): string[] {
   const nowMs = input.nowMs ?? Date.now();
   const prefs = readStoredSidebarPrefs();

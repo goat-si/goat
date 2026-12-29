@@ -1,5 +1,4 @@
-//! What a plugin's own files say about its skills: its manifest, and the marketplace that lists it.
-//! Both are data. Nothing they name is ever run.
+//! Treat manifests and marketplace listings as data. Never execute their contents.
 
 use std::path::{Path, PathBuf};
 
@@ -35,7 +34,6 @@ pub(in super::super) fn parse_json(text: &str) -> Option<Value> {
         .ok()
 }
 
-/// The text without comments and without a comma before a closing bracket.
 fn plain_json(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -80,7 +78,6 @@ fn plain_json(text: &str) -> String {
     out
 }
 
-/// The manifest of the plugin at dir, None when it has none.
 pub(super) fn read(dir: &Path) -> Result<Option<Value>, Unusable> {
     let mut files = MANIFESTS.iter().map(|file| dir.join(file));
     match files.find(|file| !is_absent(file)) {
@@ -109,8 +106,7 @@ pub(super) fn skill_folders(dir: &Path, manifest: Option<&Value>) -> Vec<PathBuf
     folders
 }
 
-/// The folder of a plugin that the marketplace at base keeps in its own folder. With name, only a
-/// marketplace that calls itself so.
+/// Resolve a local marketplace plugin, checking the marketplace name when supplied.
 pub(super) fn marketplace_plugin(base: &Path, name: Option<&str>, plugin: &str) -> Option<PathBuf> {
     MARKETPLACES.iter().find_map(|file| {
         let market = read_confined_config(&base.join(file), base, parse_json).ok()??;

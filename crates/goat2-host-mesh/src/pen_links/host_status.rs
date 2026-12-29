@@ -23,33 +23,9 @@ impl PenLinks {
         device_id: &str,
         count_as_activity: bool,
     ) -> Result<PeerHostStatus, PeerStatusError> {
-        if self.stopped.load(Ordering::SeqCst) {
-            return Err(PeerStatusError::NotFound);
-        }
-        let (target, member_gen, known_no_mux) = {
-            let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(m) = held.get(pen_node_id) else {
-                return Err(PeerStatusError::NotFound);
-            };
-            let known_no_mux = m
-                .last_hello
-                .as_ref()
-                .is_some_and(|h| !h.hello.capabilities.iter().any(|c| c == MESH_CAP_MUX));
-            (
-                ServiceTarget {
-                    node_id: m.info.node_id.clone(),
-                    noise_pub: m.info.noise_pub.clone(),
-                },
-                m.member_gen,
-                known_no_mux,
-            )
-        };
-        if self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
-            || self.machine_enabled(device_id) != Some(true)
-            || self.alerts.claimed(pen_node_id).is_some()
-        {
-            return Err(PeerStatusError::NotFound);
-        }
+        let resolved = self.resolve_rpc_member(pen_node_id, device_id)?;
+        let (target, member_gen, known_no_mux) =
+            (resolved.target, resolved.member_gen, resolved.known_no_mux);
         if count_as_activity {
             self.touch_member_activity(pen_node_id);
         }
@@ -100,11 +76,9 @@ impl PenLinks {
         // admission, OR when the remote itself failed to answer for at least
         // `MIN_REMOTE_TIMEOUT_OBSERVATION` after gate admission. Local DialGate/dial_lock delays,
         // retries, or legacy fallbacks that leave inadequate remote budget never poison a healthy peer.
-        let (result, should_mark_unreachable) = match tokio::time::timeout_at(
-            deadline,
-            self.guard_peer_rpc(pen_node_id, device_id, member_gen, run),
-        )
-        .await
+        let (result, should_mark_unreachable) = match self
+            .run_guarded_peer_rpc_until(pen_node_id, device_id, member_gen, deadline, run)
+            .await
         {
             Ok(Ok(status)) => (Ok(status), false),
             Ok(Err(err)) => {
@@ -135,6 +109,14 @@ impl PenLinks {
         result
     }
 
+    fn can_probe_unlinked(&self, pen_node_id: &str, device_id: &str) -> bool {
+        !self.stopped.load(Ordering::SeqCst)
+            && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
+            && self.machine_enabled(device_id) == Some(true)
+            && self.alerts.claimed(pen_node_id).is_none()
+            && !self.links.has_link(device_id)
+    }
+
     /// One-shot reachability & status probe for a bound, Pen-online, unlinked peer.
     ///
     /// Uses `/mesh/host_status` directly (never inserts into `mux_pool` and never counts as UI
@@ -149,12 +131,7 @@ impl PenLinks {
         pen_node_id: &str,
         device_id: &str,
     ) -> Option<bool> {
-        if self.stopped.load(Ordering::SeqCst)
-            || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
-            || self.machine_enabled(device_id) != Some(true)
-            || self.alerts.claimed(pen_node_id).is_some()
-            || self.links.has_link(device_id)
-        {
+        if !self.can_probe_unlinked(pen_node_id, device_id) {
             return None;
         }
         let Ok(slot) = tokio::time::timeout(
@@ -167,12 +144,7 @@ impl PenLinks {
         else {
             return None;
         };
-        if self.stopped.load(Ordering::SeqCst)
-            || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
-            || self.machine_enabled(device_id) != Some(true)
-            || self.alerts.claimed(pen_node_id).is_some()
-            || self.links.has_link(device_id)
-        {
+        if !self.can_probe_unlinked(pen_node_id, device_id) {
             return None;
         }
         let (target, member_gen, link_gen) = {
@@ -202,12 +174,13 @@ impl PenLinks {
             },
         );
         let obs_seq = self.next_gen();
-        let result = tokio::time::timeout(
-            HOST_STATUS_DIAL_TIMEOUT + HOST_STATUS_RPC_TIMEOUT,
-            self.guard_peer_rpc(
+        let result = self
+            .run_guarded_peer_rpc_timeout(
                 pen_node_id,
                 device_id,
                 member_gen,
+                HOST_STATUS_DIAL_TIMEOUT + HOST_STATUS_RPC_TIMEOUT,
+                "unlinked host reachability probe timed out",
                 self.fetch_host_status_legacy_admitted(
                     pen_node_id,
                     device_id,
@@ -217,14 +190,8 @@ impl PenLinks {
                     false,
                     slot,
                 ),
-            ),
-        )
-        .await
-        .unwrap_or_else(|_| {
-            Err(PeerStatusError::Unreachable(
-                "unlinked host reachability probe timed out".into(),
-            ))
-        });
+            )
+            .await;
         if matches!(result, Err(PeerStatusError::Unreachable(_))) {
             self.on_rpc_unreachable(pen_node_id, device_id, member_gen, obs_seq);
         }

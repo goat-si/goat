@@ -108,7 +108,13 @@ pub struct CursorSlot {
     pub(crate) id: Option<i64>,
     /// True while `events` holds this cursor's stored events (loaded for a change).
     pub(crate) loaded: bool,
-    /// Number of events stored in the database for this cursor.
+    /// Number of events loaded from SQLite when `loaded` became true (for append-only fast path).
+    pub(crate) loaded_len: usize,
+    /// Highest `seq` loaded from SQLite when `loaded` became true (None when 0 rows loaded).
+    pub(crate) loaded_last_seq: Option<i64>,
+    /// True if any event in `events[..loaded_len]` was mutated, removed, or replaced since load.
+    pub(crate) prefix_dirty: bool,
+    /// Non-zero when at least one event is stored in the database for this cursor.
     pub(crate) stored_events: u64,
     /// Hash of the stored placement and state, to skip rewriting unchanged rows.
     pub(crate) row_hash: u64,
@@ -154,6 +160,9 @@ impl FileCursor {
             if let Some(&idx) = dedup_index.get(key)
                 && let Some(existing) = self.events.get_mut(idx)
             {
+                if idx < self.slot.loaded_len {
+                    self.slot.prefix_dirty = true;
+                }
                 existing.merge_duplicate(&event);
                 return false;
             }
@@ -192,12 +201,16 @@ impl FileCursor {
         }
         self.accept(&event);
         if let Some(key) = event.dedup_key.as_deref()
-            && let Some(existing) = self
+            && let Some((idx, existing)) = self
                 .events
                 .iter_mut()
+                .enumerate()
                 .rev()
-                .find(|existing| existing.dedup_key.as_deref() == Some(key))
+                .find(|(_, existing)| existing.dedup_key.as_deref() == Some(key))
         {
+            if idx < self.slot.loaded_len {
+                self.slot.prefix_dirty = true;
+            }
             existing.merge_duplicate(&event);
             return false;
         }

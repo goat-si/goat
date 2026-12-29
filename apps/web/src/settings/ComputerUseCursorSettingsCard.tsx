@@ -1,10 +1,6 @@
 import { useLatestRef } from "../lib/useLatest.ts";
 import { HostErrorText } from "../i18n/HostErrorText";
-// Settings > Computer use > Cursor card: one control grammar for every row.
-// - Show agent cursor (switch, default ON, persists showAgentCursor)
-// - Always show name (switch, default OFF = "minimal", ON = "always", persists cursorNameLabel)
-// - Window border (switch, default ON, persists cursorWindowBorder)
-// - Reduce motion (read-only status text: follows the OS prefers-reduced-motion preference via useSyncExternalStore)
+// Reduced motion follows the OS and is read-only here. The other switches persist on the host.
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import {
   resolveComputerUseCursorSettings,

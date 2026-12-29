@@ -1,10 +1,5 @@
-//! Post-auth quotas: token buckets per account key for payload bytes, frames and session admissions, with the
-//! entitlement's sustained byte rate (its claim or its tier's default) when that is lower than the relay's. A room
-//! holds its account's buckets; an idle entry no room holds, and that never refused anything, is dropped at once,
-//! others when a full map is pruned.
-//!
-//! Ports: `pen/internal/relayserver/quota.go` (all but the `Quota` settings and `effectiveBurst`, which P3-0 put in
-//! `accounting/mod.rs`).
+//! Per-account token buckets for bytes, frames and admissions (`pen/internal/relayserver/quota.go`). A lower
+//! entitlement or tier rate limits sustained bytes. Idle buckets with refusals survive release until pruning.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -280,10 +275,8 @@ impl QuotaBook {
         }
     }
 
-    /// `acquireQuotaKeyLocked`: the key's buckets, held once more. As in Go, a full map is pruned of idle entries no room
-    /// holds at most every [`PRUNE_EVERY`], and a new key is added even when the map stays full. Entries outlive their rooms
-    /// only while they are refilling or have refused something; [`QuotaBook::prune`] and the next full-map prune drop
-    /// the idle ones.
+    /// `acquireQuotaKeyLocked` adds a missing key even if the map stays full. Full-map pruning drops
+    /// unreferenced idle buckets at most once per [`PRUNE_EVERY`].
     pub fn acquire(&self, key: &str) -> Arc<QuotaAccount> {
         let now = self.now();
         let mut b = self.lock();

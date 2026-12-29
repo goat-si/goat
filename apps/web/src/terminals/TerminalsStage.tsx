@@ -1,8 +1,5 @@
-// The Terminals workspace's stage (lane T2): a quiet tab strip over split panes of terminals, nothing else in the main
-// well (no chat timeline, no composer, no drawer). Every tab stays mounted; inactive tabs and the siblings of a zoomed
-// pane are display: none + inert, never unmounted, so a terminal keeps its scrollback and attach while it is out of
-// view. Each terminal pane is GOAT's own MuxTerminalPane (the embedded libghostty surface) inside the multiplexer's
-// lifecycle chrome (spawning, reconnecting, exited, offline, new output), with a 28px header and the Fit pill.
+// Hide inactive tabs and siblings of a zoomed pane with display
+// none and inert so scrollback and PTY attachments survive.
 import "../i18n/groups/terminals.ts";
 import "../mux/mux.css";
 import "./terminals.css";

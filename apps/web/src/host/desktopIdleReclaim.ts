@@ -1,14 +1,10 @@
-// Perf-R1: tells the desktop app when this page let go of a view (a thread switch, a closed panel) and whether a turn
-// is streaming, so the app's main process can give the renderer's memory back once the window is quiet
-// (apps/desktop/src/window/idleMemoryReclaim.ts). Signals only: no timer and no polling here. Outside the desktop app
-// (window.goat2Desktop has no noteRendererActivity) nothing is sent to it. P14-6: the same signals start the page's
-// own reclaim pass (lib/idleMemoryReclaim.ts) in every browser.
+// View releases and streaming changes drive idle memory reclaim in the page and desktop main process.
+// Send events only, without polling.
 import { useEffect, useRef } from "react";
 import type { DesktopRendererActivity } from "../env.d.ts";
 import { noteIdleReclaimCandidate, setIdleReclaimBusy } from "../lib/idleMemoryReclaim.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import type { ThreadCard } from "./wire.ts";
-import { runningCardCounts } from "./cardSelectors.ts";
 
 export interface IdleReclaimView {
   /** The main column's content: mode plus the bot or thread it shows. */
@@ -50,9 +46,31 @@ export function idleReclaimSignals(previous: IdleReclaimView | null, next: IdleR
   return signals;
 }
 
-/** True while any thread's turn is running (stops at the first one). */
-export function hasRunningThread(cards: Readonly<Record<string, Pick<ThreadCard, "status">>>): boolean {
-  return runningCardCounts(cards).running > 0;
+/** Only visible threads count as busy so background and remote turns cannot indefinitely delay reclaim. */
+export function visibleReclaimThreadIds(ui: ViewUi, activeBotThreadId: string | null = null): ReadonlyArray<string> {
+  const ids: string[] = [];
+  if (ui.mode === "threads") {
+    if (ui.threadId) ids.push(ui.threadId);
+    if (ui.splitThreadId && !ids.includes(ui.splitThreadId)) ids.push(ui.splitThreadId);
+  } else if (ui.mode === "bots") {
+    if (activeBotThreadId) ids.push(activeBotThreadId);
+  }
+  if (ui.panelOpen && ui.panelThreadId && !ids.includes(ui.panelThreadId)) {
+    ids.push(ui.panelThreadId);
+  }
+  return ids;
+}
+
+/** True only while a thread currently open/visible in this window is running (never background or remote-fleet threads). */
+export function hasVisibleRunningThread(
+  cards: Readonly<Record<string, Pick<ThreadCard, "status">>>,
+  ui: ViewUi,
+  activeBotThreadId: string | null = null,
+): boolean {
+  for (const id of visibleReclaimThreadIds(ui, activeBotThreadId)) {
+    if (cards[id]?.status === "running") return true;
+  }
+  return false;
 }
 
 export function useDesktopIdleReclaimSignals(view: IdleReclaimView): void {

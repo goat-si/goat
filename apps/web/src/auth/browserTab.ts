@@ -9,12 +9,9 @@ export interface ReservedTab {
   close(): void;
 }
 
-/**
- * Phone browsers (iOS Safari, Android Chrome, in-app WebViews) open a new tab only while the tap is being handled; a
- * window.open after the host's answer arrives is dropped by the popup blocker. So a plain browser opens a blank tab in
- * the tap itself. null: the browser refused it, and the waiting state's link takes over. (window.open with noopener
- * answers null even when it opened, so it cannot tell; the reserved tab drops its opener in pointReservedTab.)
- */
+// Reserve a tab during the tap because mobile browsers block popups after an await. A null result
+// triggers the fallback link. Using noopener here would return null even on success, so pointReservedTab
+// clears the opener before navigating.
 export function reserveBrowserTab(): ReservedTab | null {
   try {
     return (window.open("", "_blank") as ReservedTab | null) ?? null;
@@ -49,11 +46,8 @@ export function hasDesktopOpener(): boolean {
   return typeof window !== "undefined" && typeof (window as { goat2Desktop?: { openExternal?: unknown } }).goat2Desktop?.openExternal === "function";
 }
 
-/**
- * Opens url in the OS browser through the desktop bridge and says whether the OS took it. A refusal is reported, never
- * retried through window.open: in the desktop app that lands on the same OS opener, and when the first launch did open a
- * tab, a second /v1/oauth/<provider>/start replaces the sign-in cookie the first tab needs.
- */
+// Never retry a desktop refusal through window.open. It uses the same OS opener, and a second
+// OAuth start can replace the cookie needed by a tab that actually opened.
 export async function openInDesktopBrowser(url: string): Promise<boolean> {
   const bridge = (window as { goat2Desktop?: { openExternal?: (url: string) => Promise<boolean> } }).goat2Desktop;
   if (typeof bridge?.openExternal !== "function") return false;

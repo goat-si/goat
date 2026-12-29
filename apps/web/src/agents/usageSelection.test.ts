@@ -13,6 +13,41 @@ describe("selectUsage", () => {
     expect(selectUsage(usage(gemini, claude), "gemini-4-neon", undefined, "antigravity")).toMatchObject({ state: "value", remainingPercent: 86 });
     expect(selectUsage(usage(claude), "gemini-4-neon", undefined, "codex")).toMatchObject({ state: "value", remainingPercent: 4 });
   });
+  it("suppresses Aside built-in subscription quota windows even when exhausted", () => {
+    const asideWeekly = window({
+      id: "weekly",
+      kind: "weekly",
+      label: "Free · Weekly",
+      usedPercent: 100,
+      exhausted: true,
+      resetsAt: "2027-01-01T00:00:00.000Z",
+    });
+    const asideUsage: ProviderWireUsage = {
+      providerInstanceId: "aside",
+      checkedAt: "2026-12-29T00:00:00Z",
+      windows: [asideWeekly],
+    };
+    expect(selectUsage(asideUsage, "anthropic/claude-opus-5-6", Date.parse("2026-12-29T10:00:00Z"), "aside").state).toBe("unknown");
+    expect(selectUsage(asideUsage, "aside/normal", Date.parse("2026-12-29T10:00:00Z"), "aside_acp").state).toBe("unknown");
+    for (const instanceId of ["aside", "aside-2", "aside-3", "aside_2", "aside:2"]) {
+      for (const driver of [undefined, "", "   "]) {
+        expect(
+          selectUsage({ ...asideUsage, providerInstanceId: instanceId }, "anthropic/claude-opus-5-6", Date.parse("2026-12-29T10:00:00Z"), driver).state,
+        ).toBe("unknown");
+      }
+    }
+    // Other providers keep reporting exhausted weekly quota as before (even with explicit driver).
+    expect(selectUsage({ ...asideUsage, providerInstanceId: "codex" }, "gpt-6-luna", Date.parse("2026-12-29T10:00:00Z"), "codex")).toMatchObject({
+      state: "value",
+      remainingPercent: 0,
+      exhausted: true,
+    });
+    expect(selectUsage({ ...asideUsage, providerInstanceId: "aside:2" }, "gpt-6-luna", Date.parse("2026-12-29T10:00:00Z"), "codex")).toMatchObject({
+      state: "value",
+      remainingPercent: 0,
+      exhausted: true,
+    });
+  });
   it.each([[0, 100, false], [79, 21, false], [80, 20, false], [81, 19, true], [100, 0, true], [99.5, 0.5, true]])("preserves remaining for %s used", (usedPercent, remainingPercent, low) => {
     expect(selectUsage(usage(window({ usedPercent })), "m")).toMatchObject({ state: "value", remainingPercent, low });
   });

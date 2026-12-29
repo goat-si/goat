@@ -56,12 +56,8 @@ pub fn turn_defaults(
     runtime_defaults(mode)
 }
 
-/// The interactive `codex`'s `-c` overrides for a runtime mode: the approval policy, reviewer and
-/// sandbox of [runtime_defaults], which GOAT's app-server sends with every turn. The CLI's config
-/// (codex 0.167.0) refuses `approval_policy = "untrusted"` ("no longer supported"); the closest
-/// policy it takes is `on-request` in the read-only sandbox, where the person approves anything
-/// beyond reading. Placed after the person's own overrides, so the thread's mode wins as it does
-/// per turn.
+/// Append [runtime_defaults] after user overrides so the thread mode wins. The CLI rejects
+/// `untrusted`, so use `on-request` with a read-only sandbox to require approval beyond reads.
 pub fn terminal_overrides(mode: RuntimeMode) -> Vec<std::ffi::OsString> {
     let defaults = runtime_defaults(mode);
     let approval = match &defaults.approval_policy {

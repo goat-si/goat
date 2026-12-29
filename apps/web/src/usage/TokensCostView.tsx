@@ -31,9 +31,7 @@ import { UsageTokenHeatmap } from "./UsageTokenHeatmap";
 import { asV1DriverKind, providerColorForDriver } from "./usageData";
 
 export type TokensMetric = "tokens" | "cost";
-/** What the time-series section draws: the contribution calendar (30D, All) or the chart as lines or bars. */
 export type UsageChartView = "heatmap" | UsageChartKind;
-/** 30D and All open on the calendar or on the chart. */
 export type UsageLongRangeView = "heatmap" | "chart";
 
 export interface TokensCostViewProps {
@@ -45,7 +43,6 @@ export interface TokensCostViewProps {
   readonly chartSeries?: LedgerChartSeries | null;
   /** Today by hour; null when the host sent no hourly rows (the day then shows as one column). */
   readonly hourlySeries?: LedgerChartSeries | null;
-  /** The contribution calendar of the 30D or All range. */
   readonly heatmap?: LedgerHeatmap | null;
   readonly chartKind?: UsageChartKind;
   readonly longRangeView?: UsageLongRangeView;

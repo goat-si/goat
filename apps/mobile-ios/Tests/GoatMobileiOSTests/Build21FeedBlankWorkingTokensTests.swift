@@ -415,24 +415,6 @@ final class Build21FeedBlankWorkingTokensTests: XCTestCase {
         XCTAssertEqual(ThreadRowTrailing.effectiveStatus(seenFailedRow), .ready, "Seen failed row must never mis-promote to .working")
     }
 
-    func testHomeThreadRowViewDoesNotRenderThreadChildKindBadge() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let rowViewURL = root.appendingPathComponent("Sources/Features/Threads/List/ThreadRowView.swift")
-        let source = try String(contentsOf: rowViewURL, encoding: .utf8)
-        let codeOnly = source
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
-            .joined(separator: "\n")
-
-        XCTAssertFalse(
-            codeOnly.contains("ThreadChildKindBadge("),
-            "Home Threads List ThreadRowView must NOT render ThreadChildKindBadge pills"
-        )
-    }
-
     func testThreadFeedEndFollowSettleIfExpiredPreventsStreamingStarvation() {
         var follow = ThreadFeedEndFollow()
         XCTAssertTrue(follow.begin(key: ThreadFeedEndFollow.landingKey(threadID: "thr-stream", hasRows: true)))

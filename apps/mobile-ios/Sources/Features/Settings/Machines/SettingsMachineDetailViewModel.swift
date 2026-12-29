@@ -37,6 +37,7 @@ public final class SettingsMachineDetailViewModel {
     @ObservationIgnored private let memoryReachable: Bool
     @ObservationIgnored private let overridesStore: SettingsMachineDeviceOverridesStore?
     @ObservationIgnored private let versionService: (any SettingsMachineVersionReading)?
+    @ObservationIgnored private let dependentLabelsProvider: ((String) -> [String])?
     public let skillsModel: SettingsSkillsModel?
     private var loaded = false
     private var records: [SettingsMachineRecord] = []
@@ -54,7 +55,8 @@ public final class SettingsMachineDetailViewModel {
         scopeMachines: @escaping @MainActor () -> [SettingsMachineRecord] = { [] },
         overridesStore: SettingsMachineDeviceOverridesStore? = nil,
         skillsService: (any SettingsSkillsServing)? = nil,
-        versionService: (any SettingsMachineVersionReading)? = nil
+        versionService: (any SettingsMachineVersionReading)? = nil,
+        dependentLabelsProvider: ((String) -> [String])? = nil
     ) {
         self.environmentID = environmentID
         self.client = client
@@ -65,6 +67,7 @@ public final class SettingsMachineDetailViewModel {
         self.memoryReachable = memoryReachable
         self.providerClient = providerClient
         self.versionService = versionService ?? providerClient.map(LiveSettingsMachineVersion.init)
+        self.dependentLabelsProvider = dependentLabelsProvider
         self.scope = scope
         self.scopeMachines = scopeMachines
         self.overridesStore = overridesStore
@@ -84,9 +87,84 @@ public final class SettingsMachineDetailViewModel {
             && scopeMachines().contains { $0.id == environmentID && $0.isOnline }
     }
 
+    public func syncOverridesFromStore() {
+        guard let overridesStore else { return }
+        isEnabledOverride = overridesStore.isEnabled(environmentID: environmentID)
+        userAddedDirectAddresses = overridesStore.directAddresses(for: environmentID)
+        customHubID = overridesStore.selectedHubID
+    }
+
+    private struct DetailHostSignature: Equatable {
+        let id: String
+        let label: String
+        let status: MachineConnectionStatus
+        let routeKind: ConnectionRouteKind?
+        let hostAddress: String
+        let enabled: Bool
+        let activePathLabel: String?
+        let canTryDirect: Bool?
+        let zeroDirectExplanation: String?
+        let directAddresses: [String]
+    }
+
+    private static func detailSignature(_ machines: [SettingsMachineRecord]) -> [DetailHostSignature] {
+        machines.map {
+            DetailHostSignature(
+                id: $0.id, label: $0.label, status: $0.status,
+                routeKind: $0.routeKind, hostAddress: $0.hostAddress, enabled: $0.enabled,
+                activePathLabel: $0.directConnection?.activePathLabel,
+                canTryDirect: $0.directConnection?.canTryDirect,
+                zeroDirectExplanation: $0.directConnection?.zeroDirectExplanation,
+                directAddresses: $0.directConnection?.directAddresses.map(\.address) ?? []
+            )
+        }
+    }
+
+    /// Passive workspace refresh that checks local snapshot state first (zero network RPCs),
+    /// preserves `loadGeneration`, `providerEnvironment`, and cached `computerUse` (no provider
+    /// flicker and never kills `observeProviders()`), and only runs remote probes on offline -> online.
+    public func refreshHostStateIfChanged() async {
+        syncOverridesFromStore()
+        guard let localNext = try? await client.loadMachines(includeRemoteProbes: false) else { return }
+        guard !loaded || Self.detailSignature(localNext) != Self.detailSignature(records) else { return }
+        let wasOnline = machine?.isOnline == true
+        let generation = loadGeneration
+        let priorComputerUseByID = Dictionary(uniqueKeysWithValues: records.compactMap { rec in
+            rec.computerUse.map { (rec.id, $0) }
+        })
+        records = localNext.map { rec -> SettingsMachineRecord in
+            var copy = rec
+            if copy.isOnline, copy.computerUse == nil {
+                copy.computerUse = priorComputerUseByID[copy.id]
+            }
+            return copy
+        }
+        loaded = true
+        if let label = records.first(where: { $0.id == environmentID })?.label {
+            skillsModel?.updateEnvironmentLabel(label)
+        }
+        let nowOnline = machine?.isOnline == true
+        if !wasOnline && nowOnline {
+            async let probed: Void = refreshRemoteProbes(generation)
+            async let version: Void = loadGoatVersion(generation)
+            async let cloud: Void = loadCloudAgents()
+            await loadProviders(generation)
+            await probed
+            await version
+            await cloud
+        }
+    }
+
+    private func refreshRemoteProbes(_ generation: Int) async {
+        guard let probedRecords = try? await client.loadMachines(includeRemoteProbes: true) else { return }
+        guard generation == loadGeneration, !Task.isCancelled else { return }
+        records = probedRecords
+    }
+
     public func load() async {
         loadGeneration += 1
         let generation = loadGeneration
+        syncOverridesFromStore()
         providerEnvironment = nil
         actionError = nil
         do {
@@ -422,9 +500,17 @@ public final class SettingsMachineDetailViewModel {
 
     public func requestSetAsHub() {
         guard let machine, let role = hubRole, role.canSetAsHub else { return }
+        var paragraphs = [GoatL10n.sourceText("Your fleet, mobile sync, and bots will coordinate through \(machine.label).")]
+        let currentHubID = customHubID ?? records.first?.id
+        if let currentHub = records.first(where: { $0.id == currentHubID && $0.id != machine.id }), !currentHub.isOnline {
+            paragraphs.append(GoatL10n.sourceText("\(currentHub.label) is offline right now. Handoff finishes when it comes back online."))
+        }
+        if machine.machineSymbol == "laptopcomputer" {
+            paragraphs.append(GoatL10n.sourceText("\(machine.label) looks like a laptop that may sleep when the lid closes. An always-on computer works best as your Hub."))
+        }
         setAsHubPrompt = SettingsNotice(
             title: GoatL10n.sourceText("Set \(machine.label) as Hub?"),
-            message: GoatL10n.sourceText("Your fleet, mobile sync, and bots will coordinate through \(machine.label).")
+            message: paragraphs.joined(separator: "\n\n")
         )
     }
 
@@ -462,7 +548,8 @@ public final class SettingsMachineDetailViewModel {
 
     public func requestRemove() {
         guard let machine else { return }
-        removePrompt = SettingsMachineRemoval.prompt(for: machine)
+        let dependents = dependentLabelsProvider?(machine.id) ?? []
+        removePrompt = SettingsMachineRemoval.prompt(for: machine, dependentLabels: dependents)
     }
 
     public func cancelRemove() { removePrompt = nil }

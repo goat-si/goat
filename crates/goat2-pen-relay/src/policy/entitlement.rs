@@ -1,7 +1,5 @@
-//! Entitlements: the Ed25519-signed compact JWS (`alg` EdDSA) that grants relay use, its scopes and metering
-//! claims, signing, and where a request carries one. The verifier is in [`super::verifier`].
-//!
-//! Ports: `pen/internal/relayserver/entitlement.go`.
+//! Ed25519 compact JWS entitlements, scopes and metering claims (`pen/internal/relayserver/entitlement.go`). See
+//! [`super::verifier`] for verification.
 
 use std::fmt;
 use std::time::Duration;
@@ -278,8 +276,7 @@ impl Entitlement {
         self.relay_allowed && !fold_eq(&self.tier, "anonymous")
     }
 
-    /// `Onboarding`: the literal `onboarding` scope on a token that may not relay, names an account and a node, and
-    /// lives at most 15 minutes.
+    /// Onboarding requires account and node, forbids relay use and lasts at most 15 minutes.
     pub fn onboarding(&self) -> bool {
         if self.relay_allowed
             || self.account_id.is_empty()
@@ -402,8 +399,7 @@ pub fn sign_entitlement(seed: &[u8; 32], kid: &str, e: &Entitlement) -> Result<S
     Ok(format!("{input}.{}", b64url_encode(&sig.to_bytes())))
 }
 
-/// `extractEntitlementToken`: `Authorization: Bearer <token>`, else `X-Pen-Entitlement`; never the URL. Empty when
-/// neither carries one.
+/// Prefer bearer over `X-Pen-Entitlement`, never read the URL and return empty if absent.
 pub fn extract_entitlement_token(headers: &HeaderMap) -> Vec<u8> {
     let get = |name: &str| headers.get(name).map_or(&b""[..], |v| v.as_bytes());
     let auth = trim_space(get("authorization"));

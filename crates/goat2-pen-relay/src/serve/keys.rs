@@ -1,8 +1,5 @@
-//! Trusted entitlement keys: `parseEntitlementKeys` (`relaycmd.go:847-932`), which both the start-up flags and
-//! the reload use, and the entitlement key store (`relaycmd_security.go:22-185`): lookups that never touch the
-//! file system on the hot path, a reload when the file's content digest changes (catching same-second, same-size
-//! atomic rotations) or on SIGHUP, prior keys kept when the new file is bad, and unknown-kid misses rate-limited to
-//! one reload check a second so a flood of made-up kids cannot hammer the file system.
+//! Reload trusted keys on digest changes or SIGHUP, preserving prior keys on failure (`relaycmd.go:847-932`,
+//! `relaycmd_security.go:22-185`). Limit unknown-kid checks to once per second.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -51,8 +48,7 @@ impl Collector {
                 go_quote(kid.as_bytes())
             )));
         }
-        // Go checks only the length of the decoded key (ed25519.PublicKey is 32 bytes); the point is checked
-        // when a signature is verified.
+        // Check for 32 bytes now and validate the Ed25519 point during signature verification.
         let Ok(key) = decode_key_32(pub_b64) else {
             return Err(config(format!(
                 "{source}: kid {}: invalid Ed25519 public key",
@@ -83,8 +79,7 @@ impl Collector {
     }
 }
 
-/// A JSON object's member by name, as Go's `encoding/json` matches struct fields: the exact name, else any name
-/// equal under Unicode case folding (the last such member wins, as Go decodes members in order).
+/// Match Go's exact or Unicode-folded field names in input order. Last match wins.
 fn member<'a>(
     obj: &'a serde_json::Map<String, serde_json::Value>,
     name: &str,
@@ -98,8 +93,7 @@ fn member<'a>(
         .next_back()
 }
 
-/// A string member of a key entry; JSON null and a missing member read as empty, any other type fails the list
-/// form (Go's unmarshal error), so the map form is tried.
+/// Null or missing gives an empty string. Other nonstrings fail list decoding and trigger map decoding.
 fn string_member(
     obj: &serde_json::Map<String, serde_json::Value>,
     name: &str,
@@ -129,8 +123,7 @@ fn list_form(doc: &serde_json::Value) -> Option<Vec<(String, String)>> {
             }
             _ => return None,
         };
-        // Go decodes all three into strings before it picks one, so a malformed `x` fails the list form even
-        // beside a good `pub`.
+        // A malformed `x` invalidates the list even beside a valid `pub`.
         let kid = string_member(entry, "kid").ok()?;
         let public = string_member(entry, "pub").ok()?;
         let x = string_member(entry, "x").ok()?;
@@ -139,9 +132,8 @@ fn list_form(doc: &serde_json::Value) -> Option<Vec<(String, String)>> {
     if out.is_empty() { None } else { Some(out) }
 }
 
-/// `parseEntitlementKeys`: the keys of `--entitlement-keys-file` (a JSON key list or JWKS, a JSON object of kid
-/// to key, or `kid=base64url` lines with `#` comments), then each `--entitlement-key kid=base64url`. A kid may
-/// repeat only with the same key. A key file without keys is an error. Errors carry Go's text.
+/// Parse a nonempty JSON list, JWKS, kid map or commented `kid=base64url` file before flag entries. Repeated
+/// kids must have identical keys.
 pub fn parse_entitlement_keys(
     flags: &[String],
     keys_file: Option<&Path>,
@@ -149,8 +141,7 @@ pub fn parse_entitlement_keys(
     read_entitlement_keys(flags, keys_file).map(|(keys, _)| keys)
 }
 
-/// [`parse_entitlement_keys`], with the SHA-256 digest of the very bytes the key file's keys came from (`None`
-/// without a key file), so the key store's change check never pairs keys with another version of the file.
+/// Return keys with the digest of the same read, or `None` for the digest without a file.
 pub fn read_entitlement_keys(
     flags: &[String],
     keys_file: Option<&Path>,
@@ -227,8 +218,7 @@ pub struct EntitlementKeyStore {
     log: Option<LogSink>,
     unknown_cooldown: Duration,
     keys: RwLock<Arc<EntitlementKeys>>,
-    /// Nanoseconds since [`EntitlementKeyStore::epoch`] of the last file check, and of the last check an
-    /// unknown kid started.
+    /// Time origin for regular and unknown-kid checks, both stored as elapsed nanoseconds.
     epoch: Instant,
     last_stat: AtomicI64,
     last_unknown_reload: AtomicI64,
@@ -248,9 +238,7 @@ impl std::fmt::Debug for EntitlementKeyStore {
 }
 
 impl EntitlementKeyStore {
-    /// `newEntitlementKeyStore`: `initial` and `initial_digest` are what [`read_entitlement_keys`] read at start
-    /// (Go hashes the file again here, which can pair the keys with a newer file; this takes the digest of the bytes
-    /// the keys came from), so an unchanged file is not parsed again and a changed one always is.
+    /// Pair initial keys with the digest from [`read_entitlement_keys`]. Rehashing could hide a rotation.
     pub fn new(
         flags: &[String],
         keys_file: Option<PathBuf>,
@@ -354,8 +342,7 @@ impl EntitlementKeyStore {
         None
     }
 
-    /// `checkAndReload`: reads the file and, when its digest changed, parses it and swaps the keys in; a file
-    /// that cannot be read is ignored, one that fails to parse is logged and the previous keys stay.
+    /// Reload changed digests only. Ignore read errors and log parse failures without losing valid keys.
     pub fn check_and_reload(&self) {
         let Some(path) = &self.keys_file else {
             return;
@@ -372,8 +359,7 @@ impl EntitlementKeyStore {
         if *digest == Some(sum) {
             return;
         }
-        // The keys and the digest come from the same read, so a rotation between two reads cannot leave the old
-        // keys under the new file's digest.
+        // One read keeps keys and digest consistent across rotations.
         match parse_keys(&self.static_flags, Some(&raw)) {
             Ok(parsed) => {
                 self.store(parsed);
@@ -385,8 +371,7 @@ impl EntitlementKeyStore {
         }
     }
 
-    /// `Reload` (SIGHUP): reads and parses the file whether or not it changed; on error the previous keys stay
-    /// and the error is returned.
+    /// Force reload on SIGHUP and retain previous keys on error.
     pub fn reload(&self) -> Result<(), Error> {
         let Some(path) = &self.keys_file else {
             return Ok(());
@@ -404,9 +389,8 @@ impl EntitlementKeyStore {
         Ok(())
     }
 
-    /// `Watch`: until `stop` completes, reloads on SIGHUP and checks the file every `interval` (0 means
-    /// [`DEFAULT_KEY_RELOAD_INTERVAL`]). Without a key file it returns at once. Spawns its tasks on the current
-    /// tokio runtime.
+    /// Watch SIGHUP and poll until `stop` in Tokio. Zero uses [`DEFAULT_KEY_RELOAD_INTERVAL`]. Return
+    /// immediately without a key file.
     pub fn watch<F>(self: &Arc<Self>, interval: Duration, stop: F)
     where
         F: Future<Output = ()> + Clone + Send + 'static,

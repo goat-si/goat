@@ -1,6 +1,4 @@
-// Settings > Computer use > Agent browser (Track 6A-2): whether agents may use browser tabs on this machine
-// (enableAgentBrowserAccess), which hosts they may never reach (blockedBrowserHosts) and where captures hide secrets
-// (browserCaptureRedaction). All are person-only host settings; the host pushes every change to the desktop and headless browsers at once, so open agent tabs follow it.
+// The host pushes these person-only settings to open desktop and headless agent tabs.
 import { useState } from "react";
 import type { HostSettings } from "@goat2/contracts-rs";
 import { addBlockedBrowserHost, removeBlockedBrowserHost } from "./blockedBrowserHosts.ts";

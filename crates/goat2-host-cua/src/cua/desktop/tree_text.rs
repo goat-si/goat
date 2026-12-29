@@ -1,13 +1,8 @@
-//! Port of v1 apps/server/src/screenCode/DesktopTreeText.ts @ 916b5ccc1b2: what the desktop
-//! driver's indexed tree text says beyond its element list: names written under unnamed rows and
-//! cells, and which numbered lines verifiably show their element. The driver writes this text
-//! unescaped, so nothing here outranks the element list.
-//!
-//! JavaScript regex semantics are kept by hand: \s is JavaScript's set (JS_S), \w and \d are ASCII,
-//! '.' stops at \r, \u2028 and \u2029 as well as \n, and the m flag's ^ also follows those.
-//! Sets and maps keep JavaScript's insertion order (returned as Vecs). Indexes are read the way
-//! Number() reads them (rounded past 2^53; saturating at u64::MAX, which JavaScript would not).
-//! Proven against v1 itself by golden_tests.rs.
+//! Name unnamed rows and verify numbered lines as in v1
+//! apps/server/src/screenCode/DesktopTreeText.ts @ 916b5ccc1b2 (golden_tests.rs). The element
+//! list outranks unescaped tree text. Preserve JS whitespace, ASCII word/digit classes, line
+//! boundaries (CR, LF, U+2028, U+2029), insertion order and Number rounding past 2^53. Unlike
+//! JS, indexes saturate at u64::MAX.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -107,9 +102,8 @@ fn owners(lines: &[TreeLine]) -> Vec<Option<usize>> {
     owner
 }
 
-/// Names for unnamed rows and cells: the first display-only text written under them, taken by the
-/// nearest numbered ancestor only, so a name never comes from (or passes through) a numbered child.
-/// In insertion order, as v1's Map.
+/// Only the nearest numbered ancestor inherits the first display-only text. Preserve v1 Map
+/// order.
 pub fn names_from_tree(lines: &[TreeLine]) -> Vec<(usize, String)> {
     let mut names: Vec<(usize, String)> = Vec::new();
     let owner = owners(lines);
@@ -211,9 +205,8 @@ pub fn line_start_markers<'a>(markdown: &'a str, marker_at: &Regex) -> Vec<Marke
     markers
 }
 
-/// Indexes with one numbered line whose text, read on past line breaks, starts as the driver writes
-/// that element from its listed role, label and value. The driver writes text unescaped, so any
-/// other line for an index may be text posing as it. Lines are found as unmark_unverified finds them.
+/// Require a single line matching the listed role, label and value across line breaks. Unescaped
+/// text can impersonate another numbered line.
 fn verified_indexes(markdown: &str, entries: &[Listed]) -> HashSet<usize> {
     let mut by_index: HashMap<usize, Vec<usize>> = HashMap::new();
     for marker in numbered_markers(markdown) {
@@ -489,9 +482,8 @@ const CONTROL_ROLES: &[&str] = &[
     "AXColorWell",
 ];
 
-/// What an interactive-only read keeps: controls with an action of their own, every text field,
-/// disabled controls (shown with enabled:false, so a flow's next step stays visible), and named
-/// rows and cells.
+/// Keep actionable controls, text fields, named rows and cells, and disabled controls so the
+/// next step stays visible.
 pub fn is_interactive(role: &str, name: &str, actions: Option<&[String]>) -> bool {
     FIELD_ROLES.contains(&role)
         || CONTROL_ROLES.contains(&role)

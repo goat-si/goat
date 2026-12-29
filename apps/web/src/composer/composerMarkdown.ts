@@ -1,4 +1,3 @@
-// Markdown <-> TipTap JSON conversion, ProseMirror caret visual-edge detection, and send-shortcut logic.
 // Adapted from GOAT v1 apps/web/src/composer-rich-text-doc.ts, composer-rich-text.ts, and composer-logic.ts
 // (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 import type { JSONContent } from "@tiptap/core";
@@ -36,10 +35,7 @@ export interface ComposerEnterEventLike {
   readonly keyCode?: number;
 }
 
-/**
- * Returns true when the selection sits inside a codeBlock or listItem so plain Enter
- * inserts a newline / continues the list instead of submitting (v1 ComposerPromptEditorTiptap.tsx:1177-1219).
- */
+/** Plain Enter continues lists and code blocks (v1 ComposerPromptEditorTiptap.tsx:1177-1219). */
 export function isSelectionInMultilineBlock(state: EditorState): boolean {
   const { $from } = state.selection;
   for (let depth = $from.depth; depth > 0; depth -= 1) {
@@ -53,13 +49,9 @@ export interface ComposerEnterSubmission {
   readonly alternateModifier: boolean;
 }
 
-/**
- * Resolves whether an Enter keydown inside the composer submits normally, submits with the one-shot
- * opposite-mode follow-up modifier (`Mod+Enter` when plain Enter sends, `Mod+Shift+Enter` when `Mod+Enter`
- * sends, only while `isRunning` is true), or returns `null` to insert a newline.
- * Honors `ClientSettings["sendShortcut"]` and preserves CJK IME guards (`isComposing || keyCode === 229`).
- * Adapted from GOAT v1 `apps/web/src/composer-logic.ts:51-93` and `apps/web/src/keybindings.ts:138-154` (@916b5ccc1b2).
- */
+// During a run, Mod+Enter switches follow-up mode once (Mod+Shift+Enter if Mod+Enter sends).
+// Leave unmodified Enter to CJK input methods during composition, including keyCode 229.
+// Adapted from GOAT v1 apps/web/src/composer-logic.ts:51-93 and apps/web/src/keybindings.ts:138-154 (@916b5ccc1b2).
 export function resolveComposerEnterSubmission(input: {
   readonly event: ComposerEnterEventLike;
   readonly sendShortcut: ComposerSendShortcut | undefined;
@@ -99,7 +91,6 @@ export function resolveComposerEnterSubmission(input: {
   if (mod) {
     return { alternateModifier: isRunning };
   }
-  // Inside a codeBlock or listItem, plain Enter inserts a newline / splits the list; Mod+Enter still submits.
   if (inMultilineBlock) {
     return null;
   }
@@ -144,7 +135,6 @@ function serializeInlineContent(parent: ProseMirrorNode, richText: boolean): str
       parts.push(wrapped);
       return;
     }
-    // Extensible hook for future W5-S2 inline atom nodes (e.g. @mentions, $skills, context chips)
     const source = node.attrs?.source ?? node.attrs?.raw;
     if (typeof source === "string") {
       parts.push(source);
@@ -235,7 +225,6 @@ function serializeBlockNode(node: ProseMirrorNode, richText: boolean): string {
   }
 }
 
-/** Serializes a TipTap/ProseMirror document back into clean Markdown (or plain text when richText=false). */
 export function serializeComposerDoc(doc: ProseMirrorNode, richText: boolean): string {
   const blocks: string[] = [];
   doc.forEach((node) => {
@@ -244,16 +233,12 @@ export function serializeComposerDoc(doc: ProseMirrorNode, richText: boolean): s
   return blocks.join("\n");
 }
 
-// Inline markdown tokenizer for converting stored markdown into TipTap JSON inline nodes.
 const INLINE_CODE_PATTERN = /(`[^`\n]+`)/g;
 const INLINE_EMPHASIS_PATTERN =
   /(\*\*[^*\n]+?\*\*|~~[^~\n]+?~~|\*(?!\s)[^*\n]+?(?<!\s)\*)/g;
 
-// Inline chip tokens (never emit or parse `goat-context://` URIs):
-// 1. Markdown links (guarded against `![...]` images): [Thread: <title>](thread:<id>), [basename](relative/path)
-//    Note: ordinary HTTP(S) links `[label](https?://...)` stay editable plain text on Markdown re-hydration.
-// 2. Model mentions: model:<instanceId>/<modelSlug>
-// 3. Skill mentions: $goat:<folder> or message-invocable built-ins ($goat-discipline, $goat-docs) ONLY
+// Never emit or parse `goat-context://` URIs. Model tokens use model:<instanceId>/<modelSlug>.
+// Without a saved skill chip, only $goat:<folder> and message-invocable built-ins become skill chips.
 function parseEmphasisToJson(text: string, richText: boolean): JSONContent[] {
   if (text.length === 0) return [];
   if (!richText) {
@@ -559,10 +544,7 @@ export interface ParseMarkdownOptions {
   readonly skillChips?: ReadonlyArray<SkillChipAttrs>;
 }
 
-/**
- * Parses a Markdown (or plain-text) string into TipTap JSONContent for hydrating the editor
- * from persisted drafts, quote-replies, history recall, or prompt stash restores.
- */
+/** Drafts, replies and history can supply plain text even when chip parsing is enabled. */
 export function parseMarkdownToTiptapContent(
   markdown: string,
   richText: boolean,
@@ -617,7 +599,6 @@ export function parseMarkdownToTiptapContent(
     const line = lines[i];
     if (line === undefined) break;
 
-    // Fenced code block
     const fenceMatch = /^(`{3,})([\w.+-]*)\s*$/.exec(line);
     if (fenceMatch) {
       const [, fence, languageMatch] = fenceMatch;
@@ -636,14 +617,12 @@ export function parseMarkdownToTiptapContent(
       }
     }
 
-    // Horizontal rule
     if (/^(?:---|\*\*\*|___)\s*$/.test(line)) {
       blocks.push({ type: "horizontalRule" });
       i += 1;
       continue;
     }
 
-    // Heading
     const headingMatch = /^(#{1,6}) (.*)$/.exec(line);
     if (headingMatch) {
       const [, hashes = "", headingText = ""] = headingMatch;
@@ -658,7 +637,6 @@ export function parseMarkdownToTiptapContent(
       continue;
     }
 
-    // Blockquote (consecutive lines starting with >)
     if (/^>(?: |$)/.test(line)) {
       const quoteLines: string[] = [];
       while (i < lines.length) {
@@ -674,7 +652,6 @@ export function parseMarkdownToTiptapContent(
       continue;
     }
 
-    // Bullet list
     if (/^[-*+] /.test(line)) {
       const items: JSONContent[] = [];
       while (i < lines.length) {
@@ -688,7 +665,6 @@ export function parseMarkdownToTiptapContent(
       continue;
     }
 
-    // Ordered list
     const orderedFirst = /^(\d+)\. (.*)$/.exec(line);
     if (orderedFirst) {
       const start = Number(orderedFirst[1]);
@@ -714,12 +690,7 @@ export function parseMarkdownToTiptapContent(
   };
 }
 
-/**
- * Checks whether the caret sits on the first visual line ("start") or last visual line ("end")
- * of the ProseMirror editor so ArrowUp / ArrowDown can navigate prompt history without hijacking
- * normal multi-line caret movement.
- * Works cleanly in both real browsers (using visual coordinates when available) and jsdom.
- */
+/** Only hand arrow keys to history at a visual edge, including soft wraps when layout is available. */
 export function isCaretAtVisualEdge(view: EditorView, edge: "start" | "end"): boolean {
   const { selection, doc } = view.state;
   if (!selection.empty) return false;
@@ -727,7 +698,6 @@ export function isCaretAtVisualEdge(view: EditorView, edge: "start" | "end"): bo
 
   if (doc.textContent.length === 0) return true;
 
-  // Determine the first and last textblock positions in the document.
   let firstBlockStart = -1;
   let firstBlockEnd = -1;
   let lastBlockStart = -1;
@@ -751,7 +721,6 @@ export function isCaretAtVisualEdge(view: EditorView, edge: "start" | "end"): bo
 
   if (edge === "start") {
     if (pos < firstBlockStart || pos > firstBlockEnd) return false;
-    // Check for embedded hardBreaks or newlines before the caret inside the first block.
     const textBefore = doc.textBetween(firstBlockStart, pos, "\n", "\n");
     if (textBefore.includes("\n")) return false;
     // In real browsers with layout, verify wrapped-line visual top matches the first char's top.
@@ -767,7 +736,6 @@ export function isCaretAtVisualEdge(view: EditorView, edge: "start" | "end"): bo
     return true;
   }
 
-  // edge === "end"
   if (pos < lastBlockStart || pos > lastBlockEnd) return false;
   const textAfter = doc.textBetween(pos, lastBlockEnd, "\n", "\n");
   if (textAfter.includes("\n")) return false;

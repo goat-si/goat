@@ -1,11 +1,6 @@
-//! The Codex driver behind `goat2-engine-api`: one `codex app-server` process per thread.
-//!
-//! Behaviour is ported from GOAT v1 (goat origin/dev 916b5ccc) with path:line references:
-//! the turn-start guard (`CodexTurnStartGuard.ts`), late turn/start answers
-//! (`CodexAdapterV2.ts:6611-6640`), request handlers and session allowance
-//! (`CodexAdapterV2.ts:1150-1170, 4851-5339`), turn settings (`CodexTurnStartParams.ts`), launch
-//! (`codexLaunchArgs.ts`, `CodexClientIdentity.ts`) and exit (`CodexAppServerExit.ts`). The host
-//! writes every log event from the values returned here and from [EngineEvent]s.
+//! One Codex app-server per thread. The host logs returned values and [EngineEvent]s. See
+//! CodexTurnStartGuard.ts and CodexAdapterV2.ts:6611-6640 for late starts and
+//! CodexAdapterV2.ts:1150-1170, 4851-5339 for approvals.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -51,10 +46,8 @@ const CREDENTIALS_REJECTED: &str = "Codex rejected this provider's credentials. 
 const CREDENTIALS_REJECTED_REASON: &str =
     "Codex rejected this provider's credentials (unauthorized).";
 
-/// A Codex diagnostic kept out of every reason (owner decision): Codex's raw stderr, with the
-/// instance's private home and credentials scrubbed. goat.jsonl is append-only, so raw stderr
-/// never goes there or to the UI; the host writes this to its local diagnostics log (never
-/// synced) and the reason names it as "details: diag <id>".
+/// Scrub private paths and credentials from stderr for local diagnostics only. The append-only log
+/// and UI get a diagnostic ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexDiagnostic {
     /// Short id the reason names.
@@ -113,8 +106,7 @@ pub struct CodexEngineOptions {
     /// Takes Codex's scrubbed stderr on an unexpected exit or a failed start. Without it the
     /// stderr is dropped (it never goes into a reason).
     pub diagnostics: Option<DiagnosticsSink>,
-    /// SB-04: how often a running Codex background terminal is asked about again; the process
-    /// counts as busy meanwhile.
+    /// Recheck interval while background terminals keep the process busy.
     pub terminal_recheck: Duration,
     /// Require kernel post-connect socket ownership proof (child PID/pgid) before delivering an
     /// OAuth callback to Codex's loopback listener. Always `true` in production; tests using an
@@ -190,7 +182,7 @@ enum Internal {
     HooksListed {
         result: Result<goat2_contracts::CodexHooksResult, EngineError>,
     },
-    /// SB-04: the background terminal lists of one [terminal_watch::TerminalWatch::due] round.
+    /// One [terminal_watch::TerminalWatch::due] round.
     TerminalsListed {
         generation: u64,
         answers: Vec<(String, terminal_watch::Terminals)>,
@@ -379,10 +371,8 @@ struct Owned {
     /// Non-hold `TurnCompleted` outcome deferred while one or more in-flight `turn/steer` RPCs
     /// for this turn are still awaiting an answer, so `SteerUpdated` always precedes `TurnFinished`.
     pending_finish: Option<TurnOutcome>,
-    /// The Codex turn of the run that already completed a non-empty final answer. Codex can close
-    /// such a turn with a second, empty `final_answer` message; it is no item (v1
-    /// CodexAdapterV2.ts:4800-4830 emits a later final answer only when it has text), so it never
-    /// replaces the answer the host keeps for the run.
+    /// Ignore an empty second final_answer so it cannot replace the turn's nonempty answer
+    /// (CodexAdapterV2.ts:4800-4830).
     answered_turn: Option<String>,
     /// Agent messages of this turn that streamed non-blank text: a blank completion of one of them
     /// still goes out, so the host ends that live stream (and keeps no answer from a blank item).
@@ -390,8 +380,7 @@ struct Owned {
     /// Whether Codex echoed a `userMessage` item for this turn (absent when a `UserPromptSubmit`
     /// hook blocked the prompt before it reached the model).
     saw_user_message: bool,
-    /// Bounded, redacted reason from a Codex hook (`hook/completed`) that blocked or stopped this
-    /// turn, so an empty blocked turn is never reported as a plain `Done` run (#5531).
+    /// Keep a redacted hook failure so an empty blocked turn cannot report success.
     hook_block_reason: Option<String>,
     /// Hook run IDs for which a notice has already been emitted in this turn.
     reported_hooks: HashSet<String>,
@@ -410,15 +399,11 @@ enum DispatchPhase {
     Guarding {
         listed: bool,
         quiet_wait: Option<(String, Instant)>,
-        /// Codex refused this start as a steer into the running turn it names: the start waits
-        /// for that turn to end instead of steering again (owner 2026-12-04; v1 failed,
-        /// CodexTurnStartGuard.ts:196-205).
+        /// After a refused steer, wait for that turn to end before starting.
         refused_steer: Option<String>,
         /// When to read Codex's thread status again while waiting on `refused_steer`.
         recheck: Option<Instant>,
-        /// Status reads in a row that failed or did not answer; at FOREIGN_TURN_READ_FAILURES
-        /// the start is declined (nothing was sent) instead of waiting on a state Codex cannot
-        /// report.
+        /// Decline without sending after FOREIGN_TURN_READ_FAILURES consecutive errors or timeouts.
         failed_reads: u8,
     },
     /// turn/steer sent into a running turn GOAT did not start; the start adopts that turn when
@@ -428,7 +413,6 @@ enum DispatchPhase {
     },
     /// The thread is free; reading the reasoning-summary setting. Nothing sent yet.
     Configuring,
-    /// turn/start sent.
     Sending,
     /// Compaction was accepted but its turn id arrives only in turn/started.
     CompactWaiting {
@@ -467,7 +451,7 @@ struct Dispatch {
     settings: TurnSettings,
     reply: Option<oneshot::Sender<TurnStartResult>>,
     phase: DispatchPhase,
-    /// P0-01.8: the host's send gate for this start's turn/start or adopting turn/steer.
+    /// Send gate for turn/start or an adopting turn/steer.
     gate: Option<Arc<dyn SendGate>>,
 }
 
@@ -584,10 +568,8 @@ struct Actor {
     /// Most recent `host_turn` that emitted `EngineEvent::TurnFinished` after running, so
     /// `DirectGoalControlAnswered` can distinguish a fast-settled turn from an unstarted hold.
     last_finished_host_turn: Option<String>,
-    /// Codex turns that continued a run's goal, with the run's turn id (newest last, at most
-    /// TURN_ALIASES): events of such a turn, also late ones of the native subagents it spawned,
-    /// reach the host under the run's id (v1 keeps every goal turn's context, goalRuns,
-    /// CodexAdapterV2.ts:4061-4064).
+    /// Map continuation turns and late subagent events to the run's original turn. Keep the newest
+    /// TURN_ALIASES entries.
     turn_aliases: VecDeque<(String, String)>,
     /// Bumped on every runtime-mode change, which ends the session allowances.
     allowance_epoch: u64,
@@ -615,19 +597,17 @@ struct Actor {
     steers: HashMap<u64, WaitingSteer>,
     next_steer: u64,
     stop_deadline: Option<Instant>,
-    /// P0-03.2 (v1 #3444): turns Codex started after GOAT had settled their start (a late
-    /// turn/start answer), each with the end of its stop grace. GOAT interrupted them; one still
-    /// running at its deadline ends the process, as an owned turn's stop does ([Self::stop_deadline]).
-    /// One not seen running then (queued behind another turn) is checked again a grace later.
-    /// Only these turns, never a foreign turn GOAT did not start (its stop kills nothing).
+    /// Stop deadlines for late starts that GOAT already settled and interrupted. Kill the process
+    /// only if such a turn is still running at expiry. Recheck queued turns after another grace
+    /// period. Never kill the process for a foreign turn.
     late_stops: HashMap<String, Instant>,
     /// Late answers that came while a newer start was out: that start may adopt the turn; if it
     /// settles without owning it, the turn is stopped like any late turn.
     late_deferred: HashSet<String>,
     idle_deadline: Option<Instant>,
-    /// Part 4 P4-D: shared with [CodexSession::has_pending_background_work].
+    /// Shared with [CodexSession::has_pending_background_work].
     busy: Arc<std::sync::atomic::AtomicBool>,
-    /// SB-04: Codex background terminals of this process keep it busy ([terminal_watch]).
+    /// Background terminals keep the process busy ([terminal_watch]).
     terminals: terminal_watch::TerminalWatch,
     /// Last native Code Mode flag emitted via [EngineEvent::NativeCodeModeDetected] for this
     /// session, so repeated `config/read` calls do not spam duplicate capability events.

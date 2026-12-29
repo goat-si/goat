@@ -14,11 +14,7 @@ interface MarkdownListNode {
 
 const WRITTEN_NUMBER = /[ \t]*(\d{1,9})[.)]/y;
 
-/**
- * CommonMark numbers an ordered list from its first marker only, so answers to questions 3 and 5
- * would render as 3 and 4. An item whose written number breaks the sequence keeps it. `source` is
- * the text the node's offsets point into.
- */
+/** CommonMark renumbers answers 3 and 5 as 3 and 4 unless we preserve the original markers. */
 export function keepOrderedListNumbers(node: MarkdownListNode, source: string): void {
   if (!node.children) return;
   if (node.type === "list" && node.ordered) {
@@ -42,10 +38,7 @@ export function keepOrderedListNumbers(node: MarkdownListNode, source: string): 
 
 const enabledProcessors = new WeakSet<object>();
 
-/**
- * Opts a processor in. User messages use it so the sent bubble shows the numbers the composer
- * showed and the agent received; agent replies and files keep CommonMark numbering.
- */
+/** Only user messages keep the numbering the composer showed and the agent received. */
 export function remarkEnableOrderedListNumbers(this: object): undefined {
   enabledProcessors.add(this);
 }

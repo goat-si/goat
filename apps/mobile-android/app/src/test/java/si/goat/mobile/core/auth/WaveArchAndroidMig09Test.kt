@@ -385,11 +385,18 @@ class WaveArchAndroidMig09Test {
         val paddedMgr = RustCloudAuthManagerAdapter.open(secretBridge, paddedSigner, FfiCloudAuthConfig(vaultNamespace = "goat.mobile.android.pad"))
         assertTrue(runCatching { paddedMgr.publicKeyThumbprint() }.exceptionOrNull() is FfiCloudAuthException.DpopFailed)
 
-        // P2 #3: Trailing empty fragment rejected; signed-out markRevoked keeps sessionMeta == null; goat2-native allowed.
+        // P1-1: Benign bare empty `#` and `/callback/` are accepted; non-empty `#frag` and `/callback/extra` are rejected; signed-out markRevoked keeps sessionMeta == null; goat2-native allowed.
         val validState = "0123456789abcdef01234567"
+        assertEquals("h1", mgr.verifyOAuthCallback("goat2://oauth/callback?state=$validState&handoff=h1#", "goat2://oauth/callback", validState).code())
+        assertEquals("h1", mgr.verifyOAuthCallback("goat2://oauth/callback/?state=$validState&handoff=h1", "goat2://oauth/callback", validState).code())
         assertTrue(
             runCatching {
-                mgr.verifyOAuthCallback("goat2://oauth/callback?state=$validState&handoff=h1#", "goat2://oauth/callback", validState)
+                mgr.verifyOAuthCallback("goat2://oauth/callback?state=$validState&handoff=h1#token=evil", "goat2://oauth/callback", validState)
+            }.exceptionOrNull() is FfiCloudAuthException.InvalidCallback,
+        )
+        assertTrue(
+            runCatching {
+                mgr.verifyOAuthCallback("goat2://oauth/callback/extra?state=$validState&handoff=h1", "goat2://oauth/callback", validState)
             }.exceptionOrNull() is FfiCloudAuthException.InvalidCallback,
         )
         assertEquals("h1", mgr.verifyOAuthCallback("goat2-native://oauth/callback?state=$validState&handoff=h1", "goat2-native://oauth/callback", validState).code())

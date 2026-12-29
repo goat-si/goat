@@ -1,4 +1,3 @@
-// One artifact's links as the Share control shows them: read when the control appears, and changed by the dialog.
 import type { ArtifactShareAction, ArtifactShareReview, ArtifactSharesValue } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
 import { readArtifactText, shareArtifact, type ArtifactAnswer, type ArtifactRef } from "../api.ts";
@@ -11,7 +10,6 @@ export interface ShareView {
   /** What a link to the reviewed version would show, with that version's own text; null while it is checked. */
   readonly review: { readonly value: ArtifactShareReview; readonly source: string } | null;
   readonly busy: boolean;
-  /** A refusal: its reason, and the host's words when it has some. */
   readonly problem: { readonly reason: string | null; readonly message: string } | null;
 }
 
@@ -47,7 +45,6 @@ export class ArtifactShareStore {
     return shareArtifact(this.client, this.artifact.artifactId, action);
   }
 
-  /** Reads what a link to `version` would show. */
   async review(version: number, problem: ShareView["problem"] = null): Promise<void> {
     const mine = ++this.reviews;
     this.set({ version, review: null, problem });
@@ -69,7 +66,6 @@ export class ArtifactShareStore {
     return null;
   }
 
-  /** Ends a link; answers whether it ended. */
   async end(snapshotId: string): Promise<boolean> {
     return (await this.change({ op: "revoke", snapshotId })).ok;
   }

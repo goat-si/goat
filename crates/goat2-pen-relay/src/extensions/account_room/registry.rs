@@ -1,8 +1,5 @@
-//! The account-room registry (`Server.acctRooms`, `accountroom.go:44-139,390-540`): rooms keyed by
-//! `(account id, room tag)`, their members, and each room's cache of the latest frame per publisher key.
-//!
-//! Locks: the registry lock, then a room's lock (Go's `acctMu`, then `rm.mu`); a member's state lock is taken
-//! alone or under a room lock, never the other way round. No lock is held across an await.
+//! Lock the registry before rooms and rooms before members. Never hold locks across await
+//! (`accountroom.go:44-139,390-540`). Each room caches the latest frame per publisher key.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,9 +16,7 @@ use crate::extensions::{EntitlementGate, Grant};
 
 /// `websocket.StatusGoingAway`: a join after [`AccountRooms::close`].
 pub(super) const CLOSE_GOING_AWAY: u16 = 1001;
-/// What each queued frame costs beyond its bytes (`itemOverhead`, `outq.go:255`). Go charges `cap` of its own copy,
-/// rounded up to the allocator's size class; Rust charges the frame's length. P3-A's queue port defines the same
-/// constant; the wiring PR keeps one.
+/// Add `itemOverhead` (`outq.go:255`) to frame length. Go rounds its copy up to an allocator size class.
 pub(super) const ITEM_OVERHEAD: usize = 128;
 
 pub(super) type SignPub = [u8; 32];
@@ -31,8 +26,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `acctRoomKey`: every room is scoped by account and tag, so a first joiner with a bogus tag cannot squat on or
-/// lock out the devices presenting the real roster-derived tag.
+/// The account and roster-derived tag prevent a bogus first join from locking out valid members.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct RoomKey {
     pub(super) account_id: String,
@@ -68,8 +62,7 @@ pub(super) struct Member {
     signal: watch::Sender<()>,
 }
 
-/// A member's outbound queue, read by its writer. Dropping it closes the queue and gives back the budget of every
-/// frame still in it (Go's `drainBudget`), on every exit path.
+/// Dropping the outbound queue refunds all remaining frames on every exit (`drainBudget`).
 pub(super) struct Queue {
     rx: mpsc::Receiver<OutMsg>,
     budget: Arc<dyn QueueBudget>,
@@ -128,8 +121,7 @@ impl Member {
         self.signal.subscribe()
     }
 
-    /// `acctPeer.send`: charge the budget, then queue the frame unless the member is closed or its queue is full;
-    /// a refused frame gives its charge back.
+    /// Refund the frame charge if the member has closed or the queue is full.
     pub(super) fn send(&self, msg: Message) -> bool {
         let cost = msg.len() + ITEM_OVERHEAD;
         if !self.budget.try_charge(cost) {
@@ -212,9 +204,7 @@ struct Registry {
     rooms: HashMap<RoomKey, Arc<Room>>,
 }
 
-/// Every account room of a relay (`Server.acctRooms` and `acctClosing`). The relay core keeps one, passes it to
-/// [`super::serve_account_room`], calls [`AccountRooms::kick`] from `RevokeEntitlement` and
-/// [`AccountRooms::close`] from `Close`.
+/// Relay-wide membership for [`super::serve_account_room`], revocation kicks and shutdown.
 #[derive(Default)]
 pub struct AccountRooms {
     inner: Mutex<Registry>,
@@ -233,8 +223,7 @@ impl AccountRooms {
         AccountRooms::default()
     }
 
-    /// `kickAccountRoomEntitlements`: close every member whose entitlement `matches` with 4403 and return how
-    /// many matched. `matches` runs under the registry and room locks: it must not call back into this registry.
+    /// Close matches with 4403 and return their count. The predicate holds registry and room locks. No reentry.
     pub fn kick<F: Fn(&dyn Grant) -> bool>(&self, matches: F) -> usize {
         let peers: Vec<Arc<Member>> = {
             let reg = lock(&self.inner);
@@ -309,10 +298,8 @@ impl AccountRooms {
         reg.rooms.get(&key).map_or(0, |room| f(&lock(&room.inner)))
     }
 
-    /// `joinAccountRoom`: add `member` to the room of `key`, creating it, and return the room with a copy of its
-    /// cached frames. Refused with 1001 while closing, 4429 when the room is full, and 4403 when the member's
-    /// entitlement is revoked now (so a revocation landing between verification and join cannot slip through).
-    /// Unlike Go, a refused join does not leave behind the empty room it created.
+    /// Join and copy cached frames. Refuse shutdown (1001), full rooms (4429) and revocations since verification
+    /// (4403). Unlike Go, remove newly created empty rooms on refusal.
     pub(super) fn join(
         &self,
         key: RoomKey,
@@ -353,8 +340,7 @@ impl AccountRooms {
         Ok((room, snapshots))
     }
 
-    /// `leaveAccountRoom`: remove `member` and the frames it published that are still the latest for their key;
-    /// remove the room when it is empty.
+    /// Remove the member and its latest frames, then discard an empty room.
     pub(super) fn leave(&self, room: &Arc<Room>, member: &Member) {
         let mut reg = lock(&self.inner);
         let empty = {
@@ -383,9 +369,8 @@ impl AccountRooms {
         }
     }
 
-    /// `broadcastAccountRoom`: shape the frame by the sender's quota (4429), cache it as the sender key's latest
-    /// (while the cache has room or already holds that key), charge `len * max(1, targets)` to the sender's meter
-    /// (4430), and queue it to every other member. A member that cannot take it is dropped.
+    /// Check quota (4429), cache if space or replacing, then charge `len * max(1, targets)` (4430). Queue to
+    /// other members and drop slow recipients.
     pub(super) fn broadcast(
         &self,
         room: &Room,

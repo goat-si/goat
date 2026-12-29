@@ -62,7 +62,6 @@ export function ProactiveWatchList({ settings, disabled, now, inputStyle, onActi
   const submit = async () => {
     if (disabled || added === null) return;
     const expiresAtMs = end === "" ? undefined : endOfDay(end);
-    // What was typed stays when it could not be saved.
     if (await onAction({ action: "add_watch", ...added, ...(expiresAtMs === undefined ? {} : { expiresAtMs }) })) {
       setDraft("");
       setEnd("");

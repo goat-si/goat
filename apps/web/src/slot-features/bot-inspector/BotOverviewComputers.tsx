@@ -242,7 +242,6 @@ export function BotOverviewComputers({ snapshot, unavailable, connection, onMana
   );
 }
 
-/** The Overview's Computers card on the live host: the shared fleet feed plus the connection the task list reads. */
 export function HostBotOverviewComputers({ onManageMachines }: { readonly onManageMachines: () => void }) {
   const feed = useFleetFeed();
   const connection = useHostSelector(

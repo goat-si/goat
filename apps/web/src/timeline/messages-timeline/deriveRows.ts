@@ -838,11 +838,8 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
 
 type TimelineTurnDiffSummary = MessagesTimelineRowsInput["turnDiffSummaries"][number];
 
-/**
- * A run that was stopped, failed or lost before it wrote any assistant text has no message to carry its changed-files
- * card, so the card goes under the row holding that run's last end entry ("Run interrupted", or its error in the work
- * log). Matched by item type and run: fork history rewrites the end rows' ids.
- */
+// When a run ends before any assistant text, attach its files to the last interruption or error row.
+// Match by run and item type because fork history rewrites row ids.
 function attachRunEndTurnDiffSummaries(
   rows: MessagesTimelineRow[],
   timelineEntries: ReadonlyArray<TimelineEntry>,

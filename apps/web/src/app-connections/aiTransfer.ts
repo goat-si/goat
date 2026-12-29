@@ -1,8 +1,6 @@
-// Where Google content goes when a bot answers, and which of the owner's rules applies (2026-12-23). The host decides
-// (googleAiTransfer in the connectors snapshot) and this window obeys. A personal plan may train on what it receives, so
-// the person confirms they turned that off. The free Gemini API is refused. API and company plans need a plain agreement,
-// and a model on this computer sends nothing out. Without a clear answer from the host the fuller question is asked.
-// This is the disclosure only. The host's own guard on Google data is separate.
+// The host enforces Google data transfers separately. Personal plans may train on content, so
+// confirm training is off when the host gives no clear policy. Block free Gemini API keys,
+// ask for consent on paid API and company plans, and keep local model data on this computer.
 import type { ModelSelection } from "@goat2/contracts-rs";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 
@@ -80,11 +78,8 @@ const at = (map: unknown, key: string | null | undefined): unknown =>
 
 const UNREADABLE: HostAiTransfer = { policy: "unknown", providerId: null, providerInstanceId: null, planTier: null, fingerprint: null, reason: null, canAttestPaidGeminiKey: false };
 
-/**
- * What the snapshot says for this bot, else for the provider it uses, else for this computer. The computer's answer is about
- * its own default AI, so it says nothing about a bot that uses another one. An answer that cannot be read, or is about
- * another AI, leaves nothing to agree to: the question shows and the host's part of it stays unanswered.
- */
+// Prefer the bot's policy, then its provider's. An unreadable override or a default for
+// another provider cannot establish consent.
 export function hostAiTransfer(snapshot: unknown, botId: string | null, instanceId: string | null = null): HostAiTransfer | null {
   if (snapshot === null || typeof snapshot !== "object") return null;
   const { googleAiTransfer, googleAiTransferPerBot, googleAiTransferPerProvider } = snapshot as Record<string, unknown>;
@@ -175,10 +170,7 @@ export function subscribeAgreement(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/**
- * Whether a connected Google app has to be confirmed again: another AI, account or plan answers now. When the host cannot
- * tell them apart every new connection asks, and nothing here could settle a repeated question.
- */
+/** Without a fingerprint, ask at sign-in because a stored agreement cannot identify the current AI. */
 export function needsNewAgreement(ai: AiTransfer, agreed: string | null): boolean {
   return ai.rule === "blocked" || (ai.rule !== "local" && ai.fingerprint !== null && ai.fingerprint !== agreed);
 }

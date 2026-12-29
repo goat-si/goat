@@ -26,10 +26,7 @@ import { type TimestampFormat } from "@goat2/contracts/settings";
 import type { TurnItemDetailSource } from "../../state/queries";
 import type { HandoffTimelineRun } from "./V2LifecycleRow";
 
-/**
- * Where an expanded row reads an item's detail and a command's output. The owner's rows read them
- * from the environment; the guest page reads them through its own routes.
- */
+/** Guests load details and command output through guest routes. Owners use the environment. */
 export interface TurnItemSource {
   readonly detail: TurnItemDetailSource;
   readonly commandOutput: (target: {
@@ -63,12 +60,8 @@ export interface TimelineRowSharedState {
   onImageExpand: (preview: ExpandedImagePreview) => void;
   displayThreadKey?: string;
   onOpenTurnDiff: OpenTurnDiff | undefined;
-  /**
-   * Draws a published HTML visual. Unset, the row loads it from the environment; the guest page
-   * loads it through its own route.
-   */
+  /** Guests supply their own route. Otherwise the environment serves published HTML. */
   renderHtmlRender: ((row: Extract<TimelineRow, { kind: "html-render" }>) => ReactNode) | undefined;
-  /** Unset, expanded rows read detail and command output from the environment. */
   turnItemSource: TurnItemSource | undefined;
   onOpenThread: (
     threadId: OrchestrationV2TurnItem["threadId"],
@@ -80,7 +73,6 @@ export interface TimelineRowSharedState {
     | ((input: {
         readonly sourceThreadId: ThreadId;
         readonly runId: RunId;
-        /** Where the destination menu opens. */
         readonly anchor?: { readonly x: number; readonly y: number };
       }) => Promise<void>)
     | undefined;

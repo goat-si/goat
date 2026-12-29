@@ -78,7 +78,6 @@ export interface RoutineRowCardProps {
   readonly onRunNow: (id: string) => Promise<RoutinesMutationResult<RoutineEntry>>;
   readonly onDelete: (id: string) => Promise<RoutinesMutationResult>;
   readonly onOpenThread?: (threadId: string) => void;
-  /** Bots the routine can belong to. */
   readonly bots?: readonly RoutineBotOption[];
   /** Moves the routine to another bot's chat, or to no bot (a new thread per run). */
   readonly onChangeBot?: (id: string, input: UpdateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
@@ -108,7 +107,6 @@ export interface RoutineRowCardProps {
     id: string,
     deliveryId: string,
   ) => Promise<RoutinesMutationResult<WebhookDeliveryRecord>>;
-  /** Optional single mount slot for routine pre-check configuration (`GateScriptSection`). */
   readonly preCheckSlot?: ReactNode;
 }
 

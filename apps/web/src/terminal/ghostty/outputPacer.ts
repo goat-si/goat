@@ -2,13 +2,10 @@ const NORMAL = 16 * 1024;
 const BURST = 256 * 1024;
 const BACKGROUND_MS = 200;
 const encoder = new TextEncoder();
+const EMPTY_CHUNK = new Uint8Array(0);
 
-/**
- * Returns a cut point in `[offset, limit]` that avoids splitting a UTF-8 multi-byte character
- * when more bytes follow in the same chunk. When `allowDefer` is true (bytes were already
- * buffered in this turn) and a valid UTF-8 sequence starts at `offset` and straddles `limit`,
- * returns `offset` so the whole character waits for the next frame's budget.
- */
+/** Keep UTF-8 characters whole within a chunk.
+ * If the first crosses the limit, defer it only after buffering earlier bytes this turn. */
 function utf8SafeCut(chunk: Uint8Array, offset: number, limit: number, allowDefer: boolean): number {
   if (limit >= chunk.byteLength) return chunk.byteLength;
   let cut = limit;
@@ -19,8 +16,6 @@ function utf8SafeCut(chunk: Uint8Array, offset: number, limit: number, allowDefe
     back += 1;
   }
   if (cut > offset) return cut;
-  // If we backed up to `offset` inside a valid (<= 3 continuation) UTF-8 character and we
-  // already emitted earlier bytes this turn, defer the whole character to the next turn.
   if (allowDefer && back > 0 && back < 4) return offset;
   return limit;
 }
@@ -140,7 +135,7 @@ export class OutputPacer {
       this.returningBytes = Math.max(0, this.returningBytes - written);
       this.offset = end;
       if (this.offset === chunk.byteLength) {
-        this.queue[this.head++] = new Uint8Array(0);
+        this.queue[this.head++] = EMPTY_CHUNK;
         this.offset = 0;
       }
     }

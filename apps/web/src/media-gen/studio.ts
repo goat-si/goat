@@ -69,7 +69,6 @@ function readOptionsMemory(): MediaStudioOptionsMemory {
 
 let optionsMemory: MediaStudioOptionsMemory = readOptionsMemory();
 
-/** The remembered options per mode (a mode switch brings its own back). */
 export function getMediaStudioOptionsMemory(): MediaStudioOptionsMemory {
   return optionsMemory;
 }

@@ -21,28 +21,22 @@ use crate::protocol::{
 pub struct SidecarCapabilities {
     /// Sidecar enforces `expectedForegroundBundle` atomically on-device before HID dispatch.
     pub foreground_binding: bool,
-    /// Sidecar enforces foreground, lock state, secure-screen, and privacy curtain checks
-    /// atomically on-device right before HID dispatch, allowing the host to skip a separate
-    /// pre-mutation `observe` roundtrip when a valid unlocked non-secure observation is cached.
+    /// Atomic foreground, lock, secure-screen and curtain checks before HID dispatch permit reuse
+    /// of valid unlocked, non-secure observations.
     pub dispatch_security_guard: bool,
     /// Sidecar accepts `motion` and `edge` directly on atomic `PhoneCommand::Swipe` RPCs.
     pub atomic_swipe_motion_edge: bool,
-    /// Sidecar atomically screens swipe trajectories against live secure elements on-device
-    /// right before dispatch.
+    /// Screen swipe paths against live secure elements atomically at dispatch.
     pub atomic_swipe_secure_screening: bool,
-    /// Sidecar atomically screens secondary sensitive surfaces (split-screen, Recents,
-    /// notification shade, secure overlays) on-device right before dispatch.
+    /// Atomically screen secondary windows, Recents, shade and overlays at dispatch.
     pub atomic_surface_leak_guard: bool,
-    /// Sidecar supports `observe { background: true }` without advancing or evicting its
-    /// interactive snapshot ring.
+    /// Background observations leave the interactive snapshot ring intact.
     pub background_observe: bool,
     /// Sidecar supports the atomic `tap_point` RPC (`capabilities.tapPoint`).
     pub tap_point: bool,
-    /// Sidecar supports the lightweight `probe_foreground` RPC without a full AX dump
-    /// (`capabilities.probeForeground`).
+    /// `capabilities.probeForeground` enables probing without a full AX dump.
     pub probe_foreground: bool,
-    /// Sidecar dispatches modifier key chords (such as `cmd+v`) natively as HID key chords on iOS
-    /// Simulator instead of falling back to literal text paste (`capabilities.keyChords`, #6589).
+    /// Native Simulator HID chords instead of literal paste (`capabilities.keyChords`, #6589).
     pub key_chords: bool,
 }
 
@@ -69,8 +63,7 @@ fn fill_secret_mode_str(mode: FillSecretMode) -> &'static str {
 }
 
 impl SidecarTransport {
-    /// Phase 1: validates device readiness, snapshot, control epoch, foreground app, and optional
-    /// target ref BEFORE the host resolves any `SecretRef`.
+    /// Verify readiness, snapshot, epoch, foreground and optional ref before secret resolution.
     pub async fn prepare_fill_secret(
         &self,
         target: &CommandTarget,
@@ -127,8 +120,7 @@ impl SidecarTransport {
         })
     }
 
-    /// Phase 2: delivers resolved secret text to the prepared token over the local `0600` UDS
-    /// socket. Never logs `text`.
+    /// Send text for the prepared token only over local 0600 UDS. Never log it.
     pub async fn commit_fill_secret(
         &self,
         target: &CommandTarget,
@@ -167,8 +159,7 @@ impl SidecarTransport {
             .map_err(|e| PhoneError::Transport(format!("invalid commit_fill_secret receipt: {e}")))
     }
 
-    /// Sends one `act` RPC with optional `expectedForegroundBundle` so the sidecar enforces
-    /// foreground binding atomically on-device right at dispatch time (`P1-3`).
+    /// Bind `act` atomically to `expectedForegroundBundle` when supplied (P1-3).
     pub async fn act_with_foreground(
         &self,
         target: &CommandTarget,
@@ -251,8 +242,7 @@ impl SidecarTransport {
             .map_err(|e| PhoneError::Transport(format!("invalid batch receipt: {e}")))
     }
 
-    /// Sends one `live_input` event with optional `expectedForegroundBundle` so the sidecar
-    /// enforces Tier-A foreground binding atomically per event/gesture on-device (`P1-3`).
+    /// Bind each `live_input` atomically to `expectedForegroundBundle` if supplied (P1-3).
     pub async fn live_input_with_foreground(
         &self,
         device_id: &str,
@@ -303,8 +293,7 @@ impl SidecarTransport {
         }
     }
 
-    /// Probes the sidecar's `status` endpoint (falling back to `ping`) and returns both the
-    /// advertised capabilities and the exact peer socket identity that answered the probe.
+    /// Return `status` capabilities and responding peer identity, falling back to `ping`.
     pub(crate) async fn probe_capabilities_with_identity(
         &self,
     ) -> Result<(SidecarCapabilities, super::uds::UdsPeerIdentity), PhoneError> {
@@ -392,21 +381,17 @@ impl SidecarTransport {
         ))
     }
 
-    /// Probes the sidecar's `status` endpoint for advertised capability flags
-    /// (`capabilities.foregroundBinding`, `capabilities.dispatchSecurityGuard`,
-    /// `capabilities.atomicSwipeMotionEdge`, `capabilities.backgroundObserve`).
+    /// Probe advertised sidecar capabilities via `status`.
     pub async fn probe_capabilities(&self) -> Result<SidecarCapabilities, PhoneError> {
         Ok(self.probe_capabilities_with_identity().await?.0)
     }
 
-    /// Probes the sidecar's `status` endpoint for explicit `capabilities.foregroundBinding: true`
-    /// support so the host knows whether on-device `expectedForegroundBundle` enforcement is active.
+    /// Require explicit `capabilities.foregroundBinding: true` for dispatch binding.
     pub async fn supports_foreground_binding(&self) -> Result<bool, PhoneError> {
         Ok(self.probe_capabilities().await?.foreground_binding)
     }
 
-    /// Lightweight `probe_foreground` RPC returning foreground bundle, lock state, secure-screen,
-    /// and privacy curtain flags plus the raw wire payload without walking the full AX tree.
+    /// Probe foreground, lock, secure and curtain flags plus raw payload without full AX.
     pub(crate) async fn probe_foreground_with_identity(
         &self,
         device_id: &str,

@@ -1,7 +1,4 @@
-// The Terminals workspace's sidebar (lane T2, cmux/Herdr-style): search, the + New terminal keycap with its machine and
-// folder picker, status pills (All, Needs you, Working, Idle) and the terminals grouped by machine, needs-you first.
-// Every row is two strict lines (ROW-TRUNCATE-01): status mark + title, then folder · program state or exit. A row
-// opens its terminal in the stage; double-click or F2 renames it (a sticky title, as the pane header's rename).
+// Keep each row to two lines under ROW-TRUNCATE-01.
 import "../i18n/groups/terminals.ts";
 import { useState, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";

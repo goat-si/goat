@@ -1,7 +1,4 @@
 import { useLatestRef } from "../lib/useLatest.ts";
-// Dedicated Settings > Computer use page:
-// Wires HostSettings computer-use & cursor options, ComputerUsePermissions helper readiness,
-// macOS permission setup guidance, and per-thread Allowed Apps management.
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { ThreadId } from "@goat2/contracts-rs";
 import { writeClipboardText } from "../bot-home/useCopyFeedback.ts";
@@ -320,8 +317,7 @@ export function ComputerUseSettingsMain({
           setLiveSettings((prev) => (prev ? { ...prev, computerUseEnabled: next } : prev));
           if (!next && !isRemoteScopeRef.current) finalScreenshots.clear();
           setPendingEnabled(null);
-          // Turning it on with a grant or the driver still missing opens the setup checklist;
-          // when everything is ready the switch simply turns on.
+          // A missing grant or driver opens the setup checklist when the user turns on computer use.
           const current = permissionsRef.current;
           if (next && current !== null && current.state !== "ready") setSetupOpen(true);
           if ((!isRemoteScopeRef.current && permissionsCapabilityRef.current === true) || remoteTarget) {

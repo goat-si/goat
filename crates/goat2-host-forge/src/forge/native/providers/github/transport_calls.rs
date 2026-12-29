@@ -3,11 +3,9 @@
 use super::*;
 
 impl Ctx {
-    /// Requests the helper started together (`Promise.all` over provider calls that each make
-    /// their own first request): admit all of them now, before any is sent, so a rate limit on
-    /// one never holds the others. Hand each ticket to its call with [Ctx::with_ticket] and run the
-    /// calls in the helper's recorded order; a held ticket fails its call's first request with the
-    /// helper's `held` refusal without sending it.
+    /// Admit siblings before sending any request, matching `Promise.all` so one rate limit
+    /// cannot block peers. Use [Ctx::with_ticket] in recorded order. A held ticket refuses its
+    /// first request without sending.
     pub fn admit_together(&self, admissions: &[Admission]) -> Vec<Ticket> {
         admissions
             .iter()
@@ -44,8 +42,7 @@ impl Ctx {
         }
     }
 
-    /// The same call context run as v1 runs `Effect.provideService(Interactive, true)`: every
-    /// request it makes, follow-up pages included, may spend the 10% quota reserve.
+    /// As in v1 `Interactive`, every page may spend the 10% reserve.
     pub fn interactive(&self) -> Ctx {
         Ctx {
             host: self.host.clone(),
@@ -64,9 +61,8 @@ impl Ctx {
         }
     }
 
-    /// `fetchLogLocation`: GET an API route with the pinned token and the redirect answered, not
-    /// followed: `(status, Location of a 302)`. Like the helper's direct `fetch` it bypasses the
-    /// request policy (no admission, no spend) and has its own 15 s deadline.
+    /// `fetchLogLocation` uses the pinned token to read a 302 Location without following it.
+    /// This direct GET bypasses admission and spend and has a 15s deadline.
     pub async fn log_location(&self, route: &str) -> Result<(u16, Option<String>), GhError> {
         if self.shared.socket_configured().await {
             return Err(GhError::SocketUnsupported);
@@ -88,9 +84,8 @@ impl Ctx {
         Ok((response.status(), location))
     }
 
-    /// The helper's `storage` fetch: one unauthenticated GET of a signed storage URL, never
-    /// redirected, 15 s deadline, answer cut at `max_bytes` (`truncated` set). Only http(s) URLs
-    /// without credentials are accepted; the caller decides which hosts are allowed.
+    /// Fetch a signed HTTP(S) URL once in 15s without auth, embedded credentials or redirects.
+    /// The caller restricts hosts. Report truncation at `max_bytes`.
     pub async fn storage_get(
         &self,
         url: &str,
@@ -104,9 +99,7 @@ impl Ctx {
             return Err(GhError::Request);
         }
         let origin = parsed.origin().ascii_serialization();
-        // The client stops reading one byte past the caller's limit (it streams the body against
-        // max_body_bytes), so an oversized answer is reported as truncated, like the helper's
-        // reader that cancels at the limit, never read whole first.
+        // Stream up to the limit and detect overflow without buffering the full body.
         let config = ForgeHttpConfig {
             timeout: Duration::from_secs(15),
             read_retries: 0,
@@ -116,8 +109,7 @@ impl Ctx {
         let client = ForgeHttpClient::new(&origin, config).map_err(|_| GhError::Request)?;
         let response = match client.send(ForgeRequest::get(parsed)).await {
             Ok(response) => response,
-            // Only a successful answer streams far enough to pass the limit in practice; the
-            // helper also checks `ok` before reading, so an over-limit body is a 200 here.
+            // Assume only successful bodies exceed the cap, as the helper checked `ok` first.
             Err(ForgeHttpError::BodyTooLarge) => return Ok((200, Vec::new(), true)),
             Err(_) => return Err(GhError::Request),
         };
@@ -246,10 +238,8 @@ impl Ctx {
         self.graphql_admitted(input, key, None).await
     }
 
-    /// GraphQL operations the helper started together (`Promise.all`): every one passes admission
-    /// before any is sent, as the helper admitted them before any answer arrived, so a rate limit
-    /// on the first never holds the others. They are then sent one after another in the given
-    /// order, which keeps the upstream order deterministic. Answers come back in the same order.
+    /// Admit all `Promise.all` siblings before any reply can rate-limit the rest. Send
+    /// sequentially and return results in input order.
     pub async fn graphql_all(&self, inputs: Vec<Graphql>) -> Vec<Result<Value, GhError>> {
         let mut ticket = self
             .ticket

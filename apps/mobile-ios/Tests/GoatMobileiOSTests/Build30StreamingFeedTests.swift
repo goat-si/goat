@@ -61,8 +61,10 @@ final class Build30StreamingFeedTests: XCTestCase {
         return rows
     }
 
-    var feed: UIScrollView? {
-        screen?.window.rootViewController.map { Self.all(UIScrollView.self, in: $0.view) }?
+    var feed: UIScrollView? { Self.feedScrollView(in: screen?.window.rootViewController?.view) }
+
+    static func feedScrollView(in root: UIView?) -> UIScrollView? {
+        root.map { all(UIScrollView.self, in: $0) }?
             .filter { !($0 is UITextView) && $0.bounds.width > 300 && $0.bounds.height > 200 }
             .max { $0.contentSize.height < $1.contentSize.height }
     }
@@ -108,17 +110,22 @@ final class Build30StreamingFeedTests: XCTestCase {
         return text
     }
 
-    private func chat() async throws -> (model: GoatBotFullViewModel, watch: FrameWatch) {
+    static func chatModel(rows: Int) async -> GoatBotFullViewModel {
         let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
         model.briefing = nil
         model.approvals = []
-        model.replaceRows((0..<40).map { index in
+        model.replaceRows((0..<rows).map { index in
             GoatBotChatRow(
                 id: "r\(index)", kind: index.isMultiple(of: 2) ? .user : .bot,
                 text: index.isMultiple(of: 2) ? "Question \(index)" : String(repeating: "More words about it. ", count: (index * 7) % 40 + 4),
                 createdAt: GoatBotFullFixtures.referenceDate.addingTimeInterval(Double(index) * 60)
             )
         })
+        return model
+    }
+
+    private func chat() async throws -> (model: GoatBotFullViewModel, watch: FrameWatch) {
+        let model = await Self.chatModel(rows: 40)
         return (model, try await watch(GoatBotChatView(viewModel: model)))
     }
 
@@ -339,10 +346,7 @@ final class Build30StreamingFeedTests: XCTestCase {
             }
             lines.append(["v": 1, "seq": 41, "type": "run.started", "runId": "live", "at": "2026-12-22T01:00:00Z"])
             let log = PagedLog(lines)
-            host.bridge.inner.rpcStructuredResponder = { log.answer($0, $1) }
-            let model = host.screen()
-            await model.load()
-            await model.waitForLiveRefreshIdle()
+            let model = await host.loadedScreen(log: log)
             let watch = try await watch(Thread(viewModel: model))
             var offset = 0
             func grow(_ text: String) async throws {
@@ -372,10 +376,7 @@ final class Build30StreamingFeedTests: XCTestCase {
         var lines = (1...40).map { SlowNetHost.message($0, "Message \($0)", user: !$0.isMultiple(of: 2)) }
         lines.append(["v": 1, "seq": 41, "type": "run.started", "runId": "live", "at": at])
         let log = PagedLog(lines)
-        host.bridge.inner.rpcStructuredResponder = { log.answer($0, $1) }
-        let model = host.screen()
-        await model.load()
-        await model.waitForLiveRefreshIdle()
+        let model = await host.loadedScreen(log: log)
         let watch = try await watch(Thread(viewModel: model))
         for seq in 42...221 {
             log.append([["v": 1, "seq": seq, "type": "item.completed", "runId": "live", "at": at, "item": [

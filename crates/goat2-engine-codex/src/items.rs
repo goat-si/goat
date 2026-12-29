@@ -86,11 +86,8 @@ pub const SUMMARY_MAX_CHARS: usize = 200;
 /// Most entries a stored tool item keeps in a list (changed files, search patterns).
 pub const MAX_SUMMARY_ENTRIES: usize = 50;
 
-/// A tool call is stored as name, summary and engine locator only (docs/lanes/PART1.md fixed
-/// decisions; goat2-contracts ItemCompleted): every string that describes a call is cut to its
-/// first non-empty line and at most [SUMMARY_MAX_CHARS] characters, the last being "…" when
-/// anything was dropped. The full text stays in Codex's own record, reachable through the
-/// locator.
+/// Limit summaries to one nonempty line of [SUMMARY_MAX_CHARS] characters including the truncation
+/// ellipsis. The locator preserves access to full detail.
 pub fn summary_line(text: &str) -> String {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let Some(first) = lines.next() else {
@@ -145,13 +142,8 @@ fn command_actions(actions: &[Value]) -> Vec<CommandAction> {
     mapped
 }
 
-// v1: apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:318-348, except the input:
-// GOAT 2 keeps a tool call as name, summary and engine locator (docs/lanes/PART1.md fixed
-// decisions; goat2-contracts ItemCompleted). Arguments and prompts stay in Codex's own record,
-// reachable through the locator, and are never stored; the one exception is the target a
-// goat_call names ([goat_call_target]). The finished call carries its output ([kept_json]) and
-// its compact metadata (`output_meta`, v1 compactDynamicToolOutput): the host writes the output
-// to the thread's blobs and keeps the metadata in the log (owner data rule 2026-12-01).
+// Keep prompts and arguments in Codex, except the dispatch target ([goat_call_target]). The host
+// stores completed output ([kept_json]) in blobs and compact metadata in the log.
 fn dynamic(name: String, summary: Option<String>, completed: bool) -> TurnItemBody {
     tool_call(name, Value::Null, summary, None, None, completed)
 }
@@ -174,14 +166,10 @@ fn tool_call(
     }
 }
 
-/// Most output a finished tool item carries: [goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES]
-/// (64 MiB), the store's read bound, counted in UTF-8 bytes of a
-/// command's text, or of every string and key of a tool's JSON. Up to it the output goes to the
-/// store whole: the store reads all of it through the secret rules and then makes the one visible
-/// cut at 256 KiB (a command keeps its end, v1 CommandOutputHub.ts persistedCommandOutput :85-101;
-/// a tool its start, v1 WireProjection.ts truncateDetail :45). Over it the output is omitted, never
-/// cut: a cut piece could start inside a secret whose context the rules then cannot see (lane E,
-/// slice 1 round 2).
+/// Count UTF-8 bytes including JSON keys against
+/// [goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES]. Omit oversized output entirely.
+/// Pre-cutting could hide a secret's context from the store's redactor. Only after redaction does
+/// the store retain the command tail or tool prefix.
 pub const OUTPUT_KEEP_BYTES: usize = goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES;
 
 /// A command's output as the finished item carries it: whole up to [OUTPUT_KEEP_BYTES], else none.
@@ -206,17 +194,10 @@ fn json_text_bytes(value: &Value) -> usize {
     }
 }
 
-/// The GOAT tool a goat_call to GOAT's own server ran, as `path`: v1's fold of the call's
-/// spellings (packages/contracts/src/agentSurface/callArguments.ts:11-13,58-99: `path`, `name`,
-/// `tool`, or `resource` with `verb`). Every spelling present must name the same string target and
-/// the argument spellings (`args`, `arguments`, `input`) must agree, else the server refused the call
-/// and nothing is kept; v1 also counts two spellings that resolve to the same surface entry as
-/// agreeing, which needs the surface registry, so here they must be equal as written. Kept only as
-/// a one-line string of at most [SUMMARY_MAX_CHARS] characters; the client resolves it as v1's
-/// goatCallTarget does to label the row and find an html-render page. The call's args are never
-/// kept (the expanded view reads them back from Codex through read_item). Nested `surface.call`
-/// and `goat_call` dispatchers are folded at each level before their arguments are discarded;
-/// an unresolved dispatcher keeps no target, so screen classification remains fail-closed.
+/// Resolve nested dispatchers before discarding arguments. Target aliases must match literally and
+/// argument spellings must agree (callArguments.ts:11-13,58-99). Without the surface registry we
+/// cannot equate aliases. Keep only a one-line target within [SUMMARY_MAX_CHARS]. An unresolved
+/// dispatcher must not classify as a screen call.
 fn goat_call_target(server: &str, tool: &str, arguments: &Value) -> Value {
     let is_goat_server = matches!(
         server,
@@ -248,10 +229,8 @@ pub fn completed_item(item: &ThreadItem, ctx: &ItemContext<'_>) -> Option<TurnIt
     project(item, ctx, true)
 }
 
-/// Project the engine's full record for an explicit detail read: the whole command line, a
-/// tool's arguments, the change set as a patch and the output also past [OUTPUT_KEEP_BYTES]. The
-/// regular event projection carries the output only within that bound (the host keeps it in the
-/// thread's blobs); the rest never enters the thread log.
+/// Explicit detail reads include arguments, patches and output beyond [OUTPUT_KEEP_BYTES]. Keep
+/// these details out of the thread log.
 pub fn read_item(
     item: &ThreadItem,
     raw: &Value,
@@ -274,9 +253,8 @@ pub fn read_item(
                     *output = Some(text.clone());
                     *output_omitted = None;
                 }
-                // On detail re-read (`read_item`), only an explicit empty string confirms empty
-                // output; null/absent preserves `output_omitted` so a previously omitted or
-                // truncated command is never misreported as empty (#5532).
+                // On reread, only an explicit empty string confirms no output. Missing or null
+                // values preserve output_omitted.
                 _ => {
                     *output = None;
                     *output_omitted = Some(true);
@@ -422,10 +400,8 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
                 (None, None)
             } else {
                 match aggregated_output.as_deref() {
-                    // Codex sends null / omits aggregatedOutput (or sends "") when a command
-                    // produced no output; keep an explicit empty string so empty output renders as
-                    // "No output." rather than "output was not kept" (#5532). Only outputs over
-                    // OUTPUT_KEEP_BYTES are genuinely omitted.
+                    // At completion, normalize absent or null output to empty. Reserve omission for
+                    // oversized output.
                     None | Some("") => (Some(String::new()), None),
                     Some(text) => match kept_text(text) {
                         Some(kept) => (Some(kept), None),

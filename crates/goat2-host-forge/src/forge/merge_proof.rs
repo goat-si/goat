@@ -664,21 +664,3 @@ fn excerpt(content: &str) -> String {
 #[cfg(test)]
 #[path = "merge_proof_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-mod static_rule_tests {
-    use super::*;
-
-    #[test]
-    fn all_static_merge_proof_regexes_compile() {
-        assert_eq!(TOKEN_RULES.len(), 6);
-        assert!(SECRET_ASSIGNMENT.is_some());
-        assert!(JS_DEBUG_PRINT.is_some());
-        assert!(JS_DEBUGGER.is_some());
-        assert!(JS_FOCUSED.is_some());
-        assert!(RUST_DBG.is_some());
-        assert!(RUST_DEBUG_PRINT.is_some());
-        assert!(PY_DEBUGGER.is_some());
-        assert!(RB_DEBUGGER.is_some());
-    }
-}

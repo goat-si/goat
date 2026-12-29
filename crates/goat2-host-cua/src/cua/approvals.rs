@@ -1,18 +1,10 @@
-//! The app approval card's answers (PRD browser.md: "Allow once / Always allow / Deny,
-//! Requested by"), per thread and app, before any of the thread's input reaches that app.
-//!
-//! Defaults (lead's decision, owner may change; docs/parity/computer-use-approvals.md):
-//! - Allow once: this app for this thread until the current run ends.
-//! - Always allow: this app for this thread across runs and host restarts ([AppApprovals::snapshot]),
-//!   until revoked or the thread is deleted.
-//! - Deny: refused for this thread until the current run ends; the next run may ask again.
-//!
-//! This run's answer outranks Always allow, so a Deny holds even for an always-allowed app.
-//! Always allow is inherited only by runs a person started (owner 2026-12-01): a bot-, schedule-
-//! or agent-started run asks the person on every run ([AppApprovals::verdict_in_run]).
-//! Apps compare by the driver's key ([app_key]); an app the capability manifest never lets the
-//! driver touch (GOAT itself, credential stores, System Settings) is [AppVerdict::Excluded] and can
-//! never be approved.
+//! Per-thread app approvals apply before input reaches the app
+//! (docs/parity/computer-use-approvals.md).
+//! Allow once and Deny last for the current run and override Always allow. Always allow survives
+//! restarts via [AppApprovals::snapshot] until revocation or thread deletion. Only person-started
+//! runs inherit it. Bot, scheduled and agent runs ask each time ([AppApprovals::verdict_in_run]).
+//! Apps match by driver [app_key]. Manifest exclusions such as GOAT, credential stores and System
+//! Settings are [AppVerdict::Excluded] and cannot be approved.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -95,8 +87,7 @@ impl AppApprovals {
         self.verdict_in_run(thread, run, app, true)
     }
 
-    /// The verdict for `run`; `person_started` says whether a person started it, the only
-    /// runs that inherit the thread's Always allow.
+    /// Only person-started runs inherit the thread's Always allow.
     pub fn verdict_in_run(
         &self,
         thread: &ThreadId,
@@ -172,9 +163,8 @@ impl AppApprovals {
             .retain(|(t, _, a), answer| t != thread || a != &key || *answer == AppAnswer::Deny);
     }
 
-    /// Fail-closed cache reset (e.g. if the desk's pending revocation queue overflowed): drop all
-    /// cached Always allow and Allow once entries so every subsequent check consults the durable
-    /// log, while preserving any active-run Deny.
+    /// Drop both kinds of cached allow on revocation queue overflow so checks consult the durable
+    /// log. Preserve active denials.
     pub fn drop_cached_allows(&mut self) {
         self.always.clear();
         self.this_run.retain(|_, answer| *answer == AppAnswer::Deny);

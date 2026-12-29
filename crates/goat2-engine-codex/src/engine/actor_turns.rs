@@ -86,10 +86,8 @@ impl Actor {
         }
     }
 
-    /// Ends a run held for its goal's next turn, with `outcome` or the outcome its last turn
-    /// ended with (v1 settleGoalHold, CodexAdapterV2.ts:5632-5645).
-    /// Cancel any accepted steers that never received a `userMessage` completion echo before
-    /// the turn ended, matching Claude and Pi so unconfirmed steers are never silently dropped.
+    /// Settle the goal hold with the supplied or last outcome. Cancel accepted steers lacking a
+    /// userMessage completion echo so no unconfirmed input disappears.
     pub(super) fn cancel_unread_steers(
         &mut self,
         host_turn: &str,
@@ -135,10 +133,8 @@ impl Actor {
         self.settle_hold(None);
     }
 
-    /// v1 CodexTurnStartGuard.ts:163-213: the start's input goes into the running turn GOAT did
-    /// not start as a steer; the run adopts that turn once Codex takes it. turn/steer has no
-    /// settings or context fields, so the adopted turn keeps its own model, effort, permissions
-    /// and instructions (v1: "the adopted turn keeps its own").
+    /// Adopt the running turn only after Codex accepts the steer. It retains its model, effort,
+    /// permissions and instructions (CodexTurnStartGuard.ts:163-213).
     pub(super) fn send_adopting_steer(&mut self, turn: String) {
         self.clear_start_hold();
         let Some(dispatch) = self.dispatch.as_mut() else {
@@ -153,7 +149,7 @@ impl Actor {
             client_id.as_deref(),
         );
         dispatch.phase = DispatchPhase::Adopting { turn };
-        // P0-01.8: the start's input (with any turn memory) goes out here: gated like turn/start.
+        // An adopting steer can carry memory and needs the same permit as turn/start.
         let gate = dispatch.gate.clone();
         let conn = self.conn.clone();
         let internal = self.internal.clone();
@@ -260,8 +256,8 @@ impl Actor {
                         .await;
                 }
             },
-            // P0-01.8: the gate refused the steer's write; nothing reached Codex. The host decides
-            // what to send again; a stop that came meanwhile stops the turn Codex runs, as below.
+            // Nothing reached Codex. The host owns retry, but a concurrent stop still applies to the
+            // running turn.
             Err(CallError::SendRefused) => {
                 let stopped = self.interrupt_pending;
                 self.finish_dispatch(TurnStartResult::Declined {
@@ -279,9 +275,8 @@ impl Actor {
             // here, CodexTurnStartGuard.ts:196-205). Nothing reached Codex.
             Err(CallError::Rpc(error)) => {
                 if std::mem::take(&mut self.interrupt_pending) {
-                    // Stopped while the steer was out: start nothing, and stop the turn Codex
-                    // runs, judged after the frames held meanwhile and the refusal's own naming of
-                    // it (review r2 P1), with the goal paused first when it is active.
+                    // If Stop raced the steer, use buffered frames and the refusal to identify the
+                    // running turn. Pause any active goal before stopping it.
                     self.stop_deadline = None;
                     self.finish_dispatch(TurnStartResult::Declined {
                         reason: "GOAT stopped this before it was sent to Codex".into(),
@@ -371,10 +366,8 @@ impl Actor {
         }
         let turn = request.turn_id().map(str::to_string);
         let owned_turn = self.owned.as_ref().map(|o| o.turn_id.clone());
-        // v1 approvalOwnerCodexTurn (CodexAdapterV2.ts:485-498, 3590): a native subagent's request
-        // belongs to the GOAT turn its work runs under, which v1 reparents to the parent thread's
-        // active turn (CodexSubagents.reparent). With no GOAT turn running it is a session-level
-        // request (EngineEvent::SessionRequestOpened), so the host still shows it.
+        // Reparent subagent requests to the active GOAT turn. Without one, surface a session request
+        // instead (CodexAdapterV2.ts:485-498).
         let subagent_thread = (request.thread_id() != self.codex_thread
             && self.subagents.is_known(request.thread_id()))
         .then(|| request.thread_id().to_string());

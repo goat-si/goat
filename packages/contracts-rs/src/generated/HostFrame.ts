@@ -56,8 +56,10 @@ import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
 import type { MeshHello } from "./MeshHello.ts";
 import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
 import type { NotificationDismissReason } from "./NotificationDismissReason.ts";
+import type { PendingPhoneSignKeyBind } from "./PendingPhoneSignKeyBind.ts";
 import type { PermissionGuidePermission } from "./PermissionGuidePermission.ts";
 import type { PermissionGuideTarget } from "./PermissionGuideTarget.ts";
+import type { PhoneAccountAdmitRequest } from "./PhoneAccountAdmitRequest.ts";
 import type { PhoneAlertDetail } from "./PhoneAlertDetail.ts";
 import type { PhoneAlertKind } from "./PhoneAlertKind.ts";
 import type { PhoneCapacity } from "./PhoneCapacity.ts";
@@ -729,6 +731,24 @@ codeJoins?: Array<CodeJoinRequest>,
  * Local desktop UI only (stripped for non-local/phone subscribers). Omitted when none.
  */
 accountJoinApprovals?: Array<AccountJoinApprovalRequest>,
+/**
+ * True when this host pushes pending phone account-admit requests over `host_status`
+ * (local desktop UI only; stripped for phones). Lets the UI eliminate 3s blind HTTP polling.
+ */
+phoneAccountAdmitsPush?: boolean,
+/**
+ * Pending phone account-admit requests (local desktop UI only; omitted when empty).
+ */
+phoneAccountAdmits?: Array<PhoneAccountAdmitRequest>,
+/**
+ * True when this host pushes pending phone sign-key bind confirmations over `host_status`
+ * (local desktop UI only; stripped for phones). Lets the UI eliminate 3s blind HTTP polling.
+ */
+phoneSignKeyBindsPush?: boolean,
+/**
+ * Pending phone approval signing-key confirmations (local desktop UI only; omitted when empty).
+ */
+phoneSignKeyBinds?: Array<PendingPhoneSignKeyBind>,
 /**
  * True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
  * work when they narrow). The bot Tools editor shows only then: an older host drops the

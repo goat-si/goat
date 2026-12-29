@@ -1,10 +1,6 @@
-//! Invite tokens and their relay rules: `pen/internal/mesh/join.go` (`Token`, `ParseToken`, `ValidRelayList`,
-//! `relayScheme`, `loopback`) and `pen/internal/wire/wire.go:127-152` (`RelayOrigin`), on top of the Go `net/url`
-//! port in [`super::gourl`]. Every refusal prints Go's `err.Error()` text.
-//!
-//! The relay rules work on bytes, as Go strings do: a host that is not UTF-8 lowercases to U+FFFD per bad byte, as Go's
-//! `strings.ToLower` does. One difference stays: an [`InviteToken`] holds its relays as Rust strings, so a token Go
-//! accepts with relay bytes that are not UTF-8 is refused with [`TokenError::RelayNotUtf8`] after every Go rule passed.
+//! Go invite and relay checks (`pen/internal/mesh/join.go`, `pen/internal/wire/wire.go:127-152`)
+//! use [`super::gourl`] and preserve Go errors. Lowercasing maps each invalid UTF-8 byte to U+FFFD.
+//! After Go's checks, [`InviteToken::parse`] rejects non-UTF-8 relays with [`TokenError::RelayNotUtf8`].
 
 use super::gourl::{self, UrlError};
 use crate::control::go_quote;
@@ -22,9 +18,8 @@ pub const MAX_TOKEN_RELAYS: usize = 8;
 /// `mesh.MaxTokenRelayLen` (join.go:33).
 pub const MAX_TOKEN_RELAY_LEN: usize = 256;
 
-/// Go's `base64.RawURLEncoding` as `ident.B64` decodes (pen/internal/ident/ident.go:21): no padding, and the
-/// non-strict decoder accepts nonzero trailing bits. Go also skips CR and LF anywhere; [`decode_go_raw_url`] strips
-/// them first.
+/// Go's unpadded `ident.B64` (pen/internal/ident/ident.go:21) accepts nonzero trailing bits.
+/// [`decode_go_raw_url`] strips CR and LF anywhere.
 const GO_RAW_URL: GeneralPurpose = GeneralPurpose::new(
     &URL_SAFE,
     GeneralPurposeConfig::new()
@@ -33,8 +28,7 @@ const GO_RAW_URL: GeneralPurpose = GeneralPurpose::new(
         .with_decode_padding_mode(DecodePaddingMode::RequireNone),
 );
 
-/// Decodes like Go's non-strict `base64.RawURLEncoding.DecodeString`: CR and LF are skipped wherever they are. The
-/// input is a token, so the stripped copy and the result are wiped when dropped, on success and on refusal.
+/// Skip CR/LF as Go does and wipe stripped input and output on drop, including on failure.
 pub fn decode_go_raw_url(s: &str) -> Option<Zeroizing<Vec<u8>>> {
     let cleaned: Zeroizing<Vec<u8>> =
         Zeroizing::new(s.bytes().filter(|&b| b != b'\r' && b != b'\n').collect());
@@ -47,8 +41,7 @@ pub fn decode_go_raw_url(s: &str) -> Option<Zeroizing<Vec<u8>>> {
     Some(out)
 }
 
-/// Appends Go's `base64.RawURLEncoding.EncodeToString(b)` to `out`: 4 characters per 3 bytes, the last group cut
-/// to 2 or 3 characters, no padding.
+/// Append unpadded Go `base64.RawURLEncoding` to `out`.
 fn push_raw_url(b: &[u8], out: &mut String) {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     for group in b.chunks(3) {
@@ -99,8 +92,7 @@ pub fn go_to_lower(s: &str) -> String {
     s.chars().map(go_simple_lower).collect()
 }
 
-/// Go's `strings.ToLower` on any bytes: [`go_to_lower`] on the valid runes, and U+FFFD for each byte that is not
-/// part of one (`strings.Map` decodes each such byte as `utf8.RuneError` of width 1 and writes the mapped rune).
+/// Apply [`go_to_lower`] per valid rune and emit U+FFFD per invalid byte, like Go's `strings.ToLower`.
 pub fn go_to_lower_bytes(s: &[u8]) -> String {
     let mut out = String::with_capacity(s.len());
     for chunk in s.utf8_chunks() {
@@ -110,14 +102,12 @@ pub fn go_to_lower_bytes(s: &[u8]) -> String {
     out
 }
 
-/// Go's `unicode.ToLower` of the toolchain that builds goat2-pen (Go 1.26.0, Unicode 15.0.0): the pinned table in
-/// [`super::golower`].
+/// Pinned Go 1.26.0 `unicode.ToLower` table (Unicode 15.0.0, [`super::golower`]).
 pub fn go_simple_lower(c: char) -> char {
     super::golower::go_simple_lower(c)
 }
 
-/// Go's `strings.EqualFold(s, "localhost")` (join.go:124). Go folds by `unicode.SimpleFold`; of the letters in
-/// "localhost" only `s` has a non-ASCII fold partner, U+017F LATIN SMALL LETTER LONG S.
+/// Only `s` in `localhost` also folds to a non-ASCII rune (`ſ`, U+017F) in Go's `EqualFold` (join.go:124).
 fn equal_fold_localhost(host: &[u8]) -> bool {
     let Ok(host) = std::str::from_utf8(host) else {
         return false;
@@ -261,8 +251,7 @@ impl InviteToken {
             b.extend_from_slice(relay.as_bytes());
         }
         let prefix = token_prefix(channel);
-        // Written straight into a buffer sized for every character, so nothing is reallocated (a reallocation would
-        // leave an unwiped copy of the secret behind) and no encoder keeps a scratch copy.
+        // Preallocate and encode in place to avoid unwiped secret copies on growth or in scratch buffers.
         let mut out = Zeroizing::new(String::with_capacity(
             prefix.len() + b.len().div_ceil(3) * 4,
         ));
@@ -271,9 +260,8 @@ impl InviteToken {
         out
     }
 
-    /// `mesh.ParseToken` (join.go:52-79) for `channel`: Go's `strings.TrimSpace` (Unicode White_Space at both
-    /// ends), the channel prefix, non-strict base64url, then the version 1 or version 2 relay rules, with Go's error
-    /// texts. The decoded body is wiped on every path.
+    /// `mesh.ParseToken` (join.go:52-79) trims Unicode whitespace, checks the channel prefix, then
+    /// applies Go's lenient base64url and versioned relay rules. Always wipe decoded bytes.
     pub fn parse(channel: ChannelTag, s: &str) -> Result<Self, TokenError> {
         let prefix = token_prefix(channel);
         let rest = s

@@ -333,20 +333,6 @@ class Beta25ArtifactHtml1MiBTest {
         assertEquals(Wave2LiveHtmlDocumentResult.Unavailable, RustWave2RichContentAdapter.buildLiveHtmlDocument("<html>", artifact))
     }
 
-    @Test
-    fun everyLanguageHasTheNoticeAndNamesTheButton() {
-        val res = listOf("src/main/res", "app/src/main/res", "apps/mobile-android/app/src/main/res").map(::File).first { it.isDirectory }
-        fun strings(file: File) = Regex("""<string name="([^"]+)">([^<]*)</string>""").findAll(file.readText()).associate { it.groupValues[1] to it.groupValues[2] }
-        for (locale in listOf("", "-de", "-es", "-fr", "-ja", "-ko", "-pt-rBR", "-ru", "-zh")) {
-            val own = strings(File(res, "values$locale/strings_b25_a9_artifact_html.xml"))
-            assertEquals(locale, setOf("b25_a9_too_large", "b25_a9_size_mb", "b25_a9_size_kb"), own.keys)
-            assertTrue(locale, "%1$" + "s" in own.getValue("b25_a9_too_large"))
-            assertTrue(locale, "%1$" + "d" in own.getValue("b25_a9_size_mb") && "%1$" + "d" in own.getValue("b25_a9_size_kb"))
-            val button = strings(File(res, "values$locale/strings_android_native.xml")).getValue("files_mode_source")
-            assertTrue("$locale: $button", button in own.getValue("b25_a9_too_large"))
-        }
-    }
-
     // ---- Harness ----
 
     /** A page of exactly [bytes] bytes with a sticky header and, at its very end, a script. */

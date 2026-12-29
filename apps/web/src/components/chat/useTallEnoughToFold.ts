@@ -5,10 +5,7 @@ import { observeResize } from "~/lib/observeResize";
 // The folds clip with `max-h-44`, which is 11rem.
 const FOLDED_HEIGHT_REM = 11;
 
-/**
- * Put `ref` on the unclipped content inside a fold. `tallEnough` is true when that content is at
- * least twice the folded height, so opening a fold always at least doubles what was on screen.
- */
+/** Measure unclipped content and fold only when expanding would at least double the visible height. */
 export function useTallEnoughToFold(enabled = true) {
   const ref = useRef<HTMLDivElement>(null);
   const [tallEnough, setTallEnough] = useState(false);

@@ -1,6 +1,4 @@
-//! Unix domain socket plumbing for the `agent-iphone` sidecar: the private per-user runtime
-//! directory that holds the socket, the effective-UID probe, and the bounded NDJSON round trip
-//! with its non-symlink and `peer_cred()` checks.
+//! Bounded NDJSON over private per-user sockets with symlink and peer UID checks.
 
 use goat2_engine_api::vault_fence::HostFolder;
 use std::path::Path;
@@ -21,7 +19,6 @@ pub(crate) fn make_uid_scoped_socket_dir() -> Result<HostFolder, PhoneError> {
     make_uid_scoped_socket_dir_in(&std::env::temp_dir(), SIDECAR_SOCKET_FILE)
 }
 
-/// Whether a socket `name` can lie in `folder`.
 fn has_room_for(folder: &Path, name: &str) -> bool {
     #[cfg(unix)]
     {
@@ -110,7 +107,6 @@ pub(super) async fn uds_roundtrip(
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixStream;
 
-    // Non-symlink check on socket and parent directory before connecting.
     if let Some(parent) = socket_path.parent() {
         let pmeta = std::fs::symlink_metadata(parent)
             .map_err(|e| PhoneError::Transport(format!("stat UDS parent dir: {e}")))?;
@@ -167,8 +163,7 @@ pub(super) async fn uds_roundtrip(
             peer_pid,
         };
         if let Some(expected) = expected_peer {
-            // Re-stat socket path after connect and compare both inode and connected peer PID
-            // strictly BEFORE writing a single byte to the socket.
+            // Recheck socket inode and connected peer PID after connect and before writing.
             let post_meta = std::fs::symlink_metadata(socket_path)
                 .map_err(|e| PhoneError::Transport(format!("re-stat UDS socket: {e}")))?;
             if post_meta.file_type().is_symlink()
@@ -217,7 +212,6 @@ pub(super) async fn uds_roundtrip(
     .map_err(|_| PhoneError::Transport(UDS_TIMEOUT.to_owned()))?
 }
 
-/// The transport error of a sidecar request that did not answer within its bound.
 pub(crate) const UDS_TIMEOUT: &str = "UDS sidecar request timed out";
 
 #[cfg(windows)]
@@ -273,8 +267,7 @@ fn ddi_not_mounted_error() -> PhoneError {
     }
 }
 
-/// [map_uds_error] for a read other than `observe`: a missing Developer Disk Image keeps its code,
-/// because a read never sends input.
+/// Preserve missing Developer Disk Image codes on reads, which cannot send input.
 pub(super) fn map_read_uds_error(err: Option<super::UdsError>) -> PhoneError {
     match err {
         Some(e) if crate::ios_diagnostics::is_ddi_not_mounted_code(&e.code) => {
@@ -284,8 +277,7 @@ pub(super) fn map_read_uds_error(err: Option<super::UdsError>) -> PhoneError {
     }
 }
 
-/// Allowlisted Apple / CoreSimulator error domains permitted to surface in sanitized
-/// `launch_rejected` diagnostics.
+/// Apple/CoreSimulator domains safe for `launch_rejected` diagnostics.
 const LAUNCH_REJECTION_ALLOWED_DOMAINS: &[&str] = &[
     "FBSOpenApplicationServiceErrorDomain",
     "RBSRequestErrorDomain",
@@ -294,8 +286,7 @@ const LAUNCH_REJECTION_ALLOWED_DOMAINS: &[&str] = &[
     "SimErrorDomain",
 ];
 
-/// Allowlisted static reason categories permitted alongside an allowlisted domain in sanitized
-/// `launch_rejected` diagnostics.
+/// Static categories safe alongside an allowed `launch_rejected` domain.
 const LAUNCH_REJECTION_ALLOWED_CATEGORIES: &[&str] = &[
     "bundle_not_launchable",
     "permission_denied",
@@ -363,10 +354,8 @@ fn extract_bounded_code(slice: &str) -> Option<i64> {
     None
 }
 
-/// Extracts ONLY strictly allowlisted launch-rejection metadata (an Apple/CoreSimulator error
-/// domain, optional static category, and optional numeric error code) from a raw sidecar error
-/// message. Returns `None` whenever no allowlisted domain is present, ensuring raw stderr, file
-/// paths, or bundle diagnostics can never cross the boundary.
+/// Return only an allowed domain, optional static category and numeric code. Without that domain
+/// return `None`. Never expose stderr, paths or bundle diagnostics.
 pub fn sanitize_launch_rejection_detail(message: &str) -> Option<String> {
     let (domain_idx, domain) = LAUNCH_REJECTION_ALLOWED_DOMAINS
         .iter()
@@ -390,8 +379,7 @@ pub fn sanitize_launch_rejection_detail(message: &str) -> Option<String> {
     })
 }
 
-/// Formats a strictly sanitized `launch_rejected` reason from a raw sidecar message.
-/// Always falls back to `"application launch rejected"` when no allowlisted domain is present.
+/// Without an allowed domain, return only `"application launch rejected"`.
 pub fn sanitize_launch_rejection_reason(message: &str) -> String {
     match sanitize_launch_rejection_detail(message) {
         Some(detail) => format!("application launch rejected: {detail}"),
@@ -447,8 +435,7 @@ fn map_normalized_error(code: String, message: String) -> PhoneError {
             code,
             reason: message,
         },
-        // Only a read, or a sidecar that says it never dispatched ([map_uds_error]), can establish
-        // that accessibility contention had no side effects.
+        // Only reads or explicit non-dispatch prove contention had no side effects.
         "accessibility_busy" => PhoneError::Transport(format!("{code}: {message}")),
         "launch_rejected" => PhoneError::PolicyDenied {
             code: "launch_rejected".to_owned(),
@@ -476,9 +463,8 @@ fn map_normalized_error(code: String, message: String) -> PhoneError {
     }
 }
 
-/// [map_uds_error] for read-only `observe` RPCs. Known observation refusals are preserved as
-/// `PhoneError::PolicyDenied` (`NotSent`), while mutating RPCs remain on [map_uds_error] so
-/// unverified errors fail closed as `PhoneError::Transport` (`Effect::Unknown`, tainted).
+/// Preserve known observe refusals as `PolicyDenied` (`NotSent`). Mutations use [map_uds_error] so
+/// unverified errors taint as transport failures with unknown effect.
 pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError {
     let Some(err) = err else {
         return map_uds_error(None);
@@ -533,11 +519,9 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
     }
 }
 
-/// [map_uds_error] for the secret-fill RPCs (prepare_fill_secret, commit_fill_secret and an act
-/// carrying a fill_secret command), which also answer the fill's own refusals: a secure-target
-/// refusal keeps its code, a stale observation is a stale snapshot, and a secret bound elsewhere is
-/// a scope mismatch. Other RPCs keep the generic mapping, so a batch or tap error the host does not
-/// know stays a transport error (unknown effect, tainted).
+/// Only prepare, commit and individual secret-fill actions preserve secure-target codes and map
+/// stale snapshots and scope mismatches. Unknown batch or tap failures remain transport errors with
+/// unknown effect and taint.
 pub(super) fn map_fill_uds_error(err: Option<super::UdsError>) -> PhoneError {
     let Some(err) = err else {
         return map_uds_error(None);
@@ -610,8 +594,7 @@ pub(super) fn phone_err_to_lock_denied(
             }
         }
         PhoneError::ControlLocked(msg) => {
-            // Inspect only the primary sidecar message, ignoring any appended `[diagnostics: ...]`
-            // JSON keys (such as `"curtainTrigger": null`) so lock denial reasons are not skewed.
+            // Ignore appended diagnostics whose JSON keys could mimic a lock denial.
             let base = msg.split(" [diagnostics:").next().unwrap_or(&msg);
             let lower = base.to_ascii_lowercase();
             if lower.contains("pause") || lower.contains("emergency") || lower.contains("curtain") {
@@ -656,12 +639,10 @@ pub(super) async fn wait_for_sidecar_ready(
     };
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
-    // Every failure here happens before the first request is written, so it carries the
-    // pre-dispatch sidecar marker (#5820).
+    // Startup failures precede dispatch and need the sidecar marker (#5820).
     match tokio::time::timeout(super::SIDECAR_START_TIMEOUT, reader.read_line(&mut line)).await {
         Ok(Ok(0)) => {
-            // stdout closed: reap the exiting child and drain its stderr briefly so loader ABI
-            // diagnostics (e.g. missing GLIBC_2.39) are preserved as `HostAbi`.
+            // Reap and drain stderr briefly to retain loader ABI diagnostics.
             let waited = tokio::time::timeout(std::time::Duration::from_millis(500), child.wait());
             let exit_status = waited.await.ok().and_then(Result::ok);
             if let Some(drain) = stderr_drain.as_mut()

@@ -1,17 +1,8 @@
-//! Platform overlay materialization for per-instance Codex homes (`HomeLayout::AuthOverlay`).
-//!
-//! - Unix: every shared entry is a symbolic link to the shared home (exact v1 parity).
-//! - Windows: standard users cannot create symbolic links without Developer Mode or
-//!   `SeCreateSymbolicLinkPrivilege`. Directories try `symlink_dir`, then an NTFS directory
-//!   junction (`goat2_engine_api::windows_junction`, no privilege needed, local drives only); files
-//!   try `symlink_file`, then NTFS `hard_link` (same volume, no privilege needed), then atomic
-//!   owner-only copies tracked in `.goat-overlay-manifest.json` (works across volumes/filesystems).
-//!   SQLite databases are neither linked nor copied there: SQLite keeps a database's log beside the
-//!   name it was opened by, so one database open under two names loses writes. Codex is told to open
-//!   them in the shared home instead ([super::HomeLayout::push_env]).
-//!   Private account files (`auth.json`, `auth.lock`, `auth.json.lock`, `models_cache.json`) are
-//!   never linked or copied (matched case-insensitively on Windows), and hard-linked or symlinked
-//!   `auth.json` is refused fail-closed.
+//! Link shared entries with symlinks. Without Windows symlink privileges, try local NTFS junctions
+//! for directories and same-volume hard links for files, then atomic owner-only copies tracked in
+//! `.goat-overlay-manifest.json`. Open Windows SQLite databases in the shared home to avoid split
+//! journals. Never share auth files, locks or model caches. Match private names case-insensitively
+//! on Windows and reject linked `auth.json`.
 
 use std::io;
 use std::path::{Path, PathBuf};

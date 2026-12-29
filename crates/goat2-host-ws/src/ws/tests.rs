@@ -522,6 +522,7 @@ async fn only_a_window_of_this_host_hears_of_the_vault_fence() {
             local,
             thread_groups: false,
             external_jobs: false,
+            phone_admits: None,
         };
         let feed =
             feeds_status::host_status(host.clone(), changes, tx, "s".into(), scope, Arc::default());
@@ -3405,7 +3406,7 @@ async fn checkpoint_is_first_replayed_line() {
             // The rule that chose this start rides along, so a client drops lines it kept
             // under another (G28).
             assert_eq!(v["replayRule"], json!(super::REPLAY_RULE), "{v}");
-            assert_eq!(super::REPLAY_RULE, 4);
+            assert_eq!(super::REPLAY_RULE, 5);
             break;
         }
         seq += 1;
@@ -10325,7 +10326,7 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
         saw_r1_run,
         "fresh replay must include old active branch run r1"
     );
-    assert_eq!(caught["replayRule"], 4, "{caught}");
+    assert_eq!(caught["replayRule"], 5, "{caught}");
     assert!(
         caught.get("foldedTurns").is_none()
             || caught["foldedTurns"].as_array().is_some_and(Vec::is_empty),

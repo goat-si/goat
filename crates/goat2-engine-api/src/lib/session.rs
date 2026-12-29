@@ -267,6 +267,9 @@ pub trait EngineSession: Send + Sync {
     /// driver may use the result to suppress only confirmed changes and retry a failed one.
     /// The host must call this after handling each session-level GoalUpdated event.
     fn goal_recorded(&self, _goal: Option<goat2_contracts::ProviderGoal>, _recorded: bool) {}
+    /// The id of the turn that starts next ([crate::goat_turn]), or None. Set before every start. A driver whose agent
+    /// has to name its turn in GOAT calls sends it with each message of the turn, steers too. Default: ignored.
+    fn set_goat_turn(&self, _goat_turn: Option<String>) {}
     /// Start a turn. `settings` carries the thread's current model and runtime mode, so a
     /// `change_thread` takes effect from the next run (Codex accepts both per turn).
     async fn start_turn(

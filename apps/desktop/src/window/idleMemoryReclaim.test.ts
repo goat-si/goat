@@ -150,6 +150,29 @@ describe("idle memory reclaim decisions", () => {
       deferFull: false,
     });
     assert.equal(decideReclaim(sample(), baseline, { hidden: true, busy: false }).action, "none");
+
+    // Bounded heap-growth fallback: even while hidden and busy, exceeding maxDeferredHeapGrowthBytes or
+    // maxDeferredHeapUsedBytes overrides deferral so the renderer cannot balloon unboundedly.
+    const overgrown = sample({
+      heapUsedBytes: baseline.heapUsedBytes + IDLE_RECLAIM.maxDeferredHeapGrowthBytes,
+      heapTotalBytes: baseline.heapUsedBytes + IDLE_RECLAIM.maxDeferredHeapGrowthBytes + 16 * MiB,
+    });
+    assert.deepEqual(decideReclaim(overgrown, baseline, { hidden: true, busy: true }), {
+      action: "full",
+      gates: ["unused-heap", "heap-growth"],
+      deferFull: false,
+    });
+
+    const highBaseline = { heapUsedBytes: 490 * MiB, blinkAllocatedBytes: 20 * MiB };
+    const absoluteCeiling = sample({
+      heapUsedBytes: IDLE_RECLAIM.maxDeferredHeapUsedBytes,
+      heapTotalBytes: IDLE_RECLAIM.maxDeferredHeapUsedBytes + 16 * MiB,
+    });
+    assert.deepEqual(decideReclaim(absoluteCeiling, highBaseline, { hidden: true, busy: true }), {
+      action: "full",
+      gates: ["unused-heap", "heap-growth"],
+      deferFull: false,
+    });
   });
 
   it("ratchets the baseline down when the heap shrank on its own, never up", () => {

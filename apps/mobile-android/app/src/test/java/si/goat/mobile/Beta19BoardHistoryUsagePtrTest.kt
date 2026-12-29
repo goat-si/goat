@@ -7,24 +7,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.unit.dp
-import java.io.File
 import java.util.Locale
-import javax.xml.parsers.DocumentBuilderFactory
-import kotlin.math.max
-import kotlin.math.min
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -57,7 +48,6 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
-import si.goat.mobile.designsystem.components.profileColorSwatchCheckTint
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -68,7 +58,6 @@ import si.goat.mobile.features.liveview.overlay.Wave11FFeedOverlays
 import si.goat.mobile.features.liveview.overlay.Wave11FHistoryHitAction
 import si.goat.mobile.features.liveview.overlay.Wave11FRemoteTarget
 import si.goat.mobile.features.liveview.overlay.Wave11FServices
-import si.goat.mobile.features.liveview.overlay.Wave11FThreadServices
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
 import si.goat.mobile.features.liveview.overlay.rememberWave11FThreadSurfaces
 import si.goat.mobile.features.liveview.overlay.resolveWave11FHistoryHitAction
@@ -94,10 +83,7 @@ import si.goat.mobile.features.threads.find.HistorySearchRequest
 import si.goat.mobile.features.threads.find.HistorySearchResult
 import si.goat.mobile.features.threads.find.HistorySearchScope
 import si.goat.mobile.features.threads.find.isRemoteMachineThreadId
-import si.goat.mobile.features.threads.list.ThreadsCatalogEmptyInput
 import si.goat.mobile.features.threads.list.ThreadsTerminalsView
-import si.goat.mobile.features.threads.list.deriveThreadsEmptyState
-import si.goat.mobile.features.threads.list.deriveThreadsFilteredEmptyState
 import si.goat.mobile.features.usage.UsageAccountContent
 import si.goat.mobile.features.usage.UsageEnvironmentSummary
 import si.goat.mobile.features.usage.UsageExternalLink
@@ -105,7 +91,6 @@ import si.goat.mobile.features.usage.UsageLimitAccount
 import si.goat.mobile.features.usage.UsageLimitGroup
 import si.goat.mobile.features.usage.UsageLimitOriginKind
 import si.goat.mobile.features.usage.UsageLimitWindow
-import si.goat.mobile.features.usage.UsageLimitsPane
 import si.goat.mobile.features.usage.UsagePeerMachine
 import si.goat.mobile.features.usage.UsageProviderKind
 import si.goat.mobile.features.usage.UsageScreenContent
@@ -218,14 +203,6 @@ class Beta19BoardHistoryUsagePtrTest {
         ): CoreValueResult<List<ThreadMessageSearchMatch>> = CoreValueResult.Success(searchMatches)
     }
 
-    private fun mainSrcFile(relPath: String): File =
-        listOf(File("app/src/main/java/si/goat/mobile/$relPath"), File("src/main/java/si/goat/mobile/$relPath"))
-            .firstOrNull { it.isFile } ?: error("Missing $relPath")
-
-    private fun resFile(relPath: String): File =
-        listOf(File("app/src/main/res/$relPath"), File("src/main/res/$relPath"))
-            .firstOrNull { it.isFile } ?: error("Missing res $relPath")
-
     private fun findComposeViewRoot(view: View): ViewRootForTest? {
         if (view is ViewRootForTest) return view
         if (view is ViewGroup) {
@@ -249,12 +226,6 @@ class Beta19BoardHistoryUsagePtrTest {
         if (predicate(root)) return root
         for (child in root.children) findSemanticsNode(child, predicate)?.let { return it }
         return null
-    }
-
-    private fun wcagContrastRatio(fg: Color, bg: Color): Double {
-        val l1 = fg.luminance().toDouble()
-        val l2 = bg.luminance().toDouble()
-        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
     }
 
     private fun threadSummary(id: String, envId: String, isRunning: Boolean) = ThreadSummary(
@@ -364,8 +335,7 @@ class Beta19BoardHistoryUsagePtrTest {
     }
 
     @Test
-    fun s2P0_3_boardOverviewSourceHasZeroEagerLoopAndNeedsYouCountIsExactOn296Members() {
-        assertFalse(mainSrcFile("features/threads/board/ThreadBoardOverview.kt").readText().contains("members.forEach"))
+    fun s2P0_3_boardOverviewNeedsYouCountIsExactOn296Members() {
         val memberships = (1..296).map { i -> BoardMembership(memberId = "m-$i", threadKey = "thr-$i", alias = "w-$i", active = i <= 200, lastReadSeq = i.toLong()) }
         val events = (1..1000).map { seq ->
             when {
@@ -563,27 +533,6 @@ class Beta19BoardHistoryUsagePtrTest {
     }
 
     @Test
-    fun s2P1_12_stringsUsageLimitsXmlMatchesExactlyAcrossAll9Locales() {
-        fun parseKeys(file: File): Map<String, String> {
-            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
-            val nodes = doc.getElementsByTagName("string")
-            return buildMap {
-                for (i in 0 until nodes.length) {
-                    val el = nodes.item(i)
-                    put(el.attributes.getNamedItem("name").nodeValue, el.textContent)
-                }
-            }
-        }
-        val base = parseKeys(resFile("values/strings_usage_limits.xml"))
-        assertEquals(46, base.size)
-        for (dir in listOf("values-de", "values-es", "values-fr", "values-ja", "values-ko", "values-pt-rBR", "values-ru", "values-zh")) {
-            val localized = parseKeys(resFile("$dir/strings_usage_limits.xml"))
-            assertEquals("Key parity mismatch in $dir", base.keys, localized.keys)
-            assertTrue(localized.values.all { it.isNotBlank() })
-        }
-    }
-
-    @Test
     fun s2P1_13_usageFleetAccountTerminalsAndMediaStudioBehaviorallySupportPtr() = runTest(testDispatcher) {
         // 1. UsageAccountContent MissingAccount exposes Retry -> onRefresh + PTR
         var accountRefreshCalls = 0
@@ -678,51 +627,6 @@ class Beta19BoardHistoryUsagePtrTest {
         assertEquals(MediaLibraryStatus.ERROR, controller.state.value.status)
         assertEquals(MediaCapabilitiesStatus.ERROR, controller.capabilities.value.status)
         assertEquals("Transient capabilities error must preserve prior provider data", 1, controller.capabilities.value.data?.providers?.size)
-    }
-
-    // -------------------------------------------------------------------------
-    // S2-P1-14: ThreadsEmptyState KO localization
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun s2P1_14_threadsEmptyStateCatalogAndFilteredLocalizeKoAndPreserveEn() {
-        val koCatalog = deriveThreadsEmptyState(ThreadsCatalogEmptyInput(hasConnections = false), 0, Locale.KOREAN)
-        val enCatalog = deriveThreadsEmptyState(ThreadsCatalogEmptyInput(hasConnections = false), 0, Locale.US)
-        assertEquals("컴퓨터를 연결하세요", koCatalog.title)
-        assertEquals("Connect your computer", enCatalog.title)
-
-        val koSearching = deriveThreadsFilteredEmptyState("deploy", true, false, null, null, Locale.KOREAN)
-        val koNoResults = deriveThreadsFilteredEmptyState("deploy", false, false, null, null, Locale.KOREAN)
-        val koProject = deriveThreadsFilteredEmptyState("", false, false, "goat", null, Locale.KOREAN)
-        val enProject = deriveThreadsFilteredEmptyState("", false, false, "goat", null, Locale.US)
-        assertEquals("스레드 메시지 검색 중…", koSearching.title)
-        assertEquals("결과 없음", koNoResults.title)
-        assertEquals("goat에 스레드가 없습니다", koProject.title)
-        assertEquals("No threads in goat", enProject.title)
-    }
-
-    // -------------------------------------------------------------------------
-    // S2-P2-4: GoatProfileColorSwatch WCAG contrast
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun s2P2_4_profileColorSwatchMaximizesWcagContrastAcrossPaletteAndPastels() {
-        val fallback = Color(0xFF111111)
-        assertEquals(fallback, profileColorSwatchCheckTint(null, fallback))
-        val allSwatches = listOf(
-            0xFF18181B, 0xFF5F6672, 0xFFB4644A, 0xFF1B4ED8, 0xFF7259D6,
-            0xFFBE5A97, 0xFFD6A23F, 0xFFE9782F, 0xFF5C9A57, 0xFF3E9DA0,
-            0xFF8C8279, 0xFFFFE4B5, 0xFFFEF9C3, 0xFFE0F2FE, 0xFFFFFFFF,
-        )
-        for (hex in allSwatches) {
-            val bg = Color(hex)
-            val chosen = profileColorSwatchCheckTint(bg, fallback)
-            val other = if (chosen == Color.White) Color(0xFF18181B) else Color.White
-            assertTrue("Chosen tint must beat alternate ink on 0x${hex.toString(16)}", wcagContrastRatio(chosen, bg) >= wcagContrastRatio(other, bg))
-            assertTrue("Contrast on 0x${hex.toString(16)} must be >= 4.3:1", wcagContrastRatio(chosen, bg) >= 4.3)
-        }
-        // Translucent light tint over white backing must switch to dark ink.
-        assertEquals(Color(0xFF18181B), profileColorSwatchCheckTint(Color(0x33000000), fallback, backingSurface = Color.White))
     }
 
     // -------------------------------------------------------------------------

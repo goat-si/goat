@@ -13,7 +13,6 @@ import { LucideSymbolGlyph } from "../settings/projects/ProjectIconBadge.tsx";
 import { ProjectMonogram } from "./ProjectMonogram";
 import { FolderIcon } from "./solar";
 
-/** The project shell fields the favicon draws from, and the environment that holds the project. */
 export type ProjectFaviconProject = Pick<OrchestrationProjectShell, "workspaceRoot" | "title" | "faviconPath" | "projectIcon"> & {
   readonly environmentId: EnvironmentId;
 };
@@ -49,7 +48,6 @@ export function ProjectFavicon(input: {
     );
   }
   if (icon?.kind === "lucide") {
-    // A symbol the person chose in Settings › Projects, in the colour they chose (GOAT 1 ProjectFavicon drew it too).
     return (
       <span
         aria-hidden="true"

@@ -6,17 +6,8 @@ import XCTest
 /// P4S4-03: the app registers GoatBot, so every bot tap reaches it (BotsTabScreen.tsx:495-510).
 @MainActor
 final class GoatBotRouteRegistrationTests: XCTestCase {
-    private func appWorkspace(client: any GoatCoreClientProtocol = PreviewGoatCoreClient()) -> WorkspaceViewModel {
-        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { route in
-            XCTFail("Unregistered route \(route.name.rawValue)")
-        })
-        let workspace = WorkspaceViewModel(client: client, identity: .preview, navigator: navigator)
-        GoatAppDestinations.register(into: navigator.registry, workspace: workspace)
-        return workspace
-    }
-
     func testAppRegistersGoatBotAndBotTapsReachIt() {
-        let workspace = appWorkspace()
+        let workspace = registeredAppWorkspace()
         XCTAssertTrue(workspace.navigator.canOpen(.goatBot))
         let routes = BotsTabRoutes.attached(to: workspace)
         routes.openGoatBot("bot-reviewer")

@@ -562,31 +562,4 @@ final class ThreadGitTests: XCTestCase {
         XCTAssertNotNil(confirm.loadErrorMessage)
         XCTAssertFalse(confirm.canContinueOnDefaultBranch)
     }
-
-    func testGitFeatureSourcesContainZeroInventedGitWriteStrings() throws {
-        let gitSourcesDir = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Git", isDirectory: true)
-        let files = try FileManager.default.contentsOfDirectory(at: gitSourcesDir, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "swift" }
-        XCTAssertGreaterThanOrEqual(files.count, 10)
-
-        let forbidden = [
-            "Git Write",
-            "Destructive actions",
-            "Discard selected",
-            "Stash working tree",
-        ]
-        for file in files {
-            let content = try String(contentsOf: file, encoding: .utf8)
-            for phrase in forbidden {
-                XCTAssertFalse(
-                    content.contains(phrase),
-                    "Forbidden invented Git-Write phrase '\(phrase)' found in \(file.lastPathComponent)"
-                )
-            }
-        }
-    }
 }

@@ -2,6 +2,7 @@ package si.goat.mobile.features.bots.chat
 
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSpinner
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,7 +30,6 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -142,7 +142,7 @@ internal fun GoatBotEmptyChat(
     ) {
         when (resolved) {
             GoatBotEmptyState.Loading -> {
-                CircularProgressIndicator(
+                GoatSpinner(
                     modifier = Modifier
                         .size(24.dp)
                         .semantics { contentDescription = GoatBotEmptyCopy.LOADING_ACCESSIBLE },

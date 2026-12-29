@@ -1,5 +1,3 @@
-// Portrait mobile/physical device mini-popup helpers for PreviewSessionStack.
-// Keeps 0 useEffect hooks by using a React 19 ref cleanup callback for the non-passive wheel shield.
 import { useState } from "react";
 import type { DeviceServiceState } from "@goat2/contracts";
 import { PhoneUseIcon } from "../components/icons/SurfaceUseIcons.tsx";
@@ -14,10 +12,7 @@ import type { PreviewCard } from "./PreviewSessionStack.tsx";
 export const DEVICE_CARD_WIDTH_PX = 156;
 export const DEVICE_CARD_EXPANDED_WIDTH = "min(280px, 75vw)";
 
-/**
- * React 19 ref cleanup callback attaching a non-passive `wheel` listener so scrolling over a
- * passive portrait phone preview forwards scroll deltas to the stack without leaking into the viewport.
- */
+/** A non-passive wheel listener routes scrolling over a passive phone preview to the stack and shields the viewport. */
 export function attachDeviceWheelShield(node: HTMLDivElement | null): (() => void) | undefined {
   if (!node) return undefined;
   const onWheel = (event: WheelEvent) => {
@@ -166,7 +161,6 @@ export function DeviceSessionInfoButton({
   );
 }
 
-/** Map active host DeviceSessions onto unified portrait `PreviewCard` entries (`kind === "device"`). */
 export function deviceSessionsToPreviewCards(input: {
   readonly state: DeviceServiceState;
   readonly threadTitleById: (threadId: string) => string;

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
 import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.features.threads.agents.SubagentStatus
@@ -256,4 +257,11 @@ private fun TranscriptTool(step: SubagentStep.Tool) {
         }
         if (isOpen) ThreadWorkRowDetails(callText = null, detail = step.output, answer = null)
     }
+}
+
+/** Opens a thread named in text that has no feed around it, such as a subagent's recorded work. */
+@Composable
+internal fun rememberThreadLinkOpener(): (String) -> Unit {
+    val links = rememberMessageLinkHandler()
+    return remember(links) { { threadId -> links.openUri("goat-thread://v1/$threadId") } }
 }

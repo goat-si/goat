@@ -1,10 +1,6 @@
-//! `serveAccountRoom` (`accountroom.go:141-388`): the checks before the upgrade, then one task per member that
-//! authenticates it, joins its room and relays its frames until it ends.
-//!
-//! How sockets end, as coder/websocket ends them: a missed read or write deadline (auth, idle, write timeouts) drops
-//! the connection without a close frame (`conn.go` `setupReadTimeout`, `setupWriteTimeout`), and so does an abort
-//! (`CloseNow`: a slow member, [`super::AccountRooms::close`]); a refusal closes with a code and waits at most 5 s
-//! for the peer's close (`close.go` `writeClose`, `waitCloseHandshake`); a peer's own close is answered.
+//! `serveAccountRoom` (`accountroom.go:141-388`) mirrors coder/websocket. Timeouts and aborts drop the socket
+//! without a frame (`conn.go`). Refusals wait up to five seconds for a close reply and peer closes get an answer
+//! (`close.go`).
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -53,14 +49,9 @@ const ACCOUNT_ROOM_SCOPES: [&str; 4] = [
     "relay:account_room",
 ];
 
-/// Serves `/v1/account-room/<account_id>` (`serveAccountRoom`). `account_id` is the path segment
-/// [`super::match_route`] returned. The relay must serve the connection with hyper's `with_upgrades`.
-///
-/// Before the upgrade, in Go's order: 400 "bad account id"; the entitlement refusals (403, see
-/// `check_entitlement`); 426 "websocket upgrade required" unless the first Upgrade value is `websocket`; 429 "too
-/// many sockets" when [`AccountRoomHost::reserve`] refuses; coder/websocket's handshake refusals (426, 405, 400).
-/// Then it answers 101 and runs the member's session on its own task, which holds the socket reservation until
-/// the socket ends.
+/// Serve `/v1/account-room/<account_id>` from [`super::match_route`] with hyper's `with_upgrades`. Check ID
+/// (400), entitlement (403), Upgrade (426), reservation (429), then handshake (426/405/400) in order. After 101
+/// the member task holds the reservation until disconnect.
 pub async fn serve_account_room(
     rooms: &Arc<AccountRooms>,
     host: Arc<dyn AccountRoomHost>,
@@ -214,8 +205,7 @@ enum Expiry {
     In(Duration),
 }
 
-/// The live expiry of an entitlement (`accountroom.go:250-266`): `ExpiresAt + skew - now`. A deadline past what
-/// `SystemTime` holds never arrives.
+/// Expire at `ExpiresAt + skew` or never if beyond `SystemTime` (`accountroom.go:250-266`).
 fn expiry(expires_at: i64, skew: Duration, now: SystemTime) -> Expiry {
     let Ok(secs) = u64::try_from(expires_at) else {
         return Expiry::Never;
@@ -462,9 +452,8 @@ impl Session {
     }
 }
 
-/// The member's writer (`accountroom.go:284-310`): writes queued frames in order, each within WriteTimeout, and
-/// gives back each frame's budget after its write. Stops when the member closes (the session then sends any close
-/// frame) or a write fails (the member is aborted). Dropping the queue gives back what is still in it.
+/// Write in order within WriteTimeout and refund each frame after writing (`accountroom.go:284-310`). Failure
+/// aborts the member. The session owns close frames.
 async fn write_loop(
     member: Arc<Member>,
     mut queue: Queue,

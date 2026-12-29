@@ -44,8 +44,26 @@ internal fun Flow<LaunchedThreadsClient?>.launchedSlices(): Flow<LaunchedSlice> 
     ) { counts, jobs, open, projects -> LaunchedSlice(counts, jobs, open, unreadProjects = projects) }
 }.distinctUntilChanged()
 
-internal fun ThreadsHeavyProjection.listedThreads() =
-    ListedThreads(partition.groups, workspace.threads.associateBy { it.id }, metadataByThreadId, workspace.hosts.size)
+internal fun ThreadsHeavyProjection.listedThreads(): ListedThreads {
+    val online = buildSet {
+        for (h in workspace.hosts) if (h.isOnline) { add(h.id); addAll(h.nodeIds) }
+    }
+    val offline = buildSet {
+        for (h in workspace.hosts) if (!h.isOnline) {
+            if (h.id !in online) add(h.id)
+            for (n in h.nodeIds) if (n !in online) add(n)
+        }
+    }
+    return ListedThreads(
+        partition.groups,
+        workspace.threads.associateBy { it.id },
+        metadataByThreadId,
+        workspace.hosts.size,
+        onlineHostIds = online,
+        offlineHostIds = offline,
+        hasHostCatalog = true,
+    )
+}
 
 /** A coordinator with the threads it started, as its line and its sheet need them. */
 data class LaunchedGroup(

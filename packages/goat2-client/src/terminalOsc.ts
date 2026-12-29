@@ -92,57 +92,97 @@ type ScanMode = "ground" | "escape" | "osc" | "osc_escape";
 
 export function createOscScanner(): OscScanner {
   let mode: ScanMode = "ground";
-  // The OSC payload read so far, one entry per code unit, joined once when the sequence ends.
+  // The OSC payload read so far as sliced runs, joined once when the sequence ends.
   let payload: string[] = [];
+  let payloadLen = 0;
   let overflow = false;
+  const resetPayload = () => {
+    payload = [];
+    payloadLen = 0;
+    overflow = false;
+  };
+  const appendPayload = (slice: string) => {
+    if (overflow || slice.length === 0) return;
+    payloadLen += slice.length;
+    if (payloadLen > MAX_OSC_PAYLOAD) {
+      overflow = true;
+      payload = [];
+      payloadLen = 0;
+      return;
+    }
+    payload.push(slice);
+  };
   const finish = (events: TerminalOscEvent[]) => {
     if (!overflow) {
-      const event = parsePayload(payload.join(""));
+      const joined = payload.length === 1 ? (payload[0] as string) : payload.join("");
+      const event = parsePayload(joined);
       if (event) events.push(event);
     }
-    payload = [];
-    overflow = false;
+    resetPayload();
     mode = "ground";
   };
   return {
     scan(chunk) {
       const events: TerminalOscEvent[] = [];
-      for (let i = 0; i < chunk.length; i += 1) {
+      const len = chunk.length;
+      let i = 0;
+      while (i < len) {
+        if (mode === "ground") {
+          const nextEsc = chunk.indexOf(ESC, i);
+          const nextC1 = chunk.indexOf("\x9d", i);
+          if (nextEsc < 0 && nextC1 < 0) break;
+          if (nextEsc >= 0 && (nextC1 < 0 || nextEsc < nextC1)) {
+            mode = "escape";
+            i = nextEsc + 1;
+          } else {
+            mode = "osc";
+            resetPayload();
+            i = nextC1 + 1;
+          }
+          continue;
+        }
+        if (mode === "escape") {
+          const char = chunk[i] as string;
+          i += 1;
+          if (char === "]") {
+            mode = "osc";
+            resetPayload();
+          } else {
+            mode = char === ESC ? "escape" : "ground";
+          }
+          continue;
+        }
+        if (mode === "osc") {
+          const nextBel = chunk.indexOf(BEL, i);
+          const nextSt = chunk.indexOf("\x9c", i);
+          const nextEsc = chunk.indexOf(ESC, i);
+          let next = len;
+          if (nextBel >= 0 && nextBel < next) next = nextBel;
+          if (nextSt >= 0 && nextSt < next) next = nextSt;
+          if (nextEsc >= 0 && nextEsc < next) next = nextEsc;
+          if (next > i) appendPayload(chunk.slice(i, next));
+          if (next === len) break;
+          const char = chunk[next] as string;
+          i = next + 1;
+          if (char === BEL || char === "\x9c") finish(events);
+          else mode = "osc_escape";
+          continue;
+        }
+        // mode === "osc_escape"
         const char = chunk[i] as string;
-        switch (mode) {
-          case "ground":
-            if (char === ESC) mode = "escape";
-            else if (char === "\x9d") { mode = "osc"; payload = []; overflow = false; }
-            break;
-          case "escape":
-            if (char === "]") { mode = "osc"; payload = []; overflow = false; }
-            else mode = char === ESC ? "escape" : "ground";
-            break;
-          case "osc":
-            if (char === BEL || char === "\x9c") finish(events);
-            else if (char === ESC) mode = "osc_escape";
-            else if (!overflow) {
-              payload.push(char);
-              if (payload.length > MAX_OSC_PAYLOAD) { overflow = true; payload = []; }
-            }
-            break;
-          case "osc_escape":
-            if (char === "\\") finish(events);
-            else {
-              // A new escape inside the payload ends this sequence unterminated: drop it and read the new one.
-              payload = [];
-              overflow = false;
-              mode = char === "]" ? "osc" : "ground";
-            }
-            break;
+        i += 1;
+        if (char === "\\") finish(events);
+        else {
+          // A new escape inside the payload ends this sequence unterminated: drop it and read the new one.
+          resetPayload();
+          mode = char === "]" ? "osc" : "ground";
         }
       }
       return events;
     },
     reset() {
       mode = "ground";
-      payload = [];
-      overflow = false;
+      resetPayload();
     },
   };
 }

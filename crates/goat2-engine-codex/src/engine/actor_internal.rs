@@ -3,10 +3,8 @@
 use super::*;
 
 impl Actor {
-    /// Hand the host the account's limits when they changed and the session's route allows them
-    /// ([read_usage]): native OpenAI sessions report as `ProviderUsage`; routed sessions report
-    /// live post-turn `account/rateLimits/updated` readings from the routed endpoint's own
-    /// response headers as `ProviderUsageRouted` (with `account_id: None`).
+    /// Report native limits as `ProviderUsage` and routed response headers as `ProviderUsageRouted`
+    /// without an account ID.
     pub(super) fn report_usage(&mut self) {
         let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
         match self.usage_route {
@@ -26,8 +24,6 @@ impl Actor {
             UsageRouteState::Pending | UsageRouteState::Unread => {}
         }
     }
-
-    // ---- internal completions ----
 
     pub(super) async fn on_internal(&mut self, internal: Internal) {
         match internal {
@@ -493,10 +489,8 @@ impl Actor {
                                     self.goal_active = false;
                                     self.held_goal = Some(goal.clone());
                                     self.flush_goal();
-                                    // As on the active answer above: an unstarted hold goes
-                                    // silently, but a goal turn Codex started in the drain was
-                                    // announced (TurnStarted), so it finishes (TurnFinished) and is
-                                    // reported, or, still running, is reported (E-RACE).
+                                    // An unstarted hold ends silently. A goal turn announced during
+                                    // drain still needs a report and, if finished, TurnFinished.
                                     if self.owned.as_ref().is_some_and(|o| {
                                         host_turn.as_deref() == Some(o.host_turn.as_str())
                                             && o.hold.is_some()
@@ -615,10 +609,8 @@ impl Actor {
                     // The schema requires every turn's status; one without it cannot be judged.
                     .filter(|list| list.data.iter().all(|turn| turn.status.is_some()));
                 if status_gen != self.status_gen {
-                    // A status or turn notification came after the list was asked for (so after
-                    // the open answer too): the live status is current and settles a busy
-                    // resume. As v1 re-checks after the list (CodexTurnStartGuard.ts:78-86), the
-                    // listed turn counts only while the thread is still working.
+                    // A newer notification supersedes the list. Trust a listed busy turn only while
+                    // the thread is still working (CodexTurnStartGuard.ts:78-86).
                     self.resume_busy = false;
                     if self.thread_active
                         && self.native_running.is_none()
@@ -806,7 +798,6 @@ impl Actor {
                 if self.usage_route == UsageRouteState::Routed {
                     return;
                 }
-                // A failed or timed-out read changes nothing (no status field yet, lane C C5-17).
                 if let Some(read) = read {
                     self.usage.on_read(generation, *read);
                     self.report_usage();
@@ -818,11 +809,8 @@ impl Actor {
                     self.report_usage();
                 }
                 Some(crate::probe::UsageRoute::Routed(named)) => {
-                    // Discard any pre-route sign-in reading (from `account/rateLimits/read` or
-                    // startup updates) before advertising the routed state; live post-turn
-                    // `account/rateLimits/updated` notifications from the routed endpoint's own
-                    // response headers can then populate windows cleanly without leaking the
-                    // local sign-in's limits.
+                    // Drop pre-route limits before publishing routed usage so only the endpoint's
+                    // live response headers populate its windows.
                     self.usage.clear();
                     self.usage_route = UsageRouteState::Routed;
                     let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
@@ -881,9 +869,8 @@ impl Actor {
                     self.advance_dispatch().await;
                     return;
                 }
-                // A read that failed or did not answer counts; one that answered resets the count.
-                // Codex that cannot report its thread at all for that long gets the start
-                // declined: nothing was sent, so the input waits for the person (review r2 P1).
+                // A successful read resets the failure count. On exhaustion, decline without sending
+                // and leave the input with the user.
                 let mut give_up = false;
                 if let Some(Dispatch {
                     phase: DispatchPhase::Guarding { failed_reads, .. },

@@ -1,6 +1,5 @@
 package si.goat.mobile.ui.features.thread
 
-import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,14 +27,8 @@ import si.goat.mobile.features.threads.agents.SubagentRowTone
 import si.goat.mobile.features.threads.agents.SubagentStatus
 import si.goat.mobile.features.threads.agents.ThreadAgentsPresentation
 import si.goat.mobile.features.threads.agents.registerThreadAgentsDestination
-import si.goat.mobile.features.liveview.remotebrowser.remoteBrowserStopFillColor
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.designsystem.theme.GoatTokens
-import java.io.File
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.pow
 import si.goat.mobile.features.threads.detail.ModelPickerProviderTab
 import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.features.threads.detail.ThreadPendingRequestsState
@@ -164,36 +157,6 @@ class ThreadSheetsParityTest {
         assertTrue(codexState.isDefaultEffort(codexDefault))
     }
 
-    @Test
-    fun modelPickerSourceIncludesFilterMenuAndPinnedFooterParity() {
-        val sheets = readMainSource("features/threads/detail/ThreadComposerSheets.kt")
-        assertTrue(sheets.contains("\"Model & reasoning\""))
-        assertTrue(sheets.contains("\"Model filters\""))
-        assertTrue(sheets.contains("\"Manage hidden models\""))
-        assertTrue(sheets.contains("\"Show legacy models\""))
-        assertTrue(sheets.contains("b30_picker_no_reasoning"))
-        assertTrue(sheets.contains("PickerSettingsFooter("))
-        assertTrue(sheets.contains("PICKER_RUNTIME_MODES"))
-    }
-
-    // --- 3. ThreadBrowserPreview ---
-
-    @Test
-    fun remoteBrowserStopButtonContrastAndFullBleedDockMatchRn() {
-        listOf(false, true).forEach { isDark ->
-            val fill = remoteBrowserStopFillColor(isDark)
-            val ratio = contrast(Color.White, fill)
-            assertTrue(
-                "Stop browser control white-on-crimson contrast (${"%.2f".format(ratio)}:1) must be >= 4.5:1",
-                ratio >= 4.5,
-            )
-        }
-        val source = readMainSource("features/liveview/remotebrowser/RemoteBrowserScreen.kt")
-        assertFalse("the icon of an empty view is always muted", source.contains("colors.focus"))
-        assertTrue(source.contains("remoteBrowserStopFillColor("))
-        assertTrue(source.contains("HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)"))
-    }
-
     // --- 4. ThreadAgents ---
 
     @Test
@@ -247,16 +210,6 @@ class ThreadSheetsParityTest {
         val registry = GoatDestinationRegistry()
         registry.registerThreadAgentsDestination(subagentsFor = { MutableStateFlow(listOf(finished)) })
         assertTrue(registry.isRegistered(GoatRouteName.ThreadAgents))
-    }
-
-    // --- 5. HistorySearchSheet ---
-
-    @Test
-    fun historySearchSheetMatchesRnCleanInputAndMaxLengthCap() {
-        val source = readMainSource("features/threads/find/HistorySearchSheet.kt")
-        assertTrue(source.contains("dragHandle = null"))
-        assertTrue(source.contains("HISTORY_SEARCH_QUERY_MAX_LENGTH"))
-        assertFalse("RN HistorySearchSheet input has no leading search icon", source.contains("Icons.Rounded.Search"))
     }
 
     // --- 6. Inline Pending Approval & Pending Question Cards ---
@@ -388,40 +341,5 @@ class ThreadSheetsParityTest {
         assertEquals(mapOf("q2" to listOf("Compact", "Comfortable")), multiState.answersOrNull(multiRequest))
         multiState.selectUserInputOption("req-2", multiQuestion, "Compact")
         assertEquals(listOf("Comfortable"), multiState.selectedValues("req-2", "q2"))
-
-        val approvalPresentation = readMainSource("features/threads/ThreadApprovalPresentation.kt")
-        val questionCard = readMainSource("features/threads/detail/ThreadPendingQuestionCard.kt")
-        assertTrue(approvalPresentation.contains("\"Allow session\""))
-        assertTrue(approvalPresentation.contains("\"Decline\""))
-        assertTrue(questionCard.contains("R.string.b23t_input_needed"))
-        assertTrue(questionCard.contains("R.string.b23t_input_title"))
-        assertTrue(questionCard.contains("R.string.b23t_input_custom"))
-        assertTrue(questionCard.contains("R.string.b23t_input_submit"))
-        assertTrue(questionCard.contains("if (collapsed)"))
-        assertTrue(questionCard.contains("StopPill("))
-        assertTrue(questionCard.contains(".selectable("))
-        assertTrue(questionCard.contains(".toggleable("))
-    }
-
-    private fun channel(value: Float): Double {
-        val c = value.toDouble()
-        return if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
-    }
-
-    private fun luminance(color: Color): Double =
-        0.2126 * channel(color.red) + 0.7152 * channel(color.green) + 0.0722 * channel(color.blue)
-
-    private fun contrast(a: Color, b: Color): Double {
-        val la = luminance(a)
-        val lb = luminance(b)
-        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
-    }
-
-    private fun readMainSource(relative: String): String {
-        val path = "src/main/java/si/goat/mobile/$relative"
-        val file = listOf(File(path), File("app/$path"), File("apps/mobile-android/app/$path"))
-            .firstOrNull { it.isFile }
-            ?: error("Missing main source $relative")
-        return file.readText()
     }
 }

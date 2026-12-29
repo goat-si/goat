@@ -1,5 +1,4 @@
-//! Turn-time skill loading for [GlobalSkills]: the bounded `<goat_skill>` blocks and the
-//! skill prefix a turn's text gets (split out of `skills/mod.rs`, no behavior change).
+//! Render bounded skill blocks for a turn.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,8 +20,7 @@ use super::{
 };
 
 impl GlobalSkills {
-    /// Reads up to [MAX_SKILLS_PER_TURN] enabled global skills within [MAX_SKILL] / [MAX_TOTAL]
-    /// turn prompt budgets (v1 `GlobalSkills.readForTurn`).
+    /// Load enabled global skills within the per-skill and total prompt budgets.
     pub fn read_for_turn(&self, names: &[String], disabled: &[String]) -> String {
         let disabled_set: HashSet<&str> = disabled.iter().map(String::as_str).collect();
         let mut seen = HashSet::new();
@@ -86,18 +84,9 @@ impl GlobalSkills {
         blocks.join("\n\n")
     }
 
-    /// Reads up to [MAX_SKILLS_PER_TURN] enabled skills referenced in `names` across:
-    /// 1. Host-managed global skills (`$goat:<folder>`) in `self.root`, unless disabled.
-    /// 2. Qualified plugin skills (`$<plugin>:<token>`, e.g. `$codexclaw:cxc-loop` or
-    ///    `$codexclaw:loop`) searched across matching plugin roots in active-harness order.
-    /// 3. Plain `$<token>` skills (e.g. `$cxc-loop`, `$aside-jun`, `$loop`) searched in ordered
-    ///    roots (`workspace > goat > active harness (+ plugins) > agents > other harnesses`),
-    ///    matching the name each skill is listed by first, and folder names after that.
-    /// 4. Named built-in skills (`goat-discipline`, `goat-docs`) at lowest precedence.
-    ///
-    /// Enforces [MAX_SKILLS_PER_TURN], [MAX_FILE], [MAX_SKILL], and [MAX_TOTAL] across all
-    /// resolved skills, skips missing/unreadable directories cleanly, and appends a read-in-full
-    /// notice for any truncated or budget-omitted skills.
+    /// Resolve GOAT and plugin qualifiers directly. For bare names prefer listed names, then
+    /// folders, then built-ins.
+    /// Enforce file, count and prompt limits. Report truncated or omitted skills for full reading.
     pub fn read_for_turn_with_roots(
         &self,
         names: &[String],
@@ -125,8 +114,6 @@ impl GlobalSkills {
             .map(String::as_str)
             .collect();
 
-        // Build effective ordered DiscoveredSkillRoot slice: prefer `ctx.discovered_roots` when
-        // provided, otherwise synthesize from legacy `ctx.search_roots`.
         let synthesized_roots: Vec<DiscoveredSkillRoot> = if ctx.discovered_roots.is_empty() {
             ctx.search_roots
                 .iter()
@@ -169,7 +156,7 @@ impl GlobalSkills {
             },
         }
 
-        // B-14: a skill's own name decides; a GOAT global skill is one skill under both spellings.
+        // Apply scope to the resolved name under both spellings of a GOAT skill.
         let in_scope = |names: &[&str]| ctx.skill_scope.is_none_or(|s| s.allows_any(names));
         let goat_ok =
             |folder: &str| in_scope(&[folder, &format!("{GOAT_SKILL_NAME_PREFIX}{folder}")]);
@@ -224,7 +211,6 @@ impl GlobalSkills {
                 continue;
             }
 
-            // 1. Host-managed global skill ($goat:<folder>).
             if let Some(folder) = directory_name(raw) {
                 let md = self.root.join(folder).join("SKILL.md");
                 let target = goat2_engine_api::goat_skill_folder(&self.root, &md);
@@ -242,7 +228,6 @@ impl GlobalSkills {
                 continue;
             }
 
-            // 2. Qualified plugin skill ($<plugin>:<token>, e.g. $codexclaw:cxc-loop).
             if let Some((prefix, token)) = raw.split_once(':') {
                 if prefix != GOAT_SKILL_SCOPE
                     && plugins::is_valid_plugin_component(prefix)
@@ -270,9 +255,6 @@ impl GlobalSkills {
                 continue;
             }
 
-            // 3. Plain user/workspace/plugin skill ($<token>, e.g. $cxc-loop, $aside-jun),
-            //    searched in exact ordered roots (workspace > goat > active harness (+ plugins)
-            //    > agents > other harnesses (+ plugins)).
             if is_external_skill_name(raw)
                 && let Some(found) = find_skill_in_ordered_roots(raw, ordered_roots, &self.root)
             {
@@ -295,8 +277,7 @@ impl GlobalSkills {
                 continue;
             }
 
-            // 4. Named built-in skills ($goat-discipline, $goat-docs, $phone-use) at lowest precedence,
-            //    bounded to MAX_BUILTIN_SKILLS_PER_TURN so custom skills keep >= 5 of 8 slots.
+            // Reserve at least five slots for custom skills.
             if builtin_slots < MAX_BUILTIN_SKILLS_PER_TURN
                 && !disabled_builtin.contains(raw.as_str())
                 && in_scope(&[raw])
@@ -324,8 +305,6 @@ impl GlobalSkills {
             .collect();
         let worst_notice = read_in_full_paths_notice(&all_candidates);
 
-        // Render every block first, so the built-in pool can be sized from what the custom skills
-        // in this turn actually need.
         struct Prepared {
             name: String,
             dir: Option<PathBuf>,
@@ -372,10 +351,8 @@ impl GlobalSkills {
             })
             .collect();
 
-        // Two-pass placement: pass 1 enforces the 20k built-in floor so custom skills always keep
-        // at least MAX_TOTAL - BUILTIN_SKILL_TURN_BUDGET_CHARS. Pass 2 expands the built-in cap
-        // using only the custom blocks that actually placed in pass 1, so unplaced custom blocks
-        // never starve a built-in that still fits (including built-ins alone loading in full).
+        // First reserve space for custom skills. Then let built-ins borrow space that admitted
+        // custom blocks left unused.
         let notice_units = worst_notice.encode_utf16().count();
         let place = |builtin_cap: usize| {
             let mut blocks: Vec<String> = Vec::new();
@@ -436,8 +413,7 @@ impl GlobalSkills {
         blocks.join("\n\n")
     }
 
-    /// Prepends any resolved `<goat_skill>` blocks for `$skill` mentions found in `text`.
-    /// Leading `/` native slash commands are returned unchanged (v1 `withBuiltInSkillText`).
+    /// Prepend mentioned skills to turn text, leaving native slash commands unchanged.
     pub fn prepare_turn_text(
         &self,
         text: &str,
@@ -494,16 +470,13 @@ impl GlobalSkills {
     }
 }
 
-/// One rendered `<goat_skill>` block with its UTF-16 length.
 struct BoundedSkillBlock {
     block: String,
     units: usize,
     truncated: bool,
 }
 
-/// Renders one `<goat_skill>` block whose body stays within `MAX_SKILL` UTF-16 units after
-/// `sanitize_skill_body` escapes closing tags. Each retry cuts the raw body by at least the overflow,
-/// and escaping never shortens text, so the loop ends after a few rounds.
+/// Escaping can expand the body. Trim at least the overflow on every retry to meet `MAX_SKILL`.
 fn bounded_skill_block(open_tag: &str, raw_body: &str) -> BoundedSkillBlock {
     let mut body_budget = MAX_SKILL;
     loop {

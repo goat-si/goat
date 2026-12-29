@@ -80,6 +80,8 @@ rusqlite.workspace = true
 # service, and its nonces.
 goat2-mobile-transport = { path = "../goat2-mobile-transport", default-features = false, features = ["manual-clock"] }
 hmac.workspace = true
+# src/pen_transport_ffi/session_work.rs: the paused clock.
+tokio = { workspace = true, features = ["test-util"] }
 # tests/pen_outbox_ffi.rs: seals hand-made outbox states (sequence boundaries) as the core does.
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
 

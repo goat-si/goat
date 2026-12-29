@@ -1,9 +1,8 @@
-// The search field, the order and the layout above the library's list.
 import type { KeyboardEvent } from "react";
 import { useWebT } from "../../i18n/index.ts";
 import { consumeEscape } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
-import type { ArtifactLibrarySearchIn, ArtifactLibrarySort } from "../../host/artifacts.ts";
+import type { ArtifactLibrarySearchIn, ArtifactLibrarySort } from "@goat2/client";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip.tsx";
 import { ArtifactCloseIcon } from "../ArtifactIcons.tsx";
 import { LibraryGridIcon, LibraryListIcon, LibrarySearchIcon } from "./LibraryIcons.tsx";
@@ -13,7 +12,6 @@ const SORTS = ["updated", "created", "title"] as const;
 const SEARCH_IN = ["title", "content"] as const;
 const LAYOUTS = [{ layout: "grid", icon: <LibraryGridIcon /> }, { layout: "list", icon: <LibraryListIcon /> }] as const;
 
-/** Moves the keyboard from the search field into the list. */
 function focusFirstItem(from: HTMLElement): boolean {
   const button = from.closest("[data-artifacts-library]")?.querySelector<HTMLElement>("[data-library-current] button") ?? null;
   button?.focus();

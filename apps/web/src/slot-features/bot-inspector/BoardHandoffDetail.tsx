@@ -1,7 +1,5 @@
-// Board handoff detail for one Bot Inspector task (Cycle 06), loaded only when the person opens it (its own chunk,
-// <= 26,000 B gzip; apps/web/scripts/check-entry-bundle.mjs LAZY_FACADE_BUDGETS). It reads the bot's board once: the
-// task's membership, the newest instruction addressed to it (what was handed off) and its newest report. Event text is
-// plain React text; external text carries a neutral badge and its source.
+// Load on demand to stay within the 26,000-byte gzip limit in check-entry-bundle.mjs.
+// Render events as plain text and identify external sources.
 import { useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import type { BoardEvent, BoardMembership } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";

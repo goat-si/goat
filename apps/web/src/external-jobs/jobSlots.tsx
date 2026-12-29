@@ -1,4 +1,3 @@
-// Where an open job joins the thread screen: its view is a chunk of its own, loaded when a job is opened.
 import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { deferredSurface } from "../deferredSurface.ts";
 import type { HostClient } from "../host/client.ts";

@@ -1,5 +1,3 @@
-// Lightweight external store for the in-app Keyboard Shortcuts cheatsheet dialog.
-// Uses useSyncExternalStore with zero React effect hooks.
 import { useSyncExternalStore } from "react";
 
 let shortcutsHelpOpen = false;

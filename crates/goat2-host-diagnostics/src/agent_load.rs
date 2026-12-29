@@ -1,10 +1,5 @@
-//! What each live agent's processes use: CPU and resident memory per thread, for the fleet sample's
-//! `topAgents`.
-//!
-//! The process table is read with the system's own calls (no `ps`), off the async workers, and only
-//! while someone reads the fleet: [AgentLoads::rows] answers what is known and starts the next
-//! reading when the last one is older than [REFRESH]. CPU needs two readings, so an agent appears
-//! with the second one and no figure is ever made up.
+//! [AgentLoads::rows] returns cached per-thread CPU and RSS for `topAgents`. Fleet reads trigger
+//! native process sampling off the async workers after `REFRESH`. CPU needs two samples.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use goat2_contracts::{HOST_TOP_AGENTS_MAX, HostAgentLoad, ThreadId};
 
-/// A reading is reused this long.
 const REFRESH: Duration = Duration::from_secs(5);
 /// Two readings closer than this give no CPU figure worth showing.
 const MIN_INTERVAL: Duration = Duration::from_secs(1);
@@ -33,7 +27,6 @@ pub struct AgentProcess {
     pub movable: bool,
 }
 
-/// One row of the process table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ProcessUsage {
     pid: u32,
@@ -48,8 +41,7 @@ struct ProcessUsage {
 
 type CpuTimes = HashMap<(u32, u64), Duration>;
 
-/// The processes of the agent rooted at `root`: its group and every descendant. A child is only
-/// followed when it started no earlier than its parent, since a parent's pid can be reused.
+/// Follow the group and descendants, excluding children older than a reused parent PID.
 fn tree(rows: &[ProcessUsage], children: &HashMap<u32, Vec<usize>>, root: u32) -> HashSet<usize> {
     let mut found: HashSet<usize> = rows
         .iter()
@@ -69,8 +61,7 @@ fn tree(rows: &[ProcessUsage], children: &HashMap<u32, Vec<usize>>, root: u32) -
     found
 }
 
-/// The agents ordered by memory, then CPU. A process shared by several threads (one server for many
-/// sessions) counts for the only one that runs, and for none when that is not clear.
+/// Rank by RSS then CPU. Charge shared processes only to a unique running thread.
 fn measure(
     agents: &[AgentProcess],
     rows: &[ProcessUsage],
@@ -137,7 +128,6 @@ fn measure(
 
 #[derive(Default)]
 struct State {
-    /// When the last reading was started.
     asked: Option<Instant>,
     reading: bool,
     before: Option<(Instant, CpuTimes)>,
@@ -155,8 +145,7 @@ impl AgentLoads {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The heaviest agents as last measured. Never waits: a due reading runs on its own thread, and
-    /// `agents` is asked only then.
+    /// Return cached rows. Call `agents` only when starting a background process scan.
     pub fn rows(&self, agents: impl FnOnce() -> Vec<AgentProcess>) -> Vec<HostAgentLoad> {
         let mut state = self.lock();
         let age = state.asked.map(|asked| asked.elapsed());
@@ -209,8 +198,7 @@ impl AgentLoads {
     }
 }
 
-/// Whether this process was started by `ancestor` or anything below it, as an agent's tool shell or a terminal is
-/// by the host (`goat2 host restart`, #7237). None when the system does not say.
+/// Check ancestry for `goat2 host restart` (#7237). Return `None` if this PID cannot be read.
 pub fn this_process_descends_from(ancestor: u32) -> Option<bool> {
     let me = std::process::id();
     let rows = read_processes().filter(|rows| rows.iter().any(|row| row.pid == me))?;
@@ -233,7 +221,6 @@ fn descends(rows: &[ProcessUsage], pid: u32, ancestor: u32) -> bool {
     false
 }
 
-/// This machine's processes, or None when the system does not say.
 #[cfg(target_os = "linux")]
 fn read_processes() -> Option<Vec<ProcessUsage>> {
     // SAFETY: sysconf has no preconditions.
@@ -250,7 +237,6 @@ fn read_processes() -> Option<Vec<ProcessUsage>> {
         .flatten()
         .filter_map(|entry| {
             let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
-            // A process that ends between the listing and the read is left out.
             let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
             parse_stat(pid, &stat, hz, page)
         })
@@ -277,8 +263,7 @@ fn parse_stat(pid: u32, stat: &[u8], hz: u64, page: u64) -> Option<ProcessUsage>
     })
 }
 
-/// This machine's processes, or None when the system does not say. Those of other accounts are
-/// refused by the system and left out.
+/// macOS omits processes owned by other accounts.
 #[cfg(target_os = "macos")]
 fn read_processes() -> Option<Vec<ProcessUsage>> {
     #[repr(C)]
@@ -335,8 +320,7 @@ fn read_processes() -> Option<Vec<ProcessUsage>> {
     Some(rows)
 }
 
-/// This machine's processes, or None when the system does not say. Those this account may not open
-/// are left out.
+/// Skip processes this account cannot open.
 #[cfg(windows)]
 fn read_processes() -> Option<Vec<ProcessUsage>> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};

@@ -57,10 +57,6 @@ export function extractBrowserTabIdFromCursorTargetId(targetId: string | null | 
   return null;
 }
 
-/**
- * Returns true when an agent_cursor targetId identifies a browser tab / page surface
- * rather than a desktop Computer Use app target.
- */
 export function isBrowserTabCursorTargetId(targetId: string | null | undefined): boolean {
   if (typeof targetId !== "string") return false;
   if (extractRuntimeTabId(targetId) !== null) return true;
@@ -94,10 +90,6 @@ export function extractPhoneDeviceIdFromCursorTargetId(targetId: string | null |
   return null;
 }
 
-/**
- * Returns true when an agent_cursor targetId identifies a phone/device surface
- * rather than a desktop Computer Use app target or browser tab.
- */
 export function isPhoneCursorTargetId(targetId: string | null | undefined): boolean {
   if (typeof targetId !== "string") return false;
   const normalized = targetId.trim().toLowerCase();

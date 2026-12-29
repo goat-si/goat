@@ -1,4 +1,3 @@
-/** Snaps a CSS-pixel coordinate or metric to the `1 / devicePixelRatio` device-pixel grid. */
 export function snapToDevicePixel(value: number, devicePixelRatio = 1): number {
   const ratio = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
   return Math.round(value * ratio) / ratio;

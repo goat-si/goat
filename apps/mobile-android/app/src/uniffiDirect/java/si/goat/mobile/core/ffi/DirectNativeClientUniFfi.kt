@@ -417,6 +417,12 @@ internal object DirectNativeClientUniFfi {
             platform = platform,
         )
 
+        override fun fetchAccountRoomKey(dial: PenPairingDialRequest): String =
+            requirePairing().fetchAccountRoomKey(buildDial(dial))
+
+        override fun pairReadFirstFrame(dial: PenPairingDialRequest, wsPath: String, timeoutMs: Long): String =
+            requirePairing().pairReadFirstFrame(buildDial(dial), wsPath, timeoutMs.coerceAtLeast(0L).toULong())
+
         override fun registerPushDevice(
             noiseKeyB64: String,
             baseUrl: String,

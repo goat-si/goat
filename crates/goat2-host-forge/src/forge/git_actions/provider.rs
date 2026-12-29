@@ -1,9 +1,7 @@
-//! Remote-derived source-control provider recognition for `GitStatusResult`.
-//!
-//! Ported from GOAT 1 `packages/v1/source-control-definitions/src/registry.ts:24-32` and the
-//! seven built-in `recognizeRemote` implementations (`gitcafe`, `cursor-origin`, `forgejo`,
-//! `github`, `gitlab`, `azure-devops`, `bitbucket`) plus the generic `unknown` fallback in
-//! `packages/v1/source-control-core/src/shared/definition.ts:500-505` @ `9a305e95e5b`.
+//! Remote recognition from GOAT 1 @ `9a305e95e5b`,
+//! `packages/v1/source-control-definitions/src/registry.ts:24-32` and seven `recognizeRemote`
+//! implementations with `unknown` fallback in
+//! `packages/v1/source-control-core/src/shared/definition.ts:500-505`.
 
 use std::path::Path;
 
@@ -99,7 +97,6 @@ pub fn recognize_remote_url(remote_url: &str) -> Option<SourceControlProviderInf
     let host = parsed.host.as_str();
     let hostname = parsed.hostname.as_str();
 
-    // 1. GitCafe (`git.cafe`, `staging.git.cafe`).
     if matches!(hostname, "git.cafe" | "staging.git.cafe") {
         return Some(SourceControlProviderInfo {
             kind: "gitcafe".to_owned(),
@@ -108,7 +105,6 @@ pub fn recognize_remote_url(remote_url: &str) -> Option<SourceControlProviderInf
         });
     }
 
-    // 2. Cursor Origin (`origin.cursor.com`).
     if hostname == CURSOR_ORIGIN_GIT_HOST {
         return Some(SourceControlProviderInfo {
             kind: "cursor-origin".to_owned(),
@@ -117,7 +113,6 @@ pub fn recognize_remote_url(remote_url: &str) -> Option<SourceControlProviderInf
         });
     }
 
-    // 3. Forgejo / Gitea (`codeberg.org` or host label `forgejo` / `gitea`).
     // Checked before GitHub so `gitea.github.example` resolves to Forgejo (v1 registry.ts:16).
     if hostname == "codeberg.org" || has_label(hostname, "forgejo") || has_label(hostname, "gitea")
     {
@@ -129,7 +124,6 @@ pub fn recognize_remote_url(remote_url: &str) -> Option<SourceControlProviderInf
         });
     }
 
-    // 4. GitHub (`github.com`, `*.ghe.com`, or host label `github`).
     if hostname == "github.com" || hostname.ends_with(".ghe.com") || has_label(hostname, "github") {
         return Some(SourceControlProviderInfo {
             kind: "github".to_owned(),
@@ -142,7 +136,6 @@ pub fn recognize_remote_url(remote_url: &str) -> Option<SourceControlProviderInf
         });
     }
 
-    // 5. GitLab (`altssh.gitlab.com`, `gitlab.com`, or host label `gitlab`).
     if hostname == "altssh.gitlab.com" {
         return Some(SourceControlProviderInfo {
             kind: "gitlab".to_owned(),
@@ -162,7 +155,6 @@ pub fn recognize_remote_url(remote_url: &str) -> Option<SourceControlProviderInf
         });
     }
 
-    // 6. Azure DevOps (`dev.azure.com`, `*.dev.azure.com`, `*.visualstudio.com`).
     if is_azure_hostname(hostname) {
         return Some(SourceControlProviderInfo {
             kind: "azure-devops".to_owned(),
@@ -171,7 +163,6 @@ pub fn recognize_remote_url(remote_url: &str) -> Option<SourceControlProviderInf
         });
     }
 
-    // 7. Bitbucket (`bitbucket.org`, `*.bitbucket.org`, or host label `bitbucket`).
     if hostname == "bitbucket.org" || hostname.ends_with(".bitbucket.org") {
         return Some(SourceControlProviderInfo {
             kind: "bitbucket".to_owned(),
@@ -187,7 +178,6 @@ pub fn recognize_remote_url(remote_url: &str) -> Option<SourceControlProviderInf
         });
     }
 
-    // 8. Generic unknown remote host fallback (v1 source-control-core definition.ts:500-505).
     Some(SourceControlProviderInfo {
         kind: "unknown".to_owned(),
         name: hostname.to_owned(),

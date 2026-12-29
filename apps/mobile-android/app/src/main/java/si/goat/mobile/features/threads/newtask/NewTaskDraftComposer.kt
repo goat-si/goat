@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.MoveToInbox
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -46,6 +48,7 @@ import si.goat.mobile.designsystem.components.rememberComposerLineFit
 import si.goat.mobile.designsystem.components.GoatComposerSendButton
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
+import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.overlay.wave11fDictationTranscriber
 import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
@@ -275,7 +278,7 @@ internal fun NewTaskDraftComposerBar(
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
+            .goatChatColumn()
             .padding(top = 4.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -430,6 +433,7 @@ internal fun NewTaskDraftComposerBar(
                         onSend = onSend,
                         onStop = {},
                         sendContentDescription = sendBlockedReason ?: if (deferred) tr("Queue message") else tr("Send message"),
+                        sendIcon = if (deferred) Icons.Rounded.MoveToInbox else Icons.Rounded.ArrowUpward,
                     )
                 },
             )

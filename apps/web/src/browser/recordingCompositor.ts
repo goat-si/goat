@@ -1,14 +1,6 @@
-// GOAT 2 adaptation of v1 apps/web/src/browser/recordingCompositor.ts @916b5ccc1b2 (scripts/v1-lift.d/browser.txt
-// "adapted:"). v1's frame loop, first-frame size, letterboxing and idle repaint are unchanged. Changed (plan 261129
-// slice 2b Revision A1/A2; PRD part3/cursor.md rows 4 and 10, browser.md row 16: one canvas compositor, no in-page
-// recording cursor, no key-press labels in 2b):
-// - the click ring (:157-185) is gone: the agent cursor is painted with @goat2/agent-cursor/canvas paintAgentCursor,
-//   and a plain human arrow follows the person's pointer ("pointer-move" in video pixels, v1 "pointer" presses in
-//   guest CSS pixels); a press shows the cursor spec's click ring (v1's ring, :157-183) under the human arrow when
-//   showMousePresses is on;
-// - v1 "key" inputs draw nothing (key labels come with 2c, gated in main);
-// - "private" (window.goat2Desktop.preview.recording.onPrivate, folded into onInput by the previewBridge seam): while
-//   the tab is private every frame is a solid neutral frame reading "Private"; no page pixel or cursor is drawn.
+// Adapted from v1 apps/web/src/browser/recordingCompositor.ts @916b5ccc1b2.
+// Draw both cursors on the recording canvas, never in the page. Private frames must
+// replace all page pixels and cursors, and key inputs draw nothing.
 import type { DesktopPreviewRecordingInput } from "@goat2/contracts";
 import { type CanvasCursorFrame, paintAgentCursor, paintClickRing, rippleProgress } from "@goat2/agent-cursor/canvas";
 import { webT } from "../i18n/index.ts";
@@ -16,14 +8,12 @@ import { webT } from "../i18n/index.ts";
 /** The agent cursor as the compositor draws it: video pixels, CSS-to-video scale; `acting` starts the ripple. */
 export type RecordingAgentCursor = Omit<CanvasCursorFrame, "rippleAgeMs"> & { readonly acting?: boolean };
 
-/** v1 DesktopPreviewRecordingInput plus the GOAT 2 inputs (shared contract with apps/desktop, lane P3-B). */
 export type RecordingCompositorInput =
   | DesktopPreviewRecordingInput
   /** The person's pointer in video pixels (guest CSS px * zoom * devicePixelRatio), at most one per animation frame. */
   | { readonly type: "pointer-move"; readonly x: number; readonly y: number }
   /** The tab is private: only the private frame is drawn until it is false again. */
   | { readonly type: "private"; readonly private: boolean }
-  /** The agent cursor, or null when it is hidden. */
   | { readonly type: "agent-cursor"; readonly cursor: RecordingAgentCursor | null };
 
 interface RecordingDecorationOptions {

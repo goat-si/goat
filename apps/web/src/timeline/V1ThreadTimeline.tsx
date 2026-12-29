@@ -1,9 +1,3 @@
-// GOAT 2 seam (lane F, wp7 / Wave 2C / Wave B-2; owner 2026-11-29 decision: the thread view renders from v1 components):
-// a GOAT 2 thread drawn by v1's own MessagesTimeline (lifted unchanged, with its LegendList, rows, ChatMarkdown
-// and folds). Wires local/tool-output image expansion (ExpandedImageDialog), inline file-change & turn diffs
-// (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
-// Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
-// scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
 import { cloudRefOfRow } from "../ui-state/rowPlace.ts";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { linkedCloudCard } from "../cloud-agents/cloudRunCard.ts";
@@ -108,33 +102,29 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   readonly panelThreadId?: string | undefined;
   readonly parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
   readonly forkedFromLink?: { readonly threadId: string; readonly title: string } | null;
-  /** Visual variant: "thread" (full coding timeline) or "bot" (calm bot prose presentation). */
   readonly variant?: "thread" | "bot" | undefined;
   /** Rows after the last entry (GOAT 2's outbox: messages not yet confirmed by the host). */
   readonly footer?: ReactNode;
-  /** Older log pages the host can still send (v1 TimelineHistoryControl). */
-  readonly history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void; readonly onFindOlder?: (() => void) | undefined } | undefined;
+  readonly history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly progressKey?: string | null; readonly onLoadOlder: () => void; readonly onFindOlder?: (() => void) | undefined } | undefined;
   /** The thread's working directory, for markdown file links and workspace assets. */
   readonly cwd?: string | undefined;
   /** The thread waits on the person (the needs-you dock is open): v1 stops the Working line. */
   readonly awaitingUser?: "approval" | "input" | null;
   /** The person's messages the host has not logged yet (GOAT 2's outbox), drawn as v1 optimistic user messages. */
   readonly pending?: ReadonlyArray<PendingTimelineMessage>;
-  /** Rows another GOAT 2 surface already shows (P3-A agents section), hidden after v1 derives them; keep it a stable reference. */
+  /** Filter out rows shown elsewhere after derivation. Keep the callback stable. */
   readonly rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];
   /** Bot variant: assistant message ids that start a new bubble group (the unread divider); keep it a stable reference. */ readonly botGroupBreakIds?: ReadonlySet<string>;
   /** A live-html visual's follow-up (goat-viz `followUp`): sent as the next message (liveVisualFollowUp.ts). */ readonly onVisualFollowUp?: LiveVisualFollowUpHandler | undefined;
-  /** The host admitted an input to start the next run that no run carries yet: working, as v1's connecting phase
-   * (ChatView.tsx isWorking counts phase "connecting"). */
+  /** Show Working while an admitted input waits for its run to start. */
   readonly starting?: boolean;
-  /** The host stopped writing this thread (card.fenced, lane C C5-3): no run is live, whatever the log says. */
+  /** A fenced thread has no live run even if the log still shows one. */
   readonly stopped?: boolean;
   readonly isCompacting?: boolean;
   readonly awaitingRequestId?: string | null;
   readonly runs?: ReadonlyArray<HandoffTimelineRun>;
   readonly onUnsnooze?: (() => void) | undefined;
   readonly onUnsettle?: (() => void) | undefined;
-  /** P5-W: retry a failed workspace preparation (retry_thread; v1 retryWorkspacePreparation, useWorktreeSetup.ts:141-148). */
   readonly onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
   readonly onSkipSetup?: ((runId: string) => Promise<void>) | null | undefined; readonly onApproveSetup?: ((runId: string, digest: string) => Promise<void>) | null | undefined;
   readonly onCancelSetup?: ((runId: string) => Promise<void>) | null | undefined;
@@ -144,7 +134,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   /** Override turn diff opener (defaults to opening the right-panel Diff surface when cwd is present). */
   readonly onOpenTurnDiff?: ((runId: string, filePath?: string) => void) | undefined;
   readonly onShowTurnDiff?: (() => void) | undefined;
-  /** Wave B-2: override "Fork from this response" action; defaults to host-backed TurnForkMenu + fork_thread. */
+  /** Overrides the host-backed TurnForkMenu for completed responses. */
   readonly onForkFromRun?:
     | ((input: {
         readonly sourceThreadId: string;
@@ -152,17 +142,15 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
         readonly anchor?: { readonly x: number; readonly y: number };
       }) => Promise<void>)
     | undefined;
-  /** Wave B-2: enable host-backed turn fork on completed assistant responses (default: thread variant + connected). */
+  /** Defaults to enabled for connected thread timelines. */
   readonly enableTurnFork?: boolean | undefined;
-  /** Wave B-2: enable checkpoint rollback ("Edit from here" & checkpoint item inspector rollback). */
+  /** Controls both Edit from here and rollback in the checkpoint inspector. */
   readonly enableCheckpointRollback?: boolean | undefined;
   /** Optional explicit git-repository flag (false hides checkpoint rollback and uses "Copy to composer"). */
   readonly isGitRepo?: boolean | undefined;
-  /** Wave B-2: sets the thread composer draft (used by "Edit from here" restore/copy actions). */
   readonly onSetComposerDraft?: ((text: string) => void) | undefined;
-  /** G25-5: subagent entries projected for this thread so `conversation://<uuid>` links can match & open them. */
+  /** Resolve conversation:// links against this thread's subagents. */
   readonly conversationSubagents?: ReadonlyArray<ConversationSubagentCandidate> | undefined;
-  /** G25-5: opens this thread's right-panel Agents tab (optionally selecting a specific subagent key). */
   readonly onOpenAgentsPanel?: ((selectedAgentKey?: string) => void) | undefined;
   readonly enableFind?: boolean;
   /** Inline skills whose display names should match inside ThreadFind (`⌘F`). */
@@ -182,7 +170,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
 }
 export { renderComputerUseHistoryEntry };
 
-/** Part 3 #4: the body is memoized on stable callbacks; subagents reach rows through the link context (stableTimelineProps.ts). */
+/** Stable callbacks keep the body memoized. Subagent links use context. */
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const { body, conversationLinkContext } = useStableTimelineProps(props);
   return <TimelineConversationLinkContext.Provider value={conversationLinkContext}><LiveVisualFollowUpContext value={body.onVisualFollowUp}><V1ThreadTimelineMemo {...body} /></LiveVisualFollowUpContext></TimelineConversationLinkContext.Provider>;
@@ -435,12 +423,13 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     const inheritedProjection = historyProjection.inheritedProjection(inherited?.segments, card?.forkedFrom != null);
     const childProjection = historyProjection.childProjection(inheritedProjection !== null, threadId, lines, childProjected, streaming, running);
     const composed = historyProjection.combine(inheritedProjection, childProjection);
+    const decorationKeys = composed?.decorationKeys ?? null;
     return {
       childProjection,
       composed,
       projected: historyProjection.project(childProjected, composed, threadId),
-      historyScreenCellImages: historyProjection.images(composed, inherited, screenCellImages, threadId, lines),
-      historyToolDecorations: historyProjection.decorations(composed, inherited, toolRowDecorations, threadId),
+      historyScreenCellImages: historyProjection.images(decorationKeys, inherited, screenCellImages, threadId, lines),
+      historyToolDecorations: historyProjection.decorations(decorationKeys, inherited, toolRowDecorations, threadId),
     };
   });
   useHistoryAddresses(client, threadId, composed);
@@ -516,7 +505,6 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     !effectiveIsGitRepo &&
     (isGitRepoProp === false || (hostCheckpoints.loaded && checkpointLoadError === null));
 
-  // Wire turn diff summaries (aligned strictly with authoritative host turn numbers) and click-to-open Diff surface.
   const turnDiffSummaries = deriveTurnDiffSummaries(projectedLines.visibleTurnItems, projectedLines.runs, cwd, hostCheckpoints.turns);
   const timelineTurnDiffSummaries = qualifyForkDiffSummaries(toTimelineTurnDiffSummaries(turnDiffSummaries), composed, childProjection, threadId);
 
@@ -657,7 +645,6 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   // A new handler per render, as before (React Compiler flags the fork guard ref it reaches).
   const effectiveOnForkFromRun = useRenderPhase(() => forkHandler ? (input: { readonly sourceThreadId: ThreadId; readonly runId: RunId; readonly anchor?: { readonly x: number; readonly y: number } }) => resolveForkRun(composed, input, forkHandler) : undefined);
 
-  // Wave B-2: Checkpoint Rollback handlers (timeline "Edit from here" + V2ItemInspector "Roll back").
   const applyMessageToComposer = (text: string) => {
     if (onSetComposerDraft) {
       onSetComposerDraft(text);
@@ -671,8 +658,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     composerHandleRef.current?.focusAtEnd();
   };
 
-  // Fork on a user message: fork at the run before it with its prompt as the new thread's draft (TurnForkMenu offers a
-  // new worktree where one is possible).
+  // Fork before the selected user message and use its prompt as the new draft.
   const messageFork = useMessageForkContext({
     enabled: defaultForkEnabled,
     items: projected.visibleTurnItems,
@@ -771,8 +757,12 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const steerFacts = projection.steerFacts(threadId, lines, projectedLines.itemOwners, projectedLines.activeRunId, running, firstSeen, composed ? inheritedSegments : null);
   const entries = projection.steerOrdered(derivedEntries, steerFacts, projected.activeRunId);
   const latestRun = latestRunOf(projected.runs);
+  const inheritedCursorKey = inherited?.nextCursor
+    ? `${inherited.nextCursor.segment}:${inherited.nextCursor.through}`
+    : inherited?.status ?? "";
+  const historyProgressKey = `${lines[0]?.seq ?? "none"}:${history?.hasOlder ? 1 : 0}:${inheritedCursorKey}`;
   const historyControls: MessagesTimelineHistoryControls | undefined = history
-    ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, onLoadEarlier: () => { if (!isPostSendGuarded()) history.onLoadOlder(); } }
+    ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, progressKey: history.progressKey ?? historyProgressKey, onLoadEarlier: () => { if (!isPostSendGuarded()) history.onLoadOlder(); } }
     : undefined;
   const undecodable = projected.undecodable.length;
 
@@ -784,7 +774,6 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   });
 
   return (
-    // P3-R / Wave 2C / G25-5 / Wave B-2: rows that load a thread's kept files, workspace assets, item support, or conversation:// links read context here.
     <PanelThreadContext value={panelThreadRef.threadId}><TimelineThreadContext.Provider value={threadId}><TimelineBranchContext.Provider value={branchCtrl.contextValue}><TurnMemoryHiddenContext value={variant === "bot"}>
       <TimelineWorkspaceContext.Provider value={cwd ?? null}>
         <TimelineCheckpointPendingContext.Provider value={checkpointPending}>
@@ -802,7 +791,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           data-timeline-more-below={moreBelow ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
-          <LazyThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread || isCloudSession ? null : threadId} items={findableItems(projected.visibleTurnItems, rowsFilter)} cwd={cwd} skills={skills ?? messageSkills} {...threadFindHistory(history, foldedTurns, foldPages)} onLoadOlderBatch={client ? () => client.readOlder(threadId, 500) : undefined} onExpandFoldedTurn={client ? (runId) => client.expandFoldedTurn(threadId, runId) : undefined} onFindInThread={client && !isCloudSession ? (q, signal) => client.findInThread(threadId, q, { includeInherited: true, signal }) : null} foldedTurns={foldedTurns} oldestLoadedSeq={lines[0]?.seq} composedThreadId={composed ? threadId : undefined} connected={connected}>
+          <LazyThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread || isCloudSession ? null : threadId} items={findableItems(projected.visibleTurnItems, rowsFilter)} cwd={cwd} skills={skills ?? messageSkills} {...threadFindHistory(history, foldedTurns, foldPages)} onLoadOlderBatch={client ? () => client.readOlder(threadId, 500) : undefined} onExpandFoldedTurn={client ? (runId) => client.expandFoldedTurn(threadId, runId) : undefined} onFindInThread={client && !isCloudSession ? (q, signal) => client.findInThread(threadId, q, { includeInherited: true, signal }) : null} foldedTurns={foldedTurns} oldestLoadedSeq={lines[0]?.seq} inheritedCursorKey={inheritedCursorKey} composedThreadId={composed ? threadId : undefined} connected={connected}>
           {inherited?.status === "incomplete" ? <div style={CHAT_LANE_PADDING}><div role="status" className="chat-content-lane pt-1 text-sm text-muted-foreground">{webT("timeline.inheritedHistoryIncomplete")}</div></div> : null}
           {!parentThreadLink && forkedFromLink ? (
             <div style={CHAT_LANE_PADDING}><div data-forked-from-divider="" className="chat-content-lane pt-1 sm:pt-2">
@@ -849,7 +838,6 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             supportsConversationRollback={supportsConversationRollback}
             threadStartCheckpointAvailable={threadStartCheckpointAvailable}
             availableRevertTurnCounts={availableRevertTurnCounts}
-            // The user message rows edit, restore and fork through TimelineBranchContext and TimelineMessageForkContext.
             onRevertToTurnCount={noop}
             isRevertingCheckpoint={isRevertingCheckpoint}
             onImageExpand={setExpandedImage}

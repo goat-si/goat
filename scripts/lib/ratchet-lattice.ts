@@ -133,8 +133,8 @@ function changedBase(repoRoot: string): string | null {
  */
 export function measureFrontendLayers(repoRoot: string): { violations: RatchetFinding[]; allowlist: RatchetFinding[] } {
   let stdout: string;
-  const base = changedBase(repoRoot);
-  const args = ["scripts/check-frontend-layers.py", "--json", "--dump-imports", ...(base ? ["--changed", base] : [])];
+  const base = process.env.RATCHET_BASE || changedBase(repoRoot);
+  const args = ["-I", NodePath.join(import.meta.dirname, "../check-frontend-layers.py"), "--root", repoRoot, "--json", "--dump-imports", ...(base ? ["--changed", base] : [])];
   try {
     stdout = NodeChildProcess.execFileSync(layersPython(), args, { cwd: repoRoot, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   } catch (error) {

@@ -45,7 +45,6 @@ const makeRevisionedFamily = (query: Atom.Atom<unknown>) =>
         }
         return get(query);
       },
-      // Refreshing the reader refetches the query it reads.
       (refresh) => refresh(query),
     ),
   );
@@ -65,12 +64,8 @@ const revisionedFamily = (query: Atom.Atom<unknown>) => {
   return family;
 };
 
-/**
- * Reads `query` under a workspace revision (latest mutation id); a different
- * revision than the last read refetches it. The first read records the revision,
- * and refetches only a query that a reader without a revision already cached.
- * `undefined` reads without taking part, for readers that must not refetch now.
- */
+/** Refetch on revision changes or when the first revision finds data cached by an unversioned reader.
+ * Pass undefined to skip revision tracking and avoid a refetch. */
 export function revisionedQuery<A>(
   query: Atom.Atom<A>,
   revision: string | null | undefined,

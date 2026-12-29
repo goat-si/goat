@@ -71,12 +71,12 @@ enum class ComposerRuntimeMode(
     companion object {
         val DEFAULT: ComposerRuntimeMode = FULL_ACCESS
 
-        /** Canonical picker order: Full access, Auto, Auto-accept edits, Supervised. */
+        /** Canonical picker order matching iOS: Supervised, Auto-accept edits, Auto, Full access. */
         val PICKER_ORDER: List<ComposerRuntimeMode> = listOf(
-            FULL_ACCESS,
-            AUTO,
-            AUTO_ACCEPT_EDITS,
             APPROVAL_REQUIRED,
+            AUTO_ACCEPT_EDITS,
+            AUTO,
+            FULL_ACCESS,
         )
 
         fun isKoreanLocale(locale: Locale = Locale.getDefault()): Boolean =

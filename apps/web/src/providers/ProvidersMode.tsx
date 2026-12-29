@@ -1,9 +1,5 @@
 import "../i18n/groups/providers.ts";
 import { localizeHostError } from "../i18n/hostErrors";
-// Settings > Providers (boards 1PBB-2, 1Q0P-2, 1QAN-2, 2LET-2, 2LEU-2, 2LEV-2; owner rule: Settings configures, the
-// rail operates): the settings nav in the sidebar, and in the main pane a flat column of the providers you added next
-// to the selected one, the catalog or the first run. Data: the host's provider list through the provider port
-// (providers/context.tsx); look: the boards (providers/ui.tsx).
 import { useRef, useState, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { useHostContext } from "../host/HostProvider.tsx";
@@ -86,7 +82,7 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   const now = useHostContext().now().getTime();
   const keptOff = ui.providersKeptOff ?? [];
   const hidden = ui.providersHidden ?? [];
-  // goat-si/goat#4257: the person's order (host setting providerOrder for the machine in scope).
+  // Order belongs to the machine in scope.
   const providerOrder = useProviderOrder({ scoped: true });
   const added = entries ? addedProviders(entries, keptOff, hidden, providerOrder.order) : [];
   const groups = entries ? providerGroups(entries, added, providerOrder) : [];

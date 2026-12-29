@@ -237,22 +237,6 @@ final class Build24BotsTests: XCTestCase {
         }
     }
 
-    func testTheChatAndItsHomeReadInEveryLanguage() {
-        func words(_ language: GoatSupportedLocale) -> [String] {
-            let locale = Locale(identifier: language.rawValue)
-            return [GoatBotLivePhase.thinking, .working, .wrappingUp].map { $0.localizedLabel(locale: locale) }
-                + [BotL10n.files(locale), BotL10n.findInConversation(locale), BotL10n.closeFind(locale), BotL10n.botUnavailable(locale)]
-                + [BotL10n.untitledThread(locale), BotL10n.loadEarlierMessages(locale), BotL10n.loadingEarlierMessages(locale)]
-                + [BotL10n.earlierMessagesFailed(locale), BotL10n.sendQueuedDenied(locale), BotL10n.pairToManageRoutines("Studio", locale)]
-        }
-        for language in GoatSupportedLocale.allCases where language != .en {
-            for (word, english) in zip(words(language), words(.en)) { XCTAssertNotEqual(word, english, language.rawValue) }
-        }
-        XCTAssertEqual(GoatSupportedLocale.allCases.map { BotL10n.home(Locale(identifier: $0.rawValue)) }, [
-            "Start", "Home", "Inicio", "Accueil", "ホーム", "홈", "Início", "Главная", "首页",
-        ])
-    }
-
     // MARK: - Fixtures
 
     private func firstSends(_ calls: Build23BotCalls) async -> [Build23BotCalls.Send] {

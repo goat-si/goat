@@ -627,7 +627,7 @@ impl CommandEngine {
     }
 
     /// Resumes every local paused or emergency-stopped device and clears their per-device curtains
-    /// without touching the shared global privacy curtain (used by [`Goat2PhoneAdapter::resume_all`]
+    /// without touching the shared global privacy curtain (used by [`crate::Goat2PhoneAdapter::resume_all`]
     /// so the global curtain stays raised until sidecar resumes finish).
     pub async fn resume_all_local(&self) -> usize {
         let mut state = self.state.lock().await;

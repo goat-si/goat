@@ -68,7 +68,6 @@ function activeThreadShortcutLabels(): Partial<Record<ThreadActionMenuId, string
   };
 }
 
-/** GOAT 2's note on a menu item whose host command comes later (settings/MachinesSettingsPage.tsx wording). */
 const laterUpdate = () => webT("threadMenu.laterUpdate");
 
 // "project-settings": no host forwards it, so on a remote card it is always disabled and its pick does nothing (this
@@ -110,7 +109,6 @@ function disableRemoteActions(items: ReadonlyArray<ContextMenuItem<ThreadActionM
   }));
 }
 
-/** v1 menu items without a live GOAT 2 handler yet (all sidebar thread actions are now wired). */
 const LATER: ReadonlySet<ThreadActionMenuId> = new Set();
 
 function laterDisabled(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>): ContextMenuItem<ThreadActionMenuId>[] {
@@ -149,7 +147,6 @@ type WorkspaceWithWorktree = NonNullable<ThreadCard["workspace"]> & {
   readonly worktreePath?: string | null | undefined;
 };
 
-/** Reads a card's worktreePath when present on the host ThreadCard workspace payload. */
 export function workspaceWorktreePath(card: ThreadCard): string | null {
   const ws = card.workspace as WorkspaceWithWorktree | null | undefined;
   return typeof ws?.worktreePath === "string" && ws.worktreePath.length > 0 ? ws.worktreePath : null;
@@ -194,7 +191,6 @@ export function delegatedChildMenuItems(
   ];
 }
 
-/** Confirmation toast title for sidebar clipboard copy actions. */
 export function copyToastTitle(what: string): string {
   switch (what) {
     case "path":
@@ -273,33 +269,26 @@ export function threadMenuItems(
     icon: "rotate-ccw",
     ...(card.machine && options.remoteThreadCommands !== true ? { disabled: true } : {}),
   };
-  // P15: the desktop app shows the thread in its own window (a local or a remote thread alike).
   const popOutItem: ContextMenuItem<ThreadActionMenuId> | null = threadPopoutsBridge()
     ? { id: THREAD_MENU_POP_OUT_ID, label: webT("popout.menu.popOut"), icon: "external-link" }
     : null;
   const below: ContextMenuItem<ThreadActionMenuId>[] = options.threadsBelow
     ? [{ id: "delete-finished", label: webT("sidebar.menu.deleteFinished"), icon: "trash", destructive: true }]
     : [];
-  // #7315: files the thread under a project. A side chat goes with its main thread, a worker with its parent.
+  // Side chats move with their main thread and workers with their parent.
   const move: ContextMenuItem<ThreadActionMenuId>[] = threadMayMove(card)
     ? [{ id: THREAD_MENU_MOVE_ID, label: webT("sidebar.menu.move"), icon: "folder-tree", children: [{ id: "move-to-project" as ThreadActionMenuId, label: webT("threadMenu.moveToProject"), icon: "folder" }] }]
     : [];
   return { items: arrangeThreadMenu([...served, ...move, clearItem, ...(popOutItem ? [popOutItem] : []), ...below]), snoozePresets };
 }
 
-/** The id of the row menu's "Move" submenu (a container merging section + parent actions). */
 export const THREAD_MENU_MOVE_ID = "move" as ThreadActionMenuId;
 /** The id of the row menu's "More" submenu (a container: it never comes back from the menu as a pick). */
 export const THREAD_MENU_MORE_ID = "more" as ThreadActionMenuId;
 /** The desktop app's "Pop out thread" (P15), offered only where window.goat2Desktop.threadPopouts exists. */
 export const THREAD_MENU_POP_OUT_ID = "pop-out" as ThreadActionMenuId;
 
-// GOAT 2 Phase 08+ row menu layout (max 12 top-level items across 4 groups):
-// State (4: Pin/Unpin, Mark done/Reopen, Snooze/Wake, Rename),
-// Work (2: Fork, Pop out),
-// Organise (4: Move▸, Copy thread link, Copy▸, More▸ always last),
-// Lifecycle (2: Archive, Delete).
-// Any item not placed here (a later v1 action) lands in More, so nothing becomes unreachable.
+// Keep More last in Organise so new actions remain reachable within the 12-row limit.
 const QUICK_STATE: ReadonlyArray<ReadonlyArray<string>> = [["pin", "unpin"], ["settle", "unsettle"], ["snooze", "unsnooze"], ["rename"]];
 const WORK: ReadonlyArray<ReadonlyArray<string>> = [["fork", "fork:current"], ["pop-out"]];
 const MORE_ORDER: ReadonlyArray<string> = [
@@ -310,7 +299,6 @@ const LIFECYCLE: ReadonlyArray<ReadonlyArray<string>> = [["archive"], ["delete"]
 const COPY_ORDER: ReadonlyArray<string> = ["copy-thread-id", "copy-path", "copy-branch"];
 const COPY_ICONS: Readonly<Record<string, string>> = { "copy-thread": "link", "copy-thread-id": "hash", "copy-path": "folder", "copy-branch": "git-branch" };
 
-/** Arranges the row menu's items into GOAT 2's 4-group layout (State, Work, Organise, Lifecycle; max 12 rows). */
 export function arrangeThreadMenu(
   items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
 ): ContextMenuItem<ThreadActionMenuId>[] {
@@ -365,7 +353,6 @@ export function arrangeThreadMenu(
     );
 }
 
-/** Formats the promoted 1st-class Copy thread link item with its link icon and localized label. */
 function formatCopyThreadLink(
   item: ContextMenuItem<ThreadActionMenuId>,
 ): ContextMenuItem<ThreadActionMenuId> {
@@ -377,11 +364,6 @@ function formatCopyThreadLink(
   };
 }
 
-/**
- * Promotes `copy-thread` (the thread link that pastes as a clickable thread chip) out of `Copy ▸`
- * to a 1st-class top-level item, keeping Thread ID, Path, and Branch inside `Copy ▸` and dropping
- * `Copy ▸` cleanly if no remaining copy items exist.
- */
 function splitCopySubmenu(item: ContextMenuItem<ThreadActionMenuId>): {
   readonly promoted: ContextMenuItem<ThreadActionMenuId> | null;
   readonly submenu: ContextMenuItem<ThreadActionMenuId> | null;
@@ -442,7 +424,6 @@ export function threadMenuProjectGroup(card: ThreadCard, projectGroups: Readonly
   ) ?? null;
 }
 
-/** What a menu pick does: the host commands and the row's own actions. */
 export interface ThreadMenuActions {
   readonly pin: () => void;
   readonly unpin: () => void;
@@ -482,7 +463,6 @@ export function runThreadMenuPick(
     readonly timestampFormat?: TimestampFormat;
     /** The host forwards rename/settle/snooze/pin of a remote thread to its machine (host status remoteThreadCommands). */
     readonly remoteThreadCommands?: boolean | null;
-    /** The host forwards a remote thread's fork to its machine (host status remoteSideChatFork). */
     readonly remoteSideChatFork?: boolean | null;
     /** True when the menu belongs to the currently active thread, so active-thread keyboard shortcuts apply. */
     readonly isActiveThread?: boolean;
@@ -571,7 +551,6 @@ function copyFailedMessage(what: string): string {
   }
 }
 
-/** Copies text to the clipboard and shows a confirmation toast (or notifies onError when unavailable). */
 export function copySidebarText(text: string, what: string, onError: (message: string) => void): void {
   const failed = () => onError(copyFailedMessage(what));
   if (typeof navigator === "undefined" || !navigator.clipboard) {
@@ -605,7 +584,6 @@ export async function forkSidebarThread(input: {
     ...(input.mode === "worktree" ? { worktree: { includeUncommitted: true } } : {}) });
 }
 
-/** Targets the new-thread draft at the card's project + branch/worktree and opens the new-thread view. */
 export function startSidebarThreadOnBranch(
   card: ThreadCard,
   branch: string,
@@ -686,10 +664,7 @@ export async function stopDelegatedChildThread(input: {
 
 const MOVE_PARENT_IDS = new Set<string>(["move-under-thread", "move-to-top-level", "detach-thread"]);
 
-/**
- * Merges a section or hierarchy move action into the single `Move▸` submenu at the start of the Organise group
- * (before `Copy thread link` / `Copy▸` / `More▸`, never after Lifecycle). Transfers the group separator onto `Move▸`.
- */
+/** Move owns the Organise separator so section and hierarchy actions share one submenu ahead of Copy. */
 export function withSectionItem<T extends string>(
   items: ReadonlyArray<ContextMenuItem<T>>,
   item: ContextMenuItem,
@@ -763,7 +738,6 @@ function runTopSectionPick(picked: string, member: string, create: (member: stri
   return true;
 }
 
-/** A person's own thread with a folder, on a host with a cloud provider that works. */
 function canContinueInCloud(card: ThreadCard, client: MenuClient | null): boolean {
   return cloudAgentsOn(client) && card.kind === "user" && !card.sideChatOf && Boolean(effectiveThreadCwd(card));
 }
@@ -776,7 +750,6 @@ function continueInCloud(card: ThreadCard, identity: RepositoryIdentity | null, 
   );
 }
 
-/** The dialog of "Delete finished threads below", with its own chunk. */
 export function openFinishedThreadsBelow(client: Pick<HostClient, "command" | "getSnapshot"> | null, card: ThreadCard, onError: (message: string) => void): void {
   if (!client || client.getSnapshot().connection !== "open") return onError(webT("sidebar.toast.notConnected"));
   void import("./threadCleanup.ts").then(
@@ -790,7 +763,6 @@ export function threadMayMove(card: Pick<ThreadCard, "kind" | "sideChatOf" | "ar
   return card.kind === "user" && !card.sideChatOf && !card.archivedAt;
 }
 
-/** The "Move to project" dialog, with its own chunk. */
 export function openMoveToProject(client: Pick<HostClient, "command" | "getSnapshot"> | null, card: ThreadCard, onError: (message: string) => void): void {
   if (!client || client.getSnapshot().connection !== "open") return onError(webT("sidebar.toast.notConnected"));
   void import("./projectMove.tsx").then(
@@ -806,9 +778,7 @@ export function openSidebarThreadMenu(input: {
   readonly card: ThreadCard;
   readonly position: { readonly x: number; readonly y: number };
   readonly fromSearch?: boolean;
-  /** True when the row is the currently selected active thread, enabling shortcut hints on the menu. */
   readonly isActiveThread?: boolean;
-  /** Workers or launched threads belong to this one (threadCleanupStore.ts hasThreadsBelow). */
   readonly threadsBelow?: boolean;
   readonly projectGroups: ReadonlyArray<SidebarProjectSnapshot>;
   readonly scopeKeys: ReadonlyArray<string>;

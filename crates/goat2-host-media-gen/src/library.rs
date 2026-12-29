@@ -206,9 +206,8 @@ impl MediaLibrary {
             removed.push(index.items.remove(pos));
         }
         self.write_index(&index)?;
-        // From here on the index is written, so an Err means exactly "the new item is not in the
-        // index" (the caller may then delete its file): an evicted file that cannot be removed now
-        // is logged instead of failing a record that already succeeded.
+        // Callers delete the new file on error. Return an error only if it is absent from the
+        // index, and log cleanup failures for other evicted items.
         let mut evicted_new = false;
         for old in &removed {
             if old.id == item.id {
@@ -340,8 +339,7 @@ impl MediaLibrary {
         self.remove_files(&item)?;
         Ok(true)
     }
-    /// The roots an item's file is read under: a studio blob in studio scope, a thread blob in its
-    /// own thread's scope. Refuses an item whose recorded path is not directly in that folder.
+    /// Require the item's direct parent to match its studio or thread blob directory.
     fn item_roots(
         &self,
         item: &MediaLibraryItem,
@@ -363,8 +361,6 @@ impl MediaLibrary {
                 "Invalid library blob path.".into(),
             ));
         }
-        // The host itself serves the file: a studio blob reads in studio scope, a thread blob in its
-        // own thread's scope (the parent check above already pins the folder).
         Ok(crate::inputs::InputRoots {
             workspace_root: None,
             thread_blobs_dir: (item.origin != MediaLibraryOrigin::Studio).then_some(expected_root),
@@ -392,9 +388,7 @@ impl MediaLibrary {
             Err(MediaGenError::InvalidRequest("Unknown media kind.".into()))
         }
     }
-    /// Opens an item's file for streaming (HTTP ranges) with the same confinement, size bound and
-    /// type check as `read_item`, without reading it into memory. Returns the file at offset 0 and
-    /// its length.
+    /// Apply `read_item` checks and return the file at offset zero and its length for range requests.
     pub fn open_item(&self, item: &MediaLibraryItem) -> Result<(fs::File, u64), MediaGenError> {
         use std::io::{Read, Seek, SeekFrom};
         let roots = self.item_roots(item)?;

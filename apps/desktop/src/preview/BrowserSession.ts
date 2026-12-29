@@ -1,8 +1,4 @@
 import { desktopText, DESKTOP_TEXT_EN } from "../i18n/desktopText.ts";
-// Multi-profile / ephemeral incognito browser session manager, cookie/cache clearing, and fail-closed local
-// self-signed HTTPS certificate-error overrides (GOAT 2 Wave 2 Lane W2-H: S2-11 & S2-14).
-// Adapted from GOAT v1 apps/desktop/src/preview/BrowserSession.ts @ 916b5ccc1b2 to plain TypeScript with
-// injectable ports (no Effect/Schema) and strict local-dev-only certificate-error scope.
 import { createHash } from "node:crypto";
 import { mkdir as fsMkdir, readFile as fsReadFile, rename as fsRename, rm as fsRm, writeFile as fsWriteFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -31,10 +27,6 @@ export const CLEARABLE_STORAGE_TYPES: ReadonlyArray<ClearableStorageType> = [
   "cachestorage",
 ];
 
-/**
- * Certificate errors a user may accept for a local dev preview page, with the reason shown in the prompt.
- * Every other error keeps Electron's denial.
- */
 export const OVERRIDABLE_CERTIFICATE_ERRORS: ReadonlyMap<string, string> = new Map([
   ["net::ERR_CERT_AUTHORITY_INVALID", DESKTOP_TEXT_EN.certAuthority],
   ["net::ERR_CERT_COMMON_NAME_INVALID", DESKTOP_TEXT_EN.certName],
@@ -196,12 +188,6 @@ export const encodeScopeForDigest = (scope: string): Uint8Array =>
 
 const sha256Hex = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
-/**
- * Resolves the Electron partition string and persistence flags for a preview browser profile.
- * Default profile retains `persist:goat2-browser` so existing logins stay intact.
- * Incognito profiles omit the `persist:` prefix so Chromium keeps them strictly in-memory; with a tab nonce each
- * incognito tab gets its own partition, so two incognito tabs share no cookie or storage.
- */
 export const resolvePartitionScope = (
   environmentId: string,
   profileId?: string,
@@ -297,15 +283,7 @@ export const isBrowserPartition = (partition: string): boolean =>
 const LOCALHOST_SUBDOMAIN_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+localhost$/;
 const LOOPBACK_IPV4_PATTERN = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
-/**
- * Strict fail-closed host check for self-signed HTTPS/WSS certificate overrides.
- * Allows ONLY provable loopback hosts:
- * - `localhost` and `*.localhost` (Chromium's `net::HostResolver` hardcodes RFC 6761 §6.3
- *   `localhost`/`*.localhost` resolution to loopback without external DNS)
- * - `127.0.0.0/8` IPv4 literals (strictly validated octets `0..=255`, no leading zeros)
- * - `::1` and `[::1]` IPv6 loopback literals.
- * Non-loopback or externally resolvable hosts (including `*.test`) MUST return `false`.
- */
+// Fail-closed loopback check (RFC 6761 localhost/*.localhost, 127.0.0.0/8, ::1); never admit *.test or external hosts.
 export const isLocalDevCertHost = (hostname: string): boolean => {
   const host = hostname.trim().toLowerCase();
   if (host.length === 0) return false;
@@ -323,10 +301,6 @@ export const isLocalDevCertHost = (hostname: string): boolean => {
   return true;
 };
 
-/**
- * Normalizes `https:` and `wss:` URLs to an `https://<host>` origin iff the host is a local dev host.
- * Returns `null` for any other scheme or any non-local host so certificate errors remain fail-closed.
- */
 export const certificateOrigin = (rawUrl: string): string | null => {
   try {
     const url = new URL(rawUrl);

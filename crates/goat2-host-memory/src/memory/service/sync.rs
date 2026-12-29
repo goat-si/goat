@@ -40,8 +40,6 @@ impl MemoryService {
         compute_tombstone_purge_progress(&self.memory_root, &self.device_id)
     }
 
-    // ---- Sync primitives used by memory/peer.rs and memory/links.rs ----
-
     pub async fn sync_hello_state(
         &self,
     ) -> Result<(String, MemoryVersionVector, MemoryVersionVector, bool), MemoryError> {
@@ -342,10 +340,6 @@ impl MemoryService {
         Ok(vec)
     }
 }
-
-// ---------------------------------------------------------------------------
-// History Runs Ledger (.history/runs.jsonl), 3-Way Reverse Merge & Tombstone ACKs
-// ---------------------------------------------------------------------------
 
 impl MemoryService {
     fn write_tombstone_acks(&self, tracker: &TombstoneAckFile) {

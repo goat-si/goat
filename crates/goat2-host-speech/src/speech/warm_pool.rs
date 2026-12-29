@@ -1,9 +1,5 @@
-//! Resident warm worker pool for `goat2-host --speech-worker`.
-//!
-//! Keeps at most one healthy, model-loaded speech worker alive across dictation turns for a
-//! configurable idle TTL (default 10 minutes), eliminating cold model reload latency on back-to-back
-//! turns while guaranteeing bounded crash-respawn backoff and zero orphan child processes on TTL
-//! expiry, host shutdown, or synchronous drop.
+//! Keep one model-loaded worker between turns with bounded crash backoff. Retire it on idle expiry,
+//! host shutdown or pool drop.
 
 #[path = "warm_pool_worker.rs"]
 mod worker_proc;
@@ -20,32 +16,22 @@ use tokio::time::Instant;
 use worker_proc::{UnixPeekState, peek_exited_without_reap};
 pub(crate) use worker_proc::{WarmWorker, WorkerProcessRegistry, WorkerRequestError};
 
-/// Default warm worker idle time-to-live (10 minutes).
 pub const DEFAULT_WARM_IDLE_TTL: Duration = Duration::from_secs(10 * 60);
-/// Default bounded wait for a worker to exit cleanly after closing stdin before escalating to kill.
 pub const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
-/// Initial bounded backoff after an unexpected worker crash.
 pub const DEFAULT_INITIAL_RESPAWN_BACKOFF: Duration = Duration::from_millis(100);
-/// Upper bound on exponential respawn backoff after repeated crashes.
 pub const DEFAULT_MAX_RESPAWN_BACKOFF: Duration = Duration::from_secs(30);
-/// Maximum consecutive crash count tracked for exponential backoff scaling.
 pub const DEFAULT_MAX_CONSECUTIVE_CRASHES: u32 = 8;
 /// Optional environment override for the warm worker idle TTL in seconds (`0` disables pooling).
 pub const WARM_TTL_SECS_ENV: &str = "GOAT2_SPEECH_WARM_TTL_SECS";
-/// Upper clamp for env-configured warm idle TTL (24 hours).
 const MAX_ENV_WARM_TTL_SECS: u64 = 24 * 60 * 60;
 
-/// Configuration for [`WarmWorkerPool`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WarmPoolConfig {
-    /// How long an idle worker remains resident before graceful shutdown. `Duration::ZERO` disables
-    /// worker reuse (every turn spawns fresh).
+    /// Set `Duration::ZERO` to spawn a fresh worker for each turn.
     pub idle_ttl: Duration,
     /// Grace period after closing worker stdin before escalating to process-tree kill.
     pub graceful_shutdown_timeout: Duration,
-    /// Initial backoff delay applied before respawning after a worker crash.
     pub initial_respawn_backoff: Duration,
-    /// Ceiling for exponential crash-respawn backoff.
     pub max_respawn_backoff: Duration,
     /// Maximum consecutive crash count used for backoff exponent scaling.
     pub max_consecutive_crashes: u32,
@@ -64,8 +50,7 @@ impl Default for WarmPoolConfig {
 }
 
 impl WarmPoolConfig {
-    /// Builds a configuration using [`Self::default`], applying [`WARM_TTL_SECS_ENV`] if set to a
-    /// valid non-negative integer.
+    /// Apply [`WARM_TTL_SECS_ENV`] to the defaults if it parses as nonnegative seconds.
     #[must_use]
     pub fn from_env() -> Self {
         let mut config = Self::default();
@@ -79,7 +64,6 @@ impl WarmPoolConfig {
     }
 }
 
-/// Identifies the model and acceleration loaded in a resident speech worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerKey {
     pub model_path: PathBuf,
@@ -96,7 +80,6 @@ impl WorkerKey {
     }
 }
 
-/// Observable pool counters and state snapshot for diagnostics and tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WarmPoolStats {
     pub hits: u64,
@@ -108,7 +91,6 @@ pub struct WarmPoolStats {
     pub consecutive_crashes: u32,
 }
 
-/// Bounded exponential backoff tracker for crashed workers.
 #[derive(Debug, Default)]
 pub struct RespawnBackoff {
     consecutive_crashes: u32,
@@ -143,7 +125,6 @@ impl RespawnBackoff {
         self.last_delay = Duration::ZERO;
     }
 
-    /// Remaining backoff wait relative to `now`.
     #[must_use]
     pub fn remaining_delay(&self, now: Instant) -> Duration {
         self.next_allowed_at.map_or(Duration::ZERO, |deadline| {
@@ -190,8 +171,7 @@ struct WarmPoolInner {
     retired_notify: Arc<Notify>,
 }
 
-/// RAII tracker ensuring `evict_idle()` and `shutdown()` wait until every in-flight
-/// `graceful_shutdown` (including reaper-triggered TTL evictions) has exited.
+/// Keep eviction and shutdown waiting for all retirements, including TTL reaping.
 struct RetiringGuard {
     inner: Arc<WarmPoolInner>,
 }
@@ -241,8 +221,6 @@ async fn wait_for_retirements(inner: &WarmPoolInner) {
     }
 }
 
-/// Single-slot resident warm worker pool with configurable idle TTL, crash backoff, and graceful
-/// shutdown on host exit or drop.
 pub struct WarmWorkerPool {
     inner: Arc<WarmPoolInner>,
     reaper: Mutex<Option<JoinHandle<()>>>,
@@ -250,7 +228,6 @@ pub struct WarmWorkerPool {
 }
 
 impl WarmWorkerPool {
-    /// Creates a new warm pool with `config` and an optional host shutdown watch receiver.
     pub(crate) fn new(
         config: WarmPoolConfig,
         procs: Arc<WorkerProcessRegistry>,
@@ -299,9 +276,7 @@ impl WarmWorkerPool {
         }
     }
 
-    /// Checks out a live idle worker matching `(model_path, requested_acceleration)` if available
-    /// and within its idle TTL. Stale, mismatched, or crashed idle workers are cleaned up before
-    /// returning `None`.
+    /// Take a live, unexpired worker matching model and requested acceleration. Retire mismatches.
     pub(crate) async fn checkout(
         &self,
         model_path: &Path,
@@ -357,7 +332,6 @@ impl WarmWorkerPool {
         }
     }
 
-    /// Waits out any active crash-respawn backoff window before spawning a fresh worker.
     pub(crate) async fn wait_for_respawn_backoff(&self) -> Duration {
         let delay = {
             let state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -378,9 +352,8 @@ impl WarmWorkerPool {
             .record_crash(&self.inner.config, Instant::now())
     }
 
-    /// Returns a healthy, idle worker to the warm pool if `allow_cache()` holds under the pool
-    /// state lock; otherwise tracks and gracefully retires the worker so concurrent `evict_idle()`
-    /// / `shutdown()` barriers wait for its exit.
+    /// Check `allow_cache` under the pool lock. Track rejected workers until exit so concurrent
+    /// eviction and shutdown wait for them.
     pub(crate) async fn checkin_if(
         &self,
         mut worker: WarmWorker,
@@ -419,8 +392,7 @@ impl WarmWorkerPool {
         self.inner.state_changed.notify_one();
     }
 
-    /// Gracefully shuts down any currently idle warm worker and waits for any in-flight
-    /// retirements (such as an active TTL reaper eviction) to finish before returning.
+    /// Stop the idle worker and wait for every retirement, including TTL eviction.
     pub async fn evict_idle(&self) {
         let idle = {
             let mut state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -436,8 +408,7 @@ impl WarmWorkerPool {
         wait_for_retirements(&self.inner).await;
     }
 
-    /// Permanently closes the pool, stops its TTL reaper, gracefully shuts down any idle
-    /// resident worker, and waits for any in-flight retirements to finish.
+    /// Permanently close the pool, stop the reaper and idle worker and await all retirements.
     pub async fn shutdown(&self) {
         let idle = {
             let mut state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -489,8 +460,7 @@ impl Drop for WarmWorkerPool {
             state.idle.take()
         };
         self.inner.state_changed.notify_waiters();
-        // Dropping `idle` drops `WarmWorker`, whose `WorkerRegistration::drop` kills the process
-        // group / Windows job before `Child` drops (`kill_on_drop(true)`), leaving zero orphans.
+        // WorkerRegistration drops first, killing the group or job before Child's kill_on_drop.
         drop(idle);
     }
 }
@@ -512,8 +482,7 @@ async fn run_reaper(
     loop {
         let notified = state_changed.notified();
         tokio::pin!(notified);
-        // Register the waiter before inspecting `state` so no `notify_one()` can be lost in the
-        // window between reading `idle` and entering `tokio::select!`.
+        // Register before inspecting idle state to avoid missing a notification.
         notified.as_mut().enable();
         let next_expiry = {
             let Some(inner) = weak.upgrade() else {

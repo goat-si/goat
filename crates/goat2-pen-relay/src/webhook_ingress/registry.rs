@@ -1,17 +1,8 @@
-//! The relay's public webhook routes: which Hub node serves which token, fenced by a monotonic hub epoch.
-//!
-//! - Every change is made as a [Caller]: the node and account of an authenticated, entitled uplink. A route belongs to
-//!   its account, so another account can neither see nor change it, and only the bound Hub registers, holds, releases or
-//!   revokes it.
-//! - A registration replaces the route's record only at a higher epoch, and never during a move. Sending the same record
-//!   again is accepted, since Hubs register again after every reconnect.
-//! - A move goes Active -> Migrating (the bound Hub's own signed lease-revoked proof, naming the target) -> Active at
-//!   epoch + 1 on that target (its signed bind update). The bound Hub can release the hold instead; both happen under
-//!   one lock, so exactly one of them wins.
-//! - The table is saved before a change takes effect, so epochs and moves survive a restart. A token is kept only as its
-//!   SHA-256: the file can not be used to call a webhook.
-//! - A token that is replaced or revoked stops at once, and what was kept for it ([OfflineBuffer]) is deleted before the
-//!   change is confirmed. Only a rotation with a grace lets the old token live on for that long.
+//! Restrict routes to the authenticated [Caller]'s account and changes to the bound Hub. Accept identical
+//! reconnects. Otherwise require a higher epoch outside migration. The Hub signs a release naming the target.
+//! Under one lock, accept either the target's signed bind at epoch + 1 or the original Hub's cancellation.
+//! Persist before publishing and store only token hashes. Delete [OfflineBuffer] records before confirming
+//! revocation or replacement. Only explicit rotation grace extends the old token.
 
 use std::collections::HashMap;
 use std::io;

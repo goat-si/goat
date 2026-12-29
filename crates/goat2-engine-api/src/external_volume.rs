@@ -10,8 +10,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock, mpsc};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 /// Links followed on the way to a mount point (the system's own limit is 32).
@@ -20,6 +22,21 @@ const MAX_LINKS: usize = 40;
 const ANSWER_FRESH: Duration = Duration::from_secs(10);
 /// How long a caller waits for macOS to say whether access is allowed. A later answer counts for the next caller.
 const ANSWER_WAIT: Duration = Duration::from_millis(250);
+/// How long the OS mount table snapshot and confirmed startup-disk path lookups stay cached.
+const MOUNTS_CACHE_TTL: Duration = Duration::from_secs(5);
+/// Upper bound on cached full-path verdicts per mount generation.
+const PATH_CACHE_MAX_ENTRIES: usize = 512;
+/// Upper bound on cached confirmed non-symlink path prefixes per mount generation.
+const NON_SYMLINK_CACHE_MAX_ENTRIES: usize = 2048;
+
+/// Monotonic generation bumped whenever the effective external mount set changes (OS mount refresh
+/// with a different mount table, or test mount registration/drop).
+static MOUNT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(any(target_os = "macos", test, feature = "test-support"))]
+fn bump_mount_generation() -> u64 {
+    MOUNT_GENERATION.fetch_add(1, Ordering::AcqRel) + 1
+}
 
 /// The permission macOS asks for before a program reads the volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -39,24 +56,179 @@ pub struct Volume {
     kind: VolumeKind,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MountEntry {
+    volume: Volume,
+    folded_mount: PathBuf,
+    components: usize,
+}
+
+#[cfg(any(target_os = "macos", test, feature = "test-support"))]
+impl MountEntry {
+    fn new(volume: Volume) -> Self {
+        let folded_mount = folded(&volume.mount);
+        let components = volume.mount.components().count();
+        Self {
+            volume,
+            folded_mount,
+            components,
+        }
+    }
+}
+
+struct MountSnapshot {
+    generation: u64,
+    entries: Arc<[MountEntry]>,
+}
+
+enum LinkProbe {
+    Symlink(PathBuf),
+    /// Confirmed existing non-symlink (`readlink` returned `EINVAL`).
+    ConfirmedNotSymlink,
+    /// Missing or unreadable (`ENOENT`, `EACCES`, etc.): never cached as non-symlink.
+    Unconfirmed,
+}
+
+struct PathCache {
+    generation: u64,
+    cached_at: Instant,
+    paths: HashMap<PathBuf, Option<Volume>>,
+    non_symlinks: HashSet<PathBuf>,
+}
+
+impl Default for PathCache {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            cached_at: Instant::now(),
+            paths: HashMap::new(),
+            non_symlinks: HashSet::new(),
+        }
+    }
+}
+
+impl PathCache {
+    fn is_fresh(&self, generation: u64) -> bool {
+        self.generation == generation && self.cached_at.elapsed() < MOUNTS_CACHE_TTL
+    }
+
+    fn reset(&mut self, generation: u64) {
+        self.generation = generation;
+        self.cached_at = Instant::now();
+        self.paths.clear();
+        self.non_symlinks.clear();
+    }
+}
+
+fn path_cache() -> &'static RwLock<PathCache> {
+    static CACHE: OnceLock<RwLock<PathCache>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
 /// The external volume `path` lies on, links included (`<data>/worktrees` can lead to `/Volumes/SSD`). None on the startup
 /// disk, for a relative path, for a volume that is not mounted, and on Linux and Windows.
 pub fn volume_of(path: &Path) -> Option<Volume> {
     if !path.is_absolute() {
         return None;
     }
-    let mounts = external_mounts();
-    if mounts.is_empty() {
+    let snapshot = external_mounts_snapshot();
+    if snapshot.entries.is_empty() {
         return None;
     }
-    locate(path, &mounts, |at| std::fs::read_link(at).ok())
+    volume_of_with_snapshot(path, &snapshot, real_read_link)
+}
+
+fn real_read_link(at: &Path) -> LinkProbe {
+    match std::fs::read_link(at) {
+        Ok(target) => LinkProbe::Symlink(target),
+        Err(err) if err.kind() == io::ErrorKind::InvalidInput => LinkProbe::ConfirmedNotSymlink,
+        Err(_) => LinkProbe::Unconfirmed,
+    }
+}
+
+fn volume_of_with_snapshot(
+    path: &Path,
+    snapshot: &MountSnapshot,
+    probe: impl Fn(&Path) -> LinkProbe,
+) -> Option<Volume> {
+    {
+        let cache = path_cache().read().unwrap_or_else(|e| e.into_inner());
+        if cache.is_fresh(snapshot.generation)
+            && let Some(cached) = cache.paths.get(path)
+        {
+            return cached.clone();
+        }
+    }
+
+    let mut confirmed_non_symlinks: Vec<PathBuf> = Vec::new();
+    let mut saw_unconfirmed = false;
+    let mut hit_max_links = false;
+
+    let result = locate_entries(
+        path,
+        &snapshot.entries,
+        |at| {
+            {
+                let cache = path_cache().read().unwrap_or_else(|e| e.into_inner());
+                if cache.is_fresh(snapshot.generation) && cache.non_symlinks.contains(at) {
+                    return None;
+                }
+            }
+            match probe(at) {
+                LinkProbe::Symlink(target) => Some(target),
+                LinkProbe::ConfirmedNotSymlink => {
+                    confirmed_non_symlinks.push(at.to_path_buf());
+                    None
+                }
+                LinkProbe::Unconfirmed => {
+                    saw_unconfirmed = true;
+                    None
+                }
+            }
+        },
+        &mut hit_max_links,
+    );
+
+    let cacheable_path = result.is_some() || (!saw_unconfirmed && !hit_max_links);
+    if !confirmed_non_symlinks.is_empty() || cacheable_path {
+        let mut cache = path_cache().write().unwrap_or_else(|e| e.into_inner());
+        if snapshot.generation < cache.generation {
+            return result;
+        }
+        if !cache.is_fresh(snapshot.generation) {
+            cache.reset(snapshot.generation);
+        }
+        for prefix in confirmed_non_symlinks {
+            if cache.non_symlinks.len() >= NON_SYMLINK_CACHE_MAX_ENTRIES {
+                break;
+            }
+            cache.non_symlinks.insert(prefix);
+        }
+        if cacheable_path && cache.paths.len() < PATH_CACHE_MAX_ENTRIES {
+            cache.paths.insert(path.to_path_buf(), result.clone());
+        }
+    }
+
+    result
 }
 
 /// Follows `path` from the root and stops at the first external mount point, before `link` is asked about it.
+#[cfg(all(test, unix))]
 fn locate(
     path: &Path,
     mounts: &[Volume],
     link: impl Fn(&Path) -> Option<PathBuf>,
+) -> Option<Volume> {
+    let entries: Vec<MountEntry> = mounts.iter().cloned().map(MountEntry::new).collect();
+    let mut hit_max_links = false;
+    locate_entries(path, &entries, link, &mut hit_max_links)
+}
+
+fn locate_entries(
+    path: &Path,
+    mounts: &[MountEntry],
+    mut link: impl FnMut(&Path) -> Option<PathBuf>,
+    hit_max_links: &mut bool,
 ) -> Option<Volume> {
     let mut rest = parts(path);
     let mut at = PathBuf::from("/");
@@ -67,18 +239,21 @@ fn locate(
             continue;
         }
         at.push(&part);
-        if let Some(found) = mounts.iter().find(|v| folded(&v.mount) == folded(&at)) {
+        let folded_at = folded(&at);
+        if let Some(found) = mounts.iter().find(|entry| entry.folded_mount == folded_at) {
             // Nothing below the mount point may be asked, so a volume mounted inside this one is found by name.
             at.extend(rest.iter().rev());
+            let folded_full = folded(&at);
             let inner = mounts
                 .iter()
-                .filter(|v| folded(&at).starts_with(folded(&v.mount)))
-                .max_by_key(|v| v.mount.components().count());
-            return Some(inner.unwrap_or(found).clone());
+                .filter(|entry| folded_full.starts_with(&entry.folded_mount))
+                .max_by_key(|entry| entry.components);
+            return Some(inner.unwrap_or(found).volume.clone());
         }
         if let Some(target) = link(&at) {
             links += 1;
             if links > MAX_LINKS {
+                *hit_max_links = true;
                 return None;
             }
             if target.is_absolute() {
@@ -117,55 +292,189 @@ fn folded(path: &Path) -> PathBuf {
     plain(path).to_string_lossy().to_lowercase().into()
 }
 
-fn external_mounts() -> Vec<Volume> {
-    #[allow(unused_mut)] // discipline-allow: suppression-reason only test builds add mounts
-    let mut mounts = system_mounts();
+fn empty_entries() -> Arc<[MountEntry]> {
+    static EMPTY: OnceLock<Arc<[MountEntry]>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
+}
+
+fn external_mounts_snapshot() -> MountSnapshot {
+    let base = system_mounts_cached();
     #[cfg(any(test, feature = "test-support"))]
-    mounts.extend(test_hooks::mounts());
-    mounts
+    {
+        let (extra, generation) = test_hooks::mounts_with_generation();
+        if !extra.is_empty() {
+            let mut combined = Vec::with_capacity(base.entries.len() + extra.len());
+            combined.extend(base.entries.iter().cloned());
+            combined.extend(extra.into_iter().map(MountEntry::new));
+            return MountSnapshot {
+                generation,
+                entries: Arc::from(combined),
+            };
+        }
+        MountSnapshot {
+            generation,
+            entries: base.entries,
+        }
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    base
 }
 
 #[cfg(not(target_os = "macos"))]
-fn system_mounts() -> Vec<Volume> {
-    Vec::new()
+fn system_mounts_cached() -> MountSnapshot {
+    MountSnapshot {
+        generation: MOUNT_GENERATION.load(Ordering::Acquire),
+        entries: empty_entries(),
+    }
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+struct MountCache {
+    fetched_at: Option<Instant>,
+    entries: Arc<[MountEntry]>,
+    #[cfg(target_os = "macos")]
+    scratch: Vec<std::mem::MaybeUninit<libc::statfs>>,
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+impl MountCache {
+    fn new() -> Self {
+        Self {
+            fetched_at: None,
+            entries: empty_entries(),
+            #[cfg(target_os = "macos")]
+            scratch: Vec::new(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn snapshot_with_ttl(
+        &mut self,
+        ttl: Duration,
+        fetch: impl FnOnce(&mut Vec<std::mem::MaybeUninit<libc::statfs>>) -> Option<Vec<Volume>>,
+    ) -> MountSnapshot {
+        if self.fetched_at.is_some_and(|at| at.elapsed() < ttl) {
+            return MountSnapshot {
+                generation: MOUNT_GENERATION.load(Ordering::Acquire),
+                entries: Arc::clone(&self.entries),
+            };
+        }
+        match fetch(&mut self.scratch) {
+            Some(fresh) => self.store_fresh(fresh),
+            None => MountSnapshot {
+                generation: MOUNT_GENERATION.load(Ordering::Acquire),
+                entries: Arc::clone(&self.entries),
+            },
+        }
+    }
+
+    #[cfg(all(test, unix, not(target_os = "macos")))]
+    fn snapshot_with_ttl(
+        &mut self,
+        ttl: Duration,
+        fetch: impl FnOnce() -> Option<Vec<Volume>>,
+    ) -> MountSnapshot {
+        if self.fetched_at.is_some_and(|at| at.elapsed() < ttl) {
+            return MountSnapshot {
+                generation: MOUNT_GENERATION.load(Ordering::Acquire),
+                entries: Arc::clone(&self.entries),
+            };
+        }
+        match fetch() {
+            Some(fresh) => self.store_fresh(fresh),
+            None => MountSnapshot {
+                generation: MOUNT_GENERATION.load(Ordering::Acquire),
+                entries: Arc::clone(&self.entries),
+            },
+        }
+    }
+
+    fn store_fresh(&mut self, fresh: Vec<Volume>) -> MountSnapshot {
+        let fresh: Vec<MountEntry> = fresh.into_iter().map(MountEntry::new).collect();
+        let generation = if fresh.as_slice() != self.entries.as_ref() {
+            self.entries = Arc::from(fresh);
+            bump_mount_generation()
+        } else {
+            MOUNT_GENERATION.load(Ordering::Acquire)
+        };
+        self.fetched_at = Some(Instant::now());
+        MountSnapshot {
+            generation,
+            entries: Arc::clone(&self.entries),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn system_mounts_cached() -> MountSnapshot {
+    static CACHE: OnceLock<Mutex<MountCache>> = OnceLock::new();
+    let mut cache = lock(CACHE.get_or_init(|| Mutex::new(MountCache::new())));
+    cache.snapshot_with_ttl(MOUNTS_CACHE_TTL, query_system_mounts)
 }
 
 /// Every mounted volume that is not part of the startup disk. MNT_NOWAIT: the kernel answers from what it knows and never
-/// asks a file system that may hang.
+/// asks a file system that may hang. Reuses `scratch` with `MaybeUninit` to avoid zeroing ~120 KB per call.
+/// Returns `None` on transient `getfsstat` error so the cache retains its prior entries (fail-closed)
+/// instead of caching an empty mount table.
 #[cfg(target_os = "macos")]
-fn system_mounts() -> Vec<Volume> {
+fn query_system_mounts(
+    scratch: &mut Vec<std::mem::MaybeUninit<libc::statfs>>,
+) -> Option<Vec<Volume>> {
     use std::os::unix::ffi::OsStrExt;
     // SAFETY: a null buffer asks only for the number of mounts.
     let count = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
     // Room for a few mounted in between.
-    let Ok(room) = usize::try_from(count).map(|n| n + 8) else {
-        return Vec::new();
+    let room = usize::try_from(count).ok()?.saturating_add(8);
+    if scratch.len() < room {
+        scratch.resize_with(room, std::mem::MaybeUninit::uninit);
+    } else if scratch.capacity() > 256 && room <= 128 {
+        scratch.truncate(room);
+        scratch.shrink_to(128);
+    }
+    let slice = &mut scratch[..room];
+    let bytes = libc::c_int::try_from(std::mem::size_of_val(slice)).ok()?;
+    // SAFETY: the buffer holds `bytes` bytes of writable `statfs` storage for the kernel to fill.
+    let filled = unsafe {
+        libc::getfsstat(
+            slice.as_mut_ptr().cast::<libc::statfs>(),
+            bytes,
+            libc::MNT_NOWAIT,
+        )
     };
-    // SAFETY: statfs is plain data; all zero bytes are a valid value.
-    let mut table: Vec<libc::statfs> = vec![unsafe { std::mem::zeroed() }; room];
-    let Ok(bytes) = libc::c_int::try_from(std::mem::size_of_val(table.as_slice())) else {
-        return Vec::new();
-    };
-    // SAFETY: the buffer holds `bytes` bytes for the call to fill.
-    let filled = unsafe { libc::getfsstat(table.as_mut_ptr(), bytes, libc::MNT_NOWAIT) };
-    table.truncate(usize::try_from(filled).unwrap_or(0));
-    table
-        .iter()
-        .filter_map(|entry| {
-            // SAFETY: the kernel ends f_mntonname with NUL inside the array.
-            let name = unsafe { std::ffi::CStr::from_ptr(entry.f_mntonname.as_ptr()) };
-            let mount = Path::new(std::ffi::OsStr::from_bytes(name.to_bytes()));
-            let local = entry.f_flags & libc::MNT_LOCAL as u32 != 0;
-            let removable = entry.f_flags & MNT_REMOVABLE != 0;
-            // SAFETY: fsid_t is two i32 values, whose names libc keeps private.
-            let id = unsafe { std::mem::transmute::<libc::fsid_t, [i32; 2]>(entry.f_fsid) };
-            external(mount, local, removable).map(|kind| Volume {
-                mount: plain(mount),
-                id,
-                kind,
+    let filled = usize::try_from(filled).ok()?.min(slice.len());
+    Some(
+        slice[..filled]
+            .iter()
+            .filter_map(|slot| {
+                // SAFETY: the kernel initialized the first `filled` `statfs` entries.
+                let entry = unsafe { slot.assume_init_ref() };
+                // SAFETY: `f_mntonname` is a fixed-size C char array initialized by the kernel.
+                let raw_name = unsafe {
+                    std::slice::from_raw_parts(
+                        entry.f_mntonname.as_ptr().cast::<u8>(),
+                        entry.f_mntonname.len(),
+                    )
+                };
+                let name = std::ffi::CStr::from_bytes_until_nul(raw_name).ok()?;
+                let mount = Path::new(std::ffi::OsStr::from_bytes(name.to_bytes()));
+                let local = entry.f_flags & libc::MNT_LOCAL as u32 != 0;
+                let removable = entry.f_flags & MNT_REMOVABLE != 0;
+                // SAFETY: fsid_t is two i32 values, whose names libc keeps private.
+                let id = unsafe { std::mem::transmute::<libc::fsid_t, [i32; 2]>(entry.f_fsid) };
+                external(mount, local, removable).map(|kind| Volume {
+                    mount: plain(mount),
+                    id,
+                    kind,
+                })
             })
-        })
-        .collect()
+            .collect(),
+    )
+}
+
+#[cfg(all(target_os = "macos", test))]
+fn system_mounts() -> Vec<Volume> {
+    let mut scratch = Vec::new();
+    query_system_mounts(&mut scratch).unwrap_or_default()
 }
 
 /// sys/mount.h; libc does not name it. Set for a USB disk and a disk image, and not for internal volumes (measured
@@ -431,18 +740,25 @@ pub mod test_hooks {
             id: [-1, NEXT.fetch_add(1, Ordering::Relaxed)],
             kind,
         };
-        lock(registry()).push((volume.clone(), access));
+        let mut reg = lock(registry());
+        reg.push((volume.clone(), access));
+        bump_mount_generation();
         Mounted(volume)
     }
 
     impl Drop for Mounted {
         fn drop(&mut self) {
-            lock(registry()).retain(|(volume, _)| volume != &self.0);
+            let mut reg = lock(registry());
+            reg.retain(|(volume, _)| volume != &self.0);
+            bump_mount_generation();
         }
     }
 
-    pub(super) fn mounts() -> Vec<Volume> {
-        lock(registry()).iter().map(|(v, _)| v.clone()).collect()
+    pub(super) fn mounts_with_generation() -> (Vec<Volume>, u64) {
+        let reg = lock(registry());
+        let mounts = reg.iter().map(|(v, _)| v.clone()).collect();
+        let generation = MOUNT_GENERATION.load(Ordering::Acquire);
+        (mounts, generation)
     }
 
     pub(super) fn access(of: &Volume) -> Option<Access> {

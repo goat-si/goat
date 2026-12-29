@@ -1,6 +1,3 @@
-// Pre-click hit test (live retro 2026-12-11): a click whose target is clipped by its scroll container, outside the
-// viewport or covered by another element is refused before any mouse event goes out, so the agent can scroll or
-// close the layer and click again instead of getting an unknown outcome.
 import type { AgentTabRef, AutomationPort, CdpLease } from "../preview/automation/AutomationPort.ts";
 import { isRefusal, type ScreenTabTarget } from "./ScreenTabVerify.ts";
 
@@ -51,7 +48,6 @@ interface StickyScrollPort {
   ): Promise<{ readonly scrolled: boolean } | { readonly kind: "refused"; readonly reason: string }>;
 }
 
-/** Scrolls a resolved target out from under the sticky bar that covers it. True once the page was scrolled. */
 export async function scrollClearOfSticky(
   port: AutomationPort & StickyScrollPort,
   tabRef: AgentTabRef,

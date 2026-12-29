@@ -1116,5 +1116,12 @@
         <item>Approbation automatique</item>
         <item>Refus automatique</item>
         <item>Envoyé pour examen</item>
+        <item>Ce code QR n\'est pas une invitation d\'appairage Pen valide.</item>
+        <item>Ce code QR appartient à un autre ordinateur.</item>
+        <item>Le lien d\'appairage ne contient pas de données Pen QR binaires. Scannez le code QR affiché sur votre ordinateur.</item>
+        <item>L\'appairage HTTP/HTTPS direct nécessite un code Pen QR GOAT2 depuis votre ordinateur.</item>
+        <item>L\'appairage a expiré en attendant la confirmation sur votre ordinateur.</item>
+        <item>L\'ordinateur a renvoyé une réponse d\'appairage incomplète.</item>
+        <item>GOAT n\'a pas pu lire de lien depuis le presse-papiers. Copiez à nouveau le lien d\'appairage ou collez-le manuellement dans Avancé.</item>
     </string-array>
 </resources>

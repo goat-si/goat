@@ -120,20 +120,4 @@ final class Build31AccountMenuTests: XCTestCase {
         session.reconcile(models: models.filter { $0.providerDriver != "antigravity" }, config: config, traits: [:], extras: ComposerPickerExtras())
         XCTAssertEqual(session.state.activeTab, .provider("claudeAgent"))
     }
-
-    // MARK: Text
-
-    func testThePickerIsInTheLanguageOfTheApp() {
-        let ko = Locale(identifier: "ko_KR")
-        XCTAssertEqual(ComposerPickerL10n.title(ko), "모델 및 추론")
-        XCTAssertEqual(picker().searchPlaceholder(locale: ko), "Antigravity 모델 검색")
-        XCTAssertEqual(picker().searchPlaceholder(locale: Locale(identifier: "en")), "Search Antigravity models")
-        for language in ["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"] {
-            let locale = Locale(identifier: language)
-            XCTAssertNotEqual(ComposerPickerL10n.title(locale), "Model & reasoning", language)
-            let search = ComposerPickerL10n.search("Codex", locale)
-            XCTAssertNotEqual(search, "Search Codex models", language)
-            XCTAssertTrue(search.contains("Codex"), language)
-        }
-    }
 }

@@ -55,11 +55,7 @@ export interface FileContextMenuCapabilities {
   readonly editorIds: ReadonlyArray<EditorId>;
 }
 
-/**
- * Menu items for a resolved file, offering only what the desktop environment advertises:
- * default-app open, reveal (with platform wording), and an "Open with" submenu of detected editors.
- * Copying does not require shell capabilities.
- */
+/** Only offer actions the desktop advertises. Copying paths needs no shell access. */
 export function buildFileContextMenuItems(input: {
   readonly hasAbsolutePath: boolean;
   readonly hasRelativePath: boolean;

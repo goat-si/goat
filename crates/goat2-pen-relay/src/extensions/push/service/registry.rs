@@ -1,5 +1,4 @@
-//! Registrations: ownership, replay timestamps, tombstones and capacity (`push.go:442-669`), and the token buckets
-//! behind every rate limit (`push.go:189-216, 671-690`).
+//! Registration and replay state (`push.go:442-669`) and rate limits (`push.go:189-216, 671-690`).
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
@@ -51,8 +50,7 @@ impl Bucket {
     }
 }
 
-/// `takeKeyed`: takes one token from `m[key]`, creating it; a full map first drops idle (full) buckets, and refuses
-/// when every bucket is busy.
+/// Take one token, reclaiming idle buckets if full. Refuse new keys if every bucket is busy.
 pub(super) fn take_keyed<K: Hash + Eq>(
     m: &mut HashMap<K, Bucket>,
     key: K,
@@ -93,8 +91,7 @@ impl Key {
     }
 }
 
-/// A coalescing flush timer: the task that sends a device's latest bot_reply when its window ends. `id` stands in
-/// for Go's timer identity (`cur.timer != t`).
+/// Timer identity prevents stale flushes from sending a replacement's latest bot_reply.
 pub(super) struct FlushTimer {
     pub(super) id: u64,
     pub(super) handle: tokio::task::AbortHandle,
@@ -110,8 +107,7 @@ pub(super) struct Device {
     pub(super) owner: [u8; 32],
     pub(super) last_ts: i64,
     pub(super) registered_ms: i64,
-    /// Which registration this is: a notify that planned against one does not act on its replacement (Go compares
-    /// the device pointer).
+    /// Ignore planned notifications if the registration has since been replaced.
     pub(super) instance: u64,
     // Runtime only.
     pub(super) bucket: Bucket,
@@ -194,8 +190,7 @@ impl State {
         }
     }
 
-    /// `tombRoomLocked`: whether a tombstone for `k` fits, sweeping expired ones when the table is full. Unexpired
-    /// tombstones are never evicted: they are what stops a replayed register.
+    /// Sweep expired tombstones for space. Evicting a live one would permit replay.
     pub(super) fn tomb_room(&mut self, k: &Key, now: i128, max: usize) -> bool {
         if self.tombs.contains_key(k) || self.tombs.len() < max {
             return true;
@@ -241,8 +236,7 @@ pub(crate) enum RegistryError {
 }
 
 impl Shared {
-    /// `register`: adds or refreshes a registration and returns its registration time (Unix ms). With a store the
-    /// change is fsynced to the journal before it is applied.
+    /// Journal and sync before applying a registration or refresh. Return registration time in Unix ms.
     pub(super) fn register(&self, r: Registration) -> Result<i64, RegistryError> {
         let now = self.now();
         let mut journal = lock(&self.journal);
@@ -369,10 +363,8 @@ impl Shared {
         Ok(())
     }
 
-    /// `prune`: removes the registration when the gateway reported its token dead and it still holds that token.
-    /// A pruned device leaves a tombstone with its last timestamp, durably, so its older registers stay refused.
-    /// Without room for one, or if the journal write fails, the device is kept (its next delivery fails again) rather
-    /// than forgetting the timestamp.
+    /// Prune only if the dead token still matches. Keep the registration if its replay timestamp cannot be
+    /// durably tombstoned.
     pub(super) fn prune(&self, account: &str, device: &str, token: &str) {
         let mut journal = lock(&self.journal);
         let now = self.now();

@@ -1,6 +1,3 @@
-// Right-panel tab strip and surface container for browser, terminal, diff, files, pull requests,
-// agents, and side-chat tabs (showing "Side N · <parent title>" tooltips, "Open as a full thread",
-// "New side chat", unread dots, and an optional bottom-left overlay slot for SpacesChip).
 import { useWebT } from "../i18n/index";
 import { useSleepingBrowserTabIds } from "../browser/shownBrowserTabs";
 import { useRightPanelNewShortcut } from "./useRightPanelNewShortcut";
@@ -152,16 +149,13 @@ export interface RightPanelTabsProps {
   offeredSurfaces?: ReadonlySet<RightPanelLauncherSurface> | undefined;
   pullRequestStatusSeeds?: Readonly<Record<string, PullRequestTabStatusSeed>>;
   children: ReactNode;
-  /** GOAT 2: the "+" menu's "New side chat" (P3-T's newSideChat); absent when the thread offers no side chat. */
   onAddSideChat?: (() => void) | undefined;
   addSideChatShortcut?: string | undefined;
-  /** GOAT 2: a side chat tab's menu item "Open as a full thread". */
   onOpenSideChatThread?: ((threadId: string) => void) | undefined;
   /** GOAT 2: the parent thread's title and status ("<title> · <status>"), for a side chat tab's tooltip "Side N · <parent>". */
   sideChatParentTitle?: string | null | undefined;
   /** Optional 40-char auto-summary per side chat thread id, shown in each Side N tab's tooltip. */
   sideChatSummariesByThreadId?: Readonly<Record<string, string>> | undefined;
-  /** Tabs with an unseen reply: renders an unread indicator dot on the tab icon. */
   unreadSurfaceIds?: ReadonlySet<string> | undefined;
   /** Optional non-tab-bar bottom slot inside the right-panel surface area (floating chip on browser tabs or docked status bar on non-browser tabs). */
   bottomOverlay?: ReactNode;

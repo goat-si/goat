@@ -1,7 +1,5 @@
-// The context menu of a task row (#5893): Open, Archive and Delete for a worker a bot or an agent started, a failed one
-// included, with the confirmations, host commands and delete undo the sidebar uses (ThreadMode archiveThread,
-// deleteThread). Archive and Delete wait while the task runs. Keys are store keys (threadKey: machine-scoped for a remote
-// worker).
+// Remote workers need machine-scoped keys.
+// Archive and Delete use sidebar confirmations and wait until the task stops.
 import { deletingHere } from "../threads/threadsDeletedHere.ts";
 import type { ContextMenuItem } from "@goat2/contracts";
 import { useRef } from "react";
@@ -48,7 +46,6 @@ function failed(message: string): void {
   toastManager.add(stackedThreadToast({ type: "error", title: message }));
 }
 
-/** The shell's task row menu for a feature's task list (slot prop `onTaskMenu`). */
 export function useTaskRowMenu(client: HostClient, open: (key: string) => void, onDeleted?: (key: string) => void): TaskRowMenu {
   const inFlight = useRef(new Set<string>());
   const cardOf = (key: string) => client.getSnapshot().state.cards[key];

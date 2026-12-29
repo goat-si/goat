@@ -1,4 +1,3 @@
-// Automatic updates in the Update dialog: this machine's two switches, and each machine's last result.
 import { useDesktopUpdates } from "../desktop/desktopUpdates.ts";
 import type { FleetAutoUpdateState } from "../host/fleetUpdateRpc.ts";
 import { getWebLocale, useWebT } from "../i18n/index.ts";
@@ -15,7 +14,6 @@ function clock(iso: string | undefined): string | null {
   return at.toLocaleTimeString(getWebLocale(), { hour: "2-digit", minute: "2-digit" });
 }
 
-/** One line under a machine's name: what its automatic updates did last. */
 export function AutoUpdateLine({ state }: { readonly state: FleetAutoUpdateState }) {
   const t = useWebT();
   const at = clock(state.at);

@@ -15,7 +15,7 @@ struct PinnedBotsStrip: View {
 
     var body: some View {
         // One layout for every count, so a face keeps its identity and slides to its new place.
-        PinnedBotsLayout(perRow: typeSize.isAccessibilitySize ? 2 : 3) {
+        PinnedBotsLayout(perRow: typeSize.isAccessibilitySize ? 2 : 3, isAccessibilitySize: typeSize.isAccessibilitySize) {
             ForEach(bots, id: \.entry.id) { item in
                 let isMain = item.entry.kind == .main
                 PinnedBotFace(
@@ -32,8 +32,16 @@ struct PinnedBotsStrip: View {
 
 /// Rows of pinned bots, each in an equal share of the width. Four make two rows of two, as on Android (pinnedBotRows).
 struct PinnedBotsLayout: Layout {
+    /// Minimum inner width needed for 3 pinned bots at 96pt each before stepping down to 2 per row.
+    static let threePerRowMinWidth: CGFloat = 288
+
     let perRow: Int
+    var isAccessibilitySize: Bool = false
     var rowSpacing: CGFloat = 16
+
+    static func resolvedPerRow(availableWidth: CGFloat, isAccessibilitySize: Bool) -> Int {
+        (isAccessibilitySize || availableWidth < threePerRowMinWidth) ? 2 : 3
+    }
 
     static func rowCounts(_ count: Int, perRow: Int) -> [Int] {
         guard count > 0 else { return [] }
@@ -62,8 +70,9 @@ struct PinnedBotsLayout: Layout {
     }
 
     private func rows(_ subviews: Subviews, width: CGFloat) -> [(items: ArraySlice<LayoutSubview>, height: CGFloat)] {
+        let effectivePerRow = min(perRow, Self.resolvedPerRow(availableWidth: width, isAccessibilitySize: isAccessibilitySize))
         var start = 0
-        return Self.rowCounts(subviews.count, perRow: perRow).map { count in
+        return Self.rowCounts(subviews.count, perRow: effectivePerRow).map { count in
             let items = subviews[start..<(start + count)]
             start += count
             let share = ProposedViewSize(width: width / CGFloat(count), height: nil)
@@ -120,7 +129,7 @@ struct PinnedBotFace: View {
         }
         .accessibilityLabel(openLabel)
         .accessibilityValue(isMain ? "" : GoatL10n.string(.threadsPinned, locale: effectiveLocale))
-        .frame(minWidth: showsStatus ? nil : 96, maxWidth: showsStatus ? 320 : (typeSize.isAccessibilitySize ? 168 : 112))
+        .frame(minWidth: showsStatus ? nil : 72, maxWidth: showsStatus ? 320 : (typeSize.isAccessibilitySize ? 168 : 112))
         // Names stay readable next to each other. VoiceOver and the bot's own page have the full name.
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }

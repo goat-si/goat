@@ -291,13 +291,13 @@ internal class LiveGoatCoreClientPairing(
                 }
 
                 is ParsedPairingPayload.PenTokenLink -> {
-                    val msg = "Pairing link is missing a binary Pen QR payload. Scan the QR shown on your MacBook Pro."
+                    val msg = "Pairing link is missing a binary Pen QR payload. Scan the QR shown on your computer."
                     onPairingState(PairingState.Failed(msg))
                     CoreActionResult.Rejected(msg)
                 }
 
                 is ParsedPairingPayload.DirectHostUrl -> {
-                    val msg = "Direct HTTP/HTTPS pairing requires a GOAT2 Pen QR payload from your MacBook Pro."
+                    val msg = "Direct HTTP/HTTPS pairing requires a GOAT2 Pen QR payload from your computer."
                     onPairingState(PairingState.Failed(msg))
                     CoreActionResult.Rejected(msg)
                 }
@@ -404,7 +404,7 @@ internal class LiveGoatCoreClientPairing(
                 is PenPairingView.Paired -> CoreActionResult.Accepted
                 is PenPairingView.Refused -> CoreActionResult.Rejected(view.reason)
                 is PenPairingView.NotPaired -> CoreActionResult.Rejected(view.reason)
-                PenPairingView.NotConfirmed -> CoreActionResult.Unavailable("Pairing timed out waiting for confirmation on your Mac.")
+                PenPairingView.NotConfirmed -> CoreActionResult.Unavailable("Pairing timed out waiting for confirmation on your computer.")
                 null -> CoreActionResult.Rejected("Pairing cancelled.")
                 else -> CoreActionResult.Accepted
             }
@@ -505,7 +505,7 @@ internal class LiveGoatCoreClientPairing(
             if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
             GoatCoreLog.i("Pen pairing opened nodeId=${qr.nodeId} awaiting host confirmation")
             onView?.invoke(PenPairingView.Requesting)
-            onPairingState(PairingState.Submitting("Confirm code ${opened.code} on your Mac"))
+            onPairingState(PairingState.Submitting("Confirm code ${opened.code} on your computer"))
             val keyProof = approvalSigner()?.let {
                 PairingKeyProof.create(it, identity.noisePubB64, opened.sasB64, SecretVaultStrings.of().pairingKeyReason)
             }
@@ -647,7 +647,7 @@ internal class LiveGoatCoreClientPairing(
                 else -> {
                     if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
                     GoatCoreLog.w("Pen pairing timed out nodeId=${qr.nodeId} status=${response.status}")
-                    val msg = "Pairing timed out waiting for confirmation on your Mac (HTTP ${response.status})."
+                    val msg = "Pairing timed out waiting for confirmation on your computer (HTTP ${response.status})."
                     onPairingState(PairingState.Failed(msg))
                     onView?.invoke(PenPairingView.NotConfirmed)
                     PenPairingOutcome.Finished(PenPairingView.NotConfirmed)

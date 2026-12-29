@@ -30,6 +30,36 @@ fn offscreen_threads_are_suppressed_while_active_thread_emits_deltas() {
     assert_eq!(telemetry.offscreen_suppressed_events_total, 1);
 }
 
+/// The direct link of this machine is watched closely.
+#[test]
+fn a_turn_counts_only_in_the_thread_on_the_screen() {
+    let mut rt = NativeClientRuntime::new();
+    let on = |thread: &str| ClientSurface::Thread {
+        environment_id: "env-1".into(),
+        thread_id: thread.into(),
+    };
+    rt.set_active_surface(on("a"));
+    for thread in ["a", "b"] {
+        let started = format!(
+            r#"{{"type":"thread_status","threadId":"{thread}","isRunning":true,"title":"T"}}"#
+        );
+        rt.process_parsed_frame("env-1", parse_pipeline_frame(&started), 100);
+    }
+    assert_eq!(rt.visible_turn_machine(), Some("env-1"));
+    rt.set_foreground(false);
+    assert_eq!(rt.visible_turn_machine(), None, "nobody looks");
+    rt.set_foreground(true);
+    let ended = r#"{"type":"thread_status","threadId":"a","isRunning":false,"title":"T"}"#;
+    rt.process_parsed_frame("env-1", parse_pipeline_frame(ended), 101);
+    assert_eq!(
+        rt.visible_turn_machine(),
+        None,
+        "b works, but not on the screen"
+    );
+    rt.set_active_surface(on("b"));
+    assert_eq!(rt.visible_turn_machine(), Some("env-1"));
+}
+
 #[test]
 fn queue_coalesces_inbox_summaries_and_enforces_64kib_budget() {
     let mut rt = NativeClientRuntime::new();

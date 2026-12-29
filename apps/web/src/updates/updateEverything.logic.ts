@@ -1,4 +1,3 @@
-// Pure selection, ordering, counting, and display formatting logic for the Update Everything surface.
 import type {
   FleetAppOrServerUpdateItem,
   FleetAutoUpdateState,
@@ -77,12 +76,10 @@ export function isNeedsPrepareItem(item: FleetAppOrServerUpdateItem): boolean {
 /** goat2-host's reason on a GOAT desktop app row (fleet_updater.rs probe_server): only the app's own updater updates it. */
 export const DESKTOP_APP_MANAGED_REASON = "managed by desktop app updater";
 
-/** A row about the machine running the connected host (goat2-host names it `local`). */
 export function isThisMachineItem(item: FleetAppOrServerUpdateItem): boolean {
   return item.hostId === "local" || item.transport === "local";
 }
 
-/** A Hub row (this machine's Desktop app / local server, or an explicit Home server). */
 export function isHubAppOrServerItem(item: FleetAppOrServerUpdateItem): boolean {
   return item.isHome === true || isThisMachineItem(item);
 }
@@ -118,7 +115,6 @@ export function isHubUpdatePending(
   });
 }
 
-/** Whether a Child server row is blocked because the Hub must be updated first. */
 export function isBlockedByHubFirst(
   item: FleetAppOrServerUpdateItem,
   hubNeedsUpdate: boolean,
@@ -126,19 +122,12 @@ export function isBlockedByHubFirst(
   return hubNeedsUpdate && isChildServerItem(item);
 }
 
-/**
- * A GOAT desktop app row the host leaves to the app's own updater: the row gets no checkbox and no host
- * reason text. Any other error on an app row is a real one and shows as such.
- */
+/** Suppress the checkbox and reason only for the desktop updater's marker. Other app errors must stay visible. */
 export function isDesktopManagedAppItem(item: FleetAppOrServerUpdateItem): boolean {
   return item.kind === "app" && item.error?.trim() === DESKTOP_APP_MANAGED_REASON;
 }
 
-/**
- * Inside the desktop app, this machine's App row follows the app's own updater: the host's row is never
- * picked for a host update, and the row is added when the host did not report the app (goat2-host only
- * finds an installed macOS bundle or GOAT_DESKTOP_APP_VERSION).
- */
+/** The desktop updater owns the local app row even when the host detects no macOS bundle or version override. */
 export function withDesktopAppRow(check: FleetUpdateCheckResult, fallbackName: string): FleetUpdateCheckResult {
   let found = false;
   const appAndServers = check.appAndServers.map((item) => {
@@ -182,7 +171,6 @@ export function isSelectableAppServerItem(
   );
 }
 
-/** App & server rows that can currently be selected on the Apps tab (respecting Hub-first guard). */
 export function selectableAppServerIds(
   items: ReadonlyArray<FleetAppOrServerUpdateItem>,
   rowProgress: RowProgressMap,
@@ -200,8 +188,7 @@ export function isSelectableRuntimeItem(
   return isRuntimeUpdate(item) && !isTerminalOrUnknownProgress(progress);
 }
 
-// A runtime row is an update only when the host named the newer version; a row whose
-// latest version is unknown is shown but never counted or selected.
+// An unknown latest version is visible but cannot count as a selectable update.
 function isRuntimeUpdate(item: FleetRuntimeUpdateItem): boolean {
   return item.status === "update_available" && (item.targetVersion?.trim() ?? "").length > 0;
 }
@@ -210,7 +197,6 @@ const VERSION_UNKNOWN_REASONS = new Set([
   "latest_version_unknown",
   "unable to determine latest release version",
 ]);
-// Why the host could not learn a runtime's latest version (goat2-host fleet_updater reasons).
 const VERSION_REASON_NOTES = {
   latest_version_no_feed: "no_feed",
   latest_version_feed_unreachable: "feed_unreachable",
@@ -241,7 +227,6 @@ export function isOpenCodexRuntime(item: FleetRuntimeUpdateItem): boolean {
   return item.runtime.toLowerCase() === "opencodex";
 }
 
-/** OpenCodex, then the OpenCodex Desktop app beside it, then every other runtime. */
 function openCodexFamilyRank(item: FleetRuntimeUpdateItem): number {
   const runtime = item.runtime.toLowerCase();
   if (runtime === "opencodex") return 0;
@@ -305,7 +290,6 @@ export function sortRuntimeItemsForDisplay(
   });
 }
 
-/** One machine on the Runtimes tab: its runtimes and what is true of the machine as a whole. */
 export interface RuntimeMachineGroup {
   /** The host the fleet check names the machine by (`local` for this machine). */
   readonly key: string;
@@ -320,9 +304,7 @@ export interface RuntimeMachineGroup {
   readonly status: string | null;
   /** The status only says this machine reads the fleet through that machine, its Hub, which did not answer: calm. */
   readonly hubNotice?: boolean;
-  /** The machine's GOAT server is older than the release. */
   readonly serverUpdate: { readonly currentVersion: string | null; readonly targetVersion: string } | null;
-  /** What the machine's automatic updates did last, as its host published it. */
   readonly autoUpdate: FleetAutoUpdateState | null;
 }
 
@@ -337,11 +319,7 @@ function machineRank(group: RuntimeMachineGroup): number {
   return group.openCodexRole === "home" ? 1 : 2;
 }
 
-/**
- * The name of a machine known only by the ssh alias GOAT dialed (a check that failed before any
- * row came back): Pen 2 writes `goat2-pen-<name>` (Dev `goat2-dev-pen-<name>`), and people know the
- * machine by `<name>`. Other aliases (an ssh host such as `pen-production`) stay as they are.
- */
+/** A failed check may leave only an SSH alias. Strip generated Pen prefixes and preserve custom aliases. */
 function machineNameOfAlias(host: string): string {
   for (const prefix of ["goat2-dev-pen-", "goat2-pen-"]) {
     if (host.startsWith(prefix) && host.length > prefix.length) return host.slice(prefix.length);
@@ -349,18 +327,11 @@ function machineNameOfAlias(host: string): string {
   return host;
 }
 
-/** A checked machine's display name: from its rows, else from its Pen or SSH alias. */
 export function fleetMachineName(check: FleetUpdateCheckResult, host: string): string {
   const row = check.appAndServers.find((item) => item.hostId === host) ?? check.runtimes.find((item) => item.hostId === host);
   return row ? formatMachineDisplayName(row.hostName, row.hostSubtitle) : machineNameOfAlias(host);
 }
 
-/**
- * Groups runtime rows per machine, as GOAT 1 lists one row per machine on its Runtimes tab
- * (apps/web/src/components/sidebar/updateEverything.logic.ts:283 @ origin/dev): this machine
- * first, then an OpenCodex Home before the rest of the fleet, which is the order updates run in.
- * A machine that could not be checked gets a section too, so its status shows once.
- */
 /** Reasons a Child gives when the Hub it reads the fleet through could not answer (goat2-contracts FleetHostErrorReason). */
 const HUB_REASONS: ReadonlySet<string> = new Set(["hub_unreachable", "hub_too_old"]);
 
@@ -427,7 +398,6 @@ export function groupRuntimeItemsByMachine(
   );
 }
 
-/** Runtime rows that can still be picked for an update, for the per-machine and global select-all. */
 export function selectableRuntimeIds(
   items: ReadonlyArray<FleetRuntimeUpdateItem>,
   rowProgress: RowProgressMap,
@@ -439,22 +409,16 @@ function hasRowProgress(progress?: RowProgressState): boolean {
   return progress !== undefined && progress.status !== "idle";
 }
 
-/**
- * Whether a runtime gets a row: an update, a check that could not finish, or a row being updated.
- * A runtime already on the latest version gets none, as GOAT 1 lists a machine's providers only
- * when they have an update (apps/web/src/components/ProviderUpdatesAction.tsx:29-33 @ bdd74b94d6).
- */
+/** Keep progress visible even after the runtime reaches the latest version. */
 export function isRuntimeRowShown(item: FleetRuntimeUpdateItem, progress?: RowProgressState): boolean {
   if (hasRowProgress(progress) || isRuntimeUpdate(item)) return true;
   return item.status !== "up_to_date" && describeFleetRowNote(item.error) !== null;
 }
 
-/** Whether an app or server gets a row; one already on the latest version gets none. */
 export function isAppServerRowShown(item: FleetAppOrServerUpdateItem, progress?: RowProgressState): boolean {
   return item.status !== "up_to_date" || hasRowProgress(progress);
 }
 
-/** A machine listed on the Runtimes tab, with the rows it shows when opened. */
 export interface ListedRuntimeMachine {
   readonly group: RuntimeMachineGroup;
   readonly rows: ReadonlyArray<FleetRuntimeUpdateItem>;
@@ -464,28 +428,19 @@ export interface ListedRuntimeMachine {
   readonly checkFailed: boolean;
 }
 
-/**
- * A runtime this dialog can neither check nor update: it publishes no version feed, or goat2-host
- * says in a sentence why it leaves it alone (another app manages it, it is not installed as a CLI).
- * That does not change between checks, so it never lists a machine by itself.
- */
+/** Rechecking cannot fix a missing feed or an externally managed runtime. Neither alone warrants a listing. */
 function isOutOfReachRow(item: FleetRuntimeUpdateItem): boolean {
   if (item.status === "up_to_date" || isRuntimeUpdate(item)) return false;
   const note = describeFleetRowNote(item.error);
   return note?.kind === "no_feed" || (note?.kind === "error" && note.message !== null);
 }
 
-/** A machine with nothing to update whose rows include runtimes this dialog cannot check or update. */
 export interface OutOfReachRuntimeMachine {
   readonly group: RuntimeMachineGroup;
   readonly rows: ReadonlyArray<FleetRuntimeUpdateItem>;
 }
 
-/**
- * Splits the Runtimes tab into machines with something to say (an update, a row being updated, a
- * check that failed or did not answer, a failed automatic update), machines whose only open rows
- * cannot be checked or updated here, and machines verified up to date.
- */
+/** Keep unchecked machines separate from those verified up to date. */
 export function listRuntimeMachines(
   groups: ReadonlyArray<RuntimeMachineGroup>,
   rowProgress: RowProgressMap,
@@ -539,7 +494,6 @@ export function upToDateAppServerMachines(
   return Array.from(machines, ([key, name]) => ({ key, name }));
 }
 
-/** A select-all box: checked when every pickable row is picked, mixed when some are. */
 export function selectAllState(
   ids: ReadonlyArray<string>,
   selectedIds: ReadonlySet<string>,

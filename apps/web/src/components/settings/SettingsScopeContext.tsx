@@ -1,7 +1,5 @@
-// Seam for v1 apps/web/src/components/settings/SettingsScopeContext.tsx (goat 916b5ccc1b2): GOAT 2 renders settings for
-// its one environment without v1's scope picker, so useOptionalSettingsScope() stays null (handled by settingsLayout),
-// while useSettingsScope() returns GOAT 2's single local environment with reactive serverConfig.keybindings for
-// KeybindingsSettingsPanel (W6-W4).
+// Without a scope picker the optional scope is null. Required callers use the primary
+// environment and its live keybindings.
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProjectId } from "@goat2/contracts";
 import * as Option from "effect/Option";

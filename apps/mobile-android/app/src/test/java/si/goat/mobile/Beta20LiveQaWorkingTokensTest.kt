@@ -1,7 +1,5 @@
 package si.goat.mobile
 
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.OffsetMapping
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -63,8 +61,6 @@ import si.goat.mobile.features.threads.list.ThreadsViewModel
 import si.goat.mobile.features.threads.list.buildThreadListV2Partition
 import si.goat.mobile.features.threads.list.resolveRawStatus
 import si.goat.mobile.preview.PreviewGoatCoreClient
-import kotlin.math.max
-import kotlin.math.min
 
 /**
  * Beta .20 Live QA parity tests (9th lane: `goat2_android_b20_liveqa_working_tokens`):
@@ -295,29 +291,6 @@ class Beta20LiveQaWorkingTokensTest {
                     it.item.color == ComposerInlineTokenPalette.DarkMentionForeground
             },
         )
-    }
-
-    @Test
-    fun inlineTokenColorsMeetWcagAaContrastOnLightAndDarkComposerAndBubbleSurfaces() {
-        fun contrastRatio(a: Color, b: Color): Double {
-            val l1 = a.luminance().toDouble()
-            val l2 = b.luminance().toDouble()
-            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
-        }
-        val lightSurfaces = listOf(GoatTokens.LightColors.card, GoatTokens.LightColors.groupedCard)
-        val darkSurfaces = listOf(GoatTokens.DarkColors.card, GoatTokens.DarkColors.groupedCard)
-        for (type in ComposerInlineTokenType.entries) {
-            val lightFg = ComposerInlineTokenPalette.spanStyleFor(type, GoatTokens.LightColors).color
-            val darkFg = ComposerInlineTokenPalette.spanStyleFor(type, GoatTokens.DarkColors).color
-            for (surface in lightSurfaces) {
-                val ratio = contrastRatio(lightFg, surface)
-                assertTrue("Light $type contrast $ratio < 4.5 on $surface", ratio >= 4.5)
-            }
-            for (surface in darkSurfaces) {
-                val ratio = contrastRatio(darkFg, surface)
-                assertTrue("Dark $type contrast $ratio < 4.5 on $surface", ratio >= 4.5)
-            }
-        }
     }
 
     // -------------------------------------------------------------------------

@@ -1,4 +1,3 @@
-// GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { canPreloadBrowsePath } from "@goat2/client/connection-phase";
 import { filterFilesystemBrowseEntries } from "@goat2/client/filesystem-browse";
@@ -8,7 +7,7 @@ import { filesystemEnvironment, useFilesystemReadAccess } from "../../state/file
 import { useEnvironmentQuery } from "../../state/query";
 import { useCommandPaletteDeleteBranchItem } from "../branchDelete";
 import { readEnvironmentScope } from "../../state/session";
-import { isExplicitRelativeProjectPath } from "../../lib/projectPaths";
+import { isExplicitRelativePath as isExplicitRelativeProjectPath } from "@goat2/client/path";
 import { isWindowsPlatform } from "../../lib/utils";
 import {
   resolveCommandPaletteProject,
@@ -24,7 +23,6 @@ import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import "../../i18n/groups/palette.ts";
 import { useWebT } from "../../i18n/index.ts";
 
-/** Current project, thread actions and the folder browse query. */
 type PaletteBrowseInput = Pick<
   PaletteSessionBag & PaletteAddProjectStateBag,
   | "activeDraftThread"

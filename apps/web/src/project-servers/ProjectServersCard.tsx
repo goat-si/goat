@@ -1,4 +1,3 @@
-// Project details: the local servers that agents started for the project.
 import { useState } from "react";
 import type { ProjectServer, ProjectServerAction } from "@goat2/contracts-rs";
 import { isActiveProjectServer } from "@goat2/client";

@@ -161,7 +161,6 @@ impl TurnMemoryReceiptStore {
         let _ = self.persistence_root.set(memory_root.into());
     }
 
-    /// Returns the configured persistence root, if any.
     pub fn persistence_root(&self) -> Option<&Path> {
         self.persistence_root.get().map(PathBuf::as_path)
     }
@@ -540,8 +539,7 @@ impl TurnMemoryReceiptStore {
         );
     }
 
-    /// Returns the receipt for a specific `(thread_id, turn_id)` pair (lazy-loading from disk
-    /// when a persistence root is configured).
+    /// Load the turn receipt lazily from disk when persistence is enabled.
     pub fn receipt_for_turn(
         &self,
         thread_id: &ThreadId,
@@ -557,8 +555,7 @@ impl TurnMemoryReceiptStore {
             .cloned()
     }
 
-    /// Returns the most recently recorded turn receipt for `thread_id` (lazy-loading from disk
-    /// when a persistence root is configured).
+    /// Load the latest receipt lazily when persistence is enabled.
     pub fn latest_receipt(&self, thread_id: &ThreadId) -> Option<TurnMemoryReceipt> {
         self.ensure_thread_loaded(thread_id);
         let state = self.lock_state();
@@ -567,8 +564,7 @@ impl TurnMemoryReceiptStore {
         thread.turns.get(latest_turn).cloned()
     }
 
-    /// Returns all retained turn receipts for `thread_id` in chronological order (lazy-loading
-    /// from disk when a persistence root is configured).
+    /// Return retained receipts in chronological order, loading from disk as needed.
     pub fn receipts_for_thread(&self, thread_id: &ThreadId) -> Vec<TurnMemoryReceipt> {
         self.ensure_thread_loaded(thread_id);
         let state = self.lock_state();

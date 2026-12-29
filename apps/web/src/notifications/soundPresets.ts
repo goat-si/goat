@@ -1,4 +1,3 @@
-// Distinct Web Audio tone profiles for Settings › Notifications sound presets.
 import type { NotificationSoundPreset } from "./prefs.ts";
 
 export type AudibleNotificationSoundPreset = Exclude<NotificationSoundPreset, "none">;
@@ -193,7 +192,6 @@ export interface PlayPresetSoundOptions {
 const activePlaybackKinds = new Set<NotificationSoundEventKind>();
 const activePlaybackTimers = new Map<NotificationSoundEventKind, ReturnType<typeof setTimeout>>();
 
-/** Clears any tracked in-flight synthesized preset playback (e.g. when a notification coordinator stops or switches mode). */
 export function clearActivePresetPlayback(): void {
   for (const timer of activePlaybackTimers.values()) {
     clearTimeout(timer);

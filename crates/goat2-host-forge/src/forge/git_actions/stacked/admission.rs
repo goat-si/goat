@@ -1,5 +1,4 @@
-//! Admission for a stacked action: every precondition is checked, and every suggestion and
-//! remote target resolved, before the first repository mutation.
+//! Resolve suggestions and targets and check all preconditions before repository mutation.
 
 use super::*;
 
@@ -48,7 +47,6 @@ pub(super) async fn admit(
         GitStackedAction::CreatePr | GitStackedAction::CommitPushPr
     );
 
-    // -------------------- Pre-mutation validation (zero repo side effects) --------------------
     // v1 GitManager.ts:2974-2980
     if input.feature_branch && !wants_commit {
         return Err(GitActionFailure::pre_mutation(
@@ -209,7 +207,6 @@ pub(super) async fn admit(
         }
     }
 
-    // Validate feature-branch preconditions before mutating.
     let validated_feature_branch = if input.feature_branch {
         if !initial.has_working_tree_changes {
             return Err(GitActionFailure::pre_mutation(

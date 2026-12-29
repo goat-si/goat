@@ -17,7 +17,6 @@ export function BackgroundWorkDetails({
 }: {
   readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
 }) {
-  // GOAT 2: these words in the UI language (GOAT 1's own translations, copied into GOAT 2's catalogs).
   const t = useWebT();
   const locale = useWebLocale();
   // "Started {time}": the words around the time element, in the language's own order.

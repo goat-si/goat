@@ -1,8 +1,4 @@
 // Parity-Pair: crates/goat2-client-core/src/internal_delivery/wakes.rs
-// Platform-neutral GOAT 2 subagent projection helpers shared by Web
-// (apps/web/src/timeline/childSubagentRows.ts, projectThread.ts, apps/web/src/agents/project.ts)
-// and Mobile runtime (retired with the React Native app).
-// Depends only on @goat2/contracts-rs and ./childSubagents.ts (no React, Effect, or v1 contracts).
 import type { ThreadCard } from "@goat2/contracts-rs";
 import {
   delegatedTaskSummary,
@@ -25,11 +21,6 @@ export interface ChildCompletionWakeClassification {
   readonly reportedStatus: string | undefined;
 }
 
-/**
- * Pure classifier for delegated-child completion wakes (`from.kind === "child"` preceded by `child.reported`
- * or carrying the host's `[child thread ... finished: ...]` wake header across a checkpoint). Callers keep their
- * own lookup timing and `childReportStatusById` lifecycle.
- */
 export function classifyChildCompletionWake(input: {
   readonly fromKind: string;
   readonly text: string;
@@ -45,10 +36,6 @@ export function classifyChildCompletionWake(input: {
   return { isWake, header, reportedStatus };
 }
 
-/**
- * Resolves the title for a delegated-task wake notification: card title, else fallback title (existing subagent
- * row title / wake header title / task), else the caller-normalized child thread id, else `"subagent"`.
- */
 export function resolveChildWakeTitle(
   cardTitle: string | null | undefined,
   fallbackTitle: string | null | undefined,
@@ -111,12 +98,13 @@ export function buildDelegatedTaskSource(records: readonly DelegatedTaskWakeReco
     : { kind: "delegated_task", taskIds };
 }
 
-/** Driver kinds an instance id can name by itself (`codex`, `codex_work`, `claude-work`, `aside-2`), as v1 ProviderDriverKind. */
 const INSTANCE_DRIVER_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["claudecloud", "claudeCloud"],
   ["claude-cloud", "claudeCloud"],
   ["claude_cloud", "claudeCloud"],
   ["claudeagent", "claudeAgent"],
+  ["claude-agent", "claudeAgent"],
+  ["claude_agent", "claudeAgent"],
   ["claude", "claudeAgent"],
   ["codex", "codex"],
   ["antigravity", "antigravity"],
@@ -132,6 +120,8 @@ const INSTANCE_DRIVER_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["cursorcloud", "cursor"],
   ["cursor", "cursor"],
   ["geminicli", "gemini"],
+  ["gemini-cli", "gemini"],
+  ["gemini_cli", "gemini"],
   ["gemini", "gemini"],
   ["opencode", "opencode"],
   ["muse", "muse"],
@@ -141,19 +131,85 @@ const INSTANCE_DRIVER_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["fx", "fx"],
 ];
 const INSTANCE_DRIVER_SEPARATORS = new Set(["-", "_", ":"]);
+const DIGITS_ONLY_RE = /^\d+$/;
+const MODEL_VENDOR_PREFIX_RE = /^(?:anthropic|openai|xai|google|opencodex)\//;
+const ANTIGRAVITY_MODEL_RE = /^(?:gemini-4-(?:neon|carbon|helium|hydrogen|argon)|orchestrator-(?:neon|carbon))(?:[-_.\s]|$)/;
+const CLAUDE_MODEL_RE = /^claude(?:[-_.\s]|$)/;
+const CODEX_MODEL_RE = /^(?:gpt|o1|o3|o4|codex)(?:[-_.\s]|$)/;
+const GROK_MODEL_RE = /^grok(?:[-_.\s]|$)/;
 
 export function driverNamedByInstance(providerInstanceId: string): string | null {
   const normalized = providerInstanceId.trim().toLowerCase();
   for (const [prefix, driver] of INSTANCE_DRIVER_PREFIXES) {
     if (normalized === prefix) return driver;
-    if (normalized.startsWith(prefix) && INSTANCE_DRIVER_SEPARATORS.has(normalized.charAt(prefix.length))) {
-      return driver;
+    if (normalized.startsWith(prefix)) {
+      const rest = normalized.slice(prefix.length);
+      if (INSTANCE_DRIVER_SEPARATORS.has(rest.charAt(0)) || DIGITS_ONLY_RE.test(rest)) {
+        return driver;
+      }
     }
   }
   return null;
 }
 
-/** Guard against zero/negative elapsed durations when `child.reported` carries a timestamp <= `child.started`. */
+export function driverNamedByModel(model: string | null | undefined): string | null {
+  const normalized = model?.trim().toLowerCase() ?? "";
+  if (!normalized) return null;
+  if (normalized.startsWith("ag/")) return "antigravity";
+  const bare = normalized.replace(MODEL_VENDOR_PREFIX_RE, "");
+  if (ANTIGRAVITY_MODEL_RE.test(bare)) return "antigravity";
+  if (CLAUDE_MODEL_RE.test(bare)) return "claudeAgent";
+  if (CODEX_MODEL_RE.test(bare)) return "codex";
+  if (GROK_MODEL_RE.test(bare)) return "grok";
+  return null;
+}
+
+const RETIRED_PROVIDER_COMPACTS = new Set([
+  "cursor",
+  "cursorcloud",
+  "cursoragent",
+  "geminicli",
+  "acpregistrygemini",
+]);
+
+function isRetiredProviderSlug(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const compact = raw.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!compact) return false;
+  const stripped = compact.replace(/\d+$/, "");
+  return RETIRED_PROVIDER_COMPACTS.has(compact) || RETIRED_PROVIDER_COMPACTS.has(stripped);
+}
+
+export function resolveFallbackProviderDriver(input: {
+  readonly driver?: string | { readonly acpRegistry: { readonly agentId: string } } | null | undefined;
+  readonly providerInstanceId?: string | null | undefined;
+  readonly providerName?: string | null | undefined;
+  readonly model?: string | null | undefined;
+}): string | null {
+  if (input.driver !== null && input.driver !== undefined) {
+    if (typeof input.driver === "object" && "acpRegistry" in input.driver) {
+      return "acpRegistry";
+    }
+    if (typeof input.driver === "string") {
+      const trimmed = input.driver.trim();
+      if (trimmed.length > 0) {
+        if (isRetiredProviderSlug(trimmed)) return null;
+        return driverNamedByInstance(trimmed) ?? trimmed;
+      }
+    }
+  }
+  if (isRetiredProviderSlug(input.providerInstanceId)) return null;
+  const byInstance = input.providerInstanceId ? driverNamedByInstance(input.providerInstanceId) : null;
+  if (byInstance !== null) return byInstance;
+  if (input.providerName) {
+    if (isRetiredProviderSlug(input.providerName)) return null;
+    const normalizedName = input.providerName.trim().replace(/\s+/g, "-");
+    const byName = normalizedName ? driverNamedByInstance(normalizedName) : null;
+    if (byName !== null) return byName;
+  }
+  return driverNamedByModel(input.model);
+}
+
 export function shouldClearChildStartedAt(startedAt: string | null, completedAt: string): boolean {
   return startedAt !== null && Date.parse(startedAt) >= Date.parse(completedAt);
 }
@@ -237,12 +293,6 @@ export interface SubagentPrecedenceKey {
   readonly isTerminal: boolean;
 }
 
-/**
- * Shared native subagent tie-breaker: higher `lastSeq` wins, then higher `updatedAtMs`, then a terminal record
- * wins over a non-terminal record. Callers pass their own `isTerminal` classification so both Web's extended
- * status vocabulary (`interrupted_by_restart`, `stopped_by_person`) and the phone's normalized status union
- * preserve their exact semantics.
- */
 export function isNewerSubagentRecord(prev: SubagentPrecedenceKey, next: SubagentPrecedenceKey): boolean {
   return (
     next.lastSeq > prev.lastSeq ||
@@ -271,7 +321,6 @@ export interface ChildSubagentDraft<At> {
   updatedAt: At;
 }
 
-/** Applies a `child.started` line into a seq-guarded draft map and clears any stale report status. */
 export function applyChildStartedDraft<At>(
   drafts: Map<string, ChildSubagentDraft<At>>,
   reportStatusById: Map<string, string>,
@@ -315,7 +364,6 @@ export function applyChildStartedDraft<At>(
   return true;
 }
 
-/** Applies a `child.reported` line into a seq-guarded draft map and updates `reportStatusById`. */
 export function applyChildReportedDraft<At>(
   drafts: Map<string, ChildSubagentDraft<At>>,
   reportStatusById: Map<string, string>,
@@ -366,7 +414,6 @@ export interface EffectiveChildTiming<At> {
   readonly result: string | null;
 }
 
-/** Reconciles a `ChildSubagentDraft` with an optional child `ThreadCard` for status, timestamps, and result text. */
 export function resolveEffectiveChildTiming<At>(
   draft: ChildSubagentDraft<At>,
   card: ThreadCard | undefined,
@@ -448,7 +495,6 @@ function latestAt<At>(a: At, b: At, toEpochMs: (value: At) => number): At {
   return toEpochMs(a) >= toEpochMs(b) ? a : b;
 }
 
-/** Merges a native/direct subagent candidate across caught-up summaries, completed items, and live running items. */
 export function mergeNativeSubagentCandidate<At>(
   prev: NativeSubagentCandidate<At> | undefined,
   next: NativeSubagentCandidate<At>,

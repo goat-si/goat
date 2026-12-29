@@ -15,16 +15,7 @@ final class Build32BotJumpTests: XCTestCase {
     }
 
     private func chat(rows: Int = 40) async throws -> GoatBotFullViewModel {
-        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
-        model.briefing = nil
-        model.approvals = []
-        model.replaceRows((0..<rows).map { index in
-            GoatBotChatRow(
-                id: "r\(index)", kind: index.isMultiple(of: 2) ? .user : .bot,
-                text: index.isMultiple(of: 2) ? "Question \(index)" : String(repeating: "More words about it. ", count: (index * 7) % 40 + 4),
-                createdAt: GoatBotFullFixtures.referenceDate.addingTimeInterval(Double(index) * 60)
-            )
-        })
+        let model = await Build30StreamingFeedTests.chatModel(rows: rows)
         let view = GoatBotChatView(viewModel: model), screen = Build23Screen(view)
         (self.screen, tracker) = (screen, view.scrollTracker)
         addTeardownBlock { @MainActor in
@@ -35,11 +26,7 @@ final class Build32BotJumpTests: XCTestCase {
         return model
     }
 
-    private var feed: UIScrollView? {
-        screen.flatMap { Build30StreamingFeedTests.all(UIScrollView.self, in: $0.window) }?
-            .filter { !($0 is UITextView) && $0.bounds.width > 300 && $0.bounds.height > 200 }
-            .max { $0.contentSize.height < $1.contentSize.height }
-    }
+    private var feed: UIScrollView? { Build30StreamingFeedTests.feedScrollView(in: screen?.window) }
 
     private var tracker: GoatBotFeedScrollTracker?
     private var showsButton: Bool { tracker?.latest.isAway ?? false }

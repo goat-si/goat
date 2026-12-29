@@ -1,13 +1,7 @@
-//! A node's identity from `identity.json`'s `{signSeed, noisePriv}` through `identity::PenIdentity::from_seeds` (never the
-//! phone seed rule).
-//!
-//! Owner: lane P1-A (proto). Ports: `pen/internal/state/state.go:232-301` (`ReadJSON`, `identityFile`, `LoadIdentity`),
-//! `pen/internal/ident/ident.go:51-66` (`FromSeeds`).
-//!
-//! Go reads the file with `encoding/json` (member names matched exactly, then case-insensitively; the last of repeated
-//! members wins; unknown members ignored; `null` leaves a member empty) and decodes both members with base64url without
-//! padding, non-strict (CR and LF are skipped, non-zero trailing bits are accepted). An empty or short key then fails
-//! `FromSeeds`. The file itself, its lock and its 0600 mode belong to `goat2-pen-store` (lane P1-B).
+//! Read both `identity.json` keys independently with `PenIdentity::from_seeds`, bypassing phone
+//! seed derivation (`pen/internal/state/state.go:232-301`, `pen/internal/ident/ident.go:51-66`).
+//! Go matches `signSeed` and `noisePriv` case-insensitively, ignores unknown fields and `null`,
+//! and keeps the last string. `goat2-pen-store` handles file locking and mode 0600.
 
 use base64::Engine as _;
 use base64::alphabet::URL_SAFE;
@@ -24,8 +18,7 @@ pub const FILE: &str = "identity.json";
 /// Why `identity.json` gave no identity. The texts are Go's where Go's are fixed strings.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IdentityFileError {
-    /// `json.Unmarshal` failed (Go wraps its own message as `state: identity.json: <err>`; the JSON error text itself is
-    /// not reproduced).
+    /// Use a fixed JSON error in place of Go's variable `state: identity.json: <err>`.
     #[error("state: identity.json: invalid JSON")]
     Json,
     /// A member is not base64url (`state.go:291-294`).
@@ -39,8 +32,7 @@ pub enum IdentityFileError {
     Identity(IdentityError),
 }
 
-/// The file's members in Go's field order (`state.go:276-279`), as `json.Marshal` writes them. Both are private keys:
-/// `Debug` redacts them and dropping the value wipes them.
+/// Private keys in Go field order (`state.go:276-279`), redacted in `Debug` and wiped on drop.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct IdentityFile {
     #[serde(rename = "signSeed")]
@@ -92,7 +84,6 @@ pub fn decode(bytes: &[u8]) -> Result<PenIdentity, IdentityFileError> {
     PenIdentity::from_seeds(*seed32, *noise32).map_err(IdentityFileError::Identity)
 }
 
-/// The two string members as `json.Unmarshal` into `identityFile` leaves them.
 fn members(bytes: &[u8]) -> Result<(Zeroizing<String>, Zeroizing<String>), IdentityFileError> {
     let mut value = gojson::parse(bytes).map_err(|_| IdentityFileError::Json)?;
     let result = read_members(&value);
@@ -142,9 +133,8 @@ fn read_members(
     Ok((sign_seed, noise_priv))
 }
 
-/// `base64.RawURLEncoding.DecodeString` (non-strict): CR and LF are ignored anywhere, padding is refused, and non-zero
-/// trailing bits are accepted. The output goes straight into wiped storage sized for the input, so neither a full nor a
-/// partial decode leaves a plain copy.
+/// Go's `base64.RawURLEncoding.DecodeString` ignores CR/LF, rejects padding and accepts trailing
+/// bits. Decode into preallocated, wiped storage even on partial failure.
 fn go_raw_url_decode(text: &str) -> Option<Zeroizing<Vec<u8>>> {
     const ENGINE: GeneralPurpose = GeneralPurpose::new(
         &URL_SAFE,

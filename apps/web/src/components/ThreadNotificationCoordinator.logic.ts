@@ -15,7 +15,6 @@ export interface ThreadNotificationObservation {
   readonly requestId?: string | null;
   /** The thread is idle and its latest run completed. */
   readonly settled: boolean;
-  /** When the latest run completed, if it did. */
   readonly completedAt: number | null;
   /** The latest run answers a background-work progress wake, like a Monitor line. */
   readonly backgroundWake: boolean;
@@ -99,7 +98,6 @@ export function createThreadNotificationGate<Key>(
         releases.set(key, { at, timer: undefined });
       }
     },
-    /** Forgets threads that left the snapshot. */
     retain(keys: ReadonlySet<Key>): void {
       for (const key of handled.keys()) if (!keys.has(key)) handled.delete(key);
       for (const key of releases.keys()) if (!keys.has(key)) cancel(key);
@@ -116,12 +114,8 @@ export function createThreadNotificationGate<Key>(
 // Closed approvals remembered for a long session; open ones are always kept.
 const SEEN_APPROVAL_LIMIT = 1000;
 
-/**
- * One notification per approval. Until the first shell snapshot sets the baseline (server time), a
- * feed list waits. The first list announces only approvals created after the baseline; every later
- * list, including the first after an outage, announces each id never seen before. Seen ids,
- * including ones the shell announced, are kept after they leave.
- */
+/** The first feed waits for the shell snapshot and announces only approvals newer than its server time.
+ * Later lists, even after outages, skip IDs already seen by the shell or feed. */
 export function createApprovalNotificationGate<Id>(notify: (id: Id) => void) {
   const seen = new Set<Id>();
   let baseline: number | null = null;
@@ -182,11 +176,7 @@ export function notificationAttention(
 
 const NO_THREADS: ReadonlySet<ThreadId> = new Set();
 
-/**
- * Threads whose approval the decision feed announces, so their shell status stays quiet: a thread
- * waiting on its own approval handoff, and each subagent ancestor that shows only such handoffs.
- * Until the feed has listed approvals once, the shell announces them all.
- */
+/** After the first feed list, suppress duplicate shell alerts only for threads and ancestors showing handoffs alone. */
 export function feedOwnedApprovalThreads(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
   feedReady: boolean,
@@ -223,11 +213,8 @@ export function feedOwnedApprovalThreads(
   return owned;
 }
 
-/**
- * The one approval handoff a thread's shell notification stands for, with the title it names: the
- * newest among its own and its live subagents'. None when a provider approval raises it.
- * Only an approval notification stands for one. Others are left for the feed to announce.
- */
+/** A shell approval covers only the newest handoff from the thread or its live subagents.
+ * A provider approval leaves all handoffs to the feed. */
 export function approvalHandoffShownBy(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
   threadId: ThreadId,

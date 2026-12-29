@@ -45,10 +45,6 @@ function isRealGoat2Project(member: ProjectGroupMember): boolean {
   return member.environmentId === GOAT2_ENVIRONMENT_ID && member.id !== GOAT2_SCRATCH_PROJECT_ID;
 }
 
-/**
- * Writes one update to each member of a project group via GOAT 2's live `update_project` command,
- * reporting the first failure as a toast.
- */
 export function useProjectGroupUpdate() {
   const client = useOptionalHostClient();
   const hostConnected = useSyncExternalStore(
@@ -103,7 +99,6 @@ export function useProjectGroupUpdate() {
   return { updateProjectGroup, canOrganizeProjectGroup };
 }
 
-/** Pin state for a project group, shared by CommandPalette and DraftHeroHeadline. */
 export function useProjectPin() {
   const t = useWebT();
   const { updateProjectGroup, canOrganizeProjectGroup } = useProjectGroupUpdate();

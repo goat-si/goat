@@ -1,7 +1,7 @@
 import { beginNewThreadDraft } from "../newThreadDraft.ts";
 import { isKnownTurnItem } from '@goat2/contracts-rs';
 import type { BotProfile, ThreadCard } from '../host/wire.ts';
-import { isDesktopComputerUseCursor } from '../host/agentCursor.ts';
+import { isDesktopComputerUseCursor } from '@goat2/client';
 import type { HostClient } from '../host/client.ts';
 import type { UiStore } from '../ui-state/uiState.ts';
 import { openThreadPatch } from '../notifications/ThreadNotifications.tsx';

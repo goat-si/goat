@@ -132,6 +132,42 @@ class Beta26LiveViewTest {
         assertEquals("nothing is asked in the background", before, computers.asked.size)
     }
 
+    /** Every read keeps a second connection to the computer open, with its own pings. */
+    @Test
+    fun aThreadWithoutADeviceIsReadOnceAMinute() = devices { computers, source ->
+        computers.open["a"] = mutableListOf()
+        val watch = source.watchDevices("a::t")
+        try {
+            advanceTimeBy(10 * 60_000L)
+            assertTrue("${computers.asked.size} reads", computers.asked.size in 9..11)
+            // Its agent opens a device: the next step of the agent asks at once, and from then on it is followed closely.
+            computers.open["a"]!! += "Pixel"
+            source.refreshDevices("a::t")
+            advanceTimeBy(1_500L)
+            assertEquals(listOf("Pixel"), source.devicesOf("a::t").value?.map { it.deviceId })
+            computers.open["a"]!!.clear()
+            advanceTimeBy(7_000L)
+            assertEquals(emptyList<String>(), source.devicesOf("a::t").value?.map { it.deviceId })
+        } finally {
+            watch.close()
+        }
+    }
+
+    @Test
+    fun openingAnotherThreadOrADeviceScreenReadsAtOnce() = devices { computers, source ->
+        computers.open["a"] = mutableListOf()
+        val watches = mutableListOf(source.watchDevices("a::other"))
+        try {
+            advanceTimeBy(20_000L)
+            computers.open["a"]!! += "Pixel"
+            watches += source.watchDevices("a::t")
+            advanceTimeBy(1_500L)
+            assertEquals(listOf("Pixel"), source.devicesOf("a::t").value?.map { it.deviceId })
+        } finally {
+            watches.forEach { it.close() }
+        }
+    }
+
     @Test
     fun oneComputersAnswerNeverChangesAnothers() = devices { computers, source ->
         computers.open["a"] = mutableListOf("Pixel")

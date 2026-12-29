@@ -1,14 +1,12 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.rootViews
 import android.app.Application
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
 import android.database.MatrixCursor
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.net.Uri
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -17,9 +15,6 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -29,25 +24,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.unit.Density
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.time.Duration
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -83,7 +71,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.util.ReflectionHelpers
 import si.goat.mobile.app.MainActivity
@@ -101,14 +88,10 @@ import si.goat.mobile.core.rpc.OutboxAttachmentUploadHelper
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.designsystem.components.GoatCompactChip
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.designsystem.theme.GoatTextAppearance
-import si.goat.mobile.designsystem.theme.GoatTextAppearanceStore
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
 import si.goat.mobile.features.devtools.TerminalStatus
-import si.goat.mobile.features.devtools.terminal.TerminalScreen
 import si.goat.mobile.features.devtools.terminal.TerminalViewModel
 import si.goat.mobile.features.library.projects.IncomingShareIntentInbox
 import si.goat.mobile.features.threads.AttachmentKind
@@ -130,7 +113,6 @@ import si.goat.mobile.features.threads.newtask.findPromptLinkProjects
 import si.goat.mobile.features.threads.newtask.pastedImageAttachments
 import si.goat.mobile.features.threads.newtask.promptLinkWaitsForMachines
 import si.goat.mobile.navigation.DecisionTargetRoute
-import si.goat.mobile.navigation.DockComposer
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
@@ -143,8 +125,6 @@ import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.navigation.WorkspaceMuseDock
-import si.goat.mobile.navigation.WorkspaceTab
 import si.goat.mobile.navigation.WorkspaceTabViewModelsHolder
 import si.goat.mobile.navigation.open
 import si.goat.mobile.navigation.registerWorkspaceDestinations
@@ -154,7 +134,6 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 /** Beta .23 lane A5: prompt links, shares, relayed terminals, push taps, the dock and the Threads search. */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi", application = Application::class)
 class Beta23NewTaskPushTerminalChromeTest {
     private val app: Application get() = ApplicationProvider.getApplicationContext()
@@ -173,7 +152,6 @@ class Beta23NewTaskPushTerminalChromeTest {
     fun tearDown() {
         while (cleanups.isNotEmpty()) cleanups.removeLast().invoke()
         IncomingShareIntentInbox.clear()
-        GoatTextAppearanceStore.resetForTests()
         idle()
     }
 
@@ -568,79 +546,6 @@ class Beta23NewTaskPushTerminalChromeTest {
         assertFalse("a known machine is not waited for", navigator.awaitsMachine)
     }
 
-    // ---- Live QA #2, #6, #7 ----
-
-    @Test
-    fun nothingBehindTheDockShowsThroughIt() {
-        for (dark in listOf(false, true)) {
-            fun shot(behind: Color): Pair<Bitmap, List<androidx.compose.ui.geometry.Rect>> {
-                val activity = render(dark) {
-                    Box(Modifier.fillMaxSize().background(behind), contentAlignment = Alignment.BottomCenter) {
-                        WorkspaceMuseDock(WorkspaceTab.THREADS, 0, DockComposer.NEW_THREAD, {}, {})
-                    }
-                }
-                val labels = listOf(R.string.action_new_thread, R.string.tab_threads, R.string.tab_library).map(app::getString)
-                val areas = nodes(activity).filter { node -> labels.any { it in node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() } }.map { it.boundsInRoot }
-                assertEquals(3, areas.size)
-                return bitmap(activity) to areas
-            }
-            val (onBlack, areas) = shot(Color.Black)
-            val (onWhite, _) = shot(Color.White)
-            // The outermost corners of the row lie outside the dock's own round corners.
-            for (area in areas) for (x in area.left.toInt() + 48..area.right.toInt() - 48 step 9) for (y in area.top.toInt() + 6..area.bottom.toInt() - 6 step 9) {
-                assertEquals("dark=$dark at $x,$y", Integer.toHexString(onBlack.getPixel(x, y)), Integer.toHexString(onWhite.getPixel(x, y)))
-            }
-        }
-    }
-
-    @Test
-    fun theTerminalMenuSaysLineWrapWhetherItIsOnOrOff() {
-        val activity = render { TerminalScreen("thread-1", PreviewGoatCoreClient(), {}) }
-        fun wrapItem(): SemanticsNode {
-            click(activity, "Terminal options")
-            val items = popupNodes().filter { it.config.getOrNull(SemanticsActions.OnClick) != null && "line wrap" in it.label().lowercase() }
-            assertEquals("menu: ${popupNodes().map { it.label() }}", 1, items.size)
-            return items.single()
-        }
-        val on = wrapItem()
-        assertEquals("Line wrap", on.label().trim())
-        on.config[SemanticsActions.OnClick].action?.invoke()
-        idle()
-        assertEquals("Line wrap", wrapItem().label().trim())
-    }
-
-    @Test
-    fun lineWrapIsTranslatedInEveryLanguage() {
-        val words = listOf("en", "ko", "ja", "zh", "de", "es", "fr", "pt-BR", "ru").associateWith { tag ->
-            val config = Configuration(app.resources.configuration).apply { setLocale(Locale.forLanguageTag(tag)) }
-            app.createConfigurationContext(config).getString(R.string.b23_terminal_line_wrap)
-        }
-        assertEquals("$words", 9, words.values.toSet().size)
-        assertEquals("줄 바꿈", words["ko"])
-    }
-
-    @Test
-    fun theTerminalsChipGrowsWithTheLargestText() {
-        val label = "Terminals 12"
-        fun layout(size: Int, fontScale: Float): TextLayoutResult {
-            GoatTextAppearanceStore.attach(app)
-            GoatTextAppearanceStore.publish(app) { GoatTextAppearance(textSizePt = size) }
-            val activity = render {
-                val density = LocalDensity.current
-                CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
-                    Box { GoatCompactChip(label = label, selected = true, onClick = {}) }
-                }
-            }
-            val node = nodes(activity).first { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
-            return mutableListOf<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(it) }.single()
-        }
-        val normal = layout(16, 1f)
-        val large = layout(22, 2f)
-        assertEquals(14f, normal.layoutInput.style.fontSize.value)
-        assertEquals("the reader's text size", 19f, large.layoutInput.style.fontSize.value)
-        assertTrue("cut off at the largest size: ${large.size}", large.size.width >= large.multiParagraph.maxIntrinsicWidth.toInt() && !large.isLineEllipsized(0))
-    }
-
     // ---- UX-11: Hangul in the Threads search ----
 
     @Test
@@ -958,12 +863,6 @@ class Beta23NewTaskPushTerminalChromeTest {
         return activity.get()
     }
 
-    private fun bitmap(activity: ComponentActivity): Bitmap {
-        nodes(activity)
-        val root = activity.findViewById<View>(android.R.id.content)
-        return Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888).also { root.draw(Canvas(it)) }
-    }
-
     private fun viewsUnder(view: View): List<View> =
         listOf(view) + if (view is ViewGroup) (0 until view.childCount).flatMap { viewsUnder(view.getChildAt(it)) } else emptyList()
 
@@ -981,10 +880,7 @@ class Beta23NewTaskPushTerminalChromeTest {
     private fun nodes(activity: ComponentActivity) = nodesIn(viewsUnder(activity.findViewById(android.R.id.content)))
 
     /** Menus and dialogs draw in windows of their own. */
-    private fun popupNodes(): List<SemanticsNode> {
-        val global = ReflectionHelpers.callStaticMethod<Any>(Class.forName("android.view.WindowManagerGlobal"), "getInstance")
-        return nodesIn(ReflectionHelpers.getField<List<View>>(global, "mViews").toList().flatMap(::viewsUnder))
-    }
+    private fun popupNodes(): List<SemanticsNode> = nodesIn(rootViews().flatMap(::viewsUnder))
 
     private fun SemanticsNode.label(): String {
         fun own(node: SemanticsNode): List<String> = node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +

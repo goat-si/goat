@@ -7,7 +7,6 @@ import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { modalDialogRef } from "../../ui-state/modalDialogRef.ts";
 import { fieldStyle, InlineError } from "./ui.tsx";
 
-/** A catalog sentence with a node (the bot's name in bold) where its {name} placeholder is. */
 function withNode(template: string, node: ReactNode): ReactNode {
   const at = template.indexOf("{name}");
   return at < 0 ? template : <>{template.slice(0, at)}{node}{template.slice(at + "{name}".length)}</>;

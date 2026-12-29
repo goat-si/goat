@@ -48,9 +48,9 @@ class AdaptiveWorkspacePanesTest {
         assertTrue(p.compactRail)
         assertEquals(52f, p.railWidth, 0f)
         assertTrue(p.sidebarVisible)
-        assertEquals(210f, p.listPaneWidth, 0f)
-        assertEquals(262f, p.contentStart, 0f)
-        assertEquals(438f, p.contentWidth, 0f)
+        assertEquals(280f, p.listPaneWidth, 0f)
+        assertEquals(332f, p.contentStart, 0f)
+        assertEquals(368f, p.contentWidth, 0f)
     }
 
     @Test
@@ -68,15 +68,18 @@ class AdaptiveWorkspacePanesTest {
     }
 
     @Test
-    fun softKeyboardWhileEditingHidesListAndRailBelow840() {
+    fun softKeyboardWhileEditingNeverAutoHidesListOrRail() {
         val p = panes(listPinned = false, composerEditing = true, softKeyboardVisible = true)
-        assertTrue(p.composerKeyboardActive)
-        assertFalse(p.sidebarVisible)
-        assertEquals(0f, p.railWidth, 0f)
-        assertEquals(0f, p.contentStart, 0f)
-        assertEquals(700f, p.contentWidth, 0f)
-        // The keyboard alone (not editing the composer) changes nothing.
-        assertTrue(panes(listPinned = false, softKeyboardVisible = true).sidebarVisible)
+        assertFalse(p.composerKeyboardActive)
+        assertTrue(p.sidebarVisible)
+        assertEquals(52f, p.railWidth, 0f)
+        assertEquals(332f, p.contentStart, 0f)
+        assertEquals(368f, p.contentWidth, 0f)
+        // Explicit user fullscreen stays collapsed with or without keyboard.
+        val hidden = panes(listPinned = false, sidebarPreferred = false, composerEditing = true, softKeyboardVisible = true)
+        assertFalse(hidden.sidebarVisible)
+        assertEquals(0f, hidden.railWidth, 0f)
+        assertEquals(700f, hidden.contentWidth, 0f)
         // From 840 the list stays.
         assertTrue(panes(width = 1000f, listPinned = false, composerEditing = true, softKeyboardVisible = true).sidebarVisible)
         // The list with nothing selected stays pinned.

@@ -1,8 +1,5 @@
-// Seam (G20; wired to GOAT 2 rightPanelStore & pullRequests): replaces v1 apps/web/src/hooks/useOpenPanelPullRequestUrl.ts @916b5ccc1b2.
-// Returns:
-// - `undefined` when no PR detail tab is active in the thread's right panel (allowing Command Palette to fall back to thread/linked PR reference)
-// - `string` (PR URL) when a PR detail tab is active and its URL is known or constructible
-// - `null` when a PR detail tab is active but its URL is not yet available
+// Only undefined lets the palette fall back to the thread's PR. Return null when a PR tab is active
+// but its URL is unavailable.
 import { projectChangeRequestUrl } from "@goat2/client/runtime/changeRequestLinks";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";

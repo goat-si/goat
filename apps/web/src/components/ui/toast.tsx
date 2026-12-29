@@ -76,11 +76,8 @@ type BaseToastManager = ReturnType<typeof Toast.createToastManager<ThreadToastDa
 type ToastManagerListener = Parameters<BaseToastManager[" subscribe"]>[0];
 type ToastManagerEvent = Parameters<ToastManagerListener>[0];
 
-/**
- * base-ui's manager drops events while no provider is subscribed. App services raise toasts
- * from before the first render (and while the root error view replaces the providers), so hold
- * those until a provider listens.
- */
+/** Base UI drops toasts without a subscriber.
+ * Queue them before first render and while the root error view replaces providers. */
 function createBufferedToastManager(): BaseToastManager {
   const manager = Toast.createToastManager<ThreadToastData>();
   const listeners = new Set<ToastManagerListener>();

@@ -119,7 +119,6 @@ export function TrashIcon({ className = "size-3.5" }: IconProps) {
   );
 }
 
-/** "Use as reference": an image entering a frame. */
 export function ReferenceIcon({ className = "size-3.5" }: IconProps) {
   return (
     <svg {...svgProps(className)}>
@@ -223,7 +222,6 @@ export function MaskBrushIcon({ className = "size-3.5" }: IconProps) {
   );
 }
 
-/** A rectangle drawn at the given aspect inside a 16px box (the ratio picker's glyph). */
 export function RatioGlyph({ ratio, className = "size-3.5" }: { readonly ratio: number; readonly className?: string | undefined }) {
   const max = 11;
   const w = ratio >= 1 ? max : Math.max(4, max * ratio);

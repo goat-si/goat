@@ -1,12 +1,7 @@
-//! The answers of the one-shot control ops that [super::reply] does not cover: Daemon.do's account, pending,
-//! approval, push, revocation, temp-web, phone-admit, room-key, dashboard and direct.set replies
-//! (pen/internal/daemon/control.go:345-590 and the types they return), and the pending.watch and
-//! phone.account.watch lines. Field order and omitempty follow Go, so [super::goencode::encoder_line] writes what
-//! json.Encoder writes; Go's map[string]any answers are structs with their keys in sorted order.
-//!
-//! Option<Vec<T>> is a Go slice that can be nil (None encodes as null); Vec<T> is one Go always makes. Members that
-//! are mesh values (mesh.Member, mesh.Card) are P1-B's types, so those answers are generic over them. Debug prints
-//! every credential member as "<redacted>".
+//! Control replies and watch lines outside [super::reply] (pen/internal/daemon/control.go:345-590).
+//! [super::goencode::encoder_line] relies on Go field order, `omitempty` and sorted map keys.
+//! `Option<Vec<T>>` models nullable slices (`None` writes `null`). `Vec<T>` models non-nil slices.
+//! Generic member and card types must match Go's mesh encoding. `Debug` redacts credentials.
 
 use super::reply::Status;
 use super::secret::Secret;
@@ -22,9 +17,8 @@ fn is_zero_u64(n: &u64) -> bool {
     *n == 0
 }
 
-/// A UTC time.Time as its MarshalJSON writes it: RFC 3339 with up to nine fraction digits, trailing zeros dropped
-/// (time.RFC3339Nano). The default is Go's zero time, 0001-01-01T00:00:00Z. A year outside 0..=9999 fails to encode,
-/// as in Go, and json.Encoder then writes nothing.
+/// UTC `time.RFC3339Nano`, defaulting to Go's zero time (`0001-01-01T00:00:00Z`).
+/// Outside years `0..=9999`, encoding fails and `json.Encoder` writes nothing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GoTime {
     unix_secs: i64,
@@ -113,10 +107,8 @@ impl Serialize for GoTime {
 /// PushResult (pen/internal/daemon/push.go:34-39).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct PushResult {
-    /// Member node id.
     #[serde(rename = "nodeId")]
     pub node_id: String,
-    /// Member name.
     pub name: String,
     /// taken, offline, refused or an error text.
     pub result: String,
@@ -147,8 +139,8 @@ pub struct LockReply {
     pub results: Option<Vec<PushResult>>,
 }
 
-/// ApproveResult (pen/internal/daemon/account.go:207-210), the answer of approve, account.approve and
-/// account.qr.approve; M serializes as mesh.Member does.
+/// `approve`, `account.approve` and `account.qr.approve` (pen/internal/daemon/account.go:207-210).
+/// `M` must serialize as `mesh.Member`.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct ApproveResult<M> {
     /// The admitted member.
@@ -157,27 +149,22 @@ pub struct ApproveResult<M> {
     pub results: Option<Vec<PushResult>>,
 }
 
-/// Pending (pen/internal/daemon/pending.go:41-70), a join request waiting for approval, as op pending lists it and
-/// op deny answers it; C serializes as *mesh.Card does (None is a nil card: null).
+/// Join request for `pending` and `deny` (pen/internal/daemon/pending.go:41-70).
+/// `C` must serialize as `mesh.Card`. A nil card encodes as `null`.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct Pending<C> {
     /// First 8 characters of the fingerprint.
     pub id: String,
-    /// Fingerprint.
     pub fingerprint: String,
-    /// Name.
     pub name: String,
-    /// Node id.
     #[serde(rename = "nodeId")]
     pub node_id: String,
     /// Signing key.
     #[serde(rename = "signPub")]
     pub sign_pub: String,
-    /// Email.
     pub email: String,
     /// Account subject.
     pub sub: String,
-    /// Account id.
     #[serde(rename = "accountId", skip_serializing_if = "String::is_empty")]
     pub account_id: String,
     /// Login key the assertion was checked against.
@@ -201,13 +188,11 @@ pub struct Pending<C> {
     /// QR expiry, Unix ms.
     #[serde(rename = "qrExpiresAt", skip_serializing_if = "is_zero_i64")]
     pub qr_expires_at: i64,
-    /// The QR was used.
     #[serde(rename = "qrUsed", skip_serializing_if = "is_false")]
     pub qr_used: bool,
     /// QR verify code (a credential).
     #[serde(rename = "verifyCode", skip_serializing_if = "Secret::is_empty")]
     pub verify_code: Secret,
-    /// Device OS.
     #[serde(rename = "deviceOs", skip_serializing_if = "String::is_empty")]
     pub device_os: String,
     /// Remote address seen.
@@ -216,13 +201,10 @@ pub struct Pending<C> {
         skip_serializing_if = "String::is_empty"
     )]
     pub observed_remote_addr: String,
-    /// Host fingerprint.
     #[serde(rename = "hostFingerprint", skip_serializing_if = "String::is_empty")]
     pub host_fingerprint: String,
-    /// Mesh id.
     #[serde(rename = "meshId", skip_serializing_if = "String::is_empty")]
     pub mesh_id: String,
-    /// Approver node id.
     #[serde(rename = "approverNodeId", skip_serializing_if = "String::is_empty")]
     pub approver_node_id: String,
     /// Account generation.
@@ -233,7 +215,6 @@ pub struct Pending<C> {
 /// {"pending":[...]}, the answer of op pending (control.go:473-474); a nil list encodes as null.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct PendingReply<C> {
-    /// The requests.
     pub pending: Option<Vec<Pending<C>>>,
 }
 
@@ -242,14 +223,10 @@ pub struct PendingReply<C> {
 pub struct PendingView {
     /// First 8 characters of the fingerprint.
     pub id: String,
-    /// Fingerprint.
     pub fingerprint: String,
-    /// Name.
     pub name: String,
-    /// Node id.
     #[serde(rename = "nodeId")]
     pub node_id: String,
-    /// Email.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub email: String,
     /// Arrival, Unix ms.
@@ -264,17 +241,13 @@ pub struct PendingView {
 pub struct PhoneAccountAdmitView {
     /// Request id.
     pub id: String,
-    /// Device name.
     #[serde(rename = "deviceName")]
     pub device_name: String,
-    /// Platform.
     pub platform: String,
-    /// Email.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub email: String,
     /// Pairing code (a credential).
     pub code: Secret,
-    /// Fingerprint.
     pub fingerprint: String,
     /// Arrival, Unix ms.
     pub at: i64,
@@ -287,24 +260,20 @@ pub struct PhoneAccountAdmitView {
 /// (PhoneAccountAdmitView) (control.go:475-476, 502-503); Go makes the list, so it is never null.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct RequestsReply<T> {
-    /// The requests.
     pub requests: Vec<T>,
 }
 
 /// {"denied":...}, the answer of deny (Pending) and account.deny (PendingView) (control.go:483-497).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct DeniedReply<T> {
-    /// The denied request.
     pub denied: T,
 }
 
-/// DeniedView (pen/internal/daemon/pending.go): one denial in force, without any key; account.denied answers a
-/// [`DeniedReply`] of a list of them.
+/// `account.denied` lists active denials in [`DeniedReply`] without keys (pen/internal/daemon/pending.go).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct DeniedView {
     /// The id its fingerprint gives.
     pub id: String,
-    /// Fingerprint.
     pub fingerprint: String,
     /// The machine's or phone's name.
     pub name: String,
@@ -353,50 +322,38 @@ pub fn phone_admits_watch_line(requests: &[PhoneAccountAdmitView]) -> Vec<u8> {
 pub struct PhoneAccountAdmitAnswer {
     /// Request id.
     pub id: String,
-    /// The answer's state.
     pub state: String,
-    /// Mesh id.
     #[serde(rename = "meshId", skip_serializing_if = "String::is_empty")]
     pub mesh_id: String,
     /// Account generation.
     #[serde(rename = "acctGen")]
     pub acct_gen: u64,
-    /// Account id.
     #[serde(rename = "accountId", skip_serializing_if = "String::is_empty")]
     pub account_id: String,
-    /// Device name.
     #[serde(rename = "deviceName", skip_serializing_if = "String::is_empty")]
     pub device_name: String,
-    /// Platform.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub platform: String,
     /// The phone's Noise key.
     #[serde(rename = "noisePub", skip_serializing_if = "String::is_empty")]
     pub noise_pub: String,
-    /// Email.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub email: String,
 }
 
-/// AccountMeshJoinStatus (pen/internal/daemon/account_join.go:30-51), also the answer of account.join.qr.refresh
-/// (a pointer there: None encodes as null).
+/// `account.join.qr.refresh` returns this status or `null` (pen/internal/daemon/account_join.go:30-51).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct AccountMeshJoinStatus {
-    /// State.
     pub state: String,
-    /// Mesh id.
     #[serde(rename = "meshId", skip_serializing_if = "String::is_empty")]
     pub mesh_id: String,
-    /// Target mesh id.
     #[serde(rename = "targetMeshId", skip_serializing_if = "String::is_empty")]
     pub target_mesh_id: String,
-    /// Request id.
     #[serde(rename = "requestId", skip_serializing_if = "String::is_empty")]
     pub request_id: String,
     /// Who queued it.
     #[serde(rename = "queuedBy", skip_serializing_if = "String::is_empty")]
     pub queued_by: String,
-    /// Fingerprint.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub fingerprint: String,
     /// Expiry, Unix ms.
@@ -405,19 +362,14 @@ pub struct AccountMeshJoinStatus {
     /// Member count (Go int).
     #[serde(rename = "memberCount", skip_serializing_if = "is_zero_i64")]
     pub member_count: i64,
-    /// Reason.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reason: String,
-    /// Blocker.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub blocker: String,
-    /// Can retry.
     #[serde(rename = "canRetry", skip_serializing_if = "is_false")]
     pub can_retry: bool,
-    /// Requires sign-in.
     #[serde(rename = "requiresSignIn", skip_serializing_if = "is_false")]
     pub requires_sign_in: bool,
-    /// Registration pending.
     #[serde(rename = "registrationPending", skip_serializing_if = "is_false")]
     pub registration_pending: bool,
     /// Other machines (no phones) the login service lists for the account; none outside a join flow.
@@ -432,7 +384,6 @@ pub struct AccountMeshJoinStatus {
     /// The login service lets this person make another fleet the account's.
     #[serde(rename = "fleetResetSupported", skip_serializing_if = "is_false")]
     pub fleet_reset_supported: bool,
-    /// QR request id.
     #[serde(rename = "qrRequestId", skip_serializing_if = "String::is_empty")]
     pub qr_request_id: String,
     /// QR challenge (redacted in Debug).
@@ -441,7 +392,6 @@ pub struct AccountMeshJoinStatus {
     /// QR expiry, Unix ms.
     #[serde(rename = "qrExpiresAt", skip_serializing_if = "is_zero_i64")]
     pub qr_expires_at: i64,
-    /// QR approver node id.
     #[serde(rename = "qrApproverNodeId", skip_serializing_if = "String::is_empty")]
     pub qr_approver_node_id: String,
     /// QR device key hash.
@@ -455,18 +405,14 @@ pub struct AccountMeshJoinStatus {
 /// AccountIdentity (pen/internal/login/client.go:74-81).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct AccountIdentity {
-    /// Provider.
     pub provider: String,
     /// The provider's subject.
     #[serde(rename = "providerSub")]
     pub provider_sub: String,
-    /// Email.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub email: String,
-    /// Display name.
     #[serde(rename = "displayName", skip_serializing_if = "String::is_empty")]
     pub display_name: String,
-    /// Verified.
     #[serde(skip_serializing_if = "is_false")]
     pub verified: bool,
     /// Link time, Unix ms.
@@ -474,33 +420,23 @@ pub struct AccountIdentity {
     pub linked_at: i64,
 }
 
-/// AccountEarlyAccess (pen/internal/daemon/account.go:1192-1202); the Option counts are Go pointers (absent when nil,
-/// written even when zero).
+/// Optional counts omit nil but preserve zero (pen/internal/daemon/account.go:1192-1202).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct AccountEarlyAccess {
-    /// Status.
     pub status: String,
-    /// Relay allowed.
     #[serde(rename = "relayAllowed")]
     pub relay_allowed: bool,
-    /// Tier.
     pub tier: String,
-    /// Hosts in use.
     #[serde(rename = "hostsUsed", skip_serializing_if = "Option::is_none")]
     pub hosts_used: Option<i64>,
-    /// Host limit.
     #[serde(rename = "maxHosts", skip_serializing_if = "is_zero_i64")]
     pub max_hosts: i64,
-    /// Phones in use.
     #[serde(rename = "phonesUsed", skip_serializing_if = "Option::is_none")]
     pub phones_used: Option<i64>,
-    /// Phone limit.
     #[serde(rename = "maxPhones", skip_serializing_if = "is_zero_i64")]
     pub max_phones: i64,
-    /// Proxy allowed.
     #[serde(rename = "allowProxy")]
     pub allow_proxy: bool,
-    /// Monthly cap.
     #[serde(rename = "monthlyCapBytes", skip_serializing_if = "is_zero_u64")]
     pub monthly_cap_bytes: u64,
 }
@@ -522,25 +458,20 @@ pub struct MeshVouchStatus {
 pub struct AccountStatus {
     /// Bound to an account.
     pub bound: bool,
-    /// Signed in.
     #[serde(rename = "signedIn")]
     pub signed_in: bool,
-    /// Mesh id.
     #[serde(rename = "meshId", skip_serializing_if = "String::is_empty")]
     pub mesh_id: String,
     /// Account generation.
     #[serde(rename = "acctGen")]
     pub acct_gen: u64,
-    /// Account id.
     #[serde(rename = "accountId", skip_serializing_if = "String::is_empty")]
     pub account_id: String,
     /// Account subject.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub sub: String,
-    /// Login service URL.
     #[serde(rename = "loginUrl", skip_serializing_if = "String::is_empty")]
     pub login_url: String,
-    /// Provider.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub provider: String,
     /// An account deletion is running.
@@ -551,12 +482,9 @@ pub struct AccountStatus {
     /// Push device ids.
     #[serde(rename = "pushDeviceIds", skip_serializing_if = "Vec::is_empty")]
     pub push_devices: Vec<String>,
-    /// Uplink state.
     pub uplink: String,
-    /// Early access.
     #[serde(rename = "earlyAccess", skip_serializing_if = "Option::is_none")]
     pub early_access: Option<AccountEarlyAccess>,
-    /// Mesh join.
     #[serde(rename = "meshJoin", skip_serializing_if = "Option::is_none")]
     pub mesh_join: Option<AccountMeshJoinStatus>,
     /// Mesh vouch counts.
@@ -584,12 +512,9 @@ pub struct FleetDisplaced {
 /// AccountLoginResult (account.go:1418-1432), the answer of account.login and account.login.complete.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct AccountLoginResult {
-    /// Provider.
     pub provider: String,
-    /// Login service URL.
     #[serde(rename = "loginUrl")]
     pub login_url: String,
-    /// Verification URI.
     #[serde(rename = "verificationUri", skip_serializing_if = "String::is_empty")]
     pub verification_uri: String,
     /// User code (redacted in Debug).
@@ -613,15 +538,12 @@ pub struct AccountLoginResult {
     /// `fleet_reset` for a sign-in this node keeps apart from ordinary ones.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub intent: String,
-    /// Message.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub message: String,
     /// The account's status.
     pub account: AccountStatus,
-    /// Early access.
     #[serde(rename = "earlyAccess", skip_serializing_if = "Option::is_none")]
     pub early_access: Option<AccountEarlyAccess>,
-    /// Mesh join.
     #[serde(rename = "meshJoin", skip_serializing_if = "Option::is_none")]
     pub mesh_join: Option<AccountMeshJoinStatus>,
 }
@@ -629,71 +551,51 @@ pub struct AccountLoginResult {
 /// AccountLogoutResult (account.go:1781-1788), the answer of account.logout.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct AccountLogoutResult {
-    /// Signed out.
     #[serde(rename = "signedOut")]
     pub signed_out: bool,
     /// The node was signed in before.
     #[serde(rename = "hadAccount", skip_serializing_if = "is_false")]
     pub had_account: bool,
-    /// The mesh is bound.
     #[serde(rename = "meshBound")]
     pub mesh_bound: bool,
-    /// Relay mode.
     #[serde(rename = "relayMode")]
     pub relay_mode: String,
     /// The account's status.
     pub account: AccountStatus,
 }
 
-/// EarlyAccessStatus (pen/internal/login/client.go:717-734), the answer of account.early_access.redeem; the Option
-/// counts are Go pointers.
-///
-/// Go's struct also has Entitlement (client.go:733), the relay entitlement JWT the login service mints. It is a bearer
-/// credential: the daemon installs it and clears it before replying ("Never return raw secret JWT bytes back over the
-/// control reply.", pen/internal/daemon/account.go:1497-1498), so omitempty drops it from every control reply. This
-/// reply type has no such member, so it can never carry the credential.
+/// `account.early_access.redeem` (pen/internal/login/client.go:717-734). Optional counts are Go pointers.
+/// Omit `Entitlement` (client.go:733) entirely. The daemon installs and clears this bearer JWT
+/// before replying (pen/internal/daemon/account.go:1497-1498).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct EarlyAccessStatus {
-    /// Redeemed.
     #[serde(skip_serializing_if = "is_false")]
     pub redeemed: bool,
-    /// Account id.
     #[serde(rename = "accountId", skip_serializing_if = "String::is_empty")]
     pub account_id: String,
-    /// Status.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub status: String,
-    /// Relay allowed.
     #[serde(rename = "relayAllowed")]
     pub relay_allowed: bool,
-    /// Tier.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub tier: String,
-    /// Monthly cap in GiB.
     #[serde(rename = "capGibPerMonth", skip_serializing_if = "Option::is_none")]
     pub cap_gib_per_month: Option<i64>,
-    /// Cap in bytes.
     #[serde(rename = "capBytes", skip_serializing_if = "is_zero_u64")]
     pub cap_bytes: u64,
-    /// Unmetered.
     #[serde(skip_serializing_if = "is_false")]
     pub unmetered: bool,
-    /// Host limit.
     #[serde(rename = "maxHosts", skip_serializing_if = "Option::is_none")]
     pub max_hosts: Option<i64>,
-    /// Phone limit.
     #[serde(rename = "maxPhones", skip_serializing_if = "Option::is_none")]
     pub max_phones: Option<i64>,
-    /// Proxy allowed.
     #[serde(rename = "allowProxy", skip_serializing_if = "is_false")]
     pub allow_proxy: bool,
     /// Rate limit, MiB/s (Go int).
     #[serde(rename = "maxRateMibS", skip_serializing_if = "is_zero_i64")]
     pub max_rate_mib_s: i64,
-    /// Active hosts.
     #[serde(rename = "activeHosts", skip_serializing_if = "Option::is_none")]
     pub active_hosts: Option<i64>,
-    /// Active phones.
     #[serde(rename = "activePhones", skip_serializing_if = "Option::is_none")]
     pub active_phones: Option<i64>,
     /// Redemption time, Unix ms.
@@ -704,11 +606,9 @@ pub struct EarlyAccessStatus {
 /// DeleteAccountStep (account.go:1925-1929).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct DeleteAccountStep {
-    /// Step name.
     pub step: String,
     /// ok, skipped or failed.
     pub status: String,
-    /// Detail.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub detail: String,
 }
@@ -716,26 +616,19 @@ pub struct DeleteAccountStep {
 /// DeleteAccountResult (account.go:1932-1941), the answer of account.delete, errors included.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct DeleteAccountResult {
-    /// Account id.
     #[serde(rename = "accountId", skip_serializing_if = "String::is_empty")]
     pub account_id: String,
-    /// Completed.
     pub completed: bool,
-    /// Deleted.
     pub deleted: bool,
     /// Needs a phone's approval.
     #[serde(rename = "needsApproval", skip_serializing_if = "is_false")]
     pub needs_approval: bool,
-    /// Status.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub status: String,
-    /// Message.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub message: String,
-    /// Error.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub error: String,
-    /// Steps.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<DeleteAccountStep>,
 }
@@ -743,25 +636,18 @@ pub struct DeleteAccountResult {
 /// AccountQRInspectResult (pen/internal/daemon/account_qr.go:23-37), the answer of account.qr.inspect.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct AccountQrInspectResult {
-    /// Request id.
     #[serde(rename = "requestId")]
     pub request_id: String,
-    /// Account id.
     #[serde(rename = "accountId")]
     pub account_id: String,
-    /// Device name.
     #[serde(rename = "deviceName")]
     pub device_name: String,
-    /// Device OS.
     #[serde(rename = "deviceOs", skip_serializing_if = "String::is_empty")]
     pub device_os: String,
-    /// IP region.
     #[serde(rename = "ipRegion", skip_serializing_if = "String::is_empty")]
     pub ip_region: String,
-    /// Email.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub email: String,
-    /// Host fingerprint.
     #[serde(rename = "hostFingerprint")]
     pub host_fingerprint: String,
     /// New device key hash.
@@ -773,10 +659,8 @@ pub struct AccountQrInspectResult {
     /// New device Noise key.
     #[serde(rename = "newDeviceNoisePub")]
     pub new_device_noise_pub: String,
-    /// Mesh id.
     #[serde(rename = "meshId")]
     pub mesh_id: String,
-    /// Approver node id.
     #[serde(rename = "approverNodeId")]
     pub approver_node_id: String,
     /// QR expiry, Unix ms.
@@ -787,16 +671,12 @@ pub struct AccountQrInspectResult {
 /// TempWebSession (pen/internal/daemon/temp_web.go:34-48).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct TempWebSession {
-    /// Session id.
     #[serde(rename = "sessionId")]
     pub session_id: String,
-    /// Grant id.
     #[serde(rename = "grantId")]
     pub grant_id: String,
-    /// Account id.
     #[serde(rename = "accountId")]
     pub account_id: String,
-    /// Mesh id.
     #[serde(rename = "meshId")]
     pub mesh_id: String,
     /// Browser origin.
@@ -807,10 +687,8 @@ pub struct TempWebSession {
     /// The approving phone.
     #[serde(rename = "approverPhoneId")]
     pub approver_phone_id: String,
-    /// Browser label.
     #[serde(rename = "browserLabel", skip_serializing_if = "String::is_empty")]
     pub browser_label: String,
-    /// IP region.
     #[serde(rename = "ipRegion", skip_serializing_if = "String::is_empty")]
     pub ip_region: String,
     /// Issue time, Unix ms.
@@ -819,7 +697,6 @@ pub struct TempWebSession {
     /// Expiry, Unix ms.
     #[serde(rename = "expiresAtMs")]
     pub expires_at_ms: u64,
-    /// Idle timeout, ms.
     #[serde(rename = "idleTimeoutMs")]
     pub idle_timeout_ms: u64,
     /// Last activity, Unix ms.
@@ -837,7 +714,6 @@ pub struct TempWebListResult {
 /// TempWebRevokeResult (temp_web.go:56-60), the answer of temp_web.revoke.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct TempWebRevokeResult {
-    /// Ok.
     pub ok: bool,
     /// Sessions revoked (Go int).
     pub revoked: i64,
@@ -848,10 +724,8 @@ pub struct TempWebRevokeResult {
 /// AccountRoomKeyResult (pen/internal/daemon/account_room_key.go:58-64), the answer of account.room.key.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct AccountRoomKeyResult {
-    /// Account id.
     #[serde(rename = "accountId")]
     pub account_id: String,
-    /// Mesh id.
     #[serde(rename = "meshId")]
     pub mesh_id: String,
     /// Key epoch.
@@ -859,7 +733,6 @@ pub struct AccountRoomKeyResult {
     /// The room key (a secret).
     #[serde(rename = "roomKey")]
     pub room_key: Secret,
-    /// Relay URL.
     #[serde(rename = "relayUrl", skip_serializing_if = "String::is_empty")]
     pub relay_url: String,
 }
@@ -867,7 +740,6 @@ pub struct AccountRoomKeyResult {
 /// AccountRoomRotateResult (account_room_key.go:68-71), the answer of account.room.rotate.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct AccountRoomRotateResult {
-    /// Rotated.
     pub rotated: bool,
     /// The new epoch.
     #[serde(skip_serializing_if = "is_zero_u64")]
@@ -879,7 +751,6 @@ pub struct AccountRoomRotateResult {
 pub struct DashboardReply {
     /// The URL; its fragment carries the one-time token.
     pub url: Secret,
-    /// The dashboard file.
     pub file: String,
     /// Expiry, Unix ms.
     #[serde(rename = "expiresAt")]
@@ -898,10 +769,8 @@ pub struct StoppedReply {
 pub struct DirectSetResult {
     /// The direct listener.
     pub direct: String,
-    /// Why it failed.
     #[serde(rename = "directError", skip_serializing_if = "String::is_empty")]
     pub direct_error: String,
-    /// directError's code.
     #[serde(rename = "directErrorCode", skip_serializing_if = "String::is_empty")]
     pub direct_error_code: String,
     /// The mode in force.
@@ -912,22 +781,17 @@ pub struct DirectSetResult {
 /// RevocationEvent (pen/internal/daemon/revocation.go:54-63) as the daemon normalizes it (times in UTC).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct RevocationEvent {
-    /// Epoch.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub epoch: String,
-    /// Event id.
     #[serde(rename = "eventId", skip_serializing_if = "is_zero_u64")]
     pub event_id: u64,
     /// Token id.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub jti: String,
-    /// Subject.
     #[serde(rename = "sub", skip_serializing_if = "String::is_empty")]
     pub subject: String,
-    /// Node id.
     #[serde(rename = "nodeId", skip_serializing_if = "String::is_empty")]
     pub node_id: String,
-    /// Reason.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reason: String,
     /// Revocation time (never omitted: Go's omitempty does not apply to a struct).

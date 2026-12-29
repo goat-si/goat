@@ -1,5 +1,6 @@
 package si.goat.mobile.core.auth
 
+import si.goat.mobile.core.rpc.freshCid
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import si.goat.mobile.core.models.ALL_TIME_USAGE_WINDOW
@@ -103,8 +104,6 @@ internal class LiveNewTaskAndHistoryCalls(
     private val defaults = LiveNewTaskDefaults(runtime)
     private val branches = LiveNewTaskBranchCalls(runtime, ::resolveAbsoluteProjectCwd)
     private val startFolder = LiveNewTaskStartFolder(runtime)
-
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private fun buildNewTaskCatalog(
         workspace: WorkspaceSnapshot,

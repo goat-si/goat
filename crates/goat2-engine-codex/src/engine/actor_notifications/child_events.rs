@@ -1,8 +1,6 @@
 use super::*;
 
 impl Actor {
-    // ---- native subagents (src/subagents.rs) ----
-
     /// A subagent's change as events: SubagentUpdate (idle protection and progress), then its
     /// item, running (ItemStarted, live only) or ended (ItemCompleted, stored), in the GOAT turn
     /// that spawned it.

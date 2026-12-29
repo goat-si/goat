@@ -30,7 +30,6 @@ import { keptPlace, useKeptText } from "../ui-state/keptText.ts";
 import "../i18n/groups/cloudAgents.ts";
 
 type Step = "idle" | "pushing" | "checking" | "starting" | "done";
-/** What went wrong, and what the main button offers instead of a plain retry. */
 interface Trouble { readonly message: string; readonly offer: "retry" | "anyway" | "another" }
 
 const COMMIT_TITLE_MAX = 60;
@@ -72,7 +71,6 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   /** The branch the folder came from, the files that were handed over and where they are now. */
   const [home, setHome] = useState<string | null>(null);
   const [handed, setHanded] = useState<{ readonly paths: ReadonlyArray<string>; readonly kept: HandedOver }>({ paths: [], kept: "folder" });
-  /** What a person chose for the account the dialog opened with. */
   const [asked, setAsked] = useState<CloudChoices>(request.choices);
   /** The person accepted that the access could not be verified. */
   const [unverified, setUnverified] = useState(false);

@@ -28,7 +28,6 @@ export function selectableProviderOptionChoices(descriptor: SelectDescriptor) {
     && !(descriptor.id === "reasoningEffort" && option.id === "persistent"));
 }
 
-/** The reasoning select the effort slider drives, or null when the model has none. */
 export function findReasoningDescriptor(selectDescriptors: ReadonlyArray<SelectDescriptor>): SelectDescriptor | null {
   return selectDescriptors.find((descriptor) => isReasoningSelect(descriptor) && descriptor.options.length > 1) ?? null;
 }

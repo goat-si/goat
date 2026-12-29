@@ -1,5 +1,3 @@
-// WebRTC peer offer creation and the OpenAI Realtime "oai-events" DataChannel of a Live call.
-// liveVoiceByokEvents.ts turns the channel's events into timeline events and tool cards.
 import type { LiveV2ProviderEvent, LiveVoiceMode, LiveVoiceSessionState } from "@goat2/contracts-rs";
 import type { LiveTimelineEvent } from "@goat2/client/live-transcript";
 import { attachLocalStreamMeter } from "./liveVoiceAudioMeter.ts";
@@ -28,10 +26,7 @@ export function stopMediaStream(stream: MediaStream | null): void {
   }
 }
 
-/**
- * Opens the peer, the events channel and the microphone. A muted call stays muted: its tracks are disabled
- * before they are attached, so no audio leaves between attach and the first mute check.
- */
+/** Disable muted tracks before attaching them to prevent audio leaking before the first mute check. */
 export async function createLiveWebRtcOffer(options: {
   /** The person's mute choice at this moment; read when the tracks are attached, not when the call started. */
   readonly isMuted: () => boolean;
@@ -102,17 +97,13 @@ export interface ByokDataChannelCallbacks {
   readonly onReplyStarted: (responseId: string) => void;
   readonly onEndCallRequested: () => void;
   readonly onResponseDone?: () => void;
-  /**
-   * v2 wire: provider events go to the host, which is the single recorder of order. False: the event was lost.
-   * True may mean "kept until the host's socket opens": settled says, once, whether the host really took it.
-   */
+  /** On v2 the host orders events. False means loss, while true may mean queued until settled reports delivery once. */
   readonly forward?: ((event: LiveV2ProviderEvent, settled?: (delivered: boolean) => void) => boolean) | undefined;
   /** v2 wire: the target a write proposal names, or null when the host would refuse a proposal for that thread. */
   readonly targetRefFor?: ((threadId: string) => string | null) | undefined;
 }
 
 export interface ByokChannelHandle {
-  /** Cancels the reply that is playing. Returns its id, or null when no reply is open. */
   readonly cancelCurrentReply: () => string | null;
   /** Sends typed text as the person's own message and asks for a reply. */
   readonly sendTypedInput: (text: string) => boolean;
@@ -150,9 +141,7 @@ export function sendByokToolOutput(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Tool cards and on-screen approval of client tools. Nothing is ever approved by voice.
-// ---------------------------------------------------------------------------
+// Client tools require on-screen approval. Voice cannot approve them.
 
 export interface LiveToolApprovalDeps {
   /** Changes whenever the session behind the call or the thread it is bound to changes. */
@@ -169,15 +158,10 @@ export interface LiveToolApprovalDeps {
 }
 
 export interface LiveToolApprovals {
-  /**
-   * Shows a tool call as a card; pending is set when it waits for the person. Several can wait at once.
-   * Returns the card's id, or null when the provider repeated a call id of this session (the first card stands).
-   */
+  /** Several cards can await approval at once.
+   * A repeated call ID in this session returns null and keeps the first card. */
   readonly show: (callId: string, card: LiveVoiceToolCard, pending: LiveVoicePendingToolConfirmation | null, replyId: string | null) => string | null;
-  /**
-   * The person pressed the card's primary button. revision is the card revision that was on screen: the click
-   * counts only for exactly that card, and the text sent is exactly the text it showed.
-   */
+  /** Bind the click to the displayed revision so it can send only the text the person saw. */
   readonly approve: (id: string, revision: number) => Promise<void>;
   /** Returns false when the id is not a waiting client approval. */
   readonly decline: (id: string) => boolean;

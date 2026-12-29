@@ -1,9 +1,11 @@
 //! [SearchingStore]: the thread store with search indexing on every write, and the host's search
 //! entry points.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{LogEvent, LogLine, ThreadCard, ThreadCreated, ThreadId};
@@ -32,8 +34,10 @@ pub(super) const INDEX_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_millis(40),
     Duration::from_millis(80),
 ];
-/// The longest the indexer sleeps without looking at missed writes and the stop flag.
-const INDEXER_TICK: Duration = Duration::from_millis(200);
+/// Quiet window before running one incremental FTS5 merge step while `merge_pending` is set.
+/// Once all pending merges clear (and no retries are due), the indexer parks on its condvar
+/// indefinitely with zero idle wakeups until new work, an external merge trigger, or shutdown.
+const IDLE_MERGE_DELAY: Duration = Duration::from_millis(200);
 
 /// One write for the indexer thread.
 struct IndexJob {
@@ -67,14 +71,53 @@ struct Missed {
     tickets: Vec<u64>,
 }
 
-/// What the store and its indexer thread share.
+/// Queue and lifecycle state shared under one mutex + condvar so writes, overflowed `missed`
+/// writes, external merge wakeups, and shutdown never race or need a fixed polling tick.
 #[derive(Default)]
-struct Shared {
-    missed: Mutex<HashMap<ThreadId, Missed>>,
+struct QueueState {
+    jobs: VecDeque<IndexJob>,
+    missed: HashMap<ThreadId, Missed>,
     /// Set when the store is dropped: the indexer stops without finishing queued work.
-    stop: AtomicBool,
+    stop: bool,
+    /// Set when the indexer thread exits (stop or panic): new writes mark tickets done at once.
+    closed: bool,
+    /// Bumped whenever an external `schedule_merges()` call wants a parked indexer to wake.
+    merge_epoch: u64,
+}
+
+/// Event-driven queue shared between [`SearchingStore`] and its `search-indexer` thread.
+pub(super) struct IndexerQueue {
+    state: Mutex<QueueState>,
+    wake: Condvar,
     /// A write found the indexer gone (logged once).
     gone_reported: AtomicBool,
+    #[cfg(test)]
+    idle_wakeups: AtomicU64,
+}
+
+impl Default for IndexerQueue {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(QueueState::default()),
+            wake: Condvar::new(),
+            gone_reported: AtomicBool::new(false),
+            #[cfg(test)]
+            idle_wakeups: AtomicU64::new(0),
+        }
+    }
+}
+
+impl IndexerQueue {
+    pub(super) fn wake_for_merge(&self) {
+        let mut state = lock(&self.state);
+        state.merge_epoch = state.merge_epoch.wrapping_add(1);
+        drop(state);
+        self.wake.notify_one();
+    }
+
+    fn is_stopped(&self) -> bool {
+        lock(&self.state).stop
+    }
 }
 
 /// The thread store with search indexing on every write (see the module docs). Reads pass
@@ -83,8 +126,7 @@ struct Shared {
 pub struct SearchingStore {
     inner: Arc<dyn ThreadStore>,
     index: Arc<SearchIndex>,
-    jobs: Option<mpsc::SyncSender<IndexJob>>,
-    shared: Arc<Shared>,
+    queue: Option<Arc<IndexerQueue>>,
     worker: Option<std::thread::JoinHandle<()>>,
     /// Reads the documents messages carry; none when this process has no document worker.
     documents: Option<std::thread::JoinHandle<()>>,
@@ -92,22 +134,23 @@ pub struct SearchingStore {
 
 impl SearchingStore {
     pub fn new(inner: Arc<dyn ThreadStore>, index: Arc<SearchIndex>) -> Self {
-        let (jobs, queue) = mpsc::sync_channel(INDEX_QUEUE_CAPACITY);
-        let shared = Arc::new(Shared::default());
+        let queue = Arc::new(IndexerQueue::default());
         index.handoff_open();
+        index.set_indexer_wake(Arc::downgrade(&queue));
         let worker = {
             let store = inner.clone();
             let index = index.clone();
-            let shared = shared.clone();
+            let queue = queue.clone();
             std::thread::Builder::new()
                 .name("search-indexer".into())
-                .spawn(move || run_indexer(&queue, &*store, &index, &shared))
+                .spawn(move || run_indexer(&queue, &*store, &index))
         };
         let worker = match worker {
             Ok(worker) => Some(worker),
             Err(why) => {
                 // Writes still succeed; the next start's catch-up indexes what they wrote.
                 tracing::error!(%why, "search indexer did not start");
+                lock(&queue.state).closed = true;
                 index.handoff_close();
                 None
             }
@@ -116,11 +159,17 @@ impl SearchingStore {
         Self {
             inner,
             index,
-            jobs: worker.as_ref().map(|_| jobs),
-            shared,
+            queue: worker.as_ref().map(|_| queue),
             worker,
             documents,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn indexer_idle_wakeups_for_test(&self) -> u64 {
+        self.queue
+            .as_ref()
+            .map_or(0, |q| q.idle_wakeups.load(Ordering::Relaxed))
     }
 
     pub fn index(&self) -> &Arc<SearchIndex> {
@@ -132,7 +181,7 @@ impl SearchingStore {
     }
 
     fn queue(&self, id: &ThreadId, after: u64, work: Work) {
-        let Some(jobs) = &self.jobs else {
+        let Some(queue) = &self.queue else {
             return;
         };
         // The ticket comes first: a search that starts after this write returns waits for it.
@@ -143,25 +192,28 @@ impl SearchingStore {
             after,
             work,
         };
-        match jobs.try_send(job) {
-            Ok(()) => {}
-            Err(mpsc::TrySendError::Full(job)) => {
-                let mut missed = lock(&self.shared.missed);
-                let entry = missed.entry(job.id).or_insert(Missed {
-                    after: job.after,
-                    tickets: Vec::new(),
-                });
-                entry.after = entry.after.min(job.after);
-                entry.tickets.push(ticket);
+        let mut state = lock(&queue.state);
+        if state.closed || state.stop {
+            drop(state);
+            // The log stays the source: the next start's catch-up indexes this write.
+            if !queue.gone_reported.swap(true, Ordering::SeqCst) {
+                tracing::error!("search indexer stopped; writes are indexed at the next start");
             }
-            Err(mpsc::TrySendError::Disconnected(_)) => {
-                // The log stays the source: the next start's catch-up indexes this write.
-                if !self.shared.gone_reported.swap(true, Ordering::SeqCst) {
-                    tracing::error!("search indexer stopped; writes are indexed at the next start");
-                }
-                self.index.handoff_done([ticket]);
-            }
+            self.index.handoff_done([ticket]);
+            return;
         }
+        if state.jobs.len() < INDEX_QUEUE_CAPACITY {
+            state.jobs.push_back(job);
+        } else {
+            let entry = state.missed.entry(job.id).or_insert(Missed {
+                after: job.after,
+                tickets: Vec::new(),
+            });
+            entry.after = entry.after.min(job.after);
+            entry.tickets.push(ticket);
+        }
+        drop(state);
+        queue.wake.notify_one();
     }
 
     /// The waiting inputs' texts before an append that may deliver some (read from the fold the
@@ -236,18 +288,32 @@ impl SearchingStore {
         let failed = |why: String| {
             crate::store::StoreError::Io(std::io::Error::other(format!("search index: {why}")))
         };
-        if let Some(jobs) = &self.jobs {
+        if let Some(queue) = &self.queue {
             let (reply, answer) = mpsc::channel();
+            let ticket = self.index.handoff_ticket();
             let job = IndexJob {
-                ticket: self.index.handoff_ticket(),
+                ticket,
                 id: ThreadId::new(""),
                 after: 0,
                 work: work(reply),
             };
-            if jobs.send(job).is_ok()
-                && let Ok(result) = answer.recv()
-            {
-                return result.map_err(|why| failed(why.to_string()));
+            let queued = {
+                let mut state = lock(&queue.state);
+                if state.closed || state.stop {
+                    false
+                } else {
+                    // Synchronous barrier job: always queued in order behind earlier writes.
+                    state.jobs.push_back(job);
+                    true
+                }
+            };
+            if queued {
+                queue.wake.notify_one();
+                if let Ok(result) = answer.recv() {
+                    return result.map_err(|why| failed(why.to_string()));
+                }
+            } else {
+                self.index.handoff_done([ticket]);
             }
         }
         direct().map_err(|why| failed(why.to_string()))
@@ -258,9 +324,14 @@ impl Drop for SearchingStore {
     /// Stops the indexer: the write it is applying finishes, queued and missed writes and pending
     /// retries are left to the next start's catch-up, so the store is released with the host.
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::SeqCst);
+        if let Some(queue) = self.queue.take() {
+            {
+                let mut state = lock(&queue.state);
+                state.stop = true;
+            }
+            queue.wake.notify_all();
+        }
         self.index.stop_documents();
-        drop(self.jobs.take());
         if let Some(worker) = self.worker.take()
             && worker.join().is_err()
         {
@@ -274,13 +345,24 @@ impl Drop for SearchingStore {
     }
 }
 
-/// Closes the handoff when the indexer ends for any reason (a stop, a panic): searches stop
-/// waiting for writes nothing will index live.
-struct CloseHandoff<'a>(&'a SearchIndex);
+/// Closes the handoff and clears queued jobs when the indexer ends for any reason (a stop or a
+/// panic): searches stop waiting for writes nothing will index live, and any blocked
+/// `after_queued_writes` caller wakes immediately when its reply sender drops.
+struct CloseHandoff<'a> {
+    index: &'a SearchIndex,
+    queue: &'a IndexerQueue,
+}
 
 impl Drop for CloseHandoff<'_> {
     fn drop(&mut self) {
-        self.0.handoff_close();
+        {
+            let mut state = lock(&self.queue.state);
+            state.closed = true;
+            state.jobs.clear();
+            state.missed.clear();
+        }
+        self.queue.wake.notify_all();
+        self.index.handoff_close();
     }
 }
 
@@ -294,27 +376,30 @@ struct Retry {
 
 /// The indexer thread: applies queued writes in order, reads the lines of writes that did not
 /// fit in the queue from their threads' logs, and retries a thread whose write failed a few
-/// times. Ends when the store is dropped.
-fn run_indexer(
-    queue: &mpsc::Receiver<IndexJob>,
-    store: &dyn ThreadStore,
-    index: &SearchIndex,
-    shared: &Shared,
-) {
-    let _close = CloseHandoff(index);
+/// times. Parks indefinitely on its condvar when idle (zero wakeups/s) and ends when the store
+/// is dropped.
+fn run_indexer(queue: &IndexerQueue, store: &dyn ThreadStore, index: &SearchIndex) {
+    let _close = CloseHandoff { index, queue };
     let mut retries: HashMap<ThreadId, Retry> = HashMap::new();
-    let stopped = || shared.stop.load(Ordering::SeqCst);
-    while !stopped() {
-        // Missed writes first: their tickets are older than anything queued after them.
-        let missed = std::mem::take(&mut *lock(&shared.missed));
+    loop {
+        // 1. Missed writes first: their tickets are older than anything queued after them.
+        let missed = {
+            let mut state = lock(&queue.state);
+            if state.stop {
+                return;
+            }
+            std::mem::take(&mut state.missed)
+        };
         for (id, missed) in missed {
-            if stopped() {
+            if queue.is_stopped() {
                 return;
             }
             let result = index.reconcile_thread(store, &id, missed.after);
             index.handoff_done(missed.tickets);
             settle(&mut retries, id, missed.after, result);
         }
+
+        // 2. Due retries before new queued writes.
         let now = Instant::now();
         let due: Vec<ThreadId> = retries
             .iter()
@@ -322,7 +407,7 @@ fn run_indexer(
             .map(|(id, _)| id.clone())
             .collect();
         for id in due {
-            if stopped() {
+            if queue.is_stopped() {
                 return;
             }
             let Some(retry) = retries.remove(&id) else {
@@ -349,22 +434,82 @@ fn run_indexer(
                 }
             }
         }
-        let wait = retries
-            .values()
-            .map(|retry| retry.due.saturating_duration_since(Instant::now()))
-            .min()
-            .map_or(INDEXER_TICK, |wait| wait.min(INDEXER_TICK));
-        let job = match queue.recv_timeout(wait) {
-            Ok(job) => job,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if !stopped() {
-                    index.merge_if_idle();
-                }
+
+        // 3. Pop the next queued job, or sleep event-driven until work / retry / pending merge.
+        let job = {
+            let mut state = lock(&queue.state);
+            if state.stop {
+                return;
+            }
+            if !state.missed.is_empty() {
                 continue;
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            if let Some(job) = state.jobs.pop_front() {
+                job
+            } else {
+                let now = Instant::now();
+                let retry_wait = retries
+                    .values()
+                    .map(|retry| retry.due.saturating_duration_since(now))
+                    .min();
+                if retry_wait == Some(Duration::ZERO) {
+                    continue;
+                }
+                let seen_merge_epoch = state.merge_epoch;
+                let merge_wait = index.has_merge_pending().then_some(IDLE_MERGE_DELAY);
+                let wait = match (retry_wait, merge_wait) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                let timed_out = match wait {
+                    Some(dur) => {
+                        let (guard, timeout_res) = queue
+                            .wake
+                            .wait_timeout_while(state, dur, |s| {
+                                !s.stop
+                                    && s.jobs.is_empty()
+                                    && s.missed.is_empty()
+                                    && s.merge_epoch == seen_merge_epoch
+                            })
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        state = guard;
+                        timeout_res.timed_out()
+                    }
+                    None => {
+                        state = queue
+                            .wake
+                            .wait_while(state, |s| {
+                                !s.stop
+                                    && s.jobs.is_empty()
+                                    && s.missed.is_empty()
+                                    && s.merge_epoch == seen_merge_epoch
+                                    && !index.has_merge_pending()
+                            })
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        false
+                    }
+                };
+                #[cfg(test)]
+                queue.idle_wakeups.fetch_add(1, Ordering::Relaxed);
+                if state.stop {
+                    return;
+                }
+                if !state.missed.is_empty() {
+                    continue;
+                }
+                if let Some(job) = state.jobs.pop_front() {
+                    job
+                } else {
+                    drop(state);
+                    if timed_out && index.has_merge_pending() {
+                        index.merge_if_idle();
+                    }
+                    continue;
+                }
+            }
         };
-        if stopped() {
+
+        if queue.is_stopped() {
             return;
         }
         index.note_index_write();

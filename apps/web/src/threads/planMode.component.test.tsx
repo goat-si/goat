@@ -41,7 +41,7 @@ import { hostProviderPort } from "../providers/hostProviderPort.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import { item as makeItem } from "../host/fakeHost.ts";
 import { threadKey } from "../host/threadIdentity.ts";
-import { selectCodexModel } from "./testSelectModel.ts";
+import { selectCodexModel } from "../test/testSelectModel.ts";
 import { composerDraftKeyForThread, getComposerDraft, setComposerDraftQuote } from "../composer/composerDraftStore.ts";
 // V1ComposerTriggerMenu lazy-loads ComposerTriggerMenu; preloading it keeps dynamic import latency out of slash tests (#6777).
 import "../composer/ComposerTriggerMenu.tsx";

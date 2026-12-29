@@ -1,7 +1,6 @@
-//! v1 GitLab merge request shapes (`gitLabMergeRequestJson.ts`, `gitLabDetailFields.ts`,
-//! `gitLabMergeRequestMergeability.ts`) and lenient decoders that follow Effect Schema's rules:
-//! an optional field may be absent or `null`, a present field of the wrong type fails the decode,
-//! and fields the schema does not name are ignored.
+//! v1 GitLab shapes (`gitLabMergeRequestJson.ts`, `gitLabDetailFields.ts`,
+//! `gitLabMergeRequestMergeability.ts`). Effect Schema ignores extra fields and rejects wrong
+//! types. Optional nullable fields accept both missing and null values.
 
 use serde_json::{Map, Value, json};
 
@@ -17,7 +16,6 @@ pub(crate) fn object(value: &Value) -> Decoded<&Obj> {
     value.as_object().ok_or(Invalid)
 }
 
-/// `Schema.String` (required).
 pub(crate) fn string(obj: &Obj, key: &str) -> Decoded<String> {
     obj.get(key)
         .and_then(Value::as_str)
@@ -48,12 +46,10 @@ pub(crate) fn as_int(value: &Value) -> Decoded<i64> {
     }
 }
 
-/// `Schema.Int` (required).
 pub(crate) fn int(obj: &Obj, key: &str) -> Decoded<i64> {
     obj.get(key).ok_or(Invalid).and_then(as_int)
 }
 
-/// `Schema.optional(Schema.NullOr(Schema.Int))`.
 pub(crate) fn opt_int(obj: &Obj, key: &str) -> Decoded<Option<i64>> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -61,7 +57,6 @@ pub(crate) fn opt_int(obj: &Obj, key: &str) -> Decoded<Option<i64>> {
     }
 }
 
-/// `Schema.optional(Schema.NullOr(Schema.Boolean))`.
 pub(crate) fn opt_bool(obj: &Obj, key: &str) -> Decoded<Option<bool>> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -70,8 +65,7 @@ pub(crate) fn opt_bool(obj: &Obj, key: &str) -> Decoded<Option<bool>> {
     }
 }
 
-/// `Schema.optional(Schema.NullOr(Schema.Array(item)))`: absent or null is an empty list, and one
-/// invalid item fails the whole decode.
+/// Absent or null means an empty list. One invalid item fails the whole decode.
 pub(crate) fn opt_array<T>(
     obj: &Obj,
     key: &str,
@@ -84,7 +78,6 @@ pub(crate) fn opt_array<T>(
     }
 }
 
-/// `Schema.optional(Schema.NullOr(Struct))`.
 pub(crate) fn opt_object<'a>(obj: &'a Obj, key: &str) -> Decoded<Option<&'a Obj>> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -145,7 +138,6 @@ pub(crate) fn decode_user(value: &Value) -> Decoded<RawUser> {
     })
 }
 
-/// v1 `toActor`.
 pub(crate) fn to_actor(raw: Option<&RawUser>) -> Option<Actor> {
     let raw = raw?;
     Some(Actor {
@@ -163,7 +155,6 @@ pub(crate) struct Label {
     pub color: Option<String>,
 }
 
-/// v1 `toLabels`.
 pub(crate) fn to_labels(raw: &[String]) -> Vec<Label> {
     raw.iter()
         .filter_map(|label| trimmed(Some(label)).map(|name| Label { name, color: None }))
@@ -182,7 +173,6 @@ pub(crate) struct Check {
     pub placeholder: Option<bool>,
 }
 
-/// v1 `toPipelineStatus`.
 pub(crate) fn to_pipeline_status(value: Option<&str>) -> &'static str {
     match value.map(|v| v.trim().to_lowercase()).as_deref() {
         Some("success") => "success",
@@ -315,7 +305,6 @@ pub(crate) struct MergeRequest {
     pub head_pipeline: Option<HeadPipeline>,
 }
 
-/// v1 `toMergeability`.
 fn to_mergeability(has_conflicts: Option<bool>, merge_status: Option<&str>) -> &'static str {
     if has_conflicts == Some(true) {
         return "conflicting";
@@ -336,7 +325,6 @@ fn rebase_required(status: Option<&str>) -> Option<bool> {
     }
 }
 
-/// v1 `toState`.
 fn to_state(state: Option<&str>, merged_at: Option<&str>) -> &'static str {
     if trimmed(merged_at).is_some() {
         return "merged";

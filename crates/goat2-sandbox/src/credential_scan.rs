@@ -1,9 +1,6 @@
-//! Credential files that are known by name only: anywhere in a home's content folders, or in the home itself.
-//!
-//! macOS asks the person before a program may open Documents, Downloads or Desktop, and the call that opens the
-//! folder waits for the answer. In a service nobody answers, so that call never returns and no deadline helps.
-//! There the content folders are never opened to make a policy: Seatbelt gets rules for the names instead
-//! (`macos_credential_names.rs`). Other systems list the folders, within limits. What was not read is hidden whole.
+//! Opening Desktop, Documents or Downloads can block forever on an unanswered macOS prompt. Use
+//! Seatbelt name rules there (`macos_credential_names.rs`). Elsewhere bound scans and hide any
+//! incompletely searched directory in full.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,9 +22,8 @@ const LISTS_USER_CONTENT: bool = !cfg!(target_os = "macos");
 /// More unread folders than this are hidden as the content folders they lie in.
 const MAX_UNREAD_FOLDERS: usize = 4096;
 
-/// How much of a tree is read. The deadline is looked at between entries, so one call that a dead network drive does
-/// not answer still waits, as it does for every other path of a policy. A thread for it is no way out here: the
-/// launcher must have only one when it sets up the namespaces of Linux.
+/// Check deadlines between entries. A blocked filesystem call can still stall because Linux
+/// namespace setup requires a single thread.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ScanLimits {
     pub depth: usize,
@@ -66,8 +62,7 @@ fn has_sensitive_name(path: &Path) -> bool {
         .is_some_and(is_sensitive_credential_file_name)
 }
 
-/// Add the credential files of `home` that are found by name, and every folder that was not read to its end.
-/// `granted` is what the policy opens, which is read first.
+/// Search `granted` first. Add matching credentials and all incompletely scanned folders.
 pub(crate) fn add_home_file_targets(
     home: &Path,
     granted: &[PathBuf],
@@ -283,12 +278,10 @@ pub(crate) fn unlisted_content(home: &Path, path: &Path) -> Vec<PathBuf> {
     parts
 }
 
-/// Most looks that may be waiting at once. One that waits for a person cannot be ended, so without a limit every
-/// refused attempt would leave one more thread.
+/// Cap pending threads because permission prompts may block them indefinitely.
 const MAX_WAITING_LOOKS: usize = 4;
 
-/// Whether `folders`, which the caller was just asked to hand over, may hold a credential file. Anything but a
-/// complete look that found none counts as yes.
+/// Assume credentials are present unless a complete search rules them out.
 pub(crate) fn may_hold_credentials(folders: Vec<PathBuf>) -> bool {
     static WAITING: AtomicUsize = AtomicUsize::new(0);
     let look = move || {

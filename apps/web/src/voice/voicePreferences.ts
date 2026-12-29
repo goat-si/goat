@@ -111,7 +111,6 @@ export function useVoicePreferences(): VoicePreferences {
   return useSyncExternalStore(subscribeVoicePreferences, getSnapshot, () => DEFAULT_VOICE_PREFERENCES);
 }
 
-/** The locale for transcription and the live stream: the chosen language, or the browser's for "auto". */
 export function voiceLocale(
   prefs: VoicePreferences,
   browserLanguage: string = typeof navigator === "undefined" ? "" : navigator.language,

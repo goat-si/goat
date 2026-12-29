@@ -1,9 +1,5 @@
-//! Reading the screen again after a frame that the sidecar could not attest.
-//!
-//! Such a frame is never accepted. When nothing else is wrong with it, the next read may well be
-//! attested: an app was starting, a system dialog just closed, or the keyboard was opening. So the
-//! host refreshes what it knows of the app in front and reads again, a few times at most. Every new
-//! frame passes all checks from the start.
+//! Never accept an unattested frame. If attestation alone failed during a transition, bound retries
+//! and run every check again on each new frame.
 
 use std::time::{Duration, Instant};
 
@@ -15,13 +11,10 @@ use crate::guards::{
 };
 use crate::wait::{HARD_SECURITY_BANNERS, HARD_SECURITY_SIGNAL_KEYS};
 
-/// Most extra reads of one observation.
 const MAX_REREADS: usize = 3;
-/// A device that was attested before gets one extra read, and more only while this lasts: a slow
-/// driver would otherwise multiply its own delay.
+/// After prior attestation, bound retries beyond the first to limit slow-driver delays.
 const WARM_REREAD_WINDOW: Duration = Duration::from_secs(3);
 const FOREGROUND_REFRESH_TIMEOUT: Duration = Duration::from_secs(3);
-/// Pause before the one extra read of a background look.
 const BACKGROUND_REREAD_DELAY: Duration = Duration::from_millis(150);
 /// Cell time that stays free after another read, so the caller still gets its answer.
 const CELL_MARGIN: Duration = Duration::from_secs(2);
@@ -31,12 +24,10 @@ fn has_time_for_reread(last_read: Duration, extra: Duration) -> bool {
     crate::input_budget::time_left().is_none_or(|left| left >= last_read + extra + CELL_MARGIN)
 }
 
-/// The extra reads of one observation so far.
 pub(super) struct SurfaceRereads {
     started: Instant,
     read_started: Instant,
     count: usize,
-    /// The app the foreground refresh named.
     live_foreground: Option<String>,
 }
 
@@ -63,7 +54,6 @@ impl SurfaceRereads {
     }
 }
 
-/// What a refusal for `leak` says about its cause. `detail` is the refused frame.
 pub(super) fn leak_detail(method: &str, leak: &SensitiveSurfaceLeak, detail: &Value) -> Value {
     if leak.code != "surface_metadata_invalid" {
         return json!({ "method": method, "reason": leak.reason });
@@ -81,8 +71,7 @@ pub(super) fn leak_detail(method: &str, leak: &SensitiveSurfaceLeak, detail: &Va
     out
 }
 
-/// [leak_detail] of a refused observation: it shows no elements, and a curtain unless the leak is
-/// only a missing developer image.
+/// Refusals hide elements and raise a curtain except for a missing developer image alone.
 pub(super) fn curtained_leak_detail(leak: &SensitiveSurfaceLeak, detail: &Value) -> Value {
     let mut out = leak_detail("phone.observe", leak, detail);
     out["privacyCurtainActive"] = json!(leak.code != crate::ios_diagnostics::DDI_NOT_MOUNTED_CODE);
@@ -120,7 +109,6 @@ fn raises_hard_signal(detail: &Value) -> bool {
 }
 
 impl Goat2PhoneAdapter {
-    /// Records that the running daemon attested `device_id`'s surface.
     pub(super) fn note_surface_attested(&self, device_id: &str) {
         self.attested_devices
             .lock()
@@ -136,7 +124,6 @@ impl Goat2PhoneAdapter {
             == Some(&self.sidecar.daemon_generation())
     }
 
-    /// Decides whether an observation reads again after `receipt`, and counts that read.
     pub(super) async fn takes_reread(
         &self,
         device_id: &str,
@@ -171,8 +158,7 @@ impl Goat2PhoneAdapter {
         true
     }
 
-    /// Asks the sidecar which app is in front now. It sends nothing to the phone and allows nothing.
-    /// False when the answer itself speaks against the screen: then there is no second read.
+    /// A foreground probe can veto a retry but never authorize input.
     async fn refresh_foreground(&self, device_id: &str, rereads: &mut SurfaceRereads) -> bool {
         if !self.sidecar_capabilities().await.probe_foreground {
             return true;
@@ -234,10 +220,8 @@ impl Goat2PhoneAdapter {
             .unwrap_or(first))
     }
 
-    /// Whether the only thing wrong with `receipt` is that the sidecar could not attest the surface
-    /// in this one frame. Every security flag is explicitly clear, or the only curtain is the one the
-    /// sidecar raises itself when it cannot read the app's elements. An allowed app is in front, or
-    /// none is named. Such a frame is never accepted, but another read may be attested.
+    /// Retry only missing attestation with an allowed or unnamed app and clear security flags,
+    /// except a curtain solely for an unreadable tree. Never accept this frame.
     pub(super) async fn is_rereadable_frame(
         &self,
         device_id: &str,

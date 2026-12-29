@@ -32,10 +32,8 @@ const lastThreadFocus = new Map<string, "composer" | { terminalId: string }>();
 // One request at a time: the newest terminal the user asked for wins, so an
 // older request never fires later and steals focus.
 let pendingFocus: { readonly threadKey: string; readonly terminalId: string } | null = null;
-// The thread ChatView currently shows, and the thread a navigating handler
-// asked to focus a terminal in. The mark outlives `pendingFocus`: the new
-// thread's viewports mount and consume the handler's request in the commit's
-// layout phase, before ChatView's thread-enter effect runs.
+// Keep the navigation marker after layout consumes pending focus
+// so ChatView's later thread entry effect can honor it.
 let enteredThreadKey: string | null = null;
 // Drawer visibility reruns reuse the root; a remounted chat must not inherit parked requests.
 const lastEnteredThreadByRoot = new WeakMap<HTMLElement, string>();
@@ -58,20 +56,12 @@ function focusMountedTarget(threadKey: string, terminalId: string): boolean {
   return false;
 }
 
-/**
- * Focuses a thread's terminal when its viewport can take focus, or once it can.
- * Opening, creating or switching to a terminal usually mounts or shows its
- * viewport after the handler returns, so the request waits for the viewport.
- */
+/** The viewport may mount or become visible only after the terminal handler returns. */
 export function focusTerminal(threadRef: ScopedThreadRef, terminalId: string): void {
   const threadKey = scopedThreadKey(threadRef);
   pendingFocus = focusMountedTarget(threadKey, terminalId) ? null : { threadKey, terminalId };
 }
 
-/**
- * Focuses the drawer terminal the store now marks active, after an open, close
- * or switch. A thread whose drawer ended up closed drops its waiting request.
- */
 export function focusActiveDrawerTerminal(threadRef: ScopedThreadRef): void {
   const { terminalOpen, activeTerminalId } = selectThreadTerminalUiState(
     useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
@@ -81,7 +71,6 @@ export function focusActiveDrawerTerminal(threadRef: ScopedThreadRef): void {
   else cancelTerminalFocus(threadRef);
 }
 
-/** Focuses the active terminal of the right panel when it shows a terminal surface. */
 export function focusActivePanelTerminal(threadRef: ScopedThreadRef): void {
   const { isOpen, activeSurfaceId, surfaces } = selectThreadRightPanelState(
     useRightPanelStore.getState().byThreadKey,
@@ -91,10 +80,6 @@ export function focusActivePanelTerminal(threadRef: ScopedThreadRef): void {
   if (surface?.kind === "terminal") focusTerminal(threadRef, surface.activeTerminalId);
 }
 
-/**
- * After a right panel surface closes, focuses the terminal surface the panel
- * fell back to. A terminal surface that was already active keeps its focus as is.
- */
 export function focusPanelTerminalAfterClose(
   threadRef: ScopedThreadRef,
   previousActiveSurfaceId: string | null,
@@ -110,11 +95,7 @@ export function focusPanelTerminalAfterClose(
   if (activeSurfaceId !== previousActiveSurfaceId) focusActivePanelTerminal(threadRef);
 }
 
-/**
- * Focuses a terminal from a handler that may also navigate to its thread (a
- * sidebar terminal reveal). When it does, that thread's entry keeps this request
- * instead of focusing the drawer.
- */
+/** Explicit terminal navigation takes precedence over drawer focus on thread entry. */
 export function focusTerminalOnNavigation(threadRef: ScopedThreadRef, terminalId: string): void {
   const threadKey = scopedThreadKey(threadRef);
   navigationRequestThreadKey = threadKey === enteredThreadKey ? null : threadKey;
@@ -188,11 +169,7 @@ function cancelTerminalFocus(threadRef: ScopedThreadRef): void {
   if (pendingFocus?.threadKey === scopedThreadKey(threadRef)) pendingFocus = null;
 }
 
-/**
- * Retries a waiting request once a mounted viewport can take it: when it is
- * shown (a viewport kept mounted while hidden has `display: none`) or when the
- * operate grant arrives. Neither ever invents a request.
- */
+/** Showing a viewport or receiving an operate grant may retry a request but must never initiate focus. */
 export function consumePendingTerminalFocus(threadRef: ScopedThreadRef, terminalId: string): void {
   const threadKey = scopedThreadKey(threadRef);
   if (isPending(threadKey, terminalId) && focusMountedTarget(threadKey, terminalId)) {
@@ -210,10 +187,7 @@ export function registerTerminalFocusTarget(target: TerminalFocusTarget): () => 
   };
 }
 
-/**
- * A viewport's `focus` for its target. Focus lands on the mount until the
- * surface exists, and the surface takes it over from there.
- */
+/** The mount holds focus until the terminal surface can take over. */
 export function focusTerminalViewport(input: {
   readonly mount: HTMLElement;
   readonly surface: { focus(): void } | null;

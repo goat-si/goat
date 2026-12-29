@@ -1,8 +1,8 @@
 //! Strict origin, URL, JWK, base64url, OAuth callback, and secret-material validators (`M1-B`).
 
 use crate::cloud_auth::types::{
-    ALLOWED_OAUTH_SCHEMES, CloudAuthError, MAX_DPOP_NONCE_BYTES, MAX_TOKEN_BYTES, OriginPolicy,
-    P256_COORDINATE_BYTES,
+    ALLOWED_OAUTH_SCHEMES, CloudAuthError, MAX_DPOP_NONCE_BYTES, MAX_TOKEN_BYTES,
+    OAuthCallbackErrorCode, OriginPolicy, P256_COORDINATE_BYTES,
 };
 use crate::contracts::{CoreContractError, DpopPublicKeyJwk};
 use std::fmt;
@@ -14,6 +14,7 @@ const B64URL_ALPHABET: &[u8; 64] =
 
 const OAUTH_CALLBACK_HOST: &str = "oauth";
 const OAUTH_CALLBACK_PATH: &str = "/callback";
+const OAUTH_CALLBACK_PATH_TRAILING_SLASH: &str = "/callback/";
 const MIN_OAUTH_STATE_LEN: usize = 16;
 
 /// Verified OAuth callback payload with redacted `Debug` formatting.
@@ -310,8 +311,61 @@ pub fn validate_account_id(account_id: &str) -> Result<(), CloudAuthError> {
     Ok(())
 }
 
+struct RawOAuthUri<'a> {
+    scheme: &'a str,
+    authority: &'a str,
+    path: &'a str,
+    query: Option<&'a str>,
+    fragment: Option<&'a str>,
+}
+
+/// Split raw custom-scheme URI components before WHATWG `Url::parse` normalization so dot-segment
+/// resolution (`/callback/.`, `/callback/extra/..`, `/x/../callback`), empty userinfo/port
+/// stripping (`@`, `:@`, `:`), and trailing-space trimming cannot bypass redirect validation.
+fn split_raw_oauth_uri(raw: &str) -> Option<RawOAuthUri<'_>> {
+    let (scheme, rest) = raw.split_once("://")?;
+    let (before_frag, fragment) = match rest.split_once('#') {
+        Some((head, frag)) => (head, Some(frag)),
+        None => (rest, None),
+    };
+    let (before_query, query) = match before_frag.split_once('?') {
+        Some((head, q)) => (head, Some(q)),
+        None => (before_frag, None),
+    };
+    let (authority, path) = match before_query.find('/') {
+        Some(idx) => (&before_query[..idx], &before_query[idx..]),
+        None => (before_query, ""),
+    };
+    Some(RawOAuthUri {
+        scheme,
+        authority,
+        path,
+        query,
+        fragment,
+    })
+}
+
 /// Strictly validate an OAuth redirect URI against the GOAT mobile custom-scheme allowlist.
 pub fn is_allowed_oauth_redirect_uri(uri: &str) -> bool {
+    if uri.is_empty() || uri.trim() != uri || has_control_char(uri) {
+        return false;
+    }
+    let Some(raw) = split_raw_oauth_uri(uri) else {
+        return false;
+    };
+    if !ALLOWED_OAUTH_SCHEMES
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(raw.scheme))
+    {
+        return false;
+    }
+    if !raw.authority.eq_ignore_ascii_case(OAUTH_CALLBACK_HOST)
+        || raw.path != OAUTH_CALLBACK_PATH
+        || raw.query.is_some()
+        || raw.fragment.is_some()
+    {
+        return false;
+    }
     let Ok(parsed) = Url::parse(uri) else {
         return false;
     };
@@ -336,6 +390,13 @@ pub fn is_allowed_oauth_redirect_uri(uri: &str) -> bool {
 
 /// Strictly validate an OAuth callback URL using allowlisted redirect URI matching and
 /// constant-time `state` verification. Never echoes raw query parameters or codes in errors.
+///
+/// Canonicalizes ONLY two benign browser/server redirect artifacts (matching iOS
+/// `CloudOAuthCallbackVerifier`):
+/// - a bare empty trailing fragment `#` (`parsed.fragment() == Some("")`), while rejecting any
+///   non-empty fragment fail-closed; and
+/// - an exact trailing slash `/callback/` when `expected.path() == "/callback"`, while rejecting
+///   any extra or dot-segment path components fail-closed before URL normalization.
 pub fn validate_oauth_callback(
     callback_url: &str,
     expected_redirect_uri: &str,
@@ -345,30 +406,63 @@ pub fn validate_oauth_callback(
         || expected_state.len() < MIN_OAUTH_STATE_LEN
         || has_control_char(expected_state)
     {
-        return Err(CloudAuthError::InvalidCallback {
-            reason: "invalid expected OAuth session parameters".into(),
-        });
+        return Err(CloudAuthError::invalid_callback(
+            OAuthCallbackErrorCode::InvalidSessionParams,
+        ));
     }
-    let parsed = Url::parse(callback_url).map_err(|_| CloudAuthError::InvalidCallback {
-        reason: "malformed callback URL".into(),
+    if callback_url.is_empty()
+        || callback_url.trim_start() != callback_url
+        || has_control_char(callback_url)
+    {
+        return Err(CloudAuthError::invalid_callback(
+            OAuthCallbackErrorCode::MalformedUrl,
+        ));
+    }
+    let parsed = Url::parse(callback_url)
+        .map_err(|_| CloudAuthError::invalid_callback(OAuthCallbackErrorCode::MalformedUrl))?;
+    let expected = Url::parse(expected_redirect_uri).map_err(|_| {
+        CloudAuthError::invalid_callback(OAuthCallbackErrorCode::InvalidSessionParams)
     })?;
-    let expected =
-        Url::parse(expected_redirect_uri).map_err(|_| CloudAuthError::InvalidCallback {
-            reason: "malformed expected redirect URI".into(),
-        })?;
+    let raw = split_raw_oauth_uri(callback_url).ok_or_else(|| {
+        CloudAuthError::invalid_callback(OAuthCallbackErrorCode::RedirectMismatch)
+    })?;
+    if raw.fragment.is_none() && callback_url.trim_end() != callback_url {
+        return Err(CloudAuthError::invalid_callback(
+            OAuthCallbackErrorCode::MalformedUrl,
+        ));
+    }
 
-    if !parsed.scheme().eq_ignore_ascii_case(expected.scheme())
+    let raw_path_matches = raw.path == expected.path()
+        || (expected.path() == OAUTH_CALLBACK_PATH
+            && raw.path == OAUTH_CALLBACK_PATH_TRAILING_SLASH);
+    let parsed_path_matches = parsed.path() == expected.path()
+        || (expected.path() == OAUTH_CALLBACK_PATH
+            && parsed.path() == OAUTH_CALLBACK_PATH_TRAILING_SLASH);
+
+    if !raw.scheme.eq_ignore_ascii_case(expected.scheme())
+        || !parsed.scheme().eq_ignore_ascii_case(expected.scheme())
+        || !expected
+            .host_str()
+            .is_some_and(|host| raw.authority.eq_ignore_ascii_case(host))
         || parsed.host_str().map(str::to_ascii_lowercase)
             != expected.host_str().map(str::to_ascii_lowercase)
-        || parsed.path() != expected.path()
+        || !raw_path_matches
+        || !parsed_path_matches
         || !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.port().is_some()
-        || parsed.fragment().is_some()
     {
-        return Err(CloudAuthError::InvalidCallback {
-            reason: "callback URL did not match allowlisted redirect URI".into(),
-        });
+        return Err(CloudAuthError::invalid_callback(
+            OAuthCallbackErrorCode::RedirectMismatch,
+        ));
+    }
+
+    if raw.fragment.is_some_and(|frag| !frag.is_empty())
+        || parsed.fragment().is_some_and(|frag| !frag.is_empty())
+    {
+        return Err(CloudAuthError::invalid_callback(
+            OAuthCallbackErrorCode::UnexpectedFragment,
+        ));
     }
 
     let mut returned_state: Option<String> = None;
@@ -382,17 +476,17 @@ pub fn validate_oauth_callback(
         match k.as_ref() {
             "state" => {
                 if returned_state.is_some() {
-                    return Err(CloudAuthError::InvalidCallback {
-                        reason: "duplicate OAuth state parameter".into(),
-                    });
+                    return Err(CloudAuthError::invalid_callback(
+                        OAuthCallbackErrorCode::DuplicateParam,
+                    ));
                 }
                 returned_state = Some(v.into_owned());
             }
             "error" => {
                 if seen_error {
-                    return Err(CloudAuthError::InvalidCallback {
-                        reason: "duplicate OAuth error parameter".into(),
-                    });
+                    return Err(CloudAuthError::invalid_callback(
+                        OAuthCallbackErrorCode::DuplicateParam,
+                    ));
                 }
                 seen_error = true;
                 if !v.is_empty() {
@@ -401,25 +495,25 @@ pub fn validate_oauth_callback(
             }
             "handoff" => {
                 if handoff.is_some() {
-                    return Err(CloudAuthError::InvalidCallback {
-                        reason: "duplicate OAuth handoff parameter".into(),
-                    });
+                    return Err(CloudAuthError::invalid_callback(
+                        OAuthCallbackErrorCode::DuplicateParam,
+                    ));
                 }
                 handoff = Some(v.into_owned());
             }
             "code" => {
                 if code.is_some() {
-                    return Err(CloudAuthError::InvalidCallback {
-                        reason: "duplicate OAuth code parameter".into(),
-                    });
+                    return Err(CloudAuthError::invalid_callback(
+                        OAuthCallbackErrorCode::DuplicateParam,
+                    ));
                 }
                 code = Some(v.into_owned());
             }
             "handoff_code" => {
                 if handoff_code.is_some() {
-                    return Err(CloudAuthError::InvalidCallback {
-                        reason: "duplicate OAuth handoff_code parameter".into(),
-                    });
+                    return Err(CloudAuthError::invalid_callback(
+                        OAuthCallbackErrorCode::DuplicateParam,
+                    ));
                 }
                 handoff_code = Some(v.into_owned());
             }
@@ -427,32 +521,33 @@ pub fn validate_oauth_callback(
         }
     }
 
-    let state = returned_state.ok_or_else(|| CloudAuthError::InvalidCallback {
-        reason: "missing OAuth state parameter".into(),
-    })?;
+    let state = returned_state
+        .ok_or_else(|| CloudAuthError::invalid_callback(OAuthCallbackErrorCode::MissingState))?;
     if !constant_time_eq(state.as_bytes(), expected_state.as_bytes()) {
-        return Err(CloudAuthError::InvalidCallback {
-            reason: "OAuth state mismatch".into(),
-        });
+        return Err(CloudAuthError::invalid_callback(
+            OAuthCallbackErrorCode::StateMismatch,
+        ));
     }
     if returned_error {
-        return Err(CloudAuthError::InvalidCallback {
-            reason: "OAuth authorization was denied by provider".into(),
-        });
+        return Err(CloudAuthError::invalid_callback(
+            OAuthCallbackErrorCode::ProviderDenied,
+        ));
     }
 
-    let raw_code = handoff
-        .or(code)
-        .or(handoff_code)
+    let untrimmed_code = handoff.or(code).or(handoff_code);
+    if untrimmed_code.as_deref().is_some_and(has_control_char) {
+        return Err(CloudAuthError::invalid_callback(
+            OAuthCallbackErrorCode::InvalidCodeFormat,
+        ));
+    }
+    let raw_code = untrimmed_code
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| CloudAuthError::InvalidCallback {
-            reason: "callback did not include an authorization code".into(),
-        })?;
-    if raw_code.len() > MAX_TOKEN_BYTES || has_control_char(&raw_code) {
-        return Err(CloudAuthError::InvalidCallback {
-            reason: "authorization code failed format validation".into(),
-        });
+        .ok_or_else(|| CloudAuthError::invalid_callback(OAuthCallbackErrorCode::MissingCode))?;
+    if raw_code.len() > MAX_TOKEN_BYTES {
+        return Err(CloudAuthError::invalid_callback(
+            OAuthCallbackErrorCode::InvalidCodeFormat,
+        ));
     }
 
     Ok(OAuthCallbackOutcome {

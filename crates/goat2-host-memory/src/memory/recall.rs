@@ -1,26 +1,13 @@
-//! Universal per-turn `<recalled_memories>` input injection and non-blocking post-run turn digest
-//! hook (`Memory v2` §4.2, §6.1, §9.3 Invariants #6, #7, #8).
+//! Append `<recalled_memories>` before `session.start_turn` for every engine (Memory v2 §4.2,
+//! §6.1, invariants 6–8). Retrieval and blocking enrichment (64 KiB per file) share a 120 ms
+//! deadline. Fall back to Exact and FTS5 when hybrid search exhausts its slice.
 //!
-//! Hooked in `core/actor.rs` immediately before `session.start_turn(inputs, &settings)` so ALL
-//! engines (Codex, Claude Code, Antigravity ACP, Grok, SDK/OpenCode/Pi) receive identical
-//! append-only recalled memory framing:
-//! - Hard 120ms deadline (`tokio::time::timeout`) covering BOTH retrieval AND file enrichment (on
-//!   `spawn_blocking` with a 64 KiB file-size cap), with seamless FTS5 fallback — never blocks
-//!   `start_turn`.
-//! - Per-session chunk deduplication (`HashSet<(page_id, section_hash)>`) — never re-injects
-//!   already-injected chunks in the same session.
-//! - Per-turn nonce `<recalled_memories id="...">` + full `<`/`>` escaping and role-marker
-//!   breakout neutralization.
-//! - `[Bot]` / `[Shared]` scope tags, `path#Lline`, explicit observed date `YYYY-MM-DD (Nd ago)`
-//!   (never file mtime), and temporal gating (`## History` omitted unless temporal cues appear;
-//!   collapsed whenever the same page's `## Current` matched).
-//! - Strict bidirectional `exclude_shared_memory` isolation for bots AND their worker threads.
-//! - Zero-noise absolute relevance gate (0 injections on nonsense OR shared-vocabulary unrelated
-//!   turns).
-//! - Structured `Recalled` turn memory receipt capture (recorded only after turn acceptance).
-//! - Retrieval runs on `MemoryService::search_hybrid` (M1 Exact + FTS5 + Bekko RRF with the absolute
-//!   relevance gate) for shared and bot-scoped memory, degrading to a single-shot Exact + FTS5
-//!   probe when the primary slice of the deadline elapses.
+//! Deduplicate `(page_id, section_hash)` per session. Use a fresh nonce per turn, escape angle
+//! brackets and neutralize role markers. Enforce absolute relevance and bidirectional
+//! shared-memory isolation for bots and their workers. Record receipts only after acceptance.
+//!
+//! Label scope, `path#Lline` and explicit observation date with age, never mtime. Include
+//! history only for temporal queries and collapse it when the same page matches `## Current`.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -61,11 +48,9 @@ const SHORT_MESSAGE_THRESHOLD_CHARS: usize = 40;
 /// Primary search slice inside the 120ms hard deadline before degrading to fast FTS5 fallback.
 const PRIMARY_SEARCH_BUDGET_NUM: u64 = 3;
 const PRIMARY_SEARCH_BUDGET_DEN: u64 = 5;
-/// Wall-clock budget handed to the primary hybrid search: half of the caller's per-turn deadline
-/// (60 ms of the 120 ms [MEMORY_RECALL_DEADLINE_MS]). It follows the deadline the caller gave
-/// recall, so a caller with more time does not get its single-term probes cut to a few ms: a probe
-/// cut short loses its FTS lane and its hits fall to a lower score scale than the probes that
-/// finished, which reorders the merged ranking by machine load.
+/// Give hybrid search half the caller’s deadline (normally 60 ms). A fixed short cap can cut
+/// off FTS for only some probes, lowering their score scale and making merged ranks
+/// load-dependent.
 fn primary_search_time_budget(deadline: Duration) -> Duration {
     deadline / 2
 }
@@ -154,9 +139,8 @@ pub struct RecalledChunk {
     pub score: i64,
     pub exact_match: bool,
     pub match_kind: MemoryMatchKind,
-    /// Bekko cosine similarity in basis points (`0..=10_000`) when produced by Memory v2 semantic
-    /// retrieval, allowing pure semantic hits (`>= 4_200`, i.e. `>= 0.42`) to clear the relevance
-    /// gate without requiring lexical token overlap.
+    /// Bekko cosine in basis points (0–10,000). Without lexical overlap, episodic logs require
+    /// 5,000 and other pages require 4,200.
     pub semantic_cosine_bps: Option<u32>,
     /// Label of the external folder for `RecallScopeTag::External` chunks.
     pub source_label: Option<String>,
@@ -182,12 +166,9 @@ pub struct TurnRecallOutput {
     pub degraded_to_fts: bool,
 }
 
-/// Pluggable async retrieval backend for per-turn recall.
-///
-/// [`MemoryService`] implements it with [`MemoryService::search_hybrid_batch`] (M1 Exact + FTS5 +
-/// Bekko RRF with the absolute relevance gate) for shared and bot-scoped memory, and a bounded
-/// single-shot Exact + FTS5 `fallback_fts_shared` for when the primary slice of the 120ms deadline
-/// elapses. Tests swap in slow backends to prove the deadline contract.
+/// [`MemoryService`] runs [`MemoryService::search_hybrid_batch`] for shared and bot memory with
+/// Exact, FTS5, Bekko RRF and an absolute relevance gate. On primary timeout
+/// `fallback_fts_shared` makes one bounded Exact and FTS5 probe.
 pub trait TurnRecallBackend: Send + Sync {
     fn search_shared<'a>(
         &'a self,
@@ -251,20 +232,14 @@ pub trait TurnRecallBackend: Send + Sync {
         Box::pin(async { Vec::new() })
     }
 
-    /// Memory store root used inside `spawn_blocking` to inspect matched topic pages for
-    /// `## Current` / `## History` section classification, frontmatter `id`, and explicit
-    /// `observed:` dates.
+    /// Root for blocking lookups of Current/History sections, page IDs and observed dates.
     fn memory_root_path(&self) -> Option<&Path> {
         None
     }
 }
 
-/// Runs universal per-turn `<recalled_memories>` recall against `MemoryService` under the hard
-/// 120ms deadline and updates `already_injected` deduplication state.
-///
-/// Does NOT record `Recalled` receipts yet — callers invoke [`record_recall_receipt`] ONLY after
-/// the engine accepts the turn (`TurnStartResult::Accepted`) so declined/refused turns never
-/// leave phantom receipts.
+/// Recall within 120 ms and update `already_injected`. Call [`record_recall_receipt`] only
+/// after `TurnStartResult::Accepted` so refusals leave no receipt.
 pub async fn recall_for_turn(
     service: &MemoryService,
     req: &TurnRecallRequest,
@@ -309,9 +284,8 @@ pub fn record_recall_receipt(
     );
 }
 
-/// Deterministic, testable core of per-turn recall parameterized by [`TurnRecallBackend`],
-/// current UTC timestamp, and hard deadline. The entire retrieval + blocking file enrichment
-/// executes strictly inside `tokio::time::timeout(deadline, ...)`.
+/// Recall with an explicit backend, UTC timestamp and shared deadline for retrieval and
+/// blocking file enrichment.
 pub async fn recall_for_turn_with_backend(
     backend: &dyn TurnRecallBackend,
     req: &TurnRecallRequest,
@@ -688,10 +662,6 @@ async fn fetch_candidates_with_fallback(
         tokio::join!(shared_fut, bot_fut, external_fut);
     (shared_hits, bot_chunks, external_hits, timed_out, degraded)
 }
-
-// ---------------------------------------------------------------------------
-// Non-Blocking Post-Run Structured Turn Digest Hook (§6.1, Deliverable 4)
-// ---------------------------------------------------------------------------
 
 mod backend;
 mod enrich;

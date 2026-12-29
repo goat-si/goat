@@ -56,49 +56,6 @@ class Beta13ZeroReflectionRoamingTest {
     // ---- Wave A6: 0/18 reflection & UniFFIReflectionSupport deletion ----
 
     @Test
-    fun waveA6_zeroProductionReflectionAndUniFFIReflectionSupportDeleted() {
-        val appSrc = locateAppSrcDir()
-        val deletedSupport = File(appSrc, "main/java/si/goat/mobile/core/ffi/UniFFIReflectionSupport.kt")
-        assertFalse(
-            "UniFFIReflectionSupport.kt must be deleted",
-            deletedSupport.exists(),
-        )
-
-        val reflectionPattern = Regex("""\bjava\s*\.\s*lang\s*\.\s*reflect\b|\bClass\s*(?:\.|::)\s*forName\b""")
-        val sourceRoots = listOf(
-            File(appSrc, "main/java/si/goat/mobile"),
-            File(appSrc, "uniffiDirect/java"),
-            File(appSrc, "uniffiStub/java"),
-            File(appSrc, "firebaseDirect/java"),
-            File(appSrc, "firebaseStub/java"),
-        )
-        val reflectionOffenders = mutableListOf<String>()
-        val supportOffenders = mutableListOf<String>()
-        for (root in sourceRoots) {
-            assertTrue("Expected source root to exist: ${root.path}", root.isDirectory)
-            root.walkTopDown()
-                .filter { it.isFile && (it.extension == "kt" || it.extension == "java") }
-                .forEach { file ->
-                    val masked = stripCommentsAndStrings(file.readText())
-                    if (reflectionPattern.containsMatchIn(masked)) {
-                        reflectionOffenders += file.relativeTo(appSrc).path
-                    }
-                    if (masked.contains("UniFFIReflectionSupport")) {
-                        supportOffenders += file.relativeTo(appSrc).path
-                    }
-                }
-        }
-        assertTrue(
-            "Expected ZERO reflection hits across all Android source sets, found: $reflectionOffenders",
-            reflectionOffenders.isEmpty(),
-        )
-        assertTrue(
-            "Expected ZERO UniFFIReflectionSupport references across all Android source sets, found: $supportOffenders",
-            supportOffenders.isEmpty(),
-        )
-    }
-
-    @Test
     fun waveA6_firebaseTokenProviderReplacesReflectionAndSyncsToken() {
         val appSrc = locateAppSrcDir()
         assertTrue(

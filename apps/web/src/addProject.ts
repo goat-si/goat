@@ -8,7 +8,6 @@ import { webT } from "./i18n/index.ts";
 export interface AddProjectDeps {
   /** The desktop folder picker, absent outside GOAT 2 (Dev). Resolves null when the person cancels. */
   readonly pickFolder: (() => Promise<string | null>) | undefined;
-  /** open_project_folder: the project, and whether this command made it; or the host's refusal message. */
   readonly openProjectFolder: (workspaceRoot: string) => Promise<{ readonly project: Project; readonly created: boolean } | { readonly error: string }>;
   readonly cards: () => Readonly<Record<string, ThreadCard>>;
   readonly openThread: (threadId: string) => void;
@@ -56,7 +55,6 @@ export async function addProject(deps: AddProjectDeps): Promise<void> {
   await addProjectFromFolder(deps, folder);
 }
 
-/** Finish the v1 add-project flow after a folder has been chosen. */
 export async function addProjectFromFolder(deps: AddProjectDeps, folder: string): Promise<boolean> {
   const opened = await deps.openProjectFolder(folder);
   if ("error" in opened) {

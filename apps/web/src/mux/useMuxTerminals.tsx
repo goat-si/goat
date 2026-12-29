@@ -1,7 +1,4 @@
-// Terminal workflows of the View Multiplexer on the thread screen (Part 7 MUX-3 §3-§4): Cmd+J's seven cases
-// (@goat2/client resolveTerminalToggle), splits that inherit the verified OSC 7 folder, the folder fallback chain with
-// its notice, waiting for (never replacing) an unreachable machine, terminal text to the chat beside it, and Needs-you
-// toasts. The host model stays flat: a terminal is still one PTY of one thread.
+// Splits and pane placement are local to the view. The host still owns one PTY per terminal in its thread.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   adjacentPaneId,
@@ -154,7 +151,6 @@ export function useMuxTerminals(input: {
 
   const activeSpaceId = () => activeSpace(store.getSnapshot().spaces)?.id ?? null;
 
-  /** Why the layout takes no further split now, or null. */
   const splitRefusal = (): string | null => {
     if (latest.current.narrow) return t("mux.drop.refused");
     const { spaces } = store.getSnapshot();

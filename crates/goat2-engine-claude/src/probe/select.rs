@@ -76,15 +76,8 @@ pub(super) async fn select_version(
                 "Claude version check timed out.".into(),
             ));
         }
-        let error = match run_output_detailed(options, &["--version"], remaining).await {
-            Ok((true, stdout, stderr)) => {
-                let version = parse_version(&stdout).or_else(|| parse_version(&stderr));
-                if version.is_some() || single {
-                    return Ok(version);
-                }
-                ProbeRunError::Broken(node_startup_cause(&stderr))
-            }
-            Ok((false, _, stderr)) => ProbeRunError::Broken(node_startup_cause(&stderr)),
+        let error = match cached_version_probe(options, remaining, single).await {
+            Ok(version) => return Ok(version),
             Err(error @ ProbeRunError::TimedOut(_)) => return Err(error),
             Err(error) => error,
         };
@@ -107,6 +100,58 @@ pub(super) async fn select_version(
     Err(ProbeRunError::NotFound(
         "Claude Code CLI was not found.".into(),
     ))
+}
+
+async fn cached_version_probe(
+    options: &LaunchOptions,
+    remaining: Duration,
+    single: bool,
+) -> Result<Option<String>, ProbeRunError> {
+    use goat2_engine_api::version_cache::VersionCache;
+    static VERSIONS: VersionCache<String> = VersionCache::empty();
+
+    let binary = options.binary.clone();
+    let context: Vec<_> = options
+        .env
+        .iter()
+        .filter(|(key, _)| key != crate::launch::CLAUDE_TASK_LIST_ID_ENV)
+        .collect();
+    let resolve = || binary.is_absolute().then(|| binary.clone());
+    // Use VersionCache for successful semver answers on native binaries; fallback directly on
+    // unparseable single-candidate output or errors without ever memoizing failures.
+    let mut non_semver_single_ok = false;
+    let cached = VERSIONS
+        .probe(
+            resolve,
+            (&options.binary, &context),
+            ProbeRunError::Broken(None),
+            async {
+                match run_output_detailed(options, &["--version"], remaining).await {
+                    Ok((true, stdout, stderr)) => {
+                        if let Some(version) =
+                            parse_version(&stdout).or_else(|| parse_version(&stderr))
+                        {
+                            Ok(version)
+                        } else if single {
+                            non_semver_single_ok = true;
+                            Err(ProbeRunError::Broken(None))
+                        } else {
+                            Err(ProbeRunError::Broken(node_startup_cause(&stderr)))
+                        }
+                    }
+                    Ok((false, _, stderr)) => {
+                        Err(ProbeRunError::Broken(node_startup_cause(&stderr)))
+                    }
+                    Err(error) => Err(error),
+                }
+            },
+        )
+        .await;
+    match cached {
+        Ok(version) => Ok(Some(version)),
+        Err(_) if non_semver_single_ok => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) async fn preflight(options: &mut LaunchOptions) -> Result<Option<String>, String> {

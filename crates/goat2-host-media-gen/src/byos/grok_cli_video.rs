@@ -1,25 +1,6 @@
-//! Official `grok` (xAI / Grok Build) CLI BYOS video adapter (`GenerateVideo` / `video_gen` /
-//! `image_to_video` / `reference_to_video`).
-//!
-//! Security & isolation invariants (empirically verified against `grok 2.0.15`):
-//! - Shares Media Studio's Grok sign-in probe (`grok_launch::probe`, `grok models`) and runs with
-//!   the program, `GROK_HOME` and environment [GrokCliLaunch] resolves from GOAT's Grok slot.
-//! - Scrubs `OCX_*`, `OPENCODEX_*`, and proxy base-URL override environment variables before
-//!   spawning and discovers the CLI model via `grok models` (never hardcoding `-m auto`, which
-//!   `grok 1.0.116+` rejects).
-//! - Enforces OS-backed `--sandbox enabled` plus `--disable-web-search --no-subagents --no-memory
-//!   --no-plan --max-turns 4 --deny "Shell(*)" --disallowed-tools "Shell,Execute,Delete,Task"`
-//!   inside an isolated `tempfile::TempDir` (`--cwd <workdir>`), with `stdin(Stdio::null())`,
-//!   `kill_on_drop(true)`, and hard timeout.
-//! - Reads generated videos strictly under `<workdir>` or non-symlink `<grok_home>/sessions` via
-//!   anchored `openat`/`O_NOFOLLOW`/`fstat` (`read_confined_file_under_root` /
-//!   `find_and_read_generated_video`), bounded by `MEDIA_GENERATED_VIDEO_MAX_BYTES` and verified
-//!   with `sniff_video_mime`.
-//! - If `GenerateVideo` returns a signed remote video URL without saving locally, downloads it via
-//!   `download_media_url` with `DownloadPolicy::strict()` (SSRF + DNS-pinning + zero credential
-//!   headers + `MEDIA_GENERATED_VIDEO_MAX_BYTES` cap) and verifies `sniff_video_mime`.
-//! - Classifies errors strictly from structured error channels (never raw `stream-json` timestamps,
-//!   UUIDs, or echoed user prompts) using token-bounded `contains_http_status_code`.
+//! Run `GenerateVideo` under the Grok image adapter's sandbox and tool restrictions.
+//! Confine reads to the workdir or Grok sessions. For URL-only results, use HTTPS
+//! with DNS pinning and no credential headers. Enforce size and container checks on both paths.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -56,8 +37,7 @@ const GROK_VIDEO_ASPECT_RATIOS: &[&str] = &["16:9", "9:16", "1:1", "4:3", "3:4",
 const GROK_VIDEO_RESOLUTIONS: &[&str] = &["480p", "720p", "1080p"];
 const GROK_VIDEO_DURATIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
-/// Static profile matching `grok 2.0.15` `GenerateVideo` tool schema for offline & live validation.
-/// Intentionally excluded from `MODEL_PROFILES` (BYOK-only) and merged via `byos::probe`.
+/// `byos::probe` adds this CLI profile separately from the BYOK registry.
 pub static GROK_CLI_VIDEO_PROFILE: ModelProfile = ModelProfile {
     provider: GROK_CLI_PROVIDER,
     model_id: GROK_CLI_VIDEO_MODEL_ID,
@@ -125,8 +105,7 @@ pub fn capability(configured: bool) -> MediaModelCapability {
     }
 }
 
-/// Execute video generation (text-to-video, image-to-video, first+last frame, keyframes, or
-/// reference-to-video) via sandboxed `grok -p` (`GenerateVideo` built-in tool).
+/// Run sandboxed `GenerateVideo` with optional frames or references.
 #[allow(clippy::too_many_arguments)] // reason: the video inputs, runner, launch and download policy
 pub async fn run_video(
     req: &ValidatedVideoRequest,
@@ -246,8 +225,6 @@ pub async fn run_video(
 
     let sessions_dir = launch.sessions_dir();
 
-    // 1. Prefer the exact video file reported by `GenerateVideo` when confined under `workdir`
-    //    or under `<grok_home>/sessions` (grok 1.0.116+ saves video outputs in the session folder).
     if let Some(reported_path) = parsed.saved_path.as_deref()
         && let Some((bytes, mime)) = read_reported_video_under_root(workdir.path(), reported_path)
             .or_else(|| {
@@ -265,7 +242,6 @@ pub async fn run_video(
         });
     }
 
-    // 2. Fallback: scan isolated `workdir` strictly with anchored `O_NOFOLLOW` + `fstat`.
     if let Some((bytes, mime)) = find_and_read_generated_video(workdir.path(), &[], started_at)? {
         return Ok(ProviderMediaOutput {
             bytes,
@@ -276,8 +252,6 @@ pub async fn run_video(
         });
     }
 
-    // 3. Fallback: scan `<grok_home>/sessions` (preferring this run's `session_id` subdir when
-    //    present) strictly with anchored `O_NOFOLLOW` + `fstat`, never traversing symlinks.
     if let Some(sessions_root) = sessions_dir.as_deref()
         && let Some((bytes, mime)) = find_and_read_video_under_sessions(
             sessions_root,
@@ -294,7 +268,6 @@ pub async fn run_video(
         });
     }
 
-    // 4. Guarded HTTPS URL fallback when `GenerateVideo` returns a signed video URL without saving.
     if let Some(video_url) = parsed.video_url.as_deref() {
         let bytes = download_media_url(
             video_url,
@@ -799,8 +772,7 @@ pub(crate) fn classify_grok_video_error(
     stdout: &str,
     parsed: &ParsedGrokVideoStream,
 ) -> MediaGenError {
-    // Only inspect structured error channels (`tool_error`, `result_error`, `stderr`, or plain
-    // non-JSON `stdout`). Never scan raw `stream-json` metadata (timestamps/UUIDs) or echoed prompts.
+    // Raw JSON metadata and echoed prompts can mimic error codes.
     let plain_stdout = if parsed.saw_json_events { "" } else { stdout };
     let combined = format!(
         "{}\n{}\n{}\n{}",

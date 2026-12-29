@@ -1,12 +1,7 @@
-//! When agents' own input was on its way, so a person's input can be told apart from it: port
-//! of v1 apps/server/src/cua/agentInputLog.ts @ 25cd07b7ba5 (#1235).
-//!
-//! The driver posts its events through the same system state a person's keyboard and pointer
-//! use, so an observed event is the agent's only when one of the agents' calls that posts that
-//! kind of event was running then, or had just answered. Time alone is not enough: a person's key
-//! during an agent's click is the person's. Every call that is not known to read counts as input
-//! of the kinds its tool and arguments can post; tools that act through accessibility alone post
-//! neither, so they never hide a person. All times are milliseconds from the owner's own clock.
+//! Attribute events to agent calls (v1 apps/server/src/cua/agentInputLog.ts @ 25cd07b7ba5).
+//! An event must match both a running or recently completed call and a kind its tool and arguments
+//! can post. A key during a click still belongs to the person. Treat unknown tools as potential
+//! input, but accessibility-only calls mask neither kind. Use the owner's clock in milliseconds.
 
 use std::collections::HashMap;
 

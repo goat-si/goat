@@ -1,147 +1,36 @@
-//! A person's attachments for a thread on another machine (Pen 2 peer link, `/mesh/rpc`).
-//!
-//! Two real hosts on the loopback peer harness of `remote_dispatch_pen2.rs`: `peer-a` owns the
-//! thread, `peer-b` is the machine the person's app is paired to. The composer uploads the files to
-//! `peer-b` as drafts; the send carries their bytes to `peer-a` (crates/goat2-host-core/src/mcp/
-//! remote_attachments.rs) and the message there names `peer-a`'s own uploads.
+//! The app uploads drafts on peer-b and sends them to a thread owned by peer-a.
 
-// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
-use std::collections::{BTreeSet, HashMap};
+#[path = "support/attachment_peers.rs"]
+pub mod attachment_peers;
+
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use attachment_peers::{
+    Loopback, Node, PeerAccept, Route, accepted_inputs, attachment_node, draft_file, draft_image,
+    machine, peer, test_model,
+};
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    AttachmentImageMimeType, AttachmentUploadRequest, ChatAttachment, ChatAttachmentType,
-    ClientFrame, InputMode, LogEvent, MachineRef, ModelSelection, RuntimeMode, ThreadId,
+    ChatAttachment, ChatAttachmentType, ClientFrame, InputMode, LogEvent, RuntimeMode, ThreadId,
     ThreadKind,
 };
 use goat2_host::api::WsHost;
-use goat2_host::core::{Host, HostOptions};
-use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host::core::Host;
 use goat2_host::mcp::remote_dispatch::{OpenedPeerStream, PeerDialer, RemoteDialError};
-use goat2_host::stall::StallRecorder;
-use goat2_host::store::LaneAStore;
-use goat2_host::ws::WsOptions;
-use goat2_host::ws::peer::{Peer, PeerAccess, PeerIo, PeerRole, peer_io, peer_router, serve_peers};
-use tokio::sync::mpsc;
+use goat2_host::ws::peer::{Peer, PeerRole, peer_io};
 use tokio_tungstenite::tungstenite::Message;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-remote-attachment-image-bytes";
 
-struct Node {
-    dir: tempfile::TempDir,
-    host: Host,
-    access: Arc<PeerAccess>,
-    streams: mpsc::Sender<(PeerIo, Peer)>,
-    _server: tokio::task::JoinHandle<()>,
-}
-
-type PeerAccept = mpsc::Sender<(PeerIo, Peer)>;
-
-/// Connects the caller to other hosts' real peer routers over in-memory streams.
-struct Loopback {
-    caller: Peer,
-    peers: Mutex<HashMap<String, (String, PeerAccept)>>,
-}
-
-impl Loopback {
-    fn new(caller: &str) -> Arc<Self> {
-        Arc::new(Self {
-            caller: Peer {
-                node_id: caller.into(),
-                name: caller.into(),
-            },
-            peers: Mutex::new(HashMap::new()),
-        })
-    }
-    fn register(&self, node: &str, streams: PeerAccept) {
-        self.peers
-            .lock()
-            .unwrap()
-            .insert(node.into(), (node.into(), streams));
-    }
-}
-
-#[async_trait]
-impl PeerDialer for Loopback {
-    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-        let (node, tx) = self
-            .peers
-            .lock()
-            .unwrap()
-            .get(host)
-            .cloned()
-            .ok_or_else(|| RemoteDialError::UnknownPeer(host.into()))?;
-        let (client, server) = tokio::io::duplex(1 << 16);
-        tx.send((peer_io(Vec::new(), server), self.caller.clone()))
-            .await
-            .map_err(|_| RemoteDialError::Unreachable(format!("peer '{host}' closed")))?;
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: node.clone(),
-            peer_name: host.into(),
-            expect_device: Some(node),
-        })
-    }
-}
+const MEMBERS: &[&str] = &["peer-a", "peer-b"];
 
 async fn node(node_id: &str) -> Node {
-    node_with_clock(node_id, None).await
-}
-
-/// A host whose upload clock (URL expiry, sweep) is §clock§ when given.
-async fn node_with_clock(node_id: &str, clock: Option<Arc<AtomicU64>>) -> Node {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
-        .with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch));
-    if let Some(clock) = clock {
-        opts.upload_clock = Some(Arc::new(move || clock.load(Ordering::SeqCst)));
-    }
-    opts.memory_sample = Duration::from_secs(3600);
-    opts.child_coalesce = Duration::from_millis(10);
-    opts.collect_window = Duration::from_millis(10);
-    let (store, _) = LaneAStore::open(&path).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: true,
-        turn_ms: 10,
-        ..FakeScript::default()
-    });
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(fake),
-        StallRecorder::open(&path).unwrap(),
-    )
-    .unwrap();
-    host.set_machine(machine(node_id));
-    host.start(&[]).await.unwrap();
-    let access = PeerAccess::new(node_id);
-    access.set_members(
-        ["peer-a", "peer-b"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<BTreeSet<_>>(),
-    );
-    let (streams, rx) = mpsc::channel(32);
-    let router = peer_router(Arc::new(host.clone()), access.clone(), WsOptions::default());
-    Node {
-        dir,
-        host,
-        access,
-        streams,
-        _server: tokio::spawn(serve_peers(rx, router)),
-    }
-}
-
-fn machine(node_id: &str) -> MachineRef {
-    serde_json::from_value(serde_json::json!({"nodeId": node_id, "name": node_id})).unwrap()
+    attachment_node(node_id, MEMBERS, None).await
 }
 
 async fn thread(host: &Host) -> ThreadId {
@@ -158,11 +47,7 @@ async fn thread(host: &Host) -> ThreadId {
         bot_id: None,
         parent: None,
         side_chat_of: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-6.1-terra".into(),
-            options: None,
-        }),
+        model_selection: Some(test_model()),
         runtime_mode: Some(RuntimeMode::Auto),
         cwd: Some("/tmp".into()),
         text: None,
@@ -176,53 +61,12 @@ async fn thread(host: &Host) -> ThreadId {
     .unwrap()
 }
 
-/// What the composer does for a thread on another machine: a draft upload on its own host.
-async fn draft(
-    host: &Host,
-    key: &str,
-    request: AttachmentUploadRequest,
-    bytes: &[u8],
-) -> ChatAttachment {
-    let url = host
-        .command(ClientFrame::CreateAttachmentUploadUrl {
-            req_id: key.into(),
-            client_request_id: key.into(),
-            thread_id: None,
-            attachment: request,
-        })
-        .await
-        .unwrap()
-        .attachment_upload
-        .unwrap();
-    let token = url
-        .relative_url
-        .strip_prefix("/api/attachments/upload/")
-        .unwrap()
-        .to_owned();
-    host.attachment_uploads()
-        .put(
-            token,
-            Some(bytes.len() as u64),
-            axum::body::Body::from(bytes.to_vec()),
-        )
-        .await
-        .unwrap()
+async fn draft_shot(host: &Host) -> ChatAttachment {
+    draft_image(host, "up-img", "shot.png", PNG).await
 }
 
-fn image(bytes: &[u8]) -> AttachmentUploadRequest {
-    AttachmentUploadRequest::Image {
-        name: "shot.png".into(),
-        mime_type: AttachmentImageMimeType::Png,
-        size_bytes: bytes.len() as u64,
-    }
-}
-
-fn file(name: &str, bytes: &[u8]) -> AttachmentUploadRequest {
-    AttachmentUploadRequest::File {
-        name: name.into(),
-        mime_type: "application/pdf".into(),
-        size_bytes: bytes.len() as u64,
-    }
+async fn draft_report(host: &Host, bytes: &[u8]) -> ChatAttachment {
+    draft_file(host, "up-pdf", "Report.pdf", "application/pdf", bytes).await
 }
 
 fn send(key: &str, thread: &ThreadId, to: &str, attachments: Vec<ChatAttachment>) -> ClientFrame {
@@ -244,15 +88,8 @@ fn send(key: &str, thread: &ThreadId, to: &str, attachments: Vec<ChatAttachment>
 
 /// The inputs in the owner's thread log that name attachments.
 fn inputs(node: &Node, thread: &ThreadId) -> Vec<(String, Vec<ChatAttachment>)> {
-    node.host
-        .store()
-        .read_after(thread, 0)
-        .unwrap()
+    accepted_inputs(&node.host, thread)
         .into_iter()
-        .filter_map(|line| match line.event {
-            LogEvent::InputAccepted(input) => Some((input.text, input.attachments)),
-            _ => None,
-        })
         .filter(|(text, _)| text.starts_with("see attached"))
         .collect()
 }
@@ -299,22 +136,20 @@ fn big_file() -> Vec<u8> {
 async fn pair() -> (Node, Node, Arc<Loopback>) {
     let a = node("peer-a").await;
     let b = node("peer-b").await;
-    let dialer = Loopback::new("peer-b");
-    dialer.register("peer-a", a.streams.clone());
+    let dialer = Loopback::new("peer-b", "peer-a", Route::AttachmentSend);
+    dialer.register(&a);
     b.host.set_peer_dialer(dialer.clone());
     (a, b, dialer)
 }
 
-/// Attach on B for a thread A owns: A's log has the message with A's own attachments, whose bytes
-/// and types are the ones uploaded on B; a repeat is the same message, and the same file sent again
-/// in another message reuses A's copy.
+/// A second message can reuse the first upload on A.
 #[tokio::test]
 async fn attachments_reach_the_thread_on_its_own_machine() {
     let (a, b, _dialer) = pair().await;
     let tid = thread(&a.host).await;
     let pdf = big_file();
-    let shot = draft(&b.host, "up-img", image(PNG), PNG).await;
-    let report = draft(&b.host, "up-pdf", file("Report.pdf", &pdf), &pdf).await;
+    let shot = draft_shot(&b.host).await;
+    let report = draft_report(&b.host, &pdf).await;
     let frame = send(
         "ui-send",
         &tid,
@@ -371,16 +206,14 @@ async fn attachments_reach_the_thread_on_its_own_machine() {
     b.host.shutdown().await;
 }
 
-/// The owner is offline: the send is refused with a reason the person can act on, nothing reaches
-/// the owner, and the drafts stay, so the same send works once the owner is back.
 #[tokio::test]
 async fn an_offline_owner_refuses_the_send_and_keeps_the_files() {
     let a = node("peer-a").await;
     let b = node("peer-b").await;
-    let dialer = Loopback::new("peer-b");
+    let dialer = Loopback::new("peer-b", "peer-a", Route::AttachmentSend);
     b.host.set_peer_dialer(dialer.clone());
     let tid = thread(&a.host).await;
-    let shot = draft(&b.host, "up-img", image(PNG), PNG).await;
+    let shot = draft_shot(&b.host).await;
     let frame = send("ui-offline", &tid, "peer-a", vec![shot]);
     let error = b.host.command(frame.clone()).await.unwrap_err();
     assert_eq!(error.reason, "peer_unreachable");
@@ -389,7 +222,7 @@ async fn an_offline_owner_refuses_the_send_and_keeps_the_files() {
     assert!(inputs(&a, &tid).is_empty());
     assert_eq!(owner_uploads(&a, &tid), 0);
 
-    dialer.register("peer-a", a.streams.clone());
+    dialer.register(&a);
     b.host.command(frame).await.unwrap();
     let sent = inputs(&a, &tid);
     assert_eq!(sent.len(), 1);
@@ -398,8 +231,6 @@ async fn an_offline_owner_refuses_the_send_and_keeps_the_files() {
     b.host.shutdown().await;
 }
 
-/// A file larger than the owner takes is refused from the offer: no upload, no bytes, no message
-/// on the owner, and the person is told which file and why.
 #[tokio::test]
 async fn a_file_larger_than_the_owner_takes_is_refused_before_any_byte() {
     let (a, b, _dialer) = pair().await;
@@ -408,9 +239,9 @@ async fn a_file_larger_than_the_owner_takes_is_refused_before_any_byte() {
         .remote_dispatch()
         .attachment_receiver()
         .set_size_limit_for_tests(1024);
-    let small = draft(&b.host, "up-img", image(PNG), PNG).await;
+    let small = draft_shot(&b.host).await;
     let pdf = big_file();
-    let report = draft(&b.host, "up-pdf", file("Report.pdf", &pdf), &pdf).await;
+    let report = draft_report(&b.host, &pdf).await;
     let error = b
         .host
         .command(send("ui-big", &tid, "peer-a", vec![small, report]))
@@ -450,10 +281,7 @@ struct Relay {
 impl Relay {
     fn new(owner: PeerAccept) -> Self {
         Self {
-            caller: Peer {
-                node_id: "peer-b".into(),
-                name: "peer-b".into(),
-            },
+            caller: peer("peer-b"),
             owner,
             drop_first_send_reply: None,
             reply_delay: Duration::ZERO,
@@ -530,8 +358,7 @@ impl PeerDialer for Relay {
     }
 }
 
-/// The answer to the message is lost after the owner applied it: the person's retry with the same
-/// request key finds the owner's uploads and its message, and nothing is stored or sent twice.
+/// The owner applies the message before the relay drops its reply.
 #[tokio::test]
 async fn a_retry_after_a_lost_answer_sends_nothing_twice() {
     let a = node("peer-a").await;
@@ -542,7 +369,7 @@ async fn a_retry_after_a_lost_answer_sends_nothing_twice() {
     }));
     let tid = thread(&a.host).await;
     let pdf = big_file();
-    let report = draft(&b.host, "up-pdf", file("Report.pdf", &pdf), &pdf).await;
+    let report = draft_report(&b.host, &pdf).await;
     let frame = send("ui-lost", &tid, "peer-a", vec![report]);
     let error = b.host.command(frame.clone()).await.unwrap_err();
     assert_eq!(error.reason, "unknown_outcome", "{error:?}");
@@ -563,8 +390,7 @@ async fn a_retry_after_a_lost_answer_sends_nothing_twice() {
     b.host.shutdown().await;
 }
 
-/// A transfer longer than one round-trip timeout: each answer comes within it, and the message
-/// after the files gets a full timeout of its own (not what the dial left of it).
+/// The message gets its own timeout after the file transfer.
 #[tokio::test]
 async fn a_transfer_longer_than_one_timeout_still_sends_the_message() {
     let a = node("peer-a").await;
@@ -579,7 +405,7 @@ async fn a_transfer_longer_than_one_timeout_still_sends_the_message() {
         .set_rpc_timeout(Duration::from_millis(1500));
     let tid = thread(&a.host).await;
     let pdf = big_file();
-    let report = draft(&b.host, "up-pdf", file("Report.pdf", &pdf), &pdf).await;
+    let report = draft_report(&b.host, &pdf).await;
     b.host
         .command(send("ui-slow", &tid, "peer-a", vec![report]))
         .await
@@ -591,9 +417,7 @@ async fn a_transfer_longer_than_one_timeout_still_sends_the_message() {
     b.host.shutdown().await;
 }
 
-/// The sender goes away after each offer, more times than an owner would keep keys for, each time
-/// after the upload URL expired: the same file still goes over on the next send, and no abandoned
-/// transfer holds the owner's upload slots.
+/// Expired offers must release the owner's upload slots.
 #[tokio::test]
 async fn a_file_interrupted_many_times_still_goes_over() {
     let clock = Arc::new(AtomicU64::new(
@@ -602,14 +426,14 @@ async fn a_file_interrupted_many_times_still_goes_over() {
             .unwrap()
             .as_millis() as u64,
     ));
-    let a = node_with_clock("peer-a", Some(clock.clone())).await;
+    let a = attachment_node("peer-a", MEMBERS, Some(clock.clone())).await;
     let b = node("peer-b").await;
     let relay = Relay::new(a.streams.clone());
     let cuts = relay.cut_after_offer.clone();
     b.host.set_peer_dialer(Arc::new(relay));
     let tid = thread(&a.host).await;
     let pdf = big_file();
-    let report = draft(&b.host, "up-pdf", file("Report.pdf", &pdf), &pdf).await;
+    let report = draft_report(&b.host, &pdf).await;
     for round in 0..10 {
         cuts.store(1, Ordering::SeqCst);
         let error = b
@@ -642,8 +466,7 @@ async fn a_file_interrupted_many_times_still_goes_over() {
     b.host.shutdown().await;
 }
 
-/// The stream closes right after the last chunk, while the owner is still storing the bytes: the
-/// owner finishes the upload and forgets the transfer.
+/// Disconnect while the owner is still storing the final chunk.
 #[tokio::test]
 async fn a_stream_closed_after_the_last_chunk_leaves_no_transfer_behind() {
     use base64::Engine as _;
@@ -652,13 +475,7 @@ async fn a_stream_closed_after_the_last_chunk_leaves_no_transfer_behind() {
     let tid = thread(&a.host).await;
     let (client, server) = tokio::io::duplex(1 << 22);
     a.streams
-        .send((
-            peer_io(Vec::new(), server),
-            Peer {
-                node_id: "peer-b".into(),
-                name: "peer-b".into(),
-            },
-        ))
+        .send((peer_io(Vec::new(), server), peer("peer-b")))
         .await
         .unwrap();
     let (mut ws, _) =
@@ -701,8 +518,6 @@ async fn a_stream_closed_after_the_last_chunk_leaves_no_transfer_behind() {
     a.host.shutdown().await;
 }
 
-/// An owner from before this change controls threads but has no receiver: the send keeps today's
-/// reason (update that machine) and nothing is sent to it.
 #[tokio::test]
 async fn an_older_owner_keeps_the_update_reason_and_gets_nothing() {
     use goat2_contracts::{HostFrame, MeshHello};
@@ -747,7 +562,7 @@ async fn an_older_owner_keeps_the_update_reason_and_gets_nothing() {
     let frames = Arc::new(AtomicUsize::new(0));
     let b = node("peer-b").await;
     b.host.set_peer_dialer(Arc::new(OlderOwner(frames.clone())));
-    let shot = draft(&b.host, "up-img", image(PNG), PNG).await;
+    let shot = draft_shot(&b.host).await;
     let error = b
         .host
         .command(send(
@@ -769,14 +584,13 @@ async fn an_older_owner_keeps_the_update_reason_and_gets_nothing() {
     b.host.shutdown().await;
 }
 
-/// A member the owner lets dispatch work but not control its threads (a worker) cannot put files
-/// into them: the owner closes the stream at the offer and keeps nothing.
+/// Workers can dispatch work but cannot control threads.
 #[tokio::test]
 async fn a_peer_without_thread_control_cannot_upload_into_the_owners_thread() {
     let (a, b, _dialer) = pair().await;
     a.access.set_member_role("peer-b", PeerRole::Worker);
     let tid = thread(&a.host).await;
-    let shot = draft(&b.host, "up-img", image(PNG), PNG).await;
+    let shot = draft_shot(&b.host).await;
     let error = b
         .host
         .command(send("ui-worker", &tid, "peer-a", vec![shot]))
@@ -795,8 +609,7 @@ async fn a_peer_without_thread_control_cannot_upload_into_the_owners_thread() {
     b.host.shutdown().await;
 }
 
-/// ui_thread_control.branch/1: an edited message with a file, sent for a thread on another machine. The owner's log has
-/// its own upload with the same bytes, never this host's draft id.
+/// A rewind must store the edited attachment on the owner.
 #[tokio::test]
 async fn a_remote_rewind_carries_its_attachments_to_the_owner() {
     let (a, b, _dialer) = pair().await;
@@ -831,7 +644,7 @@ async fn a_remote_rewind_carries_its_attachments_to_the_owner() {
         // discipline-allow: test-fixed-sleep one step of a poll bounded to 10 s by the assert above
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    let shot = draft(&b.host, "up-img", image(PNG), PNG).await;
+    let shot = draft_shot(&b.host).await;
     let rewind: ClientFrame = serde_json::from_value(serde_json::json!({
         "type":"rewind_branch","reqId":"rw","clientRequestId":"rw","threadId":tid,"targetRunId":run,
         "newText":"see attached (edited)","attachments":[shot],"machine":machine("peer-a")

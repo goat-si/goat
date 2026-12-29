@@ -157,6 +157,7 @@ pub mod settings;
 mod settings_read_issue;
 pub mod side_chat;
 pub mod sidecar;
+pub mod silence;
 pub mod skill_approval;
 pub mod skills_mcp;
 pub mod slack;

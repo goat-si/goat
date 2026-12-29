@@ -1,32 +1,22 @@
-//! The one HTTP client native forge providers use. It holds the transport rules by construction:
-//!
-//! 1. Redirects are never followed: a 3xx answer (other than a conditional 304) is an error, so a
-//!    credential header never travels to a `Location` the provider chose.
-//!    A read built with [ForgeRequest::manual_redirects] gets the 3xx back as a response instead;
-//!    the client still never follows it, and a caller that does builds a new request itself.
-//! 2. A mutation (`POST`, `PUT`, `PATCH`, `DELETE`) is sent at most once. A transport failure after
-//!    the connection opened, a timeout, an unreadable answer, or any answer other than 2xx or 4xx
-//!    (a redirect, a 5xx) is [ForgeHttpError::UnknownOutcome]; only a failure to connect (nothing
-//!    was sent) is a plain [ForgeHttpError::Transport]. reqwest's own retry policy is turned off.
-//! 3. `GET`/`HEAD` may retry a bounded number of times ([MAX_READ_RETRIES]) on transport failures
-//!    and 500/502/503/504, and a conditional `GET` reuses its ETag: a `304 Not Modified` answer is
-//!    served from the cache, keyed by the whole credential identity, the URL and the request's
-//!    headers. A mutation under a credential drops that credential's cached reads, and a read that
-//!    overlapped such a mutation neither publishes nor serves a cached body.
+//! Transport rules for native forge providers.
+//! 1. Never follow redirects or forward credentials to `Location`. Except for conditional 304s,
+//!    reads reject 3xx unless [ForgeRequest::manual_redirects] returns them to the caller.
+//! 2. Send mutations at most once, with reqwest retries disabled. Only a failed connection
+//!    proves a transport error sent nothing. Timeouts, later failures, unreadable responses
+//!    and statuses outside 2xx/4xx yield [ForgeHttpError::UnknownOutcome].
+//! 3. Retry `GET`/`HEAD` up to [MAX_READ_RETRIES] on transport failures or 500/502/503/504.
+//!    Conditional GETs reuse ETags on 304 by full credential identity, URL and headers.
+//!    Mutations invalidate that scope. Overlapping reads cannot serve or cache stale bodies.
 //! 4. With a [QuotaGuard] every attempt is admitted against the provider's quota: a 10% reserve
 //!    for interactive requests and a canary that fails closed when the quota cannot be read.
 //! 5. Secrets never reach `Debug`, `Display` or tracing: tokens live in [zeroize::Zeroizing]
 //!    buffers, header values are marked sensitive, errors carry no strings, and request `Debug`
 //!    shows no query, header value or body. Every request URL must stay on the client's origin.
-//! 6. A request under a [DispatchFence] (its own, [ForgeRequest::fence], or the dispatch's ambient
-//!    one, [fenced]) passes it right before every attempt and again inside the connector, once
-//!    DNS, connect, proxy and TLS are done and before the request is written (`http/fence.rs`
-//!    holds the exact remaining window). A fenced mutation always opens its own connection, so no
-//!    pooled connection freed during that wait can carry it unchecked; a fenced read may reuse a
-//!    pooled connection (a connection freed while it waited for a new one can carry it without the
-//!    connector check) and so passes the fence again once answered, and its answer is dropped and
-//!    never cached when the fence no longer holds. A refused fence is [ForgeHttpError::Fenced]:
-//!    nothing was written, never an unknown outcome.
+//! 6. Check the explicit [ForgeRequest::fence] or ambient [fenced] before each attempt and
+//!    after DNS, connect, proxy and TLS, before writing (remaining window in `http/fence.rs`).
+//!    Fenced mutations always open fresh connections. Pooled reads can bypass the connector,
+//!    so recheck before returning or caching any answer. A pre-write refusal yields
+//!    [ForgeHttpError::Fenced] with nothing sent and no uncertain mutation outcome.
 
 mod client;
 mod conditional;

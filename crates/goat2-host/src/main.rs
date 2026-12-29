@@ -20,6 +20,24 @@ fn user_initiated_qos() {
     }
 }
 
+/// Keep-alive for idle Tokio blocking-pool threads.
+///
+/// Tokio's default (10 s) interacts with glibc futex FIFO wakeups on Linux so a light background
+/// trickle (~1-2 blocking ops/s) rotates through every parked thread and pins ~16+ idle blocking
+/// threads indefinitely. Keeping `max_blocking_threads` at Tokio's default (512) preserves
+/// `fs_gate::PROBES_IN_FLIGHT = 256` and nested `probe_blocking` headroom, while a 3 s keep-alive
+/// lets transient bursts drain promptly when activity subsides.
+const HOST_BLOCKING_THREAD_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn host_runtime_builder() -> tokio::runtime::Builder {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder
+        .enable_all()
+        .thread_keep_alive(HOST_BLOCKING_THREAD_KEEP_ALIVE)
+        .on_thread_start(user_initiated_qos);
+    builder
+}
+
 fn main() {
     // `goat2-host --chrome-native-host <origin>` (or Windows `goat2-chrome-native-host.exe`):
     // <10 ms stdio Native Messaging shim. Must run before any logging or Tokio server startup.
@@ -221,7 +239,9 @@ fn main() {
     // Before the login shell runs.
     let accounts = goat2_host::server::vault_fence_accounts(&cfg, &cfg.data_dir);
     goat2_host_projects::vault_fence::start_early(&cfg.data_dir, cfg.port, accounts);
-    shell_environment::hydrate();
+    // Cache-first single-threaded hydration (<1 ms on warm boots; probes once on cold headless
+    // miss and caches for future starts, strictly before Tokio threads start).
+    shell_environment::hydrate_cached(&cfg.data_dir);
     #[cfg(unix)]
     // SAFETY: setpgid(0, 0) puts this process in its own group so the shell can stop the whole
     // host tree with one signal; no memory is touched.
@@ -278,11 +298,7 @@ fn main() {
     goat2_host_memory::embed_helper::install_self_exec_worker();
     goat2_host_speech::install_self_exec_worker();
     goat2_host_search::documents::install_self_exec_worker();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .on_thread_start(user_initiated_qos)
-        .build()
-        .expect("tokio runtime");
+    let runtime = host_runtime_builder().build().expect("tokio runtime");
     runtime.block_on(async move {
         let export = export.and_then(otlp::Worker::spawn);
         let mut waiting = false;
@@ -345,4 +361,27 @@ fn main() {
         }
     });
     runtime.shutdown_timeout(std::time::Duration::from_millis(500));
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+
+    #[test]
+    fn host_runtime_builder_builds_and_runs_blocking_work() {
+        assert_eq!(
+            HOST_BLOCKING_THREAD_KEEP_ALIVE,
+            std::time::Duration::from_secs(3)
+        );
+        let runtime = host_runtime_builder()
+            .worker_threads(1)
+            .build()
+            .expect("host runtime builds");
+        let value = runtime.block_on(async {
+            tokio::task::spawn_blocking(|| 42u8)
+                .await
+                .expect("blocking task finishes")
+        });
+        assert_eq!(value, 42);
+    }
 }

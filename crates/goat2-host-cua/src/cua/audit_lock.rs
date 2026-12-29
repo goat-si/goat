@@ -3,19 +3,14 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
-/// The audit directory's writer lock, kept by its owner (the host desk) across failed opens.
-///
-/// Releasing the lock and taking it again inside one process races the host's own child
-/// processes on Linux: a child spawned at that moment holds a copy of the lock's open file
-/// description until it execs, so the retake sees `WouldBlock` from the host's own lock and a
-/// repaired audit directory stays unavailable. A failed `AuditLog` open therefore leaves the lock
-/// in its caller's `held` slot, and the next attempt reuses it.
+/// The desk keeps this writer lock in `held` across failed audit opens. On Linux a child inherits
+/// the open file description until exec, so reacquiring our own lock could return `WouldBlock`
+/// even after directory repair.
 pub struct AuditDirLock(File);
 
 impl Drop for AuditDirLock {
-    /// Unlocks before the file closes: the lock belongs to the open file description, and a child
-    /// forked by a sibling spawn before it execs holds a copy of it (std opens files close-on-exec,
-    /// so only that window), which would keep the lock after this owner is gone.
+    /// Unlock explicitly before close. A concurrent fork shares the open file description until
+    /// exec and would otherwise prolong the lock.
     fn drop(&mut self) {
         let _ = self.0.unlock();
     }
@@ -48,8 +43,7 @@ impl AuditDirLock {
         }
     }
 
-    /// Whether this lock still locks the file at `path` (it was not removed or replaced since).
-    /// Platforms without inode identity always take a fresh lock.
+    /// Without inode identity we must take a fresh lock.
     fn still_locks(&self, path: &Path) -> bool {
         #[cfg(unix)]
         {

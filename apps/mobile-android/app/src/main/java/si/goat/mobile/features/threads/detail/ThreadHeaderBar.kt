@@ -73,6 +73,9 @@ import si.goat.mobile.designsystem.components.GoatHeaderTitle
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.goatFloatingSurface
+import si.goat.mobile.features.adaptive.AdaptiveDetailLeadingButton
+import si.goat.mobile.features.adaptive.AdaptiveDetailLeadingKind
+import si.goat.mobile.features.adaptive.rememberAdaptiveDetailLeadingKind
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatType
@@ -109,7 +112,10 @@ fun ThreadHeaderBar(
 ) {
     val colors = GoatTheme.colors
     val fontScale = LocalDensity.current.fontScale
-    val hasLeading = onNavigateBack != null
+    val hasLeading = rememberAdaptiveDetailLeadingKind(
+        allowSidebarToggle = !isSideChat,
+        hasBack = onNavigateBack != null,
+    ) != AdaptiveDetailLeadingKind.NONE
     val hasMenu = menuItems.isNotEmpty()
 
     BoxWithConstraints(
@@ -145,13 +151,12 @@ fun ThreadHeaderBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (onNavigateBack != null) {
-                GoatHeaderCircleButton(
-                    icon = if (isSideChat) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = stringResource(if (isSideChat) R.string.b34_back_to_main else R.string.action_back),
-                    onClick = onNavigateBack,
-                )
-            }
+            AdaptiveDetailLeadingButton(
+                onBack = onNavigateBack,
+                allowSidebarToggle = !isSideChat,
+                backIcon = if (isSideChat) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.ArrowBack,
+                backContentDescription = stringResource(if (isSideChat) R.string.b34_back_to_main else R.string.action_back),
+            )
 
             ThreadHeaderTitleBlock(
                 title = title,

@@ -88,7 +88,7 @@ export function RemoteBotsScope({ machine, children }: { readonly machine: Machi
   // oxlint-disable-next-line goat/react-effect-budget -- reads that machine's bots while its page is open; a later read wins
   useEffect(() => {
     reader.read();
-    // PR-059: not while the window is hidden; it reads again when it shows.
+    // Refresh when the window becomes visible again.
     const stopPolling = visibleInterval(reader.read, REMOTE_BOTS_INTERVAL_MS);
     return () => {
       stopPolling();

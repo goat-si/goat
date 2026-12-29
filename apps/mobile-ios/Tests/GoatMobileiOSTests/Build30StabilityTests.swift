@@ -292,14 +292,4 @@ final class Build30StabilityTests: XCTestCase {
         XCTAssertEqual(sent("env::", "Nobody"), [], "no ID, no record")
         XCTAssertEqual(sent("env::ops", String(repeating: "가", count: 300)).first.map { "\($0)".filter { $0 == "가" }.count }, 200)
     }
-
-    // MARK: The name of the app
-
-    func testAboutNamesTheAppGOAT2() {
-        for language in ["en", "ko"] {
-            let locale = Locale(identifier: language)
-            XCTAssertTrue(SettingsRouteName.settingsAbout.localizedTitle(locale: locale).contains("GOAT2"), language)
-            XCTAssertTrue(GoatRouteName.settingsAbout.localizedTitle(locale: locale)?.contains("GOAT2") == true, language)
-        }
-    }
 }

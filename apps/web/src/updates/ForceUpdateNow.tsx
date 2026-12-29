@@ -1,5 +1,4 @@
-// #4750: updates that waited because threads were working on their machine, and the person's explicit
-// "Force update now", confirmed first because it may interrupt those threads.
+// Forcing a deferred update can interrupt active threads, so ask for confirmation first.
 import { useState } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { CircleAlertIcon } from "../components/solar";
@@ -14,7 +13,6 @@ import {
 import { Button } from "../components/ui/button";
 import type { RowProgressState } from "./updateEverything.logic.ts";
 
-/** A row's "Waiting" status: how many threads work on its machine, or that it could not be read. */
 export function WaitingStatus({ progress }: { readonly progress: RowProgressState }) {
   const t = useWebT();
   const threads = progress.waiting?.busyThreads;
@@ -35,13 +33,11 @@ export function WaitingStatus({ progress }: { readonly progress: RowProgressStat
   );
 }
 
-/** What a Force update now asks to run, and on which machines. */
 export interface ForceRequest {
   readonly ids: ReadonlyArray<string>;
   readonly machines: ReadonlyArray<string>;
 }
 
-/** The dialog-wide line under the rows: how many updates wait, with Force update now for all of them. */
 export function WaitingUpdatesBanner({
   request,
   disabled,

@@ -16,7 +16,6 @@ import type { HostClient } from "../../host/client.ts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 import { SetupChecklistDialog, type SetupChecklistRowView } from "./SetupChecklistDialog.tsx";
 
-/** While open, the checklist rereads the device state this often (a phone plugged in turns its row ready). */
 export const PHONE_SETUP_POLL_MS = 3_000;
 
 const ACTION_LABEL: Readonly<Partial<Record<SetupRowAction, WebTranslationKey>>> = {

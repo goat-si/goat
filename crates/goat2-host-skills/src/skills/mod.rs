@@ -1,14 +1,5 @@
-//! Host-managed global skills inventory (`<dataDir>/skills/<folder>/SKILL.md`).
-//!
-//! Port of GOAT v1 `apps/server/src/skills/GlobalSkills.ts` @ `916b5ccc1b2`:
-//! - Folder regex: `^[a-z0-9][a-z0-9-]{0,63}$`
-//! - Bounds: `MAX_SCAN = 200`, `MAX_HEAD_SCAN = 16 KiB`, `MAX_FILE = 128 KiB`,
-//!   `MAX_SKILL = 24_000`, `MAX_TOTAL = 48_000`, `MAX_SKILLS_PER_TURN = 8`
-//! - `list`: reads up to 16 KiB head of `<root>/<folder>/SKILL.md` and parses frontmatter
-//! - `remove`: strict folder-name validation (no path traversal) + `symlink_metadata` (`lstat`) so
-//!   symlinks unlink cleanly without deleting external target directories
-//! - Listings keep what they read of each root and watch it for changes ([catalog]).
-//! - `read_for_turn`: builds bounded `<goat_skill>` blocks + truncation/omission notice
+//! Global skills live in `<dataDir>/skills/<folder>/SKILL.md`.
+//! [catalog] caches listings and watches roots. Turns read bounded skill blocks from disk.
 
 mod aside;
 pub mod budget;
@@ -122,7 +113,6 @@ pub enum GlobalSkillError {
 #[derive(Debug, Clone)]
 pub struct GlobalSkills {
     root: PathBuf,
-    /// Shared by every clone.
     catalog: Arc<Catalog>,
 }
 
@@ -134,8 +124,7 @@ impl GlobalSkills {
         }
     }
 
-    /// Calls `listener` after a skill of a root listed before was added, edited or removed on disk,
-    /// once per burst of changes. It runs on the watcher's thread, so it should hand its work on.
+    /// Listeners run once per burst on the watcher thread. Hand off blocking work.
     pub fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) {
         self.catalog.kept.listen(Arc::new(listener));
     }
@@ -148,8 +137,7 @@ impl GlobalSkills {
         &self.root
     }
 
-    /// Scans `<dataDir>/skills` and returns every valid skill folder containing a regular
-    /// non-symlink `SKILL.md` file, with `enabled` resolved against `disabled`.
+    /// List global folders with regular, unlinked guides and apply the disabled list.
     pub fn list(&self, disabled: &[String]) -> Result<GlobalSkillsInventory, GlobalSkillError> {
         let disabled_set: HashSet<&str> = disabled.iter().map(String::as_str).collect();
         let mut entries = read_entries(&self.root)?;
@@ -206,26 +194,14 @@ impl GlobalSkills {
         })
     }
 
-    /// Scans all discovered skill roots (workspace > goat > antigravity > codex (+ plugins) >
-    /// claude (+ plugins) > agents, plus optional named built-in skills) without globally deduping
-    /// distinct cross-harness implementations of the same slug.
-    ///
-    /// Deduplication rules:
-    /// 1. Physical duplicates (identical canonical `realpath` of `SKILL.md`) collapse into one
-    ///    entry, recording other harness sources in `also_in` and merging `aliases`.
-    /// 2. Same-harness duplicates (same `(source, slug.to_lowercase())`) keep the first entry.
-    /// 3. Cross-harness byte-identical copies (same `(slug.to_lowercase(), content_hash)`)
-    ///    collapse into one entry, recording other harness sources in `also_in`.
-    /// 4. Cross-harness skills with distinct `realpath` and `content_hash` are both returned.
-    ///
-    /// Missing or unreadable roots and skill folders are skipped cleanly; never fails.
+    /// Skip unreadable roots. Merge canonical duplicates and aliases, then keep the first
+    /// case-insensitive name per harness and plugin.
+    /// Merge equal names and hashes across harnesses in `also_in`. Keep distinct content.
     pub fn list_unified(&self, opts: &SkillListOptions<'_>) -> GlobalSkillsInventory {
         self.list_unified_for(opts, None)
     }
 
-    /// [GlobalSkills::list_unified] with the roots in a thread's order for its harness
-    /// `active_source` (that harness ahead of `.agents` and the other harnesses), so the entry a
-    /// physical or byte-identical duplicate keeps is the one the send path resolves.
+    /// Prefer the active harness so duplicate names resolve as they do on send.
     pub(crate) fn list_unified_for(
         &self,
         opts: &SkillListOptions<'_>,
@@ -247,7 +223,6 @@ impl GlobalSkills {
             opts.cwd,
             opts.home_dir,
             active_source,
-            // One that is not there yet is watched for.
             false,
         );
         let scanned = self.catalog.skills_of(&roots);
@@ -309,7 +284,6 @@ impl GlobalSkills {
                 seen_disk_slugs.insert(slug_lower.clone());
                 seen_disk_slugs.insert(folder.to_ascii_lowercase());
 
-                // 1. Physical duplicate (same canonical realpath of SKILL.md).
                 if let Some(&idx) = by_realpath.get(&skill.realpath) {
                     merge_duplicate_entry(
                         &mut skills[idx],
@@ -324,7 +298,6 @@ impl GlobalSkills {
                     continue;
                 }
 
-                // 2. Same-harness, same-plugin duplicate (same (source, plugin_name, slug.to_lowercase())).
                 if by_source_slug.contains_key(&(
                     source,
                     harness,
@@ -334,7 +307,6 @@ impl GlobalSkills {
                     continue;
                 }
 
-                // 3. Cross-harness identical content (same (slug.to_lowercase(), content_hash)).
                 if let Some(&idx) =
                     by_slug_hash.get(&(slug_lower.clone(), skill.content_hash.clone()))
                 {
@@ -448,10 +420,7 @@ impl GlobalSkills {
         }
     }
 
-    /// Removes one global skill (`goat:<folder>`) from `<dataDir>/skills`.
-    ///
-    /// Uses `fs::symlink_metadata` (`lstat`) so symlinks are unlinked without touching external
-    /// target directories. Rejects invalid names and any path traversal.
+    /// Validate the global name and unlink symlinks without removing their targets.
     pub fn remove(&self, name: &str) -> Result<(), GlobalSkillError> {
         let folder = directory_name(name).ok_or(GlobalSkillError::InvalidName)?;
         let target = self.root.join(folder);
@@ -466,8 +435,7 @@ impl GlobalSkills {
             Err(e) => return Err(GlobalSkillError::Io(e)),
         };
         if meta.file_type().is_symlink() {
-            // Unlink the symlink itself without following it. On Windows directory symlinks need
-            // remove_dir; on Unix remove_file unlinks any symlink.
+            // Directory symlinks require remove_dir on Windows. Unix unlinks both kinds alike.
             #[cfg(windows)]
             {
                 if fs::remove_file(&target).is_err() {
@@ -500,19 +468,15 @@ pub struct TurnSkillContext<'a> {
     pub disabled_built_in_skills: &'a [String],
     /// Legacy ordered candidate skill directories (used when `discovered_roots` is empty).
     pub search_roots: &'a [PathBuf],
-    /// Ordered discovered skill roots (including active-harness ordering, plugin metadata, and
-    /// canonical confinement boundaries). When non-empty, supersedes `search_roots`.
+    /// Ordered roots with plugin and confinement metadata supersede `search_roots` when present.
     pub discovered_roots: &'a [DiscoveredSkillRoot],
-    /// Workspace root (`cwd`) used to confine workspace-local skill roots strictly within
-    /// canonical `cwd`, blocking symlink escapes to host files outside the workspace.
+    /// Confine workspace roots to canonical `cwd` even through symlinks.
     pub workspace_boundary: Option<&'a Path>,
-    /// The skills the session may load (a bot's limits, B-14), checked against each skill's own
-    /// name (its frontmatter name, else its folder) after it is resolved: none = all.
+    /// Check scope against the resolved frontmatter name or folder. `None` allows all.
     pub skill_scope: Option<&'a goat2_engine_api::SkillScope>,
 }
 
-/// Returns the user's home directory from `HOME` (Unix) or `USERPROFILE` (Windows) without
-/// reading or logging unrelated environment variables.
+/// Read only `HOME` on Unix or `USERPROFILE` on Windows.
 pub fn default_home_dir() -> Option<PathBuf> {
     goat2_engine_api::home::home_dir()
 }
@@ -544,8 +508,7 @@ fn read_entries(root: &Path) -> Result<Vec<String>, io::Error> {
     Ok(entries)
 }
 
-/// Lenient, bounded directory listing for multi-root discovery: returns empty on missing,
-/// non-directory, or unreadable roots and skips unreadable individual entries without failing.
+/// Treat unavailable roots as empty and skip unreadable entries.
 pub(crate) fn read_entries_lenient(root: &Path) -> Vec<String> {
     let Ok(dir) = fs::read_dir(root) else {
         return Vec::new();

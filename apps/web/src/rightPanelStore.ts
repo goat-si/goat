@@ -110,7 +110,6 @@ export type RightPanelSurface =
       /** When this tab was last opened (openArtifact): opening it again shows the asked version again. */
       openedAt?: number;
     }
-  /** GOAT 2 (Media Studio): a generated image or video from the chat, with its actions. */
   | {
       id: `media:${string}`;
       kind: "media";
@@ -119,7 +118,6 @@ export type RightPanelSurface =
       title: string;
     };
 
-/** GOAT 2 (Media Studio): one generated image or video from the chat, inspected beside it. */
 export interface MediaTab {
   /** The thread that made it and its attachment id (the library resolves the item from these). */
   readonly threadId: string;
@@ -129,7 +127,6 @@ export interface MediaTab {
 
 export const mediaSurfaceId = (attachmentId: string) => `media:${attachmentId}` as const;
 
-/** GOAT 2 (Artifacts P1-D): an artifact's tab, as openArtifact takes it. */
 export interface ArtifactTab {
   readonly artifactId: string;
   readonly machine: { readonly nodeId: string; readonly name: string } | null;
@@ -141,7 +138,6 @@ export interface ArtifactTab {
 export const artifactSurfaceId = (artifactId: string, machineNodeId: string | null) =>
   `artifact:${machineNodeId ?? "local"}:${artifactId}` as const;
 
-/** GOAT 2 (P3-T): a side chat's tab, as reconcileSideChatSurfaces and openSideChat take it. */
 export interface SideChatTab {
   readonly threadId: string;
   readonly title: string;
@@ -201,7 +197,6 @@ interface RightPanelStoreState {
   openDevice: (ref: ScopedThreadRef, target: DeviceTabTarget, automatic?: boolean) => void;
   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
-  /** replacing: a tab the file takes the place of. */
   openFile: (ref: ScopedThreadRef, relativePath: string, line?: number, replacing?: string | null) => void;
   /** Moves in place; "" opens the root explorer. folderTrail keeps the return path; keepSource opens beside the source. */
   navigateFolder: (
@@ -303,7 +298,6 @@ const DEFAULT_THREAD_PANEL_VISIBILITY: ThreadPanelVisibility = {
 };
 
 type SingletonKind = Exclude<RightPanelKind, "file" | "preview" | "terminal" | "pull-request" | "artifact" | "media">;
-/** A singleton tab's surface: its id is its kind (agents, diff, files, pull-requests, side-chat, device, board). */
 type SingletonSurface = Extract<RightPanelSurface, { kind: SingletonKind }>;
 const singletonSurface = (kind: SingletonKind): SingletonSurface => ({ id: kind, kind }) as SingletonSurface;
 

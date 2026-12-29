@@ -71,9 +71,11 @@ internal fun FileChangeInlineDiffCard(
     state: FileChangeInlineDiffState,
     onCopy: ((String) -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
+    onOpenFullDiff: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val isKo = ComposerCopy.isKorean()
     val containerModifier = modifier
         .fillMaxWidth()
         .padding(start = ThreadWorkLogMetrics.DetailIndent, end = 4.dp, top = 2.dp, bottom = 6.dp)
@@ -81,7 +83,7 @@ internal fun FileChangeInlineDiffCard(
     when (state) {
         FileChangeInlineDiffState.Loading -> {
             Text(
-                text = "Loading diff\u2026",
+                text = if (isKo) "diff 불러오는 중…" else "Loading diff\u2026",
                 style = INLINE_DIFF_NOTE_STYLE,
                 color = colors.foregroundMuted,
                 modifier = containerModifier.padding(vertical = 4.dp),
@@ -109,7 +111,7 @@ internal fun FileChangeInlineDiffCard(
                 )
                 if (onRetry != null) {
                     Text(
-                        text = "Retry",
+                        text = if (isKo) "다시 시도" else "Retry",
                         style = INLINE_DIFF_NOTE_STYLE.copy(fontWeight = FontWeight.Medium),
                         color = colors.focus,
                         modifier = Modifier
@@ -142,10 +144,18 @@ internal fun FileChangeInlineDiffCard(
                     Text(
                         text = state.displayPath,
                         style = lineStyle,
-                        color = colors.foregroundMuted,
+                        color = if (onOpenFullDiff != null) colors.foreground else colors.foregroundMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(
+                                if (onOpenFullDiff != null) {
+                                    Modifier.clickable(role = Role.Button, onClick = onOpenFullDiff)
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     )
                     if (onCopy != null && state.patch.isNotEmpty()) {
                         Box(
@@ -153,7 +163,7 @@ internal fun FileChangeInlineDiffCard(
                                 .size(36.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable(role = Role.Button) { onCopy(state.patch) }
-                                .semantics { contentDescription = "Copy diff" },
+                                .semantics { contentDescription = if (isKo) "diff 복사" else "Copy diff" },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -197,16 +207,37 @@ internal fun FileChangeInlineDiffCard(
                 }
                 if (state.truncated) {
                     val remaining = (state.totalLines - state.renderedLines.size).coerceAtLeast(0)
-                    val noun = if (remaining == 1) "line" else "lines"
+                    val moreText = if (isKo) {
+                        "… (${remaining}줄 더 있음)"
+                    } else {
+                        val noun = if (remaining == 1) "line" else "lines"
+                        "\u2026 ($remaining more $noun)"
+                    }
                     HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-                    Text(
-                        text = "\u2026 ($remaining more $noun)",
-                        style = INLINE_DIFF_NOTE_STYLE,
-                        color = colors.foregroundMuted,
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = moreText,
+                            style = INLINE_DIFF_NOTE_STYLE,
+                            color = colors.foregroundMuted,
+                        )
+                        if (onOpenFullDiff != null) {
+                            Text(
+                                text = if (isKo) "전체 diff 열기" else "Open full diff",
+                                style = INLINE_DIFF_NOTE_STYLE.copy(fontWeight = FontWeight.Medium),
+                                color = colors.focus,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(role = Role.Button, onClick = onOpenFullDiff)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

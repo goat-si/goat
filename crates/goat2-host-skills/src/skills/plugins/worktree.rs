@@ -8,9 +8,8 @@ use super::super::safe_fs::{read_bounded_regular_file, real_within};
 /// A .git file and the files of a worktree's record hold one path.
 const MAX_LINK_BYTES: usize = 8 * 1024;
 
-/// The real path of a folder, or of the same folder in the main checkout when it lies in a linked
-/// worktree. The record in the main repository must name the worktree back: a workspace writes its own
-/// .git file, so the file alone could claim any project.
+/// Map a linked worktree to its main checkout only if the repository links back. A workspace can
+/// forge its own `.git` file.
 pub(super) fn project_of(folder: &Path) -> PathBuf {
     let real = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
     main_checkout(&real).unwrap_or(real)

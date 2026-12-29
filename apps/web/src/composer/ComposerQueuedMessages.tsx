@@ -1,4 +1,3 @@
-// Attached GOAT 1 QueuedRunsControl surface adapted for GOAT 2 queued inputs.
 // Lifted from GOAT 1 apps/web/src/components/chat/QueuedRunsControl.tsx and ComposerBanner.tsx (@916b5ccc1b2).
 import { useId, useRef, useState, type ReactNode } from "react";
 import type { MachineRef, QueuedInput } from "@goat2/contracts-rs";
@@ -54,14 +53,9 @@ export interface ComposerQueuedMessagesProps {
 
 const QUEUED_INPUT_DRAG_TYPE = "application/x-goat-queued-input";
 
-/**
- * A wake the host made itself (a pull request watch update, a routine, a continuation): no person
- * or agent wrote it, so it shows as a compact notice like a child's report: never edited or
- * reordered, with Steer now while a steerable turn runs, Remove and, at the head of a paused
- * queue, Send now. A board wake (host text "[board wake] ", goat2-board BOARD_WAKE_TEXT_PREFIX) reads
- * as "Board update" without Steer: its text is an instruction for the model, and an urgent board
- * event already steers by itself.
- */
+// Host notices allow removal and, at the head of a paused queue, Send now. They
+// cannot be edited or dragged. Hide Steer for board wakes (BOARD_WAKE_TEXT_PREFIX)
+// because the text instructs the model and urgent board events already steer.
 export function isSystemNotice(item: QueuedInput): boolean {
   return item.source.kind === "system" && item.createdBy === undefined && item.senderThreadId === undefined;
 }

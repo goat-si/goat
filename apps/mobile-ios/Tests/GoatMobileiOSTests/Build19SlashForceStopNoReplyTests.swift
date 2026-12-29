@@ -146,13 +146,14 @@ final class Build19SlashForceStopNoReplyTests: XCTestCase {
 
     private func makeSnapshot(
         threadID: String,
+        title: String = "Build 19 Thread",
         machineID: String = "mac-studio",
         isRunning: Bool = false,
         runID: String? = nil
     ) -> ThreadDetailSnapshot {
         let summary = ThreadSummary(
             id: threadID,
-            title: "Build 19 Thread",
+            title: title,
             projectName: "goat",
             machineName: machineID,
             previewText: "",
@@ -164,6 +165,10 @@ final class Build19SlashForceStopNoReplyTests: XCTestCase {
             projectID: "proj-1",
             updatedAt: Date()
         )
+        return makeSnapshot(summary: summary, isRunning: isRunning, runID: runID)
+    }
+
+    private func makeSnapshot(summary: ThreadSummary, isRunning: Bool, runID: String? = nil) -> ThreadDetailSnapshot {
         let feed = runID.map {
             ThreadFeedSource(
                 entries: [],
@@ -295,47 +300,13 @@ final class Build19SlashForceStopNoReplyTests: XCTestCase {
 
     func testUnresponsiveStopExposesForceStopAndDispatchesForceStopRPC() async throws {
         let client = Build19TestClient()
-        let runningSummary = ThreadSummary(
-            id: "thr-stuck",
+        let runningSnapshot = makeSnapshot(
+            threadID: "thr-stuck",
             title: "Stuck thread",
-            projectName: "goat",
-            machineName: "mac-studio",
-            previewText: "",
-            runState: .running,
-            unreadCount: 0,
-            isPinned: false,
-            isArchived: false,
-            machineID: "mac-studio",
-            projectID: "proj-1",
-            updatedAt: Date()
+            isRunning: true,
+            runID: "run-stuck-7"
         )
-        let runningFeed = ThreadFeedSource(
-            entries: [],
-            latestRun: ThreadFeedRun(runID: "run-stuck-7", status: .running, startedAt: Date())
-        )
-        let runningSnapshot = ThreadDetailSnapshot(
-            summary: runningSummary,
-            messages: [],
-            activeModelLabel: "Claude",
-            availableModels: [],
-            autocompleteItems: [],
-            outboxEntries: [],
-            isStreamingActive: true,
-            isMachineOffline: false,
-            runState: .running,
-            feed: runningFeed
-        )
-        let idleSnapshot = ThreadDetailSnapshot(
-            summary: runningSummary,
-            messages: [],
-            activeModelLabel: "Claude",
-            availableModels: [],
-            autocompleteItems: [],
-            outboxEntries: [],
-            isStreamingActive: false,
-            isMachineOffline: false,
-            runState: .idle
-        )
+        let idleSnapshot = makeSnapshot(summary: runningSnapshot.summary, isRunning: false)
         client.detailOverride = runningSnapshot
         client.stopRunResult = runningSnapshot
 

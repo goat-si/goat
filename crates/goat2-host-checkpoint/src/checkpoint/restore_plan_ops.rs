@@ -1,9 +1,5 @@
-//! Checkpoint restore with a dry-run plan, redo, and the execution half of the restore safety gate
-//! (part 2-02 §3.1-3.2). A restore and a redo publish the restoring mark and wait for overlapping
-//! run starts without holding the thread lock (avoiding ABBA with `before_run_with`), then wait
-//! for any pending seal, take the thread lock, folder lock and folder claim, re-run the caller's
-//! gate, check the folder is the top of a linked worktree, and only then read, hash, record and
-//! write.
+//! Restore and redo wait for starts and seals, then take the thread lock, folder lock and
+//! claim in order. Recheck the caller's gate and linked worktree root before applying.
 
 use super::restore_apply::{self, Change, ObjectFormat, Record, State};
 use super::restore_isolation::{self, RestoreGate, refusal};
@@ -15,7 +11,6 @@ use goat2_contracts::{
 };
 use std::collections::BTreeMap;
 
-/// A restore or redo that ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointRestoreApplied {
     /// The record that brings back the files from before.
@@ -27,8 +22,7 @@ pub struct CheckpointRestoreApplied {
     pub deleted: u32,
 }
 
-/// Held for a restore's whole rewrite; drops claim, folder, thread, restoring mark in that order
-/// so waiting run starts wake only after all locks are released.
+/// Drop claim, folder and thread locks before clearing the mark that wakes waiting starts.
 struct RestoreHold<'a> {
     _claim: Option<Box<dyn std::any::Any + Send>>,
     _folder: tokio::sync::OwnedMutexGuard<()>,
@@ -40,7 +34,6 @@ fn busy(message: &str) -> CheckpointPlanError {
     CheckpointPlanError::refused(refusal(CheckpointRestoreRefusalReason::Busy, message))
 }
 
-/// The refusal of a plan the working tree no longer matches.
 pub fn stale_plan_refusal(
     expected: &str,
     actual: &str,
@@ -97,7 +90,6 @@ async fn ensure_top(cwd: &Path) -> Result<(), CheckpointPlanError> {
     Ok(())
 }
 
-/// Reads the raw state of `paths` off the runtime workers.
 async fn read_states(
     cwd: &Path,
     paths: Vec<String>,
@@ -212,11 +204,8 @@ impl CheckpointService {
             return Err(busy(restore_isolation::UNRESPONSIVE_MESSAGE));
         };
         let (done_tx, done_rx) = tokio::sync::watch::channel(false);
-        // Publish the restoring mark and wait for overlapping run starts WITHOUT holding
-        // `thread_lock`: `before_run_with` holds a start mark across `baseline`, which takes
-        // `thread_lock`, so holding `thread_lock` here would ABBA deadlock. Also wait out any
-        // earlier overlapping restore before inserting so two concurrent restores cannot clobber
-        // each other's mark in the map.
+        // Wait out prior restores to avoid overwriting their marks. Mark and wait for starts
+        // without the thread lock because a marked start needs it to capture its baseline.
         let starts: Vec<tokio::sync::watch::Receiver<bool>> = loop {
             let existing = {
                 let mut restoring = self.restoring.lock().unwrap_or_else(|e| e.into_inner());
@@ -266,7 +255,6 @@ impl CheckpointService {
         })
     }
 
-    /// The execution half of the gate, under the hold.
     async fn restore_preconditions(
         &self,
         thread: &ThreadId,
@@ -289,7 +277,6 @@ impl CheckpointService {
         Ok(())
     }
 
-    /// The commit `turn:<n>` names.
     async fn checkpoint_target(
         &self,
         thread: &ThreadId,
@@ -308,7 +295,6 @@ impl CheckpointService {
         Ok((turn, target))
     }
 
-    /// The thread's redo slot: the latest restore's (or redo's) record id, if any.
     pub async fn checkpoint_redo_id(&self, thread: &ThreadId, cwd: &str) -> Option<String> {
         self.checkpoint_redo_slot(thread, cwd)
             .await
@@ -348,8 +334,7 @@ impl CheckpointService {
         restore_plan::build_plan(cwd, checkpoint_id, &target, &scan, (&refs.0, &refs.1)).await
     }
 
-    /// `checkpoint_restore` with `dryRun: false`: applies a fresh plan whose hash is
-    /// `expected_hash`, after recording what it replaces.
+    /// Record replaced files before applying a fresh plan matching `expected_hash`.
     pub async fn checkpoint_restore_apply(
         &self,
         thread: &ThreadId,
@@ -369,7 +354,6 @@ impl CheckpointService {
             return Err(stale(expected_hash, &hash));
         }
         let format = restore_apply::object_format(&cwd).await?;
-        // What the restore writes: the checkpoint's blobs through the checkout filters.
         let wanted: Vec<(String, Option<String>)> = scan
             .entries
             .iter()
@@ -387,7 +371,7 @@ impl CheckpointService {
             };
             writes.insert(entry.path.clone(), write);
         }
-        // What it replaces: read once, stored raw, checked against the scan.
+        // Store raw bytes from a single read verified against the scan.
         let states = read_states(
             &cwd,
             scan.entries.iter().map(|e| e.path.clone()).collect(),
@@ -509,8 +493,7 @@ impl CheckpointService {
         })
     }
 
-    /// `checkpoint_redo`: writes back what the record `redo_id` holds, after recording what it
-    /// replaces (so a second redo returns to the restore).
+    /// Record the current state before replaying `redo_id` so another redo reverses it.
     pub async fn checkpoint_redo(
         &self,
         thread: &ThreadId,
@@ -632,10 +615,8 @@ impl CheckpointService {
         })
     }
 
-    /// Writes `changes`; on a failure puts back what was already changed (best effort, from the
-    /// stored `before` blobs). If nothing was written or every touched file was restored back to
-    /// its pre-apply state, restores `slot` to `previous_slot`; if recovery is incomplete, leaves
-    /// the new `slot` in place so `checkpoint_redo` can still finish bringing `before/` back.
+    /// On failure recover completed writes from `before/`. Restore the prior slot only
+    /// after full recovery or zero writes. Otherwise retain the new slot for redo.
     async fn apply_or_recover(
         &self,
         cwd: &Path,
@@ -703,8 +684,7 @@ impl CheckpointService {
         Err(RestoreCheckpointError::Io(err).into())
     }
 
-    /// After a restore or redo wrote the files: the index back to HEAD (as the existing restore),
-    /// the restored baseline, and the caches a list reads.
+    /// Reset the index to HEAD and refresh the restored baseline and list caches.
     async fn after_files_written(&self, thread: &ThreadId, cwd: &Path, baseline: Option<&str>) {
         if let Err(err) = Git::new(cwd, ["reset", "--quiet", "--", "."]).run().await {
             tracing::warn!(target: "goat2_host_checkpoint::checkpoint", error = %err, "checkpoint restore left the index as it was");

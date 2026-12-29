@@ -27,7 +27,6 @@ function stringSearch(search: Readonly<Record<string, unknown>> | undefined): Re
   return out;
 }
 
-/** Translates a v1 route target from lifted components (CommandPalette, Inbox, Settings) into a GOAT 2 UiState patch. */
 export function resolveV1Navigation(
   to: V1NavigationTarget,
   ctx: V1NavigationContext,

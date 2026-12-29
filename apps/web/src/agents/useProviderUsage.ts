@@ -12,11 +12,7 @@ export const USAGE_FOCUS_COALESCE_MS = 100;
 /** setTimeout's largest delay; a later reset is re-armed when the window next takes focus. */
 const MAX_TIMER_DELAY_MS = 2147483647;
 
-/**
- * The time a usage reading is judged against, as an external store: it moves when the window takes focus or becomes
- * visible again (coalesced) and just after the reading's reset, and never on its own render, so the reading is
- * recomputed only then and React Compiler can cache it on this value.
- */
+/** Refresh on focus, visibility and quota reset so React Compiler can cache the reading between events. */
 function createUsageClock() {
   // A new object per refresh: a refresh within the same millisecond still re-renders, as a focus refresh always did.
   let reading = { now: Date.now() };
@@ -61,12 +57,8 @@ interface ScopedUsageSource {
   readonly feedStale: boolean;
 }
 
-/**
- * The selection's usage reading, strictly scoped to `(machine, selection.instanceId)`. Its own hook: a hook's result
- * is frozen, so the reading computed from it after the clock below is cached on its inputs (inline, React Compiler
- * could not cache it across the clock's hooks and every render of a thread column built a new reading, which
- * re-rendered its status banners on each streamed delta).
- */
+/** Isolate the machine and instance lookup so React Compiler can reuse its result across clock hooks.
+ * Inlining it rebuilt the reading and rerendered status banners on every streamed delta. */
 function useUsageSource(selection: Selection | null, machine: MachineRef | null): ScopedUsageSource {
   const entries = useProviderEntries();
   const localFeed = useProviderFeed();

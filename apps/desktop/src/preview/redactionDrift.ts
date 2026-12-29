@@ -1,16 +1,11 @@
-// What a screenshot paints when the page moved a little between two verifications of its masks (CaptureRedaction.ts).
-// The pixels are taken between them, so each sensitive box is painted over everywhere it was: the union of the box in
-// both verifications and of every position the page measured in between (captureRedactionPage.ts sweptRects). The boxes
-// inside an iframe that moved are padded by the furthest it was from where it is now. Anything larger or different in
-// kind (a box moved past the cap, appeared or disappeared, the viewport or its scale changed) has no safe union: null,
-// and the capture is refused.
+// Pixels can come from any point between checks. Mask the union of all observed positions and pad for iframe motion.
+// Refuse the capture if the masks no longer match or drift exceeds the limit.
 import type { FrameVerification, RedactionRect } from "./captureRedactionTypes.ts";
 
 /** How far an edge of a sensitive box may move, in CSS pixels. captureRedactionPage.ts repeats it (it runs in the page). */
 export const MAX_REDACTION_DRIFT_PX = 64;
 
 export interface FrameGeometry {
-  /** The boxes as last verified. */
   readonly rects: ReadonlyArray<RedactionRect>;
   readonly childFrameRects: Readonly<Record<string, RedactionRect>>;
   readonly dpr: number | undefined;
@@ -19,9 +14,7 @@ export interface FrameGeometry {
 }
 
 export interface DriftedGeometry {
-  /** The boxes to paint, in the frame's viewport. */
   readonly paintRects: ReadonlyArray<RedactionRect>;
-  /** How far each child iframe was from its last box. */
   readonly childFramePad: Readonly<Record<string, number>>;
 }
 

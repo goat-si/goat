@@ -10,7 +10,6 @@ export const MUX_DRAG_START_PX = 4;
 
 export interface MuxDragPayload {
   readonly entity: MuxEntity;
-  /** The pane the drag started from (a pane header of the active Space). */
   readonly sourcePaneId: string | null;
   readonly label: string;
 }

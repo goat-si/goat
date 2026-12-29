@@ -1,8 +1,6 @@
 package si.goat.mobile
 
 import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -13,6 +11,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
@@ -49,7 +48,6 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.RustNormalizedHostFrame
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
@@ -67,6 +65,8 @@ import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.testsupport.findComposeRoots
+import si.goat.mobile.testsupport.rootViews
 
 /**
  * Android Beta .21 lane B21-A5: composer banners, resume, follow-up choice, background work and tasks
@@ -756,27 +756,14 @@ class Beta21ComposerBannersSlashBgWorkTest {
             }
         }
 
-        private fun roots(view: View?, out: MutableList<RootForTest>) {
-            if (view is RootForTest) out += view
-            if (view is ViewGroup) for (i in 0 until view.childCount) roots(view.getChildAt(i), out)
-        }
+        private fun roots(): List<RootForTest> = (
+            listOf(root) +
+                ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }.flatMap(::findComposeRoots) +
+                rootViews().flatMap(::findComposeRoots)
+            ).distinct()
 
-        private fun roots(): List<RootForTest> {
-            val all = mutableListOf(root)
-            ShadowDialog.getShownDialogs().filter { it.isShowing }.forEach { roots(it.window?.decorView, all) }
-            popupRoots().forEach { roots(it, all) }
-            return all.distinct()
-        }
-
-        private fun nodes(): List<SemanticsNode> {
-            fun walk(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::walk)
-            return roots().flatMap { walk(it.semanticsOwner.rootSemanticsNode) }
-        }
-
-        private fun popupRoots(): List<View> =
-            org.robolectric.util.ReflectionHelpers.callStaticMethod<Any>(
-                Class.forName("android.view.WindowManagerGlobal"), "getInstance",
-            ).let { global -> org.robolectric.util.ReflectionHelpers.getField<List<View>>(global, "mViews") }.toList()
+        private fun nodes(): List<SemanticsNode> =
+            roots().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
 
         fun findByText(text: String): SemanticsNode? = nodes().firstOrNull { n ->
             n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == text }

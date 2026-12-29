@@ -1,12 +1,7 @@
-// The page-side half of tab.fetch() on the desktop: a same-context GET run in the tab through Runtime.evaluate, its
-// body read within a size cap. HTML and text come back decoded; a PDF (by type, or by "%PDF-" in its first KiB) is
-// read up to its own cap and comes back as base64 for extraction on the desktop.
-
 const MAX_FETCH_BODY_BYTES = 256 * 1024;
 /** A PDF is read whole up to the tab.pdf() size cap: its text is extracted on the desktop, never sent as bytes. */
 const MAX_FETCH_PDF_BYTES = 4 * 1024 * 1024;
 
-/** The expression that fetches the URL from the page within the timeout. */
 export function tabFetchExpression(url: string, timeoutMs: number): string {
   return `(async (targetUrl, maxBytes, maxPdfBytes, ms) => {
           const controller = typeof AbortController === "function" ? new AbortController() : null;

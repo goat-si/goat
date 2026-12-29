@@ -1,11 +1,7 @@
-//! Port of v1 apps/server/src/screenCode/DesktopDriverReplies.ts @ 916b5ccc1b2: driver replies
-//! read as host results.
-//!
-//! A reply is the envelope v1's ComputerUsePrimitiveReply holds: { result?, error?, status?,
-//! hops? }, with result the MCP tools/call result (content, structuredContent, isError).
-//! JavaScript semantics kept on purpose: lengths and cuts count UTF-16 units, \s is JavaScript's
-//! set, a JSON null is a present value (only a missing key is undefined), and fail() falls back
-//! to its default next step when the driver said nothing.
+//! Interpret MCP tool results in v1 ComputerUsePrimitiveReply envelopes
+//! (apps/server/src/screenCode/DesktopDriverReplies.ts @ 916b5ccc1b2). Preserve JS UTF-16
+//! lengths and cuts, whitespace rules, explicit nulls versus missing keys and fail()'s fallback
+//! next step.
 
 use serde_json::{Map, Value};
 
@@ -200,8 +196,7 @@ fn get_bool_field(structured: Option<&Map<String, Value>>, keys: &[&str]) -> Opt
     None
 }
 
-/// Structured driver refusal & collaborative yield metadata preserved from raw driver replies
-/// (`DF-405` / `KT-BUG-04`).
+/// Structured refusal and collaborative yield metadata from the driver.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DriverRefusalMetadata {

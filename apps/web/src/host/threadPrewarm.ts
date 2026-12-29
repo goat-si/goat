@@ -35,10 +35,7 @@ function ensureReclaimer(): void {
   });
 }
 
-/**
- * Speculatively warm a thread's transcript in HostClient's closed-thread LRU cache so clicking it
- * renders without waiting for an initial subscribe_thread round-trip.
- */
+/** Warming the closed-thread cache saves a subscribe_thread round trip on click. */
 export function prewarmSidebarThread(client: HostClient | null | undefined, threadKey: string): void {
   if (!client || threadKey.length === 0) return;
   const snap = client.getSnapshot();

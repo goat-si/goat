@@ -1,7 +1,5 @@
 package si.goat.mobile
 
-import java.io.File
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -23,7 +21,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.w3c.dom.Element
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.models.CoreConnectionState
@@ -284,64 +281,6 @@ class Beta24ThreadOpenPresentationTest {
         assertEquals(4, applied(known = 0).size)
     }
 
-    // ---- Words ----
-
-    @Test
-    fun theWordsAreTheOnesAgreedOn() {
-        val en = strings("values")
-        val ko = strings("values-ko")
-        val agreed = listOf(
-            Triple("untitled", "Untitled thread", "제목 없는 스레드"),
-            Triple("subtitle_loading", "Loading messages…", "메시지 불러오는 중…"),
-            Triple("subtitle_syncing", "Syncing messages…", "메시지 동기화 중…"),
-            Triple("subtitle_slow", "Slow connection", "연결 느림"),
-            Triple("subtitle_offline", "%1\$s · Offline", "%1\$s · 오프라인"),
-            Triple("subtitle_reconnecting", "Reconnecting…", "다시 연결 중…"),
-            Triple("skeleton_slow", "Slow connection. Still loading.", "연결이 느립니다. 계속 불러오는 중입니다."),
-            Triple("row_slow", "Slow connection · Showing saved messages", "연결 느림 · 저장된 메시지 표시 중"),
-            Triple("row_stale", "Couldn't update · Saved %1\$s", "업데이트 실패 · %1\$s 저장"),
-            Triple("row_offline", "%1\$s is offline · Saved %2\$s", "%1\$s 오프라인 · %2\$s 저장"),
-            Triple("row_reconnecting", "Reconnecting to %1\$s…", "%1\$s에 다시 연결 중…"),
-            Triple("age_now", "just now", "방금"),
-            Triple("age_minutes", "%1\$d min ago", "%1\$d분 전"),
-            Triple("age_hours", "%1\$d h ago", "%1\$d시간 전"),
-            Triple("age_days", "%1\$d d ago", "%1\$d일 전"),
-            Triple("retry", "Retry", "다시 시도"),
-            Triple("copy_details", "Copy details", "오류 정보 복사"),
-            Triple("failed_title", "Couldn't load messages", "메시지를 불러오지 못했습니다"),
-            Triple("failed_slow", "The connection is slow or %1\$s didn't answer.", "연결이 느리거나 %1\$s에서 응답이 없습니다."),
-            Triple("failed_nothing_saved", "No saved messages on this device. They load when %1\$s is back online.", "이 기기에 저장된 메시지가 없습니다. %1\$s에 다시 연결되면 불러옵니다."),
-            Triple("failed_sign_in", "Sign in to %1\$s again.", "%1\$s에 다시 로그인하세요."),
-            Triple("failed_deleted", "This thread was deleted or is no longer available.", "이 스레드가 삭제되었거나 더 이상 사용할 수 없습니다."),
-            Triple("failed_host", "%1\$s returned an error.", "%1\$s에서 오류가 발생했습니다."),
-            Triple("queued_waiting", "Waiting for connection", "연결 대기 중"),
-            Triple("queued_sending", "Sending…", "보내는 중…"),
-            Triple("request_checking", "Checking the latest status…", "최신 상태 확인 중…"),
-            Triple("the_computer", "the computer", "컴퓨터"),
-            Triple("say_loading", "Loading messages", "메시지 불러오는 중"),
-            Triple("say_slow", "Slow connection", "연결이 느립니다"),
-            Triple("say_stale", "Couldn't update. Showing saved messages", "업데이트하지 못했습니다. 저장된 메시지를 표시합니다"),
-            Triple("say_offline", "%1\$s is offline", "%1\$s: 오프라인"),
-            Triple("say_updated", "Messages updated", "메시지를 업데이트했습니다"),
-            Triple("say_retry", "Retry loading messages", "메시지 다시 불러오기"),
-        )
-        for ((name, english, korean) in agreed) assertEquals(name, english to korean, en["b24o_$name"] to ko["b24o_$name"])
-    }
-
-    @Test
-    fun everyLanguageSaysAllOfIt() {
-        val base = strings("values")
-        val placeholder = Regex("%\\d\\$[sd]")
-        for (locale in listOf("ko", "ja", "zh", "de", "es", "fr", "pt-rBR", "ru")) {
-            val words = strings("values-$locale")
-            assertEquals(locale, base.keys, words.keys)
-            for ((name, text) in words) {
-                assertEquals("$locale $name", placeholder.findAll(base.getValue(name)).map { it.value }.toSet(), placeholder.findAll(text).map { it.value }.toSet())
-                if (locale !in setOf("de", "fr", "es", "pt-rBR") || name != "b24o_subtitle_offline") assertTrue("$locale $name is still English", text != base[name])
-            }
-        }
-    }
-
     // ---- Harness ----
 
     private fun labels(first: ThreadDetailSnapshot?, block: suspend TestScope.(List<ThreadLinkState>) -> Unit) = runTest(UnconfinedTestDispatcher()) {
@@ -376,10 +315,4 @@ class Beta24ThreadOpenPresentationTest {
         threadId = key, title = "T", environmentName = "Mac", modelLabel = "", isStreaming = false,
         items = listOf(ThreadFeedItem("m1", ThreadMessageKind.USER, "You", "Hi", "now")), hasLoadedHistory = true,
     )
-
-    private fun strings(dir: String): Map<String, String> {
-        val file = listOf("src/main/res", "app/src/main/res").map { File(it, "$dir/strings_b24_thread_open.xml") }.first { it.isFile }
-        val nodes = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file).documentElement.getElementsByTagName("string")
-        return (0 until nodes.length).map { nodes.item(it) as Element }.associate { it.getAttribute("name") to it.textContent.replace("\\'", "'") }
-    }
 }

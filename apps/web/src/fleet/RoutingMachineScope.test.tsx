@@ -59,6 +59,10 @@ function makeHost(remoteFleetRouting: boolean, opts: { readonly hold?: boolean }
         } as unknown as HostFrame));
         return;
       }
+      if (frame.type === "subscribe_fleet_summary") {
+        queueMicrotask(() => emit({ type: "error", subId: frame.subId, code: "unknown_frame", message: "unknown variant `subscribe_fleet_summary`" } as unknown as HostFrame));
+        return;
+      }
       if (frame.type === "subscribe_fleet") {
         queueMicrotask(() => emit({ type: "fleet", subId: frame.subId, snapshot: FLEET }));
         return;

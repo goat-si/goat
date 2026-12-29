@@ -74,7 +74,6 @@ export function cloudFirstLook(): string {
   return since;
 }
 
-/** Seen up to now. */
 export const visitCloudSession = (key: string, at: string = new Date().toISOString()): void => markCloudSession(key, { visitedAt: at, unread: false });
 
 const onStorage = (event: StorageEvent) => { if (event.key === STORAGE || event.key === null) for (const listener of [...listeners]) listener(); };

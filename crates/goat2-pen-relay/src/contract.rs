@@ -1,8 +1,5 @@
-//! The relay contract's limits, sizes and close codes (`pen/internal/relayserver/relayserver.go:28-69`,
-//! `listen.go:7-15`), shared by every lane. Values the wire already defines come from `goat2-pen-proto`, so the
-//! relay and the node cannot drift apart.
-//!
-//! Owner: P3-0, then the P3-A integrator.
+//! Relay limits and close codes (`pen/internal/relayserver/relayserver.go:28-69`, `listen.go:7-15`). Wire values
+//! come from `goat2-pen-proto` to keep nodes in sync.
 
 use std::time::Duration;
 
@@ -12,8 +9,7 @@ use goat2_pen_proto::{challenge, wire};
 pub const MESSAGE_MAX: usize = wire::MAX_RELAY_MESSAGE;
 /// The bytes a socket may have in flight before it must see an ACK (`SocketWindow`).
 pub const SOCKET_WINDOW: usize = 4 << 20;
-/// A session whose own unacknowledged or queued bytes stay within it is light; heavier ones share the rest of the
-/// window (`LightSession`, `heavyFairShare`).
+/// Sessions within this threshold are light. Heavier sessions share the remaining window.
 pub const LIGHT_SESSION: usize = 16 << 10;
 /// The largest first message a client sends on a session (`FirstMessageMax`, contract "Sessions").
 pub const FIRST_MESSAGE_MAX: usize = 4096;
@@ -43,8 +39,7 @@ pub const CLOSE_POLICY_VIOLATION: u16 = 1008;
 pub const CODE_UNSUPPORTED: u16 = wire::close_code::UNSUPPORTED_DATA;
 /// The relay's close for a message over its limit (`CodeTooBig`).
 pub const CODE_TOO_BIG: u16 = wire::close_code::MESSAGE_TOO_BIG;
-/// The close of an upgrade refused under memory pressure (`websocket.StatusTryAgainLater`, reason "busy",
-/// `relayserver.go:679-683`).
+/// Memory pressure closes upgrades with `StatusTryAgainLater` and "busy" (`relayserver.go:679-683`).
 pub const CODE_TRY_AGAIN_LATER: u16 = 1013;
 
 /// What `/healthz` reports (`Version`).
@@ -53,8 +48,7 @@ pub const VERSION: &str = "pen-relay/1.0";
 /// `content-type: application/json` and `cache-control: no-store`.
 pub const HEALTHZ_BODY: &str = r#"{"ok":true,"version":"pen-relay/1.0"}"#;
 
-/// The relay's timeouts (`Limits`). A zero field means the default, as in Go; [`Limits::resolved`] is what
-/// `relayserver.New` fills in.
+/// [`Limits::resolved`] substitutes `relayserver.New` defaults for zero timeouts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
     /// An uplink must answer the challenge within it.

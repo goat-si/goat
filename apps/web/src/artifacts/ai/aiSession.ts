@@ -36,14 +36,12 @@ export interface AiStatus {
   readonly callsLeftToday: number;
   readonly callsPerDay: number;
   readonly model: string | null;
-  /** Why no model can answer; null when one can. */
   readonly unavailable: string | null;
 }
 
 export interface AiView {
   /** null until the host answered. */
   readonly status: AiStatus | null;
-  /** The page asked and waits for the person. */
   readonly asking: boolean;
   readonly busy: boolean;
   readonly failed: boolean;
@@ -101,7 +99,6 @@ export class ArtifactAiSession {
     }
   }
 
-  /** Reads the state the bar shows. */
   async refresh(): Promise<void> {
     const reply = await this.post("status");
     if (reply.ok && !this.closed) this.set({ status: reply.value as AiStatus });
@@ -129,7 +126,6 @@ export class ArtifactAiSession {
     for (const resolve of waiting) resolve(allowed);
   }
 
-  /** One call of the frame. */
   call(message: AiMessage): Promise<AiReply> {
     if (this.closed) return Promise.resolve({ ok: false, code: "stale_frame" });
     if (this.waiting >= MAX_WAITING_CALLS) return Promise.resolve({ ok: false, code: "busy" });

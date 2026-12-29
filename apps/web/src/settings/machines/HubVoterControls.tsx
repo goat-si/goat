@@ -1,4 +1,3 @@
-// Fleet voter and standby roster with demote-to-standby and odd-quorum voter selection (#6394).
 import { useState } from "react";
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import {

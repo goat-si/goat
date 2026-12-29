@@ -1,14 +1,8 @@
-// `failed` views for deferred surfaces (deferredSurface.ts) whose chunk did not load. Each says what happened and
-// offers a retry, which fetches the chunk again and shows the surface once it arrives.
 import { useEffect } from "react";
 import { toastManager } from "./components/ui/toast";
 import { webT } from "./i18n/index";
 
-/**
- * For an on-demand dialog or overlay, which holds no place on screen: an error toast that closes with this view.
- * Try again fetches the chunk again; the toast closing any other way (dismissed, timed out) runs `onCancel`, which closes
- * the dialog's owner as its own Cancel would (so a request never stays pending and the next open fetches again).
- */
+/** Dismissal or timeout must cancel the pending dialog request so reopening can retry the load. */
 export function DeferredLoadFailedToast({ retry, onCancel }: { readonly retry: () => void; readonly onCancel?: (() => void) | undefined }) {
   // ratchet-allow react-effect-hooks -- one toast per failed load, closed when this view unmounts (retry or owner close).
   useEffect(() => {
@@ -32,7 +26,6 @@ export function DeferredLoadFailedToast({ retry, onCancel }: { readonly retry: (
   return null;
 }
 
-/** For a surface that holds a place (a panel, a popup's body): the message and the retry in that place. */
 export function DeferredLoadFailedNotice({ retry }: { readonly retry: () => void }) {
   return (
     <div

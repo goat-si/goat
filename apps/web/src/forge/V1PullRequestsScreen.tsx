@@ -1,5 +1,4 @@
 import { useLatestRef } from "../lib/useLatest";
-// Full-screen Pull Requests inbox and split detail reader for GOAT 2's `/pull-requests` route (`mode: "pulls"`).
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Project, PullRequestCheck, PullRequestDetail, PullRequestDetailTab } from "@goat2/contracts-rs";
 import { LayersIcon, PlusIcon } from "../components/solar";
@@ -362,7 +361,6 @@ function ScopedPullRequestsScreen({
       return;
     }
 
-    // All of GitHub: one search across every repository the host's account can see (lane L5).
     const cancelSearch = search.start(seq, targets[0], submittedQuery, filters.involvement, filters.state, PULL_REQUEST_LIST_PAGE_LIMIT);
     if (cancelSearch) return (setPages([]), cancelSearch);
 

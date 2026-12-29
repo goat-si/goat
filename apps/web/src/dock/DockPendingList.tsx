@@ -1,5 +1,4 @@
-// The dock's list of every request a bot waits on (P1-15): the open one is marked, its panel is below the list, and one
-// that arrived meanwhile says New until it is opened. One tab stop; Up, Down, Home and End move through it.
+// One tab stop for all requests. Up, Down, Home and End move between rows.
 import type { KeyboardEvent } from "react";
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { useWebT } from "../i18n/index.ts";
@@ -8,17 +7,13 @@ import { BARE_KINDS, DOCK_QUEUE_TYPE_LABEL_KEYS, dockQueueSummary, QUESTION_KIND
 
 type Translate = ReturnType<typeof useWebT>;
 
-/** "Question · Which region first?" */
 export function dockEntryText(entry: DockQueueEntry, t: Translate): string {
   return [t(DOCK_QUEUE_TYPE_LABEL_KEYS[entry.kind]), goatBotPreviewText(dockQueueSummary(entry))].filter(Boolean).join(" · ");
 }
 
 const HIDDEN = { position: "absolute", width: 1, height: 1, margin: -1, padding: 0, overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap", border: 0 } as const;
 
-/**
- * Says that another request arrived. It stays mounted with no request too: a region that appears with its text is not
- * read. Keyed by the request, so two that read alike are both said and nothing else changes the text.
- */
+// Mount the live region before its text so screen readers announce it. Key by request for identical messages.
 export function DockArrivalRegion({ latest }: { readonly latest: DockQueueEntry | null }) {
   const t = useWebT();
   return (

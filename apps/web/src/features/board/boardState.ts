@@ -1,8 +1,5 @@
-// Thread board store (Cycle 06): one live view per board scope, shared by every component that shows the board (the
-// header entry's badge, the overview). The first subscriber starts the watch (subscribe_board, then the first read,
-// members and plan), the last one ends it after a short grace. A reconnect resumes after the last seq shown; resync,
-// cursor_expired, epoch_mismatch and cursor_ahead start over. Drafts, the hold switch and the plan draft live here
-// too, so closing the board or its popover never loses what the person typed.
+// Share one watch per board so the badge and overview stay in sync. Keep drafts and Hold across closes,
+// resume from the last contiguous sequence and restart on resync or an invalid cursor.
 import { holdThreadPriorityRank } from "@goat2/client/runtime/state/threadListPriority";
 import type { BoardEvent, BoardGoal, BoardMembersResult, BoardMembership, BoardOutcome, BoardUpdate, MachineRef } from "@goat2/contracts-rs";
 import {
@@ -50,11 +47,9 @@ export interface ShownAttention extends AttentionItem {
   readonly held: boolean;
 }
 
-/** A Resolve the person started: which conversations it covers and how it ended. */
 export interface ResolveState {
   /** Conversations (rootEventId) being resolved right now. */
   readonly pending: ReadonlySet<string>;
-  /** The last Resolve that failed: its conversations and the board error code. */
   readonly error: { readonly rootEventIds: readonly string[]; readonly code: string } | null;
 }
 
@@ -82,7 +77,6 @@ const IDLE_PLAN: PlanEditState = { draft: null, saving: false, conflict: false, 
 const IDLE_RESOLVE: ResolveState = { pending: new Set(), error: null };
 /** Attention events re-read by seq per request after a reconnect (BOARD_READ_MAX_LIMIT). */
 const RESOLUTION_RECHECK_BATCH = 200;
-/** A passing failure of that re-read is tried again this many times, this far apart. */
 const RESOLUTION_RECHECK_RETRIES = 2;
 const RESOLUTION_RECHECK_RETRY_MS = 2000;
 /** Refusals that will not pass on a retry (an owning machine without seq reads, or no route to it). */
@@ -167,7 +161,6 @@ export class BoardStore {
     };
   }
 
-  // ---- external store ---------------------------------------------------------------------------------------------
 
   readonly getSnapshot = (): BoardSnapshot => this.snapshot;
 
@@ -209,7 +202,6 @@ export class BoardStore {
     if (shownAttention.length !== this.snapshot.shownAttention.length) this.emit({ shownAttention });
   }
 
-  // ---- lifecycle ----------------------------------------------------------------------------------------------------
 
   private retain(): void {
     this.refs += 1;
@@ -362,11 +354,8 @@ export class BoardStore {
     this.emit({ view: { ...view, status: "ready", error: null } });
   }
 
-  /**
-   * After a reconnect: an item resolved while this view was away is an older event, so the catch-up pages miss it.
-   * Reading every unresolved attention event again by seq, in batches, brings their resolved receipts back. A lost
-   * place starts over; a passing failure is tried again shortly.
-   */
+  /** Resolutions can predate the reconnect cursor.
+   * Reread unresolved events by sequence in batches, retry transient errors and restart on cursor loss. */
   private async recheckResolutions(generation: number, attempt = 0): Promise<void> {
     const view = this.snapshot.view;
     if (!this.v2 || !this.resolvable || view.epoch === null) return;
@@ -408,7 +397,6 @@ export class BoardStore {
     if (this.live) void this.start();
   }
 
-  /** Try a failed load again (the error state's retry button). */
   retry(): void {
     this.resyncs = 0;
     if (this.live) void this.start();
@@ -444,7 +432,6 @@ export class BoardStore {
     if (wasMissing && update.type === "summary") void this.loadFirst(generation);
   }
 
-  // ---- reads --------------------------------------------------------------------------------------------------------
 
   /** The read position the "new" divider pins when the board opens: this device's last seen seq, else the owner's. */
   entrySeq(): number | null {
@@ -455,7 +442,6 @@ export class BoardStore {
     return owner ? owner.lastReadSeq : null;
   }
 
-  /** Remember the newest seq shown as seen (when the board closes). */
   markSeen(): void {
     const seq = this.snapshot.view.lastSeq;
     if (seq > 0) writeSeen(this.options.seenKey ?? this.boardId, seq);
@@ -504,7 +490,6 @@ export class BoardStore {
     return lookup;
   }
 
-  // ---- Quick steer --------------------------------------------------------------------------------------------------
 
   draftFor(memberId: string): SteerDraft {
     return this.snapshot.drafts.get(memberId) ?? EMPTY_DRAFT;
@@ -522,7 +507,6 @@ export class BoardStore {
     if (this.snapshot.held !== held) this.emit({ held });
   }
 
-  /** Why sending to a member is locked right now, or null when it may send. */
   sendLock(member: BoardMembership | undefined): "held" | "offline" | "readOnly" | "inactive" | null {
     const { held, online, view } = this.snapshot;
     if (held) return "held";
@@ -567,7 +551,6 @@ export class BoardStore {
     this.emit({ drafts: new Map(this.snapshot.drafts).set(memberId, draft) });
   }
 
-  // ---- Resolve ------------------------------------------------------------------------------------------------------
 
   /** Why the person cannot resolve items right now, or null when they can. */
   resolveLock(): "unsupported" | "offline" | "readOnly" | null {
@@ -609,7 +592,6 @@ export class BoardStore {
     return failure === null;
   }
 
-  // ---- Plan ---------------------------------------------------------------------------------------------------------
 
   beginPlanEdit(): void {
     if (this.snapshot.plan.draft) return;
@@ -674,7 +656,6 @@ export class BoardStore {
   }
 }
 
-/** Board stores by host client (a new account or environment gets a new client) and board scope. */
 const stores = new WeakMap<object, Map<string, BoardStore>>();
 
 /**

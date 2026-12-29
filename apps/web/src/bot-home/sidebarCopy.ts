@@ -1,5 +1,3 @@
-// Copy for the bot sidebar, Connect Hub, bot inspector (Home | Library) and the return banner (W5 S5a, PRD v3 A1-A4,
-// D3/D4). The text lives in the GOAT 2 web catalogs under botSidebar.*; this module builds the object for one language at call time.
 import { t, useWebLocale, type WebLocale } from "../i18n/index.ts";
 
 function buildBotSidebarCopy(locale: WebLocale) {

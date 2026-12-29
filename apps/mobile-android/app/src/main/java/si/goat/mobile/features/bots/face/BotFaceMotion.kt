@@ -11,6 +11,7 @@ import androidx.compose.runtime.withFrameNanos
 import kotlin.math.ceil
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
+import si.goat.mobile.core.ffi.DirectBotFaceUniFfi
 
 /** What a face shows and whether it may move now. */
 internal data class BotFaceWish(
@@ -39,6 +40,7 @@ internal class BotFaceMotion(
     /** The time base of the frame clock. */
     private val nanoTime: () -> Long = System::nanoTime,
 ) : BotFaceArbiter.Face {
+    internal var restFrameProvider: (rig: String, state: BotFaceState) -> BotFaceFrame? = DirectBotFaceUniFfi::restOrNull
     /** Which turn at moving this is, 0 while the face is still. */
     var turn by mutableIntStateOf(0)
         private set
@@ -70,6 +72,9 @@ internal class BotFaceMotion(
 
     private var lastFrame = NEVER
     private var isResting = false
+    private var quietMs = 0.0
+    var isIdleResting: Boolean = false
+        private set
     private val inputs = Channel<Unit>(Channel.CONFLATED)
     private var isHeld = false
     private var lastTouch = NEVER
@@ -80,6 +85,7 @@ internal class BotFaceMotion(
     fun update(next: BotFaceWish) {
         val last = wish
         if (next == last) return
+        quietMs = 0.0
         // While the face stays failed, a new time is news about the same failure. A new run would have shown in between.
         if (hasShaken && last?.state == BotFaceState.FAILED && next.state == BotFaceState.FAILED) shakenFor = next.failedAtMs ?: shakenFor
         // Without times, work is what separates two failures.
@@ -94,8 +100,24 @@ internal class BotFaceMotion(
             showsLastPicture = false
             input { setState(next.state) }
         }
+        if (isIdleResting) wakeUp()
         ask()
         shown = next.state
+    }
+
+    /** Wakes an idle face that went to rest after 60 seconds without touch or news. */
+    fun wakeUp() {
+        quietMs = 0.0
+        if (!isIdleResting) return
+        val activeEngine = engine ?: return
+        val now = nanoTime()
+        if (lastFrame != NEVER && now > lastFrame) {
+            activeEngine.advance((now - lastFrame).toDouble() / NANOS_PER_MS)
+            lastFrame = now
+        }
+        isIdleResting = false
+        isResting = false
+        inputs.trySend(Unit)
     }
 
     /** The face leaves the screen for good. */
@@ -156,6 +178,8 @@ internal class BotFaceMotion(
         }
         engine = opened
         lastFrame = NEVER
+        quietMs = 0.0
+        isIdleResting = false
         isResting = false
         show(opened.frame())
         turns += 1
@@ -171,7 +195,10 @@ internal class BotFaceMotion(
         }
         engine = null
         isHeld = false
+        isIdleResting = false
+        quietMs = 0.0
         turn = 0
+        inputs.trySend(Unit)
     }
 
     /** A failed face that stops in the middle of a move keeps the picture from the end of it. */
@@ -206,6 +233,7 @@ internal class BotFaceMotion(
     private fun takeTouch(): Boolean {
         val wish = wish ?: return false
         if (!wish.canMove || wish.place == BotFacePlace.STILL || !rule.touch) return false
+        quietMs = 0.0
         if (arbiter.owner !== this) arbiter.claim(this, wish.state, wish.place, wish.sinceMs)
         arbiter.touch(this)
         lastTouch = nanoTime()
@@ -232,8 +260,10 @@ internal class BotFaceMotion(
         // A faster screen asks more often than the face is drawn.
         if (!isResting && lastFrame != NEVER && passed < NANOS_PER_SECOND / rule.fps - FRAME_SLACK_NANOS) return 0
         lastFrame = now
-        val step = engine.step(passed.toDouble() / NANOS_PER_MS)
+        val passedMs = passed.toDouble() / NANOS_PER_MS
+        val step = engine.step(passedMs)
         step.frame?.let(::show)
+        quietMs += passedMs
         isResting = step.nextWakeMs > 0
         val wish = wish
         if (wish?.state == BotFaceState.FAILED) {
@@ -242,11 +272,33 @@ internal class BotFaceMotion(
             if (hasShaken) showsLastPicture = true
             if (isOver && lastTouch == NEVER) ask()
         }
+        if (step.nextWakeMs > 0 && mayRest(wish, engine)) {
+            isIdleResting = true
+            return INDEFINITE_REST_MS
+        }
+        isIdleResting = false
         return ceil(step.nextWakeMs).toLong()
+    }
+
+    /** Between two moves an idle face mostly comes back to its still picture. It stops there, so no move is cut short. */
+    private fun mayRest(wish: BotFaceWish?, activeEngine: BotFaceEngine): Boolean {
+        if (wish?.state != BotFaceState.IDLE || quietMs < IDLE_LIMIT_MS || isHeld || lastTouch != NEVER) return false
+        val rest = restFrameProvider(rig, wish.state) ?: return true
+        return framesEqual(activeEngine.frame(), rest)
     }
 
     /** Waits without a frame until the engine moves again or an input comes. */
     private suspend fun rest(restMs: Long) {
+        if (restMs == INDEFINITE_REST_MS) {
+            val touchLeft = touchLeftMs().coerceAtLeast(0)
+            if (touchLeft < Long.MAX_VALUE) {
+                if (waitForInput(touchLeft)) return
+                endTouchWhenOver()
+                if (engine == null) return
+            }
+            inputs.receive()
+            return
+        }
         val touchLeft = touchLeftMs().coerceAtLeast(0)
         if (touchLeft < restMs) {
             if (waitForInput(touchLeft)) return
@@ -266,6 +318,8 @@ internal class BotFaceMotion(
 
     private inline fun input(call: BotFaceEngine.() -> Unit) {
         val engine = engine ?: return
+        quietMs = 0.0
+        isIdleResting = false
         if (isResting) {
             // The engine has not heard of this rest yet, and time after an input counts as motion.
             val now = nanoTime()
@@ -300,11 +354,24 @@ internal class BotFaceMotion(
         /** No state rests this long between two moves. */
         private const val SETTLED_MS = 120_000.0
 
+        /** An idle face that nobody touched and that has no news rests after this long (iOS #7744 parity). */
+        internal const val IDLE_LIMIT_MS = 60_000.0
+        private const val INDEFINITE_REST_MS = Long.MAX_VALUE
+
         /** The engine counts at most this much motion in one call. */
         private const val LONGEST_STEP_MS = 50.0
 
         /** 5 s, in which every move is over and the head is at rest. */
         private const val SETTLE_STEPS = 100
+
+        private fun framesEqual(a: BotFaceFrame, b: BotFaceFrame): Boolean =
+            a.a == b.a && a.b == b.b && a.c == b.c && a.d == b.d &&
+                a.tx == b.tx && a.ty == b.ty && a.lift == b.lift &&
+                a.opacity.contentEquals(b.opacity) &&
+                a.firstContour.contentEquals(b.firstContour) &&
+                a.contours.contentEquals(b.contours) &&
+                a.points.contentEquals(b.points) &&
+                a.ends.contentEquals(b.ends)
     }
 }
 

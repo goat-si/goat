@@ -1,6 +1,4 @@
-// Settings > Bots (S2e): Memory and isolation, Computers and channels, Visibility and notifications. The memory switch
-// is the bot's own setting (update_bot excludeSharedMemory); machines, channels and notifications are shared by every
-// bot, so these cards summarize them and open their own settings pages.
+// Memory isolation belongs to the bot. Link to the shared settings for machines, channels and notifications.
 import { useState } from "react";
 import type { BotProfile } from "@goat2/contracts-rs";
 import { useClient } from "../../host/HostProvider.tsx";

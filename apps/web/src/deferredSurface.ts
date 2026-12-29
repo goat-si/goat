@@ -1,16 +1,6 @@
-// Deferred surfaces (P4-C entry split): a v1 surface the first frame does not need (Settings screens, Fleet, Inbox, the
-// thread right panel) is its own chunk. Its component renders nothing until the chunk is there, then the surface; a
-// caller needs no Suspense boundary. preload() fetches the chunk ahead of use (preloadDeferredSurfaces after the first
-// frame); a component mounted after the chunk arrived renders the surface in its first render.
-//
-// A failed fetch (offline after the first frame, a deploy that replaced the chunk) is not cached: the next preload or
-// retry fetches again. Without a `failed` component the error is thrown in render, to the screen's error boundary, as a
-// lazy route's would be (Fleet, Inbox and Settings mount only on their own screen); such a surface names its
-// `reloadGuard`, the boundary reloads the page once and records the surface as that reload's owner, and only the surface
-// rendering its component clears it (never its pending view, never content beside it), so a chunk that keeps failing
-// reloads once and then shows the route's error (P14-5 Gap 1). A surface that mounts inside another screen (the right
-// panel, mounted by every thread view even when closed) passes `failed`, which renders in its place with a retry, so a
-// missing chunk never takes the screen around it down.
+// Preloaded surfaces render immediately without Suspense. Failed fetches stay retryable.
+// Embedded panels handle errors in place so a missing chunk can't take down the surrounding screen.
+// Routes delegate to the boundary for one reload. Only a successful render clears the surface's guard.
 import { createElement, useEffect, useState, type ComponentType } from "react";
 import { clearSurfaceReloadGuard, surfaceLoadError } from "./components/RootErrorBoundary.tsx";
 
@@ -24,16 +14,12 @@ export type DeferredSurfaceOptions<P> = {
   readonly pending?: ComponentType<P>;
 } & (
   | {
-      /** Rendered in place of the surface while its chunk failed to load; `retry` fetches it again. */
       readonly failed: ComponentType<P & { readonly retry: () => void }>;
       readonly reloadGuard?: never;
     }
   | {
       readonly failed?: never;
-      /**
-       * Names this surface as the owner of the page reload its failed chunk causes (the route boundary reloads once).
-       * Unique across the app (deferredSurface.test.tsx checks every literal).
-       */
+      /** App-wide unique reload owner, checked by deferredSurface.test.tsx. */
       readonly reloadGuard: string;
     }
 );
@@ -50,8 +36,7 @@ export function deferredSurface<P extends object>(
 ): ComponentType<P> & DeferredSurface {
   let loaded: ComponentType<P> | null = null;
   let pending: Promise<void> | null = null;
-  // Mounted surfaces still waiting for the chunk, or showing `failed`: a later successful preload (a retry, an open, a
-  // prefetch on intent) shows the surface in all of them.
+  // A successful retry updates every mounted instance, including those showing an error.
   const waiting = new Set<() => void>();
   const preload = (): Promise<void> => {
     pending ??= load().then(
@@ -102,7 +87,6 @@ export function deferredSurface<P extends object>(
   return Object.assign(Deferred, { preload });
 }
 
-/** Preload every surface in the background once the page is idle (after the first frame). */
 export function preloadWhenIdle(surfaces: ReadonlyArray<DeferredSurface>): void {
   const run = () => {
     for (const surface of surfaces) {

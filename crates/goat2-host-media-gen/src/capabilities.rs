@@ -1,17 +1,11 @@
-//! Declarative per-model capability profiles for official BYOK media APIs.
-//!
-//! Single source of truth consumed by:
-//! - offline 0ms validation (`validate.rs`),
-//! - provider selection (`service.rs`), and
-//! - `GET /api/media-gen/capabilities` (Web & Mobile UI controls).
+//! BYOK profiles shared by validation, route selection and the capabilities API.
 
 use goat2_contracts::{
     MediaCapabilitiesResponse, MediaKind, MediaModelCapability, MediaOperation, MediaOutputSize,
     MediaRouteKind,
 };
 
-/// Hardcoded allowlist of vault secret names permitted for official BYOK media generation.
-/// Caller input may NEVER name arbitrary secrets.
+/// Only these vault names are allowed. Callers cannot supply arbitrary secret names.
 pub const SECRET_OPENAI_API_KEY: &str = "OPENAI_API_KEY";
 pub const SECRET_GEMINI_API_KEY: &str = "GEMINI_API_KEY";
 pub const SECRET_XAI_API_KEY: &str = "XAI_API_KEY";
@@ -19,7 +13,6 @@ pub const SECRET_VERTEX_ACCESS_TOKEN: &str = "VERTEX_AI_ACCESS_TOKEN";
 pub const SECRET_VERTEX_PROJECT: &str = "VERTEX_AI_PROJECT";
 pub const SECRET_VERTEX_LOCATION: &str = "VERTEX_AI_LOCATION";
 
-/// Static model specification used for offline validation and capability discovery.
 #[derive(Debug, Clone, Copy)]
 pub struct ModelProfile {
     pub provider: &'static str,
@@ -52,7 +45,6 @@ pub struct ModelProfile {
     pub output_sizes: &'static [OutputSizeSpec],
 }
 
-/// One documented output pixel size of a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputSizeSpec {
     pub aspect_ratio: &'static str,
@@ -72,9 +64,8 @@ const IMAGE_RATIOS_WIDE: &[&str] = &["1:1", "4:3", "3:4", "16:9", "9:16", "3:2",
 const VIDEO_RATIOS_STD: &[&str] = &["16:9", "9:16", "1:1", "4:3", "3:4"];
 const VIDEO_RATIOS_GOOGLE: &[&str] = &["16:9", "9:16"];
 
-// OpenAI Images API `size` for GPT Image models: `auto` or one of three named sizes
-// (https://platform.openai.com/docs/api-reference/images/create). Only the ratios of those three
-// named sizes are advertised, so a chosen ratio always maps to a size the API documents.
+// Advertise only ratios that map to a documented OpenAI Images size.
+// https://platform.openai.com/docs/api-reference/images/create
 const OPENAI_IMAGE_RATIOS: &[&str] = &["1:1", "3:2", "2:3"];
 const OPENAI_IMAGE_RES: &[&str] = &["auto", "1024x1024", "1536x1024", "1024x1536"];
 const OPENAI_IMAGE_SIZES: &[OutputSizeSpec] = &[
@@ -115,8 +106,7 @@ const XAI_VIDEO_DURATIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
 const GOOGLE_OMNI_DURATIONS: &[u32] = &[3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 const VEO_DURATIONS: &[u32] = &[4, 6, 8];
 
-/// Canonical registry of official BYOK media generation models (Dec 2026 verified).
-/// OpenAI video (`sora-*` / `/v1/videos`) is permanently sunset and intentionally omitted.
+/// BYOK registry excludes the retired OpenAI video API.
 pub const MODEL_PROFILES: &[ModelProfile] = &[
     ModelProfile {
         provider: "google",
@@ -432,7 +422,6 @@ pub fn default_model_for(provider: &str, kind: MediaKindSpec) -> Option<&'static
         .find(|p| p.provider.eq_ignore_ascii_case(provider) && p.kind == kind)
 }
 
-/// Convert a static model profile into the wire contract capability record.
 pub fn to_wire_capability(profile: &ModelProfile, configured: bool) -> MediaModelCapability {
     let (kind, mut operations) = match profile.kind {
         MediaKindSpec::Image => (MediaKind::Image, vec![MediaOperation::GenerateImage]),

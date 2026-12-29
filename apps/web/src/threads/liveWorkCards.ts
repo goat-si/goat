@@ -1,7 +1,7 @@
 // The sidebar's cards with the native work that runs in the threads this client has open. The host's card counts child
 // threads only, so a thread whose workflow or subagent goes on after its turn would read as done.
 import { liveWorkTasks, type LiveWorkTask } from "@goat2/client/runtime/state/liveWork";
-import { changedCardKeys, publishCardRevision } from "../host/cardRevisions.ts";
+import { changedCardKeys, publishCardRevision } from "@goat2/client/card-sync";
 import type { HostState } from "../host/store.ts";
 import type { ThreadCard } from "../host/wire.ts";
 

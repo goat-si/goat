@@ -1116,5 +1116,12 @@
         <item>Aprobado automáticamente</item>
         <item>Rechazado automáticamente</item>
         <item>Enviado a revisión</item>
+        <item>Este código QR no es una invitación de emparejamiento Pen válida.</item>
+        <item>Este código QR pertenece a otra computadora.</item>
+        <item>Al enlace de emparejamiento le falta una carga Pen QR binaria. Escanea el código QR mostrado en tu computadora.</item>
+        <item>El emparejamiento directo HTTP/HTTPS requiere un código Pen QR de GOAT2 desde tu computadora.</item>
+        <item>Se agotó el tiempo de espera para la confirmación en tu computadora.</item>
+        <item>La computadora devolvió una respuesta de emparejamiento incompleta.</item>
+        <item>GOAT no pudo leer un enlace del portapapeles. Copia el enlace de emparejamiento de nuevo o pégalo manualmente en Avanzado.</item>
     </string-array>
 </resources>

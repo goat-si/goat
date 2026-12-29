@@ -1,16 +1,7 @@
-//! Account rooms (`/v1/account-room/<account>`, `pen/internal/relayserver/accountroom.go`): devices of one account
-//! meet in a room keyed by `(account id, room tag)` and relay opaque encrypted presence frames to each other. A
-//! member proves an entitlement for the account (`checkAccountRoomEntitlement`), then answers a 32-byte challenge
-//! with its Ed25519 signing key, a signature over [`account_room_challenge_message`] and its 32-byte room tag. The
-//! relay caches the latest frame of each publisher key and replays the cache to every joiner.
-//!
-//! - [`serve_account_room`]: the handler (`serveAccountRoom`), from the HTTP checks to the end of the socket.
-//! - [`AccountRooms`]: the registry (`Server.acctRooms`), with [`AccountRooms::kick`] for revocations and
-//!   [`AccountRooms::close`] for shutdown.
-//! - [`AccountRoomHost`] and the handles it returns: what the handler needs from the relay core (P3-A: socket caps
-//!   and queue budgets) and from accounting (P3-C: the account meter and quota), implemented by P3-A's wiring.
-//!
-//! Owner: lane P3-D.
+//! `/v1/account-room/<account>` relays opaque presence frames by account and room tag
+//! (`pen/internal/relayserver/accountroom.go`). Members prove entitlement and answer a 32-byte challenge with an
+//! Ed25519 key, signature over [`account_room_challenge_message`] and 32-byte tag. Joiners receive the latest
+//! cached frame per publisher key.
 
 use crate::route::{self, Route};
 
@@ -29,20 +20,17 @@ pub const ACCOUNT_ROOM_CHALLENGE_PREFIX: &str = "pen-account-room-v1";
 pub const ACCOUNT_ROOM_ANSWER_LEN: usize = 32 + 64 + 32;
 /// The largest presence frame a member may send (`accountRoomMessageMax`); a larger one closes 1009.
 pub const ACCOUNT_ROOM_MESSAGE_MAX: usize = 64 << 10;
-/// The WebSocket read limit (`ws.SetReadLimit(accountRoomMessageMax + 64)`, `accountroom.go:171`): a message past it
-/// is refused by the WebSocket layer with 1009 and reason [`READ_LIMIT_REASON`].
+/// Oversize messages close with 1009 and `READ_LIMIT_REASON` (`accountroom.go:171`).
 pub const ACCOUNT_ROOM_READ_LIMIT: usize = ACCOUNT_ROOM_MESSAGE_MAX + 64;
 /// Members per room (`maxAccountRoomPeers`); one more is refused 4429.
 pub const MAX_ACCOUNT_ROOM_PEERS: usize = 256;
 /// Publisher keys whose latest frame a room caches (`maxAccountRoomSnapshots`).
 pub const MAX_ACCOUNT_ROOM_SNAPSHOTS: usize = 256;
-/// Frames a member's outbound queue holds (`accountRoomPeerQueue`). Strictly larger than
-/// [`MAX_ACCOUNT_ROOM_SNAPSHOTS`], so replaying the whole cache to a joiner never overflows it.
+/// Must exceed [`MAX_ACCOUNT_ROOM_SNAPSHOTS`] so a full cache replay fits.
 pub const ACCOUNT_ROOM_PEER_QUEUE: usize = 512;
 const _: () = assert!(ACCOUNT_ROOM_PEER_QUEUE > MAX_ACCOUNT_ROOM_SNAPSHOTS);
 
-/// The close reason coder/websocket sends with 1009 when a message passes the read limit: its limit counts one byte
-/// more than the one set (`read.go` `SetReadLimit` and `limitReader.Read`), so this names 65601.
+/// coder/websocket counts one extra byte in its 1009 reason (`read.go`, `limitReader.Read`), hence 65601.
 const READ_LIMIT_REASON: &str = "read limited at 65601 bytes";
 
 /// The exact bytes a peer joining an account room signs (`AccountRoomChallengeMessage`, `accountroom.go:33-42`):
@@ -69,8 +57,7 @@ pub fn account_room_challenge_message(
     m
 }
 
-/// The account id of an account-room path (`accountRoomRoute`, `^/v1/account-room/([^/]+)$`), on the decoded path
-/// as [`crate::route::public`] takes it; that shared table is the one source of the rule.
+/// Extract the account ID from a decoded path via [`crate::route::public`] (`accountRoomRoute`).
 pub fn match_route(path: &str) -> Option<&str> {
     match route::public(path) {
         Route::AccountRoom(account_id) => Some(account_id),
@@ -78,9 +65,8 @@ pub fn match_route(path: &str) -> Option<&str> {
     }
 }
 
-/// `ValidAccountID` (`entitlement.go:54-71`): 1 to 128 ASCII characters, the first in `[A-Za-z0-9]`, the rest in
-/// `[A-Za-z0-9._:-]`, and no `..`. P3-C ports the same function for entitlements; the wiring PR keeps one of the
-/// two (this copy is private so the handler does not wait on P3-C).
+/// `ValidAccountID` (`entitlement.go:54-71`) allows 1–128 ASCII alphanumerics plus `._:-` after the first
+/// character and forbids `..`.
 fn valid_account_id(id: &str) -> bool {
     let b = id.as_bytes();
     if b.is_empty() || b.len() > 128 || !b[0].is_ascii_alphanumeric() || id.contains("..") {

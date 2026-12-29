@@ -3,9 +3,6 @@ import SwiftUI
 /// Form sheet (0.75 detent) for toggling PR labels (`GoatRoute.pullRequestLabels`).
 public struct PullRequestLabelsView: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
@@ -69,15 +66,15 @@ public struct PullRequestLabelsView: View {
             contentBody
         }
         .background(palette.sheet.color.ignoresSafeArea())
-        .navigationTitle(localized("Labels"))
+        .navigationTitle(locale.sourceText("Labels"))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .searchable(text: $query, prompt: localized("Search labels"))
+        .searchable(text: $query, prompt: locale.sourceText("Search labels"))
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 1) {
-                    Text(localized("Labels"))
+                    Text(locale.sourceText("Labels"))
                         .font(GoatTokens.Typography.rowTitle)
                         .foregroundStyle(palette.foreground.color)
                     Text(PullRequestNumberFormatting.targetSubtitle(number: target.number, repository: target.repository))
@@ -93,7 +90,7 @@ public struct PullRequestLabelsView: View {
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(palette.icon.color)
                 }
-                .accessibilityLabel(localized("Close labels"))
+                .accessibilityLabel(locale.sourceText("Close labels"))
             }
         }
         .presentationDetents([.fraction(0.75), .large])
@@ -107,7 +104,7 @@ public struct PullRequestLabelsView: View {
     @ViewBuilder
     private var contentBody: some View {
         if isLoading && candidates.isEmpty {
-            GoatLoadingSkeletonView(label: localized("Loading labels…"), rowCount: 4)
+            GoatLoadingSkeletonView(label: locale.sourceText("Loading labels…"), rowCount: 4)
         } else if let loadError, candidates.isEmpty {
             GoatErrorStateView(
                 title: GoatL10n.sourceText("Couldn't load labels"),
@@ -132,11 +129,11 @@ public struct PullRequestLabelsView: View {
                         GoatEmptyStateView(
                             symbolName: "tag",
                             title: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                ? localized("No labels available")
-                                : localized("No matching labels"),
+                                ? locale.sourceText("No labels available")
+                                : locale.sourceText("No matching labels"),
                             subtitle: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                ? localized("This repository has no labels yet.")
-                                : localized("Try a different search term.")
+                                ? locale.sourceText("This repository has no labels yet.")
+                                : locale.sourceText("Try a different search term.")
                         )
                     } else {
                         VStack(spacing: 0) {
@@ -153,7 +150,7 @@ public struct PullRequestLabelsView: View {
                     }
 
                     if isTruncated {
-                        Text(localized("More labels exist on the provider than were returned."))
+                        Text(locale.sourceText("More labels exist on the provider than were returned."))
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
@@ -203,7 +200,7 @@ public struct PullRequestLabelsView: View {
         }
         .buttonStyle(.plain)
         .disabled(!isAllowed || pendingToggle != nil)
-        .accessibilityLabel(isSelected ? localized("\(item.name), selected") : localized("\(item.name), not selected"))
+        .accessibilityLabel(isSelected ? locale.sourceText("\(item.name), selected") : locale.sourceText("\(item.name), not selected"))
     }
 
     private func load() async {
@@ -298,9 +295,6 @@ public struct PullRequestLabelsView: View {
 /// Non-ScrollView labels sheet content for `ImageRenderer` headless snapshots.
 public struct PullRequestLabelsContentView: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     public let number: Int
     public let repository: String
@@ -322,7 +316,7 @@ public struct PullRequestLabelsContentView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(localized("Labels")).font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
+                Text(locale.sourceText("Labels")).font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
                 Text(PullRequestNumberFormatting.targetSubtitle(number: number, repository: repository)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
             }
             if let readOnlyReason, !readOnlyReason.isEmpty {

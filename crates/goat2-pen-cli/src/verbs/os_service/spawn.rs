@@ -1,12 +1,5 @@
-//! The detached daemon (pen/internal/cli/up.go startDetached and spawnDetached, proc_unix.go and proc_windows.go
-//! startDetachedCmd). `up` starts `up --spawn-daemon`, which starts `up --foreground` in a process group of its own (on
-//! Windows without a console, in a new process group and out of the caller's job when the job allows it), prints its pid
-//! and exits, so the daemon is nobody's child and a kill of `up`'s process tree does not reach it.
-//!
-//! The ready pipe goes down as the children's stdin with `<PREFIX>READY_FD=0` (Go passes it as fd 3 or an inherited
-//! handle): std hands a stdin to a child on every OS without an unsafe hook, and the daemon takes its own copy of
-//! stdin to write `ready` (crate::verbs::up::ready_file). A detached Unix child gets a new process group rather than
-//! Go's new session (std has no safe setsid; the group keeps a terminal's Ctrl-C and hangup away from it).
+//! The intermediate `up --spawn-daemon` prints the daemon PID and exits without waiting.
+//! Pass the ready pipe as stdin (`<PREFIX>READY_FD=0`) and start a new process group.
 
 use std::fs::File;
 use std::io::{BufRead as _, BufReader, Write};
@@ -31,7 +24,6 @@ pub(super) fn open_log(home: &Home) -> Result<File, String> {
     o.open(home.path("daemon.log")).map_err(|e| e.to_string())
 }
 
-/// A detached child: its own process group, and on Windows no console, a new process group and out of the job.
 fn detach(cmd: &mut Command) {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(cmd, 0);
@@ -41,8 +33,7 @@ fn detach(cmd: &mut Command) {
     cmd.no_console_window();
 }
 
-/// Starts `cmd` detached; on Windows a job that forbids breakaway (an sshd session) gets the start without it, and the
-/// daemon then ends with the session (Go's retry on ERROR_ACCESS_DENIED).
+/// If a Windows job denies breakaway, retry inside it. The daemon then ends with the session.
 fn spawn_detached_child(cmd: &mut Command) -> std::io::Result<std::process::Child> {
     detach(cmd);
     let first = spawn_locked(|| cmd.spawn());
@@ -118,8 +109,6 @@ pub(in crate::verbs) fn start_detached(
     }
 }
 
-/// `spawnDetached`: `up --spawn-daemon`. Starts `up --foreground` detached with the inherited ready pipe, prints the
-/// daemon's pid and returns without waiting for it.
 pub(in crate::verbs) fn spawn_detached(
     home: &Home,
     ready: Option<File>,
@@ -145,7 +134,6 @@ pub(in crate::verbs) fn spawn_detached(
         .no_console_window();
     let child = spawn_detached_child(&mut cmd).map_err(|e| e.to_string())?;
     let _ = writeln!(stdout, "{}", child.id());
-    // never waited for: this process exits now and the daemon goes on without a parent
     drop(child);
     Ok(())
 }

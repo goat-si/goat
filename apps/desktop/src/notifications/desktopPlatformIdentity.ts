@@ -1,15 +1,11 @@
 import type { DesktopBuildChannel, DesktopChannelIdentity } from "../app/desktopChannel.ts";
 
-/** Channel-scoped Windows AppUserModelID (distinct for Stable, Nightly, and Dev). */
 export function desktopAppUserModelId(identity: DesktopChannelIdentity): string {
   return identity.bundleId;
 }
 
-/**
- * The COM class Windows starts when a notification is clicked. Fixed per channel: without one Electron makes up a new
- * CLSID whenever the installer has rewritten the shortcut, leaving one more registry key behind after every update.
- * Never change these: installed shortcuts and the uninstaller (scripts/release/windows-nsis-script.ts) name them.
- */
+// Keep these CLSIDs stable across updates. Electron otherwise leaves new registry keys when
+// setup rewrites the shortcut. Installed shortcuts and the uninstaller also reference these IDs.
 const TOAST_ACTIVATOR_CLSIDS: Readonly<Record<DesktopBuildChannel, string>> = {
   stable: "{1C39C503-5DCF-432B-96FA-E30814A4D861}",
   nightly: "{267201C2-172D-4AF8-93B2-BE1EFF2102E9}",
@@ -20,10 +16,7 @@ export function desktopToastActivatorClsid(identity: DesktopChannelIdentity): st
   return TOAST_ACTIVATOR_CLSIDS[identity.channel];
 }
 
-/**
- * Sets Electron's process-wide Windows AppUserModelID and toast activator CLSID before `app.whenReady()`.
- * Safe no-op on non-Windows platforms.
- */
+// Set the process identity before app.whenReady().
 export function applyWindowsAppUserModelId(deps: {
   readonly platform: NodeJS.Platform;
   readonly identity: DesktopChannelIdentity;
@@ -37,10 +30,7 @@ export function applyWindowsAppUserModelId(deps: {
   return aumid;
 }
 
-/**
- * On Linux, constructing an Electron `Tray` without a graphical display (`DISPLAY` or
- * `WAYLAND_DISPLAY`) can fail or crash startup on headless environments.
- */
+// Constructing a Linux tray without a display can crash startup.
 export function canInstallDesktopTray(
   platform: NodeJS.Platform,
   env: Readonly<Record<string, string | undefined>>,
@@ -49,7 +39,6 @@ export function canInstallDesktopTray(
   return Boolean(env.DISPLAY?.trim() || env.WAYLAND_DISPLAY?.trim());
 }
 
-/** Installs the system tray only when supported and catches platform tray errors safely. */
 export function safeInstallDesktopTray<T>(
   platform: NodeJS.Platform,
   env: Readonly<Record<string, string | undefined>>,

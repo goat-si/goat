@@ -79,9 +79,7 @@ impl CuaAppEngine {
         self.refuse_window_yield(Some(target_window_id))?;
         self.approved(inner, ctx, &app).await?;
         self.activity_handle().touch_session(&ctx.thread);
-        // Promote the admitted target window before driver dispatch (matching `input`) so live
-        // preview cards immediately follow window switches even while the driver call is pending
-        // or if it later returns an error.
+        // Switch live preview before dispatch, even if the call later fails.
         if target_window_id > 0
             && let Ok(pid32) = u32::try_from(target_pid)
         {
@@ -111,11 +109,9 @@ impl CuaAppEngine {
             ));
         let mut foreground_granted = if wants_foreground || active_foreground_lease {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
-            // Explicit (non-full-access) foreground approval is relinquished for the rest of the
-            // run when `end_foreground` is called. In a FullAccess run, whoever started it (owner
-            // 2026-12-26), `end_foreground` releases the active foreground lease/focus hold without
-            // stripping the run's ability to re-enter foreground on a later `bring_to_front`, while
-            // still respecting explicit user decline (`foreground_denied`), pause, stop, and plan mode.
+            // `end_foreground` retires explicit approval for this run. FullAccess releases focus
+            // and the lease but can reenter via `bring_to_front` regardless of initiator.
+            // Decline, pause, stop and Plan mode still apply.
             let explicit_foreground = !inner.foreground_ended.contains(&run_key)
                 && self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await;
             if explicit_foreground {
@@ -629,13 +625,9 @@ impl CuaAppEngine {
         } else if grouped || hit_close {
             result = without_unproven_close(tool, result);
         }
-        // Issue #4436: when background `type_text` reports `keys_sent: false` with `not_editable`
-        // or `window_not_key`/`focused_window_mismatch` as `Partial`/`SuspectedNoop` (e.g. an
-        // Electron `AXWebArea` `AXTextArea` where AX focus did not take), verify via readback that
-        // nothing changed and return a clean Tier 2 refusal (`effectStarted: false`,
-        // `nothingSent: true`, `nextCall: "await app.setValue(ref, text)"`) instead of false
-        // `unknown_outcome (mayHaveLanded: true)`. Any detected change or readback failure stays
-        // fail-closed.
+        // A failed background focus can look like a partial write. Report a Tier 2 refusal and
+        // suggest `setValue` only with explicit `keys_sent: false` and an unchanged readback.
+        // Any change or failed read remains uncertain.
         let type_text_refusal_code = if tool == "type_text"
             && ambiguous_error.is_none()
             && !wants_foreground
@@ -654,9 +646,7 @@ impl CuaAppEngine {
         } else {
             None
         };
-        // The post-action whole-tree read the refusal check below made, kept so the
-        // `SuspectedNoop` tree confirmation reuses it: a second full read of the same window adds
-        // one more `get_window_state` wait to every refused background `type_text`.
+        // Reuse the refusal readback for `SuspectedNoop` to avoid a second full window read.
         let mut readback_envelope: Option<Value> = None;
         if let Some(raw_code) = type_text_refusal_code
             && !hit_close

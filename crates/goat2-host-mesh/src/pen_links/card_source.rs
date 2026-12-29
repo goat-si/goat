@@ -17,6 +17,8 @@ pub struct PenCardConn {
     path: Option<PathWatch>,
     /// A direct candidate's verified hello, used when it is committed.
     candidate_hello: Option<PeerHello>,
+    /// True when closed for a planned replay (refill/opened) so Drop skips disconnect flash.
+    replacing: bool,
 }
 
 impl Drop for PenCardConn {
@@ -24,7 +26,8 @@ impl Drop for PenCardConn {
         if let Some(task) = self.path_task.take() {
             task.abort();
         }
-        if let Some(conn_gen) = self.conn_gen
+        if !self.replacing
+            && let Some(conn_gen) = self.conn_gen
             && let Some(links) = self.pen_links.upgrade()
         {
             links.on_link_disconnected(&self.pen_node_id, self.link_gen, conn_gen);
@@ -53,6 +56,10 @@ impl CardConn for PenCardConn {
             PenPath::Relay(Some(url)) => Some(url.clone()),
             _ => None,
         }
+    }
+
+    fn mark_replacing(&mut self) {
+        self.replacing = true;
     }
 }
 
@@ -164,6 +171,7 @@ impl CardSource for PenCardSource {
                     path_task,
                     path: watch,
                     candidate_hello: None,
+                    replacing: false,
                 })
             }
             Err(HelloError::Identity) => {
@@ -239,6 +247,7 @@ impl CardSource for PenCardSource {
                 path_task: None,
                 path: Some(path),
                 candidate_hello: Some(hello),
+                replacing: false,
             })
         }
     }
@@ -286,6 +295,7 @@ impl CardSource for PenCardSource {
                 path_task: None,
                 path: Some(path),
                 candidate_hello: Some(hello),
+                replacing: false,
             })
         }
     }
@@ -315,6 +325,16 @@ impl CardSource for PenCardSource {
         candidate.conn_gen = Some(conn_gen);
         links.retire_mux_conn(&self.target.node_id);
         true
+    }
+
+    fn on_open_failed(&self, _error: &LinkError, was_replacing: bool) {
+        if let Some(links) = self.pen_links.upgrade() {
+            if was_replacing {
+                links.on_replacing_open_failed(&self.target.node_id, &self.device, self.link_gen);
+            } else {
+                links.on_card_unreachable(&self.target.node_id, &self.device, self.link_gen);
+            }
+        }
     }
 }
 

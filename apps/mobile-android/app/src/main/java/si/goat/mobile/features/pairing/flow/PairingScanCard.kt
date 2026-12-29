@@ -31,15 +31,20 @@ import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -102,25 +107,52 @@ fun PairingScanCard(
 ) {
     val tr = appCopy()
     val colors = GoatTheme.colors
+    val lifecycleOwner = LocalLifecycleOwner.current
     var torchOn by remember { mutableStateOf(false) }
     var cameraRuntimeUnavailable by remember(cameraAvailable, frameDecoder) { mutableStateOf(false) }
 
-    LaunchedEffect(cameraActive) { if (!cameraActive) torchOn = false }
+    LaunchedEffect(cameraActive) {
+        if (!cameraActive) {
+            torchOn = false
+            cameraRuntimeUnavailable = false
+        }
+    }
+
+    // Recover automatically when returning to the foreground after another app/call released the camera.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && cameraRuntimeUnavailable) {
+                cameraRuntimeUnavailable = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val effectiveTorchOn = torchOn && cameraActive
-    val effectiveCameraAvailable = cameraAvailable && frameDecoder != null && !cameraRuntimeUnavailable
+    val hardwareCameraAvailable = cameraAvailable && frameDecoder != null
+    val effectiveCameraAvailable = hardwareCameraAvailable && !cameraRuntimeUnavailable
     val pasteLabel = if (pasting) tr("Reading clipboard…") else tr("Paste pairing link")
 
     if (!effectiveCameraAvailable) {
+        val canRetryCamera = hardwareCameraAvailable && cameraRuntimeUnavailable
         CameraFallbackStatusCard(
             icon = Icons.Rounded.QrCodeScanner,
             title = tr("Camera unavailable on this device"),
             body = tr("Paste a pairing link copied from GOAT Desktop, or enter it manually below."),
             showOpenSettings = false,
-            pastePrimary = true,
+            pastePrimary = !canRetryCamera,
             pasteLabel = pasteLabel,
             disabled = disabled,
             pasting = pasting,
+            onRetryCamera = if (canRetryCamera) {
+                {
+                    cameraRuntimeUnavailable = false
+                    if (!cameraActive) onScanPress()
+                }
+            } else {
+                null
+            },
             onOpenSettings = onOpenSettings,
             onPasteLink = onPasteLink,
             onEnterManual = onEnterManual,
@@ -252,6 +284,7 @@ private fun CameraFallbackStatusCard(
     pasteLabel: String,
     disabled: Boolean,
     pasting: Boolean,
+    onRetryCamera: (() -> Unit)? = null,
     onOpenSettings: () -> Unit,
     onPasteLink: () -> Unit,
     onEnterManual: () -> Unit,
@@ -273,6 +306,15 @@ private fun CameraFallbackStatusCard(
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (onRetryCamera != null) {
+                PairingPill(
+                    label = stringResource(R.string.action_try_again),
+                    icon = Icons.Rounded.Refresh,
+                    tone = PairingPillTone.Primary,
+                    enabled = !disabled,
+                    onClick = onRetryCamera,
+                )
+            }
             if (showOpenSettings) PairingPill(label = stringResource(R.string.a8_composer_open_settings), icon = Icons.Rounded.Settings, tone = PairingPillTone.Primary, onClick = onOpenSettings)
             PairingPill(label = pasteLabel, icon = Icons.Rounded.ContentPaste, tone = if (pastePrimary) PairingPillTone.Primary else PairingPillTone.Secondary, enabled = !disabled && !pasting, onClick = onPasteLink)
             PairingPill(label = tr("Enter link manually"), icon = Icons.Rounded.Keyboard, tone = PairingPillTone.Secondary, enabled = !disabled, onClick = onEnterManual)

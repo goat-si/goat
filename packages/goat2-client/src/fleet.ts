@@ -1,31 +1,16 @@
 // Parity-Pair: crates/goat2-client-core/src/fleet_projector.rs
-// Platform-neutral fleet summary/delta reducer and machine-visibility selection helpers.
-// Consumed by Mobile runtime (fleetFeed.ts, fleetInterest.ts) and ready for any GOAT 2 client.
 import type { FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
 import { sameThreadCounters, threadCountersOf } from "./fleetCounters.ts";
 import { fleetLiveHeadsOf } from "./fleetLiveHeads.ts";
 import { fleetMachineState } from "./fleetMachineState.ts";
 
-/** A host with the summary feed answers at once; past this a client falls back to the whole-fleet feed. */
 export const FLEET_SUMMARY_FIRST_FRAME_MS = 5_000;
 
-/** Remote machines held "visible" when none of them has work (pen_links.rs DEFAULT_MAX_ACTIVE_LINKS). */
 export const VISIBLE_IDLE_MACHINES = 8;
 
-/** Upper bound on visible holds, one ref-counted hold each; the host admits links by its own budget. */
 export const VISIBLE_MACHINES_MAX = 128;
 
-/**
- * Projects a compact `FleetMachineSummary` into the `FleetMachine` shape read by fleet consumers.
- * The host's `running`/`waiting` counts become `work` so busy machines rank first in
- * `visibleFleetMachines` and phone rows show them; with neither count nor counters on the wire `work` stays omitted,
- * never a fabricated measured 0. The host sends both counts or neither (feeds_fleet.rs `project_fleet_summary`); a lone
- * count from another producer reads its missing partner as 0. The summary carries only an agent count, so `work.agents`
- * holds no rows. The host's authoritative `ThreadCounters` (#4495, `summary.counters`) ride along as `work.counters`
- * when valid, and their running/attention are the work's counts, so the client's counter reducer orders the host's
- * updates by `(storeEpoch, counterSeq)`. The machine's live heads (#4502, `summary.liveHeads`) ride along when well
- * formed, so a client lists a busy peer's running and needs-you threads with no card link open.
- */
+/** Omits `work` when neither counts nor counters arrive on the wire (never fabricates 0). */
 export function fleetMachineOfSummary(summary: FleetMachineSummary): FleetMachine {
   const counters = threadCountersOf(summary);
   const liveHeads = fleetLiveHeadsOf(summary);
@@ -37,9 +22,7 @@ export function fleetMachineOfSummary(summary: FleetMachineSummary): FleetMachin
       ...(summary.path !== undefined ? { path: summary.path } : {}),
       ...(summary.lastSeenAt !== undefined ? { lastSeenAt: summary.lastSeenAt } : {}),
       ...(summary.version !== undefined ? { version: summary.version } : {}),
-      // Switched Off here (#4778) reads as switched off from the first summary frame, before the full fleet sync.
       ...(summary.enabled !== undefined ? { enabled: summary.enabled } : {}),
-      // Hidden on this hub (#4438): the phone keeps only the summary feed, so it must learn it here.
       ...(summary.hidden !== undefined ? { hidden: summary.hidden } : {}),
     },
     ...(summary.cached === true ? { cached: true } : {}),
@@ -57,29 +40,18 @@ export function fleetMachineOfSummary(summary: FleetMachineSummary): FleetMachin
   };
 }
 
-/**
- * Mutable backing store for the fleet summary/delta subscription reducer.
- * `byNode` holds the wire summaries; `machineByNode` and `machines` cache their projection, so a delta projects only
- * the machines it names and every other machine keeps its `FleetMachine` object. The reducer owns these fields:
- * a caller reads them and never writes them.
- */
 export interface FleetSummaryState {
   homeNodeId: string | null;
   readonly byNode: Map<string, FleetMachineSummary>;
-  /** The projected `FleetMachine` of each summary in `byNode`, by `machine.nodeId`. */
   readonly machineByNode: Map<string, FleetMachine>;
-  /** The keys of `byNode`, sorted in code-unit order. */
   nodeIds: ReadonlyArray<string>;
-  /** The projected fleet in `nodeIds` order: the list last published. */
   machines: ReadonlyArray<FleetMachine>;
 }
 
-/** Creates an empty fleet summary/delta reducer state. */
 export function createFleetSummaryState(): FleetSummaryState {
   return { homeNodeId: null, byNode: new Map(), machineByNode: new Map(), nodeIds: [], machines: [] };
 }
 
-/** Frames consumed by `applyFleetSummaryFrame`. */
 export type FleetSummaryFrame =
   | { readonly type: "fleet_summary"; readonly machines: ReadonlyArray<FleetMachineSummary>; readonly homeNodeId?: string }
   | {
@@ -89,16 +61,13 @@ export type FleetSummaryFrame =
       readonly removed?: ReadonlyArray<string> | undefined;
     };
 
-/** Result of applying a `fleet_summary` or `fleet_delta` frame. */
 export interface FleetSummaryTransition {
   readonly homeNodeId: string | null;
-  /** True only for `fleet_summary` (never for `fleet_delta`): marks the summary feed as answered. */
+  /** True only for `fleet_summary` (marks the summary feed as answered). */
   readonly answered: boolean;
-  /** Current fleet sorted by `machine.nodeId` in code-unit order, matching the host's list. */
   readonly machines: ReadonlyArray<FleetMachine>;
 }
 
-/** Sorts the node ids once and lists their cached machines in that order. */
 function publishSortedFleet(state: FleetSummaryState): ReadonlyArray<FleetMachine> {
   const nodeIds = [...state.machineByNode.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const machines: FleetMachine[] = [];
@@ -111,10 +80,6 @@ function publishSortedFleet(state: FleetSummaryState): ReadonlyArray<FleetMachin
   return machines;
 }
 
-/**
- * Lists the fleet after a delta that added no machine: the order is the one already sorted, so the prior list is
- * walked once, a removed machine is dropped and a machine not named by the delta keeps its object.
- */
 function publishSameOrderFleet(state: FleetSummaryState, removedAny: boolean): ReadonlyArray<FleetMachine> {
   const nodeIds: string[] = [];
   const machines: FleetMachine[] = [];
@@ -129,15 +94,7 @@ function publishSameOrderFleet(state: FleetSummaryState, removedAny: boolean): R
   return machines;
 }
 
-/**
- * Applies a `fleet_summary` or `fleet_delta` frame to `state`, preserving exact wire semantics:
- * - `fleet_summary`: replaces the map, marks `answered: true`, and publishes the sorted list.
- * - `fleet_delta`: applies `updated` before `removed`, keeps `answered: false`, and always publishes
- *   (even when both arrays are empty or omitted). Only the machines in `updated` are projected again: every other
- *   machine is the same `FleetMachine` object as in the list published before, and the list is sorted again only
- *   when the delta added a machine.
- * - Any other frame returns `null`.
- */
+/** Applies `fleet_summary` or `fleet_delta` (`updated` before `removed`), reusing unchanged machine objects. */
 export function applyFleetSummaryFrame(
   state: FleetSummaryState,
   frame: FleetSummaryFrame | { readonly type: string },
@@ -150,7 +107,6 @@ export function applyFleetSummaryFrame(
     for (const machine of summaryFrame.machines) {
       state.byNode.set(machine.machine.nodeId, machine);
     }
-    // Projected from the map, so a node id listed twice is projected once (its last summary).
     for (const [nodeId, machine] of state.byNode) {
       state.machineByNode.set(nodeId, fleetMachineOfSummary(machine));
     }
@@ -180,7 +136,6 @@ export function applyFleetSummaryFrame(
   return null;
 }
 
-/** A machine with running or waiting work: the host's work counts, or its sample's admission (running + waiting). */
 export function fleetMachineBusy(machine: FleetMachine): boolean {
   const work = machine.work;
   if (work !== undefined && work.running + work.attention > 0) return true;
@@ -188,10 +143,6 @@ export function fleetMachineBusy(machine: FleetMachine): boolean {
   return admission !== undefined && admission.running + admission.waiting > 0;
 }
 
-/**
- * Selects the remote machines held "visible" so the host relays their cards: machines with work come first
- * (up to `VISIBLE_MACHINES_MAX`), then idle ones in fleet order fill up to `VISIBLE_IDLE_MACHINES`.
- */
 export function visibleFleetMachines(
   machines: ReadonlyArray<FleetMachine>,
   localNodeId: string,
@@ -206,13 +157,7 @@ export function visibleFleetMachines(
   return [...busy, ...idle].slice(0, count);
 }
 
-/**
- * Compares the visible fleet membership, online state (switched off here included, `fleetMachineState`), hidden, work/busy
- * counts, `ThreadCounters` and live heads (by their
- * `contentHash`) of two machine lists so reading-only updates (CPU, `lastSeenAt`) do not trigger unnecessary
- * republishes. A counter-order change with the same counts still compares changed: dropping it would let a later stale
- * frame look newer; a head's status flip with unchanged totals compares changed too.
- */
+/** Ignores telemetry-only fields (CPU, lastSeenAt) while still surfacing counter-order or live-head changes. */
 export function sameFleetMembers(
   a: ReadonlyArray<FleetMachine>,
   b: ReadonlyArray<FleetMachine>,

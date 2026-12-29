@@ -1,5 +1,4 @@
-//! Core wire data types for the phone automation protocol: observations, element refs,
-//! action effects, receipts, execution journals, live input events, and clipboard scoping.
+//! Phone wire types for observations, input, receipts, journals and clipboard access.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -56,17 +55,14 @@ pub enum ClipboardCapabilityScope {
 }
 
 impl ClipboardCapabilityScope {
-    /// Returns `true` when clipboard read operations are explicitly permitted.
     pub const fn allows_read(self) -> bool {
         matches!(self, Self::ReadOnly | Self::ReadWrite)
     }
 
-    /// Returns `true` when clipboard write operations are explicitly permitted.
     pub const fn allows_write(self) -> bool {
         matches!(self, Self::WriteOnly | Self::ReadWrite)
     }
 
-    /// Returns `true` when `action` is permitted by this scope.
     pub const fn allows(self, action: ClipboardAction) -> bool {
         match action {
             ClipboardAction::Read => self.allows_read(),
@@ -104,7 +100,6 @@ impl SnapshotId {
         Ok(Self(id))
     }
 
-    /// Returns the raw snapshot identifier string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -163,7 +158,6 @@ impl BoundingBox {
         self.width.max(0.0) * self.height.max(0.0)
     }
 
-    /// Returns the center coordinate `(cx, cy)`.
     pub fn center(&self) -> (f64, f64) {
         (self.x + self.width / 2.0, self.y + self.height / 2.0)
     }
@@ -212,8 +206,7 @@ pub struct Observation {
 }
 
 impl Observation {
-    /// Clears the `value` of every `is_secure` element (password and passcode fields), so a
-    /// typed secret never leaves the device boundary through an observation.
+    /// Clear secure element values before observations leave the device boundary.
     pub fn redact_secure_values(&mut self) {
         for el in self.elements.iter_mut().filter(|el| el.is_secure) {
             el.value = None;
@@ -221,11 +214,9 @@ impl Observation {
     }
 }
 
-/// Clears `value` on every `isSecure` element of an observation-shaped JSON `detail`
-/// (`{"elements": [...]}`), the wire form the sidecar and the in-process engine both return.
-/// Elements without a boolean `isSecure` are left alone; a non-array `elements` is replaced by an
-/// empty array and marked `elementsMalformed: true`, so a reader can tell it from a screen that
-/// really shows nothing (a wait never treats it as proof that text is gone).
+/// Clear values marked `isSecure: true` in either engine's wire detail. Leave non-boolean flags
+/// alone. Replace non-array `elements` with an empty list and set `elementsMalformed: true` so
+/// waits cannot infer absence.
 pub fn redact_secure_element_values(detail: &mut serde_json::Value) {
     let Some(obj) = detail.as_object_mut() else {
         return;
@@ -273,7 +264,6 @@ pub struct ObserveCapture {
     pub screenshot_png: Option<Vec<u8>>,
 }
 
-/// 3-state honesty contract for every device action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionEffect {

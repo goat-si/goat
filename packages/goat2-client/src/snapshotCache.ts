@@ -1,6 +1,3 @@
-// The published host snapshot's card draft, card watcher clock and local cache (web HostClient snapshot.ts / cache.ts),
-// shared by every client. Pure: timers, the clock, idle callbacks and storage come in through ports, so the platform
-// decides between localStorage, requestIdleCallback and pagehide (Web) or its own store and app state (phone).
 import type { FoldedTurnDigest, ThreadCard } from "@goat2/contracts-rs";
 import { selectCachedCards, selectCachedThreads } from "./cardCache.ts";
 import { isEndedCardStatus, sameCardValue } from "./cardSync.ts";
@@ -11,22 +8,15 @@ import { utf8ByteLength } from "./utf8.ts";
 
 export { utf8ByteLength };
 
-/** Trailing debounce window for synchronous cache writes (avoids main-thread stalls on reconnect bursts). */
 export const SNAPSHOT_CACHE_DEBOUNCE_MS = 2_000;
-/** How long a debounced write may wait for an idle moment before it runs anyway. */
 export const SNAPSHOT_CACHE_IDLE_TIMEOUT_MS = 1_000;
-/** How often a lazy save is written while requests keep coming (a steady card feed asks on every push). */
 export const SNAPSHOT_CACHE_LAZY_MS = 120_000;
-/** Maximum cards cached (waiting, running, pinned, bot, then the most recently updated ones; cardCache.ts). */
 export const CACHE_CARDS_MAX = 200;
-/** Maximum thread transcripts cached (never serializes up to 200 watched threads). */
 export const CACHE_THREADS_MAX = 2;
-/** Hard UTF-8 byte ceiling for the serialized snapshot cache payload (avoids multi-MB sync localStorage writes). */
 export const SNAPSHOT_CACHE_MAX_BYTES = 256 * 1024;
-/** Individual lines larger than this (e.g. heavy tool output / inline blob) are excluded from the cached suffix. */
 const SNAPSHOT_CACHE_MAX_LINE_BYTES = 32 * 1024;
 
-/** Compact fingerprint of serialized JSON text for dirty-skip without retaining the full payload string in memory. */
+// Compact fingerprint for dirty-skip without retaining the full serialized payload in memory.
 function digestCacheText(text: string): string {
   let h1 = 0x811c9dc5;
   let h2 = 5381;
@@ -43,7 +33,6 @@ function digestCacheText(text: string): string {
   return `${text.length}:${h1.toString(36)}:${h2.toString(36)}:${h3.toString(36)}`;
 }
 
-/** An idle-time scheduler (Web: requestIdleCallback). `request` returns null when the platform has none right now. */
 export interface IdlePort<Handle = unknown> {
   readonly request: (run: () => void, timeoutMs: number) => Handle | null;
   readonly cancel: (handle: Handle) => void;
@@ -51,35 +40,23 @@ export interface IdlePort<Handle = unknown> {
 
 export interface SnapshotCacheStoreOptions<TimerHandle, IdleHandle> {
   readonly key: string;
-  /** 0 or less writes each save at once. */
   readonly debounceMs: number;
-  /** Looked up on every access: a platform whose store is missing or blocked throws here, and the cache shrugs. */
   readonly storage: () => StoragePort;
   readonly timers: TimerPort<TimerHandle>;
   readonly idle?: IdlePort<IdleHandle>;
-  /** Registers `flush` to run before the page or app goes away (Web: pagehide). Asked on each deferred save until it
-   * returns true. */
   readonly bindFlush?: (flush: () => void) => boolean;
 }
 
 export interface SnapshotCacheStore<Snapshot> {
   load(): Snapshot | null;
   save(snapshot: Snapshot): void;
-  /** Builds and writes at most once per SNAPSHOT_CACHE_LAZY_MS; null from build keeps the stored copy. */
   saveLazily(build: () => Snapshot | null): void;
-  /** Drops the pending write and what is stored (a host that refused this device, P1-01.5). */
   clear(): void;
-  /** The refusal remembered across restarts, offline too, until the host accepts this device again. */
   refusal(): HostAccessRefusal | null;
   setRefusal(reason: HostAccessRefusal | null): void;
-  /** Writes the pending snapshot now. */
   flush(): void;
 }
 
-/**
- * A best-effort snapshot cache under `key` (its refusal under `key.refused`): saves are coalesced into one write
- * `debounceMs` after the last one, in an idle moment when the platform offers one. Nothing it does throws.
- */
 export function createSnapshotCacheStore<Snapshot, TimerHandle = unknown, IdleHandle = unknown>(
   opts: SnapshotCacheStoreOptions<TimerHandle, IdleHandle>,
 ): SnapshotCacheStore<Snapshot> {
@@ -178,18 +155,14 @@ export function createSnapshotCacheStore<Snapshot, TimerHandle = unknown, IdleHa
 export interface CacheableThreadView<Line> {
   readonly threadId: string;
   readonly lines: readonly Line[];
-  /** The host replay rule the lines were kept under (thread_caught_up replayRule; G28). */
   readonly replayRule?: number | undefined;
-  /** Settled turns the replay folded (Perf-R6a): a cursor resume never sends their lines again, so they go with them. */
   readonly foldedTurns?: readonly FoldedTurnDigest[] | undefined;
 }
 
 export interface SnapshotCacheLimits {
   readonly cards: number;
   readonly threads: number;
-  /** Lines kept per cached thread (its last ones). */
   readonly lines: number;
-  /** Maximum UTF-8 byte size for the serialized payload (defaults to SNAPSHOT_CACHE_MAX_BYTES). */
   readonly maxBytes?: number;
 }
 
@@ -201,13 +174,7 @@ export interface SnapshotCachePayload<C, B, Line> {
   foldedTurns: Record<string, FoldedTurnDigest[]>;
 }
 
-/**
- * What a client caches of its state: the cards selectCachedCards keeps, the bots, and the last unmodified lines of
- * the newest threads with their replay rules and the folded-turn digests that reach those lines. Oversized lines and
- * threads that push the serialized payload past `maxBytes` are shed cleanly as whole lines/threads (never mutated in
- * place, so cold-start cursor resume stays lossless). `sharesCards` is true when the payload holds the state's own
- * card map, which then left the client (a later card must copy it first).
- */
+// Sheds whole oldest lines/threads (never mutates lines) so cold-start cursor resume stays lossless; `sharesCards` signals copy-on-write is needed on next card mutation.
 export function buildSnapshotCachePayload<C extends ThreadCard, B, V extends CacheableThreadView<unknown>>(
   state: { readonly cards: Record<string, C>; readonly bots: B; readonly threads: Readonly<Record<string, V>> },
   limits: SnapshotCacheLimits,
@@ -299,12 +266,6 @@ export function buildSnapshotCachePayload<C extends ThreadCard, B, V extends Cac
   return { payload, sharesCards: payload.cards === state.cards };
 }
 
-/**
- * Card frames go into a private draft map published at most once per frame. The draft copies the published map on its
- * first write only if that map left the client (copy on write); `ids` are the cards written, `orderChanged` is set
- * when a card arrived or left, and `clearEnded` holds the cards that ended in this batch (their run's transient state
- * is cleared at publish).
- */
 export interface CardDraft<C> {
   cards: Record<string, C>;
   ids: Set<string>;
@@ -312,11 +273,7 @@ export interface CardDraft<C> {
   orderChanged: boolean;
 }
 
-/**
- * Writes `card` (null removes it) into the draft, starting one from `published` when there is none. Null when the
- * write changes nothing. `reopened` is the ended card whose thread became active again inside the same batch: its
- * stale transient state must be cleared now, before the new run's frames arrive.
- */
+// Copy-on-write when `publishedShared`; returns `reopened` if a thread ended and reopened in the same batch so transient state clears immediately.
 export function stageCardWrite<C extends Pick<ThreadCard, "status"> & Partial<Pick<ThreadCard, "cardSeq">>>(
   draft: CardDraft<C> | null,
   published: Record<string, C>,
@@ -341,7 +298,6 @@ export function stageCardWrite<C extends Pick<ThreadCard, "status"> & Partial<Pi
   return { draft: d, reopened };
 }
 
-/** What changed since a card watcher last ran: the cards changed one by one, or all = true to look at everything. */
 export interface CardWatchChanges {
   readonly all: boolean;
   readonly ids: ReadonlySet<string>;
@@ -357,7 +313,6 @@ export interface CardWatcherEntry<TimerHandle> {
   timer: TimerHandle | null;
 }
 
-/** The card watchers and their shared clock: when any of them last woke. */
 export interface CardWatchClock<TimerHandle> {
   readonly watchers: Set<CardWatcherEntry<TimerHandle>>;
   wakeAt: number;
@@ -368,10 +323,6 @@ export interface CardWatchPorts<TimerHandle> extends TimerPort<TimerHandle> {
   readonly queueMicrotask: (run: () => void) => void;
 }
 
-/**
- * Adds a card watcher: a first look at everything at once (a microtask), then wakes coalesced to at most one per
- * `intervalMs`, on the clock the watchers share. Returns its stop function.
- */
 export function addCardWatcher<T>(clock: CardWatchClock<T>, cb: (changes: CardWatchChanges) => void, intervalMs: number, ports: CardWatchPorts<T>): () => void {
   const w: CardWatcherEntry<T> = { cb, intervalMs, all: true, ids: new Set(), scheduled: false, last: -Infinity, timer: null };
   clock.watchers.add(w);
@@ -382,7 +333,6 @@ export function addCardWatcher<T>(clock: CardWatchClock<T>, cb: (changes: CardWa
   };
 }
 
-/** Tells every watcher that card `id` changed, or that everything did (`id` null), and wakes it. */
 export function markCardWatchers<T>(clock: CardWatchClock<T>, id: string | null, ports: CardWatchPorts<T>): void {
   for (const w of clock.watchers) {
     if (id === null) w.all = true;
@@ -402,7 +352,6 @@ function runCardWatcher<T>(clock: CardWatchClock<T>, w: CardWatcherEntry<T>, por
   w.cb(changes);
 }
 
-/** Schedules one wake of `w` unless one is pending. */
 export function wakeCardWatcher<T>(clock: CardWatchClock<T>, w: CardWatcherEntry<T>, ports: CardWatchPorts<T>): void {
   if (w.scheduled) return;
   w.scheduled = true;
@@ -435,11 +384,6 @@ interface CardWatchSnapshot {
   readonly fromCache: unknown;
 }
 
-/**
- * Whether a snapshot change sends every card watcher back to look at everything: the cards, bots, catch-up or
- * subscription state, connection or cache flag moved. A published card draft (`publishingDraft`) that changed only
- * the cards already woke them with its ids.
- */
 export function shouldWakeAllCardWatchers(before: CardWatchSnapshot, after: CardWatchSnapshot, publishingDraft: boolean): boolean {
   const a = before.state;
   const b = after.state;

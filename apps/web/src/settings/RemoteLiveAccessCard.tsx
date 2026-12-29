@@ -42,14 +42,12 @@ export interface RemoteLiveAccessCardProps {
   readonly unavailableReason: string | null;
   readonly isRemoteScope: boolean;
   readonly isAllEnvironments: boolean;
-  /** The machine the levels shown belong to. */
   readonly machineLabel: string;
   /** The page's scope generation when this card rendered, and a read of the page's current one: a save that
    * answers after the scope moved on must not touch the new machine's settings. */
   readonly scopeGeneration: number;
   readonly currentScopeGeneration: () => number;
   readonly savePatch: (patch: HostSettingsUpdatePatch) => Promise<ScopedHostSettingsSaveOutcome>;
-  /** Applies a saved level to the page's current settings snapshot. */
   readonly onSaved: (apply: (current: HostSettings) => HostSettings) => void;
 }
 

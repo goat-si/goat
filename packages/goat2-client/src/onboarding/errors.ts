@@ -101,29 +101,26 @@ function extractRawErrorText(error: unknown): string {
 function classifyRaw(raw: string, context?: OnboardingErrorContext): OnboardingErrorCode {
   const text = raw.trim();
 
-  // 1. Camera permission denied (even if offline)
+  // Camera permission denied (even if offline)
   if (/(?:camera_denied|avcapture|nscamerausagedescription|camera\s+permission|permission\s+to\s+use\s+the\s+camera)/i.test(text)) {
     return "camera_denied";
   }
 
-  // 2. Disk / storage full. Rust io::Error text names it on every platform ("There is not enough space on the disk." on
+  // Disk / storage full. Rust io::Error text names it on every platform ("There is not enough space on the disk." on
   // Windows, "Dis[ck] quota exceeded" for EDQUOT); only ENOSPC's errno 28 is matched by number, because Windows' 112
   // and 39 are EHOSTDOWN and ENOTEMPTY on Linux.
   if (/(?:\bENOSPC\b|\bEDQUOT\b|QuotaExceededError|SQLITE_FULL|no space left on device|disk full|insufficient storage|not enough space on the disk|dis[ck] quota exceeded|os error 28\b)/i.test(text)) {
     return "disk_full";
   }
 
-  // 3. Port already in use
   if (/(?:\bEADDRINUSE\b|address already in use|port is already in use|os error (?:48|98|10048)\b|WSAEADDRINUSE)/i.test(text)) {
     return "port_busy";
   }
 
-  // 4. Non-solo mesh conflict
   if (/(?:already in a mesh|already belongs to (?:another )?mesh|non-solo|mesh conflict|home voter conflict|different mesh|already paired to another|already joined another)/i.test(text)) {
     return "non_solo_mesh_conflict";
   }
 
-  // 5. Wrong app channel / incompatible protocol or version
   if (/(?:remote_outdated|channel mismatch|wrong channel|client not supported|unsupported protocol|protocol version|incompatible version|version mismatch|update goat|older goat 2|unsupported schema|not as a goat hub|\b426\b.*upgrade)/i.test(text)) {
     return "wrong_channel_or_version";
   }
@@ -133,27 +130,23 @@ function classifyRaw(raw: string, context?: OnboardingErrorContext): OnboardingE
     return "machine_unlisted";
   }
 
-  // 6. Stale or expired pairing link / QR / invite / SAS / handoff code
   if (/(?:(?:pairing|handoff|invite)\s+(?:token|code|link|qr)\s+(?:expired|invalid|used|already used|not found|revoked|rejected|stale|mismatch)|(?:expired|invalid|stale|revoked|used)\s+(?:pairing|handoff|invite)\s+(?:token|code|link|qr)|invite(?:\s+code)?\s+(?:expired|invalid|used|not found|revoked)|invalid_ticket|ticket\s+(?:expired|used|revoked)|code\s+expired|stale\s+(?:link|deep\s*link|code)|pairing\s+declined|\b4401\b|not_listed|not-listed|not_admitted|rejected the pairing code)/i.test(text)) {
     return "stale_or_expired_link";
   }
 
-  // 7. System clock skew (checked BEFORE tls_proxy so CERT_NOT_YET_VALID / CERT_HAS_EXPIRED classify accurately)
+  // System clock skew (checked BEFORE tls_proxy so CERT_NOT_YET_VALID / CERT_HAS_EXPIRED classify accurately)
   if (/(?:CERT_NOT_YET_VALID|CERT_HAS_EXPIRED|not yet valid|NotValidYet|clock\s*skew|time\s*skew|device clock|token used before issued|\bnbf\b.*future|timestamp out of range|certificate has expired or is not yet valid)/i.test(text)) {
     return "clock_skew";
   }
 
-  // 8. Captive portal (Wi-Fi login intercept)
   if (/(?:\b511\b|network authentication required|captive\s*portal|wifi\s+hotspot|unexpected token ['"]?<|<!doctype\s+html|<html\b|expected json.*text\/html|text\/html.*json)/i.test(text)) {
     return "captive_portal";
   }
 
-  // 9. TLS / SSL / corporate proxy inspection
   if (/(?:\b407\b|proxy authentication|ERR_PROXY_CONNECTION_FAILED|UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|DEPTH_ZERO_SELF_SIGNED_CERT|ERR_TLS_CERT_ALTNAME_INVALID|ERR_CERT_|CERT_[A-Z_]+|unknown authority|certificate verify failed|ssl handshake|tls handshake|\bx509:|mitm)/i.test(text)) {
     return "tls_proxy";
   }
 
-  // 10. Explicit offline state
   if (
     context?.deviceOnline === false ||
     /(?:ERR_INTERNET_DISCONNECTED|network_offline|phone-offline|network is down|appears to be offline|\bENETDOWN\b|you are offline|this phone is offline)/i.test(text)
@@ -161,7 +154,6 @@ function classifyRaw(raw: string, context?: OnboardingErrorContext): OnboardingE
     return "offline";
   }
 
-  // 11. Local network permission denied (iOS/macOS)
   const isApplePlatform = context?.platform === "ios" || context?.platform === "macos";
   if (
     /(?:local_network_denied|local\s+network\s+permission|NSLocalNetworkUsageDescription|kDNSServiceErr_PolicyDenied|PolicyDenied)/i.test(text) ||
@@ -171,47 +163,38 @@ function classifyRaw(raw: string, context?: OnboardingErrorContext): OnboardingE
     return "local_network_denied";
   }
 
-  // 12. Firewall / router AP isolation / blocked port
   if (/(?:firewall|ap isolation|client isolation|WSAEACCES|connection blocked|blocked by (?:firewall|policy)|port.*filtered|\bEHOSTUNREACH\b|\bENETUNREACH\b|no route to host)/i.test(text)) {
     return "firewall_blocked";
   }
 
-  // 13. DNS / Tailscale MagicDNS resolution failure
   if (/(?:\bENOTFOUND\b|\bEAI_AGAIN\b|\bEAI_NONAME\b|NXDOMAIN|getaddrinfo|ERR_NAME_NOT_RESOLVED|no such host|could not resolve|magicdns|phone-tailnet-off|tailscale.*not (?:running|connected|signed))/i.test(text)) {
     return "dns_or_magicdns";
   }
 
-  // 14. Rate limit / quota throttle
   if (/(?:\b429\b|too many requests|rate[ _-]?limit|over-cap|ErrRelayOverCap|retry-after|quota exceeded)/i.test(text)) {
     return "rate_limited";
   }
 
-  // 15. Forbidden / waitlist / policy block
   if (/(?:\b403\b|\bforbidden\b|waitlist|relayAllowed|early\s*access|invite\s+required|access denied by policy|account\s+suspended)/i.test(text)) {
     return "forbidden_or_waitlist";
   }
 
-  // 16. Authentication / OAuth / session expired
   if (/(?:\b401\b|\bunauthorized\b|unauthenticated|invalid_grant|oauth|session\s+expired|jwt\s+expired|login\s+required|sign-in\s+cancelled|state\s+mismatch|not\s+authenticated|token\s+expired|authentication\s+failed)/i.test(text)) {
     return "auth_unauthorized";
   }
 
-  // 17. Host unreachable / asleep / app not running
   if (/(?:\bECONNREFUSED\b|connection refused|os error (?:61|111)\b|WSAECONNREFUSED|node-offline|machine-offline|goat-not-running|host asleep|host offline|machine is offline|machine is unavailable|remote machine is unavailable|peer offline|no direct path|not connected to the host|isn't connected to a goat host|\b502\b|\b503\b|service unavailable)/i.test(text)) {
     return "host_unreachable_or_asleep";
   }
 
-  // 18. Timeout
   if (/(?:\bETIMEDOUT\b|ESOCKETTIMEDOUT|timed?\s*out|deadline exceeded|AbortError|\b504\b|did not answer in|no answer from the host)/i.test(text)) {
     return "timeout";
   }
 
-  // 19. OS / Keychain / TCC / File permission denied
   if (/(?:\bEACCES\b|\bEPERM\b|os error (?:5|13)\b|permission denied|operation not permitted|accessibility_denied|screen_recording_denied|notification_denied|keychain|errSecAuthFailed|errSecInteractionNotAllowed|\btcc\b)/i.test(text)) {
     return "os_permission_denied";
   }
 
-  // 20. Connection interrupted mid-stream / provider CLI missing
   if (/(?:\bENOENT\b|command not found|not installed|executable not found|cli not found|\bECONNRESET\b|\bEPIPE\b|broken pipe|unexpected eof|socket hang up|connection reset|stream interrupted|lost the connection|\b1006\b)/i.test(text)) {
     return "interrupted_or_missing_cli";
   }
@@ -234,7 +217,6 @@ function isRetryable(code: OnboardingErrorCode): boolean {
   }
 }
 
-/** Classifies a raw onboarding/connection error before redacting its technical detail. */
 export function classifyOnboardingError(
   error: unknown,
   context?: OnboardingErrorContext,

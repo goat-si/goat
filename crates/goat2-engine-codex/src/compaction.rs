@@ -1,9 +1,5 @@
-//! Native background pre-compaction policy for Codex app-server sessions.
-//!
-//! Enables `features.async_compaction` on Codex `>= 0.163.0` so long threads pre-compact in the
-//! background (default 85% threshold) before hitting context walls, while strictly respecting
-//! explicit user opt-outs (`config.toml`, project `.codex/config.toml`, `config/read`, CLI flags,
-//! and environment overrides) and falling back cleanly on older versions or RPC rejections.
+//! Enable background compaction from Codex 0.163 at 85% by default. Respect explicit user overrides
+//! and fall back on older versions or rejected overrides.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -17,10 +13,8 @@ use crate::process::Launch;
 /// First Codex CLI release supporting `features.async_compaction`.
 pub const ASYNC_COMPACTION_MIN_VERSION: &str = "0.163.0";
 
-/// Dotted Codex config key enabling background pre-compaction.
 pub const ASYNC_COMPACTION_FEATURE_KEY: &str = "features.async_compaction";
 
-/// Default pre-compaction context-window threshold percentage.
 pub const PRECOMPACTION_THRESHOLD_PERCENT: u8 = 85;
 
 /// Codex config key specifying an explicit auto-compaction token ceiling (`int64`).
@@ -43,10 +37,7 @@ pub fn supports_async_compaction(codex_version: Option<&str>) -> bool {
     codex_version.is_some_and(|v| crate::subagent_config::at_least(v, ASYNC_COMPACTION_MIN_VERSION))
 }
 
-/// Compute the 85% pre-compaction token limit for an explicit `context_window`.
-///
-/// Uses `u128` arithmetic to avoid overflow on untrusted config values and rejects results that
-/// are zero or exceed Codex's signed `int64` schema bound (`i64::MAX`).
+/// Compute the 85% limit in `u128` and reject values outside the positive signed wire range.
 pub fn precompaction_token_limit(context_window: u64) -> Option<u64> {
     if context_window == 0 {
         return None;
@@ -94,7 +85,6 @@ pub enum AsyncCompactionDecision {
     LatchedOff,
 }
 
-/// Resolved Codex config overrides for background pre-compaction.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AsyncCompactionConfig {
     pub config: Map<String, Value>,
@@ -178,11 +168,7 @@ impl AsyncCompactionLatch {
     }
 }
 
-/// Whether a JSON-RPC error message indicates Codex rejected our injected compaction override.
-///
-/// Strictly requires naming `async_compaction` or `model_auto_compact_token_limit` so unrelated
-/// `thread/start` / `thread/resume` errors (e.g. active writer, auth, invalid model) are never
-/// misclassified.
+/// Require the rejected compaction key by name so unrelated start or resume errors propagate.
 pub fn is_rejection_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     let names_key =
@@ -302,12 +288,8 @@ pub fn parse_launch_args(args: &[OsString]) -> CompactionOverrides {
     out
 }
 
-/// Inspect a `config/read` JSON response for explicit compaction overrides.
-///
-/// When `origins` is present, a key is only treated as an explicit user override if its origin is
-/// recorded (and not a built-in default layer), preventing Codex's default
-/// `features.async_compaction: false` from being misread as an explicit user opt-out on threads
-/// that happen to run `config/read` for external MCP servers.
+/// When origins are available, only an explicit non-default source counts as an override. Codex's
+/// built-in `async_compaction: false` would otherwise look like an opt-out.
 pub fn parse_config_read_response(response: &Value) -> CompactionOverrides {
     let mut out = CompactionOverrides::default();
     let origins = response.get("origins").and_then(Value::as_object);
@@ -368,7 +350,6 @@ pub fn env_async_compaction_opt_out_for_launch(
     env_async_compaction_opt_out_with(|name| effective_launch_env_with(launch, name, &host_env))
 }
 
-/// Pure env opt-out evaluator for deterministic unit tests.
 pub fn env_async_compaction_opt_out_with(lookup: impl Fn(&str) -> Option<String>) -> bool {
     if lookup(ENV_DISABLE_PRECOMPACTION)
         .as_deref()

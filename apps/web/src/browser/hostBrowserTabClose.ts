@@ -14,7 +14,7 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import { readGoat2PreviewBridge } from "../components/preview/previewBridge";
 import { toastManager } from "../components/ui/toast";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
-import { extractRuntimeTabId } from "../host/agentCursor.ts";
+import { extractRuntimeTabId } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";
 import { findThreadCard, threadKey } from "../host/threadIdentity.ts";
 import { webT } from "../i18n/index";

@@ -1,0 +1,344 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "standard_sections_pinned_priority_active_settled_snoozed",
+      "nowMs": 100000,
+      "hidesGoatBotThreads": true,
+      "settledShelfExpanded": true,
+      "snoozedShelfExpanded": true,
+      "threads": [
+        {
+          "id": "m1::pin_waiting",
+          "machineId": "m1",
+          "title": "Pinned waiting",
+          "isPinned": true,
+          "pinOrderKey": "b",
+          "status": "approval",
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true,
+          "updatedAtMs": 50000
+        },
+        {
+          "id": "m1::prio_approval",
+          "machineId": "m1",
+          "title": "Approval needed",
+          "status": "approval",
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true,
+          "lastPromptAtMs": 70000
+        },
+        {
+          "id": "m1::prio_working",
+          "machineId": "m1",
+          "title": "Working",
+          "status": "working",
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true,
+          "lastPromptAtMs": 90000
+        },
+        {
+          "id": "m1::prio_unread",
+          "machineId": "m1",
+          "title": "Unread",
+          "status": "ready",
+          "unreadCount": 1,
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true,
+          "lastPromptAtMs": 80000
+        },
+        {
+          "id": "m1::active_kept",
+          "machineId": "m1",
+          "title": "Active kept",
+          "status": "ready",
+          "isKeptActive": true,
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true,
+          "lastPromptAtMs": 60000
+        },
+        {
+          "id": "m1::idle_settled",
+          "machineId": "m1",
+          "title": "Idle settled",
+          "status": "ready",
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true,
+          "updatedAtMs": 40000
+        },
+        {
+          "id": "m1::snoozed_pin",
+          "machineId": "m1",
+          "title": "Snoozed pin",
+          "isPinned": true,
+          "status": "ready",
+          "snoozedUntilMs": 200000,
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true,
+          "updatedAtMs": 30000
+        }
+      ],
+      "expected": {
+        "rowOrder": [
+          "m1::pin_waiting",
+          "m1::prio_approval",
+          "m1::prio_working",
+          "m1::prio_unread",
+          "m1::active_kept",
+          "m1::idle_settled",
+          "m1::snoozed_pin"
+        ],
+        "priorityThreadIds": [
+          "m1::prio_approval",
+          "m1::prio_working",
+          "m1::prio_unread"
+        ],
+        "settledCount": 1,
+        "snoozedCount": 1,
+        "runningBotThreadIds": []
+      }
+    },
+    {
+      "name": "bot_visibility_fold_and_promotion_boundary",
+      "nowMs": 100000,
+      "hidesGoatBotThreads": true,
+      "botsFoldExpanded": true,
+      "bots": [
+        {
+          "id": "bot-main",
+          "name": "GOAT",
+          "machineId": "m1",
+          "activeThreadId": "m1::goat-bot-session:main",
+          "isMain": true
+        },
+        {
+          "id": "bot-ci",
+          "name": "CI Bot",
+          "machineId": "m1",
+          "activeThreadId": "m1::channel-bot:ci",
+          "isMain": false
+        }
+      ],
+      "threads": [
+        {
+          "id": "m1::goat-bot-session:main",
+          "machineId": "m1",
+          "title": "Main bot chat",
+          "botSession": true,
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true
+        },
+        {
+          "id": "m1::bot_coding_run",
+          "machineId": "m1",
+          "title": "CI Fix",
+          "botWorkKind": "coding",
+          "status": "working",
+          "activeRunStartedAtMs": 95000,
+          "launchOrigin": {
+            "kind": "launch",
+            "threadId": "channel-bot:ci",
+            "environmentId": "m1",
+            "workKind": "coding"
+          },
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true
+        },
+        {
+          "id": "m1::remote_worker_child",
+          "machineId": "m1",
+          "title": "Hidden worker child",
+          "launchOrigin": {
+            "kind": "launch",
+            "threadId": "remote-channel-worker:w9",
+            "environmentId": "m2"
+          },
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true
+        },
+        {
+          "id": "m1::promoted_worker",
+          "machineId": "m1",
+          "title": "Promoted to user",
+          "isKeptActive": true,
+          "launchOrigin": {
+            "kind": "promotion",
+            "threadId": "channel-worker:w1",
+            "environmentId": "m1"
+          },
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true
+        }
+      ],
+      "expected": {
+        "rowOrder": ["m1::promoted_worker"],
+        "priorityThreadIds": [],
+        "settledCount": 0,
+        "snoozedCount": 0,
+        "runningBotThreadIds": ["m1::bot_coding_run"],
+        "botsFoldRows": [
+          {
+            "threadId": "m1::bot_coding_run",
+            "exactBotId": "bot-ci",
+            "botName": "CI Bot"
+          }
+        ]
+      }
+    },
+    {
+      "name": "launch_fold_lift_escape_and_remote_delegate_exemption",
+      "nowMs": 100000,
+      "hidesGoatBotThreads": true,
+      "settledShelfExpanded": true,
+      "threads": [
+        {
+          "id": "m1::coord_settled",
+          "machineId": "m1",
+          "title": "Settled coordinator",
+          "settled": true,
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true,
+          "lastPromptAtMs": 50000
+        },
+        {
+          "id": "m1::unsettled_child",
+          "machineId": "m1",
+          "title": "Unsettled finished child escapes settled parent",
+          "isKeptActive": true,
+          "settled": false,
+          "launchOrigin": {
+            "kind": "launch",
+            "threadId": "coord_settled",
+            "environmentId": "m1"
+          },
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true,
+          "lastPromptAtMs": 60000
+        },
+        {
+          "id": "m1::coord_active",
+          "machineId": "m1",
+          "title": "Active coordinator",
+          "isKeptActive": true,
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true,
+          "lastPromptAtMs": 40000
+        },
+        {
+          "id": "m2::remote_delegate_running",
+          "machineId": "m2",
+          "title": "Remote delegate running does not lift parent",
+          "status": "working",
+          "launchOrigin": {
+            "kind": "launch",
+            "threadId": "coord_active",
+            "environmentId": "m1",
+            "via": "delegate_task"
+          },
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true
+        },
+        {
+          "id": "m1::launched_input",
+          "machineId": "m1",
+          "title": "Launched child asking input lifts coord_active to rank 0",
+          "status": "input",
+          "launchOrigin": {
+            "kind": "launch",
+            "threadId": "coord_active",
+            "environmentId": "m1"
+          },
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "canOperate": true
+        }
+      ],
+      "expected": {
+        "rowOrder": [
+          "m1::coord_active",
+          "m1::unsettled_child",
+          "m1::coord_settled"
+        ],
+        "priorityThreadIds": ["m1::coord_active"],
+        "settledCount": 1,
+        "snoozedCount": 0,
+        "runningBotThreadIds": [],
+        "parentByChildId": {
+          "m2::remote_delegate_running": "m1::coord_active",
+          "m1::launched_input": "m1::coord_active"
+        },
+        "liftByParentId": {
+          "m1::coord_active": "input"
+        }
+      }
+    },
+    {
+      "name": "search_mode_ranks_exact_prefix_substring_and_content_matches",
+      "nowMs": 100000,
+      "searchQuery": "release",
+      "threads": [
+        {
+          "id": "m1::content_hit",
+          "machineId": "m1",
+          "title": "Weekly notes",
+          "hasMessageSearchMatch": true,
+          "settled": true,
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "updatedAtMs": 99000
+        },
+        {
+          "id": "m1::substr_hit",
+          "machineId": "m1",
+          "title": "cut release candidate",
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "updatedAtMs": 90000
+        },
+        {
+          "id": "m1::prefix_hit",
+          "machineId": "m1",
+          "title": "release-2.4",
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "updatedAtMs": 80000
+        },
+        {
+          "id": "m1::exact_hit",
+          "machineId": "m1",
+          "title": "Release",
+          "supportsSnooze": true,
+          "supportsSettlement": true,
+          "updatedAtMs": 10000
+        }
+      ],
+      "expected": {
+        "rowOrder": [
+          "m1::exact_hit",
+          "m1::prefix_hit",
+          "m1::substr_hit",
+          "m1::content_hit"
+        ],
+        "priorityThreadIds": [],
+        "settledCount": 0,
+        "snoozedCount": 0,
+        "runningBotThreadIds": []
+      }
+    }
+  ]
+}

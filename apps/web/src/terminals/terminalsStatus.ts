@@ -1,10 +1,6 @@
-// How the Terminals workspace files a terminal (lane T2): one status per terminal, status-first filter pills (All,
-// Needs you, Working, Idle) and machine groups. Needs you is the terminal asking for the person (a Needs-you event or
-// OSC 7501 "blocked") or a failed program; Working is a running command or OSC 7501 "working"; a quiet live shell is
-// Idle; an exited one is Exited; a terminal on an offline machine is Offline. Pure.
+// The Needs you filter includes failures as well as explicit requests and OSC 7501 blocked states.
 import type { TerminalProgramState } from "./terminalProtocol.ts";
 
-/** One terminal's facts as this window knows them (the TERMINALS dock's, mux/terminalRows.ts). */
 export interface TerminalRowFacts {
   readonly live: boolean;
   readonly status: "starting" | "running" | "exited" | "error";
@@ -85,10 +81,7 @@ export function filterCounts(items: readonly TerminalListItem[], query: string):
   return counts;
 }
 
-/**
- * The visible list: searched and filtered, grouped by machine (this machine first, then by name), each group sorted by
- * status (needs you first) and then in its given order, so a row never jumps while its status holds.
- */
+/** Preserve input order within each status so rows stay put while their status holds. */
 export function groupTerminals<T extends TerminalListItem>(items: readonly T[], filter: TerminalFilter, query: string): TerminalMachineGroup<T>[] {
   const groups = new Map<string, { machineId: string; machineName: string; items: Array<{ item: T; index: number }> }>();
   items.forEach((item, index) => {

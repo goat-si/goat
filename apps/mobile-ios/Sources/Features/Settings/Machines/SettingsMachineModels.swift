@@ -232,13 +232,17 @@ public struct SettingsMachineRemovePrompt: Equatable, Sendable {
 }
 
 public enum SettingsMachineRemoval {
-    /// Non-relay confirm (use-remote-environment-registry.ts:235-239).
-    /// Dependents text needs a catalog this client does not have, so that paragraph stays empty.
-    public static func prompt(for machine: SettingsMachineRecord) -> SettingsMachineRemovePrompt {
-        SettingsMachineRemovePrompt(
+    /// Non-relay confirm (use-remote-environment-registry.ts:235-239), including dependent fleet peers when known.
+    public static func prompt(for machine: SettingsMachineRecord, dependentLabels: [String] = []) -> SettingsMachineRemovePrompt {
+        let base = GoatL10n.sourceText("Forget \(machine.label) and its cached threads on this device. Switch it off instead to keep it saved.")
+        let message: String = {
+            guard let notice = HubDependents.notice(dependentLabels: dependentLabels, hubLabel: machine.label) else { return base }
+            return "\(base)\n\n\(notice)"
+        }()
+        return SettingsMachineRemovePrompt(
             machineID: machine.id,
             title: GoatL10n.sourceText("Remove from this device?"),
-            message: GoatL10n.sourceText("Forget \(machine.label) and its cached threads on this device. Switch it off instead to keep it saved."),
+            message: message,
             cancelTitle: GoatL10n.sourceText("Cancel"),
             confirmTitle: GoatL10n.sourceText("Remove")
         )
@@ -475,8 +479,15 @@ public struct SettingsHostExecutionPresentation: Equatable, Sendable {
 @MainActor
 public protocol SettingsMachinesClienting: AnyObject {
     func loadMachines() async throws -> [SettingsMachineRecord]
+    func loadMachines(includeRemoteProbes: Bool) async throws -> [SettingsMachineRecord]
     func removeMachine(id: String) async throws
     func reconnectMachine(id: String) async throws -> SettingsMachineRecord
+}
+
+public extension SettingsMachinesClienting {
+    func loadMachines(includeRemoteProbes: Bool) async throws -> [SettingsMachineRecord] {
+        try await loadMachines()
+    }
 }
 
 @MainActor
@@ -618,13 +629,17 @@ public final class GoatCoreMachinesClient: SettingsMachinesClienting {
     }
 
     public func loadMachines() async throws -> [SettingsMachineRecord] {
+        try await loadMachines(includeRemoteProbes: true)
+    }
+
+    public func loadMachines(includeRemoteProbes: Bool) async throws -> [SettingsMachineRecord] {
         var records = try await client.loadWorkspaceSnapshot().machines.map { summary -> SettingsMachineRecord in
             var record = SettingsMachineRecord(summary: summary)
             record.enabled = overridesStore.isEnabled(environmentID: summary.id)
             return record
         }
         if let live = try? await mobileLiveClient(client) {
-            records = await live.enrichSettingsMachineRecords(records)
+            records = await live.enrichSettingsMachineRecords(records, fetchComputerUse: includeRemoteProbes)
         }
         return records
     }

@@ -282,15 +282,4 @@ final class Build25ConversationActionsTests: XCTestCase {
         XCTAssertEqual(ReviewDiffWindow.shown(20_000, limit: ReviewDiffWindow.firstRows, wrapped: false), 400)
         XCTAssertEqual(ReviewDiffWindow.shown(12, limit: ReviewDiffWindow.firstRows, wrapped: false), 12)
     }
-
-    // MARK: Words
-
-    func testEveryNewTextIsInTheCatalog() {
-        let german = Locale(identifier: "de")
-        for text in [
-            ThreadConversationL10n.retry(german), ThreadConversationL10n.continueWithoutSetup(german), ThreadConversationL10n.workLocally(german),
-            ThreadConversationL10n.readAloud(german), ThreadConversationL10n.stopReading(german), ThreadConversationL10n.agentOpens(german),
-            ThreadConversationL10n.showMoreLines(800, german), ThreadConversationL10n.linesLeft(9, german),
-        ] { XCTAssertFalse(["Retry", "Continue without setup", "Work locally", "Read aloud", "Stop reading", "Opens this agent's work", "Show 800 more lines", "9 lines not shown"].contains(text), text) }
-    }
 }

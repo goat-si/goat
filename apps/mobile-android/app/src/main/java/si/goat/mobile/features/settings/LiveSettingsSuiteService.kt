@@ -63,7 +63,6 @@ import si.goat.mobile.features.settings.pages.SettingsVoiceEnvironmentState
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskUpsertRequest
 import si.goat.mobile.features.settings.scheduledtasks.SettingsTaskPatch
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 internal object LiveSettingsSuiteRuntimeBindings {
@@ -176,11 +175,12 @@ internal class LiveSettingsSuiteService(
     @Volatile internal var cacheSizes = SettingsCacheSizes()
     internal val partialSnapshots = MutableSharedFlow<SettingsPartialSnapshot>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val partials: SharedFlow<SettingsPartialSnapshot> get() = partialSnapshots
+    override val workspaceChanges: kotlinx.coroutines.flow.StateFlow<si.goat.mobile.core.models.WorkspaceSnapshot> get() = runtime.workspaceFlow
 
     internal fun preferencesStoreSnapshot(): RustClientPreferences = preferencesStore.snapshot()
     internal fun settingsStoreRevision(envId: String): Long = settingsStore.revision(envId)
     internal fun lastConnectorOAuthUrl(connectorId: String): String? = cachedConnectorOAuthUrlById[connectorId]
-    internal fun freshCid(): String = "crq-${UUID.randomUUID()}"
+    internal fun freshCid(): String = si.goat.mobile.core.rpc.freshCid()
     internal fun botCacheKey(envId: String?, botId: String): String = "${envId.orEmpty()}:$botId"
     internal fun desktopOnlyFailure(message: String): M4CResult.Failure = M4CResult.Failure(M4CServiceError.ValidationFailed(message))
 
@@ -212,6 +212,7 @@ internal class LiveSettingsSuiteService(
         return runtime.activeEnvironmentId
             ?: runtime.workspaceFlow.value.hosts.firstOrNull { it.isOnline || runtime.isConnected(it.id) }?.id
             ?: runtime.workspaceFlow.value.hosts.firstOrNull()?.id
+            ?: runtime.pairedHostIds().firstOrNull()
     }
 
     internal suspend fun performScopedRpc(targetEnvId: String?, method: String, params: JSONObject): CoreValueResult<String> {

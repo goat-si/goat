@@ -2,7 +2,6 @@ import type { DraftSshDestination } from "./draftSshDestination";
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import { uiText } from "./uiText.ts";
 
-/** How a project gets onto a machine that does not have it yet, picked from Run on. */
 export type MachineArrival =
   | { readonly kind: "clone"; readonly remoteUrl: string; readonly destinationPath: string }
   | { readonly kind: "ssh"; readonly destination: DraftSshDestination }

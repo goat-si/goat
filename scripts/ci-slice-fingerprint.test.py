@@ -66,6 +66,16 @@ jobs:
         run: echo rust
       - name: Plan PR Web test slices
         run: echo web
+  fast-rust:
+    name: Fast Rust check
+  fast-rust-more:
+    name: Fast Rust check (${{ matrix.part }})
+  fast-windows:
+    name: Fast Windows Rust check
+  fast-windows-more:
+    name: Fast Windows Rust check (${{ matrix.part }})
+  wire-budget:
+    uses: ./.github/workflows/wire-budget.yml
   pr-rust-test:
     runs-on: ubuntu-latest
     steps:
@@ -110,6 +120,8 @@ def make_fixture_repo(root: pathlib.Path, ci_yml: str = SAMPLE_CI_YML_WITH_PROOF
         root,
         {
             ".github/workflows/ci.yml": ci_yml,
+            ".github/workflows/wire-budget.yml": "name: wire budget\n",
+            "scripts/metrics/wire/budgets.json": "{}\n",
             ".github/actions/prepare-runner-env/action.yml": "name: prep\n",
             "scripts/ci-runner-env.sh": "#!/bin/sh\n",
             "scripts/ci-lidge-target-cache.sh": "#!/bin/sh\n",
@@ -178,6 +190,22 @@ class SliceFingerprintSyntheticTests(unittest.TestCase):
         )
         defaults.update(kwargs)
         return fp_mod.compute_slice_fingerprint(tree, slice_key, **defaults)
+
+    def test_policy_ceiling_changes_invalidate_every_slice(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            base = make_fixture_repo(root)
+            write_files(root, {"scripts/ratchets.json": '{"ratchets":{}}'})
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", "policy")
+            for mode in ("forward", "retro"):
+                for key in ("pr-rust-test:core", "pr-rust-clippy", "pr-macos", "pr-web:build-desktop",
+                            "pr-web:unit-1-of-3", "pr-web-browser"):
+                    with self.subTest(mode=mode, key=key):
+                        opts = dict(mode=mode, base_ref=base, web_browser_mode="full",
+                                    rust_commands=["cargo test -p goat2-mesh"])
+                        self.assertNotEqual(self._fp(root, key, ref=base, **opts)["fingerprint"],
+                                            self._fp(root, key, **opts)["fingerprint"])
 
     def test_rebase_unrelated_files_preserves_rust_and_web_fingerprints(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -304,6 +332,45 @@ class SliceFingerprintSyntheticTests(unittest.TestCase):
             bd_base1 = self._fp(root, "pr-web:build-desktop", ref=b1, base_ref=b1)["fingerprint"]
             self.assertNotEqual(bd_base0, bd_base1)
 
+    def test_fast_proofs_bind_rust_windows_and_wire_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            base = make_fixture_repo(root)
+            plan = fp_mod.fast_rust_plan(["crates/goat2-mesh/src/lib.rs"], "all-targets", ["other", "host-1", "host-2"], False)
+
+            def fingerprints():
+                return {key: self._fp(root, key, base_ref=base, fast_plan=plan)["fingerprint"]
+                        for key in [*fp_mod.FAST_RUST_JOBS, "wire-budget"]}
+            prev = fingerprints()
+            for path, affected in (
+                (".github/actions/setup-cargo-xwin/action.yml", {"fast-windows-rust", "fast-windows-rust-more"}),
+                ("scripts/ci-rustc-wrapper.sh", set(fp_mod.FAST_RUST_JOBS)),
+                (".github/workflows/wire-budget.yml", {"wire-budget"}),
+                ("scripts/metrics/wire/diff.ts", {"wire-budget"}),
+                ("crates/goat2-contracts/src/lib.rs", set(prev)),
+            ):
+                write_files(root, {path: "changed"})
+                git(root, "add", "-A")
+                git(root, "commit", "-qm", "modify " + path)
+                current = fingerprints()
+                self.assertEqual({k for k in prev if prev[k] != current[k]}, affected, path)
+                prev = current
+
+    def test_unit_inputs_follow_desktop_imports_and_selected_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            make_fixture_repo(root)
+            write_files(root, {"apps/web/src/app.test.ts": 'import "../../desktop/src/shared.ts"',
+                               "apps/desktop/src/shared.ts": 'export * from "./helper.ts"',
+                               "apps/desktop/src/helper.ts": "export const x = 1"})
+            git(root, "add", "-A")
+            git(root, "commit", "-qm", "web reads desktop")
+            unit = self._fp(root, "pr-web:unit-changed", web_files=["src/app.test.ts"])
+            self.assertIn("apps/desktop/src/helper.ts", unit["inputs"])
+            self.assertNotIn("apps/desktop/src/main.ts", unit["inputs"])
+            other = self._fp(root, "pr-web:unit-changed", web_files=["src/other.test.ts"])
+            self.assertNotEqual(unit["fingerprint"], other["fingerprint"])
+
     def test_retro_mode_matches_across_proof_and_reuse_step_addition_but_not_command_change(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -409,6 +476,10 @@ class SliceFingerprintLiveRepoTests(unittest.TestCase):
             )
             self.assertEqual(len(res["fingerprint"]), 40, slice_key)
             self.assertGreater(res["input_count"], 5, slice_key)
+            if slice_key == "pr-web:unit-changed":
+                self.assertNotIn("apps/desktop/src/mainReady.ts", res["inputs"])
+                self.assertIn("apps/desktop/src/snapShot/shortcut.ts", res["inputs"])
+                self.assertIn("apps/desktop/src/i18n/desktopText.ts", res["inputs"])
 
     def test_live_every_crate_scan_prefix_and_extra_input_matches_real_files(self) -> None:
         tree = fp_mod.GitTreeIndex(REPO_ROOT, "HEAD")

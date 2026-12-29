@@ -9,10 +9,8 @@ impl ControlNode {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// This node's view of the record, for Settings › Home (see [`crate::status`]); None while the
-    /// node shuts down. Evaluated on
-    /// the node's own runtime: the ages come from its clock, and a caller on another runtime would
-    /// read them as 0.
+    /// Settings view, or None during shutdown. Compute ages on the node's runtime
+    /// because another runtime's clock would report zero.
     pub async fn status(&self) -> Option<crate::status::ControlStatus> {
         let v = StatusView {
             id: self.id,
@@ -27,9 +25,8 @@ impl ControlNode {
         self.rt.spawn(build_status(v)).await.ok()
     }
 
-    /// This replica's applied state, unconfirmed (see [`Self::check_fence`] for a confirmed
-    /// answer). Once [`Self::superseded`] is set the state is frozen at the old record: the host
-    /// checks that first and reads the newer record instead.
+    /// Unconfirmed local state freezes on [`Self::superseded`]. Follow the newer record
+    /// and use [`Self::check_fence`] for confirmation.
     pub async fn read<R>(&self, f: impl FnOnce(&ControlState) -> R) -> R {
         self.state.read(f).await
     }
@@ -46,9 +43,8 @@ impl ControlNode {
         self.state.try_read(f)
     }
 
-    /// What this node's own Raft metrics say now, read without waiting (the fleet snapshot,
-    /// P4-15). The rules are [`Self::status`]'s: a follower names a leader only after a recent
-    /// contact, and a leader counts a majority only while openraft's CheckQuorum lets it write.
+    /// Local Raft metrics follow [`Self::status`] freshness rules for leader contact
+    /// and openraft's CheckQuorum for majority availability.
     pub fn metrics_view(&self) -> MetricsView {
         let m = self.raft.metrics().borrow_watched().clone();
         let config = self.raft.config();
@@ -134,13 +130,10 @@ impl ControlNode {
         let _ = self.raft.shutdown().await;
     }
 
-    /// Leader only: waits, at most `within`, until every one of `peers` this leader heard from
-    /// within the answer window and that trails its log by at most [`SETTLE_MAX_GAP`] entries has
-    /// the whole log as of the call. A member counts as caught up only once its matched index reaches the
-    /// leader's last log index, so for a moment after every commit a healthy learner looks
-    /// offline; a leader that judges who is online right after its own write (#6215) waits here
-    /// for those entries instead. A silent or far-behind member is not waited for. Returns whether
-    /// every such member caught up (true on a follower, or with nothing to wait for).
+    /// Wait up to `within` for responsive peers within `SETTLE_MAX_GAP` to match
+    /// the leader's last index at call time. This avoids marking healthy learners
+    /// offline just after a commit (#6215). Returns true on followers or when every
+    /// qualifying peer has caught up.
     pub async fn settle_followers(
         &self,
         peers: &std::collections::BTreeSet<NodeId>,
@@ -192,9 +185,7 @@ impl ControlNode {
     }
 }
 
-/// The most entries a heard member may trail the leader by and still be waited for in
-/// [`ControlNode::settle_followers`]: the few a write just committed, not a learner still copying
-/// the log.
+/// Maximum lag worth waiting for in [`ControlNode::settle_followers`].
 pub const SETTLE_MAX_GAP: u64 = 32;
 
 /// What [`ControlNode::status`] reads, moved onto the node's runtime.

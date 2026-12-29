@@ -108,6 +108,7 @@ internal object ThreadRowActionResolver {
             return buildList {
                 add(copyThread)
                 addAll(buildRemoteMenuEntries(ctx))
+                addAll(buildForkEntries(ctx))
                 addAll(buildGroupEntries(ctx))
                 add(copyId)
                 addAll(buildArchiveEntry(ctx))
@@ -359,6 +360,9 @@ internal object ThreadRowActionResolver {
         }
         if (ctx.canMarkRemoteRead) {
             add(ThreadRowMenuEntry("mark-read", "Mark as read", ThreadRowAction.MarkRead, ThreadRowActionIcon.MARK_READ))
+        }
+        if (ctx.metadata?.canMarkUnread == true && ThreadListActionCall.MARK_UNREAD in ctx.availableCalls) {
+            add(ThreadRowMenuEntry("mark-unread", "Mark unread", ThreadRowAction.MarkUnread, ThreadRowActionIcon.MARK_UNREAD))
         }
         if (!ctx.canForwardRemote) return@buildList
         if (ThreadListActionCall.PIN in ctx.availableCalls) {

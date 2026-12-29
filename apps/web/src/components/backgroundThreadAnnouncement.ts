@@ -46,10 +46,7 @@ interface BackgroundThreadMemoryEntry {
 
 export type BackgroundThreadMemory = ReadonlyMap<string, BackgroundThreadMemoryEntry>;
 
-/**
- * Only live environments supply threads. First sightings establish a silent baseline
- * so opening the app or reconnecting does not read out every thread.
- */
+/** Seed live threads silently on open and reconnect so screen readers skip existing threads. */
 export function nextBackgroundThreadAnnouncement(
   previous: BackgroundThreadMemory,
   threads: ReadonlyArray<BackgroundThreadSnapshot>,

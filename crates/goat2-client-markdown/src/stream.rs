@@ -43,12 +43,8 @@ pub struct ParseStats {
     pub resets: u64,
 }
 
-/// An incrementally parsed Markdown message.
-///
-/// `push` costs O(delta): each complete line is parsed once, and a top-level block is rendered once when
-/// it closes. `drain` costs O(open tail): it renders the open blocks (plus the line still arriving) and
-/// diffs them against the previous drain. Call `push` per token and `drain` per frame, or `append` for
-/// both.
+/// Call `push` per token and `drain` per frame, or `append` for both.
+/// `push` parses each complete line once. Each drain diffs only the open tail.
 #[derive(Debug)]
 pub struct MarkdownStream {
     source: String,

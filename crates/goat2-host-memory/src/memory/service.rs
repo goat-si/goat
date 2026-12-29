@@ -83,7 +83,6 @@ const SIDECAR_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const TOMBSTONE_ACKS_REL_PATH: &str = ".sync/tombstone_acks.json";
 /// Idle reaper poll interval for the Bekko idle auto-unload.
 const BEKKO_IDLE_REAPER_INTERVAL: Duration = Duration::from_secs(30);
-/// Minimum prewarm suppression window after an H-23 low-memory watchdog trigger.
 const WATCHDOG_PREWARM_SUPPRESS_DURATION: Duration = Duration::from_secs(60);
 /// Maximum tombstones retained in `.sync/tombstone_acks.json` (pending tombstones are prioritized
 /// and oldest fully-acked tombstones are pruned above this cap).
@@ -125,7 +124,7 @@ pub enum SyncOrigin {
     Automatic,
 }
 
-/// A memory policy change refused (P0-01.8); nothing was changed.
+/// A refused policy change leaves the previous policy in effect.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyChangeRefused {
     /// A provider write that carries memory did not finish within [SEND_FENCE_PAUSE_BOUND].
@@ -145,8 +144,7 @@ impl std::fmt::Display for PolicyChangeRefused {
 
 impl std::error::Error for PolicyChangeRefused {}
 
-/// A memory policy change refused because a provider write that carries memory did not finish
-/// within [SEND_FENCE_PAUSE_BOUND] (P0-01.8); nothing was changed.
+/// A provider write exceeded [SEND_FENCE_PAUSE_BOUND]. Policy remains unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SendFenceBusy;
 
@@ -162,9 +160,8 @@ impl std::error::Error for SendFenceBusy {}
 /// ([MemoryService::send_fence_pause]).
 pub const SEND_FENCE_PAUSE_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// One member write (or part retirement) of [MemoryService::write_family_v2]: applied only while
-/// the file still hashes to `base_sha256` (an empty/missing file hashes like `""`); a file already
-/// at `new_sha256` is skipped.
+/// [MemoryService::write_family_v2] skips `new_sha256` and requires `base_sha256` otherwise.
+/// Missing files hash like empty ones.
 #[derive(Debug, Clone)]
 pub struct FamilyWrite {
     pub req: EditRequest,
@@ -214,13 +211,10 @@ fn current_sha(s: &MemoryStore, path: &str) -> Result<String, MemoryError> {
     Ok(goat2_memory::io::sha256_hex(current.as_bytes()))
 }
 
-/// Body of [MemoryService::write_family_v2] (run under the store lock). Every member's hash is
-/// checked before the first write; then, right before each further write or part retirement, every
-/// member this call already wrote (or found written) is re-read from disk and must still hold
-/// exactly its new content. An external editor that changed a receiver after it was written
-/// therefore stops the family before any member losing lines or retiring is mutated.
-///
-/// `after_write(path, is_removed)` runs after each successful write (`false`) or retirement (`true`).
+/// Under the store lock, check every base before writing. Before each subsequent write or
+/// retirement, recheck all completed members (including skips) against their new hashes. An
+/// external edit to a receiver must stop the family before a donor loses lines. Call
+/// `after_write(path, is_removed)` after each successful change.
 pub(crate) fn apply_family_writes(
     s: &mut MemoryStore,
     writes: Vec<FamilyWrite>,
@@ -248,9 +242,8 @@ pub(crate) fn apply_family_writes(
         if sha == w.new_sha256 {
             already.push(true);
         } else if sha == w.base_sha256 {
-            // Re-check live tombstones under the store lock before any write lands so a
-            // concurrent local or remote `forget` can never be resurrected by a racing commit or
-            // crash recovery replay.
+            // Recheck tombstones under the store lock so a racing commit or replay cannot undo
+            // a local or remote `forget`.
             if !w.retire
                 && !live_tombstones.is_empty()
                 && w.req.content.lines().any(|line| {
@@ -338,9 +331,8 @@ pub(crate) fn apply_family_writes(
     Ok(results)
 }
 
-/// Host-wide memory service shared by MCP handlers, UI WebSocket commands, session context
-/// injection, `/mesh/memory` peer streams, outbound Pen 2 memory sync links, dreaming
-/// consolidation, per-turn memory receipts, and unified bot-notes search.
+/// Shared memory service for tools, UI, sessions, Pen 2 sync, consolidation, receipts and bot
+/// notes.
 pub struct MemoryService {
     data_dir: PathBuf,
     memory_root: PathBuf,
@@ -362,28 +354,20 @@ pub struct MemoryService {
     /// Memory v3 external read-only folders: registry lock and running index passes.
     external: Arc<ExternalState>,
     enabled: AtomicBool,
-    /// P0-01.8 (v1 #3973): bumped on every turn-off of memory (also one that finds it already
-    /// off: the host setting and this service are updated separately, so concurrent changes can
-    /// leave them apart), after the change is stored. Host-wide; a thread's ceiling changes move
-    /// only that thread's version ([Self::ceiling_versions]). Memory gathered for a provider send
-    /// under one generation is dropped from that send when the generation moved
-    /// ([Self::policy_generation_for]).
+    /// Bump after storing every memory-off request, even if already off. Host
+    /// settings and service updates can race. Discard provider payloads gathered under a stale
+    /// generation. Ceiling changes affect only the thread in [Self::ceiling_versions].
     policy_generation: std::sync::atomic::AtomicU64,
-    /// P0-01.8: per thread, moved when that thread's recorded ceiling changes to another value
-    /// (a first ceiling is not a change: callers compare the ceiling itself too).
+    /// Increment only on replacement. Callers also compare the initial ceiling directly.
     ceiling_versions: Mutex<HashMap<ThreadId, u64>>,
-    /// P0-01.8: the durable revocation record of frozen session memory
-    /// (`<data_dir>/memory_policy_stamps.json`): a random stamp replaced on every memory turn-off,
-    /// and one per thread replaced when that thread's ceiling changes. A frozen session block
-    /// records the stamps it was built under and is reused for a resumed session only while they
-    /// are current ([Self::frozen_policy_stamps]). Fails closed: a missing or unreadable record
-    /// reads as fresh random stamps, and a change removes the old record before it moves on. The
-    /// lock also serializes the record's writes.
+    /// `<data_dir>/memory_policy_stamps.json` serializes revocation across restarts. Rotate the
+    /// global stamp on memory-off and a thread stamp on ceiling change. Resume only with
+    /// matching stamps. Serialize updates under this lock, removing old records first. Missing
+    /// or unreadable records yield fresh random stamps.
     policy_stamps: Mutex<PolicyStamps>,
-    /// P0-01.8 (v1 #3973): a provider write that carries memory holds this shared while it
-    /// writes ([Self::send_fence_read]); a memory-off change holds it exclusively around storing
-    /// the change and moving the generation ([Self::send_fence_pause]), so no write gathered
-    /// under the old policy starts after the change.
+    /// Provider writes hold a shared fence while sending memory. Turning memory off holds it
+    /// exclusively through storage and generation change, preventing subsequent writes under
+    /// stale policy.
     send_fence: Arc<tokio::sync::RwLock<()>>,
     sync_enabled: AtomicBool,
     dream_enabled: AtomicBool,
@@ -620,8 +604,8 @@ impl MemoryService {
         }
     }
 
-    /// Wires the H-23 low-memory watchdog on `monitor` to unload the local embedding worker off-thread
-    /// and installs `pressure_rx` so background prewarms stay off while host memory pressure is active.
+    /// Unload the embedding worker off-thread on low memory and suppress background prewarming
+    /// while pressure persists.
     pub fn attach_pressure_monitor(
         self: &Arc<Self>,
         monitor: &goat2_host_kit::pressure::Monitor,
@@ -649,7 +633,7 @@ impl MemoryService {
             }));
     }
 
-    /// True when host memory pressure or a recent H-23 watchdog trigger suppresses embedder prewarm.
+    /// Whether current pressure or a recent watchdog trigger suppresses prewarming.
     pub fn is_memory_pressure_active(&self) -> bool {
         self.model_manager.is_memory_pressure_active()
     }

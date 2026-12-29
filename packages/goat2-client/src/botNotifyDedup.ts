@@ -1,8 +1,5 @@
 // Parity-Pair: crates/goat2-client-core/src/internal_delivery/turn_echo.rs
 // Parity-Pair: crates/goat2-client-core/src/mobile_ui_contracts/feed_rules.rs
-// Shared pure helpers for bot thread `user.notified` multi-bubble dedup and user request message ids.
-// Lives in @goat2/client so both GOAT 2 (`bot-home/`) and the v1 seam (`projectThread.ts`)
-// share identical logic without going through the web surfaces barrel.
 import type { LogLine, ThreadCard } from "@goat2/contracts-rs";
 import { stripLeafDirectives } from "./leafDirectives.ts";
 import { stripInlineMarks } from "./shared/inlineMarkText.ts";
@@ -34,18 +31,12 @@ const NO_REPLY_PHRASE_LIST = [
   "답변 없음",
 ] as const;
 const NO_REPLY_PHRASES = new Set<string>(NO_REPLY_PHRASE_LIST);
-// Brackets, emphasis, inline code, quotes and closing punctuation may be nested around a control.
-// One character of that class; non-global, so `test` keeps no lastIndex. Every member is one BMP unit.
+// Wrapping punctuation class; non-global so test() keeps no lastIndex, all BMP.
 const NO_REPLY_WRAPPING_CHAR = /[\s()[\]<>*`~_"'.!…\-—–。]/u;
 const NO_REPLY_LEADING_WRAPPING = /^[\s()[\]<>*`~_"'.!…\-—–。]+/u;
 const NO_REPLY_ALL_WRAPPING = /^[\s()[\]<>*`~_"'.!…\-—–。]*$/u;
 const NO_REPLY_NON_SEP_WRAPPING = /[()[\]<>*`~."'!…—–。]/u;
 const NO_REPLY_TRAILING_SEP = /[\s_-]$/u;
-/**
- * Non-space code points in the longest phrase. Stripping wrapping, turning `_`/`-` into spaces, lowercasing and
- * collapsing whitespace never drop a code point outside the wrapping class (lowercasing maps one code point to one or
- * more, never to whitespace), so a text with more of those than this cannot be a phrase.
- */
 const NO_REPLY_CORE_MAX_CODE_POINTS = Math.max(
   ...NO_REPLY_PHRASE_LIST.map((phrase) => Array.from(phrase.replace(/\s/gu, "")).length),
 );
@@ -53,10 +44,7 @@ const NO_REPLY_CORE_MAX_CODE_POINTS = Math.max(
 /** Upper bound on UTF-8 bytes held while an incomplete prefix could still become a bot no-reply placeholder. */
 export const BOT_NO_REPLY_HOLD_MAX_BYTES = 64;
 
-/**
- * Whether `text` has more code points outside the wrapping class than any phrase has letters. Stops at the first one
- * over the budget, so an ordinary answer is rejected after a few dozen characters whatever its length.
- */
+/** Early-exits once non-wrapping code points exceed any phrase length. */
 function exceedsNoReplyCoreBudget(text: string): boolean {
   let significant = 0;
   for (const char of text) {
@@ -87,7 +75,6 @@ function isAscii(text: string): boolean {
   return true;
 }
 
-/** Unwraps one pair of inline backticks (`NO_REPLY`) or one whole fenced code block (```\nNO_REPLY\n```). */
 function unwrapWholeCodeMarker(trimmed: string): string {
   if (trimmed.length >= 6 && (trimmed.startsWith("```") || trimmed.startsWith("~~~"))) {
     const ch = trimmed.charAt(0);
@@ -123,18 +110,15 @@ function unwrapWholeCodeMarker(trimmed: string): string {
   return trimmed;
 }
 
-/** Quotes and emphasis that may wrap a silent marker ("[SILENT]", **NO_REPLY**); brackets stay ([SILENT] keeps its own). */
+// Brackets stay so [SILENT] keeps its own.
 const MARKER_QUOTE_CHARS = new Set(['"', "'", "*", "~", "_", ">", "`", "\u201c", "\u201d", "\u2018", "\u2019"]);
-/** Closing punctuation after a silent marker (NO_REPLY.). */
 const MARKER_CLOSING_CHARS = new Set([".", "!", "\u3002", "\u2026"]);
-/** The longest text (in characters) {@link unquoteMarker} looks at: a quoted marker is short. */
 const QUOTED_MARKER_MAX_CHARS = 128;
 
 function isSpace(char: string): boolean {
   return /\s/u.test(char);
 }
 
-/** `text` without quotes or emphasis around it and closing punctuation after it (short texts only). */
 function unquoteMarker(text: string): string {
   if (text.length > QUOTED_MARKER_MAX_CHARS) return text;
   const quoted = (char: string) => isSpace(char) || MARKER_QUOTE_CHARS.has(char);
@@ -147,7 +131,6 @@ function unquoteMarker(text: string): string {
   return text.slice(start, end);
 }
 
-/** A silent marker alone (exact, ASCII case-insensitive), or `[SILENT]` with an optional reason. */
 function isSilentMarkerText(trimmed: string): boolean {
   if (trimmed.length <= SILENT_EXACT_MAX_LENGTH && isAscii(trimmed) && SILENT_EXACT.has(trimmed.toLowerCase())) {
     return true;
@@ -155,10 +138,7 @@ function isSilentMarkerText(trimmed: string): boolean {
   return trimmed === SILENT_PREFIX || /^\[SILENT\]\s/u.test(trimmed);
 }
 
-/**
- * A silent marker alone, without a reason: what a quoted or punctuated marker must be ("[SILENT]", NO_REPLY.), so a list
- * item "* [SILENT] Build failed." stays an answer. Host twin: `is_exact_silent_marker`.
- */
+// Exact marker without a reason, so list items like "* [SILENT] Build failed." stay answers.
 function isExactSilentMarker(text: string): boolean {
   return (
     text === SILENT_PREFIX ||
@@ -166,7 +146,6 @@ function isExactSilentMarker(text: string): boolean {
   );
 }
 
-/** {@link isBotNoReplyPlaceholder} without the leaked-echo rule. Host twin: `is_whole_placeholder`. */
 function isWholeNoReplyPlaceholder(text: string): boolean {
   const rawTrimmed = text.trim();
   if (rawTrimmed.length === 0) return false;
@@ -183,9 +162,7 @@ function isWholeNoReplyPlaceholder(text: string): boolean {
     NO_REPLY_PHRASES.has(noReplyCore(bare));
 }
 
-// A leaked turn echo (bug report 2026-12-18): a model ends its turn with NO_REPLY and goes on writing its prompt
-// template for the next turn (Antigravity: "user", "<USER_REQUEST>...", "<ADDITIONAL_METADATA>..."). Host twin:
-// goat2-host-kit push::silence (TURN_ECHO_ROLES, TURN_ECHO_TAGS, classify_turn_echo).
+// Prompt-template markers emitted when a model echoes its next-turn template after NO_REPLY.
 const TURN_ECHO_ROLES = ["user", "assistant", "system", "model", "human", "developer"] as const;
 const TURN_ECHO_TAGS = [
   "user_request",
@@ -201,15 +178,12 @@ const TURN_ECHO_TAGS = [
   "conversation_summary",
   "user_prompt",
 ] as const;
-/** The opening of a system message GOAT wakes a bot with ("[GOAT watchdog: ...]", "[GOAT work queue]"). */
 const GOAT_WAKE_PREFIX = "[GOAT ";
 
-/** `part` equals `word` (lowercase ASCII) ignoring ASCII case. */
 function asciiEqualsLower(part: string, word: string): boolean {
   return part.length === word.length && isAscii(part) && part.toLowerCase() === word;
 }
 
-/** `part` starts `word` (lowercase ASCII) ignoring ASCII case. */
 function asciiPrefixOfLower(part: string, word: string): boolean {
   return part.length <= word.length && isAscii(part) && word.startsWith(part.toLowerCase());
 }
@@ -224,7 +198,6 @@ function isGoatWakeLine(line: string): boolean {
   return line.trimStart().startsWith(GOAT_WAKE_PREFIX);
 }
 
-/** Whether an unfinished line may still become a template tag or a GOAT wake line, or (before a role line) a role line. */
 function mayStartEchoLine(partial: string, afterRole: boolean): boolean {
   if (utf8ByteLength(partial, BOT_NO_REPLY_HOLD_MAX_BYTES) > BOT_NO_REPLY_HOLD_MAX_BYTES) return false;
   const body = partial.trim();
@@ -245,9 +218,8 @@ function mayStartEchoLine(partial: string, afterRole: boolean): boolean {
   return after.startsWith(">") && GOAT_WAKE_PREFIX.startsWith(after.slice(1).trimStart());
 }
 
-/** How far what follows a no-reply marker line is a leaked turn echo ({@link classifyTurnEcho}). */
 type TurnEcho = "no" | "pending" | "internal";
-/** The template tag name at the start of `rest` (after "<" or "</"), delimited by ">" or a space. */
+
 function templateTagName(rest: string): string | null {
   let end = 0;
   while (end < rest.length && rest.charAt(end) !== ">" && !isSpace(rest.charAt(end))) end += 1;
@@ -256,7 +228,6 @@ function templateTagName(rest: string): string | null {
   return TURN_ECHO_TAGS.some((tag) => asciiEqualsLower(name, tag)) ? name : null;
 }
 
-/** The index just past the first closing tag </name> (ASCII case ignored) in `text`, or -1. */
 function findCloseTag(text: string, name: string): number {
   const lower = name.toLowerCase();
   let from = 0;
@@ -272,12 +243,7 @@ function findCloseTag(text: string, name: string): number {
   }
 }
 
-/**
- * What a line of a leaked turn echo is: a template tag alone on its line ("open"), one with its text right after it and no
- * closing tag on the line ("openWithText": a block only when its closing tag follows), a whole block on one line with
- * nothing after it ("whole"), or a closing tag alone ("close"). A tag followed by a space and words
- * ("<USER_REQUEST> is the tag used for input.") is prose. Host twin: `envelope_line`.
- */
+// openWithText is a block only when a closing tag follows; a space + prose after a tag is not.
 type Envelope = { kind: "open" | "openWithText" | "whole"; name: string } | { kind: "close" };
 
 function envelopeLine(text: string): Envelope | null {
@@ -305,11 +271,7 @@ function envelopeLine(text: string): Envelope | null {
   return { kind: "openWithText", name };
 }
 
-/**
- * A whole envelope with text after it on its line (`<remote_reports>x</remote_reports> answer`): where that text starts in
- * `raw`, past its spaces. Null for any other line. Only after a no-reply marker ({@link classifyTurnEcho}) is such a line
- * an envelope; elsewhere it is prose. Host twin: `whole_envelope_tail`.
- */
+// Start index of answer text after a closed envelope on the same line, or null.
 function wholeEnvelopeTail(raw: string): number | null {
   const lead = raw.length - raw.trimStart().length;
   if (raw.charAt(lead) !== "<") return null;
@@ -326,27 +288,16 @@ function wholeEnvelopeTail(raw: string): number | null {
   return raw.length - tail.trimStart().length;
 }
 
-/**
- * Classifies `rest`, what follows a no-reply marker line. It is a leaked turn echo ("internal") when all of it is internal:
- * template envelopes, GOAT wakes and role lines, with at least one envelope or wake. Any other text is an answer, also
- * after a closed envelope ("NO_REPLY\n<USER_REQUEST>hi</USER_REQUEST>\nreal answer"). `streaming`: `rest` may still
- * grow, so an unfinished line that may still become internal, and a tag with text whose closing tag has not come yet, are
- * internal for now; on a final text the latter is prose unless its closing tag follows. Host twin: `classify_turn_echo`.
- */
 function classifyTurnEcho(rest: string, streaming: boolean): TurnEcho {
   return classifyTurnEchoAt(rest, streaming)[0];
 }
 
-/**
- * {@link classifyTurnEcho}, with where the answer starts in `rest` when it is one after internal text (the UTF-16 index of
- * its first line, or of the text right after a closing tag on the same line). Host twin: `classify_turn_echo_at`.
- */
+// Returns [classification, UTF-16 answer start index in rest].
 function classifyTurnEchoAt(rest: string, streaming: boolean): readonly [TurnEcho, number | null] {
   let openBlock: string | null = null;
   let afterRole = false;
   let internal = false;
   let offset = 0;
-  // A closing tag's tail on its line and where it starts in `rest`.
   let carried: string | null = null;
   let carriedAt = 0;
   for (;;) {
@@ -369,7 +320,6 @@ function classifyTurnEchoAt(rest: string, streaming: boolean): readonly [TurnEch
       const end = findCloseTag(raw, openBlock);
       if (end >= 0) {
         openBlock = null;
-        // The answer on the closing tag's line starts past its spaces.
         const tail = raw.slice(end).trimStart();
         if (tail.length > 0) {
           carried = tail;
@@ -384,8 +334,6 @@ function classifyTurnEchoAt(rest: string, streaming: boolean): readonly [TurnEch
       if (complete) continue;
       break;
     }
-    // After a marker, a whole envelope with the answer after it on its line
-    // ("<remote_reports>x</remote_reports> answer") is internal up to the answer.
     const tailAt = wholeEnvelopeTail(raw);
     if (tailAt !== null) {
       carried = raw.slice(tailAt);
@@ -417,14 +365,9 @@ function classifyTurnEchoAt(rest: string, streaming: boolean): readonly [TurnEch
   return [internal ? "internal" : "pending", null];
 }
 
-/** The longest first unit (UTF-16 units) a placeholder may be before a leaked turn echo. */
 const FIRST_UNIT_MAX_UTF16 = 256;
 
-/**
- * The opening placeholder of a bot reply and everything after it: its first non-empty line, or a whole fenced block that
- * opens it (through its first closing fence line), when a line break follows. Null when that unit is longer than
- * {@link FIRST_UNIT_MAX_UTF16} or nothing follows it. Reads at most that much of `text`. Host twin: `first_unit_and_rest`.
- */
+// Splits a leading line or whole fenced block (<= FIRST_UNIT_MAX_UTF16 UTF-16 units) from what follows.
 function firstUnitAndRest(text: string): readonly [string, string] | null {
   const body = text.trimStart();
   const head = body.slice(0, FIRST_UNIT_MAX_UTF16 + 1);
@@ -457,15 +400,7 @@ function firstUnitAndRest(text: string): readonly [string, string] | null {
   return [body.slice(0, unitEnd).trim(), body.slice(unitEnd + 1)];
 }
 
-/**
- * Whether a bot's whole message says nothing for the person: a silent marker (`NO_REPLY`, `[SILENT]`,
- * `nothing_to_do`, inline `` `NO_REPLY` ``, fenced ```` ```\nNO_REPLY\n``` ````, quoted "[SILENT]", NO_REPLY.) or a
- * placeholder such as "No response." or "(no reply)" that a model told to end its turn silently writes instead of
- * nothing, or such a first line followed by a leaked turn echo (`user` then `<USER_REQUEST>...`, or a
- * `[GOAT watchdog: ...]` wake). On a bot thread such a message is never a bubble. Only the whole reply matches ("No
- * response from the server yet." is an answer). Host twin: goat2-host-kit `push::silence::is_no_reply_placeholder`;
- * both run the shared vectors in botNotifyDedup.parity.json.
- */
+/** True when the entire bot reply is a silent marker, no-reply phrase, or marker + leaked turn echo. */
 export function isBotNoReplyPlaceholder(raw: string): boolean {
   const cleaned = stripLeafDirectives(raw);
   if (!cleaned.trim() && raw.trim()) return true;
@@ -475,14 +410,7 @@ export function isBotNoReplyPlaceholder(raw: string): boolean {
   return split !== null && isWholeNoReplyPlaceholder(split[0]) && classifyTurnEcho(split[1], false) === "internal";
 }
 
-/**
- * Where the answer starts in a bot reply that opens with a placeholder (a marker line, or a whole fenced marker) and a
- * leaked turn echo before its answer (`NO_REPLY\n<USER_REQUEST>...</USER_REQUEST>\nThe result is ready.`, also
- * `<remote_reports>` blocks, GOAT wakes and role lines, and an answer on the line of a closing tag): the UTF-16 index of
- * the answer. 0 for any other reply, so one without such an echo keeps every character. The reply may still be
- * streaming. Host twin: goat2-host-kit `push::silence::stream_visible_start`; both run the `answerAfterEcho` vectors
- * in botNotifyDedup.parity.json.
- */
+/** UTF-16 index where the visible answer starts after a leading placeholder + leaked turn echo, or 0. */
 export function botNoReplyEchoAnswerStart(text: string): number {
   const split = firstUnitAndRest(text);
   if (split === null || !isWholeNoReplyPlaceholder(stripInlineMarks(split[0]))) return 0;
@@ -490,28 +418,18 @@ export function botNoReplyEchoAnswerStart(text: string): number {
   return kind === "no" && at !== null ? text.length - split[1].length + at : 0;
 }
 
-/**
- * `text` from where its answer starts ({@link botNoReplyEchoAnswerStart}): a leading placeholder and the leaked turn
- * echo after it come off, the answer (from the closing tag on its line, if any) stays as it is. Any other text comes back
- * unchanged.
- */
 export function stripLeadingNoReplyEcho(text: string): string {
   const start = botNoReplyEchoAnswerStart(text);
   return start === 0 ? text : text.slice(start);
 }
 
-/**
- * A streamed reply that starts with a complete placeholder line may still be a leaked turn echo as a whole: held until
- * text that is not internal comes (then all of it shows) or the reply ends. Never decided early: an answer may follow a
- * closed envelope. An echo is held however long it is (verifier finding on #6384).
- */
+// Held without byte cap until non-internal text arrives or the reply ends.
 function couldBeMarkerThenEchoPrefix(text: string): boolean {
   const split = firstUnitAndRest(text);
   if (split === null || !isWholeNoReplyPlaceholder(split[0])) return false;
   return classifyTurnEcho(split[1], true) !== "no";
 }
 
-/** A streamed reply that opens with quotes or emphasis may still become a quoted silent marker ("[SIL, **NO_REP). */
 function couldBeQuotedMarkerPrefix(text: string): boolean {
   const body = text.trimStart();
   if (body.length === 0 || !MARKER_QUOTE_CHARS.has(body.charAt(0))) return false;
@@ -566,7 +484,6 @@ function couldBeNoReplyPhrasePrefix(text: string): boolean {
 function couldBeCodeWrappedNoReplyPrefix(text: string): boolean {
   const trimmed = text.trimStart();
   if (!trimmed.startsWith("`") && !trimmed.startsWith("~")) return false;
-  // Inline single-backtick prefix: "`", "`NO", "`NO_REPLY", "`NO_REPLY`"
   if (trimmed.startsWith("`") && !trimmed.startsWith("``")) {
     const rest = trimmed.slice(1);
     const closeIdx = rest.indexOf("`");
@@ -577,7 +494,6 @@ function couldBeCodeWrappedNoReplyPrefix(text: string): boolean {
     if (rest.includes("\n")) return false;
     return couldBeSilentPrefix(rest) || couldBeNoReplyPhrasePrefix(rest);
   }
-  // Fenced code block prefix: "``", "```", "```text\nNO_REP", "```\nNO_REPLY\n``"
   const ch = trimmed.charAt(0);
   let openLen = 0;
   while (openLen < trimmed.length && trimmed.charAt(openLen) === ch) openLen += 1;
@@ -607,12 +523,7 @@ function couldBeCodeWrappedNoReplyPrefix(text: string): boolean {
   return true;
 }
 
-/**
- * Whether a streaming bot reply prefix could still end up as a whole-reply no-reply placeholder (`NO_REPLY`,
- * `` `NO_REPLY` ``, ```` ```\nNO_REPLY\n``` ````, `No response.`, `[SILENT] ...`, etc.). Held until the stream
- * diverges or completes so the placeholder never flashes in chat.
- * Host twin: goat2-host-kit `push::silence::could_be_no_reply_placeholder_prefix`.
- */
+/** True while a streaming bot prefix could still become a no-reply placeholder (held to prevent chat flash). */
 export function couldBeBotNoReplyPlaceholderPrefix(raw: string): boolean {
   const text = stripInlineMarks(stripLeafDirectives(raw, true), true);
   if (isBotNoReplyPlaceholder(text) || couldBeMarkerThenEchoPrefix(text)) return true;
@@ -626,56 +537,37 @@ export function couldBeBotNoReplyPlaceholderPrefix(raw: string): boolean {
 }
 
 /**
- * Bot threads: the host owes a run one result per person's message it carries (its start inputs and accepted steers;
- * guards.rs `bind` / `sent`), and once every one has a session result (`goat_send_to_user` kind "result", source
- * "session") it owes nothing more and writes no last_answer mirror (`run_finished`). From then on any assistant_message
- * of the run is the model closing its turn ("전송했습니다.", "Sent.") and never a bubble. An ack never counts; a
- * message steered in after the result is owed its own answer, so the run's words show again until that one is sent.
- * Feed every line in log order; `hides(runId)` answers for an assistant message met at that point.
+ * Tracks per-run person inputs vs session results; once every bound input has a result,
+ * subsequent assistant_message items on that run are closing chatter and hidden.
  */
 export interface BotResultWatermarks {
   observe(line: LogLine): void;
   hides(runId: string | null): boolean;
-  /** After the last line: when the run is answered in full, the time of its latest result, else null. */
   resultAt(runId: string | null): string | null;
-  /** Runs answered in full (after every line observed so far). */
   hiddenRunIds(): Set<string>;
-  /** What was observed so far, JSON-safe, to carry past a thread_reset (`botResultWatermarkSeed`). */
   snapshot(): BotResultWatermarkSeed;
 }
 
-/**
- * The watermarks' state carried past lines that are gone. A thread_reset replays from a checkpoint, which says nothing
- * about results, so without it the run's closing words ("전송했습니다.") would show again after the replay.
- */
+/** Watermark state carried across thread_reset checkpoint replays. */
 export interface BotResultWatermarkSeed {
   readonly runs: ReadonlyArray<{
     readonly runId: string;
     readonly known: boolean;
     readonly inputs: readonly string[];
     readonly answered: readonly string[];
-    /** The run's session results, each by its time and text, so a replayed result is never counted twice. */
     readonly results: readonly string[];
     readonly at: string | null;
-    /** Inclusive-start, exclusive-end log seq intervals during which this run was answered in full. */
     readonly hiddenRanges?: ReadonlyArray<readonly [number, number | null]> | undefined;
   }>;
   readonly notPerson: readonly string[];
-  /** The last log seq the seed covers; a replay may repeat lines up to it. */
   readonly throughSeq: number;
 }
 
-/** A seed keeps the newest runs and non-person inputs only: older runs get no more messages. */
 const SEED_RUNS_KEPT = 32;
 const SEED_NOT_PERSON_KEPT = 256;
-/**
- * A replay starts at a checkpoint no older than the latest one the seed saw, so a span that ended before it can never
- * matter and is dropped; this cap only bounds a run that steers again and again with no checkpoint between.
- */
 export const BOT_RESULT_SEED_RANGES_KEPT = 64;
 
 interface RunAnswers {
-  /** The person's messages the run carries, in the order they joined it. */
   readonly inputs: string[];
   readonly answered: Set<string>;
   readonly results: Set<string>;
@@ -724,8 +616,7 @@ export function createBotResultWatermarks(seed?: BotResultWatermarkSeed): BotRes
     const entry = runs.get(runId);
     return entry && entry.results.size > 0 && entry.inputs.every((id) => entry.answered.has(id)) ? entry : null;
   };
-  // The seed joins once the lines pass what it covers (or after the last line), so a replay that repeats its lines
-  // keeps log order; the join is a union, so what both saw counts once.
+  // Seed joins once replay seq passes throughSeq so log order is preserved.
   let pending: BotResultWatermarkSeed | null = seed ?? null;
   let throughSeq = 0;
   let observedAny = false;
@@ -890,7 +781,6 @@ export function createBotResultWatermarks(seed?: BotResultWatermarkSeed): BotRes
   };
 }
 
-/** The seed a thread view keeps across a thread_reset: the previous seed, then every line the reset drops. */
 export function botResultWatermarkSeed(
   previous: BotResultWatermarkSeed | undefined,
   dropped: readonly LogLine[],

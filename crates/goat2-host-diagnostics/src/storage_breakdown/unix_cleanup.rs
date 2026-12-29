@@ -1,10 +1,7 @@
-//! Unix TOCTOU-safe bounded cleanup built on `unix.rs` confined dirfd primitives.
-//!
-//! Quarantines the leaf via `renameat` inside `parent_fd`, re-validates the entire quarantined
-//! subtree via confined dirfd traversal (including non-blocking `flock(LOCK_EX | LOCK_NB)` on
-//! every regular file and directory), restores non-destructively (`linkat` / `renameat2` /
-//! `renameatx_np` / `.storage-kept-*` fallback) on any pre-unlink refusal, and unlinks bottom-up
-//! via `unlinkat`.
+//! Quarantine via `renameat` within the open parent and recheck the entire subtree, probing each
+//! file and directory with `flock(LOCK_EX | LOCK_NB)` before bottom-up `unlinkat`. On refusal
+//! before unlinking, restore with `linkat`, `renameat2(RENAME_NOREPLACE)` or
+//! `renameatx_np(RENAME_EXCL)`, keeping a unique `.storage-kept-*` sibling on collision.
 
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
@@ -198,8 +195,7 @@ fn verify_subtree_confined(
     }
 }
 
-/// Non-destructive restore of a quarantined entry back to `leaf` inside `parent_fd`.
-/// Never overwrites a newly created sibling at `leaf`: falls back to `.storage-kept-<uuid>`.
+/// Restore under `leaf` or a unique `.storage-kept-*` sibling without overwriting new entries.
 pub(crate) fn restore_quarantined_non_destructively(
     parent_fd: libc::c_int,
     quarantine: &CStr,
@@ -399,9 +395,7 @@ pub(super) fn cleanup_target(
         ) {
             Ok(fd) => fd,
             Err(e) => {
-                // On Linux, `O_DIRECTORY | O_NOFOLLOW` on a directory symlink can return ENOTDIR
-                // instead of ELOOP; disambiguate via `stat_child_confined` so symlinks always
-                // report `RefusedSymlinkOrReparse`.
+                // Linux can report ENOTDIR for a symlink with O_DIRECTORY | O_NOFOLLOW.
                 if e.raw_os_error() == Some(libc::ENOTDIR) {
                     match stat_child_confined(cur_fd.as_raw_fd(), &c_comp, &boundary) {
                         Ok(st) if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK => {

@@ -93,7 +93,6 @@ pub(super) fn change_request(pull_request: &PullRequest) -> ChangeRequest {
     }
 }
 
-/// The activity a timeline starts from.
 pub(super) struct Activity {
     pub comments: Vec<Value>,
     pub comments_truncated: bool,
@@ -280,9 +279,8 @@ impl Api {
         Ok((response.body, response.truncated))
     }
 
-    /// v1 provider `getChangeRequest`. v1 read its five parts concurrently: every first page went
-    /// out in this order, and continuation pages followed their own first page's answer. Reading
-    /// the first pages in order and the continuations after keeps that request order.
+    /// Preserve v1 `getChangeRequest` order by requesting all five initial parts before
+    /// following pagination links.
     pub(super) async fn detail(
         &self,
         bound: &Bound<'_>,

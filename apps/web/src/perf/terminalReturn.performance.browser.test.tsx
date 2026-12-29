@@ -16,7 +16,7 @@ import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { PersistentThreadTerminalDrawer } from "../components/PersistentThreadTerminals.tsx";
 import { threadRefOf } from "../terminal/projectScriptRun";
 import { installTerminalHost } from "../state/terminal";
-import { frames, longTaskRecorder } from "./mainThreadProbe";
+import { frames, longTaskRecorder } from "../test/mainThreadProbe";
 
 vi.setConfig({ testTimeout: 120_000, expect: { poll: { timeout: 30_000 } } });
 

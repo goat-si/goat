@@ -1,6 +1,4 @@
-// Monochrome glyphs of composer controls v23 (Wave 5E), drawn in currentColor on the 1.5-1.75px geometric stroke
-// family (DESIGN.md INV-09): the speed bolt (outline = Standard, filled = Fast, two filled = Ultrafast), the Persistent
-// infinity, the options sliders and the small dropdown caret.
+// Follow DESIGN.md INV-09. An outlined bolt means Standard, one filled bolt Fast and two Ultrafast.
 import type { SpeedLevel } from "./effortModel.ts";
 
 export function SpeedGlyph({ level, size = 13 }: { level: SpeedLevel; size?: number }) {

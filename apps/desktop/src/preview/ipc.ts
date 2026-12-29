@@ -1,14 +1,4 @@
-// ipcMain handlers of the desktop browser (window.goat2Desktop.preview): GOAT v1
-// apps/desktop/src/ipc/methods/preview.ts:51-301,354-370 @ 916b5ccc1b2 (the slice-1 subset, same channels and
-// payloads), :475-505 (slice 2a: captureScreenshot answers the artifact or v1's encoded PreviewCaptureFailure,
-// revealArtifact, copyArtifactToClipboard), :266-291 and :507-515 (slice 2b: startRecording answers undefined or the
-// encoded failure, stopRecording, saveRecording; v1 contracts ipc.ts:1078-1082 payload rules), :50-64 (event
-// forwarding incl. recording inputs; GOAT 2 adds the recording private flag) and the sender rule of v1
-// apps/desktop/src/ipc/DesktopIpc.ts:98-126 (only the main window's top frame
-// is answered; a refused sender rejects). Adapted to plain TypeScript: v1's Effect Schema payload decoding is
-// written out (v1 contracts ipc.ts:1013-1063, desktopBrowser.ts:6-18, keybindings.ts:179-198); main.ts passes
-// GOAT 2's trust rule (app origin, top frame: main.ts trustedInvoke) and this file adds "is the manager's window".
-// Guest messages never come here: they use the guest's own webContents.ipc (v1 Manager.ts:1420-1422).
+// ipcMain handlers for window.goat2Desktop.preview; only the manager's main window top frame is accepted.
 import { annotationHandlers, installAnnotationEventForwarding } from "./annotationIpc.ts";
 import { resolvePartitionScope } from "./BrowserSession.ts";
 import * as Channels from "./channels.ts";
@@ -74,7 +64,6 @@ export interface PreviewIpcMain {
   removeHandler(channel: string): void;
 }
 
-/** v1 DesktopIpcSenderRefusedError. */
 export class DesktopIpcSenderRefusedError extends Error {
   readonly _tag = "DesktopIpcSenderRefusedError";
   readonly channel: string;
@@ -87,7 +76,6 @@ export class DesktopIpcSenderRefusedError extends Error {
   }
 }
 
-/** A payload v1's Schema decode would have rejected. */
 export class PreviewIpcPayloadError extends Error {
   readonly _tag = "PreviewIpcPayloadError";
   constructor(channel: string, problem: string) {
@@ -104,7 +92,6 @@ const record = (channel: string, payload: unknown): Record<string, unknown> => {
   return payload;
 };
 
-// v1 DesktopPreviewTabIdSchema: a trimmed, non-empty string.
 const tabIdOf = (channel: string, payload: Record<string, unknown>): string => {
   const tabId = payload["tabId"];
   if (typeof tabId !== "string" || tabId.length === 0 || tabId.trim() !== tabId)
@@ -124,7 +111,6 @@ const booleanOf = (channel: string, name: string, value: unknown): boolean => {
 
 const COLOR_SCHEMES: ReadonlySet<string> = new Set(["system", "light", "dark"]);
 
-// v1 DesktopPreviewArtifactInputSchema: { path } trimmed and non-empty.
 const artifactPathOf = (channel: string, payload: unknown): string => {
   const artifactPath = record(channel, payload)["path"];
   if (typeof artifactPath !== "string" || artifactPath.length === 0 || artifactPath.trim() !== artifactPath)
@@ -605,10 +591,6 @@ const handlers = (
   ];
 };
 
-/**
- * v1 DesktopIpc sender rule: the manager's window, in its top frame, plus GOAT 2's own trust check (the
- * app's origin). Returns the reason a sender is refused, or undefined.
- */
 export const previewSenderRefusal = (
   event: PreviewIpcEvent,
   manager: Pick<PreviewManager, "mainWindowContents">,
@@ -633,7 +615,6 @@ export const previewSenderRefusal = (
   }
 };
 
-/** Registers every preview handler; the returned function removes them. */
 export const installPreviewIpc = (input: {
   readonly ipcMain: PreviewIpcMain;
   readonly manager: PreviewManager;
@@ -658,8 +639,7 @@ export const installPreviewIpc = (input: {
         input.log?.(`preview ipc refused ${channel}: ${reason}`);
         throw new DesktopIpcSenderRefusedError({ channel, reason });
       }
-      // getPreviewConfig, captureScreenshot, startRecording (a failure), saveRecording and downloads
-      // answer with a value; every other method resolves to undefined (v1 Schema.Void).
+      // Only config, screenshot, recording start/save, and downloads return a value; all others resolve to undefined.
       return await handle(payload);
     });
   }
@@ -668,7 +648,6 @@ export const installPreviewIpc = (input: {
   };
 };
 
-/** v1 installPreviewEventForwarding (state changes, open-link requests, recording inputs; GOAT 2 recording private & downloads). */
 export const installPreviewEventForwarding = (
   manager: PreviewManager,
   send: (channel: string, ...args: ReadonlyArray<unknown>) => void,

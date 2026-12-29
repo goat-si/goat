@@ -1,5 +1,3 @@
-// Unified role selector parser and matcher (aligned with prelude.js getByRole):
-// supports case-insensitive NFC-normalized substring default, exact (`s`/`exact`), and linear-safe `/pattern/flags` RegExp.
 import type { Observation, ObservedElement } from "../preview/automation/Observation.ts";
 
 interface ParsedRoleSelector {
@@ -215,10 +213,7 @@ function parseLinearRegexAst(source: string, unicode: boolean): NfaAst | null {
   return root && pos === source.length ? root : null;
 }
 
-/**
- * Compiles a regular expression to a guaranteed linear-time O(|states| * |text|) Thompson NFA matcher.
- * Zero backtracking: immune to all ReDoS classes (nested quantifiers, quantified alternations, and flat overlapping quantifiers).
- */
+// A Thompson NFA bounds matching work by states × text length without backtracking.
 function compileLinearRegex(source: string, flags: string): ((text: string) => boolean) | null {
   if (!/^[imsu]*$/.test(flags)) return null;
   try {

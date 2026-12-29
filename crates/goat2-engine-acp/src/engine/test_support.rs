@@ -19,6 +19,7 @@ pub(super) fn test_shared_with(
     }
     let shared = Arc::new(Shared {
         flavor: Arc::new(crate::agents::grok::Grok::default()),
+        goat_turn: Mutex::default(),
         provider_instance_key: "test".into(),
         thread_id: "thread-1".into(),
         provider_instance_id: goat2_contracts::ProviderInstanceId::new("test"),

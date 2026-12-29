@@ -22,7 +22,7 @@
       "items": []
     },
     "ts-unreached-modules": {
-      "count": 450,
+      "count": 443,
       "description": "TypeScript modules and exported values no shipped entry point or build script reaches (tests do not count): wire the replacement into the real screen, or delete it",
       "items": [
         "export:apps/chrome-extension/src/auth.ts#validateExtensionId",
@@ -454,14 +454,7 @@
         "export:packages/shared/src/usageMerge.ts#mergeUsage",
         "export:packages/shared/src/usageMerge.ts#sourceIdentity",
         "file:apps/web/src/agents/select.ts",
-        "file:apps/web/src/host/demoMeshLoad.ts",
-        "file:apps/web/src/host/demoOwnerLoad.ts",
-        "file:apps/web/src/host/demoPerfSubagents.ts",
-        "file:apps/web/src/host/demoPerfThreads.ts",
-        "file:apps/web/src/perf/mainThreadProbe.ts",
-        "file:apps/web/src/perf/ownerLoadProbe.ts",
         "file:apps/web/src/providers/providerUpdateNoticeText.ts",
-        "file:apps/web/src/threads/testSelectModel.ts",
         "file:packages/goat2-client/runtime/hubDevices.ts",
         "file:packages/goat2-client/runtime/providerUpdateRequiredModels.ts",
         "file:packages/goat2-client/src/motion/shimmerArbiter.ts",

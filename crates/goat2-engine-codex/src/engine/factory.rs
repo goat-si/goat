@@ -10,7 +10,6 @@ use goat2_engine_api::vault_fence::ProgramFence;
 pub struct CodexEngineFactory {
     pub options: CodexEngineOptions,
     warm: Option<Arc<prewarm::Reservation>>,
-    /// Sign-in flows by provider instance (src/auth.rs).
     auth: std::sync::Arc<crate::auth::AuthFlows>,
     /// The model endpoint each instance's last probe read when it leaves OpenAI
     /// ([goat2_engine_api::EngineFactory::model_route]).
@@ -36,12 +35,8 @@ impl CodexEngineFactory {
         }
     }
 
-    /// Whether the instance's credentials still count as refused after this probe. A refused
-    /// turn marks the instance (auth::Rejections); a ChatGPT sign-in the probe reads back is then
-    /// confirmed by asking Codex to refresh it (`account/read {refreshToken: true}`, the sign-in's
-    /// own check): a confirmed refresh clears the mark, so one refused turn (PC1 2026-12-07: a
-    /// signed-in Codex showed "not signed in" until some later turn completed) does not hide a
-    /// working sign-in. An API key is proven only by a turn, a new key or a sign-out.
+    /// A successful Codex refresh can clear a refused ChatGPT sign-in. An API key refusal needs a
+    /// successful turn, replacement key or sign-out.
     async fn still_rejected(
         &self,
         probe: &goat2_contracts::ProviderProbeResult,
@@ -116,8 +111,7 @@ impl EngineFactory for CodexEngineFactory {
         true
     }
 
-    /// B-14: [super::skill_scope] lists the skills Codex would load and starts the session with
-    /// the others off, then lists them again before the thread opens.
+    /// [super::skill_scope] verifies disabled skills again before opening the thread.
     fn enforces_skill_scope(&self) -> bool {
         true
     }
@@ -149,10 +143,8 @@ impl EngineFactory for CodexEngineFactory {
     }
 
     fn supports_bot_api_confinement(&self) -> bool {
-        // The confined open builds a thread config with no GOAT MCP entry, user servers
-        // disabled, tool features off, native subagents at 0, and approval-required. The driver
-        // declines every provider request itself. That launch is what [Self::start_bot_api_confined]
-        // starts, so the answer is true.
+        // Confined sessions omit GOAT MCP, disable user servers, tools and native subagents, and
+        // require approval. The driver declines all provider requests.
         true
     }
 
@@ -193,10 +185,8 @@ impl EngineFactory for CodexEngineFactory {
         super::remove::remove_thread(self.options.clone(), removal).await
     }
 
-    /// P0-01.8: Codex sessions take the host's send gate. Memory never goes out at the start:
-    /// thread/start and thread/resume carry no developer instructions, and GOAT's instructions
-    /// (with any frozen <goat_memory>) stay in the session and go out as turn/start
-    /// additionalContext, which [CodexSession::start_turn_gated] gates on every turn.
+    /// Keep instructions and memory out of thread/start and thread/resume.
+    /// [CodexSession::start_turn_gated] protects the additionalContext sent on each turn.
     fn send_gate_support(&self) -> bool {
         true
     }
@@ -512,10 +502,8 @@ impl EngineFactory for CodexEngineFactory {
     }
 }
 
-/// The configuration flags among launch arguments, which the interactive `codex` takes before a
-/// subcommand as the app-server takes them after its own: `-c`/`--config` overrides (also
-/// `--config=…` and `-ckey=…`) and `--enable`/`--disable` feature toggles. Everything else is
-/// app-server or protocol specific and stays with GOAT's engine.
+/// Forward config overrides and feature toggles before the CLI subcommand. Leave app-server flags
+/// with the engine.
 pub fn config_overrides(args: &[OsString]) -> Vec<OsString> {
     const WITH_VALUE: [&str; 4] = ["-c", "--config", "--enable", "--disable"];
     let mut out = Vec::new();
@@ -537,10 +525,7 @@ pub fn config_overrides(args: &[OsString]) -> Vec<OsString> {
     out
 }
 
-/// v1 `codexAppServerArgs(launchArgs, routeArgs, unloadImmediately = true)` with v1's client
-/// identity: the factory's binary, arguments and environment.
-/// With an instance home layout, v1 `codexHomeLaunchArgs` go before the launch arguments (so an
-/// explicit source still wins) and its CODEX_HOME is set last.
+/// Prepend home arguments so explicit launch overrides win. Set CODEX_HOME last.
 pub(crate) fn base_launch(
     options: &CodexEngineOptions,
     program: &Path,
@@ -608,10 +593,8 @@ pub(crate) fn instance_options(
     out
 }
 
-/// v1 `resolveManagedCodexHomeLayout` for a provider instance (src/home_layout.rs). `None` when the
-/// target names neither a private home nor a shared one: the default instance runs as today.
-/// The shared home is the one the default instance uses: the target's `shared_home` (v1 `homePath`),
-/// else the factory's or the host's CODEX_HOME, else `~/.codex`.
+/// Resolve the shared home from the target, factory, host or `~/.codex` in that order. Leave the
+/// default instance unchanged when neither home is specified.
 pub(crate) fn instance_layout(
     options: &CodexEngineOptions,
     target: Option<&ProviderTarget>,

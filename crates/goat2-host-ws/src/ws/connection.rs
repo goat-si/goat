@@ -158,148 +158,189 @@ pub(super) async fn connection(
             self.0.abort();
         }
     }
-    // Push the live host-wide computer-use emergency stop state on local UI and paired phone
-    // connect and on every transition (dropped/aborted when this connection ends).
-    let _cua_state_task = app.host.watch_computer_use_state().map(|mut cua_rx| {
-        let tx = tx.clone();
-        let handle = tokio::spawn(async move {
-            loop {
-                let state = cua_rx.borrow_and_update().clone();
-                send(&tx, HostFrame::computer_use_state(state));
-                if cua_rx.changed().await.is_err() {
-                    break;
-                }
-            }
-        });
-        AbortOnDrop(handle)
-    });
-    // Push `appearance_updated` frames to connected local UI clients whenever `AppearanceStore`
-    // mutates (e.g. via `appearance.theme_set` / `machine.color_set`). Mark the current value seen
-    // synchronously before spawning so mutations right after connect are never missed and connect
-    // does not emit an unsolicited frame ahead of `computer_use_state`.
-    // A paired phone gets the same push while its pairing holds orchestration:read (checked before
-    // every frame, so a revoked pairing or scope stops it at once).
+    // Consolidate per-connection host-wide watch/broadcast pushes (computer-use stop state,
+    // appearance, keybindings, sign-in changes, live-view remote indicator, temporary web session
+    // alerts) into one AbortOnDrop task instead of spawning up to 8 idle tasks per socket.
+    // Every watch except `computer_use_state` marks its initial value seen synchronously before
+    // spawning so mutations right after connect are never missed and connect does not emit
+    // unsolicited frames ahead of `computer_use_state`.
+    let mut cua_rx = app.host.watch_computer_use_state();
     let appearance_allowed: Box<dyn Fn() -> bool + Send + Sync> = match phone.as_ref() {
         None => Box::new(|| true),
         Some(session) => Box::new(session.scope_check("orchestration:read")),
     };
-    let _appearance_task = app.host.watch_appearance().map(|mut appearance_rx| {
-        appearance_rx.borrow_and_update();
-        let tx = tx.clone();
-        let handle = tokio::spawn(async move {
-            while appearance_rx.changed().await.is_ok() {
-                let appearance = appearance_rx.borrow_and_update().clone();
-                if appearance_allowed() {
-                    send(&tx, HostFrame::appearance_updated(appearance));
-                }
-            }
-        });
-        AbortOnDrop(handle)
+    let mut appearance_rx = app.host.watch_appearance().map(|mut rx| {
+        rx.borrow_and_update();
+        rx
     });
-    // Push `keybindings_updated` to local UI clients after every saved keybindings change (any
-    // window's `keybindings_save`), so each open window recompiles its shortcuts. The current value is
-    // marked seen first: a client reads it with `keybindings_get`, connect sends nothing.
-    let _keybindings_task = if phone.is_none() {
-        app.host.watch_keybindings().map(|mut keybindings_rx| {
-            keybindings_rx.borrow_and_update();
-            let tx = tx.clone();
-            let handle = tokio::spawn(async move {
-                while keybindings_rx.changed().await.is_ok() {
-                    let rules = keybindings_rx.borrow_and_update().clone();
-                    send(&tx, HostFrame::keybindings_updated(rules));
-                }
-            });
-            AbortOnDrop(handle)
+    let mut keybindings_rx = if phone.is_none() {
+        app.host.watch_keybindings().map(|mut rx| {
+            rx.borrow_and_update();
+            rx
         })
     } else {
         None
     };
-    // Push `sign_in_changed` to this machine's own UI the moment an MCP server sign-in or the
-    // GitHub App sign-in changes (a browser callback landed, a device code was approved, a
-    // sign-out), so an open Settings page re-reads that status at once instead of on its next
-    // poll. Never to phones. Connect sends nothing: a client reads the status when it opens.
-    let _sign_in_tasks: Vec<AbortOnDrop> = if phone.is_none() {
-        let mut watches = Vec::new();
-        if let Some(account) = &app.account {
-            watches.push((goat2_contracts::SignInChangeKind::Account, account.watch()));
+    let (mut account_rx, mut account_gen) = if phone.is_none() {
+        match app.account.as_ref() {
+            Some(account) => {
+                let mut rx = account.watch();
+                let generation = *rx.borrow_and_update();
+                (Some(rx), generation)
+            }
+            None => (None, 0),
         }
-        if let Some(rx) = app.host.mcp_oauth_api().and_then(|api| api.watch_changes()) {
-            watches.push((goat2_contracts::SignInChangeKind::McpOAuth, rx));
-        }
-        if let Some(rx) = app
-            .host
+    } else {
+        (None, 0)
+    };
+    let mut mcp_oauth_rx = if phone.is_none() {
+        app.host
+            .mcp_oauth_api()
+            .and_then(|api| api.watch_changes())
+            .map(|mut rx| {
+                rx.borrow_and_update();
+                rx
+            })
+    } else {
+        None
+    };
+    let mut github_app_rx = if phone.is_none() {
+        app.host
             .forge()
             .and_then(|forge| forge.github_app().map(|app| app.watch_changes()))
-        {
-            watches.push((goat2_contracts::SignInChangeKind::GithubApp, rx));
-        }
-        watches
-            .into_iter()
-            .map(|(kind, mut rx)| {
-                let mut generation = *rx.borrow_and_update();
-                let tx = tx.clone();
-                AbortOnDrop(tokio::spawn(async move {
-                    while rx.changed().await.is_ok() {
-                        let current = *rx.borrow_and_update();
-                        let signal = if kind == goat2_contracts::SignInChangeKind::Account
-                            && current != generation
-                        {
-                            goat2_contracts::SignInChangeKind::AccountSignedOut
-                        } else {
-                            kind
-                        };
-                        generation = current;
-                        send(&tx, HostFrame::sign_in_changed(signal));
-                    }
-                }))
+            .map(|mut rx| {
+                rx.borrow_and_update();
+                rx
             })
-            .collect()
     } else {
-        Vec::new()
+        None
     };
-    // Push `live_view_remote_changed` to this machine's own UI whenever a phone or another machine
-    // takes or loses control of a browser tab here, or the person pauses, resumes or cuts it (the
-    // "Remote viewer active" indicator). Never to phones. The current value is marked seen first: a
-    // client reads it with `live_view_remote_guard` action `status`, connect sends nothing.
-    let _live_view_remote_task = if phone.is_none() {
+    let mut live_view_remote_rx = if phone.is_none() {
         app.host.browser_preview_frames().map(|hub| {
-            let mut remote_rx = hub.subscribe_remote();
-            remote_rx.borrow_and_update();
-            let tx = tx.clone();
-            let handle = tokio::spawn(async move {
-                while remote_rx.changed().await.is_ok() {
-                    let state = remote_rx.borrow_and_update().clone();
-                    send(&tx, HostFrame::LiveViewRemoteChanged { state });
-                }
-            });
-            AbortOnDrop(handle)
+            let mut rx = hub.subscribe_remote();
+            rx.borrow_and_update();
+            rx
         })
     } else {
         None
     };
-    // Push real-time `temporary_web_session_alert` frames to local Desktop UI AND connected listed
-    // Owner phones whenever a new temporary web session connects on this host. Never sent to
-    // temporary web sessions or non-owner phones.
-    let _temp_web_alert_task = {
+    let mut temp_web_alert_rx = {
         let hub = match &phone {
             None => app.temp_web_sessions.clone(),
             Some(session) => session.owner_temp_web_sessions(),
         };
-        hub.map(|sessions| {
-            let mut rx = sessions.subscribe_alerts();
-            let tx = tx.clone();
-            let handle = tokio::spawn(async move {
-                loop {
-                    match rx.recv().await {
-                        Ok(alert) => send(&tx, HostFrame::TemporaryWebSessionAlert { alert }),
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+        hub.map(|sessions| sessions.subscribe_alerts())
+    };
+    let has_host_pushes = cua_rx.is_some()
+        || appearance_rx.is_some()
+        || keybindings_rx.is_some()
+        || account_rx.is_some()
+        || mcp_oauth_rx.is_some()
+        || github_app_rx.is_some()
+        || live_view_remote_rx.is_some()
+        || temp_web_alert_rx.is_some();
+    let _host_push_task = has_host_pushes.then(|| {
+        let tx = tx.clone();
+        AbortOnDrop(tokio::spawn(async move {
+            if let Some(rx) = cua_rx.as_mut() {
+                let state = rx.borrow_and_update().clone();
+                send(&tx, HostFrame::computer_use_state(state));
+            }
+            loop {
+                if cua_rx.is_none()
+                    && appearance_rx.is_none()
+                    && keybindings_rx.is_none()
+                    && account_rx.is_none()
+                    && mcp_oauth_rx.is_none()
+                    && github_app_rx.is_none()
+                    && live_view_remote_rx.is_none()
+                    && temp_web_alert_rx.is_none()
+                {
+                    break;
+                }
+                tokio::select! {
+                    res = async { cua_rx.as_mut().expect("guarded").changed().await }, if cua_rx.is_some() => {
+                        match res {
+                            Ok(()) => {
+                                let state = cua_rx.as_mut().expect("guarded").borrow_and_update().clone();
+                                send(&tx, HostFrame::computer_use_state(state));
+                            }
+                            Err(_) => cua_rx = None,
+                        }
+                    }
+                    res = async { appearance_rx.as_mut().expect("guarded").changed().await }, if appearance_rx.is_some() => {
+                        match res {
+                            Ok(()) => {
+                                let appearance = appearance_rx.as_mut().expect("guarded").borrow_and_update().clone();
+                                if appearance_allowed() {
+                                    send(&tx, HostFrame::appearance_updated(appearance));
+                                }
+                            }
+                            Err(_) => appearance_rx = None,
+                        }
+                    }
+                    res = async { keybindings_rx.as_mut().expect("guarded").changed().await }, if keybindings_rx.is_some() => {
+                        match res {
+                            Ok(()) => {
+                                let rules = keybindings_rx.as_mut().expect("guarded").borrow_and_update().clone();
+                                send(&tx, HostFrame::keybindings_updated(rules));
+                            }
+                            Err(_) => keybindings_rx = None,
+                        }
+                    }
+                    res = async { account_rx.as_mut().expect("guarded").changed().await }, if account_rx.is_some() => {
+                        match res {
+                            Ok(()) => {
+                                let current = *account_rx.as_mut().expect("guarded").borrow_and_update();
+                                let signal = if current != account_gen {
+                                    goat2_contracts::SignInChangeKind::AccountSignedOut
+                                } else {
+                                    goat2_contracts::SignInChangeKind::Account
+                                };
+                                account_gen = current;
+                                send(&tx, HostFrame::sign_in_changed(signal));
+                            }
+                            Err(_) => account_rx = None,
+                        }
+                    }
+                    res = async { mcp_oauth_rx.as_mut().expect("guarded").changed().await }, if mcp_oauth_rx.is_some() => {
+                        match res {
+                            Ok(()) => {
+                                let _ = *mcp_oauth_rx.as_mut().expect("guarded").borrow_and_update();
+                                send(&tx, HostFrame::sign_in_changed(goat2_contracts::SignInChangeKind::McpOAuth));
+                            }
+                            Err(_) => mcp_oauth_rx = None,
+                        }
+                    }
+                    res = async { github_app_rx.as_mut().expect("guarded").changed().await }, if github_app_rx.is_some() => {
+                        match res {
+                            Ok(()) => {
+                                let _ = *github_app_rx.as_mut().expect("guarded").borrow_and_update();
+                                send(&tx, HostFrame::sign_in_changed(goat2_contracts::SignInChangeKind::GithubApp));
+                            }
+                            Err(_) => github_app_rx = None,
+                        }
+                    }
+                    res = async { live_view_remote_rx.as_mut().expect("guarded").changed().await }, if live_view_remote_rx.is_some() => {
+                        match res {
+                            Ok(()) => {
+                                let state = live_view_remote_rx.as_mut().expect("guarded").borrow_and_update().clone();
+                                send(&tx, HostFrame::LiveViewRemoteChanged { state });
+                            }
+                            Err(_) => live_view_remote_rx = None,
+                        }
+                    }
+                    res = async { temp_web_alert_rx.as_mut().expect("guarded").recv().await }, if temp_web_alert_rx.is_some() => {
+                        match res {
+                            Ok(alert) => send(&tx, HostFrame::TemporaryWebSessionAlert { alert }),
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => temp_web_alert_rx = None,
+                        }
                     }
                 }
-            });
-            AbortOnDrop(handle)
-        })
-    };
+            }
+        }))
+    });
     let mut timer = tokio::time::interval_at(
         tokio::time::Instant::now() + app.options.ping_interval,
         app.options.ping_interval,

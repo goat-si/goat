@@ -27,10 +27,8 @@ impl NativeOverlayBridge {
 
         if is_hidden_phase(phase) {
             if event.hide_reason == Some(CursorHideReason::Capture) {
-                // Capture hides are temporary: keep `self.active` (including its last point) and
-                // do not poison the owner's tombstone so `end_capture` restores cleanly. When
-                // `begin_capture` is already active, the capture path has already enqueued its
-                // acknowledged capture hide, so avoid sending a duplicate unacked frame.
+                // Keep the active point and tombstone intact for restoration. `begin_capture`
+                // already queued an acknowledged hide, so never duplicate it.
                 if self.capturing > 0 {
                     return None;
                 }
@@ -81,10 +79,8 @@ impl NativeOverlayBridge {
             _ => None,
         };
 
-        // When another run toggles `screen.cursor.setEnabled(false|true)` (`overlay_only: true`),
-        // update the currently visible owner's shared `overlay_enabled` flag without switching the
-        // displayed window/owner away from the active run, so hiding/restoring targets the panel
-        // actually on screen (v1 agentCursorReports.ts:174-175,209-214).
+        // Other runs' overlay-only toggles change visibility on the displayed owner without
+        // switching windows (v1 agentCursorReports.ts:174-175,209-214).
         let is_other_run_overlay_toggle = event.overlay_only
             && self.active.as_ref().is_some_and(|a| {
                 a.identity
@@ -185,10 +181,8 @@ impl NativeOverlayBridge {
         self.render_active(config, true)
     }
 
-    /// Enters a screenshot capture window: returns `(hide_cmd, was_visible)` where `hide_cmd` is
-    /// `{"op": "hide", "reason": "capture"}` to enqueue and await on fd 3, and `was_visible`
-    /// records whether the helper panel may have been on screen before the hide. Suppresses any
-    /// concurrent `show` until `end_capture`.
+    /// Return the capture hide to enqueue and acknowledge on fd 3 plus prior possible visibility.
+    /// Suppress concurrent shows until `end_capture`.
     pub fn begin_capture(&mut self) -> (Value, bool) {
         let was_visible = self.visible_on_helper;
         self.capturing += 1;
@@ -213,10 +207,8 @@ impl NativeOverlayBridge {
             .and_then(|a| a.point)
     }
 
-    /// Leaves a screenshot capture window without redrawing (used when a capture hide failed
-    /// confirmation, the driver dropped, the target was evicted, or the capture future was
-    /// cancelled). When `hide_unconfirmed` is true, marks `visible_on_helper = true` so subsequent
-    /// captures still know the panel may be visible on screen.
+    /// Cancel without redraw. If the hide was unconfirmed, later captures must assume the helper
+    /// panel is still visible.
     pub fn cancel_capture(&mut self, hide_unconfirmed: bool) {
         self.capturing = self.capturing.saturating_sub(1);
         if hide_unconfirmed {

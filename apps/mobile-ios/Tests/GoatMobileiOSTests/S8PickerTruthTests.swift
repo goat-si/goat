@@ -27,7 +27,6 @@ final class S8PickerTruthTests: XCTestCase {
         XCTAssertEqual(ComposerInteractionMode.build.label, "Build")
         XCTAssertEqual(ComposerInteractionMode.plan.rawValue, "plan")
         XCTAssertEqual(ComposerInteractionMode.plan.label, "Plan")
-        XCTAssertFalse(ComposerPlanMode.isEnabled)
     }
 
     func testSupportedRuntimeModesFilterInCanonicalOrderAndSnapOnlyWhenUpdateIsAllowed() {
@@ -76,6 +75,18 @@ final class S8PickerTruthTests: XCTestCase {
         XCTAssertFalse(sheet.contains("func commit"))
     }
 
+    private func contextWindow(currentValue: String) -> ProviderOptionDescriptor {
+        ProviderOptionDescriptor.select(
+            id: "contextWindow",
+            label: "Context window",
+            options: [
+                ProviderOptionChoice(id: "200k", label: "200K", isDefault: true),
+                ProviderOptionChoice(id: "1m", label: "1M"),
+            ],
+            currentValue: currentValue
+        )
+    }
+
     func testSpeedDerivesFromServiceTierFastModeOrNothing() {
         let tier = ProviderOptionDescriptor.select(
             id: "serviceTier",
@@ -119,28 +130,12 @@ final class S8PickerTruthTests: XCTestCase {
             currentValue: "priority"
         )
         XCTAssertNil(ComposerSpeedMenuModel.derive(descriptors: [notATier], selections: []))
-        let context = ProviderOptionDescriptor.select(
-            id: "contextWindow",
-            label: "Context window",
-            options: [
-                ProviderOptionChoice(id: "200k", label: "200K", isDefault: true),
-                ProviderOptionChoice(id: "1m", label: "1M"),
-            ],
-            currentValue: "200k"
-        )
+        let context = contextWindow(currentValue: "200k")
         XCTAssertNil(ComposerSpeedMenuModel.derive(descriptors: [context], selections: []))
     }
 
     func testOptionsSummaryJoinsTwoNonDefaultSelectLabels() {
-        let context = ProviderOptionDescriptor.select(
-            id: "contextWindow",
-            label: "Context window",
-            options: [
-                ProviderOptionChoice(id: "200k", label: "200K", isDefault: true),
-                ProviderOptionChoice(id: "1m", label: "1M"),
-            ],
-            currentValue: "1m"
-        )
+        let context = contextWindow(currentValue: "1m")
         let access = ProviderOptionDescriptor.select(
             id: "cyberAccessProgram",
             label: "Access program",
@@ -165,15 +160,7 @@ final class S8PickerTruthTests: XCTestCase {
         XCTAssertEqual(summary, "1M · Trusted")
         XCTAssertEqual(ComposerProviderOptions.footerLabel(for: summary), "1M · Trusted")
 
-        let defaults = ProviderOptionDescriptor.select(
-            id: "contextWindow",
-            label: "Context window",
-            options: [
-                ProviderOptionChoice(id: "200k", label: "200K", isDefault: true),
-                ProviderOptionChoice(id: "1m", label: "1M"),
-            ],
-            currentValue: "200k"
-        )
+        let defaults = contextWindow(currentValue: "200k")
         let quiet = ComposerProviderOptions.optionsSummary(descriptors: [defaults], selections: [])
         XCTAssertEqual(quiet, "")
         XCTAssertEqual(ComposerProviderOptions.footerLabel(for: quiet), "Options")
@@ -243,15 +230,7 @@ final class S8PickerTruthTests: XCTestCase {
             ],
             currentValue: "default"
         )
-        let context = ProviderOptionDescriptor.select(
-            id: "contextWindow",
-            label: "Context window",
-            options: [
-                ProviderOptionChoice(id: "200k", label: "200K", isDefault: true),
-                ProviderOptionChoice(id: "1m", label: "1M"),
-            ],
-            currentValue: "200k"
-        )
+        let context = contextWindow(currentValue: "200k")
         let models = [
             ComposerModelOption(
                 id: "gpt",

@@ -1,7 +1,4 @@
-// Seam (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): the web's version of v1 packages/client-runtime/src/device/frame.ts,
-// moved unchanged from the former web copy of packages/client-runtime (src/device/frame.ts) except its relative imports.
-// Web only: the WebGL frame renderer beside it. Part 13 P13-3 moved it next to that renderer: web files import
-// ~/device/frame.ts.
+// WebGL-backed version of v1 packages/client-runtime/src/device/frame.ts.
 import { createWebGLFrameRenderer, type WebGLFrameRenderer } from "./webglFrameRenderer";
 
 /** A synchronous, borrowed frame. The producer releases its source after present returns. */

@@ -1,12 +1,5 @@
-//! Memory budgets: what every socket's queued and partly read messages hold together and per source, read
-//! allowances, and each socket's outbound queue (per-session tracking, pong slack, write timeouts), so slow readers
-//! cannot grow the process past its memory limit.
-//!
-//! Ports: `pen/internal/relayserver/outq.go` and the `queued`, `reading` and `shares` accounting of
-//! `relayserver.go` (`Queued`, `Reading`, `shareLocked`).
-//!
-//! Owner: lane P3-A.
-//! Scaffolded by P3-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 3").
+//! Relay and source memory limits cover queued and partially read messages (`pen/internal/relayserver/outq.go`
+//! and `relayserver.go`'s `Queued`, `Reading`, `shareLocked`).
 
 use crate::contract::or_default;
 

@@ -281,18 +281,52 @@ export abstract class FakeHostScenes extends FakeHostState {
   /** The settings as the host holds them now (tests read them). */
   settingsSnapshot(): HostSettings { return this.settings; }
 
+  protected emitFleetSummary(subId: string, snapshot: FleetSnapshot) {
+    const seq = this.fleetSummarySubs.get(subId) ?? 1;
+    const homeNodeId = snapshot.home?.nodeId ?? snapshot.controlPlane?.homeNodeId;
+    const machines = snapshot.machines.map((m) => ({
+      machine: m.status.machine,
+      state: m.status.state,
+      ...(m.status.path !== undefined ? { path: m.status.path } : {}),
+      ...(m.work?.running !== undefined ? { running: m.work.running } : {}),
+      ...(m.work?.attention !== undefined ? { waiting: m.work.attention } : {}),
+      ...(m.cached === true ? { cached: true } : {}),
+      ...(m.status.lastSeenAt !== undefined ? { lastSeenAt: m.status.lastSeenAt } : {}),
+      ...(m.status.version !== undefined ? { version: m.status.version } : {}),
+      ...(m.status.enabled !== undefined ? { enabled: m.status.enabled } : {}),
+      ...(m.status.hidden !== undefined ? { hidden: m.status.hidden } : {}),
+      ...(m.work?.counters !== undefined ? { counters: m.work.counters } : {}),
+      ...(m.liveHeads !== undefined ? { liveHeads: m.liveHeads } : {}),
+    }));
+    this.emit({
+      type: "fleet_summary",
+      subId,
+      seq,
+      machines,
+      alertCount: snapshot.alerts?.length ?? 0,
+      ...(homeNodeId !== undefined ? { homeNodeId } : {}),
+    });
+    this.fleetSummarySubs.set(subId, seq + 1);
+  }
+  protected broadcastFleet(snapshot: FleetSnapshot = this.fleetSnapshot()) {
+    for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot });
+    for (const subId of this.fleetSummarySubs.keys()) this.emitFleetSummary(subId, snapshot);
+  }
+
   /** Turn the fleet feed off as goat2-host does when this machine's device id becomes unusable (e2e/fleet.spec.ts). */
   refuseFleet(reason: string) {
     for (const subId of this.fleetSubs) this.emit({ type: "error", subId, code: "not_available", message: reason });
     this.fleetSubs.clear();
+    for (const subId of this.fleetSummarySubs.keys()) this.emit({ type: "error", subId, code: "not_available", message: reason });
+    this.fleetSummarySubs.clear();
   }
   showFleetRows(rows: ReadonlyArray<{ name: string; loadPerCore: number; memoryShare: number }>) {
     this.fleetRows = rows;
-    for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
+    this.broadcastFleet();
   }
   showFleetSnapshot(snapshot: FleetSnapshot) {
     this.fleetOverride = snapshot;
-    for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot });
+    this.broadcastFleet(snapshot);
   }
   /** Whether a scene or test already serves an exact fleet snapshot (demo presets must not hide it). */
   hasFleetOverride(): boolean {
@@ -749,7 +783,7 @@ export abstract class FakeHostScenes extends FakeHostState {
   }
   raiseIdentityAlerts() {
     this.fleetAlerts = true;
-    for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
+    this.broadcastFleet();
   }
   serveMachineIdentity(identity: MachineIdentity) {
     this.machineIdentity = { ...identity };
@@ -805,7 +839,7 @@ export abstract class FakeHostScenes extends FakeHostState {
     if (!this.joinedMachines.some((m) => m.nodeId === machine.nodeId)) {
       this.joinedMachines.push(machine);
       if (this.machineIdentity !== null) this.machineIdentity = { ...this.machineIdentity, machines: this.machineIdentity.machines + 1 };
-      for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot: this.fleetSnapshot() });
+      this.broadcastFleet();
     }
     return this.ok({ sshConnect: { target: frame.target, alias, outcome: "connected", step: "done", machine } });
   }

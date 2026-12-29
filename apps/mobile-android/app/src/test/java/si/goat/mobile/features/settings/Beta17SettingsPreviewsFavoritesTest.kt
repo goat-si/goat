@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.CompletableDeferred
@@ -31,7 +32,6 @@ import si.goat.mobile.FakeNativeClientBridge
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.library.projects.ApprovalCodec
@@ -47,23 +47,12 @@ import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.detail.ModelPickerFavoritesStore
 import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.preview.SettingsSuiteFixtures
-import java.util.concurrent.ConcurrentHashMap
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [Build.VERSION_CODES.TIRAMISU])
 class Beta17SettingsPreviewsFavoritesTest {
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private lateinit var appContext: Context
     private val mainDispatcher = StandardTestDispatcher()

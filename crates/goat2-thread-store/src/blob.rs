@@ -185,113 +185,102 @@ pub fn seal_command_output(output: &str) -> Option<String> {
     seal_command_text(output).map(|(kept, _)| kept)
 }
 
-/// Redact a unified diff patch through `redact`, preserving `+`/`-`/` ` diff prefixes while
-/// scrubbing individual body lines, reconstructed old/new hunk sides (catching multi-line secrets
-/// including line-collapsing PEM blocks fail-closed), headers, and the final assembled patch.
+/// Redacts a unified diff patch through `redact` and keeps its line count and `+`/`-`/` ` prefixes.
+///
+/// 1. The old and the new side of each hunk are read whole and unchanged, so a secret over several
+///    lines is found, also when it shares a line with the other side ([scrub_hunk]).
+/// 2. Each body line is read without its prefix: a rule that does not match after a `-` still finds a
+///    key at the first column of a deleted line.
+/// 3. Header lines, and the assembled patch at the end, are read as they are.
 pub fn scrub_unified_patch_with(patch: &str, mut redact: impl FnMut(&str) -> String) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    let mut hunk_body_indices: Vec<usize> = Vec::new();
-
-    let scrub_hunk_sides = |lines: &mut [String],
-                            indices: &mut Vec<usize>,
-                            redact: &mut dyn FnMut(&str) -> String| {
-        if indices.is_empty() {
-            return;
+    let mut lines: Vec<String> = patch.split('\n').map(str::to_owned).collect();
+    let mut body = Vec::new();
+    for at in 0..lines.len() {
+        let line = &lines[at];
+        let header = ["--- ", "+++ ", "diff --git ", "@@ "]
+            .iter()
+            .any(|start| line.starts_with(start));
+        if !header && line.starts_with(['+', '-', ' ']) {
+            body.push(at);
+            continue;
         }
-        for include_prefix in [b'-', b'+'] {
-            let side: Vec<(usize, u8)> = indices
-                .iter()
-                .copied()
-                .filter_map(|idx| {
-                    let first = lines[idx].as_bytes().first().copied()?;
-                    (first == b' ' || first == include_prefix).then_some((idx, first))
-                })
-                .collect();
-            if side.len() < 2 {
-                continue;
-            }
-            let view = side
-                .iter()
-                .map(|&(idx, _)| &lines[idx][1..])
-                .collect::<Vec<_>>()
-                .join("\n");
-            let scrubbed = redact(&view);
-            if scrubbed == view {
-                continue;
-            }
-            let scrubbed_lines: Vec<&str> = scrubbed.split('\n').collect();
-            if scrubbed_lines.len() == side.len() {
-                for (&(idx, prefix), new_body) in side.iter().zip(scrubbed_lines) {
-                    if &lines[idx][1..] != new_body {
-                        let mut rebuilt = String::with_capacity(1 + new_body.len());
-                        rebuilt.push(prefix as char);
-                        rebuilt.push_str(new_body);
-                        lines[idx] = rebuilt;
-                    }
-                }
-            } else {
-                // Fail closed when a multi-line secret (e.g. a PEM private key) collapses into
-                // fewer lines: replace every line in the changed span with `<prefix>[REDACTED]`
-                // so no secret material survives and unified hunk line counts stay intact.
-                let orig_lines: Vec<&str> = side.iter().map(|&(idx, _)| &lines[idx][1..]).collect();
-                let min_len = orig_lines.len().min(scrubbed_lines.len());
-                let prefix_len = orig_lines
-                    .iter()
-                    .zip(&scrubbed_lines)
-                    .take(min_len)
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                let max_suffix =
-                    (orig_lines.len() - prefix_len).min(scrubbed_lines.len() - prefix_len);
-                let suffix_len = orig_lines
-                    .iter()
-                    .rev()
-                    .zip(scrubbed_lines.iter().rev())
-                    .take(max_suffix)
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                let end = side.len().saturating_sub(suffix_len);
-                let replacement = goat2_secret_redaction::replacement();
-                let range = if prefix_len < end {
-                    prefix_len..end
-                } else {
-                    0..side.len()
-                };
-                for &(idx, prefix) in &side[range] {
-                    let mut rebuilt = String::with_capacity(1 + replacement.len());
-                    rebuilt.push(prefix as char);
-                    rebuilt.push_str(replacement);
-                    lines[idx] = rebuilt;
-                }
-            }
+        if header {
+            scrub_hunk(&mut lines, &std::mem::take(&mut body), &mut redact);
         }
-        indices.clear();
-    };
+        lines[at] = redact(&lines[at]);
+    }
+    scrub_hunk(&mut lines, &body, &mut redact);
+    redact(&lines.join("\n"))
+}
 
-    for line in patch.split('\n') {
-        let is_header = line.starts_with("--- ")
-            || line.starts_with("+++ ")
-            || line.starts_with("diff --git ")
-            || line.starts_with("@@ ");
-        if !is_header
-            && let Some(first) = line.as_bytes().first().copied()
-            && matches!(first, b'+' | b'-' | b' ')
-        {
-            let scrubbed = redact(&line[1..]);
-            let mut rebuilt = String::with_capacity(1 + scrubbed.len());
-            rebuilt.push(first as char);
-            rebuilt.push_str(&scrubbed);
-            hunk_body_indices.push(lines.len());
-            lines.push(rebuilt);
+/// Scrubs the body lines (indices into `lines`) of one hunk. Both sides are compared before any
+/// line changes: redacting the first line of a private key alone would hide the rest of it from the
+/// rule that reads the key whole. When a secret collapses into fewer lines, every line it covered
+/// becomes the marker, so nothing of it stays and the hunk keeps its counts.
+fn scrub_hunk(lines: &mut [String], body: &[usize], redact: &mut dyn FnMut(&str) -> String) {
+    if body.is_empty() {
+        return;
+    }
+    let marker = goat2_secret_redaction::replacement();
+    let mut changed: std::collections::BTreeMap<usize, String> = std::collections::BTreeMap::new();
+    for prefix in ['-', '+'] {
+        let side: Vec<usize> = body
+            .iter()
+            .copied()
+            .filter(|&at| lines[at].starts_with([' ', prefix]))
+            .collect();
+        if side.is_empty() {
+            continue;
+        }
+        let before: Vec<&str> = side.iter().map(|&at| &lines[at][1..]).collect();
+        let view = before.join("\n");
+        let scrubbed = redact(&view);
+        if scrubbed == view {
+            continue;
+        }
+        let after: Vec<&str> = scrubbed.split('\n').collect();
+        let same_count = before.len() == after.len();
+        let span = if same_count {
+            0..before.len()
         } else {
-            if is_header {
-                scrub_hunk_sides(&mut lines, &mut hunk_body_indices, &mut redact);
+            changed_span(&before, &after)
+        };
+        for at in span {
+            let text = if same_count { after[at] } else { marker };
+            if text != before[at] {
+                changed
+                    .entry(side[at])
+                    // A context line both sides changed differently keeps neither half.
+                    .and_modify(|kept| {
+                        if kept != text {
+                            marker.clone_into(kept);
+                        }
+                    })
+                    .or_insert_with(|| text.to_owned());
             }
-            lines.push(redact(line));
         }
     }
-    scrub_hunk_sides(&mut lines, &mut hunk_body_indices, &mut redact);
-    redact(&lines.join("\n"))
+    for &at in body {
+        let text = redact(changed.get(&at).map_or(&lines[at][1..], String::as_str));
+        lines[at].replace_range(1.., &text);
+    }
+}
+
+/// The lines of `before` that `after` does not begin or end with, or all of them when none stands out.
+fn changed_span(before: &[&str], after: &[&str]) -> std::ops::Range<usize> {
+    let start = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+    let kept_end = before[start..]
+        .iter()
+        .rev()
+        .zip(after[start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let end = before.len() - kept_end;
+    if start < end {
+        start..end
+    } else {
+        0..before.len()
+    }
 }
 
 /// A file change's kept unified patch and whether redaction changed it: read whole through the
@@ -616,6 +605,62 @@ fn redact_thread_entries(meta: &mut goat2_contracts::CompactToolOutput) {
     }
 }
 
+/// Fail-closed secret scrubber for `ScreenRunMeta` before [goat2_contracts::sanitize_screen_run_meta].
+/// Returns `true` when `sr.title` was redacted.
+fn scrub_screen_run_fields(sr: &mut goat2_contracts::ScreenRunMeta) -> bool {
+    let mut title_redacted = false;
+    if let Some(title) = sr.title.as_deref()
+        && goat2_secret_redaction::redact_text(title) != title
+    {
+        sr.title = None;
+        title_redacted = true;
+    }
+    if let Some(cell_id) = sr.cell_id.as_deref()
+        && goat2_secret_redaction::redact_text(cell_id) != cell_id
+    {
+        sr.cell_id = None;
+    }
+    if let Some(code) = sr.error_code.as_deref()
+        && goat2_secret_redaction::redact_text(code) != code
+    {
+        sr.error_code = None;
+    }
+    if let Some(targets) = sr.targets.as_mut() {
+        targets.retain(|t| {
+            goat2_secret_redaction::redact_text(&t.label) == t.label
+                && t.bundle_id
+                    .as_deref()
+                    .is_none_or(|b| goat2_secret_redaction::redact_text(b) == b)
+        });
+        if targets.is_empty() {
+            sr.targets = None;
+        }
+    }
+    if let Some(steps) = sr.steps.as_mut() {
+        steps.retain(|s| goat2_secret_redaction::redact_text(s) == *s);
+        if steps.is_empty() {
+            sr.steps = None;
+        }
+    }
+    if let Some(calls) = sr.calls.as_mut() {
+        for call in calls {
+            if call.subject.as_ref().is_some_and(|subject| {
+                goat2_secret_redaction::redact_text(&subject.label) != subject.label
+            }) {
+                call.subject = None;
+            }
+            if call
+                .error_code
+                .as_ref()
+                .is_some_and(|code| goat2_secret_redaction::redact_text(code) != *code)
+            {
+                call.error_code = None;
+            }
+        }
+    }
+    title_redacted
+}
+
 /// Scrub secrets from `TurnItem.title`, `DynamicTool.tool_summary`, `output_meta.inner_calls`,
 /// the labels and previews in `output_meta.threads`, and `output_meta.screen_run`. `goat_screen_run` is fail-closed: any secret in `screen_run.title`
 /// clears the title and resets the row title to `"Screen tool"`, and any secret in a target label
@@ -644,37 +689,8 @@ fn redact_item_metadata(item: &mut TurnItem) {
                 let mut drop_empty_meta = false;
                 if let Some(meta) = output_meta.as_deref_mut() {
                     if let Some(sr) = meta.screen_run.as_mut() {
-                        if let Some(title) = sr.title.as_deref()
-                            && goat2_secret_redaction::redact_text(title) != title
-                        {
-                            sr.title = None;
+                        if scrub_screen_run_fields(sr) {
                             item.title = Some("Screen tool".to_owned());
-                        }
-                        if let Some(targets) = sr.targets.as_mut() {
-                            targets.retain(|t| {
-                                goat2_secret_redaction::redact_text(&t.label) == t.label
-                                    && t.bundle_id
-                                        .as_deref()
-                                        .is_none_or(|b| goat2_secret_redaction::redact_text(b) == b)
-                            });
-                            if targets.is_empty() {
-                                sr.targets = None;
-                            }
-                        }
-                        if let Some(calls) = sr.calls.as_mut() {
-                            for call in calls {
-                                if call.subject.as_ref().is_some_and(|subject| {
-                                    goat2_secret_redaction::redact_text(&subject.label)
-                                        != subject.label
-                                }) {
-                                    call.subject = None;
-                                }
-                                if call.error_code.as_ref().is_some_and(|code| {
-                                    goat2_secret_redaction::redact_text(code) != *code
-                                }) {
-                                    call.error_code = None;
-                                }
-                            }
                         }
                         meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
                         *tool_summary = meta
@@ -722,37 +738,7 @@ fn redact_item_metadata(item: &mut TurnItem) {
                         }
                     }
                     if let Some(sr) = meta.screen_run.as_mut() {
-                        if let Some(title) = sr.title.as_deref()
-                            && goat2_secret_redaction::redact_text(title) != title
-                        {
-                            sr.title = None;
-                        }
-                        if let Some(targets) = sr.targets.as_mut() {
-                            targets.retain(|t| {
-                                goat2_secret_redaction::redact_text(&t.label) == t.label
-                                    && t.bundle_id
-                                        .as_deref()
-                                        .is_none_or(|b| goat2_secret_redaction::redact_text(b) == b)
-                            });
-                            if targets.is_empty() {
-                                sr.targets = None;
-                            }
-                        }
-                        if let Some(calls) = sr.calls.as_mut() {
-                            for call in calls {
-                                if call.subject.as_ref().is_some_and(|subject| {
-                                    goat2_secret_redaction::redact_text(&subject.label)
-                                        != subject.label
-                                }) {
-                                    call.subject = None;
-                                }
-                                if call.error_code.as_ref().is_some_and(|code| {
-                                    goat2_secret_redaction::redact_text(code) != *code
-                                }) {
-                                    call.error_code = None;
-                                }
-                            }
-                        }
+                        scrub_screen_run_fields(sr);
                         meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
                     }
                     ensure_compact_output_writable(meta);
@@ -825,22 +811,7 @@ fn redact_string(s: &mut String) {
 }
 
 fn redact_value(value: &mut Value) {
-    match value {
-        Value::String(s) => redact_string(s),
-        Value::Array(items) => items.iter_mut().for_each(redact_value),
-        Value::Object(map) => {
-            for (mut key, mut v) in std::mem::take(map) {
-                if goat2_secret_redaction::is_secret_name(&key) && !v.is_null() {
-                    v = Value::from(goat2_secret_redaction::replacement());
-                } else {
-                    redact_value(&mut v);
-                }
-                redact_string(&mut key);
-                insert_apart(map, key, v);
-            }
-        }
-        _ => {}
-    }
+    goat2_secret_redaction::redact_json_credentials(value);
 }
 
 /// [redact_value] into a new value, the original left as it is.
@@ -856,27 +827,14 @@ fn redacted_copy(value: &Value) -> Value {
                 } else {
                     redacted_copy(v)
                 };
-                insert_apart(&mut map, goat2_secret_redaction::redact_text(key), v);
+                goat2_secret_redaction::insert_apart(
+                    &mut map,
+                    goat2_secret_redaction::redact_text(key),
+                    v,
+                );
             }
             Value::Object(map)
         }
         other => other.clone(),
     }
-}
-
-/// Two keys redacted alike stay two entries (as the Codex driver's insert_apart).
-fn insert_apart(map: &mut serde_json::Map<String, Value>, key: String, value: Value) {
-    let key = if map.contains_key(&key) {
-        let mut n = 2;
-        loop {
-            let candidate = format!("{key} {n}");
-            if !map.contains_key(&candidate) {
-                break candidate;
-            }
-            n += 1;
-        }
-    } else {
-        key
-    };
-    map.insert(key, value);
 }

@@ -1,15 +1,7 @@
-//! Per-instance Codex homes: a port of v1 `apps/server/src/provider/Drivers/CodexHomeLayout.ts`
-//! (goat origin/dev 916b5ccc), with the path rule of `CodexManagedHome.ts`.
-//!
-//! The default instance uses the person's shared Codex home (`~/.codex` or the one their settings
-//! name). Every other instance gets an "auth overlay": a private folder the host owns, in which
-//! every entry of the shared home is linked (Unix symlinks; on Windows symlink -> NTFS junction for
-//! folders and symlink -> NTFS hard link -> atomic owner-only copy for files, and SQLite databases
-//! are opened in the shared home instead) except the
-//! account's own files (`auth.json`, `auth.lock`, `auth.json.lock`, `models_cache.json`) and a few
-//! local ones (`log`, `memories`, `tmp`). The second account so keeps the person's config, MCP
-//! servers, skills, plugins and sessions, and a native thread resumes under either instance (the
-//! continuation key is the shared home).
+//! Per-instance homes follow CodexHomeLayout.ts and CodexManagedHome.ts. The default instance uses
+//! the shared home. Other accounts keep private credentials, model caches, logs, memories and
+//! temporary files while sharing configuration, skills, plugins and sessions through an overlay. The
+//! shared home remains the continuation key across accounts.
 
 use std::ffi::OsString;
 use std::io;
@@ -121,10 +113,8 @@ pub struct Materialized {
     pub kept_local_thread_writer_locks: bool,
 }
 
-/// v1 `resolveCodexHomeLayout` with the host's resolved paths: `shared_home` is the shared home settings
-/// name (v1 `homePath`; `None` = `<user_home>/.codex`), `private_home` the instance's own folder (v1
-/// `shadowHomePath`; `None` for the default instance). Paths are made absolute as v1's
-/// `path.resolve`, except that a `..` follows symlinks as the Codex CLI does ([absolute]).
+/// Resolve [absolute] paths for the shared home (default `<user_home>/.codex`) and optional private
+/// account overlay.
 pub fn resolve(
     shared_home: Option<&Path>,
     private_home: Option<&Path>,
@@ -144,7 +134,6 @@ pub fn resolve(
 }
 
 impl HomeLayout {
-    /// The shared home.
     pub fn shared(&self) -> &Path {
         match self {
             HomeLayout::Direct { shared, .. } | HomeLayout::AuthOverlay { shared, .. } => shared,
@@ -164,10 +153,8 @@ impl HomeLayout {
         format!("codex:home:{}", self.shared().display())
     }
 
-    /// The folder an overlay's Codex keeps its databases in by default. SQLite follows a symlink to the
-    /// real database on Unix, but on Windows it keeps the log beside the name it was given, so there
-    /// both accounts open the databases in the shared home. An account that already has databases of
-    /// its own goes on with them. `None` leaves Codex's own default, its CODEX_HOME.
+    /// Use shared Windows databases to avoid separate SQLite journals unless this account already
+    /// has private databases. `None` uses CODEX_HOME.
     pub(crate) fn database_home(&self) -> Option<&Path> {
         #[cfg(windows)]
         if let HomeLayout::AuthOverlay { shared, effective } = self {
@@ -179,10 +166,8 @@ impl HomeLayout {
         None
     }
 
-    /// Adds the homes Codex runs with to `env`, after everything else and once the home is laid out:
-    /// CODEX_HOME, and CODEX_SQLITE_HOME for the [Self::database_home]. A folder the person chose stays:
-    /// their CODEX_SQLITE_HOME is kept, and Codex itself prefers `sqlite_home` in config.toml. Naming
-    /// CODEX_HOME itself is no choice but Codex's default.
+    /// Set CODEX_HOME and [Self::database_home] last. Preserve explicit CODEX_SQLITE_HOME overrides
+    /// and let Codex prefer sqlite_home from config.toml.
     pub fn push_env(&self, env: &mut Vec<(OsString, OsString)>) {
         const SQLITE_HOME: &str = "CODEX_SQLITE_HOME";
         if let Some(home) = self.codex_home() {
@@ -387,13 +372,9 @@ impl Redactor {
     }
 }
 
-/// Absolute against the working directory, with `.` folded. A path without `..` keeps its
-/// spelling (v1 `path.resolve`; symlinks are not followed, the folder is the same). A `..`
-/// follows the filesystem as the Codex CLI does (it canonicalizes CODEX_HOME): the longest
-/// existing prefix is canonicalized and only the part that does not exist yet is folded
-/// lexically, so `/x/link/../account` with `/x/link -> /y/sub` is `/y/account` (GOAT 1 #3261,
-/// where lexical folding read a different account than the person's own `codex`). Unix only:
-/// Windows canonical paths take the `\\?\` form, so there `..` stays lexical.
+/// Resolve relative to cwd and preserve symlink spelling without `..`. On Unix, canonicalize the
+/// longest existing prefix before folding remaining parents so `link/..` follows Codex to the
+/// correct account. Windows folds lexically to avoid verbatim path prefixes.
 fn absolute(path: &Path) -> PathBuf {
     let joined = if path.is_absolute() {
         path.to_path_buf()

@@ -1116,5 +1116,12 @@
         <item>Automatisch genehmigt</item>
         <item>Automatisch abgelehnt</item>
         <item>Zur Prüfung gesendet</item>
+        <item>Dieser QR-Code ist keine gültige Pen-Kopplungseinladung.</item>
+        <item>Dieser QR-Code gehört zu einem anderen Computer.</item>
+        <item>Dem Kopplungslink fehlt eine binäre Pen-QR-Nutzlast. Scanne den QR-Code auf deinem Computer.</item>
+        <item>Für die direkte HTTP/HTTPS-Kopplung ist ein GOAT2-Pen-QR-Code von deinem Computer erforderlich.</item>
+        <item>Zeitüberschreitung beim Warten auf die Bestätigung auf deinem Computer.</item>
+        <item>Der Computer hat eine unvollständige Kopplungsantwort zurückgegeben.</item>
+        <item>GOAT konnte keinen Link aus der Zwischenablage lesen. Kopiere den Kopplungslink erneut oder füge ihn unter Erweitert manuell ein.</item>
     </string-array>
 </resources>

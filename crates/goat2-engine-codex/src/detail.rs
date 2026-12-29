@@ -11,8 +11,6 @@ use goat2_engine_api::tool_media::{image_block, read_regular_capped_no_follow, s
 use goat2_engine_api::tool_redaction::quote_diff_path;
 use serde_json::{Map, Value, json};
 
-// ---- file changes ----
-
 fn header_path(prefix: &str, path: &str) -> String {
     quote_diff_path(&format!("{prefix}{path}"))
 }
@@ -323,18 +321,14 @@ pub fn file_change_line_counts(
     Some((additions, deletions))
 }
 
-// ---- tool output ----
-
 const IMAGE_TYPES: [&str; 4] = ["image/gif", "image/jpeg", "image/png", "image/webp"];
 const MAX_TOOL_OUTPUT_IMAGES: usize = 8;
 /// Largest local raster image read for `imageView` / `imageGeneration` items (matches v1
 /// `PROVIDER_SEND_TURN_MAX_IMAGE_BYTES`, `packages/contracts/src/chatAttachment.ts:15`).
 const MAX_VIEWED_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 
-/// Safely open a regular non-symlink file without opening devices or blocking on FIFOs/named
-/// pipes, read up to [MAX_VIEWED_IMAGE_BYTES], magic-byte sniff it as a safe raster image, and
-/// return a standard `{"type": "image", "mimeType": ..., "data": ...}` block for the host to
-/// persist into `blobs/`.
+/// Read a bounded, signature-checked raster image into a host image block. Only open regular files
+/// without following symlinks or blocking on FIFOs.
 pub fn load_raster_image_block(path: &str, root: Option<&str>) -> Option<Value> {
     let trimmed = path.trim();
     if trimmed.is_empty() {

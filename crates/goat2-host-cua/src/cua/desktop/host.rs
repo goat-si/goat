@@ -1,7 +1,5 @@
-//! Port of v1 apps/server/src/screenCode/DesktopTargetHost.ts @ 916b5ccc1b2, the routes the read
-//! path needs, and of DesktopWindows.ts withHolders: discover's rows with other threads' use
-//! marked. The driver calls are the engine's (cua::engine); what is decided from their answers
-//! lives here.
+//! Read policy and holder marks from v1 apps/server/src/screenCode/DesktopTargetHost.ts and
+//! DesktopWindows.ts withHolders @ 916b5ccc1b2. The engine calls the driver.
 
 use serde_json::{Map, Value, json};
 
@@ -37,8 +35,7 @@ pub fn bundle_of(row: &Map<String, Value>) -> Option<String> {
     crate::cua::windows_identity::bundle_of_row(row)
 }
 
-/// Resolves a list_apps row's app id from its fields first, falling back to `resolve_pid` for
-/// live running rows that lack `bundle_id`/`executable`/`launch_path`.
+/// Resolve by PID only for live rows missing all app ID fields.
 fn row_app_id_with_resolver(
     row: &Map<String, Value>,
     resolve_pid: &dyn Fn(u32) -> Option<String>,
@@ -110,8 +107,7 @@ fn fits_return(value: &Value, return_bytes: usize) -> bool {
 /// `{"result":{"v":<value>}}` (goat2-host-screen `child/replies.rs` format_app_reply_response).
 const CELL_REPLY_WRAPPER_BYTES: usize = r#"{"result":{"v":}}"#.len();
 
-/// The fields of a list_apps row screen.app() reads (`prelude.js` __app), with the in-use marks
-/// and the window count.
+/// Fields used by `prelude.js` __app plus holder marks and window count.
 const PRELUDE_APP_KEYS: [&str; 8] = [
     "pid",
     "name",
@@ -123,9 +119,7 @@ const PRELUDE_APP_KEYS: [&str; 8] = [
     "holderThreadId",
 ];
 
-/// A list_apps row in its small form: its scalar fields as they are, its `windows` (on a Windows
-/// PC most of the list's bytes) as `window_count` (list_windows lists the windows), any other
-/// nested value left out.
+/// Preserve scalars and count windows. Nested window lists dominate Windows replies.
 fn compact_app_row(row: &Value) -> Value {
     let Some(rec) = row.as_object() else {
         return row.clone();
@@ -145,11 +139,8 @@ fn compact_app_row(row: &Value) -> Value {
     Value::Object(out)
 }
 
-/// A row in the smallest form screen.app() still reads the same: [PRELUDE_APP_KEYS] only, without
-/// the values the prelude reads the same when absent (`running: true`, it tests `!== false`; a
-/// zero `window_count`). `lean` also drops a `launch_path` equal to the row's `bundle_id` (on
-/// Windows both are the executable): a `screen.app({ path })` that then finds no row refuses,
-/// nothing launches.
+/// The prelude treats absent `running` as true and absent count as zero. Lean rows also omit
+/// paths identical to Windows executable IDs. Unmatched path binds refuse without launching.
 fn minimal_app_row(row: &Value, lean: bool) -> Value {
     let Value::Object(rec) = compact_app_row(row) else {
         return row.clone();
@@ -186,8 +177,7 @@ fn app_rank(row: &Value) -> u8 {
     }
 }
 
-/// The largest `n` in `0..=len` with `fits(n)`, for a `fits` that holds up to some `n` and
-/// not after; None when not even 0 fits.
+/// Largest fitting prefix for a monotone predicate, or None if even zero fails.
 fn largest_fitting(len: usize, fits: impl Fn(usize) -> bool) -> Option<usize> {
     if !fits(0) {
         return None;
@@ -207,15 +197,10 @@ fn largest_fitting(len: usize, fits: impl Fn(usize) -> bool) -> Option<usize> {
     Some(yes)
 }
 
-/// A list_apps answer over `return_bytes` (the cell's wrapper counted), bounded instead of refused
-/// (DESKTOP-7ITA50E: a real Windows PC lists hundreds of processes and screen.app() failed
-/// reply_too_large). Smallest change first, every row kept: [compact_app_row], then
-/// [minimal_app_row], then its lean form. Then a cut that keeps every running row (screen.app()
-/// launches an app no row lists as running, so a running row is never cut) and the other rows
-/// [app_rank] puts first, as many as fit, with `truncated` and `totalCount`. When not even the
-/// running rows fit, the rows that fit go under `items` with no `apps`: screen.app() reads that
-/// as an incomplete list and launches nothing, screen.discover() still shows them. Deterministic
-/// for one list. None when not even an empty list fits.
+/// Fit the wrapped reply by compacting all rows before truncating in rank order. Keep running
+/// rows so `screen.app()` cannot relaunch them. If those alone overflow, return only `items` for
+/// discovery and omit `apps` to disable launching. Return None if even an empty list exceeds the
+/// budget.
 pub fn bound_app_list(listed: &Map<String, Value>, return_bytes: usize) -> Option<Value> {
     let key = ListKey::Apps.as_str();
     let rows = listed.get(key)?.as_array()?;
@@ -258,8 +243,7 @@ pub fn bound_app_list(listed: &Map<String, Value>, return_bytes: usize) -> Optio
     Some(answer("items", &ranked[..shown], true))
 }
 
-/// Whether marking a window list needs the app ids of its processes (one list_apps), which the
-/// engine reads only when a holder names an app and the cell can afford the call.
+/// Request one affordable app listing only for windows with app-based holder checks.
 pub fn needs_app_listing(key: ListKey, holders: &[AppHolder], affordable: bool) -> bool {
     key == ListKey::Windows && holders.iter().any(|h| h.app.is_some()) && affordable
 }
@@ -273,10 +257,8 @@ pub struct Discovered {
     pub evidence: Vec<String>,
 }
 
-/// discover's rows with other threads' use marked. Windows map to apps by the one list_apps the
-/// engine read (app_rows) when needs_app_listing said so; a lookup that cannot answer (holders
-/// None), a row it cannot place, or marks over the return budget give holdersUnknown, never a
-/// silent "free". An app list over the return budget is bounded ([bound_app_list]).
+/// Mark other threads' use. Missing holders, unmatched rows or over-budget marks yield
+/// `holdersUnknown`. Bound oversized app lists with [bound_app_list].
 pub fn with_holders(
     value: Option<&Value>,
     key: ListKey,
@@ -322,7 +304,6 @@ pub fn with_holders_with_resolver(
     let mut unknown = listed.clone();
     unknown.insert("holdersUnknown".into(), json!(true));
     let unknown = Value::Object(unknown);
-    // The answer as it is when it fits (the cell's wrapper counted); an app list over the budget
     // bounded.
     let fitted = |value: &Value| {
         if fits_return(value, return_bytes.saturating_sub(CELL_REPLY_WRAPPER_BYTES)) {
@@ -345,9 +326,8 @@ pub fn with_holders_with_resolver(
         }),
         ListKey::Windows => {
             let has_app_rows = app_rows.is_some();
-            // Store field-only `bundle_of` + live flag here so we never probe background
-            // windowless processes; `resolve_pid` runs lazily inside `mark_held_rows` only for
-            // window PIDs that need app-name holder matching.
+            // Defer PID resolution to windows needing app-name matches. Never probe windowless
+            // background processes.
             let by_pid: std::collections::HashMap<u64, (Option<String>, bool)> = app_rows
                 .unwrap_or(&[])
                 .iter()

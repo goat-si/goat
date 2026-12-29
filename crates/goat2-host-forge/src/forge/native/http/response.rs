@@ -1,5 +1,3 @@
-//! Response wrapper, HTTP status mapping, and `Retry-After` / reset-header parsing for [super::ForgeHttpClient].
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{self, HeaderMap};

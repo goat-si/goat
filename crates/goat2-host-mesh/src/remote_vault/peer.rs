@@ -148,13 +148,14 @@ pub async fn send_and_record(
 ) -> Result<(), CommandError> {
     let node = client.peer_node_id.clone();
     let sent = send_once(&mut PeerLink(client), me, order, vault).await;
-    goat2_host_peer::audit::record_vault_transfer(
-        data_dir,
+    goat2_host_peer::audit::record_vault_transfer_async(
+        data_dir.to_path_buf(),
         &node,
         order.thread_id.as_str(),
         approved_by,
         sent.as_ref().err().map(|failed| failed.cause.as_str()),
-    );
+    )
+    .await;
     sent.map(|_| ()).map_err(|failed| failed.error)
 }
 

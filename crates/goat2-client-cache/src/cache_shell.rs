@@ -1,5 +1,4 @@
-//! Unified mobile shell store (`kv_entries`, indexed `shell_cards`, and O(machines) `shell_summary`)
-//! read entrypoints on [`ClientCache`].
+//! Mobile shell reads on [`ClientCache`].
 
 use crate::cache::ClientCache;
 use crate::error::CacheError;
@@ -36,8 +35,7 @@ impl ClientCache {
         })
     }
 
-    /// Lists live KV entries whose keys start with `prefix` (strictly after `after_key` when paginating),
-    /// ordered lexicographically.
+    /// Live keys in lexical order under `prefix`, strictly after `after_key` if supplied.
     pub fn list_kv_prefix(
         &self,
         generation: u64,
@@ -52,8 +50,7 @@ impl ClientCache {
         })
     }
 
-    /// Cursor-paged indexed query over `shell_cards`, ordered deterministically by
-    /// `updated_at_ms DESC, thread_id ASC, machine_id ASC`.
+    /// Page in cursor order, placing exact title matches before substring matches.
     pub fn query_cards(
         &self,
         generation: u64,
@@ -81,8 +78,7 @@ impl ClientCache {
         })
     }
 
-    /// Global, per-machine, per-launcher, and per-project counts read in
-    /// O(machines + launchers + projects) from materialized count tables.
+    /// Materialized totals cost O(machines + launchers + projects), independent of card count.
     pub fn shell_summary(
         &self,
         generation: u64,

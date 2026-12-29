@@ -4,9 +4,6 @@ import type { CommandBody, CommandError, CommandResult, CommandValue } from "../
 import { isRecord } from "~/lib/records.ts";
 import { isUnsupportedCommand, isDisconnectedResult } from "~/host/commandResultKinds.ts";
 
-/**
- * Host commands the active-waits panel needs. HostClient satisfies this, and tests can pass a fake.
- */
 export interface BotWaitsHostPort {
   getSnapshot(): { readonly connection: string };
   command(body: CommandBody): Promise<CommandResult>;
@@ -27,7 +24,6 @@ export interface BotWaitsStorePort {
 
 const CONTROL_CHARS = /[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]/g;
 
-/** Visible text with control characters and extra whitespace removed. */
 export function cleanWaitText(value: string): string {
   return value.replace(CONTROL_CHARS, "").replace(/\s+/g, " ").trim();
 }
@@ -52,10 +48,7 @@ function stripUrlSecrets(raw: string): string {
   }
 }
 
-/**
- * Target shown in the inspector. URL watches drop userinfo, query and fragment the way the host does.
- * Other kinds keep the cleaned path, pid or thread id.
- */
+/** Match host redaction by stripping credentials, query and fragment from watched URLs. */
 export function sanitizeWaitTarget(kind: string, raw: string): string {
   const cleaned = cleanWaitText(raw);
   if (kind !== "url_contains" && kind !== "url_missing") return cleaned;
@@ -173,10 +166,7 @@ function classifyFailure(result: CommandResult): BotWaitsListResult {
   return { ok: false, kind: "error", ...failureMessage(result.error) };
 }
 
-/**
- * Host-backed BotWaitsStorePort. Sends list_bot_waits and cancel_bot_wait, and maps a closed
- * socket, an unsupported frame and any other command error the same way the routines adapter does.
- */
+/** Match the routines adapter’s distinction between disconnection, unsupported commands and other failures. */
 export function createHostBotWaitsStore(client: BotWaitsHostPort | HostClient | null): BotWaitsStorePort {
   return {
     async listWaits(botId?: string): Promise<BotWaitsListResult> {
@@ -230,7 +220,6 @@ export interface BotWaitsResource {
   removeWait(waitId: string): void;
 }
 
-/** Subscribable external resource for `ActiveWaitsPanel` (`useSyncExternalStore`, zero React effect hooks). */
 export function createBotWaitsResource(
   store: BotWaitsStorePort,
   botId: string | null,

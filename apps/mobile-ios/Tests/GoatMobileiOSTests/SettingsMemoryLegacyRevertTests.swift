@@ -4,16 +4,21 @@ import Testing
 
 @Suite("Settings Memory legacy revert")
 struct SettingsMemoryLegacyRevertTests {
-    @Test func goat2PhoneCannotInvokeLegacyRevert() async throws {
-        let client = PreviewGoatCoreClient(legacyMemoryFixture: .resolutionHistory)
-        let environment = "synthetic-selected-tunnel"
-        let space = "00000000-0000-4000-8000-000000000001"
-        let id = "00000000-0000-4000-8000-000000000002"
-        try client.setPreviewLegacyMemoryAccess(environmentID: environment,
-            snapshot: .init(authenticated: true, permissions: ["memory:read", "memory:write"], proxiedByHub: false, isGoat2Pen: true))
-        let input = GoatCoreLegacyMemoryRevertInput(memorySpaceId: space, operationId: "00000000-0000-4000-8000-000000000010",
+    private let environment = "synthetic-selected-tunnel"
+    private let space = "00000000-0000-4000-8000-000000000001"
+    private let id = "00000000-0000-4000-8000-000000000002"
+
+    private var revertInput: GoatCoreLegacyMemoryRevertInput {
+        GoatCoreLegacyMemoryRevertInput(memorySpaceId: space, operationId: "00000000-0000-4000-8000-000000000010",
             memoryId: id, resolutionId: "00000000-0000-4000-8000-000000000006", restoredRevisionId: "00000000-0000-4000-8000-000000000003",
             expectedHeads: ["00000000-0000-4000-8000-000000000004"])
+    }
+
+    @Test func goat2PhoneCannotInvokeLegacyRevert() async throws {
+        let client = PreviewGoatCoreClient(legacyMemoryFixture: .resolutionHistory)
+        try client.setPreviewLegacyMemoryAccess(environmentID: environment,
+            snapshot: .init(authenticated: true, permissions: ["memory:read", "memory:write"], proxiedByHub: false, isGoat2Pen: true))
+        let input = revertInput
         do {
             _ = try await client.revertLegacyMemoryResolution(environmentID: environment, input: input)
             Issue.record("Legacy revert is unavailable on GOAT 2 phone frames")
@@ -24,12 +29,7 @@ struct SettingsMemoryLegacyRevertTests {
     @Test func expiredFixtureDoesNotChangeTheMemory() async throws {
         let client = PreviewGoatCoreClient(legacyMemoryFixture: .resolutionHistory,
             legacyMemoryNow: { Date(timeIntervalSince1970: 949_363_200) })
-        let environment = "synthetic-selected-tunnel"
-        let space = "00000000-0000-4000-8000-000000000001"
-        let id = "00000000-0000-4000-8000-000000000002"
-        let input = GoatCoreLegacyMemoryRevertInput(memorySpaceId: space, operationId: "00000000-0000-4000-8000-000000000010",
-            memoryId: id, resolutionId: "00000000-0000-4000-8000-000000000006", restoredRevisionId: "00000000-0000-4000-8000-000000000003",
-            expectedHeads: ["00000000-0000-4000-8000-000000000004"])
+        let input = revertInput
         let result = try await client.revertLegacyMemoryResolution(environmentID: environment, input: input)
         #expect(result.status == "revert_expired")
         let current = try await client.readLegacyMemory(environmentID: environment, input: .init(memorySpaceId: space, memoryId: id))
@@ -43,13 +43,7 @@ struct SettingsMemoryLegacyRevertTests {
     @Test func previewRevertIsFencedAndCannotRestoreAfterForget() async throws {
         let client = PreviewGoatCoreClient(legacyMemoryFixture: .resolutionHistory,
             legacyMemoryNow: { Date(timeIntervalSince1970: 947_894_400) })
-        let environment = "synthetic-selected-tunnel"
-        let space = "00000000-0000-4000-8000-000000000001"
-        let id = "00000000-0000-4000-8000-000000000002"
-        let request = GoatCoreLegacyMemoryRevertInput(memorySpaceId: space,
-            operationId: "00000000-0000-4000-8000-000000000010", memoryId: id,
-            resolutionId: "00000000-0000-4000-8000-000000000006", restoredRevisionId: "00000000-0000-4000-8000-000000000003",
-            expectedHeads: ["00000000-0000-4000-8000-000000000004"])
+        let request = revertInput
         let result = try await client.revertLegacyMemoryResolution(environmentID: environment, input: request)
         #expect(result.status == "accepted")
         let newHead = try #require(result.receipt?.revisionId)

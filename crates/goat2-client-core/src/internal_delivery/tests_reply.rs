@@ -347,3 +347,17 @@ fn new_silent_controls_have_control_meaning_only_in_bot_chat() {
         assert!(clean_view(text, false).hidden, "{text}");
     }
 }
+
+#[test]
+fn citation_xml_tags_unwrap_while_preserving_code_blocks_and_inline_code() {
+    let korea = "필름 가운데에 선이 보여도 바로 떼지 마. <citation refs=\"z59M_JCArcmBhJuGgJBsV\">시간이 지나면 보통 옅어진다</citation>고 삼성이 안내하고 있어.";
+    assert_eq!(
+        sanitize_assistant_reply(korea, false),
+        "필름 가운데에 선이 보여도 바로 떼지 마. 시간이 지나면 보통 옅어진다고 삼성이 안내하고 있어."
+    );
+    let with_code = "```xml\n<citation refs=\"a\">keep</citation>\n```\ninline `<cite index=\"1\">keep</cite>` and <antml:cite index=\"2\">shown</antml:cite>";
+    assert_eq!(
+        sanitize_assistant_reply(with_code, false),
+        "```xml\n<citation refs=\"a\">keep</citation>\n```\ninline `<cite index=\"1\">keep</cite>` and shown"
+    );
+}

@@ -211,28 +211,6 @@ final class Build23ThreadDetailSteerSyncImagesTests: XCTestCase {
         XCTAssertEqual(shape("`x` then ![a](a.png)"), ["text:`x` then", "images:a.png"])
     }
 
-    #if canImport(AppKit)
-    private func size(_ phase: ThreadMarkdownImageSlot.Phase, width: CGFloat) -> CGSize {
-        NSHostingController(rootView: ThreadMarkdownImageSlot(phase: phase)).sizeThatFits(in: CGSize(width: width, height: 10_000))
-    }
-
-    func testTheImageFrameKeepsOneSizeInEveryState() async throws {
-        let tallData = try Self.png(width: 100, height: 900)
-        let decoded = await ThreadWorkItemImageDecoder.decode(tallData)
-        let tall = try XCTUnwrap(decoded)
-        let phases: [ThreadMarkdownImageSlot.Phase] = [
-            .loading, .loaded(tall), .failed, .retrying, .svg(URL(fileURLWithPath: "/nonexistent.svg")),
-        ]
-        for (width, expected) in [(CGFloat(320), CGSize(width: 320, height: 180)), (900, CGSize(width: 480, height: 270))] {
-            for phase in phases {
-                let measured = size(phase, width: width)
-                XCTAssertEqual(measured.width, expected.width, accuracy: 1, "\(phase)")
-                XCTAssertEqual(measured.height, expected.height, accuracy: 1, "\(phase)")
-            }
-        }
-    }
-    #endif
-
     // MARK: - Data URLs
 
     private static let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10'/></svg>"

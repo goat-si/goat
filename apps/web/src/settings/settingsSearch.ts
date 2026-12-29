@@ -1,7 +1,4 @@
-// Standalone keyword search index and ranking helpers for GOAT 2 Settings.
-// Powers in-page search & quick-jump on Settings › General and is decoupled from SettingsNav.tsx
-// so navigation sidebar search can adopt the same keyword index cleanly.
-// Titles, descriptions, sections and page labels come from the GOAT 2 catalog; keywords stay English extra terms.
+// Translate catalog fields on read and retain English keywords for search in every locale.
 import { t, type WebTranslationKey } from "../i18n/index.ts";
 import {
   GENERAL_SUBSECTION_SEARCH_SPECS,
@@ -91,11 +88,8 @@ export interface SettingsSearchEntrySpec {
   readonly targetId?: string;
   readonly scope: SettingsSearchScope;
   readonly keywords: ReadonlyArray<string>;
-  /** Renders only on a Mac, in the desktop app or a browser. */
   readonly macOnly?: boolean;
-  /** Renders only where the desktop app shows OS permissions. */
   readonly permissionsOnly?: boolean;
-  /** Renders only with the desktop certificate trust bridge. */
   readonly certTrustOnly?: boolean;
   readonly openAtLoginOnly?: boolean;
 }
@@ -143,7 +137,6 @@ export const GENERAL_SECTION_ANCHORS: ReadonlyArray<GeneralSectionAnchor> = [
 ];
 
 export const GENERAL_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> = [
-  // General
   defineSettingsSearchEntry({
     id: "general-setup-checklist",
     titleKey: "setupChecklist.title",

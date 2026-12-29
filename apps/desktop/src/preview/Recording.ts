@@ -1,18 +1,5 @@
-// Recording: the desktop half of a browser tab recording. GOAT v1 apps/desktop/src/preview/Manager.ts @ 916b5ccc1b2,
-// adapted to plain TypeScript (no Effect; lane P3-B plan 2b):
-// - RECORDING_ARM_GRACE_MS :197, PendingRecording :246-251, isRecordingInput :279 (written out, v1 contracts
-//   ipc.ts:707-723 schema), clearPendingRecording / armPendingRecording :2980-3023, installDisplayMediaRequestHandler
-//   :3025-3046 (on the APP window's session: only the frame that armed may claim, and it gets only the armed tab),
-//   startRecording :3048-3122, stopRecording :3124-3133, saveRecording :3135-3175 (flag "wx"), stopAllRecordings
-//   :567-575 (window close, :1478-1486), the recording input listener body :1250-1267 and the input subscribers
-//   (subscribeRecordingInputs, deliverEvent "recording-input"), recording options from v1's IPC handler
-//   (ipc/methods/preview.ts:266-284; GOAT 2 has no client settings yet, see DEFAULT_RECORDING_INPUT_OPTIONS).
-// GOAT 2 additions (plan 2b Revision A1/A2, PART3.md P3-B quality gates): the page is masked by RecordingRedaction.ts
-// for the whole recording. Start order, fail closed from the first frame: install the mask -> verify -> confirm paint
-// (v1 warmup capturePage alongside) -> verify again -> arm the handler and ask the app page for getDisplayMedia; any
-// failure before arming refuses the recording (a typed PreviewCaptureRedactionError). Stop: the web stops its
-// MediaRecorder and tracks, then stopScreencast; the masks come off only after the frame capture stopped. The private
-// flag (onPrivate) and the "pointer-move" input are GOAT 2 events of the shared contract.
+// Fail-closed desktop tab recording: masks & verifies via RecordingRedaction before arming display media,
+// and keeps masks active until stopScreencast completes.
 import * as path from "node:path";
 import { confirmPreviewPaint } from "./confirmPreviewPaint.ts";
 import type { ControlSessions } from "./ControlSession.ts";
@@ -42,16 +29,11 @@ import type { Screencast } from "./Screencast.ts";
 import { RECORDING_CURSOR_CHANNEL } from "./GuestProtocol.ts";
 import type { TabStore } from "./TabLife.ts";
 
-/** v1 RecordingInput.ts:1-4. */
 export interface RecordingInputOptions {
   readonly showKeyPresses: boolean;
   readonly showMousePresses: boolean;
 }
 
-/**
- * v1 defaulted both to false and read them from its client settings. GOAT 2 has no such settings yet; it draws the
- * person's pointer and presses on the canvas compositor (PRD browser.md row 16) and no key labels in slice 2b.
- */
 export const DEFAULT_RECORDING_INPUT_OPTIONS: RecordingInputOptions = {
   showKeyPresses: false,
   showMousePresses: true,
@@ -75,7 +57,6 @@ const finite = (value: unknown): value is number => typeof value === "number" &&
 const positive = (value: unknown): value is number => finite(value) && value > 0;
 const POINTER_PHASES: ReadonlySet<unknown> = new Set(["move", "down", "up", "click"]);
 
-/** v1 isRecordingInput (Schema.is of DesktopPreviewRecordingInputSchema) plus GOAT 2's pointer-move. */
 export const decodeRecordingInput = (input: unknown): DesktopPreviewRecordingInput | undefined => {
   if (typeof input !== "object" || input === null) return undefined;
   const value = input as Record<string, unknown>;
@@ -248,7 +229,6 @@ export const createRecording = (deps: {
             port.clearTimeout(timer);
           }
         };
-        // v1: one retry, then ignored.
         const warmup = warmupOnce()
           .catch(() => warmupOnce())
           .catch(() => undefined);
@@ -295,7 +275,6 @@ export const createRecording = (deps: {
     await Promise.all([...redactions.keys()].map((tabId) => releaseRedaction(tabId).catch(() => undefined)));
   };
 
-  /** GOAT 2: a closed tab's recording ends with it (its guest and debugger are gone). */
   const tabClosed = async (tabId: string): Promise<void> => {
     clearPendingRecording(tabId);
     await screencast.stopFrameCapture(tabId, "recording").catch(() => undefined);
@@ -322,7 +301,6 @@ export const createRecording = (deps: {
     return { id, tabId, path: artifactPath, mimeType, sizeBytes: data.byteLength, createdAt };
   };
 
-  /** v1 recordingInput (Manager.ts:1250-1267): a guest's press or pointer move while its tab records. */
   const handleGuestInput = (tabId: string, wc: Electron.WebContents, raw: unknown): void => {
     const input = decodeRecordingInput(raw);
     if (input === undefined) return;
@@ -348,7 +326,6 @@ export const createRecording = (deps: {
         inputListeners.delete(listener);
       };
     },
-    /** GOAT 2: recording.onPrivate. */
     subscribeRecordingPrivate: (listener: PrivateListener): (() => void) => {
       privateListeners.add(listener);
       return () => {
@@ -359,9 +336,7 @@ export const createRecording = (deps: {
       inputListeners.clear();
       privateListeners.clear();
     },
-    /** Test access: the tab whose recording is armed. */
     pendingTabId: (): string | null => pendingRecording?.tabId ?? null,
-    /** Test access: tabs whose page is held masked. */
     maskedTabs: (): ReadonlyArray<string> => [...redactions.keys()],
   };
 };

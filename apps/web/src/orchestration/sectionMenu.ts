@@ -33,10 +33,7 @@ export function threadSectionMenuItem(card: SectionCard, groups: readonly Thread
   return { id: THREAD_SECTION_MENU_ID, label: webT("orchestration.section.moveTo"), icon: "folder", children };
 }
 
-/**
- * Runs a picked section item; false when `picked` is not one. Moving a thread into a section (an existing one or a new
- * one) takes it out of the person-made section it was in; an agent's group (a spawn) keeps it.
- */
+/** Moving a thread replaces its user-created section while preserving membership in the spawning agent's group. */
 export function runThreadSectionPick(
   picked: string,
   card: SectionCard,

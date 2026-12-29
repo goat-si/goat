@@ -454,21 +454,16 @@ internal class CutoverGatedGoatCoreClientDelegates(
         optAction<PushRegistrationClient>("Push registration unavailable.") { it.registerFcmPushToken(token, environmentId) }
     override suspend fun unregisterFcmPushToken(environmentId: String?) =
         optAction<PushRegistrationClient>("Push registration unavailable.") { it.unregisterFcmPushToken(environmentId) }
-    override fun setActiveThreadPresence(environmentId: String, rawThreadId: String) {
-        currentAs<ClientPresenceClient>()?.setActiveThreadPresence(environmentId, rawThreadId)
-    }
-    override fun clearActiveThreadPresence(environmentId: String?, rawThreadId: String?) {
-        currentAs<ClientPresenceClient>()?.clearActiveThreadPresence(environmentId, rawThreadId)
-    }
-    override fun enterThread(environmentId: String, rawThreadId: String, screen: Any) {
-        currentAs<ClientPresenceClient>()?.enterThread(environmentId, rawThreadId, screen)
-    }
-    override fun leaveThread(environmentId: String, rawThreadId: String, screen: Any) {
-        currentAs<ClientPresenceClient>()?.leaveThread(environmentId, rawThreadId, screen)
-    }
+    override fun setActiveThreadPresence(environmentId: String, rawThreadId: String) { currentAs<ClientPresenceClient>()?.setActiveThreadPresence(environmentId, rawThreadId) }
+    override fun clearActiveThreadPresence(environmentId: String?, rawThreadId: String?) { currentAs<ClientPresenceClient>()?.clearActiveThreadPresence(environmentId, rawThreadId) }
+    override fun enterThread(environmentId: String, rawThreadId: String, screen: Any) { currentAs<ClientPresenceClient>()?.enterThread(environmentId, rawThreadId, screen) }
+    override fun leaveThread(environmentId: String, rawThreadId: String, screen: Any) { currentAs<ClientPresenceClient>()?.leaveThread(environmentId, rawThreadId, screen) }
     override fun resubscribeThread(environmentId: String, rawThreadId: String) { currentAs<ClientPresenceClient>()?.resubscribeThread(environmentId, rawThreadId) }
-    override suspend fun handleOAuthCallback(callbackUrl: String) =
-        optValue<OAuthCallbackClient, si.goat.mobile.features.library.projects.CloudAccountSnapshot>("OAuth sign-in is unavailable.") { it.handleOAuthCallback(callbackUrl) }
+    override suspend fun handleOAuthCallback(callbackUrl: String): CoreValueResult<si.goat.mobile.features.library.projects.CloudAccountSnapshot> {
+        val settled = cutoverState.first { it !is CutoverMigrationState.Pending && it !is CutoverMigrationState.Running }
+        return if (isAllowed(settled)) optValue<OAuthCallbackClient, si.goat.mobile.features.library.projects.CloudAccountSnapshot>("OAuth sign-in is unavailable.") { it.handleOAuthCallback(callbackUrl) }
+        else CoreValueResult.Failure(reason("OAuth sign-in is unavailable."), isUnavailable = true)
+    }
 
     // LiveViewHostRpc (including TF5-E frame-bus listeners)
     override val liveViewDispatcher: CoroutineDispatcher get() = currentAs<LiveViewHostRpc>()?.liveViewDispatcher ?: Dispatchers.IO

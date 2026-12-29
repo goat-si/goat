@@ -1,8 +1,6 @@
-//! The helper's checkout binding (`apps/forge-helper/src/drivers/gitlab.ts` `call`, `placement`,
-//! `remoteDestination`): a call from the host's credential context folder is folder-free (reads
-//! only, named by URL), and any other folder must be a checkout whose every fetch remote is the
-//! requested project on the requested host. The helper checked this before each glab child; native
-//! checks it once, before the call's first request.
+//! `apps/forge-helper/src/drivers/gitlab.ts` permits URL reads from the credential context
+//! folder. Elsewhere, require a checkout with at least one fetch remote and verify every fetch
+//! remote names the requested host and project before each request.
 
 use crate::forge::fenced_starts;
 use std::{path::Path, process::Stdio, time::Duration};
@@ -31,7 +29,6 @@ const GIT_ENV: [&str; 10] = [
     "LC_ALL",
 ];
 
-/// Where a call runs from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Placement {
     /// The host's credential context folder: reads only, no checkout.
@@ -54,9 +51,8 @@ impl Binding {
     }
 }
 
-/// Admit `cwd` for `key`. `write` is any write method (capability checks included). Errors are
-/// the host-visible helper codes: `unavailable` for a folder-free write or an unreadable checkout,
-/// `bad_request` (`Transport` on the host) for remotes naming another destination.
+/// Unreadable checkouts and folder-free writes (including capability checks) are `unavailable`.
+/// Mismatched remotes yield `bad_request` (`Transport` on the host).
 pub(crate) async fn admit(
     cwd: &Path,
     context: Option<&Path>,

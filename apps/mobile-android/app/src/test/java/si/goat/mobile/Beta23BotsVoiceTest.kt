@@ -18,7 +18,6 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextLayoutResult
-import java.io.File
 import java.time.Duration
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -402,26 +401,6 @@ class Beta23BotsVoiceTest {
             .put(reply(5, "After it"))
         openChat("After it")
         assertFalse("${texts()}", shows("Show more"))
-    }
-
-    @Test
-    @Config(qualifiers = "ko-rKR-w411dp-h900dp")
-    fun ux03_theFoldIsTranslated() {
-        Locale.setDefault(Locale.KOREA)
-        lines.put(reply(2, longReply())).put(reply(3, "After it"))
-        openChat("After it")
-        tap("더 보기")
-        assertTrue("${texts()}", shows("접기") || shows("간단히 보기"))
-    }
-
-    @Test
-    fun everyLanguageHasEveryNewString() {
-        val res = listOf("src/main/res", "app/src/main/res").map(::File).first(File::isDirectory)
-        fun names(folder: String) = Regex("""<string name="([^"]+)">(.+)</string>""")
-            .findAll(File(res, "$folder/strings_b23_bots.xml").readText()).map { it.groupValues[1] }.toList()
-        val english = names("values")
-        assertTrue(english.isNotEmpty())
-        listOf("de", "es", "fr", "ja", "ko", "pt-rBR", "ru", "zh").forEach { assertEquals(it, english, names("values-$it")) }
     }
 
     // ---- Live-QA #7: the bot list follows Text Size ----

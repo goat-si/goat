@@ -208,6 +208,7 @@ internal class LiveFcmPushController(
     private val lock = Any()
     private val coordinator = RustDiagnosticsAndNotificationBridge.createNotificationCoordinator()
     private val registeredTargetsByEnv = LinkedHashMap<String, RegisteredTarget>()
+    private var currentFingerprint: String? = null
     private val _state = MutableStateFlow(PushRegistrationState())
     override val pushRegistrationState: StateFlow<PushRegistrationState> = _state.asStateFlow()
 
@@ -219,19 +220,23 @@ internal class LiveFcmPushController(
         if (cleanToken.isEmpty() || cleanToken.length > 512 || cleanToken.any { it.isISOControl() || it.isWhitespace() }) {
             return CoreActionResult.Rejected("Invalid FCM push token.")
         }
+        val fingerprint = sha256Hex("android\n$cleanToken\n$pushEnvironment")
+        useToken(fingerprint)
         val targets = resolveTargets(environmentId)
         if (targets.isEmpty()) {
             return CoreActionResult.Unavailable("No paired host is connected.")
         }
-        val fingerprint = sha256Hex("android\n$cleanToken\n$pushEnvironment")
         val entitlement = entitlementProvider()
-        val newlyRegistered = LinkedHashSet<String>(_state.value.registeredEnvironments)
         var anyPushTargetAdvertised = false
         var anySuccess = false
         for (envId in targets) {
-            val pushTarget = pushTargetForEnvironment(envId) ?: continue
-            anyPushTargetAdvertised = true
-            val noiseKey = noiseKeyForEnvironment(envId)?.takeIf { it.isNotBlank() } ?: continue
+            val pushTarget = pushTargetForEnvironment(envId)
+            val noiseKey = noiseKeyForEnvironment(envId)?.takeIf { it.isNotBlank() }
+            if (pushTarget != null) anyPushTargetAdvertised = true
+            if (pushTarget == null || noiseKey == null) {
+                clearEnvironment(envId)
+                continue
+            }
             val deviceId = deviceIdForEnvironment(envId).ifBlank { "android-phone" }
             val effectiveEntitlement = entitlement.ifBlank { pushTarget.entitlement.orEmpty() }
             val ok = runCatching {
@@ -246,15 +251,9 @@ internal class LiveFcmPushController(
                     entitlement = effectiveEntitlement,
                 )
             }.getOrDefault(false)
-            if (ok) {
-                newlyRegistered.add(envId)
-                synchronized(lock) {
-                    registeredTargetsByEnv[envId] = RegisteredTarget(
-                        baseUrl = pushTarget.baseUrl,
-                        accountId = pushTarget.accountId,
-                        deviceId = deviceId,
-                    )
-                }
+            // Nobody knows what a relay that did not confirm still has, so its alerts take the connection.
+            if (!ok) clearEnvironment(envId)
+            if (ok && confirm(envId, RegisteredTarget(pushTarget.baseUrl, pushTarget.accountId, deviceId), fingerprint)) {
                 anySuccess = true
                 onRegistered(envId, pushTarget.accountId, deviceId)
                 runCatching {
@@ -286,15 +285,26 @@ internal class LiveFcmPushController(
         if (!anySuccess) {
             return CoreActionResult.Unavailable("Could not register push notifications with the push relay.")
         }
-        _state.update {
-            it.copy(
-                registered = newlyRegistered.isNotEmpty(),
-                registeredEnvironments = newlyRegistered.toSet(),
-                tokenFingerprint = fingerprint,
-            )
-        }
         onStateChanged(_state.value)
         return CoreActionResult.Accepted
+    }
+
+    /** What a relay confirmed for another token is worth nothing any more. */
+    private fun useToken(fingerprint: String) = synchronized(lock) {
+        if (currentFingerprint == fingerprint) return@synchronized
+        currentFingerprint = fingerprint
+        registeredTargetsByEnv.clear()
+        _state.update { it.copy(registered = false, registeredEnvironments = emptySet(), tokenFingerprint = null) }
+    }
+
+    /** False when the phone got another token while the relay answered. */
+    private fun confirm(envId: String, target: RegisteredTarget, fingerprint: String): Boolean = synchronized(lock) {
+        if (currentFingerprint != fingerprint) return@synchronized false
+        registeredTargetsByEnv[envId] = target
+        _state.update {
+            it.copy(registered = true, registeredEnvironments = it.registeredEnvironments + envId, tokenFingerprint = fingerprint)
+        }
+        true
     }
 
     override suspend fun unregisterFcmPushToken(
@@ -371,4 +381,12 @@ internal class LiveFcmPushController(
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
+}
+
+/**
+ * Compile-time abstraction for fetching the live FCM registration token without runtime
+ * reflection (`Class.forName` / `java.lang.reflect.Proxy`), keeping `:app` 100% R8-safe.
+ */
+fun interface FirebaseTokenProvider {
+    fun fetchToken(onResult: (String?) -> Unit)
 }

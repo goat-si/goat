@@ -1,12 +1,6 @@
-//! Startup reconciliation of crash-interrupted Computer Use audit attempts (#5819).
-//!
-//! When the host crashes between writing an `attempted` row and writing its terminal row, the
-//! thread store settles the owning run as `interrupted` / `unknown`, but the append-only audit log
-//! would otherwise leave the attempt dangling forever. This module scans rotated generations and
-//! the active audit file, finds `(thread, run, cell, call)` attempts with no terminal row whose
-//! owning run has durably settled as interrupted or unknown, and appends one privacy-safe
-//! `Phase::Unknown` row (never mutating prior lines, never synthesizing `window`/`bundle`, and
-//! idempotent across repeated restarts).
+//! Recover audit attempts interrupted by a host crash. Scan active and rotated files for
+//! attempts missing a terminal row after durable run settlement. Append one unattributed
+//! `Phase::Unknown` per interrupted or unknown attempt, leaving existing rows intact.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -68,8 +62,7 @@ fn scan_file(
 }
 
 impl Record {
-    /// Constructs a privacy-safe terminal `Phase::Unknown` row for a crash-interrupted attempt.
-    /// Carries no target `window` or `bundle` attribution and uses closed refusal `"run_ended"`.
+    /// Restart recovery must never infer a target window or bundle.
     pub(super) fn unknown_after_restart(
         thread: &str,
         run: &str,
@@ -99,12 +92,9 @@ impl Record {
 }
 
 impl AuditLog {
-    /// Reconciles dangling `attempted` rows across rotated generations and the active audit file.
-    ///
-    /// For each `(thread, run, cell, call)` with an `attempted` row and no terminal row, calls
-    /// `is_run_settled(thread, run)`. When `true`, appends one privacy-safe `Phase::Unknown` row
-    /// with `refusal: "run_ended"` and empty target attribution. Returns how many rows were
-    /// appended. Idempotent across repeated calls/restarts.
+    /// Across active and rotated files, append one unattributed `Phase::Unknown` (`run_ended`) per
+    /// dangling `(thread, run, cell, call)` when `is_run_settled` holds. Returns the number
+    /// appended and is idempotent across restarts.
     pub fn reconcile_interrupted_attempts<F>(&self, mut is_run_settled: F) -> io::Result<usize>
     where
         F: FnMut(&str, &str) -> bool,
@@ -142,8 +132,7 @@ impl AuditLog {
         Ok(appended)
     }
 
-    /// Opens the audit log with status tracking and reconciles any crash-interrupted attempts
-    /// against `store` (#5819).
+    /// Open with status tracking and reconcile interrupted attempts against `store`.
     pub fn open_detailed_reconciled(
         dir: &Path,
         status: std::sync::Arc<std::sync::Mutex<Option<super::AuditFailure>>>,
@@ -155,11 +144,8 @@ impl AuditLog {
         Ok(log)
     }
 
-    /// Reconciles dangling `attempted` rows against durable run outcomes in `store` (#5819).
-    ///
-    /// Only appends `Phase::Unknown` when the owning run is no longer active and durably finished
-    /// with `RunOutcome::Interrupted` or `RunOutcome::KnownUnknown`, so a second crash between
-    /// store settlement and audit append still recovers on the next startup.
+    /// Require an inactive run durably settled as `Interrupted` or `KnownUnknown`. A crash after
+    /// settlement but before the audit append leaves the attempt recoverable on restart.
     pub fn reconcile_interrupted_attempts_from_store(
         &self,
         store: &dyn ThreadStore,

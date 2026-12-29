@@ -253,10 +253,16 @@ pub async fn probe_grok_usage_with_budget(
                 }
             };
 
-        let Ok(client) = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(budget)
-            .build()
+        static HTTP_CLIENT: std::sync::OnceLock<Result<reqwest::Client, ()>> =
+            std::sync::OnceLock::new();
+        let Ok(client) = HTTP_CLIENT
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .map_err(|_| ())
+            })
+            .as_ref()
         else {
             return unavailable(
                 instance_id,
@@ -267,6 +273,7 @@ pub async fn probe_grok_usage_with_budget(
 
         let response = match client
             .get(usage_url)
+            .timeout(budget)
             .header("Authorization", format!("Bearer {}", credential.token))
             .send()
             .await

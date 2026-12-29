@@ -214,6 +214,8 @@ public struct MachineSummary: Identifiable, Sendable, Equatable, Hashable {
     /// Nil for live machines (whose counts come from live host frames) or when unavailable.
     public let waitingCount: Int?
     public let runningCount: Int?
+    /// True for machines directly paired with this device; false for unpaired fleet peers learned via a hub.
+    public let isDirectPaired: Bool
 
     public init(
         id: String,
@@ -225,7 +227,8 @@ public struct MachineSummary: Identifiable, Sendable, Equatable, Hashable {
         hostAddress: String = "",
         latencyMillis: Int? = nil,
         waitingCount: Int? = nil,
-        runningCount: Int? = nil
+        runningCount: Int? = nil,
+        isDirectPaired: Bool = true
     ) {
         self.id = id
         self.name = name
@@ -237,6 +240,7 @@ public struct MachineSummary: Identifiable, Sendable, Equatable, Hashable {
         self.latencyMillis = latencyMillis
         self.waitingCount = waitingCount
         self.runningCount = runningCount
+        self.isDirectPaired = isDirectPaired
     }
 }
 

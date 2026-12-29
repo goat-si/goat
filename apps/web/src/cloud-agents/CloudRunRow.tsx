@@ -1,4 +1,3 @@
-// A thread's cloud session, as one quiet row of its timeline. It shows what is known and opens the session on a press.
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";

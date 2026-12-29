@@ -387,7 +387,7 @@ internal fun ThreadRouteHeader(
         } else {
             defaultOpenSideChat
         },
-        onNewSideChat = newSideChat.takeIf { sideChats.chats.isNotEmpty() },
+        onNewSideChat = newSideChat.takeIf { sideChats.chats.isNotEmpty() || sideChats.archivedChats.isNotEmpty() },
         onBackToMainThread = if (parentRef != null) resolvedBackToMainAction else null,
         onArchiveSideChat = defaultArchiveSideChat,
         onDeleteSideChat = defaultDeleteSideChat,

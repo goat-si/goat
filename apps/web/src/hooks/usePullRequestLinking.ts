@@ -144,7 +144,6 @@ function hydrateThreadPullRequests(client: HostClient, threadId: string): void {
     });
 }
 
-/** Updates the reactive linked-PR cache from a host `ThreadPullRequestStatus` response. */
 export function syncThreadPullRequests(
   threadId: string,
   status: ThreadPullRequestStatus,

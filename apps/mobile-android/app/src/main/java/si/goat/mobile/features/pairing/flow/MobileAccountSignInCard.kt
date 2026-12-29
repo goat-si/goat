@@ -111,7 +111,7 @@ fun MobileAccountSignInCard(
 
         when {
             session.status == AccountSessionStatus.AWAITING_APPROVAL && pendingApproval != null -> {
-                PendingApprovalSection(pending = pendingApproval)
+                PendingApprovalSection(pending = pendingApproval, onCancelSignIn = onCancelSignIn)
             }
 
             session.browserFlow != AccountBrowserFlow.NONE -> {
@@ -136,8 +136,10 @@ fun MobileAccountSignInCard(
             else -> {
                 SignedOutSection(
                     isSigningIn = session.status == AccountSessionStatus.SIGNING_IN,
+                    hasError = !session.error.isNullOrBlank(),
                     disabled = disabled,
                     onContinueWithGoogle = onContinueWithGoogle,
+                    onCancelSignIn = onCancelSignIn,
                 )
             }
         }
@@ -233,6 +235,7 @@ private fun AccountHeaderRow(
 @Composable
 private fun PendingApprovalSection(
     pending: AccountPendingApproval,
+    onCancelSignIn: () -> Unit,
 ) {
     val tr = appCopy()
     val colors = GoatTheme.colors
@@ -265,6 +268,23 @@ private fun PendingApprovalSection(
                 .testTag("mobile-account-sas-code")
                 .padding(vertical = 4.dp),
         )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatTokens.MinTouchTarget)
+                .testTag("mobile-account-approval-cancel")
+                .clip(ActionButtonShape)
+                .border(GoatTokens.BorderWidth, colors.border, ActionButtonShape)
+                .clickable(role = Role.Button, onClick = onCancelSignIn)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = tr("Cancel"),
+                style = PairingText.smMedium,
+                color = colors.foregroundMuted,
+            )
+        }
     }
 }
 
@@ -453,7 +473,7 @@ private fun AccountMachineRow(
     val tr = appCopy()
     val colors = GoatTheme.colors
     val isBusy = busyMachineId == machine.nodeId
-    val connectEnabled = busyMachineId == null && machine.online
+    val connectEnabled = busyMachineId == null && machine.online && !machine.revoked
     val statusLabel = when {
         machine.revoked -> tr("Removed from machine")
         machine.online -> tr("Online on your account")
@@ -510,12 +530,15 @@ private fun AccountMachineRow(
 @Composable
 private fun SignedOutSection(
     isSigningIn: Boolean,
+    hasError: Boolean,
     disabled: Boolean,
     onContinueWithGoogle: () -> Unit,
+    onCancelSignIn: () -> Unit,
 ) {
     val tr = appCopy()
     val colors = GoatTheme.colors
-    val buttonEnabled = !disabled && !isSigningIn
+    val effectiveSigningIn = isSigningIn && !hasError
+    val buttonEnabled = !disabled && !effectiveSigningIn
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -535,7 +558,7 @@ private fun SignedOutSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (isSigningIn) {
+            if (effectiveSigningIn) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
@@ -550,10 +573,29 @@ private fun SignedOutSection(
                 )
             }
             Text(
-                text = if (isSigningIn) tr("Opening browser\u2026") else tr("Continue with Google"),
+                text = if (effectiveSigningIn) tr("Opening browser\u2026") else tr("Continue with Google"),
                 style = ActionSemiboldStyle,
                 color = colors.screen,
             )
+        }
+        if (effectiveSigningIn || hasError) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = GoatTokens.MinTouchTarget)
+                    .testTag("mobile-account-cancel-signin")
+                    .clip(ActionButtonShape)
+                    .border(GoatTokens.BorderWidth, colors.border, ActionButtonShape)
+                    .clickable(role = Role.Button, onClick = onCancelSignIn)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = tr("Cancel"),
+                    style = PairingText.smMedium,
+                    color = colors.foregroundMuted,
+                )
+            }
         }
         Text(
             text = tr("Opens a secure browser sign-in and returns you to GOAT when it finishes. New phones require 1-click approval on Desktop. QR pairing below always works without an account."),

@@ -15,7 +15,6 @@ export interface BoardSource {
   readonly subscribeBoard: (boardId: string, onUpdate: (update: BoardUpdate) => void, cursor?: { readonly afterSeq?: number; readonly epoch?: BoardEpoch; readonly v2?: boolean }, machine?: MachineRef) => { readonly answer: Promise<CommandResult>; readonly close: () => void };
   readonly boardAction: (action: BoardWsAction, machine?: MachineRef) => Promise<CommandResult>;
   readonly watchHostStatus?: ((cb: (status: { readonly boardWs?: boolean; readonly boardWsV2?: boolean; readonly boardResolve?: boolean; readonly remoteBoard?: boolean } | null) => void) => () => void) | undefined;
-  /** Connection changes (open, closed, reconnecting). */
   readonly subscribeConnection?: ((cb: () => void) => () => void) | undefined;
   readonly getSnapshot?: (() => { readonly connection?: string | undefined }) | undefined;
 }
@@ -87,7 +86,6 @@ export async function runBoardAction<T extends ActionTag>(source: BoardSource, a
   return { ok: true, value: value as ActionResultOf<T> };
 }
 
-/** Await a subscribe answer: the subscription, or the refusal. */
 export async function subscriptionOf(answer: Promise<CommandResult>): Promise<BoardAnswer<BoardSubscription>> {
   let result: CommandResult;
   try {

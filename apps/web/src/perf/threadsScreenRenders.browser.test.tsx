@@ -15,7 +15,7 @@ import { HostClient } from '../host/client'
 import { memoryStorage } from '../host/outbox'
 import { demoWorld } from '../host/demoWorld'
 import { FakeHost } from '../host/fakeHost'
-import { PERF_RUNNING_CARDS, PERF_TOTAL_CARDS, perfLaunchedId, withPerfThreads } from '../host/demoPerfThreads'
+import { PERF_RUNNING_CARDS, PERF_TOTAL_CARDS, perfLaunchedId, withPerfThreads } from '../test/demoPerfThreads'
 import { UiStore } from '../ui-state/uiState'
 import { preloadWorkspaceRoutes } from '../app/workspaceRoutes'
 

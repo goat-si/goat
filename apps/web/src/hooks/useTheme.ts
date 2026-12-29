@@ -1,10 +1,5 @@
-// Seam (lane F, wp7 / Wave 6-W3): replaces v1 apps/web/src/hooks/useTheme.ts @916b5ccc1b2.
-// Reactive theme store ("system" | "light" | "dark") + color theme palette bridge persisted via
-// host appearance sync with localStorage["goat2:theme"] cache fallback, following
-// window.matchMedia("(prefers-color-scheme: dark)") when mode is "system", and syncing
-// document.documentElement (.dark class, data-theme, data-theme-mode, color-scheme, palette CSS vars)
-// so both GOAT 2's shell CSS and lifted [data-v1] @variant dark rules switch live together.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// Keep the shell and scoped [data-v1] styles in sync through the document root.
+// Host appearance settings back the palette, with a localStorage cache for offline use.
 import { useSyncExternalStore } from "react";
 import {
   getAppearancePaletteState,
@@ -273,16 +268,12 @@ export function getThemeMode(): ThemeMode {
   return getThemeSnapshot().theme;
 }
 
-/** Updates theme mode or activates a named color palette, applies DOM classes/tokens immediately,
- * persists to localStorage cache, and syncs to the connected host. */
 export function setTheme(next: ThemeMode | (string & {})): boolean {
   const parsed = parseThemeMode(next);
   if (parsed !== null) {
     const previous = cachedSnapshot ?? getThemeSnapshot();
     const { activePaletteId } = getAppearancePaletteState();
-    // Lifted CommandPaletteThemeItems selects Default palette by calling setTheme(appearanceMode)
-    // with the already-active mode; reset the active palette cleanly in that case while preserving
-    // an active palette when switching between Light / Dark / System modes.
+    // CommandPaletteThemeItems reselects the active mode to reset the palette. Switching modes keeps it.
     if (parsed === previous.theme && activePaletteId !== DEFAULT_THEME_PALETTE_ID) {
       return setActiveThemePalette(DEFAULT_THEME_PALETTE_ID);
     }
@@ -362,9 +353,6 @@ registerAppearanceDomHooks({
   getResolvedAppearance: getRenderedAppearance,
 });
 
-// P3-W (lifted RightPanelTabs.tsx reads resolvedTheme for file tab icons).
-// P3-F (lifted FontViewer / DocumentPages read theme, resolvedTheme, and themeHalves).
-// G20 (lifted CommandPalette & CommandPaletteThemeItems read appearanceMode, setAppearanceMode, setThemeHalf).
 export function useTheme(): {
   readonly theme: ThemeMode;
   readonly resolvedTheme: ResolvedAppearance;

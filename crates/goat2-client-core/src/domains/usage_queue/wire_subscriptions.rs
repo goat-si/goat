@@ -6,9 +6,9 @@ use serde_json::{Map, Value, json};
 use super::UsageQueueError;
 use super::wire_common::{
     WireFrameOutput, WireMachineRef, build_frame_output, deserialize_present_nonnull,
-    parse_closed_params, validate_frame_id, validate_optional_frame_id, validate_optional_machine,
-    validate_project_text,
+    parse_closed_params, validate_frame_id, validate_optional_frame_id, validate_project_text,
 };
+use super::wire_thread_queue::wire_helpers::insert_opt_machine;
 use super::wire_vcs_memory_types::WirePullRequestRef;
 
 /// All 8 `PAR-11` live subscription frame discriminants.
@@ -77,18 +77,6 @@ struct SubscribeWorkspaceParams {
     thread_id: Option<String>,
     #[serde(default, deserialize_with = "deserialize_present_nonnull")]
     machine: Option<WireMachineRef>,
-}
-
-fn insert_opt_machine(
-    obj: &mut Map<String, Value>,
-    machine: Option<WireMachineRef>,
-) -> Result<(), UsageQueueError> {
-    if let Some(m) = validate_optional_machine(machine)? {
-        let v = serde_json::to_value(m)
-            .map_err(|err| UsageQueueError::invalid_json(err.to_string()))?;
-        obj.insert("machine".to_owned(), v);
-    }
-    Ok(())
 }
 
 /// Builds a closed-schema wire frame for any of the 8 `PAR-11` live subscription types.

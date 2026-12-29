@@ -25,7 +25,6 @@ interface Options {
   /** The machine a chat of another one lives on, for a chat whose card is not here yet. */
   readonly owner?: MachineRef | undefined;
   readonly signal?: AbortSignal | undefined;
-  /** The number of lines read so far. */
   readonly onProgress?: ((lines: number) => void) | undefined;
 }
 

@@ -792,8 +792,9 @@ public enum GoatProviderKind: String, CaseIterable, Sendable, Equatable, Hashabl
 
         let lowered = trimmed.lowercased()
         let compact = lowered.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
-        if ["geminicli", "acpregistrygemini"].contains(compact) { return .generic }
-        if let exact = Self.exactAliasMap[compact] {
+        let strippedCompact = Self.stripTrailingDigits(compact)
+        if Self.retiredCompacts.contains(compact) || Self.retiredCompacts.contains(strippedCompact) { return .generic }
+        if let exact = Self.exactAliasMap[compact] ?? Self.exactAliasMap[strippedCompact] {
             return exact
         }
 
@@ -802,7 +803,8 @@ public enum GoatProviderKind: String, CaseIterable, Sendable, Equatable, Hashabl
             .filter { !$0.isEmpty }
         var matchedAcp = false
         for token in tokens {
-            if let matched = Self.tokenAliasMap[token] {
+            let strippedToken = Self.stripTrailingDigits(token)
+            if let matched = Self.tokenAliasMap[token] ?? Self.tokenAliasMap[strippedToken] {
                 if matched == .acp {
                     matchedAcp = true
                 } else {
@@ -811,6 +813,23 @@ public enum GoatProviderKind: String, CaseIterable, Sendable, Equatable, Hashabl
             }
         }
         return matchedAcp ? .acp : .generic
+    }
+
+    private static let retiredCompacts: Set<String> = [
+        "cursor", "cursorcloud", "cursoragent", "geminicli", "acpregistrygemini",
+    ]
+
+    private static func stripTrailingDigits(_ value: String) -> String {
+        var end = value.endIndex
+        while end > value.startIndex {
+            let prev = value.index(before: end)
+            if value[prev].isASCII && value[prev].isNumber {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return String(value[..<end])
     }
 
     private static let exactAliasMap: [String: GoatProviderKind] = [
@@ -854,25 +873,39 @@ public enum GoatProviderKind: String, CaseIterable, Sendable, Equatable, Hashabl
 
     private static let tokenAliasMap: [String: GoatProviderKind] = [
         "codex": .codex,
+        "codexcli": .codex,
         "openai": .codex,
+        "openaicodex": .codex,
         "chatgpt": .codex,
         "gpt": .codex,
         "claude": .claude,
+        "claudeagent": .claude,
+        "claudecloud": .claude,
+        "claudecode": .claude,
         "anthropic": .claude,
         "grok": .grok,
+        "grokbuild": .grok,
         "xai": .grok,
         "antigravity": .antigravity,
         "agy": .antigravity,
         "gemini": .gemini,
+        "geminiagent": .gemini,
         "google": .gemini,
+        "googleai": .gemini,
         "opencode": .opencode,
+        "opencodev2": .opencode,
         "pi": .pi,
+        "piacp": .pi,
+        "ohmypi": .pi,
         "muse": .muse,
+        "musecode": .muse,
         "fx": .fx,
         "acp": .acp,
+        "acpregistry": .acp,
         "omo": .omo,
         "mhc": .mhc,
         "devin": .devin,
+        "devincloud": .devin,
         "aside": .aside,
     ]
 

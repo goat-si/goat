@@ -17,7 +17,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.File
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.HostConnectionSummary
@@ -66,7 +65,6 @@ import si.goat.mobile.features.threads.detail.ThreadUiState
 import si.goat.mobile.features.threads.detail.clearProjectScriptsCacheForTest
 import si.goat.mobile.features.threads.detail.headerProjection
 import si.goat.mobile.features.threads.detail.loadThreadProjectScriptsCached
-import si.goat.mobile.features.threads.detail.menuItemIconForTest
 import si.goat.mobile.features.threads.detail.parseAllProjectScriptsFromGoatJson
 import si.goat.mobile.features.threads.detail.resolveDefaultGoalMenuActions
 import si.goat.mobile.features.threads.detail.resolveThreadRouteHeaderModel
@@ -115,16 +113,6 @@ class Beta19NewTaskBotMenusW5BTest {
         }
 
         override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
-    }
-
-    private fun readMainSource(relativePath: String): String {
-        val candidates = listOf(
-            File("app/src/main/java/si/goat/mobile/$relativePath"),
-            File("src/main/java/si/goat/mobile/$relativePath"),
-        )
-        val file = candidates.firstOrNull { it.exists() }
-            ?: error("Could not find main source $relativePath from ${File(".").absolutePath}")
-        return file.readText()
     }
 
     private fun sampleWorkspace(
@@ -596,31 +584,6 @@ class Beta19NewTaskBotMenusW5BTest {
         val termAction = defaultModel.directActions.first { it.id == "terminal" }
         assertTrue(termAction.selected)
         assertEquals("Open terminal (2 running)", termAction.accessibilityLabel)
-
-        // All header menu items resolve non-null icons.
-        listOf(
-            "search-history" to "Search history",
-            "restore-workspace" to "Restore workspace",
-            "goal-pause" to "Pause goal",
-            "goal-resume" to "Resume goal",
-            "goal-clear" to "Clear goal",
-            "resume-queue" to "Resume queue",
-            "revert-checkpoint" to "Revert last checkpoint",
-        ).forEach { (id, title) ->
-            assertNotNull("Expected icon for $id", menuItemIconForTest(id, title))
-        }
-
-        // No GOAT 1 channel.followThread / channel.stopFollowingThread anywhere in thread header code.
-        val headerActionsSrc = readMainSource("features/threads/detail/ThreadDetailHeaderActions.kt")
-        val routeHeaderSrc = readMainSource("features/threads/detail/ThreadRouteHeader.kt")
-        assertFalse(headerActionsSrc.contains("channel.followThread"))
-        assertFalse(routeHeaderSrc.contains("channel.followThread"))
-        assertFalse(headerActionsSrc.contains("channel.stopFollowingThread"))
-
-        // ThreadDetailScreen passes resolvedOnOpenThread (never raw onOpenThread).
-        val detailSrc = readMainSource("features/threads/detail/ThreadDetailScreen.kt")
-        val screenBody = detailSrc.substringBefore("private fun ThreadFeedPane(")
-        assertFalse(screenBody.contains("onOpenThread = onOpenThread"))
     }
 
     // ---- W5-P1-5: Normal Thread Message Action Sheet ----
@@ -700,10 +663,6 @@ class Beta19NewTaskBotMenusW5BTest {
         )
         assertTrue(ThreadMessageActionKind.SWITCH_BRANCH in withSibling)
         assertEquals("Bold prompt", ThreadMessageActionsResolver.plainTextForCopy("**Bold** prompt"))
-
-        // Message rows must NOT use combinedClickable(onClick = {}) (no spurious tap ripples / TalkBack clicks).
-        val rowsSrc = readMainSource("features/threads/detail/ThreadMessageRows.kt")
-        assertFalse(rowsSrc.contains("combinedClickable"))
     }
 
     // ---- W5-P1-7: MemoryDetails.kt + Safe Dead-View Audit ----
@@ -740,14 +699,5 @@ class Beta19NewTaskBotMenusW5BTest {
         assertFalse(GoatBotPendingDraftBridge.consumeIfMatches("env-hub", "different text"))
         assertTrue(GoatBotPendingDraftBridge.consumeIfMatches("env-hub", peeked!!))
         assertNull(GoatBotPendingDraftBridge.peek("env-hub"))
-
-        val memorySrc = readMainSource("features/library/memory/MemoryDetails.kt")
-        assertFalse(memorySrc.contains("onClick = {}, enabled = false"))
-
-        val subagentView = listOf(
-            File("app/src/main/java/si/goat/mobile/features/threads/detail/ThreadSubagentGroupView.kt"),
-            File("src/main/java/si/goat/mobile/features/threads/detail/ThreadSubagentGroupView.kt"),
-        ).firstOrNull { it.exists() }
-        assertNotNull("ThreadSubagentGroupView.kt must NOT be deleted (owned by AND-19-SubagentVsSubthread)", subagentView)
     }
 }

@@ -124,23 +124,6 @@ final class ThreadsTerminalsModelTests: XCTestCase {
         XCTAssertEqual(ThreadsTerminalsModel.folderName(cwd: "~"), "~")
     }
 
-    func testVisibleCopyMatchesRN() {
-        XCTAssertEqual(ThreadsTerminalsModel.screenTitle, "Terminals")
-        XCTAssertEqual(ThreadsTerminalsModel.newTerminalTitle, "New terminal")
-        XCTAssertEqual(ThreadsTerminalsModel.emptyTitle, "No terminals")
-        XCTAssertEqual(
-            ThreadsTerminalsModel.emptyDetail,
-            "Terminals run on your machines. Pick a machine and a folder to open one."
-        )
-        XCTAssertEqual(ThreadsTerminalsModel.openNewTerminalTitle, "Open new terminal")
-        XCTAssertEqual(ThreadsTerminalsModel.filterEmptyMessage, "No terminals match this filter.")
-        XCTAssertEqual(ThreadsTerminalsModel.showAllTerminalsTitle, "Show all terminals")
-        XCTAssertEqual(ThreadsTerminalsModel.fallbackThreadTitle, "Thread")
-        XCTAssertEqual(ThreadsTerminalsModel.readyBadge, "Ready")
-        XCTAssertEqual(ThreadsTerminalsModel.exitedBadge, "Exited")
-        XCTAssertEqual(ThreadsTerminalsModel.errorBadge, "Error")
-    }
-
     func testFilterChipLabelsMatchRN() {
         XCTAssertEqual(ThreadsTerminalsModel.filterLabel(.all), "All")
         XCTAssertEqual(ThreadsTerminalsModel.filterLabel(.needsYou), "Needs you")

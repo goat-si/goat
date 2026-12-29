@@ -1,12 +1,5 @@
-//! `relay check [--timeout 30s] [--min-cert-days 14] <relay URL>`: prove a relay end to end: `/healthz` answers, its
-//! certificate has time left, and this machine's check node can uplink and exchange 64 KiB each way with a client through
-//! it. It is a client of the relay (`goat2-pen-net`'s uplink and client socket), so it checks Go and Rust relays alike.
-//!
-//! The check node is one per machine, kept in `relay-check/` under the node's folder: never the machine's own node, whose
-//! uplink it would replace (4409), and never a fresh one per run, since relays keep a little state per node id.
-//!
-//! Ports: `pen/internal/cli/relaycheck.go`. One difference: Go's HTTP client follows a redirect of `/healthz`, and this one
-//! fails the check with the redirect's status (a relay answers there itself).
+//! Check /healthz without redirects, certificate lifetime and 64 KiB in each direction.
+//! Reuse a separate check identity to bound relay state and avoid displacing the real uplink.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -34,24 +27,19 @@ use crate::verbs::common::sanitize;
 #[cfg(test)]
 mod tests;
 
-/// `checkChunk` and `checkChunks`: the 64 KiB the check moves each way.
 const CHUNK: usize = 4 << 10;
 const CHUNKS: usize = 16;
-/// The `--timeout` default, as Go prints it.
 const DEFAULT_TIMEOUT: &str = "30s";
-/// How much of a `/healthz` answer is read.
 const HEALTH_CAP: usize = 4096;
 const DAY_SECS: i64 = 24 * 60 * 60;
 /// The longest a check may be told to run, so a deadline always fits the clock.
 const MAX_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
-/// Go's text for a deadline that passed.
 const DEADLINE: &str = "context deadline exceeded";
 
 pub(super) fn run(args: &[String], io: &mut Io<'_>) -> i32 {
     run_with(args, io, NetEnv::system)
 }
 
-/// `runRelayCheck` over `net` (the tests give it a private CA).
 fn run_with(args: &[String], io: &mut Io<'_>, net: impl FnOnce() -> NetEnv) -> i32 {
     let mut fs = FlagSet::new("relay check");
     fs.duration("timeout", DEFAULT_TIMEOUT, "give up after this long");
@@ -83,7 +71,6 @@ fn run_with(args: &[String], io: &mut Io<'_>, net: impl FnOnce() -> NetEnv) -> i
     };
     let (timeout, min_days) = (fs.time("timeout").min(MAX_TIMEOUT), fs.num("min-cert-days"));
     let code = rt.block_on(check(&relay, timeout, min_days, &net(), io));
-    // sockets that are still closing go with the runtime
     rt.shutdown_background();
     code
 }
@@ -139,14 +126,12 @@ fn failed(io: &mut Io<'_>, why: &str) -> i32 {
     1
 }
 
-/// A healthy relay's answer.
 struct Health {
     version: String,
     /// When the served certificate ends (Unix seconds); none for plain http.
     not_after: Option<i64>,
 }
 
-/// Where a relay answers `/healthz`.
 struct HealthUrl {
     tls: bool,
     /// `host[:port]` as the relay URL has it, without user information.
@@ -184,13 +169,11 @@ impl HealthUrl {
         format!("{scheme}://{}/healthz", self.authority)
     }
 
-    /// Go's text for a request that got no answer (`url.Error`).
     fn failed(&self, e: &dyn std::fmt::Display) -> String {
         format!("Get {}: {e}", go_quote(self.url().as_bytes()))
     }
 }
 
-/// `checkHealth`: `GET /healthz` and the served certificate's end.
 async fn health(at: &HealthUrl, net: &NetEnv) -> Result<Health, String> {
     let failed = |e: &dyn std::fmt::Display| at.failed(e);
     let tcp = TcpStream::connect((at.host.as_str(), at.port))
@@ -252,8 +235,7 @@ fn healthy(body: &[u8]) -> Option<String> {
     (v.get("ok")? == &serde_json::Value::Bool(true)).then_some(version)
 }
 
-/// One `GET /healthz` on `stream`: the status and, of a 200, its body up to the end of its first JSON value, at most
-/// [HEALTH_CAP] bytes. A relay that keeps the body open does not hold the check, as with Go's decoder.
+/// Stop at the first complete JSON value or [HEALTH_CAP] bytes even if the body stays open.
 async fn get<S>(stream: S, authority: &str) -> Result<(u16, Vec<u8>), String>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -287,8 +269,7 @@ where
     Ok((status, got))
 }
 
-/// `checkIdentity`: the node the check uplinks as, and this check's hold on it: a second check on the machine waits for the
-/// hold, since its uplink would replace this one's.
+/// Serialize checks so a new uplink cannot replace one still in use.
 async fn check_node(
     home: &Home,
     deadline: tokio::time::Instant,
@@ -302,8 +283,7 @@ async fn check_node(
     })?;
     // Its own lock file: the node's lock guards single writes and is taken inside ensure_identity.
     let hold = Home::open_dir(home.channel(), &dir.join("hold")).map_err(|e| e.to_string())?;
-    // Both locks block in the kernel, so they are taken on a thread and --timeout ends the wait. When it did, sending
-    // fails and the hold is dropped with the answer, should the thread still get it.
+    // Acquire blocking locks off-thread. After timeout a failed send drops any late lock.
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let got = hold.lock().and_then(|held| {
@@ -319,7 +299,6 @@ async fn check_node(
     }
 }
 
-/// `checkRoundTrip`: uplinks the check node, opens a client session to it and moves 64 KiB each way.
 async fn round_trip(
     relay: &str,
     deadline: tokio::time::Instant,
@@ -367,7 +346,6 @@ async fn round_trip(
     Ok(())
 }
 
-/// Ends the uplink when the round trip is over, however it ended.
 struct CancelOnDrop(Cancel);
 
 impl Drop for CancelOnDrop {
@@ -391,9 +369,8 @@ impl Ended {
     }
 }
 
-/// `checkSession`. The relay confirms nothing when an uplink authenticates, so until it has taken this uplink a client reaches
-/// the uplink it replaces, which closes the session 4404 once replaced, or no uplink (4404). A session that ends before the
-/// node side has answered is opened again, within --timeout.
+/// Uplink authentication has no acknowledgment. A client may hit the old uplink or get 4404.
+/// Retry sessions that close before the node replies, within the original timeout.
 async fn session(relay: &str, node_id: &str, up: &Uplink, net: &NetEnv) -> Result<(), String> {
     let mut attempt = 1u32;
     let (node, client) = loop {
@@ -420,8 +397,7 @@ async fn session(relay: &str, node_id: &str, up: &Uplink, net: &NetEnv) -> Resul
     moved
 }
 
-/// `openCheckSession`: dials the check node as a client and waits for the node side to accept this attempt's session and
-/// answer it: (node, client).
+/// Return the node and client ends once this attempt's session receives a reply.
 async fn open_session(
     relay: &str,
     node_id: &str,

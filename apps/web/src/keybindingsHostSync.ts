@@ -21,7 +21,6 @@ type KeybindingsHost = Pick<
   "getKeybindings" | "saveKeybindings" | "getSnapshot" | "watchKeybindingsCapability" | "watchKeybindingsUpdated"
 >;
 
-/** Attaches the host keybindings bridge while the host keeps keybindings; returns the teardown. */
 export function connectKeybindingsHost(client: KeybindingsHost): () => void {
   // Test doubles and embeds without these methods keep the browser-storage behavior.
   if (typeof client.watchKeybindingsCapability !== "function" || typeof client.watchKeybindingsUpdated !== "function") {

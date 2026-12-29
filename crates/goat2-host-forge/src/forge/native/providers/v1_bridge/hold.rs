@@ -1,14 +1,8 @@
-//! `pr.merge_hold`: `pullRequestHoldReason` (`apps/forge-helper/src/pr-writes.ts:14-20`) and the
-//! prose lines it reads (`markdown-text-lines.ts`).
-//!
-//! The helper parses the description with remark + remark-gfm and keeps the text of paragraphs and
-//! headings at any depth of blockquotes and lists. No Markdown parser is in the workspace and this
-//! lane adds no dependency, so [markdown_text_lines] is a hand-written CommonMark/GFM subset. Its
-//! tests are cases whose expected lines come from running the helper's `markdownTextLines`.
-//! Known gaps against remark: footnote definitions are read as plain paragraphs, nested emphasis
-//! with unequal delimiter runs is unwrapped as whole runs, list items interrupting a paragraph and
-//! HTML block kinds 2-5 (processing instructions, declarations, CDATA) are not recognized, and a
-//! table ends only at a blank line.
+//! `pr.merge_hold` (`apps/forge-helper/src/pr-writes.ts:14-20`, `markdown-text-lines.ts`) reads
+//! paragraph and heading text through nested lists and quotes. Tests use remark/GFM output from
+//! the helper. This subset reads footnotes as paragraphs, unwraps unequal nested emphasis runs
+//! whole, misses lists interrupting paragraphs and HTML blocks 2–5, and ends tables only at
+//! blank lines.
 
 use serde_json::Value;
 
@@ -546,8 +540,7 @@ fn render(text: &str) -> String {
     unwrap_emphasis(&tokens)
 }
 
-/// Pair each closing run with the nearest earlier opening run of the same mark; paired runs are
-/// emphasis or strikethrough and disappear, unpaired ones stay as text.
+/// Strip emphasis or strike runs paired with the nearest matching opener. Keep unpaired text.
 fn unwrap_emphasis(tokens: &[Token]) -> String {
     let mut used = vec![false; tokens.len()];
     for index in 0..tokens.len() {
@@ -602,8 +595,7 @@ fn closing_run(chars: &[char], from: usize, run: usize) -> Option<usize> {
     None
 }
 
-/// A link or image starting at `open` (`[label](destination)` or `[label][ref]`):
-/// the label's closing bracket and the index after the whole construct.
+/// For inline or reference links and images, return the label end and index past the link.
 fn link_end(chars: &[char], open: usize) -> Option<(usize, usize)> {
     let mut depth = 0usize;
     let mut at = open;

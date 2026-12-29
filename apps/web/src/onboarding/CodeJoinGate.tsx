@@ -1,10 +1,6 @@
-// Part 10 #2b (PRD part10 identity.md J2 "코드로 들어가기" and J3, index.md done condition 2): this machine, alone in
-// its fleet, finds another GOAT machine on the tailnet (tailnet_peers_list) and joins it with the six-digit code both
-// screens show (code_join_start / code_join_finish, Pen v1.10 code join): no account, no relay. The other machine's
-// person allows it in its dock (CodeJoinDock). Shown over the app once first run named this machine, while it is the
-// only machine in its fleet and a GOAT machine answers on the tailnet, or another computer is on it (its GOAT answers once
-// its person opens Add a machine, docs/design/pen-lan-off.md rule 4); "Use this Mac on its own" puts it away for good
-// on this computer. Nothing shows on a host without host_status.codeJoin and tailnetPeers.
+// After naming a standalone machine, offer account-free tailnet pairing until dismissed.
+// Both hosts show the six-digit code and the other user approves in CodeJoinDock.
+// This requires both codeJoin and tailnetPeers.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { TailnetPeer } from "@goat2/contracts-rs";
 import { useAddMachine } from "../fleet/useAddMachine.tsx";
@@ -70,8 +66,7 @@ function CodeJoinGateImpl() {
   const { state, refresh } = useMachineIdentity();
   const codeJoin = useCodeJoinCapability(client, "codeJoin");
   const tailnet = useCodeJoinCapability(client, "tailnetPeers");
-  // A computer that does not answer a code join yet can still be added over SSH at its tailnet address (P0 20261209.1).
-  // Once it joins, this Mac is no longer alone: the gate goes away (the dialog stays to say the machine joined).
+  // SSH can reach a tailnet peer before it answers code joins.
   const addMachine = useAddMachine({ onJoined: () => setJoined(true) });
   const [dismissed, setDismissed] = useState(readCodeJoinDismissed);
   const [joined, setJoined] = useState(false);

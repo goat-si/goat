@@ -1,8 +1,5 @@
 import { webT } from "../i18n/index.ts";
-// Seam for v1 apps/web/src/hooks/useSettings.ts (goat 916b5ccc1b2): the settings hooks the lifted provider screens use.
-// Server settings live behind the GOAT 2 provider port (server.updateSettings); client settings stay in this browser
-// (localStorage), as v1's browser client does. v1's multi-environment shared-settings sync, project overrides and
-// legacy migrations are not carried: GOAT 2 has one environment.
+// Server settings go through the provider port. Client settings stay in this browser's localStorage.
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   type ClientSettings,
@@ -36,9 +33,7 @@ const CLIENT_SETTINGS_KEY = "goat2:v1-client-settings";
 const MATH_RENDERING_VERSION = 1;
 export const DEFAULT_MATH_RENDERING_ENABLED = true;
 
-// GOAT 2 defaults over v1's (owner 2026-11-29, structure/71 O-5): thread notifications are on as banners out of the
-// box, sound off (v1 packages/contracts/src/settings.ts:278 defaults notificationMode to "off"). What they cover (needs
-// you by default, results opt-in) is GOAT 2's notifications/prefs.ts.
+// Default to silent banners. notifications/prefs.ts decides which events trigger them.
 const GOAT2_CLIENT_SETTINGS: ClientSettings = {
   ...DEFAULT_CLIENT_SETTINGS,
   language: "system",
@@ -91,9 +86,7 @@ export function getClientSettings(): ClientSettings {
   return getClientSettingsSnapshot();
 }
 
-// P3-B: v1 hydrates client settings asynchronously (desktop settings file / IndexedDB, useSettings.ts:436-446) and the
-// browser waits for it before a tab is created or a guest attaches. GOAT 2's client settings are read from localStorage
-// on first use, so they are hydrated from the start: the promise resolves at once and the hook is always true.
+// Browser tabs can attach immediately because the first read loads localStorage synchronously.
 export function ensureClientSettingsHydrated(): Promise<void> {
   getClientSettingsSnapshot();
   return Promise.resolve();

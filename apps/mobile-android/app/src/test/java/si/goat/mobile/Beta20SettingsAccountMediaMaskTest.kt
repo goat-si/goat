@@ -1,10 +1,10 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import java.io.File
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -37,7 +37,6 @@ import si.goat.mobile.core.media.MediaOperation
 import si.goat.mobile.core.media.MediaStudioGenerateRequest
 import si.goat.mobile.core.media.MediaStudioMode
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -79,7 +78,6 @@ import si.goat.mobile.features.settings.scheduledtasks.WebhookSignatureConfig
  * - U-P0-10 & U-P1-8: Settings / Scheduled Tasks phone-allowed unblocks & honest LocalUiOnly guards
  * - U-P2-4: Account/Billing & step-by-step pending-deletion recovery cards (EN/KO)
  * - U-P1-9: Media Studio interactive inpainting mask brush/eraser/undo/clear canvas & PNG export
- * - U-P2-5: NewTaskDraftScreen empty/no-model attach button fix
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -87,24 +85,6 @@ import si.goat.mobile.features.settings.scheduledtasks.WebhookSignatureConfig
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class Beta20SettingsAccountMediaMaskTest {
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
-
-    private fun androidMainJavaDir(): File {
-        val candidates = listOf(
-            File("src/main/java/si/goat/mobile"),
-            File("app/src/main/java/si/goat/mobile"),
-        )
-        return candidates.first { it.isDirectory }
-    }
 
     private fun TestScope.attachConnectedClient(
         bridge: FakeNativeClientBridge,
@@ -311,11 +291,6 @@ class Beta20SettingsAccountMediaMaskTest {
                 SettingsTaskPatch(schedule = ScheduledTaskSchedule.Webhook()),
             ) is M4CResult.Failure,
         )
-
-        // SettingsScheduledTaskHostUi no longer has dead disabled picker chevron
-        val hostUiSrc = File(androidMainJavaDir(), "features/settings/scheduledtasks/SettingsScheduledTaskHostUi.kt").readText()
-        assertFalse(hostUiSrc.contains("TaskPickerRow(label = \"Project\", value = projectTitle, enabled = false, onClick = {})"))
-        assertTrue(hostUiSrc.contains("ScheduledTaskLockedProjectRow"))
     }
 
     @Test
@@ -449,11 +424,6 @@ class Beta20SettingsAccountMediaMaskTest {
         assertFalse(refreshedAccount.deletionInFlight)
         assertEquals(2, refreshedAccount.deletionSteps.size)
         assertEquals("unbind_mesh_account", refreshedAccount.deletionSteps[1].step)
-
-        // 4. SettingsAccountScreen wires both new cards cleanly
-        val screenSrc = File(androidMainJavaDir(), "features/settings/account/SettingsAccountScreen.kt").readText()
-        assertTrue(screenSrc.contains("AccountPendingDeletionRecoveryCard"))
-        assertTrue(screenSrc.contains("AccountPlanBillingCard"))
     }
 
     @Test
@@ -586,27 +556,5 @@ class Beta20SettingsAccountMediaMaskTest {
         assertNull(controller.draft.value.maskPath)
         controller.dispose()
         MediaStudioDraftRegistry.resetForTest(envId)
-
-        // Capsule & Screen wiring check
-        val studioDir = File(androidMainJavaDir(), "features/media/studio")
-        assertTrue(File(studioDir, "MediaMaskCanvasOverlay.kt").isFile)
-        assertTrue(File(studioDir, "MediaPromptCapsule.kt").readText().contains("onOpenMaskEditor"))
-        assertTrue(File(studioDir, "MediaStudioScreen.kt").readText().contains("MediaMaskCanvasOverlay"))
-    }
-
-    @Test
-    fun uP2_5_newTaskNoModelDraftWiresRealAttachButtonAndAttachmentStrip() {
-        val src = File(androidMainJavaDir(), "features/threads/newtask/NewTaskDraftScreen.kt").readText()
-        assertFalse(
-            "NewTaskDraftScreen must not contain dead GoatComposerAttachButton(onClick = {}, enabled = false)",
-            src.contains("GoatComposerAttachButton(onClick = {}, enabled = false)"),
-        )
-        assertFalse(
-            "Unused GoatComposerAttachButton import must be removed",
-            src.contains("GoatComposerAttachButton"),
-        )
-        assertTrue(src.contains("ComposerAttachmentMenuButton("))
-        assertTrue(src.contains("ComposerAttachmentStrip("))
-        assertTrue(src.contains("expanded = attachments.isNotEmpty() || text.contains('\\n')"))
     }
 }

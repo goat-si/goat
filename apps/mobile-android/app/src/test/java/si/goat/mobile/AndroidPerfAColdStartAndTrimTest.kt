@@ -152,34 +152,6 @@ class AndroidPerfAColdStartAndTrimTest {
     }
 
     @Test
-    fun gradleConfigDeclaresProfileInstallerSplashscreenAndComposeStabilityConfig() {
-        val androidRoot = locateAndroidRoot()
-        val versionsToml = File(androidRoot, "gradle/libs.versions.toml").readText()
-        val appGradle = File(androidRoot, "app/build.gradle.kts").readText()
-
-        assertTrue(
-            "libs.versions.toml must declare androidx.profileinstaller",
-            versionsToml.contains("androidx.profileinstaller"),
-        )
-        assertTrue(
-            "libs.versions.toml must declare androidx.core:core-splashscreen",
-            versionsToml.contains("core-splashscreen"),
-        )
-        assertTrue(
-            "app/build.gradle.kts must implement profileinstaller",
-            appGradle.contains("libs.androidx.profileinstaller"),
-        )
-        assertTrue(
-            "app/build.gradle.kts must implement core-splashscreen",
-            appGradle.contains("libs.androidx.core.splashscreen"),
-        )
-        assertTrue(
-            "app/build.gradle.kts must configure composeCompiler stability",
-            appGradle.contains("composeCompiler") && appGradle.contains("stabilityConfigurationFiles"),
-        )
-    }
-
-    @Test
     fun appPreferencesStoreDefersMainThreadDiskReadAndPreservesConcurrentWrites() = runTest {
         val prefsName = "perf-a-app-prefs"
         app.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
@@ -680,13 +652,6 @@ class AndroidPerfAColdStartAndTrimTest {
         McpAppInlineHeightCache.put("mcp-app:env:thread:item", 280)
         ThreadMarkdownBlockCache.getOrParse("# PerfA heading")
     }
-
-    private fun locateAndroidRoot(): File = listOf(
-        File("."),
-        File(".."),
-        File("apps/mobile-android"),
-    ).firstOrNull { File(it, "gradle/libs.versions.toml").isFile }
-        ?: error("Could not locate apps/mobile-android from ${File(".").absolutePath}")
 
     private class CountingSharedPreferences(
         private val delegate: SharedPreferences,

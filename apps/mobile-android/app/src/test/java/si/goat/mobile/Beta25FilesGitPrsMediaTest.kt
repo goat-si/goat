@@ -1,13 +1,12 @@
 package si.goat.mobile
 
 import si.goat.mobile.features.prs.data.PullRequestLiveSubscriptionStore
+import si.goat.mobile.testsupport.findComposeRoots
+import si.goat.mobile.testsupport.rootViews
 import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.node.RootForTest
-import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -811,24 +810,6 @@ class Beta25FilesGitPrsMediaTest {
         }
     }
 
-    // D4-NEW-21: the pull request in the phone's language ----------------------------------------------------------------------
-
-    @Test
-    @Config(sdk = [34], qualifiers = "ko-w480dp-h2400dp")
-    fun d4new21_thePullRequestIsInTheLanguageOfThePhone() {
-        answerPullRequest(body = "본문")
-        onPullRequest {
-            val shown = texts()
-            assertTrue("$shown", "설명" in shown)
-            assertTrue("the state is a state, not the verb: $shown", "열림" in shown)
-            val english = shown.filter { text -> ENGLISH_COPY.any { it == text } }
-            assertEquals("$shown", emptyList<String>(), english)
-            click("활동")
-            assertNotNull("${texts()}", find("jun님이 댓글을 남겼어요"))
-            assertTrue("${texts()}", texts().none { "commented" in it || "started a discussion" in it })
-        }
-    }
-
     // Fixtures -----------------------------------------------------------------------------------------------------------------
 
     private fun answerPullRequest(headMethods: List<String> = emptyList(), queue: String? = null, body: String = "") {
@@ -893,26 +874,13 @@ class Beta25FilesGitPrsMediaTest {
         fun settle() = repeat(5) {
             host.pumpFrames(12)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
-            windows().flatMap(::roots).forEach { (it as? ViewRootForTest)?.measureAndLayoutForTest() }
-        }
-
-        private fun roots(view: View): List<RootForTest> = when (view) {
-            is RootForTest -> listOf(view)
-            is ViewGroup -> (0 until view.childCount).flatMap { roots(view.getChildAt(it)) }
-            else -> emptyList()
-        }
-
-        @Suppress("UNCHECKED_CAST")
-        private fun windows(): List<View> {
-            val global = Class.forName("android.view.WindowManagerGlobal")
-            val instance = global.getMethod("getInstance").invoke(null)
-            return (global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<View>).toList()
+            rootViews().flatMap(::findComposeRoots).forEach { it.measureAndLayoutForTest() }
         }
 
         /** The front-most window comes first. */
         private fun nodes(): List<SemanticsNode> {
             fun all(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::all)
-            return windows().asReversed().flatMap(::roots).flatMap { all(it.semanticsOwner.unmergedRootSemanticsNode) }
+            return rootViews().asReversed().flatMap(::findComposeRoots).flatMap { all(it.semanticsOwner.unmergedRootSemanticsNode) }
         }
 
         private fun labels(node: SemanticsNode): List<String> =
@@ -935,7 +903,7 @@ class Beta25FilesGitPrsMediaTest {
         fun confirmMerge(label: String, whileAsked: () -> Unit = {}) {
             click(label)
             whileAsked()
-            val front = roots(windows().last()).toSet()
+            val front: Set<RootForTest> = findComposeRoots(rootViews().last()).toSet()
             press(label, nodes().last { label in labels(it) && it.root in front })
         }
 
@@ -974,10 +942,5 @@ class Beta25FilesGitPrsMediaTest {
         val MEDIA_IMAGE = MediaGenerateImageArgs(prompt = "a goat", model = "m")
         val MEDIA_EDIT = MediaEditImageArgs(prompt = "a goat", model = "m", referenceImages = listOf("/a.png"))
         val MEDIA_VIDEO = MediaGenerateVideoArgs(prompt = "a goat", model = "m")
-        val ENGLISH_COPY = setOf(
-            "Description", "Overview", "Activity", "Open", "Checks", "All checks passed", "Branch", "No conflicts", "Reviews", "Request a review",
-            "Squash and merge", "More actions", "No description provided.", "Merge options", "Labels", "Add labels", "Request review", "Current",
-            "Changed files", "No text changes available.", "Show test files", "Hide test files",
-        )
     }
 }

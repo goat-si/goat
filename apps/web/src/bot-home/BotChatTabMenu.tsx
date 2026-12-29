@@ -5,7 +5,6 @@ import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuRadioGroup, M
 import { useWebT } from "../i18n/index.ts";
 import { BOT_TAB_COLORS, type BotTabColor } from "./botChatTabColors.ts";
 
-/** The tab a menu is open for, and where it was asked for. */
 export interface BotTabMenuTarget {
   readonly threadId: string;
   readonly primary: boolean;

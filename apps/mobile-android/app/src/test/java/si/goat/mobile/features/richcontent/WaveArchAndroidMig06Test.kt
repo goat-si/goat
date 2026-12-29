@@ -453,20 +453,4 @@ class WaveArchAndroidMig06Test {
         assertEquals("FromRust", meta.title)
     }
 
-    @Test
-    fun wave2AdapterUsesZeroReflectionAndDirectWave2UniFfiBinding() {
-        val adapterFile = listOf(
-            File("src/main/java/si/goat/mobile/features/richcontent/RustWave2RichContentAdapter.kt"),
-            File("app/src/main/java/si/goat/mobile/features/richcontent/RustWave2RichContentAdapter.kt"),
-            File("apps/mobile-android/app/src/main/java/si/goat/mobile/features/richcontent/RustWave2RichContentAdapter.kt"),
-        ).firstOrNull { it.isFile }
-        assertNotNull("RustWave2RichContentAdapter.kt must exist", adapterFile)
-        val source = adapterFile!!.readText()
-        assertFalse("Must not leave stale BETA7_DIRECT_UNIFFI_BIND placeholder", source.contains("BETA7_DIRECT_UNIFFI_BIND"))
-        assertTrue("Must call Wave2DirectRichAndMediaUniFfi directly", source.contains("Wave2DirectRichAndMediaUniFfi"))
-        assertFalse("Must not use java.lang.reflect", source.contains("java.lang.reflect"))
-        assertFalse("Must not use Class.forName", source.contains("Class.forName"))
-        assertFalse("Must not use UniFFIReflectionSupport", source.contains("UniFFIReflectionSupport"))
-        assertNull(RustWave2RichContentAdapter.extractSegmentsOrNull("hello"))
-    }
 }

@@ -1,4 +1,4 @@
-//! Host side of the out-of-process Bekko embedder (PERF-P1-02).
+//! Host side of the out-of-process Bekko embedder.
 //!
 //! [`HelperBekkoInferenceBackend`] implements [`BekkoInferenceBackend`] by driving a worker process
 //! ([`super::embed_worker`], normally `goat2-host --memory-embed-worker`: the same binary, so installers
@@ -28,8 +28,10 @@ use super::model_manager::BekkoModelManager;
 
 /// `0`/`false`/`off`/`no` keeps the ONNX session inside the host process (the old behaviour).
 pub const HELPER_ENV: &str = "GOAT2_MEMORY_EMBED_HELPER";
+/// Optional override for the host-side idle auto-unload delay (seconds) before stopping the worker.
+pub const IDLE_UNLOAD_ENV: &str = "GOAT2_MEMORY_EMBED_IDLE_SECS";
 /// Idle time after the last embedding before the manager unloads the model, which stops the worker.
-pub const HELPER_IDLE_UNLOAD: Duration = Duration::from_secs(120);
+pub const HELPER_IDLE_UNLOAD: Duration = Duration::from_secs(60);
 /// Sentinel error message emitted when a worker exits cleanly due to its RSS/age recycle ceiling
 /// (never a crash or timeout).
 pub(super) const RECYCLED_MESSAGE: &str = "embedding helper recycled cleanly";
@@ -80,16 +82,27 @@ pub fn helper_allowed(value: Option<&str>) -> bool {
     )
 }
 
-/// The model manager `MemoryService::open` uses: the helper backend with [`HELPER_IDLE_UNLOAD`] when a
-/// worker command is registered and [`HELPER_ENV`] allows it, otherwise the in-process ONNX backend.
+/// Resolves the host-side idle auto-unload delay from [`IDLE_UNLOAD_ENV`] or [`HELPER_IDLE_UNLOAD`].
+pub fn helper_idle_unload_from_env(value: Option<&str>) -> Duration {
+    value
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map_or(HELPER_IDLE_UNLOAD, Duration::from_secs)
+}
+
+/// The model manager `MemoryService::open` uses: the helper backend with [`HELPER_IDLE_UNLOAD`]
+/// (or [`IDLE_UNLOAD_ENV`]) when a worker command is registered and [`HELPER_ENV`] allows it,
+/// otherwise the in-process ONNX backend.
 pub fn host_model_manager(data_dir: PathBuf) -> Arc<BekkoModelManager> {
     let env = std::env::var(HELPER_ENV).ok();
     match installed_worker_command() {
         Some(command) if helper_allowed(env.as_deref()) => {
-            let mm = BekkoModelManager::with_idle_unload(data_dir, true, HELPER_IDLE_UNLOAD);
-            mm.set_inference_backend(Arc::new(HelperBekkoInferenceBackend::new(
-                HelperConfig::new(command.clone()),
-            )));
+            let idle_env = std::env::var(IDLE_UNLOAD_ENV).ok();
+            let idle_unload = helper_idle_unload_from_env(idle_env.as_deref());
+            let mm = BekkoModelManager::with_idle_unload(data_dir, true, idle_unload);
+            let mut config = HelperConfig::new(command.clone());
+            config.worker_idle_exit = idle_unload.saturating_mul(2);
+            mm.set_inference_backend(Arc::new(HelperBekkoInferenceBackend::new(config)));
             mm
         }
         _ => {

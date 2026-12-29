@@ -1,5 +1,3 @@
-// Compact full-width hairline Control Band beneath <h1>Fleet</h1> (#260 Section 2).
-// Flat hairline strip (zero floating stat cards, zero nested cards): Account & Tier + Tailscale Proxy + Runtime Tiers.
 import type { CSSProperties } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { useCloudAccountStore, type CloudAccountStoreSnapshot } from "../auth/cloudAccountClient.ts";
@@ -52,7 +50,6 @@ const LINK_BTN: CSSProperties = {
   cursor: "pointer",
 };
 
-/** A state of the strip, as quiet text with a dot when there is one to show. */
 function StateText({ label, dot }: { readonly label: string; readonly dot: string | null }) {
   return (
     <span style={{ alignItems: "center", color: MUTED, display: "inline-flex", fontFamily: FONT, fontSize: 12, fontVariantNumeric: "tabular-nums", gap: 6, lineHeight: "16px", whiteSpace: "nowrap" }}>

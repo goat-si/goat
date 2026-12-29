@@ -1,4 +1,4 @@
-//! Windows CUA host-side app identity resolution and path normalization (#5974).
+//! Windows CUA host-side app identity resolution and path normalization.
 //!
 //! Single source of truth for turning a `list_apps` row + process PID into a stable, normalized
 //! executable identity on Windows without falling back to ephemeral `pid <N>` keys:
@@ -241,7 +241,7 @@ pub fn bundle_of_row(row: &Map<String, Value>) -> Option<String> {
     None
 }
 
-/// Pure injectable Windows app-identity resolver enforcing all #5974 security invariants.
+/// Resolve app identity using live process and window ownership probes.
 #[allow(
     clippy::too_many_arguments,
     reason = "injectable probes keep live OS FFI decoupled from deterministic security tests"

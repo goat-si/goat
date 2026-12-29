@@ -1,6 +1,4 @@
-// Command palette entries for the sidebar's top-level sections (#7001). A partly folded list offers both directions; the
-// shortcut shows on the one it runs, which is also what the sections header's button does. Nothing is offered while the
-// sections are not on screen.
+// For a partly folded list, mark only the action the header shortcut runs.
 import "../i18n/groups/orchestration.ts";
 import { ChevronsDownUpIcon, ChevronsUpDownIcon } from "../components/solar";
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "../components/CommandPalette.logic";

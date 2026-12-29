@@ -3,8 +3,7 @@
 use goat2_contracts::{SkillDiffLine, SkillDiffLineKind, SkillUnifiedHunk};
 
 const CONTEXT: usize = 3;
-/// Edit distance the Myers search explores before it shows the changed middle as one block
-/// (still a correct diff, only not the shortest one).
+/// Beyond this limit, show the changed middle as one hunk even if a shorter diff exists.
 const MAX_EDIT_DISTANCE: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

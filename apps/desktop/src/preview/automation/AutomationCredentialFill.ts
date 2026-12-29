@@ -1,14 +1,10 @@
-// Secret, login and card fills for AutomationDomHelpers.ts. Every fill is bound to an origin. The element is resolved
-// first, its document's origin is proved in an isolated world, where the page's own JavaScript cannot answer for it, and
-// the fill runs on that same object: a navigation in between destroys the object, so the fill fails instead of reaching
-// the next page. Nothing is typed when the proof is missing.
+// Prove the origin in an isolated world and fill the same object so navigation invalidates the target.
 import type { DomFillOutcome, LiveSession, SessionLookup } from "./AutomationDomHelpers.ts";
 import { readTopFrameId } from "./ClickTargetProbe.ts";
 import { OWNER_REALM_VALUE_SOURCE } from "./OwnerRealmValue.ts";
 
 const FILL_ORIGIN_WORLD_NAME = "goat2-fill-origin";
 
-/** The focused element, inside open shadow roots too. */
 const deepActiveElement = (fallback: string): string =>
   `(() => { let el = document.activeElement; while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement; return el${fallback}; })()`;
 
@@ -197,10 +193,7 @@ async function release(session: LiveSession, objectId: string | null): Promise<v
   if (objectId) await session.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
 }
 
-/**
- * Whether the object's document is the frame's own and has the expected origin, read where page scripts cannot
- * interfere. self.origin is the document's real origin: location.origin still names the site inside a sandboxed frame.
- */
+// Check the document's actual origin because location.origin can still name the site in a sandboxed frame.
 async function hasProvenOrigin(session: LiveSession, frameId: string, targetObjectId: string, expectedOrigin: string): Promise<boolean> {
   let objectId: string | null = null;
   try {
@@ -226,10 +219,7 @@ async function hasProvenOrigin(session: LiveSession, frameId: string, targetObje
   }
 }
 
-/**
- * target_gone: the element or its frame no longer answers, nothing was typed. unknown_after_effect: the fill started and
- * its outcome is not known (a page hook threw, or the page or its frame went away on the input), so it may be typed.
- */
+// target_gone means nothing was typed. With unknown_after_effect the page may have received the fill.
 export type FillRefusal = "field_mismatch" | "origin_mismatch" | "target_gone" | "unknown_after_effect" | "devtools_open" | "unavailable" | null;
 
 function parseFillOutcome(raw: unknown): DomFillOutcome | "field_mismatch" | "origin_mismatch" {
@@ -241,7 +231,6 @@ function parseFillOutcome(raw: unknown): DomFillOutcome | "field_mismatch" | "or
 }
 
 export function createCredentialFillHelpers(sessionFor: SessionLookup) {
-  /** The session and frame of the target's document, or why nothing may be typed there. */
   const targetOf = async (
     tabId: string,
     backendNodeId: number | undefined,
@@ -258,7 +247,6 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
     return session === null || typeof session === "string" ? session : { session, frameId };
   };
 
-  /** Runs a fill script on the target, or on the focused element (inside open shadow roots) when there is no target. */
   const runFill = async (
     input: { readonly tabId: string; readonly backendNodeId: number | undefined; readonly origin: string; readonly frameId: string | undefined },
     script: string,

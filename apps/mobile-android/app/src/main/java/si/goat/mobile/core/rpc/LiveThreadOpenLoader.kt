@@ -189,9 +189,18 @@ internal class LiveThreadOpenLoader(
         ThreadOpenStore.loading(key)
         val log = sync.older.generation(key)
         val knownBefore = coverage.newest(key) // With the saved page, so that its rows do not count as live ones.
-        val params = JSONObject().put("threadId", scoped.threadId).put("before", MAX_SAFE_WIRE_INTEGER).put("limit", FIRST_PAGE_LINES)
+        val params = JSONObject()
+            .put("threadId", scoped.threadId)
+            .put("before", MAX_SAFE_WIRE_INTEGER)
+            .put("limit", FIRST_PAGE_LINES)
+            .put("maxBytes", PAGE_MAX_BYTES)
         machine?.let { params.put("machine", it) }
-        val result = readPage(transport, params)
+        var result = readPage(transport, params)
+        for (fewer in FEWER_FIRST_PAGE_LINES) {
+            if ((result as? CoreValueResult.Failure)?.errorCode != LiveThreadOlderPages.PAYLOAD_TOO_LARGE) break
+            params.put("limit", fewer)
+            result = readPage(transport, params)
+        }
         var bytes = 0
         val outcome = when (result) {
             is CoreValueResult.Success -> {
@@ -355,6 +364,8 @@ internal class LiveThreadOpenLoader(
 
     internal companion object {
         const val FIRST_PAGE_LINES = 30
+        const val PAGE_MAX_BYTES = 512 * 1024
+        private val FEWER_FIRST_PAGE_LINES = intArrayOf(10, 1)
         const val FILL_LINES = 70
         const val HOLE_LINES = 200
         const val MAX_HOLE_LINES = 600L

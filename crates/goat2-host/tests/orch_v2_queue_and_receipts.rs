@@ -1,63 +1,29 @@
-//! End-to-end integration tests for Lane O2:
-//! - B3: Durable receipts for side-effectful non-input UI commands across host restart
-//! - B6: Startup & retry reconciliation for active prior-boot merge-back receipts
-//! - B5: Child-completion wake queue priority, coalescing, and queue mutation guards
-//! - C2: Fail-closed atomic `promote_to_steer` refusal with zero `InputChanged` events
+//! Command replay across restart, child wake ordering and atomic steering refusals.
 
-// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+#[path = "support/queue.rs"]
+mod queue;
+#[path = "support/send_input.rs"]
+mod send_input;
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
-
-use std::{path::Path, sync::Arc, time::Duration};
+use queue::{open_host, start_thread_frame};
+use send_input::send_input;
+use std::time::Duration;
 
 use goat2_contracts::{
-    ClientFrame, InputKind, InputMode, InputSource, LogEvent, ModelSelection, ProjectText,
-    ThreadId, ThreadKind, ThreadStartMcpInput,
+    ClientFrame, InputKind, InputMode, InputSource, LogEvent, ProjectText, ThreadId,
+    ThreadStartMcpInput,
 };
 use goat2_host::{
     api::{Caller, McpHost, SurfaceResult, WsHost},
-    core::{Host, HostOptions},
+    core::Host,
     engine::fake::{FakeCall, FakeEngine, FakeScript},
     projects::{Projects, ProjectsOptions},
-    stall::StallRecorder,
-    store::LaneAStore,
 };
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
-fn test_model() -> ModelSelection {
-    ModelSelection {
-        instance_id: "codex".into(),
-        model: "test-model".into(),
-        options: None,
-    }
-}
-
-async fn open_host(data_dir: &Path, generation: u64, fake: FakeEngine, default_cwd: &Path) -> Host {
-    let (store, report) = LaneAStore::open(data_dir).unwrap();
-    let mut opts = HostOptions::new(
-        data_dir.to_path_buf(),
-        generation,
-        "ui-token".into(),
-        default_cwd.display().to_string(),
-    );
-    opts.child_coalesce = Duration::from_millis(40);
-    opts.collect_window = Duration::from_millis(40);
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(fake),
-        StallRecorder::open(data_dir).unwrap(),
-    )
-    .unwrap();
-    let settled = report
-        .settled
-        .iter()
-        .map(|s| s.thread_id.clone().into())
-        .collect::<Vec<_>>();
-    host.start(&settled).await.unwrap();
-    host
-}
+const QUEUE_WINDOW: Duration = Duration::from_millis(40);
 
 async fn eventually(label: &str, mut cond: impl FnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -67,41 +33,6 @@ async fn eventually(label: &str, mut cond: impl FnMut() -> bool) {
     })
     .await
     .unwrap_or_else(|_| panic!("timed out waiting for: {label}"));
-}
-
-fn start_thread_frame(
-    req_id: &str,
-    client_request_id: &str,
-    title: &str,
-    cwd: &Path,
-    text: Option<&str>,
-    parent: Option<ThreadId>,
-) -> ClientFrame {
-    ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        interaction_mode: None,
-        req_id: req_id.into(),
-        client_request_id: client_request_id.into(),
-        kind: if parent.is_some() {
-            ThreadKind::Worker
-        } else {
-            ThreadKind::User
-        },
-        title: Some(title.into()),
-        bot_id: None,
-        parent,
-        side_chat_of: None,
-        model_selection: Some(test_model()),
-        runtime_mode: None,
-        cwd: Some(cwd.display().to_string()),
-        text: text.map(str::to_owned),
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-        attachments: None,
-        context_records: None,
-        machine: None,
-    }
 }
 
 fn merge_back_key(client_request_id: &str) -> String {
@@ -159,7 +90,7 @@ async fn live_caps_host() -> (tempfile::TempDir, Host, FakeEngine, ThreadId) {
     caps.turns.supports_active_steering = true;
     fake.without_steering();
     fake.set_live_capabilities(Some(caps));
-    let host = open_host(dir.path(), 1, fake.clone(), dir.path()).await;
+    let host = open_host(QUEUE_WINDOW, dir.path(), 1, fake.clone(), dir.path()).await;
     let id = host
         .command(start_thread_frame(
             "live-start",
@@ -181,20 +112,7 @@ async fn live_caps_host() -> (tempfile::TempDir, Host, FakeEngine, ThreadId) {
 async fn live_caps_promotes_queued_input() {
     let (_dir, host, _fake, id) = live_caps_host().await;
     let input = host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            req_id: "q".into(),
-            client_request_id: "q".into(),
-            thread_id: id.clone(),
-            text: "later".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            context_records: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(&id, "q", "q", "later", InputMode::Followup))
         .await
         .unwrap()
         .input_id
@@ -262,20 +180,13 @@ async fn check_unsteerable_agent_followup(live_override: bool) {
     })
     .await;
     let input = host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            req_id: "negative-q".into(),
-            client_request_id: "negative-q".into(),
-            thread_id: id.clone(),
-            text: "later".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            context_records: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &id,
+            "negative-q",
+            "negative-q",
+            "later",
+            InputMode::Followup,
+        ))
         .await
         .unwrap()
         .input_id
@@ -307,7 +218,7 @@ async fn live_caps_card_tracks_turn_readiness_and_stop() {
     fake.set_live_capabilities(Some(caps));
     fake.hold_interrupts(true);
     let hold = fake.hold_all_turn_starts();
-    let host = open_host(dir.path(), 1, fake.clone(), dir.path()).await;
+    let host = open_host(QUEUE_WINDOW, dir.path(), 1, fake.clone(), dir.path()).await;
     let id = host
         .command(start_thread_frame(
             "card-start",
@@ -366,7 +277,7 @@ async fn live_caps_empty_turn_id_refuses_promotion_as_starting() {
     fake.push_next_turn_result(goat2_engine_api::TurnStartResult::Accepted {
         turn_id: String::new(),
     });
-    let host = open_host(dir.path(), 1, fake.clone(), dir.path()).await;
+    let host = open_host(QUEUE_WINDOW, dir.path(), 1, fake.clone(), dir.path()).await;
     let id = host
         .command(start_thread_frame(
             "empty-start",
@@ -382,20 +293,13 @@ async fn live_caps_empty_turn_id_refuses_promotion_as_starting() {
         .unwrap();
     eventually("empty turn accepted", || fake.active_turn(&id).is_some()).await;
     let input = host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            req_id: "empty-q".into(),
-            client_request_id: "empty-q".into(),
-            thread_id: id.clone(),
-            text: "later".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            context_records: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &id,
+            "empty-q",
+            "empty-q",
+            "later",
+            InputMode::Followup,
+        ))
         .await
         .unwrap()
         .input_id
@@ -481,7 +385,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
             auto_finish: false,
             ..FakeScript::default()
         });
-        let host = open_host(&data_dir, 1, fake.clone(), &work_dir).await;
+        let host = open_host(QUEUE_WINDOW, &data_dir, 1, fake.clone(), &work_dir).await;
 
         let created = host
             .command(ClientFrame::CreateProject {
@@ -544,20 +448,13 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
         let fork_id = forked.thread_id.expect("forked thread id");
 
         // Start a second run and stop it with a durable StopThread receipt.
-        host.command(ClientFrame::SendInput {
-            machine: None,
-            req_id: "s2".into(),
-            client_request_id: "b3-run2".into(),
-            thread_id: parent_id.clone(),
-            text: "second turn".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            context_records: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        host.command(send_input(
+            &parent_id,
+            "s2",
+            "b3-run2",
+            "second turn",
+            InputMode::Followup,
+        ))
         .await
         .unwrap();
         eventually("parent turn 2 active", || {
@@ -591,7 +488,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let host = open_host(&data_dir, 2, fake.clone(), &work_dir).await;
+    let host = open_host(QUEUE_WINDOW, &data_dir, 2, fake.clone(), &work_dir).await;
     let cards_before = host.store().cards().len();
 
     // 1. CreateProject replay returns same project without creating a second one.
@@ -666,20 +563,13 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
 
     // 3. Start a fresh run on parent, then replay old StopThread receipt: it MUST replay without
     // interrupting the newly active run.
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        req_id: "s3".into(),
-        client_request_id: "b3-run3".into(),
-        thread_id: parent_id.clone(),
-        text: "third turn".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        context_records: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
+    host.command(send_input(
+        &parent_id,
+        "s3",
+        "b3-run3",
+        "third turn",
+        InputMode::Followup,
+    ))
     .await
     .unwrap();
     eventually("parent turn 3 active", || {
@@ -734,7 +624,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
             auto_finish: false,
             ..FakeScript::default()
         });
-        let host = open_host(&data_dir, 1, fake.clone(), &work_dir).await;
+        let host = open_host(QUEUE_WINDOW, &data_dir, 1, fake.clone(), &work_dir).await;
 
         let origin_id = host
             .command(start_thread_frame(
@@ -780,20 +670,13 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
             .thread_id
             .unwrap();
 
-        host.command(ClientFrame::SendInput {
-            machine: None,
-            req_id: "fs1".into(),
-            client_request_id: "b6-fork-run".into(),
-            thread_id: fork_id.clone(),
-            text: "fork work".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            context_records: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        host.command(send_input(
+            &fork_id,
+            "fs1",
+            "b6-fork-run",
+            "fork work",
+            InputMode::Followup,
+        ))
         .await
         .unwrap();
         eventually("fork turn 1 active", || {
@@ -892,7 +775,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let host = open_host(&data_dir, 2, fake.clone(), &work_dir).await;
+    let host = open_host(QUEUE_WINDOW, &data_dir, 2, fake.clone(), &work_dir).await;
 
     // 1. Present-in-log receipt reconciles to Accepted replay without appending a duplicate input.
     let replayed = host
@@ -960,7 +843,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let host = open_host(&data_dir, 1, fake.clone(), &work_dir).await;
+    let host = open_host(QUEUE_WINDOW, &data_dir, 1, fake.clone(), &work_dir).await;
 
     let parent_id = host
         .command(start_thread_frame(
@@ -996,39 +879,25 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     // collect message so it never joins the second's run (a person's adjacent plain follow-ups
     // share one) and stays queued for the reorder guards below.
     let human_1 = host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            req_id: "h1".into(),
-            client_request_id: "b5-human-1".into(),
-            thread_id: parent_id.clone(),
-            text: "human first".into(),
-            mode: InputMode::Collect,
-            attachments: None,
-            context_records: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &parent_id,
+            "h1",
+            "b5-human-1",
+            "human first",
+            InputMode::Collect,
+        ))
         .await
         .unwrap()
         .input_id
         .unwrap();
     let human_2 = host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            req_id: "h2".into(),
-            client_request_id: "b5-human-2".into(),
-            thread_id: parent_id.clone(),
-            text: "human second".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            context_records: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &parent_id,
+            "h2",
+            "b5-human-2",
+            "human second",
+            InputMode::Followup,
+        ))
         .await
         .unwrap()
         .input_id
@@ -1236,20 +1105,13 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
 
     // Human steer still enters active run immediately even while child wakes are queued.
     let steer_id = host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            req_id: "st1".into(),
-            client_request_id: "b5-human-steer".into(),
-            thread_id: parent_id.clone(),
-            text: "urgent steer".into(),
-            mode: InputMode::Steer,
-            attachments: None,
-            context_records: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &parent_id,
+            "st1",
+            "b5-human-steer",
+            "urgent steer",
+            InputMode::Steer,
+        ))
         .await
         .unwrap()
         .input_id
@@ -1363,20 +1225,13 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
         .unwrap()
         .input_id;
     let human_3 = host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            req_id: "h3".into(),
-            client_request_id: "b5-human-3".into(),
-            thread_id: parent_id.clone(),
-            text: "human third".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            context_records: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &parent_id,
+            "h3",
+            "b5-human-3",
+            "human third",
+            InputMode::Followup,
+        ))
         .await
         .unwrap()
         .input_id
@@ -1455,7 +1310,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
         ..FakeScript::default()
     });
     fake.hold_interrupts(true);
-    let host = open_host(&data_dir, 1, fake.clone(), &work_dir).await;
+    let host = open_host(QUEUE_WINDOW, &data_dir, 1, fake.clone(), &work_dir).await;
 
     let id = host
         .command(start_thread_frame(
@@ -1473,20 +1328,13 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
     eventually("turn 1 active", || fake.active_turn(&id).is_some()).await;
 
     let input = host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            req_id: "r2".into(),
-            client_request_id: "c2-send".into(),
-            thread_id: id.clone(),
-            text: "later".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            context_records: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &id,
+            "r2",
+            "c2-send",
+            "later",
+            InputMode::Followup,
+        ))
         .await
         .unwrap()
         .input_id
@@ -1588,20 +1436,13 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
         .unwrap();
     eventually("thread 2 turn active", || fake.active_turn(&id2).is_some()).await;
     let input2 = host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            req_id: "r8".into(),
-            client_request_id: "c2-send-nosteer".into(),
-            thread_id: id2.clone(),
-            text: "queued on non-steerable".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            context_records: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &id2,
+            "r8",
+            "c2-send-nosteer",
+            "queued on non-steerable",
+            InputMode::Followup,
+        ))
         .await
         .unwrap()
         .input_id

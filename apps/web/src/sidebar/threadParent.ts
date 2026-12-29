@@ -19,7 +19,6 @@ export function canDetachThread(card: Pick<Card, "parent" | "sideChatOf" | "laun
   return card.sideChatOf == null && (card.parent != null || (card.launchedBy != null && card.launchedBy.environmentId == null));
 }
 
-/** The frame that detaches a thread on the machine that owns it. */
 export function detachThreadFrame(card: Pick<Card, "id" | "machine">) {
   return {
     type: "set_thread_parent" as const, threadId: card.id, parentThreadId: null, detach: true,

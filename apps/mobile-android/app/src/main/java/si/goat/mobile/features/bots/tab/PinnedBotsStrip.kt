@@ -6,7 +6,9 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -59,6 +61,12 @@ internal fun pinnedBotRows(pinned: List<BotRosterEntry>, perRow: Int = 3): List<
 /** From this text scale on, three names do not fit next to each other. */
 private const val TWO_PER_ROW_TEXT_SCALE = 1.6f
 
+/** Minimum inner width needed to place 3 pinned bot faces side by side without overlapping (3 × 96dp). */
+private const val THREE_PER_ROW_MIN_INNER_DP = 288f
+
+internal fun resolvedPinnedBotPerRow(availableInnerWidthDp: Float, textScale: Float): Int =
+    if (textScale >= TWO_PER_ROW_TEXT_SCALE || availableInnerWidthDp < THREE_PER_ROW_MIN_INNER_DP) 2 else 3
+
 /** The bots pinned on top of the Bots tab. Being here is what shows that a bot is pinned. */
 @Composable
 internal fun PinnedBotsStrip(
@@ -78,21 +86,25 @@ internal fun PinnedBotsStrip(
     // The faces of the first frame are just there. Later ones were pinned while the person looked.
     var settled by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { settled = true }
-    val perRow = if (rosterTextScale() >= TWO_PER_ROW_TEXT_SCALE) 2 else 3
-    val rows = pinnedBotRows(sections.pinned, perRow).map { it.size }
+    val scale = rosterTextScale()
     // The animated size cuts off what is outside it, so the room a face needs to flip is inside.
-    val size = modifier.animateContentSize(if (reduceMotion) snap() else spring(stiffness = Spring.StiffnessMediumLow))
-    PinnedBotsLayout(rows, size.padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 12.dp)) {
-        sections.pinned.forEach { bot ->
-            key(bot.id) {
-                BotPinMenu(
-                    offer = botPinOffer(bot, sections),
-                    enabled = enabled,
-                    onOpen = { onOpen(bot) }.takeIf { canOpenEntry(bot) },
-                    onPinChange = { onUnpin(bot) },
-                    modifier = Modifier.slidesToPlace(animated = !reduceMotion).arrives(animated = settled && !reduceMotion)
-                        .widthIn(min = 96.dp, max = if (onlyBot) 280.dp else if (perRow == 2) 168.dp else 140.dp),
-                ) { tap -> PinnedBotFace(bot, computer, nowMs, onlyBot, tap, imageClient, environmentId) }
+    val size = modifier.fillMaxWidth().animateContentSize(if (reduceMotion) snap() else spring(stiffness = Spring.StiffnessMediumLow))
+    BoxWithConstraints(size.padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 12.dp)) {
+        val perRow = resolvedPinnedBotPerRow(availableInnerWidthDp = maxWidth.value, textScale = scale)
+        val rows = pinnedBotRows(sections.pinned, perRow).map { it.size }
+        val itemMinWidth = if (maxWidth.value < THREE_PER_ROW_MIN_INNER_DP) 72.dp else 96.dp
+        PinnedBotsLayout(rows, Modifier.fillMaxWidth()) {
+            sections.pinned.forEach { bot ->
+                key(bot.id) {
+                    BotPinMenu(
+                        offer = botPinOffer(bot, sections),
+                        enabled = enabled,
+                        onOpen = { onOpen(bot) }.takeIf { canOpenEntry(bot) },
+                        onPinChange = { onUnpin(bot) },
+                        modifier = Modifier.slidesToPlace(animated = !reduceMotion).arrives(animated = settled && !reduceMotion)
+                            .widthIn(min = itemMinWidth, max = if (onlyBot) 280.dp else if (perRow == 2) 168.dp else 140.dp),
+                    ) { tap -> PinnedBotFace(bot, computer, nowMs, onlyBot, tap, imageClient, environmentId) }
+                }
             }
         }
     }
@@ -140,7 +152,8 @@ private fun PinnedBotFace(
             // The line keeps its room when there is nothing to read, so a new message moves no face or name.
             Text(
                 unreadText, (if (unread) Modifier else Modifier.alpha(0f)).clearAndSetSemantics { },
-                fontSize = rosterTextSize(12), fontWeight = FontWeight.SemiBold, color = colors.foregroundMuted, maxLines = 1,
+                fontSize = rosterTextSize(12), fontWeight = FontWeight.SemiBold, color = colors.foregroundMuted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
     }

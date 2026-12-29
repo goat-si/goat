@@ -1,10 +1,5 @@
-//! Official `codex app-server` WebRTC V3 realtime bridge (BYOS).
-//!
-//! Communicates exclusively over the official `codex app-server` JSON-RPC 2.0
-//! stdio protocol (`schema/codex-0.180.0/v2/ThreadRealtime*.json`). GOAT never
-//! reads, forwards, or proxies consumer OAuth tokens; `codex app-server` owns
-//! its own official session authentication and returns only the WebRTC SDP
-//! answer and realtime notifications.
+//! WebRTC V3 bridge over app-server JSON-RPC stdio. Codex owns authentication. GOAT receives SDP
+//! answers and realtime notifications without handling consumer OAuth tokens.
 
 pub(crate) mod items;
 mod turns;
@@ -512,9 +507,7 @@ impl Drop for CodexRealtimeBridge {
     }
 }
 
-/// Builds the `codex app-server` launch for a voice-only realtime bridge with the same
-/// environment scrubbing as the coding engine: no host identity (`GOAT_*`, gateway and
-/// legacy prefixes) and no unrelated provider credentials reach the child or its tools.
+/// Scrub host identity and unrelated provider credentials from the voice process and its tools.
 #[must_use]
 pub fn realtime_launch(program: impl Into<std::path::PathBuf>) -> Launch {
     let mut launch = Launch::new(program)
@@ -527,8 +520,7 @@ pub fn realtime_launch(program: impl Into<std::path::PathBuf>) -> Launch {
 }
 
 impl CodexRealtimeBridge {
-    /// Spawns an official `codex app-server` child process (via `ChildProcess::start` using
-    /// `spawn_guard` + scrubbed environment) and negotiates a WebRTC V3 realtime session.
+    /// Start a voice-only app-server and negotiate WebRTC V3.
     pub async fn spawn_and_start(
         launch: Launch,
         request: CodexRealtimeStartRequest,
@@ -558,8 +550,7 @@ impl CodexRealtimeBridge {
         }
     }
 
-    /// Runs the official WebRTC V3 handshake over an already-established `Connection`
-    /// (used for deterministic in-memory protocol testing without spawning external binaries).
+    /// Negotiate WebRTC V3 over an existing connection.
     pub async fn start_on_connection(
         conn: Connection,
         inbound: mpsc::UnboundedReceiver<Inbound>,
@@ -578,15 +569,13 @@ impl CodexRealtimeBridge {
             return Err(CodexRealtimeError::EmptySdpOffer);
         }
 
-        // 1. Official handshake: experimentalApi = true is required for thread/realtime/*.
+        // Realtime methods require experimentalApi.
         let init = InitializeParams::goat(&request.client_version);
         let _: Value = conn.request_value(methods::INITIALIZE, &init).await?;
         conn.notify(methods::INITIALIZED, &Value::Null)?;
 
-        // 2. Open the backing Codex thread. Both Thread Live and Bot Live talk to a fresh
-        // ephemeral, locked-down thread in this voice-only app-server: GOAT thread ids are not
-        // Codex thread ids, and a second app-server must never become a writer of a thread the
-        // engine owns. Thread Live carries its context in `initial_items`.
+        // Use a fresh confined ephemeral thread so the voice server cannot become a second writer.
+        // Thread Live passes context through initial_items.
         let opened: ThreadOpenResponse = conn
             .request(
                 methods::THREAD_START,
@@ -596,7 +585,6 @@ impl CodexRealtimeBridge {
         let codex_thread_id = opened.thread.id;
         conn.attach_realtime(&codex_thread_id)?;
 
-        // 3. Best-effort voice catalog query (always passing `{}` for params!).
         let voices = match conn
             .request::<_, ThreadRealtimeListVoicesResponse>(
                 methods::THREAD_REALTIME_LIST_VOICES,
@@ -616,8 +604,7 @@ impl CodexRealtimeBridge {
             Err(_) => Vec::new(),
         };
 
-        // 4. Start realtime V3 WebRTC and pump inbound notifications concurrently so an
-        // early `thread/realtime/sdp` notification arriving before the RPC reply is never lost.
+        // Listen during startup because the SDP notification can precede the RPC reply.
         let clamped_items = clamp_initial_items(request.initial_items);
         let start_params = ThreadRealtimeStartParams {
             thread_id: codex_thread_id.clone(),
@@ -710,7 +697,6 @@ impl CodexRealtimeBridge {
         }
         let sdp_answer = sdp_answer.ok_or(CodexRealtimeError::SdpTimeout)?;
 
-        // 5. Continue forwarding into the same queue and declining approval requests.
         let pump_conn = conn.clone();
         let pump_thread = codex_thread_id.clone();
         let pump_task = tokio::spawn(async move {

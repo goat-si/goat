@@ -11,7 +11,6 @@ import type { ThreadFindPositionReader } from "./threadFind";
 import { attachThreadFindTimeline } from "./threadFindStore";
 import { readThreadFindPosition } from "./threadFindPosition";
 
-/** Hands thread find how to read the find position of this timeline's viewport. */
 export function useThreadFindPositionReader({
   threadKey,
   navigate,

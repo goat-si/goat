@@ -27,13 +27,11 @@ interface Feed {
   readonly unavailable: string | null;
 }
 
-/** Why the host would refuse to move this thread now, in the person's words; null when it would not. */
 export function projectMoveBlock(card: Pick<MoveCard, "status" | "workspace">, t: WebT): string | null {
   if (card.workspace && (card.workspace.mode !== "local" || card.workspace.worktreePath)) return t("projectMove.blockedWorktree");
   return ["running", "queued", "needs_you"].includes(card.status) ? t("projectMove.blockedRunning") : null;
 }
 
-/** The projects a thread can go to: live ones whose name or folder holds the search text, by name. */
 export function movableProjects(projects: ReadonlyArray<Project>, query: string): ReadonlyArray<Project> {
   const term = query.trim().toLocaleLowerCase();
   return projects

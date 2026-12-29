@@ -1,9 +1,3 @@
-// GOAT v1 normalizePreviewUrl for the desktop browser's navigate (v1 Manager.ts imports it from @goat/shared/preview):
-// - packages/shared/src/preview.ts:81-123 (PreviewUrlNormalizationError, previewUrlProtocol, the URL patterns and
-//   KNOWN_NON_WEB_SCHEMES) and :211-257 (normalizePreviewUrl) @ 916b5ccc1b2
-// - packages/shared/src/hostClassification.ts:1-13,76-80 (normalizeHostname, parseIpv4Address, isLocalLoopbackHost)
-// Adapted: PreviewUrlNormalizationError is a plain Error with v1's _tag, fields and message (no Effect Schema).
-
 import { isLocalPreviewUrl, LOCAL_PREVIEW_SCHEME } from "./LocalPreviewProtocol.ts";
 
 export const normalizeHostname = (host: string): string =>

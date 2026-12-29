@@ -1,15 +1,13 @@
-//! Isolated, non-interactive background Git upstream fetch for status refresh.
+//! Non-interactive status fetch. Coalesce by canonical common directory and remote with
+//! exponential failure backoff. Never write FETCH_HEAD, prompt or run automatic GC.
 //!
-//! Ported from GOAT 1 `apps/server/src/vcs/gitIsolatedStatusFetch.ts:8-180`,
-//! `statusRefreshEnvironment.ts:1-7`, `statusRefreshCooldown.ts:1-15`, and
-//! `GitVcsDriverCore.ts:637-720` @ `9a305e95e5b`.
+//! Quarantine downloads under `<git_common_dir>/objects/tmp_objdir-goat-*`. Adopt completed
+//! objects and packs (indexes last) before updating remote-tracking refs in a second pass with a
+//! sealed `pack` file.
 //!
-//! Downloads remote objects into a private `tmp_objdir-goat-*` quarantine directory inside
-//! `<git_common_dir>/objects`, adopts completed packs/loose objects (`.idx` last), and only then
-//! updates remote-tracking refs in a second pass whose object directory has a sealed `pack` file.
-//! Never writes `FETCH_HEAD`, never runs `git gc --auto`, never prompts interactively, and
-//! coalesces concurrent callers per `(canonical_common_dir, remote_name)` with exponential
-//! failure backoff.
+//! GOAT 1 @ `9a305e95e5b`, `apps/server/src/vcs/gitIsolatedStatusFetch.ts:8-180`,
+//! `statusRefreshEnvironment.ts:1-7`, `statusRefreshCooldown.ts:1-15` and
+//! `GitVcsDriverCore.ts:637-720`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,9 +35,8 @@ const MAX_CONCURRENT_STATUS_FETCHES: usize = 4;
 const MAX_PENDING_STATUS_FETCHES: usize = 64;
 /// Maximum distinct `(common_dir, remote)` failure-backoff entries retained in memory.
 const MAX_TRACKED_FAILURES: usize = 256;
-/// Grace window after `retry_at` before an unretried failure entry is pruned as stale.
-/// Preserves exponential backoff escalation for active retries while reclaiming entries
-/// for deleted or closed repositories.
+/// Prune abandoned failures after this grace period past `retry_at` so active retries keep
+/// escalating.
 const FAILURE_STALE_TTL: Duration = Duration::from_secs(30 * 60);
 
 /// Non-interactive environment for background upstream fetches (v1 `statusRefreshEnvironment.ts:1-7`).
@@ -151,9 +148,8 @@ impl UpstreamFetchCoordinator {
         }
     }
 
-    /// Best-effort isolated upstream refresh for the repository containing `cwd`.
-    /// Never fails local status reads: offline/unauthenticated errors record backoff and return
-    /// [`UpstreamRefreshOutcome::Failed`].
+    /// Offline or unauthenticated fetches back off and return [`UpstreamRefreshOutcome::Failed`]
+    /// without failing local status.
     pub async fn refresh_for_cwd(&self, git: &Git, cwd: &Path) -> UpstreamRefreshOutcome {
         self.refresh_for_cwd_with_options(git, cwd, false).await
     }
@@ -382,9 +378,8 @@ fn private_object_directory_env(
     ]
 }
 
-/// Moves finished loose objects and packs from `private_objects` into `repository_objects`,
-/// always moving `.idx` files last so Git never observes a pack index before its `.pack` file
-/// (v1 `gitIsolatedStatusFetch.ts:76-93`).
+/// Publish `.idx` last so Git always sees the corresponding pack (v1
+/// `gitIsolatedStatusFetch.ts:76-93`).
 fn adopt_private_objects(private_objects: &Path, repository_objects: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(private_objects)? {
         let entry = entry?;
@@ -448,9 +443,7 @@ pub async fn run_isolated_status_fetch(
     git_common_dir: &Path,
     remote_name: &str,
 ) -> Result<bool, GitCommandError> {
-    // git for Windows cannot open a verbatim (`\\?\C:\...`) path given as `--git-dir` or in
-    // `GIT_OBJECT_DIRECTORY`, and the common dir is canonical (verbatim there): hand git the plain
-    // form of the same folder (unchanged on every other OS).
+    // Git for Windows rejects verbatim paths in --git-dir and GIT_OBJECT_DIRECTORY.
     let git_common_dir: &Path = &crate::worktree::verbatim::plain_path(git_common_dir);
     let fetch_cwd = if git_common_dir.file_name().is_some_and(|n| n == ".git") {
         git_common_dir.parent().unwrap_or(git_common_dir)

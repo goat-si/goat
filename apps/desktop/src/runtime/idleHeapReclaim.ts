@@ -1,8 +1,4 @@
-// Main-process V8 idle_heap_reclaim controller (PRD Part 5):
-// - Event-driven (0 Hz at rest): arms a single debounced .unref() timer only on idle candidates.
-// - Lazily acquires a private single-shot V8 GC handle via v8.setFlagsFromString("--expose_gc") inside a
-//   try/finally that immediately clears the flag, so globalThis.gc is NEVER exposed and no CLI flag is set.
-// - Adaptive cooldown (60s normal, 300s backoff when < 4 MiB freed) prevents GC thrashing.
+// Clear the V8 flag immediately after acquiring a private GC handle so callers never get a global gc.
 import * as v8 from "node:v8";
 import * as vm from "node:vm";
 
@@ -54,10 +50,7 @@ export interface MainIdleHeapReclaim {
   noteActivity(): void;
   /** An explicit request (the memory.reclaimNow RPC): runs at once, past the cooldown and the heap threshold. */
   reclaimNow(reason: string): MainIdleHeapReclaimResult;
-  /**
-   * Memory pressure (the low-memory watchdog). Keeps the cooldown and the heap threshold: pressure is measured in native
-   * memory, which a GC of a small V8 heap cannot give back, so it may repeat for as long as the app runs.
-   */
+  // Native pressure can persist even with a small JS heap. Keep the threshold and cooldown to avoid repeated GC.
   reclaimUnderPressure(reason: string): MainIdleHeapReclaimResult;
   stats(): MainIdleHeapReclaimStats;
   dispose(): void;

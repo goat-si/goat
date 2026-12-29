@@ -1,5 +1,3 @@
-// Ending a goat2-host this app is attached to: only one proven started by this app install (hostOwnership.ts) is ever
-// asked to stop. Used by "Restart host" and by a full desktop update (hostSupervisor.ts). No Electron imports.
 import { processAlive, readHostRecord } from "./hostAttach.ts";
 import { readStopping, stopForReplacement, stopNow } from "./hostLifecycleClient.ts";
 import { processIdentity, proveReplaceable, type ProvenHostRecord } from "./hostOwnership.ts";
@@ -9,7 +7,6 @@ import type { HostRecord } from "./hostAttach.ts";
 import type { HostStopResult, HostSupervisorOptions, ReplaceOutcome } from "./hostSupervisorContract.ts";
 
 export type AttachedStop =
-  /** The host accepted: it is ending itself and its engines. */
   | { readonly kind: "stopping"; readonly record: ProvenHostRecord }
   | { readonly kind: "busy"; readonly record: ProvenHostRecord; readonly busyThreads: number }
   /** foreign: a host this app may never stop (a service, another install) or never replaces (a newer one). transient: a later look may still prove it. */
@@ -18,10 +15,8 @@ export type AttachedStop =
 export interface AttachedStopRequest {
   readonly dataDir: string;
   readonly ownerId: string;
-  /** The host this app is attached to now; the proof counts only for that process. */
   readonly attachedPid: () => number | null;
   readonly stillWanted?: () => boolean;
-  /** The version the stop-if-idle fence checks, or null when that host must not be replaced. */
   readonly replacementFor: (running: string) => string | null;
   /** The person agreed to stop running work. Without it the host itself decides idle. */
   readonly force: boolean;
@@ -46,7 +41,6 @@ async function stopLanded(record: HostRecord): Promise<boolean> {
   return false;
 }
 
-/** Sends the stop: force ends running work, otherwise the host itself decides idle under its admission fence. */
 export async function sendStop(record: HostRecord, replacement: string, force: boolean, unattended = false): Promise<HostStopResult> {
   const { status, busy } = force ? { status: await stopNow(record, unattended), busy: 0 } : await stopForReplacement(record, replacement);
   if (status === 200 || (status === 0 && (await stopLanded(record)))) return { kind: "stopped" };
@@ -65,7 +59,6 @@ export async function requestAttachedStop(request: AttachedStopRequest): Promise
   const replacement = request.replacementFor(record.version);
   if (replacement === null) return refused("the bundled host is older, on a different release channel, or has no comparable version.", true);
   if (proof.kind === "busy" && !force) return proof;
-  // A queued restart that was cancelled while this attempt ran sends nothing.
   if (request.stillWanted?.() === false) return refused("cancelled.");
   if (force) {
     // The explicit stop is accepted in every state, so a host whose owner changed since the proof must be caught here.
@@ -77,7 +70,6 @@ export async function requestAttachedStop(request: AttachedStopRequest): Promise
   return sent.kind === "busy" ? { ...sent, record } : refused(sent.kind === "refused" ? sent.reason : "the host did not accept the stop.");
 }
 
-/** "Restart host" (HostSupervisor.replaceAttached): ends the attached host for the version this app ships. */
 export async function replaceAttachedHost(request: Omit<AttachedStopRequest, "replacementFor"> & {
   readonly options: HostSupervisorOptions;
   /** Called as soon as the host accepted, before anything else can react to it going away. */
@@ -95,8 +87,7 @@ export async function replaceAttachedHost(request: Omit<AttachedStopRequest, "re
   return { kind: "replaced", previousPid: record.pid };
 }
 
-/** Waits for a host that accepted a stop. The host stops its engines (own groups) itself. Only if its leader is still
- * running, with the identity host.json recorded (never a reused pid), is its group signalled. */
+// Only signal a surviving leader whose identity still matches host.json.
 export async function waitForAttachedEnd(
   record: ProvenHostRecord,
   options: Pick<HostSupervisorOptions, "dataDir" | "stopGraceMs" | "killWaitMs" | "killGroup" | "log">,

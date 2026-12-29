@@ -1,4 +1,5 @@
 import { filePreviewKind } from "@goat2/client/file-preview";
+import { stripCitationTags } from "@goat2/client/goat-bot-preview-text";
 import { shouldPreserveAssistantLineBreaks } from "~/lib/markdownPipeline.ts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { type RunId, type ThreadId, type TurnItemId } from "@goat2/contracts";
@@ -67,16 +68,17 @@ export function AssistantTimelineRow({
 
 function SentMessageTimelineRow({ text }: { text: string }) {
   const ctx = use(TimelineRowCtx);
+  const displayText = stripCitationTags(text);
   return (
     <div className="min-w-0 px-1 py-0.5">
       <MessageAuthorHeading>GOAT</MessageAuthorHeading>
       <div data-thread-find-text="true">
         <ChatMarkdown
-          text={text}
+          text={displayText}
           cwd={ctx.markdownCwd}
           threadRef={ctx.threadRef ?? undefined}
           panelThreadRef={ctx.panelThreadRef ?? undefined}
-          lineBreaks={shouldPreserveAssistantLineBreaks(text)}
+          lineBreaks={shouldPreserveAssistantLineBreaks(displayText)}
           skills={ctx.skills}
           headingLevelOffset={MESSAGE_HEADING_LEVEL}
           onUseArtifactTemplate={ctx.onUseArtifactTemplate}
@@ -96,7 +98,7 @@ function AssistantMessageTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     row.message.streaming ? ctx.threadRef : null,
     row.projectedItem,
   );
-  const text = liveText ?? row.message.text;
+  const text = stripCitationTags(liveText ?? row.message.text);
   const attachments = row.message.attachments ?? [];
   const assistantImages = attachments.filter(isImageAttachment);
   const assistantFiles = attachments.filter(isFileAttachment);
@@ -325,8 +327,9 @@ function AssistantMessageMeta({
   const ctx = use(TimelineRowCtx);
   const statusBadge = assistantReplyStatusBadge(projectedItem, true);
   const isReadingAloud = useIsReadAloudActive(message.id, ctx.routeThreadKey);
+  const rawCopyText = copyText ?? message.text ?? null;
   const assistantCopyState = resolveAssistantMessageCopyState({
-    text: copyText ?? message.text ?? null,
+    text: rawCopyText !== null ? stripCitationTags(rawCopyText) : null,
     showCopyButton,
     streaming: copyStreaming,
   });
@@ -407,7 +410,7 @@ function AssistantReplyButton({
     const outcome = replyFromTimeline(
       button,
       quoteMessage({
-        markdown: message.text,
+        markdown: stripCitationTags(message.text),
         messageId: message.hostMessageId ?? message.id,
         authorKind: "agent",
         sourceThreadId: sourceThreadId === threadRef.threadId ? undefined : sourceThreadId,
@@ -507,7 +510,6 @@ export function HtmlRenderTimelineRow({
 
 const MCP_APP_ITEM = { item: "mcp-app" };
 
-/** The MCP app frame's own loading look (frame, header, skeleton at its default height) while its chunk loads. */
 function McpAppRowPending() {
   const t = useWebT();
   return (
@@ -550,8 +552,7 @@ export function McpAppTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "
   );
 }
 
-/** Subscribes directly to the UI state store for expand/collapse state,
- *  so toggling re-renders only this component — not the entire list. */
+/** Subscribe here so toggling the section rerenders only this row. */
 export const AssistantChangedFilesSection = memo(function AssistantChangedFilesSection({
   turnSummary,
   routeThreadKey,

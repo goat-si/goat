@@ -1,11 +1,5 @@
-// "Bots · N running" at the top of Threads (owner decision D5, lane S2c-web): one native disclosure row for every bot's
-// running coding work, drawn like the list's own folds (chevron, summary, live dots on the right; no card or border).
-// The header only folds and unfolds; a row opens that coding thread and shows the bot that dispatched it (its face and
-// name). Nothing is drawn before the cards first settle or while no bot runs coding work. Which cards count, and the
-// hold that keeps a thread between two turns: botCodingFold.ts and useBotCodingFoldKeys.ts.
-//
-// PERF-P0-05: the line has its own narrow subscription (rows compared by value), so a card frame re-renders it only when
-// a row it draws changed, and it never re-renders Threads or the open timeline.
+// Compare rows by value in a separate subscription so card updates never redraw the whole Threads screen.
+// useBotCodingFoldKeys keeps membership stable between turns.
 import { useId, useState } from "react";
 import { useHostSelector } from "../host/HostProvider.tsx";
 import { botRows } from "../host/cardSelectors.ts";
@@ -65,8 +59,7 @@ export function BotCodingFold({ activeThreadId, foldKeys, projectNames, onOpenTh
 
 function BotCodingFoldRow({ row, active, onOpenThread }: { row: BotCodingRow; active: boolean; onOpenThread: (key: string) => void }) {
   const t = useWebT();
-  // The dispatching bot's face (bot-home Face: GOAT's head for the main bot, a member's own shape and color). Work no
-  // bot can be named for is the main bot's, as its fallback name says.
+  // If the dispatching bot is unknown, use the main bot's face to match the fallback name.
   const bot = useHostSelector((s) => {
     const all = botRows(s.state);
     return (row.botId ? all.find((b) => b.botId === row.botId) : all.find((b) => b.role === "main")) ?? null;

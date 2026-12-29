@@ -1,11 +1,6 @@
-// The Glow HUD over the stage picture (Part 15 P15-4): the agent's target box, action ring and keystroke chip, drawn
-// with the shared cursor spec the native helper uses on screen (@goat2/agent-cursor windowBorderLook, ripple, label).
-//
-// Compositor budget: one absolutely positioned layer element holding one <svg> and at most one chip, with no filter,
-// backdrop-filter, box-shadow, will-change, transform, translate or animation, so it never asks the compositor for a
-// layer of its own. It draws nothing while the document is hidden (an occluded or minimised window) or while the person
-// holds the surface. Capture: it is a sibling above the picture, never inside it; agent screenshots come from the
-// host's window, tab or device capture, which never includes this page.
+// Use the native cursor spec in a sibling overlay outside the captured picture. Hide it while
+// the document is hidden or the person has control. Keep one SVG and at most one chip without filters,
+// backdrop filters, shadows, will-change, transforms, translation or animation to avoid a compositor layer.
 import { cursorSpec, windowBorderLook, withAlpha } from "@goat2/agent-cursor";
 import { useDocumentVisible } from "../../hooks/useDocumentVisible.ts";
 import type { StageHudState } from "./stageTypes.ts";
@@ -35,7 +30,6 @@ export function StageGlowHud({
   readonly active: boolean;
   readonly typingLabel: string;
 }) {
-  // A hidden document (minimised or fully occluded window) draws no HUD.
   const visible = useDocumentVisible();
   if (!visible || !active || rect === null || rect.width <= 0 || rect.height <= 0) return null;
   const border = windowBorderLook(hud.phase ?? "resting", hud.needsYou);

@@ -1,4 +1,3 @@
-// GOAT 2 seam: the GOAT folders row of Settings › Storage › Disk usage (storageMeasurement.ts has the host call).
 import { formatBytes } from "./lib/formatBytes";
 import { SettingsRow } from "./components/settings/settingsLayout";
 import { Button } from "./components/ui/button";

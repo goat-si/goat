@@ -5,19 +5,24 @@
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
+#[path = "support/send_input.rs"]
+mod send_input;
+use send_input::send_input;
+
 #[path = "thread_actions/move_project.rs"]
 mod move_project;
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    BlobRef, CardCursor, ClientFrame, Epoch, Fold, LogEvent, LogLine, ModelSelection, RequestKind,
-    SettledOverride, ThreadCard, ThreadChanged, ThreadCreated, ThreadCursor, ThreadId, ThreadKind,
-    ThreadStatus,
+    BlobRef, CardCursor, ClientFrame, Epoch, Fold, InputMode, LogEvent, LogLine, ModelSelection,
+    RequestKind, SettledOverride, ThreadCard, ThreadChanged, ThreadCreated, ThreadCursor,
+    ThreadDeleteReceipt, ThreadId, ThreadKind, ThreadStatus, ThreadWorkspace,
 };
-use goat2_host::api::WsHost;
+use goat2_host::api::{CommandReply, WsHost};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::EngineEvent;
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
@@ -30,6 +35,19 @@ const HOUR: Duration = Duration::from_secs(3600);
 struct T {
     host: Host,
     fake: FakeEngine,
+    probe: Arc<StoreProbe>,
+}
+
+impl std::ops::Deref for T {
+    type Target = StoreProbe;
+
+    fn deref(&self) -> &StoreProbe {
+        &self.probe
+    }
+}
+
+#[derive(Default)]
+struct StoreProbe {
     /// Calls that read a thread's log (pages, tails, checkpoints, blobs).
     body_reads: Reads,
     full_log_reads: Reads,
@@ -45,21 +63,21 @@ struct T {
     /// Every append the host made through the store seam, as (thread, event types), in order.
     batches: Batches,
     /// Makes the store's latest-run lookup fail (a log read error).
-    fail_run_lookup: Arc<std::sync::atomic::AtomicBool>,
+    fail_run_lookup: std::sync::atomic::AtomicBool,
     /// The next this-many conditional appends fail (a store error).
-    fail_append_if: Arc<std::sync::atomic::AtomicUsize>,
+    fail_append_if: std::sync::atomic::AtomicUsize,
     /// Runs once, just before the next store delete (a command racing the delete).
     before_delete: Hook,
     /// Makes store deletes fail before anything changed (the thread stays).
-    fail_delete: Arc<std::sync::atomic::AtomicBool>,
+    fail_delete: std::sync::atomic::AtomicBool,
 }
 
 /// Log reads through the store seam, per thread, since the host opened.
-type Reads = Arc<std::sync::Mutex<std::collections::HashMap<ThreadId, usize>>>;
-type Batches = Arc<std::sync::Mutex<Vec<(ThreadId, Vec<String>)>>>;
+type Reads = std::sync::Mutex<std::collections::HashMap<ThreadId, usize>>;
+type Batches = std::sync::Mutex<Vec<(ThreadId, Vec<String>)>>;
 
 type HookFn = Box<dyn FnOnce(&LaneAStore, &ThreadId) + Send>;
-type Hook = Arc<std::sync::Mutex<Option<HookFn>>>;
+type Hook = std::sync::Mutex<Option<HookFn>>;
 type Worker = Arc<std::sync::Mutex<Option<std::thread::JoinHandle<bool>>>>;
 type LiveRx = tokio::sync::broadcast::Receiver<goat2_host::api::ThreadLive>;
 
@@ -67,18 +85,7 @@ type LiveRx = tokio::sync::broadcast::Receiver<goat2_host::api::ThreadLive>;
 /// seam (lane A's own internal readiness check on a thread's first touch is not counted).
 struct CountingStore {
     inner: Arc<LaneAStore>,
-    body_reads: Reads,
-    full_log_reads: Reads,
-    cursor_page_reads: Reads,
-    before_append_if: Hook,
-    after_append_if: Hook,
-    after_create: Hook,
-    batches: Batches,
-    fail_run_lookup: Arc<std::sync::atomic::AtomicBool>,
-    /// The next this-many conditional appends fail (a store error).
-    fail_append_if: Arc<std::sync::atomic::AtomicUsize>,
-    before_delete: Hook,
-    fail_delete: Arc<std::sync::atomic::AtomicBool>,
+    probe: Arc<StoreProbe>,
 }
 
 impl CountingStore {
@@ -89,17 +96,19 @@ impl CountingStore {
                 .iter()
                 .map(|l| l.event.type_tag().to_owned())
                 .collect();
-            self.batches.lock().unwrap().push((id.clone(), tags));
+            self.probe.batches.lock().unwrap().push((id.clone(), tags));
         }
     }
-    fn read(&self, id: &ThreadId) {
-        *self
-            .body_reads
-            .lock()
-            .unwrap()
-            .entry(id.clone())
-            .or_default() += 1;
+    fn run_hook(&self, slot: &Hook, id: &ThreadId) {
+        let hook = slot.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook(&self.inner, id);
+        }
     }
+}
+
+fn count_read(reads: &Reads, id: &ThreadId) {
+    *reads.lock().unwrap().entry(id.clone()).or_default() += 1;
 }
 
 impl ThreadStore for CountingStore {
@@ -108,10 +117,7 @@ impl ThreadStore for CountingStore {
     }
     fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
         let out = self.inner.create(id, created);
-        let hook = self.after_create.lock().unwrap().take();
-        if let Some(hook) = hook {
-            hook(&self.inner, id);
-        }
+        self.run_hook(&self.probe.after_create, id);
         out
     }
     fn restore_from_staged_dir(
@@ -136,10 +142,7 @@ impl ThreadStore for CountingStore {
             .iter()
             .any(|e| matches!(e, LogEvent::ThreadChanged(c) if c.workspace.is_some()))
         {
-            let hook = self.before_append_if.lock().unwrap().take();
-            if let Some(hook) = hook {
-                hook(&self.inner, id);
-            }
+            self.run_hook(&self.probe.before_append_if, id);
         }
         let out = self.inner.append(id, events).map(Some);
         self.record(id, &out);
@@ -151,11 +154,9 @@ impl ThreadStore for CountingStore {
         expected: &ThreadCursor,
         events: Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
-        let hook = self.before_append_if.lock().unwrap().take();
-        if let Some(hook) = hook {
-            hook(&self.inner, id);
-        }
+        self.run_hook(&self.probe.before_append_if, id);
         if self
+            .probe
             .fail_append_if
             .fetch_update(
                 std::sync::atomic::Ordering::SeqCst,
@@ -170,10 +171,7 @@ impl ThreadStore for CountingStore {
         }
         let out = self.inner.append_if(id, expected, events);
         self.record(id, &out);
-        let hook = self.after_append_if.lock().unwrap().take();
-        if let Some(hook) = hook {
-            hook(&self.inner, id);
-        }
+        self.run_hook(&self.probe.after_append_if, id);
         out
     }
     fn append_decided(
@@ -183,18 +181,12 @@ impl ThreadStore for CountingStore {
     ) -> StoreResult<Option<Appended>> {
         // The same "write lands just before the commit" hook as append_if: here it lands before
         // the locked read, so the decision must see it.
-        let hook = self.before_append_if.lock().unwrap().take();
-        if let Some(hook) = hook {
-            hook(&self.inner, id);
-        }
+        self.run_hook(&self.probe.before_append_if, id);
         let out = self.inner.append_decided(id, build);
         self.record(id, &out);
         // The same "write committed, not yet broadcast" hook as append_if: auto-settle commits
         // via append_decided_with_pr_state -> store.append_decided while holding publish_order(id).
-        let hook = self.after_append_if.lock().unwrap().take();
-        if let Some(hook) = hook {
-            hook(&self.inner, id);
-        }
+        self.run_hook(&self.probe.after_append_if, id);
         out
     }
     fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
@@ -228,14 +220,9 @@ impl ThreadStore for CountingStore {
         self.inner.last_seq(id)
     }
     fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
-        self.read(id);
+        count_read(&self.probe.body_reads, id);
         if after == 0 {
-            *self
-                .full_log_reads
-                .lock()
-                .unwrap()
-                .entry(id.clone())
-                .or_default() += 1;
+            count_read(&self.probe.full_log_reads, id);
         }
         self.inner.read_after(id, after)
     }
@@ -245,7 +232,7 @@ impl ThreadStore for CountingStore {
         before: u64,
         limit: usize,
     ) -> StoreResult<(Vec<LogLine>, bool)> {
-        self.read(id);
+        count_read(&self.probe.body_reads, id);
         self.inner.read_page(id, before, limit)
     }
     fn read_page_cursor(
@@ -254,29 +241,25 @@ impl ThreadStore for CountingStore {
         before: u64,
         limit: usize,
     ) -> StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
-        self.read(id);
-        *self
-            .cursor_page_reads
-            .lock()
-            .unwrap()
-            .entry(id.clone())
-            .or_default() += 1;
+        count_read(&self.probe.body_reads, id);
+        count_read(&self.probe.cursor_page_reads, id);
         self.inner.read_page_cursor(id, before, limit)
     }
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
-        self.read(id);
+        count_read(&self.probe.body_reads, id);
         self.inner.read_blob(id, blob)
     }
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
-        self.read(id);
+        count_read(&self.probe.body_reads, id);
         self.inner.latest_checkpoint_seq(id)
     }
     fn delete_seq(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
-        let hook = self.before_delete.lock().unwrap().take();
-        if let Some(hook) = hook {
-            hook(&self.inner, id);
-        }
-        if self.fail_delete.load(std::sync::atomic::Ordering::SeqCst) {
+        self.run_hook(&self.probe.before_delete, id);
+        if self
+            .probe
+            .fail_delete
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
             return (
                 None,
                 Err(goat2_host::store::StoreError::ThreadMissing(format!(
@@ -287,8 +270,9 @@ impl ThreadStore for CountingStore {
         self.inner.delete_seq(id)
     }
     fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<goat2_contracts::RunId>> {
-        self.read(id);
+        count_read(&self.probe.body_reads, id);
         if self
+            .probe
             .fail_run_lookup
             .load(std::sync::atomic::Ordering::SeqCst)
         {
@@ -303,14 +287,10 @@ impl ThreadStore for CountingStore {
     }
 }
 
-#[tokio::test]
-async fn git_branch_record_does_not_undo_a_concurrent_workspace_rebind() {
-    let data = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
-    let other = tempfile::tempdir().unwrap();
+fn init_branches(repo: &Path, branches: &[&str]) {
     let git = |args: &[&str]| {
         let out = goat2_host_testkit::git()
-            .current_dir(repo.path())
+            .current_dir(repo)
             .args(args)
             .output()
             .unwrap();
@@ -331,20 +311,46 @@ async fn git_branch_record_does_not_undo_a_concurrent_workspace_rebind() {
         "-m",
         "init",
     ]);
-    git(&["branch", "feature"]);
-    let t = open(data.path(), 1, None).await;
-    let id = start_thread(&t, "branch-rebind", None).await;
-    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({
-        "mode":"local", "root":repo.path(), "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null
-    })).unwrap();
+    for branch in branches {
+        git(&["branch", branch]);
+    }
+}
+
+fn record_workspace(t: &T, id: &ThreadId, cwd: &Path) -> ThreadWorkspace {
+    let workspace: ThreadWorkspace = serde_json::from_value(serde_json::json!({
+        "mode": "local", "root": cwd, "worktreePath": null, "branch": "main",
+        "baseRef": null, "managed": false, "preparation": null
+    }))
+    .unwrap();
     t.host
         .append(
-            &id,
+            id,
             vec![goat2_host::worktree::wiring::workspace_changed(
                 workspace.clone(),
             )],
         )
         .unwrap();
+    workspace
+}
+
+fn checkout(id: &ThreadId, key: &str, cwd: &Path, branch: &str) -> ClientFrame {
+    frame(
+        "git_checkout_branch",
+        key,
+        id,
+        serde_json::json!({"cwd": cwd, "branch": branch}),
+    )
+}
+
+#[tokio::test]
+async fn git_branch_record_does_not_undo_a_concurrent_workspace_rebind() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    init_branches(repo.path(), &["feature"]);
+    let t = open(data.path(), 1, None).await;
+    let id = start_thread(&t, "branch-rebind", None).await;
+    let workspace = record_workspace(&t, &id, repo.path());
     let mut rebound = workspace;
     rebound.worktree_path = Some(other.path().to_string_lossy().into_owned());
     rebound.branch = Some("other".into());
@@ -357,12 +363,7 @@ async fn git_branch_record_does_not_undo_a_concurrent_workspace_rebind() {
             )
             .unwrap();
     }));
-    let frame = frame(
-        "git_checkout_branch",
-        "branch-race",
-        &id,
-        serde_json::json!({"cwd":repo.path(), "branch":"feature"}),
-    );
+    let frame = checkout(&id, "branch-race", repo.path(), "feature");
     t.host.command(frame).await.unwrap();
     assert!(t.before_append_if.lock().unwrap().is_none());
     assert_eq!(card(&t, &id).workspace, Some(expected));
@@ -370,9 +371,49 @@ async fn git_branch_record_does_not_undo_a_concurrent_workspace_rebind() {
 }
 
 /// The person's public delete_thread command (not Host::delete_thread).
-async fn public_delete(t: &T, key: &str, id: &ThreadId) -> goat2_host::api::CommandReply {
+async fn public_delete(t: &T, key: &str, id: &ThreadId) -> CommandReply {
+    action(t, id, "delete_thread", key, serde_json::json!({})).await
+}
+
+async fn delete_receipt(t: &T, key: &str, id: &ThreadId) -> ThreadDeleteReceipt {
+    *public_delete(t, key, id)
+        .await
+        .unwrap()
+        .delete_receipt
+        .unwrap()
+}
+
+async fn list_receipts(t: &T, key: &str) -> goat2_contracts::CommandValue {
     t.host
-        .command(frame("delete_thread", key, id, serde_json::json!({})))
+        .command(ClientFrame::ListDeleteReceipts {
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
+        })
+        .await
+        .unwrap()
+}
+
+async fn listed_receipts(t: &T, key: &str) -> Vec<ThreadDeleteReceipt> {
+    *list_receipts(t, key).await.delete_receipts.unwrap()
+}
+
+async fn restore(t: &T, req: &str, key: &str, receipt_id: String) -> CommandReply {
+    t.host
+        .command(ClientFrame::RestoreDeletedThread {
+            req_id: req.into(),
+            client_request_id: key.into(),
+            receipt_id,
+        })
+        .await
+}
+
+async fn purge(t: &T, req: &str, key: &str, receipt_id: String) -> CommandReply {
+    t.host
+        .command(ClientFrame::PurgeDeleteReceipt {
+            req_id: req.into(),
+            client_request_id: key.into(),
+            receipt_id,
+        })
         .await
 }
 
@@ -510,37 +551,15 @@ async fn public_delete_refuses_a_linked_child_before_and_after_stop() {
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 2, None).await;
     let parent = start_thread(&t, "parent-delete", None).await;
-    let child = t
-        .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r-child-delete".into(),
-            client_request_id: "child-delete".into(),
-            kind: ThreadKind::Worker,
-            title: Some("child".into()),
-            bot_id: None,
-            parent: Some(parent.clone()),
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("go".into()),
-            mode: None,
-            side_chat_of: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let child = launch(
+        &t.host,
+        "r-child-delete",
+        "child-delete",
+        "child",
+        Some("go"),
+        Some(&parent),
+    )
+    .await;
     eventually("child running", || t.fake.active_turn(&child).is_some()).await;
     assert_eq!(
         public_delete(&t, "parent-busy-child", &parent)
@@ -549,15 +568,15 @@ async fn public_delete_refuses_a_linked_child_before_and_after_stop() {
             .reason,
         "not_allowed"
     );
-    t.host
-        .command(frame(
-            "stop_thread",
-            "stop-parent",
-            &parent,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
+    action(
+        &t,
+        &parent,
+        "stop_thread",
+        "stop-parent",
+        serde_json::json!({}),
+    )
+    .await
+    .unwrap();
     assert!(t.fake.active_turn(&child).is_some());
     assert_eq!(
         public_delete(&t, "parent-stopped-child-running", &parent)
@@ -566,15 +585,15 @@ async fn public_delete_refuses_a_linked_child_before_and_after_stop() {
             .reason,
         "not_allowed"
     );
-    t.host
-        .command(frame(
-            "stop_thread",
-            "stop-child",
-            &child,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
+    action(
+        &t,
+        &child,
+        "stop_thread",
+        "stop-child",
+        serde_json::json!({}),
+    )
+    .await
+    .unwrap();
     eventually("child idle", || {
         t.host.runtime_of(&child).is_some_and(|r| !r.busy)
     })
@@ -700,59 +719,21 @@ async fn git_branch_record_refuses_a_retargeted_symlink() {
     let repo_b = fixtures.path().join("repo-b");
     for repo in [&repo_a, &repo_b] {
         std::fs::create_dir_all(repo.join("sub")).unwrap();
-        let git = |args: &[&str]| {
-            let out = goat2_host_testkit::git()
-                .current_dir(repo)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        };
-        git(&["init", "-b", "main"]);
-        git(&[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "--allow-empty",
-            "-m",
-            "init",
-        ]);
-        git(&["branch", "feature"]);
+        init_branches(repo, &["feature"]);
     }
     let alias = fixtures.path().join("alias");
     symlink(&repo_a, &alias).unwrap();
     let cwd = alias.join("sub");
     let t = open(data.path(), 1, None).await;
     let id = start_thread(&t, "symlink-rebind", None).await;
-    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({
-        "mode":"local", "root":cwd, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null
-    })).unwrap();
-    t.host
-        .append(
-            &id,
-            vec![goat2_host::worktree::wiring::workspace_changed(
-                workspace.clone(),
-            )],
-        )
-        .unwrap();
+    let workspace = record_workspace(&t, &id, &cwd);
     let before = t.host.store().last_seq(&id).unwrap();
     let new_link = fixtures.path().join("replacement");
     *t.before_append_if.lock().unwrap() = Some(Box::new(move |_, _| {
         symlink(&repo_b, &new_link).unwrap();
         std::fs::rename(&new_link, &alias).unwrap();
     }));
-    let checkout = frame(
-        "git_checkout_branch",
-        "symlink-checkout",
-        &id,
-        serde_json::json!({"cwd":cwd, "branch":"feature"}),
-    );
+    let checkout = checkout(&id, "symlink-checkout", &cwd, "feature");
     t.host.command(checkout).await.unwrap();
     assert!(t.before_append_if.lock().unwrap().is_none());
     assert_eq!(card(&t, &id).workspace, Some(workspace));
@@ -764,42 +745,10 @@ async fn git_branch_record_refuses_a_retargeted_symlink() {
 async fn concurrent_checkout_holds_repo_lock_until_card_recorded() {
     let data = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let out = goat2_host_testkit::git()
-            .current_dir(repo.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    git(&["init", "-b", "main"]);
-    git(&[
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.invalid",
-        "commit",
-        "--allow-empty",
-        "-m",
-        "init",
-    ]);
-    git(&["branch", "first"]);
-    git(&["branch", "second"]);
+    init_branches(repo.path(), &["first", "second"]);
     let t = open(data.path(), 1, None).await;
     let id = start_thread(&t, "checkout-race", None).await;
-    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({
-        "mode":"local", "root":repo.path(), "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null
-    })).unwrap();
-    t.host
-        .append(
-            &id,
-            vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
-        )
-        .unwrap();
+    record_workspace(&t, &id, repo.path());
     let lock = t
         .host
         .forge()
@@ -809,12 +758,7 @@ async fn concurrent_checkout_holds_repo_lock_until_card_recorded() {
         .unwrap();
     let (send, recv) = tokio::sync::oneshot::channel();
     let second_host = t.host.clone();
-    let second_frame = frame(
-        "git_checkout_branch",
-        "second-checkout",
-        &id,
-        serde_json::json!({"cwd":repo.path(), "branch":"second"}),
-    );
+    let second_frame = checkout(&id, "second-checkout", repo.path(), "second");
     let second = tokio::spawn(async move {
         recv.await.unwrap();
         second_host.command(second_frame).await
@@ -826,12 +770,7 @@ async fn concurrent_checkout_holds_repo_lock_until_card_recorded() {
         );
         send.send(()).unwrap();
     }));
-    let first = frame(
-        "git_checkout_branch",
-        "first-checkout",
-        &id,
-        serde_json::json!({"cwd":repo.path(), "branch":"first"}),
-    );
+    let first = checkout(&id, "first-checkout", repo.path(), "first");
     t.host.command(first).await.unwrap();
     second.await.unwrap().unwrap();
     assert_eq!(
@@ -881,56 +820,19 @@ fn prepare(
         auto_finish: false,
         ..FakeScript::default()
     });
-    let body_reads: Reads = Arc::default();
-    let full_log_reads: Reads = Arc::default();
-    let cursor_page_reads: Reads = Arc::default();
-    let before_append_if: Hook = Arc::default();
-    let after_append_if: Hook = Arc::default();
-    let after_create: Hook = Arc::default();
-    let batches: Batches = Arc::default();
-    let fail_run_lookup: Arc<std::sync::atomic::AtomicBool> = Arc::default();
-    let fail_append_if: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
-    let before_delete: Hook = Arc::default();
-    let fail_delete: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+    let probe = Arc::new(StoreProbe::default());
     let host = Host::open(
         opts(path, generation, auto_settle_after),
         Arc::new(CountingStore {
             inner: Arc::new(store),
-            body_reads: body_reads.clone(),
-            full_log_reads: full_log_reads.clone(),
-            cursor_page_reads: cursor_page_reads.clone(),
-            before_append_if: before_append_if.clone(),
-            after_append_if: after_append_if.clone(),
-            after_create: after_create.clone(),
-            batches: batches.clone(),
-            fail_run_lookup: fail_run_lookup.clone(),
-            fail_append_if: fail_append_if.clone(),
-            before_delete: before_delete.clone(),
-            fail_delete: fail_delete.clone(),
+            probe: probe.clone(),
         }),
         Arc::new(fake.clone()),
         StallRecorder::open(path).unwrap(),
     )
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    (
-        T {
-            host,
-            fake,
-            body_reads,
-            full_log_reads,
-            cursor_page_reads,
-            before_append_if,
-            after_append_if,
-            after_create,
-            batches,
-            fail_run_lookup,
-            fail_append_if,
-            before_delete,
-            fail_delete,
-        },
-        settled,
-    )
+    (T { host, fake, probe }, settled)
 }
 
 async fn open(path: &std::path::Path, generation: u64, auto_settle_after: Option<Duration>) -> T {
@@ -977,36 +879,50 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 }
 
 async fn start_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
-    t.host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            kind: ThreadKind::User,
-            title: Some(key.into()),
-            bot_id: None,
-            parent: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: text.map(str::to_owned),
-            mode: None,
-            side_chat_of: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap()
+    launch(&t.host, &format!("r-{key}"), key, key, text, None).await
+}
+
+async fn launch(
+    host: &Host,
+    req: &str,
+    key: &str,
+    title: &str,
+    text: Option<&str>,
+    parent: Option<&ThreadId>,
+) -> ThreadId {
+    host.command(ClientFrame::StartThread {
+        additional_workspace_roots: None,
+        context_records: None,
+        interaction_mode: None,
+        attachments: None,
+        machine: None,
+        req_id: req.into(),
+        client_request_id: key.into(),
+        kind: if parent.is_some() {
+            ThreadKind::Worker
+        } else {
+            ThreadKind::User
+        },
+        title: Some(title.into()),
+        bot_id: None,
+        parent: parent.cloned(),
+        model_selection: Some(ModelSelection {
+            instance_id: "codex".into(),
+            model: "test-model".into(),
+            options: None,
+        }),
+        runtime_mode: None,
+        cwd: Some("/tmp".into()),
+        text: text.map(str::to_owned),
+        mode: None,
+        side_chat_of: None,
+        workspace_strategy: None,
+        project_id: None,
+    })
+    .await
+    .unwrap()
+    .thread_id
+    .unwrap()
 }
 
 fn card(t: &T, id: &ThreadId) -> ThreadCard {
@@ -1040,8 +956,27 @@ fn set(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|s| (*s).to_owned()).collect()
 }
 
+async fn finish_turn(t: &T, id: &ThreadId, reply: &str) {
+    eventually("running", || running(t, id)).await;
+    t.fake.finish_turn(id, reply);
+    eventually("idle", || card(t, id).status == ThreadStatus::Idle).await;
+}
+
 fn running(t: &T, id: &ThreadId) -> bool {
     t.fake.active_turn(id).is_some()
+}
+
+fn settle() -> OrganizeOp {
+    OrganizeOp::Settle {
+        settled_at: None,
+        expected_latest_run_id: None,
+    }
+}
+
+fn snooze_hour() -> OrganizeOp {
+    OrganizeOp::Snooze {
+        snoozed_until: format_ms(now_ms() + 3_600_000),
+    }
 }
 
 #[tokio::test]
@@ -1050,34 +985,14 @@ async fn settle_waits_for_the_run_and_unsettle_reopens() {
     let t = open(dir.path(), 1, None).await;
     let id = start_thread(&t, "settle", Some("go")).await;
     eventually("running", || running(&t, &id)).await;
-    let refused = t
-        .host
-        .organize(
-            &id,
-            OrganizeOp::Settle {
-                settled_at: None,
-                expected_latest_run_id: None,
-            },
-        )
-        .await
-        .unwrap_err();
+    let refused = t.host.organize(&id, settle()).await.unwrap_err();
     assert_eq!(
         refused.message,
         format!("Thread {id} is still running. Stop it before settling.")
     );
     t.fake.finish_turn(&id, "done");
     eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
-    let settled = t
-        .host
-        .organize(
-            &id,
-            OrganizeOp::Settle {
-                settled_at: None,
-                expected_latest_run_id: None,
-            },
-        )
-        .await
-        .unwrap();
+    let settled = t.host.organize(&id, settle()).await.unwrap();
     assert_eq!(settled.settled_override, Some(SettledOverride::Settled));
     assert!(settled.settled_at.is_some());
     assert_eq!(
@@ -1086,16 +1001,7 @@ async fn settle_waits_for_the_run_and_unsettle_reopens() {
     );
     // Settling again writes nothing.
     let writes = changes(&t, &id).len();
-    t.host
-        .organize(
-            &id,
-            OrganizeOp::Settle {
-                settled_at: None,
-                expected_latest_run_id: None,
-            },
-        )
-        .await
-        .unwrap();
+    t.host.organize(&id, settle()).await.unwrap();
     assert_eq!(changes(&t, &id).len(), writes);
     let reopened = t.host.organize(&id, OrganizeOp::Unsettle).await.unwrap();
     assert_eq!(reopened.settled_override, Some(SettledOverride::Active));
@@ -1120,16 +1026,7 @@ async fn an_approval_wakes_a_snoozed_running_thread() {
     let id = start_thread(&t, "snooze-approval", Some("go")).await;
     eventually("running", || running(&t, &id)).await;
     // v1 allows a snooze while the run goes on.
-    let snoozed = t
-        .host
-        .organize(
-            &id,
-            OrganizeOp::Snooze {
-                snoozed_until: format_ms(now_ms() + 3_600_000),
-            },
-        )
-        .await
-        .unwrap();
+    let snoozed = t.host.organize(&id, snooze_hour()).await.unwrap();
     assert!(effective_snoozed(&snoozed, now_ms()));
     let mut cards = t.host.watch_cards();
     t.fake.emit(
@@ -1163,16 +1060,7 @@ async fn an_approval_wakes_a_snoozed_running_thread() {
     .await
     .expect("the card change reached subscribers");
     // With the approval open, snoozing again is refused (v1 Orchestrator.ts:3000-3010).
-    let refused = t
-        .host
-        .organize(
-            &id,
-            OrganizeOp::Snooze {
-                snoozed_until: format_ms(now_ms() + 3_600_000),
-            },
-        )
-        .await
-        .unwrap_err();
+    let refused = t.host.organize(&id, snooze_hour()).await.unwrap_err();
     assert_eq!(
         refused.message,
         format!("Thread {id} has a pending approval and cannot be snoozed.")
@@ -1189,13 +1077,7 @@ async fn the_sweep_settles_quiet_threads_and_leaves_the_rest() {
     let pinned = start_thread(&t, "pinned", None).await;
     let off = start_thread(&t, "auto-off", None).await;
     let busy = start_thread(&t, "busy", Some("go")).await;
-    t.host
-        .command(
-            serde_json::from_value(serde_json::json!({
-                "type": "pin_thread", "reqId": "r", "clientRequestId": "pin", "threadId": pinned,
-            }))
-            .unwrap(),
-        )
+    action(&t, &pinned, "pin_thread", "pin", serde_json::json!({}))
         .await
         .unwrap();
     t.host
@@ -1262,17 +1144,7 @@ async fn writes_landing_between_a_decision_and_its_commit() {
     // A person's settle is decided again on the newer card: settled, and the pin cleared.
     let id = start_thread(&t, "race-person", None).await;
     *t.before_append_if.lock().unwrap() = Some(Box::new(pin_now));
-    let settled = t
-        .host
-        .organize(
-            &id,
-            OrganizeOp::Settle {
-                settled_at: None,
-                expected_latest_run_id: None,
-            },
-        )
-        .await
-        .unwrap();
+    let settled = t.host.organize(&id, settle()).await.unwrap();
     assert_eq!(settled.settled_override, Some(SettledOverride::Settled));
     assert_eq!(settled.pinned_at, None);
 
@@ -1349,16 +1221,7 @@ fn snooze_settle_and_auto_settle_survive_a_restart() {
                     )
                     .await
                     .unwrap();
-                t.host
-                    .organize(
-                        &settled,
-                        OrganizeOp::Settle {
-                            settled_at: None,
-                            expected_latest_run_id: None,
-                        },
-                    )
-                    .await
-                    .unwrap();
+                t.host.organize(&settled, settle()).await.unwrap();
                 let updated = parse_ms(&card(&t, &quiet).updated_at).unwrap();
                 eventually("quiet thread becomes eligible", || now_ms() > updated).await;
                 (snoozed, settled, quiet, wake)
@@ -1459,14 +1322,7 @@ fn race_write(host: &Host, id: &ThreadId, key: &str, done: &Worker, via_actor: b
         let (finished_tx, finished_rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             let renamed = if via_actor {
-                runtime
-                    .block_on(host.organize(
-                        &id,
-                        OrganizeOp::Snooze {
-                            snoozed_until: format_ms(now_ms() + 3_600_000),
-                        },
-                    ))
-                    .is_ok()
+                runtime.block_on(host.organize(&id, snooze_hour())).is_ok()
             } else {
                 runtime
                     .block_on(host.command(ClientFrame::RenameThread {
@@ -1565,22 +1421,16 @@ async fn a_write_racing_thread_creation_reaches_live_subscribers_in_order() {
     assert_eq!(seqs, vec![1, 2], "live lines out of order");
     assert!(card(&t, &id).snoozed_until.is_some());
 }
+
 async fn send_text(t: &T, id: &ThreadId, key: &str) {
     t.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            thread_id: id.clone(),
-            text: "more".into(),
-            mode: goat2_contracts::InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            id,
+            &format!("r-{key}"),
+            key,
+            "more",
+            InputMode::Followup,
+        ))
         .await
         .unwrap();
 }
@@ -1591,16 +1441,7 @@ async fn a_new_message_takes_the_thread_out_of_done_and_its_snooze() {
     let t = open(dir.path(), 1, None).await;
     // Settled by a person: the next message clears the settlement and stamps unsettledAt.
     let id = start_thread(&t, "resume-settled", None).await;
-    t.host
-        .organize(
-            &id,
-            OrganizeOp::Settle {
-                settled_at: None,
-                expected_latest_run_id: None,
-            },
-        )
-        .await
-        .unwrap();
+    t.host.organize(&id, settle()).await.unwrap();
     send_text(&t, &id, "resume-settled-1").await;
     let c = card(&t, &id);
     assert_eq!(c.settled_override, None);
@@ -1629,15 +1470,7 @@ async fn a_new_message_takes_the_thread_out_of_done_and_its_snooze() {
 
     // Snoozed: a person's message ends the snooze.
     let id = start_thread(&t, "resume-snoozed", None).await;
-    t.host
-        .organize(
-            &id,
-            OrganizeOp::Snooze {
-                snoozed_until: format_ms(now_ms() + 3_600_000),
-            },
-        )
-        .await
-        .unwrap();
+    t.host.organize(&id, snooze_hour()).await.unwrap();
     send_text(&t, &id, "resume-snoozed-1").await;
     let c = card(&t, &id);
     assert_eq!(c.snoozed_until, None);
@@ -1673,15 +1506,15 @@ async fn a_sweep_settle_landing_before_a_message_or_pin_commits_is_undone_by_it(
     // A pin: same, and the pinned thread comes back active.
     let id = start_thread(&t, "late-settle-pin", None).await;
     *t.before_append_if.lock().unwrap() = Some(Box::new(settle_now));
-    t.host
-        .command(
-            serde_json::from_value(serde_json::json!({
-                "type": "pin_thread", "reqId": "r", "clientRequestId": "late-settle-pin-1", "threadId": id,
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap();
+    action(
+        &t,
+        &id,
+        "pin_thread",
+        "late-settle-pin-1",
+        serde_json::json!({}),
+    )
+    .await
+    .unwrap();
     assert!(t.before_append_if.lock().unwrap().is_none(), "the hook ran");
     let c = card(&t, &id);
     assert!(c.pinned_at.is_some());
@@ -1730,15 +1563,7 @@ async fn answering_an_engine_question_ends_the_snooze_and_declining_keeps_it() {
         };
         eventually("question open", || open_question().is_some()).await;
         // Snoozing an open question means "ask me later" (allowed).
-        t.host
-            .organize(
-                &id,
-                OrganizeOp::Snooze {
-                    snoozed_until: format_ms(now_ms() + 3_600_000),
-                },
-            )
-            .await
-            .unwrap();
+        t.host.organize(&id, snooze_hour()).await.unwrap();
         t.host
             .command(ClientFrame::ResolveRequest {
                 machine: None,
@@ -1762,15 +1587,7 @@ async fn a_person_s_message_ends_the_snooze_whatever_its_request_id() {
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
     let id = start_thread(&t, "prefixed", None).await;
-    t.host
-        .organize(
-            &id,
-            OrganizeOp::Snooze {
-                snoozed_until: format_ms(now_ms() + 3_600_000),
-            },
-        )
-        .await
-        .unwrap();
+    t.host.organize(&id, snooze_hour()).await.unwrap();
     // The prefix the actor uses for engine continuations does not make a person's message one.
     send_text(&t, &id, "continuation:not-really").await;
     assert_eq!(card(&t, &id).snoozed_until, None);
@@ -1790,16 +1607,7 @@ async fn the_host_s_snooze_wake_follows_the_card_s_own_times() {
     let t = open(dir.path(), 1, None).await;
     let snooze = |id: ThreadId| {
         let host = t.host.clone();
-        async move {
-            host.organize(
-                &id,
-                OrganizeOp::Snooze {
-                    snoozed_until: format_ms(now_ms() + 3_600_000),
-                },
-            )
-            .await
-            .unwrap()
-        }
+        async move { host.organize(&id, snooze_hour()).await.unwrap() }
     };
     let ask = |id: &ThreadId, key: &str| {
         t.fake.emit(
@@ -1869,16 +1677,7 @@ async fn a_question_asked_after_the_snooze_wakes_it_even_with_an_older_one_open(
     ask("a");
     eventually("question A", || card(&t, &id).open_asks == 1).await;
     past(card(&t, &id).needs_you_at.as_deref()).await;
-    let snoozed = t
-        .host
-        .organize(
-            &id,
-            OrganizeOp::Snooze {
-                snoozed_until: format_ms(now_ms() + 3_600_000),
-            },
-        )
-        .await
-        .unwrap();
+    let snoozed = t.host.organize(&id, snooze_hour()).await.unwrap();
     assert!(
         effective_snoozed(&snoozed, now_ms()),
         "A was asked before the snooze"
@@ -1962,17 +1761,7 @@ async fn a_settle_decides_once_on_the_locked_card_and_withdraws_in_its_own_commi
             )
             .unwrap();
     }));
-    let refused = t
-        .host
-        .organize(
-            &id,
-            OrganizeOp::Settle {
-                settled_at: None,
-                expected_latest_run_id: None,
-            },
-        )
-        .await
-        .unwrap_err();
+    let refused = t.host.organize(&id, settle()).await.unwrap_err();
     assert_eq!(refused.message, format!("Thread {id} is archived."));
     assert!(t.before_append_if.lock().unwrap().is_none(), "the hook ran");
     let c = card(&t, &id);
@@ -1982,17 +1771,7 @@ async fn a_settle_decides_once_on_the_locked_card_and_withdraws_in_its_own_commi
     // The engine's own open question refuses the settle (owner parity decision 2026-11-29, v1
     // ThreadSettlementAdmission.ts): it stays open and the engine keeps running.
     let id = idle_asking("engine-asks", true).await;
-    let refused = t
-        .host
-        .organize(
-            &id,
-            OrganizeOp::Settle {
-                settled_at: None,
-                expected_latest_run_id: None,
-            },
-        )
-        .await
-        .unwrap_err();
+    let refused = t.host.organize(&id, settle()).await.unwrap_err();
     assert_eq!(
         refused.message,
         format!("Thread {id} is waiting on an approval or question. Answer it before settling.")
@@ -2005,17 +1784,7 @@ async fn a_settle_decides_once_on_the_locked_card_and_withdraws_in_its_own_commi
     // Without a race: the agent's question is withdrawn and the thread settled in one commit.
     let id = idle_asking("withdraw-and-settle", false).await;
     let before = t.host.store().last_seq(&id).unwrap();
-    let settled = t
-        .host
-        .organize(
-            &id,
-            OrganizeOp::Settle {
-                settled_at: None,
-                expected_latest_run_id: None,
-            },
-        )
-        .await
-        .unwrap();
+    let settled = t.host.organize(&id, settle()).await.unwrap();
     assert_eq!(settled.settled_override, Some(SettledOverride::Settled));
     assert_eq!(settled.open_asks, 0);
     let lines = t.host.store().read_after(&id, before).unwrap();
@@ -2073,22 +1842,23 @@ async fn an_approval_landing_before_a_snooze_commits_refuses_the_snooze() {
             )
             .unwrap();
     }));
-    let refused = t
-        .host
-        .organize(
-            &id,
-            OrganizeOp::Snooze {
-                snoozed_until: format_ms(now_ms() + 3_600_000),
-            },
-        )
-        .await
-        .unwrap_err();
+    let refused = t.host.organize(&id, snooze_hour()).await.unwrap_err();
     assert_eq!(
         refused.message,
         format!("Thread {id} has a pending approval and cannot be snoozed.")
     );
     assert_eq!(card(&t, &id).snoozed_until, None);
 }
+async fn action(
+    t: &T,
+    id: &ThreadId,
+    kind: &str,
+    key: &str,
+    extra: serde_json::Value,
+) -> CommandReply {
+    t.host.command(frame(kind, key, id, extra)).await
+}
+
 fn frame(kind: &str, key: &str, id: &ThreadId, extra: serde_json::Value) -> ClientFrame {
     let mut v =
         serde_json::json!({"type": kind, "reqId": "r", "clientRequestId": key, "threadId": id});
@@ -2105,120 +1875,104 @@ async fn the_sidebar_frames_run_the_thread_actions() {
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
     let id = start_thread(&t, "frames", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
-    t.fake.finish_turn(&id, "done");
-    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
-    let run_id = t
-        .host
-        .store()
-        .read_after(&id, 0)
-        .unwrap()
-        .into_iter()
-        .rev()
-        .find_map(|l| match l.event {
-            LogEvent::RunStarted(r) => Some(r.run_id),
-            _ => None,
-        })
-        .unwrap();
+    finish_turn(&t, &id, "done").await;
+    let run_id = active_run(&t, &id);
     // A stale expectedLatestRunId is refused with stale_run (v1 Orchestrator.ts:2801-2806).
-    let stale = t
-        .host
-        .command(frame(
-            "settle_thread",
-            "f-settle-stale",
-            &id,
-            serde_json::json!({"expectedLatestRunId": "run_other"}),
-        ))
-        .await
-        .unwrap_err();
+    let stale = action(
+        &t,
+        &id,
+        "settle_thread",
+        "f-settle-stale",
+        serde_json::json!({"expectedLatestRunId": "run_other"}),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(stale.reason, "stale_run");
     assert_eq!(card(&t, &id).settled_override, None);
-    t.host
-        .command(frame(
-            "settle_thread",
-            "f-settle",
-            &id,
-            serde_json::json!({"expectedLatestRunId": run_id}),
-        ))
-        .await
-        .unwrap();
+    action(
+        &t,
+        &id,
+        "settle_thread",
+        "f-settle",
+        serde_json::json!({"expectedLatestRunId": run_id}),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         card(&t, &id).settled_override,
         Some(SettledOverride::Settled)
     );
-    t.host
-        .command(frame(
-            "unsettle_thread",
-            "f-unsettle",
-            &id,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
+    action(
+        &t,
+        &id,
+        "unsettle_thread",
+        "f-unsettle",
+        serde_json::json!({}),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         card(&t, &id).settled_override,
         Some(SettledOverride::Active)
     );
     let until = format_ms(now_ms() + 3_600_000);
-    t.host
-        .command(frame(
-            "snooze_thread",
-            "f-snooze",
-            &id,
-            serde_json::json!({"snoozedUntil": until}),
-        ))
-        .await
-        .unwrap();
+    action(
+        &t,
+        &id,
+        "snooze_thread",
+        "f-snooze",
+        serde_json::json!({"snoozedUntil": until}),
+    )
+    .await
+    .unwrap();
     assert_eq!(card(&t, &id).snoozed_until, Some(until));
-    t.host
-        .command(frame(
-            "unsnooze_thread",
-            "f-unsnooze",
-            &id,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
+    action(
+        &t,
+        &id,
+        "unsnooze_thread",
+        "f-unsnooze",
+        serde_json::json!({}),
+    )
+    .await
+    .unwrap();
     let woke = card(&t, &id);
     assert_eq!(woke.snoozed_until, None);
     assert!(woke.last_snooze_wake_at.is_some());
-    t.host
-        .command(frame(
-            "set_auto_settle",
-            "f-auto-off",
-            &id,
-            serde_json::json!({"enabled": false}),
-        ))
-        .await
-        .unwrap();
+    action(
+        &t,
+        &id,
+        "set_auto_settle",
+        "f-auto-off",
+        serde_json::json!({"enabled": false}),
+    )
+    .await
+    .unwrap();
     assert!(card(&t, &id).auto_settle_disabled_at.is_some());
     // Refusals keep v1's wording and reach the client as not_allowed.
-    let past = t
-        .host
-        .command(frame(
-            "snooze_thread",
-            "f-snooze-past",
-            &id,
-            serde_json::json!({"snoozedUntil": format_ms(now_ms() - 60_000)}),
-        ))
-        .await
-        .unwrap_err();
+    let past = action(
+        &t,
+        &id,
+        "snooze_thread",
+        "f-snooze-past",
+        serde_json::json!({"snoozedUntil": format_ms(now_ms() - 60_000)}),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(past.reason, "not_allowed");
     assert!(
         past.message.ends_with("is not in the future."),
         "{}",
         past.message
     );
-    let missing = t
-        .host
-        .command(frame(
-            "unsettle_thread",
-            "f-missing",
-            &ThreadId::from("nope"),
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap_err();
+    let missing = action(
+        &t,
+        &ThreadId::from("nope"),
+        "unsettle_thread",
+        "f-missing",
+        serde_json::json!({}),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(missing.reason, "thread_not_found");
 }
 
@@ -2242,16 +1996,7 @@ async fn a_settle_and_an_automatic_settle_stop_the_idle_engine_session() {
         eventually("idle", || card(&t, id).status == ThreadStatus::Idle).await;
     }
     assert!(!shut_down(&t, &manual) && !shut_down(&t, &swept));
-    t.host
-        .organize(
-            &manual,
-            OrganizeOp::Settle {
-                settled_at: None,
-                expected_latest_run_id: None,
-            },
-        )
-        .await
-        .unwrap();
+    t.host.organize(&manual, settle()).await.unwrap();
     // The reply comes after the session stopped.
     assert!(shut_down(&t, &manual));
     assert!(!shut_down(&t, &swept));
@@ -2275,21 +2020,8 @@ fn a_settle_finds_its_run_past_a_page_of_unknown_lines_and_a_failed_read_is_not_
         Box::new(|t: T| {
             Box::pin(async move {
                 let id = start_thread(&t, "paged", Some("go")).await;
-                eventually("running", || running(&t, &id)).await;
-                t.fake.finish_turn(&id, "done");
-                eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
-                let run_id = t
-                    .host
-                    .store()
-                    .read_after(&id, 0)
-                    .unwrap()
-                    .into_iter()
-                    .rev()
-                    .find_map(|l| match l.event {
-                        LogEvent::RunStarted(r) => Some(r.run_id),
-                        _ => None,
-                    })
-                    .unwrap();
+                finish_turn(&t, &id, "done").await;
+                let run_id = active_run(&t, &id);
                 let head = t.host.store().last_seq(&id).unwrap();
                 (id, run_id, head)
             })
@@ -2319,40 +2051,38 @@ fn a_settle_finds_its_run_past_a_page_of_unknown_lines_and_a_failed_read_is_not_
         Box::new(move |t: T| {
             Box::pin(async move {
                 assert_eq!(t.host.store().last_seq(&id), Some(head + 600));
-                let stale = t
-                    .host
-                    .command(frame(
-                        "settle_thread",
-                        "p-stale",
-                        &id,
-                        serde_json::json!({"expectedLatestRunId": "run_other"}),
-                    ))
-                    .await
-                    .unwrap_err();
+                let stale = action(
+                    &t,
+                    &id,
+                    "settle_thread",
+                    "p-stale",
+                    serde_json::json!({"expectedLatestRunId": "run_other"}),
+                )
+                .await
+                .unwrap_err();
                 t.fail_run_lookup
                     .store(true, std::sync::atomic::Ordering::SeqCst);
-                let failed = t
-                    .host
-                    .command(frame(
-                        "settle_thread",
-                        "p-failed",
-                        &id,
-                        serde_json::json!({"expectedLatestRunId": run_id}),
-                    ))
-                    .await
-                    .unwrap_err();
+                let failed = action(
+                    &t,
+                    &id,
+                    "settle_thread",
+                    "p-failed",
+                    serde_json::json!({"expectedLatestRunId": run_id}),
+                )
+                .await
+                .unwrap_err();
                 assert_eq!(card(&t, &id).settled_override, None);
                 t.fail_run_lookup
                     .store(false, std::sync::atomic::Ordering::SeqCst);
-                t.host
-                    .command(frame(
-                        "settle_thread",
-                        "p-settle",
-                        &id,
-                        serde_json::json!({"expectedLatestRunId": run_id}),
-                    ))
-                    .await
-                    .unwrap();
+                action(
+                    &t,
+                    &id,
+                    "settle_thread",
+                    "p-settle",
+                    serde_json::json!({"expectedLatestRunId": run_id}),
+                )
+                .await
+                .unwrap();
                 (stale.reason, failed.reason, card(&t, &id).settled_override)
             })
         }),
@@ -2451,28 +2181,21 @@ async fn an_end_of_turn_settle_leaves_the_thread_active_after_a_failure_or_a_ste
     // message queued as the next turn (v1 :49-56): no settle in any case. The engine reports
     // each steer read, as Claude, Pi and OpenCode do (engine-api SteerUpdated).
     for (key, mode, steer_first) in [
-        ("steered", goat2_contracts::InputMode::Steer, false),
-        ("steered-earlier", goat2_contracts::InputMode::Steer, true),
-        ("queued", goat2_contracts::InputMode::Followup, false),
+        ("steered", InputMode::Steer, false),
+        ("steered-earlier", InputMode::Steer, true),
+        ("queued", InputMode::Followup, false),
     ] {
         let id = start_thread(&t, key, Some("go")).await;
         eventually("running", || running(&t, &id)).await;
         let me = caller(&t, &id);
         let send = || {
-            t.host.command(ClientFrame::SendInput {
-                machine: None,
-                context_records: None,
-                req_id: format!("r-{key}-more"),
-                client_request_id: format!("{key}-more"),
-                thread_id: id.clone(),
-                text: "more".into(),
-                mode: mode.clone(),
-                attachments: None,
-                workspace_strategy: None,
-                expected_pool_owner: None,
-                model_override: None,
-                quoted_message: None,
-            })
+            t.host.command(send_input(
+                &id,
+                &format!("r-{key}-more"),
+                &format!("{key}-more"),
+                "more",
+                mode.clone(),
+            ))
         };
         let steer_call = |from: usize| {
             t.fake.calls()[from..].iter().find_map(|c| match c {
@@ -2495,7 +2218,7 @@ async fn an_end_of_turn_settle_leaves_the_thread_active_after_a_failure_or_a_ste
         if !steer_first {
             send().await.unwrap();
         }
-        if mode == goat2_contracts::InputMode::Steer {
+        if mode == InputMode::Steer {
             eventually("steered", || steer_call(before).is_some()).await;
             let (turn_id, input_ids) = steer_call(before).unwrap();
             t.fake.emit(
@@ -2789,20 +2512,13 @@ async fn timer_wake_woke_at_persists_through_restart_clears_on_mark_read_and_ski
     })
     .await;
     t2.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "si-1".into(),
-            client_request_id: "si-1".into(),
-            thread_id: id_dismissed.clone(),
-            text: "ack by reply".into(),
-            mode: goat2_contracts::InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &id_dismissed,
+            "si-1",
+            "si-1",
+            "ack by reply",
+            InputMode::Followup,
+        ))
         .await
         .unwrap();
     assert_eq!(t2.host.serve_card(card(&t2, &id_dismissed)).woke_at, None);
@@ -2818,16 +2534,7 @@ async fn settled_then_snoozed_wakes_active_pin_clears_wake_and_expired_mark_read
 
     // 1. Settle a thread, then snooze it: when the timer fires, the wake supersedes the earlier
     //    settlement (activating the thread) and persists immediately to ui-state.json on disk.
-    t.host
-        .organize(
-            &id_settled,
-            OrganizeOp::Settle {
-                settled_at: None,
-                expected_latest_run_id: None,
-            },
-        )
-        .await
-        .unwrap();
+    t.host.organize(&id_settled, settle()).await.unwrap();
     assert_eq!(
         card(&t, &id_settled).settled_override,
         Some(SettledOverride::Settled)
@@ -2948,31 +2655,25 @@ async fn settled_then_snoozed_wakes_active_pin_clears_wake_and_expired_mark_read
     assert_eq!(restarted.woke_at.as_deref(), Some(until_settled.as_str()));
     assert_eq!(t2.host.serve_card(card(&t2, &id_race)).woke_at, None);
 
-    t2.host
-        .command(
-            serde_json::from_value(serde_json::json!({
-                "type": "pin_thread",
-                "reqId": "r-pin",
-                "clientRequestId": "pin-wake-clear",
-                "threadId": id_settled,
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap();
+    action(
+        &t2,
+        &id_settled,
+        "pin_thread",
+        "pin-wake-clear",
+        serde_json::json!({"reqId": "r-pin"}),
+    )
+    .await
+    .unwrap();
     assert_eq!(t2.host.serve_card(card(&t2, &id_settled)).woke_at, None);
-    t2.host
-        .command(
-            serde_json::from_value(serde_json::json!({
-                "type": "unpin_thread",
-                "reqId": "r-unpin",
-                "clientRequestId": "unpin-wake-clear",
-                "threadId": id_settled,
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap();
+    action(
+        &t2,
+        &id_settled,
+        "unpin_thread",
+        "unpin-wake-clear",
+        serde_json::json!({"reqId": "r-unpin"}),
+    )
+    .await
+    .unwrap();
     assert_eq!(t2.host.serve_card(card(&t2, &id_settled)).woke_at, None);
     t2.host.shutdown().await;
 }
@@ -3198,20 +2899,13 @@ async fn deleting_a_running_thread_stops_it_and_removes_its_card_everywhere() {
     // Nothing reaches a deleted thread any more.
     let refused = t
         .host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "r-after".into(),
-            client_request_id: "after-delete".into(),
-            thread_id: id.clone(),
-            text: "hello?".into(),
-            mode: goat2_contracts::InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &id,
+            "r-after",
+            "after-delete",
+            "hello?",
+            InputMode::Followup,
+        ))
         .await
         .unwrap_err();
     assert_eq!(refused.reason, "thread_not_found");
@@ -3275,20 +2969,13 @@ async fn a_command_racing_a_delete_is_refused_and_starts_nothing() {
                     .enable_all()
                     .build()
                     .unwrap();
-                let result = rt.block_on(host.command(ClientFrame::SendInput {
-                    machine: None,
-                    context_records: None,
-                    req_id: "r-race".into(),
-                    client_request_id: "race-input".into(),
-                    thread_id: target,
-                    text: "hello".into(),
-                    mode: goat2_contracts::InputMode::Followup,
-                    attachments: None,
-                    workspace_strategy: None,
-                    expected_pool_owner: None,
-                    model_override: None,
-                    quoted_message: None,
-                }));
+                let result = rt.block_on(host.command(send_input(
+                    &target,
+                    "r-race",
+                    "race-input",
+                    "hello",
+                    InputMode::Followup,
+                )));
                 let _ = tx.send(result);
             });
             let result = rx.recv_timeout(Duration::from_secs(3));
@@ -3329,20 +3016,13 @@ async fn a_failed_delete_hands_the_thread_to_a_fresh_actor() {
             let mut accepted = 0;
             for i in 0..40 {
                 let result = host
-                    .command(ClientFrame::SendInput {
-                        machine: None,
-                        context_records: None,
-                        req_id: format!("r-race-{i}"),
-                        client_request_id: format!("race-{i}"),
-                        thread_id: target.clone(),
-                        text: "hello".into(),
-                        mode: goat2_contracts::InputMode::Collect,
-                        attachments: None,
-                        workspace_strategy: None,
-                        expected_pool_owner: None,
-                        model_override: None,
-                        quoted_message: None,
-                    })
+                    .command(send_input(
+                        &target,
+                        &format!("r-race-{i}"),
+                        &format!("race-{i}"),
+                        "hello",
+                        InputMode::Collect,
+                    ))
                     .await;
                 match result {
                     Ok(_) => accepted += 1,
@@ -3370,20 +3050,13 @@ async fn a_failed_delete_hands_the_thread_to_a_fresh_actor() {
     );
     // The thread works through one fresh actor: a message is taken and its run starts.
     t.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "r-after".into(),
-            client_request_id: "after-failed-delete".into(),
-            thread_id: id.clone(),
-            text: "still here?".into(),
-            mode: goat2_contracts::InputMode::Collect,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &id,
+            "r-after",
+            "after-failed-delete",
+            "still here?",
+            InputMode::Collect,
+        ))
         .await
         .unwrap();
     // A later delete reaches that actor and succeeds.
@@ -3395,20 +3068,12 @@ async fn a_failed_delete_hands_the_thread_to_a_fresh_actor() {
 
 #[tokio::test]
 async fn the_delete_thread_frame_deletes_the_thread() {
-    // Lane C C5-4 delete_thread, answered by command_result.
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
     let id = start_thread(&t, "framed", None).await;
-    t.host
-        .command(frame("delete_thread", "del-1", &id, serde_json::json!({})))
-        .await
-        .unwrap();
+    public_delete(&t, "del-1", &id).await.unwrap();
     assert!(t.host.store().card(&id).is_none());
-    let again = t
-        .host
-        .command(frame("delete_thread", "del-2", &id, serde_json::json!({})))
-        .await
-        .unwrap_err();
+    let again = public_delete(&t, "del-2", &id).await.unwrap_err();
     assert_eq!(again.reason, "thread_not_found");
 }
 
@@ -3447,36 +3112,7 @@ async fn deleting_a_thread_never_spawns_hc_when_no_core_is_running() {
     .unwrap();
     host.start(&[]).await.unwrap();
 
-    let id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r-del".into(),
-            client_request_id: "del-no-hc".into(),
-            kind: ThreadKind::User,
-            title: Some("no-hc".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let id = launch(&host, "r-del", "del-no-hc", "no-hc", None, None).await;
 
     host.delete_thread(&id).await.unwrap();
     assert!(host.store().card(&id).is_none());
@@ -3492,9 +3128,7 @@ async fn delete_thread_frame_returns_receipt_and_restore_preserves_history() {
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
     let id = start_thread(&t, "undo-hist", Some("Please remember this history")).await;
-    eventually("running", || running(&t, &id)).await;
-    t.fake.finish_turn(&id, "Remembered assistant reply");
-    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+    finish_turn(&t, &id, "Remembered assistant reply").await;
 
     let before_lines = t.host.store().read_after(&id, 0).unwrap();
     assert!(
@@ -3512,16 +3146,7 @@ async fn delete_thread_frame_returns_receipt_and_restore_preserves_history() {
         "assistant message must exist before delete"
     );
 
-    let del_value = t
-        .host
-        .command(frame(
-            "delete_thread",
-            "del-undo-1",
-            &id,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
+    let del_value = public_delete(&t, "del-undo-1", &id).await.unwrap();
     assert!(t.host.store().card(&id).is_none());
     let receipt = del_value
         .delete_receipt
@@ -3531,39 +3156,16 @@ async fn delete_thread_frame_returns_receipt_and_restore_preserves_history() {
     assert!(receipt.restored_at.is_none());
 
     // Retrying delete_thread with the same clientRequestId replays the exact deleteReceipt.
-    let retry_value = t
-        .host
-        .command(frame(
-            "delete_thread",
-            "del-undo-1",
-            &id,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap();
+    let retry_value = public_delete(&t, "del-undo-1", &id).await.unwrap();
     assert_eq!(retry_value.delete_receipt.as_ref(), Some(&receipt));
 
-    // list_delete_receipts returns the active receipt.
-    let listed = t
-        .host
-        .command(ClientFrame::ListDeleteReceipts {
-            req_id: "r-list-1".into(),
-            client_request_id: "list-1".into(),
-        })
-        .await
-        .unwrap();
+    let listed = list_receipts(&t, "list-1").await;
     let receipts = listed.delete_receipts.expect("deleteReceipts present");
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].receipt_id, receipt.receipt_id);
 
     // Undo via restore_deleted_thread restores the thread and its full log history.
-    let restored = t
-        .host
-        .command(ClientFrame::RestoreDeletedThread {
-            req_id: "r-restore-1".into(),
-            client_request_id: "restore-1".into(),
-            receipt_id: receipt.receipt_id.clone(),
-        })
+    let restored = restore(&t, "r-restore-1", "restore-1", receipt.receipt_id.clone())
         .await
         .unwrap();
     assert_eq!(restored.thread_id.as_ref(), Some(&id));
@@ -3587,14 +3189,7 @@ async fn delete_thread_frame_returns_receipt_and_restore_preserves_history() {
     );
 
     // Restored receipt is no longer listed as active.
-    let listed_after = t
-        .host
-        .command(ClientFrame::ListDeleteReceipts {
-            req_id: "r-list-2".into(),
-            client_request_id: "list-2".into(),
-        })
-        .await
-        .unwrap();
+    let listed_after = list_receipts(&t, "list-2").await;
     assert!(
         listed_after
             .delete_receipts
@@ -3625,30 +3220,8 @@ async fn soft_delete_receipts_survive_reload_and_expired_receipts_are_not_listed
         })
         .await;
 
-        let r_keep = t
-            .host
-            .command(frame(
-                "delete_thread",
-                "del-keep",
-                &keep_id,
-                serde_json::json!({}),
-            ))
-            .await
-            .unwrap()
-            .delete_receipt
-            .unwrap();
-        let r_exp = t
-            .host
-            .command(frame(
-                "delete_thread",
-                "del-exp",
-                &expire_id,
-                serde_json::json!({}),
-            ))
-            .await
-            .unwrap()
-            .delete_receipt
-            .unwrap();
+        let r_keep = delete_receipt(&t, "del-keep", &keep_id).await;
+        let r_exp = delete_receipt(&t, "del-exp", &expire_id).await;
         t.host.shutdown().await;
         (keep_id, r_keep.receipt_id, r_exp.receipt_id)
     };
@@ -3662,40 +3235,19 @@ async fn soft_delete_receipts_survive_reload_and_expired_receipts_are_not_listed
     }
     goat2_host::thread_actions::write_delete_receipts(dir.path(), &stored).unwrap();
 
-    // Reopen a fresh host (simulating reload/restart).
     let t2 = open(dir.path(), 1, None).await;
-    let listed = t2
-        .host
-        .command(ClientFrame::ListDeleteReceipts {
-            req_id: "r-reload-list".into(),
-            client_request_id: "reload-list".into(),
-        })
-        .await
-        .unwrap()
-        .delete_receipts
-        .unwrap();
+    let listed = listed_receipts(&t2, "reload-list").await;
     assert_eq!(listed.len(), 1, "expired receipt must not be listed");
     assert_eq!(listed[0].receipt_id, keep_receipt_id);
 
     // Restoring the expired receipt fails closed.
-    let exp_err = t2
-        .host
-        .command(ClientFrame::RestoreDeletedThread {
-            req_id: "r-exp-restore".into(),
-            client_request_id: "exp-restore".into(),
-            receipt_id: expire_receipt_id,
-        })
+    let exp_err = restore(&t2, "r-exp-restore", "exp-restore", expire_receipt_id)
         .await
         .unwrap_err();
     assert_eq!(exp_err.reason, "invalid_request");
 
     // Restoring the surviving receipt after reload brings back card + message history.
-    t2.host
-        .command(ClientFrame::RestoreDeletedThread {
-            req_id: "r-keep-restore".into(),
-            client_request_id: "keep-restore".into(),
-            receipt_id: keep_receipt_id,
-        })
+    restore(&t2, "r-keep-restore", "keep-restore", keep_receipt_id)
         .await
         .unwrap();
     assert_eq!(t2.host.store().card(&keep_id).unwrap().title, "keep-me");
@@ -3711,28 +3263,11 @@ async fn purge_delete_receipt_command_permanently_removes_receipt_and_snapshot()
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
     let id = start_thread(&t, "purge-me", None).await;
-    let receipt = t
-        .host
-        .command(frame(
-            "delete_thread",
-            "del-purge",
-            &id,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap()
-        .delete_receipt
-        .unwrap();
+    let receipt = delete_receipt(&t, "del-purge", &id).await;
     let snapshot_dir = dir.path().join("deleted-threads").join(&receipt.receipt_id);
     assert!(snapshot_dir.is_dir());
 
-    let purged = t
-        .host
-        .command(ClientFrame::PurgeDeleteReceipt {
-            req_id: "r-purge".into(),
-            client_request_id: "purge-1".into(),
-            receipt_id: receipt.receipt_id.clone(),
-        })
+    let purged = purge(&t, "r-purge", "purge-1", receipt.receipt_id.clone())
         .await
         .unwrap();
     assert_eq!(
@@ -3747,25 +3282,10 @@ async fn purge_delete_receipt_command_permanently_removes_receipt_and_snapshot()
         "snapshot folder must be deleted on purge"
     );
 
-    let listed = t
-        .host
-        .command(ClientFrame::ListDeleteReceipts {
-            req_id: "r-list-after-purge".into(),
-            client_request_id: "list-after-purge".into(),
-        })
-        .await
-        .unwrap()
-        .delete_receipts
-        .unwrap();
+    let listed = listed_receipts(&t, "list-after-purge").await;
     assert!(listed.is_empty());
 
-    let err = t
-        .host
-        .command(ClientFrame::RestoreDeletedThread {
-            req_id: "r-restore-purged".into(),
-            client_request_id: "restore-purged".into(),
-            receipt_id: receipt.receipt_id,
-        })
+    let err = restore(&t, "r-restore-purged", "restore-purged", receipt.receipt_id)
         .await
         .unwrap_err();
     assert_eq!(err.reason, "invalid_request");
@@ -3848,36 +3368,7 @@ async fn peer_and_mcp_surfaces_refuse_soft_delete_recovery_commands() {
     server.abort();
 
     // 2. MCP agent surface refuses any soft-delete recovery path via goat_call.
-    let agent_thread = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r-mcp-caller".into(),
-            client_request_id: "mcp-caller".into(),
-            kind: ThreadKind::User,
-            title: Some("mcp-caller".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("hello".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let agent_thread = start_thread(&t, "mcp-caller", Some("hello")).await;
     let deadline = Instant::now() + Duration::from_secs(5);
     let token = loop {
         if let Some(tok) = fake.calls().into_iter().rev().find_map(|c| match c {
@@ -3974,27 +3465,10 @@ async fn restore_preserves_original_epoch_so_fork_inherited_history_stays_intact
         .thread_id
         .unwrap();
 
-    // Soft-delete the source thread, then Undo via restore_deleted_thread.
-    let receipt = t
-        .host
-        .command(frame(
-            "delete_thread",
-            "del-fork-src",
-            &source_id,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap()
-        .delete_receipt
-        .unwrap();
+    let receipt = delete_receipt(&t, "del-fork-src", &source_id).await;
     assert!(t.host.store().card(&source_id).is_none());
 
-    t.host
-        .command(ClientFrame::RestoreDeletedThread {
-            req_id: "r-restore-src".into(),
-            client_request_id: "restore-fork-src".into(),
-            receipt_id: receipt.receipt_id,
-        })
+    restore(&t, "r-restore-src", "restore-fork-src", receipt.receipt_id)
         .await
         .unwrap();
 
@@ -4063,22 +3537,9 @@ async fn purge_delete_receipt_fails_closed_when_snapshot_cannot_be_removed_and_s
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
     let id = start_thread(&t, "purge-fail", Some("Keep until removed")).await;
-    eventually("running", || running(&t, &id)).await;
-    t.fake.finish_turn(&id, "Done");
-    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+    finish_turn(&t, &id, "Done").await;
 
-    let receipt = t
-        .host
-        .command(frame(
-            "delete_thread",
-            "del-purge-fail",
-            &id,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap()
-        .delete_receipt
-        .unwrap();
+    let receipt = delete_receipt(&t, "del-purge-fail", &id).await;
     let snapshot_dir = dir.path().join("deleted-threads").join(&receipt.receipt_id);
     assert!(snapshot_dir.is_dir());
 
@@ -4087,14 +3548,13 @@ async fn purge_delete_receipt_fails_closed_when_snapshot_cannot_be_removed_and_s
     ro.set_mode(0o500);
     std::fs::set_permissions(&snapshot_dir, ro).unwrap();
 
-    let failed = t
-        .host
-        .command(ClientFrame::PurgeDeleteReceipt {
-            req_id: "r-purge-fail-1".into(),
-            client_request_id: "purge-fail-1".into(),
-            receipt_id: receipt.receipt_id.clone(),
-        })
-        .await;
+    let failed = purge(
+        &t,
+        "r-purge-fail-1",
+        "purge-fail-1",
+        receipt.receipt_id.clone(),
+    )
+    .await;
 
     // Restore write permission immediately so tempdir cleanup always succeeds.
     let mut rw = std::fs::metadata(&snapshot_dir).unwrap().permissions();
@@ -4106,16 +3566,7 @@ async fn purge_delete_receipt_fails_closed_when_snapshot_cannot_be_removed_and_s
         "purge_delete_receipt must fail closed when snapshot removal fails"
     );
     assert!(snapshot_dir.is_dir(), "snapshot must remain on disk");
-    let listed = t
-        .host
-        .command(ClientFrame::ListDeleteReceipts {
-            req_id: "r-list-retry".into(),
-            client_request_id: "list-retry".into(),
-        })
-        .await
-        .unwrap()
-        .delete_receipts
-        .unwrap();
+    let listed = listed_receipts(&t, "list-retry").await;
     assert_eq!(
         listed.len(),
         1,
@@ -4123,25 +3574,16 @@ async fn purge_delete_receipt_fails_closed_when_snapshot_cannot_be_removed_and_s
     );
 
     // Retrying after permissions are restored removes both snapshot and receipt cleanly.
-    t.host
-        .command(ClientFrame::PurgeDeleteReceipt {
-            req_id: "r-purge-retry-2".into(),
-            client_request_id: "purge-retry-2".into(),
-            receipt_id: receipt.receipt_id.clone(),
-        })
-        .await
-        .unwrap();
+    purge(
+        &t,
+        "r-purge-retry-2",
+        "purge-retry-2",
+        receipt.receipt_id.clone(),
+    )
+    .await
+    .unwrap();
     assert!(!snapshot_dir.exists());
-    let listed_after = t
-        .host
-        .command(ClientFrame::ListDeleteReceipts {
-            req_id: "r-list-after".into(),
-            client_request_id: "list-after".into(),
-        })
-        .await
-        .unwrap()
-        .delete_receipts
-        .unwrap();
+    let listed_after = listed_receipts(&t, "list-after").await;
     assert!(listed_after.is_empty());
     t.host.shutdown().await;
 }
@@ -4154,33 +3596,14 @@ async fn delete_undo_delete_purge_leaves_zero_snapshots_on_disk() {
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
     let id = start_thread(&t, "cycle-thr", Some("Sensitive conversation payload")).await;
-    eventually("running", || running(&t, &id)).await;
-    t.fake.finish_turn(&id, "Sensitive reply");
-    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+    finish_turn(&t, &id, "Sensitive reply").await;
 
-    // 1. Delete #1 -> receipt r1 with snap1 on disk.
-    let r1 = t
-        .host
-        .command(frame(
-            "delete_thread",
-            "del-cycle-1",
-            &id,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap()
-        .delete_receipt
-        .unwrap();
+    let r1 = delete_receipt(&t, "del-cycle-1", &id).await;
     let snap1 = dir.path().join("deleted-threads").join(&r1.receipt_id);
     assert!(snap1.is_dir(), "first delete snapshot should exist");
 
-    // 2. Undo (restore r1) -> thread live again AND consumed snapshot snap1 retired immediately.
-    t.host
-        .command(ClientFrame::RestoreDeletedThread {
-            req_id: "r-undo-1".into(),
-            client_request_id: "undo-cycle-1".into(),
-            receipt_id: r1.receipt_id.clone(),
-        })
+    // Undo (restore r1) -> thread live again AND consumed snapshot snap1 retired immediately.
+    restore(&t, "r-undo-1", "undo-cycle-1", r1.receipt_id.clone())
         .await
         .unwrap();
     assert_eq!(card(&t, &id).id, id);
@@ -4192,7 +3615,7 @@ async fn delete_undo_delete_purge_leaves_zero_snapshots_on_disk() {
         "Undo must retire the consumed snapshot immediately"
     );
 
-    // 3. Simulate a case where snap1 survived Undo (e.g. transient I/O error left snapshot_purged=false
+    // Simulate a case where snap1 survived Undo (e.g. transient I/O error left snapshot_purged=false
     //    and snap1 temporarily unremovable), then Delete #2 -> Delete permanently on r2:
     //    permanent delete must clean BOTH snap1 and snap2 (failing closed while snap1 cannot be deleted).
     std::fs::create_dir_all(&snap1).unwrap();
@@ -4208,30 +3631,18 @@ async fn delete_undo_delete_purge_leaves_zero_snapshots_on_disk() {
     ro.set_mode(0o500);
     std::fs::set_permissions(&snap1, ro).unwrap();
 
-    let r2 = t
-        .host
-        .command(frame(
-            "delete_thread",
-            "del-cycle-2",
-            &id,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap()
-        .delete_receipt
-        .unwrap();
+    let r2 = delete_receipt(&t, "del-cycle-2", &id).await;
     let snap2 = dir.path().join("deleted-threads").join(&r2.receipt_id);
     assert!(snap2.is_dir(), "second delete snapshot should exist");
 
     // While snap1 is unremovable: permanent delete of r2 must fail closed and leave snap2 intact.
-    let blocked = t
-        .host
-        .command(ClientFrame::PurgeDeleteReceipt {
-            req_id: "r-purge-blocked".into(),
-            client_request_id: "purge-cycle-blocked".into(),
-            receipt_id: r2.receipt_id.clone(),
-        })
-        .await;
+    let blocked = purge(
+        &t,
+        "r-purge-blocked",
+        "purge-cycle-blocked",
+        r2.receipt_id.clone(),
+    )
+    .await;
     let mut rw = std::fs::metadata(&snap1).unwrap().permissions();
     rw.set_mode(0o700);
     std::fs::set_permissions(&snap1, rw).unwrap();
@@ -4245,14 +3656,14 @@ async fn delete_undo_delete_purge_leaves_zero_snapshots_on_disk() {
     );
 
     // Once permissions allow removal, retry permanent delete of r2: zero copies remain on disk.
-    t.host
-        .command(ClientFrame::PurgeDeleteReceipt {
-            req_id: "r-purge-final".into(),
-            client_request_id: "purge-cycle-final".into(),
-            receipt_id: r2.receipt_id.clone(),
-        })
-        .await
-        .unwrap();
+    purge(
+        &t,
+        "r-purge-final",
+        "purge-cycle-final",
+        r2.receipt_id.clone(),
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         std::fs::symlink_metadata(&snap1),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound
@@ -4295,22 +3706,9 @@ async fn purge_and_expiry_fail_closed_when_ancestor_dir_is_inaccessible() {
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
     let id = start_thread(&t, "inaccessible-thr", Some("Hidden by chmod 000")).await;
-    eventually("running", || running(&t, &id)).await;
-    t.fake.finish_turn(&id, "Done");
-    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+    finish_turn(&t, &id, "Done").await;
 
-    let receipt = t
-        .host
-        .command(frame(
-            "delete_thread",
-            "del-inaccessible",
-            &id,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap()
-        .delete_receipt
-        .unwrap();
+    let receipt = delete_receipt(&t, "del-inaccessible", &id).await;
     let deleted_root = dir.path().join("deleted-threads");
     let snap = deleted_root.join(&receipt.receipt_id);
     assert!(snap.is_dir());
@@ -4323,14 +3721,7 @@ async fn purge_and_expiry_fail_closed_when_ancestor_dir_is_inaccessible() {
     no_access.set_mode(0o000);
     std::fs::set_permissions(&deleted_root, no_access).unwrap();
 
-    let purge_err = t
-        .host
-        .command(ClientFrame::PurgeDeleteReceipt {
-            req_id: "r-purge-000".into(),
-            client_request_id: "purge-000".into(),
-            receipt_id: receipt.receipt_id.clone(),
-        })
-        .await;
+    let purge_err = purge(&t, "r-purge-000", "purge-000", receipt.receipt_id.clone()).await;
     assert!(
         purge_err.is_err(),
         "purge must fail closed when ancestor dir is inaccessible (must not treat EACCES as NotFound)"
@@ -4365,16 +3756,7 @@ async fn purge_and_expiry_fail_closed_when_ancestor_dir_is_inaccessible() {
         "expired receipt with unremoved snapshot must remain persisted for retry"
     );
     // Active shelf listing must still hide expired receipts even when retained for cleanup retry.
-    let listed = t
-        .host
-        .command(ClientFrame::ListDeleteReceipts {
-            req_id: "r-list-expired-retained".into(),
-            client_request_id: "list-expired-retained".into(),
-        })
-        .await
-        .unwrap()
-        .delete_receipts
-        .unwrap();
+    let listed = listed_receipts(&t, "list-expired-retained").await;
     assert!(
         listed.is_empty(),
         "expired receipt retained for cleanup retry must not appear in active list"
@@ -4414,22 +3796,9 @@ async fn interrupted_restore_after_index_commit_reconciles_on_startup_and_retry(
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
     let id = start_thread(&t, "crash-after-index", Some("Crash window message")).await;
-    eventually("running", || running(&t, &id)).await;
-    t.fake.finish_turn(&id, "Crash window reply");
-    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+    finish_turn(&t, &id, "Crash window reply").await;
 
-    let receipt = t
-        .host
-        .command(frame(
-            "delete_thread",
-            "del-crash-window",
-            &id,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap()
-        .delete_receipt
-        .unwrap();
+    let receipt = delete_receipt(&t, "del-crash-window", &id).await;
     let snap = dir.path().join("deleted-threads").join(&receipt.receipt_id);
 
     // Perform a real restore so the thread is live in cards.sqlite, then simulate a crash
@@ -4507,9 +3876,7 @@ async fn interrupted_delete_reconciles_on_startup_and_purge_removes_duplicate_ac
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
     let id = start_thread(&t, "interrupted-del", Some("Keep or purge cleanly")).await;
-    eventually("running", || running(&t, &id)).await;
-    t.fake.finish_turn(&id, "Reply");
-    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+    finish_turn(&t, &id, "Reply").await;
 
     // Part A: Simulate a crash right after soft-delete persisted the receipt (delete_in_progress=true)
     // and before the live thread was removed from the store.
@@ -4567,18 +3934,7 @@ async fn interrupted_delete_reconciles_on_startup_and_purge_removes_duplicate_ac
     // Part B: Even if two active unrestored receipts exist for the same thread (e.g. from an
     // older ledger before delete_in_progress), Delete permanently on either removes BOTH
     // snapshots and BOTH receipts, leaving zero copies on disk.
-    let r2 = t2
-        .host
-        .command(frame(
-            "delete_thread",
-            "del-real",
-            &id,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap()
-        .delete_receipt
-        .unwrap();
+    let r2 = delete_receipt(&t2, "del-real", &id).await;
     let snap2 = dir.path().join("deleted-threads").join(&r2.receipt_id);
     let legacy_snap = dir.path().join("deleted-threads").join("del-legacy-dup");
     std::fs::create_dir_all(&legacy_snap).unwrap();
@@ -4590,12 +3946,7 @@ async fn interrupted_delete_reconciles_on_startup_and_purge_removes_duplicate_ac
     receipts.insert(0, dup);
     goat2_host::thread_actions::write_delete_receipts(dir.path(), &receipts).unwrap();
 
-    t2.host
-        .command(ClientFrame::PurgeDeleteReceipt {
-            req_id: "r-purge-dup".into(),
-            client_request_id: "purge-dup".into(),
-            receipt_id: r2.receipt_id.clone(),
-        })
+    purge(&t2, "r-purge-dup", "purge-dup", r2.receipt_id.clone())
         .await
         .unwrap();
     assert!(matches!(
@@ -4620,9 +3971,7 @@ async fn concurrent_list_during_in_progress_delete_preserves_snapshot_and_undo()
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
     let id = start_thread(&t, "concurrent-list-del", Some("Concurrent Race Payload")).await;
-    eventually("running", || running(&t, &id)).await;
-    t.fake.finish_turn(&id, "Concurrent Race Reply");
-    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+    finish_turn(&t, &id, "Concurrent Race Reply").await;
 
     let reached = Arc::new(tokio::sync::Barrier::new(2));
     let release = Arc::new(tokio::sync::Barrier::new(2));
@@ -4687,47 +4036,25 @@ async fn concurrent_list_during_in_progress_delete_preserves_snapshot_and_undo()
     assert!(t.host.store().card(&id).is_none());
     assert!(in_flight_snap.is_dir());
 
-    let listed_after_delete = t
-        .host
-        .command(ClientFrame::ListDeleteReceipts {
-            req_id: "r-list-after-del".into(),
-            client_request_id: "list-after-del".into(),
-        })
-        .await
-        .unwrap()
-        .delete_receipts
-        .unwrap();
+    let listed_after_delete = listed_receipts(&t, "list-after-del").await;
     assert_eq!(listed_after_delete.len(), 1);
     assert_eq!(listed_after_delete[0].receipt_id, receipt.receipt_id);
 
-    // Undo restores the thread cleanly with intact history.
-    let restored = t
-        .host
-        .command(ClientFrame::RestoreDeletedThread {
-            req_id: "r-undo-after-race".into(),
-            client_request_id: "undo-after-race".into(),
-            receipt_id: receipt.receipt_id.clone(),
-        })
-        .await
-        .unwrap();
+    let restored = restore(
+        &t,
+        "r-undo-after-race",
+        "undo-after-race",
+        receipt.receipt_id.clone(),
+    )
+    .await
+    .unwrap();
     assert_eq!(restored.thread_id, Some(id.clone()));
     assert_eq!(card(&t, &id).id, id);
 
     // Also verify that if a delete's finalization write transiently failed (leaving
     // `delete_in_progress = true` on disk after the live thread is gone and the active guard
     // has dropped), the very next ListDeleteReceipts reconciles it without requiring a restart.
-    let r_after = t
-        .host
-        .command(frame(
-            "delete_thread",
-            "del-transient-finalize-fail",
-            &id,
-            serde_json::json!({}),
-        ))
-        .await
-        .unwrap()
-        .delete_receipt
-        .unwrap();
+    let r_after = delete_receipt(&t, "del-transient-finalize-fail", &id).await;
     let mut persisted = goat2_host::thread_actions::read_delete_receipts(dir.path()).unwrap();
     for item in &mut persisted {
         if item.receipt_id == r_after.receipt_id {
@@ -4736,16 +4063,7 @@ async fn concurrent_list_during_in_progress_delete_preserves_snapshot_and_undo()
     }
     goat2_host::thread_actions::write_delete_receipts(dir.path(), &persisted).unwrap();
 
-    let listed_reconciled = t
-        .host
-        .command(ClientFrame::ListDeleteReceipts {
-            req_id: "r-list-reconcile-finalize".into(),
-            client_request_id: "list-reconcile-finalize".into(),
-        })
-        .await
-        .unwrap()
-        .delete_receipts
-        .unwrap();
+    let listed_reconciled = listed_receipts(&t, "list-reconcile-finalize").await;
     assert_eq!(
         listed_reconciled.len(),
         1,

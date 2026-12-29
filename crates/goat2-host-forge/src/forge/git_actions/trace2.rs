@@ -1,9 +1,6 @@
-//! Git `GIT_TRACE2_EVENT` monitor for live hook start/finish detection during commit & push.
-//!
-//! Ported from GOAT 1 `apps/server/src/vcs/gitTrace2Monitor.ts:45-212` @ `9a305e95e5b`.
-//! All trace2 reads and event deliveries are serialized under one `Mutex<Trace2State>` (matching
-//! v1's `deltaMutex` semaphore) with an explicit `finished` flag so background polling,
-//! synchronous stream flushes, and finalization can never reorder events or emit after completion.
+//! Live commit and push hooks via `GIT_TRACE2_EVENT` (GOAT 1
+//! `apps/server/src/vcs/gitTrace2Monitor.ts:45-212` @ `9a305e95e5b`). One mutex serializes reads,
+//! delivery and finalization. The finished flag prevents late events.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -97,9 +94,8 @@ impl Trace2HookMonitor {
         )
     }
 
-    /// Atomically drains newly appended trace2 lines and emits one `HookOutput` line under the
-    /// same serialized state lock, so `hook_started` always precedes output and never races
-    /// background polling or `finish()`.
+    /// Drain trace2 and emit output under one lock so hook start precedes output even during
+    /// polling or finalization.
     pub(super) fn emit_output_line(&self, stream: GitActionProgressStream, text: String) {
         let Ok(mut guard) = self.state.lock() else {
             return;
@@ -116,9 +112,8 @@ impl Trace2HookMonitor {
         });
     }
 
-    /// Stops polling, flushes remaining lines (including any trailing line without `\n`), closes
-    /// any hooks that exited without a `child_exit` record (v1 `GitManager.ts:1921-1929`), and
-    /// marks the monitor finished so no further event can ever be emitted.
+    /// Stop polling, drain even unterminated lines and close hooks missing `child_exit` before
+    /// sealing the stream (v1 `GitManager.ts:1921-1929`).
     pub(super) fn finish(self, command_succeeded: bool) {
         self.poll_task.abort();
         let Ok(mut guard) = self.state.lock() else {
@@ -161,12 +156,8 @@ impl Drop for Trace2HookMonitor {
     }
 }
 
-/// Runs `git` with live `GIT_TRACE2_EVENT` hook tracking whenever an
-/// [`progress::ACTIVE_GIT_ACTION_PROGRESS`] sink is scoped on the current task.
-///
-/// When `stream_output` is true (local commit/checkout hooks), redacted stdout/stderr lines are
-/// also streamed as `HookOutput`. When false (e.g., `git push`), only trace2 hook start/finish
-/// events are emitted so remote server text and remote URLs are never forwarded.
+/// Track hook boundaries with [`progress::ACTIVE_GIT_ACTION_PROGRESS`]. Stream redacted output
+/// only for local hooks. Disable `stream_output` on push to keep remote text and URLs private.
 pub(super) async fn run_git_with_hook_progress<S: AsRef<str>>(
     git: &Git,
     operation: &'static str,

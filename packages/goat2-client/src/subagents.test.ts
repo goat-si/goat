@@ -7,6 +7,8 @@ import {
   classifyChildCompletionWake,
   combineWakeOutcomes,
   driverNamedByInstance,
+  driverNamedByModel,
+  resolveFallbackProviderDriver,
   formatCoalescedWakeSummary,
   isNewerSubagentRecord,
   isTerminalSubagentStatus,
@@ -481,5 +483,105 @@ describe("child draft fold, timing reconciliation, and native merge", () => {
     // Existing Claude local instances still resolve to claudeAgent.
     expect(driverNamedByInstance("claude")).toBe("claudeAgent");
     expect(driverNamedByInstance("claude-work")).toBe("claudeAgent");
+  });
+
+  it("normalizes remote numbered provider accounts (antigravity-3, codex-2, digit suffixes) and infers from model names", () => {
+    expect(driverNamedByInstance("antigravity-2")).toBe("antigravity");
+    expect(driverNamedByInstance("antigravity-3")).toBe("antigravity");
+    expect(driverNamedByInstance("antigravity_3")).toBe("antigravity");
+    expect(driverNamedByInstance("antigravity3")).toBe("antigravity");
+    expect(driverNamedByInstance("codex-2")).toBe("codex");
+    expect(driverNamedByInstance("codex2")).toBe("codex");
+    expect(driverNamedByInstance("claude-2")).toBe("claudeAgent");
+    expect(driverNamedByInstance("claude-agent-2")).toBe("claudeAgent");
+    expect(driverNamedByInstance("claudeAgent2")).toBe("claudeAgent");
+    expect(driverNamedByInstance("grok-2")).toBe("grok");
+    expect(driverNamedByInstance("opencode-2")).toBe("opencode");
+    expect(driverNamedByInstance("aside-2")).toBe("aside");
+    expect(driverNamedByInstance("codexx")).toBeNull();
+
+    expect(driverNamedByModel("gemini-4-neon")).toBe("antigravity");
+    expect(driverNamedByModel("gemini-4-carbon")).toBe("antigravity");
+    expect(driverNamedByModel("ag/claude-opus-5-5")).toBe("antigravity");
+    expect(driverNamedByModel("claude-opus-5-5")).toBe("claudeAgent");
+    expect(driverNamedByModel("anthropic/claude-sonnet-4-6")).toBe("claudeAgent");
+    expect(driverNamedByModel("gpt-6.1-sol")).toBe("codex");
+    expect(driverNamedByModel("openai/o3-mini")).toBe("codex");
+    expect(driverNamedByModel("grok-4")).toBe("grok");
+    expect(driverNamedByModel("custom-local-model")).toBeNull();
+
+    expect(
+      resolveFallbackProviderDriver({
+        driver: "antigravity",
+        providerInstanceId: "work",
+        model: "gpt-6.1-sol",
+      }),
+    ).toBe("antigravity");
+    expect(
+      resolveFallbackProviderDriver({
+        driver: { acpRegistry: { agentId: "kimi" } },
+        providerInstanceId: "work",
+      }),
+    ).toBe("acpRegistry");
+    expect(
+      resolveFallbackProviderDriver({
+        providerInstanceId: "antigravity-3",
+        model: "gemini-4-neon",
+      }),
+    ).toBe("antigravity");
+    expect(
+      resolveFallbackProviderDriver({
+        providerInstanceId: "work-remote",
+        model: "gemini-4-neon",
+      }),
+    ).toBe("antigravity");
+    expect(
+      resolveFallbackProviderDriver({
+        providerInstanceId: "work-remote",
+        providerName: "Claude",
+      }),
+    ).toBe("claudeAgent");
+    expect(
+      resolveFallbackProviderDriver({
+        providerInstanceId: "work-remote",
+        providerName: "Antigravity 3",
+      }),
+    ).toBe("antigravity");
+    expect(
+      resolveFallbackProviderDriver({
+        providerInstanceId: "work-remote",
+        providerName: "Claude Cloud",
+      }),
+    ).toBe("claudeCloud");
+    expect(
+      resolveFallbackProviderDriver({
+        providerInstanceId: "work-remote",
+        providerName: "Devin Cloud",
+      }),
+    ).toBe("devinCloud");
+    expect(
+      resolveFallbackProviderDriver({
+        providerInstanceId: "work-remote",
+        providerName: "Muse Code",
+      }),
+    ).toBe("muse");
+    expect(
+      resolveFallbackProviderDriver({
+        providerInstanceId: "cursor-2",
+        model: "claude-opus-5-5",
+      }),
+    ).toBeNull();
+    expect(
+      resolveFallbackProviderDriver({
+        providerInstanceId: "gemini-cli-2",
+        model: "gemini-4-neon",
+      }),
+    ).toBeNull();
+    expect(
+      resolveFallbackProviderDriver({
+        providerInstanceId: "work-remote",
+        model: "unknown-model",
+      }),
+    ).toBeNull();
   });
 });

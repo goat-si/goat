@@ -1,6 +1,4 @@
-// Race-free permission polling controller for Settings > Computer use.
-// Separates initial / explicit manual checks (which toggle the "Checking…" busy state)
-// from silent 1500ms background polls so the "Check again" button never flickers.
+// Only initial and manual checks set busy so background polls never make “Check again” flicker.
 import { readComputerUsePermissions, type ComputerUsePermissions } from "../host/computerUsePermissions.ts";
 import type { CommandBody, CommandResult } from "../host/wire.ts";
 import { watchVisiblePermissions } from "./PermissionsPage.tsx";

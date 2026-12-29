@@ -1,8 +1,4 @@
-//! Suspension-tracked external read-only SQLite connections (used by `legacy_import` staging).
-//!
-//! Ensures legacy database readers are admitted under the sibling engine lifecycle, counted in
-//! `open_connection_count()`, interrupted on `quiesce_and_close` expiration, and fully closed
-//! before `quiesce_and_close` reports `Closed` (`open_connections_after == 0`).
+//! Count legacy readers until close so a successful drain leaves no open SQLite handles.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -19,10 +15,7 @@ use crate::kv::engine::{ReadSlot, Shared, lock};
 use crate::kv::quiesce::admit;
 use crate::kv::writer::SiblingCounters;
 
-/// RAII admission guard for an external read operation (e.g., legacy DB/file staging).
-///
-/// While held, `quiesce_and_close` will wait for this guard to drop and will flip `cancelled`
-/// (and interrupt any tracked SQLite connections) once the drain deadline expires.
+/// Drains wait for this guard. At expiry they cancel the operation and interrupt its readers.
 pub(crate) struct ExternalOpGuard {
     shared: Arc<Shared>,
     op_id: u64,
@@ -51,13 +44,8 @@ impl ExternalOpGuard {
         Ok(())
     }
 
-    /// Opens an external SQLite database strictly read-only, counted in `open_connection_count()`
-    /// and interruptible by `quiesce_and_close`.
-    ///
-    /// When no non-empty `-wal` sidecar exists beside `path`, opens with SQLite URI
-    /// `mode=ro&immutable=1` so clean WAL-mode legacy databases never acquire new `-wal`/`-shm`
-    /// sidecar files on disk. When a non-empty `-wal` exists, opens normal `SQLITE_OPEN_READ_ONLY`
-    /// so committed WAL frames are read accurately.
+    /// Open read-only. Use immutable mode only for an absent or empty WAL to avoid creating
+    /// sidecars. Otherwise SQLite must read committed WAL frames.
     pub(crate) fn open_readonly_sqlite(
         &self,
         path: &Path,
@@ -108,7 +96,6 @@ impl Drop for ExternalOpGuard {
     }
 }
 
-/// A counted, interruptible read-only connection to an external legacy SQLite database.
 pub(crate) struct TrackedExternalConn {
     conn: Option<Connection>,
     shared: Arc<Shared>,
@@ -180,10 +167,8 @@ fn encode_sqlite_file_uri(path: &Path) -> Option<String> {
     Some(out)
 }
 
-/// Validates `path` is a regular (non-symlink, single-link) file, canonicalizes its real
-/// filesystem identity (resolving any parent directory symlinks so `-wal` lookup uses the exact
-/// backing file), and opens strictly read-only (`immutable=1` only when `-wal` is confirmed absent
-/// or 0 bytes).
+/// Require a regular, single-link file without symlinks at the leaf. Resolve parent
+/// symlinks before checking the WAL beside the real file.
 pub(crate) fn open_readonly_preserving_sidecars(path: &Path) -> Result<Connection, CacheError> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.file_type().is_file() {

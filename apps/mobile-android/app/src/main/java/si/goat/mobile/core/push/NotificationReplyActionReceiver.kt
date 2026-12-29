@@ -25,6 +25,8 @@ import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.rpc.awaitLiveCoreClient
 import si.goat.mobile.features.inbox.InboxQueueClient
 import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.core.auth.NotificationPrivacyMode
@@ -175,24 +177,39 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         val scopedThreadId = HostScopedThreadId.format(envId, rawThreadId)
 
         val work: suspend () -> Unit = {
+            var activeClient: GoatCoreClient = client
             val result = withTimeoutOrNull(DISPATCH_TIMEOUT_MS) {
                 runCatching {
-                    dispatchAction(
-                        client = client,
-                        action = action,
-                        envId = envId,
-                        rawThreadId = rawThreadId,
-                        scopedThreadId = scopedThreadId,
-                        requestId = requestId,
-                        replyText = replyText,
-                    )
+                    val live = client.awaitLiveCoreClient()
+                    val resolved = if (client is CutoverGatedGoatCoreClient) {
+                        live ?: client.awaitResolvedClient()
+                            ?: return@withTimeoutOrNull CoreActionResult.Unavailable("Could not send response.")
+                    } else {
+                        client
+                    }
+                    activeClient = resolved
+                    if (!takesAnswer(resolved, action, envId, threadId, requestId, requestKind, alertKind)) {
+                        return@withTimeoutOrNull CoreActionResult.Rejected("Answer in app.")
+                    }
+                    val answer = suspend {
+                        dispatchAction(
+                            client = resolved,
+                            action = action,
+                            envId = envId,
+                            rawThreadId = rawThreadId,
+                            scopedThreadId = scopedThreadId,
+                            requestId = requestId,
+                            replyText = replyText,
+                        )
+                    }
+                    live?.withConnectionForAnswer(envId, CONNECT_TIMEOUT_MS, answer) ?: answer()
                 }.getOrElse { CoreActionResult.Unavailable("Could not send response.") }
             }
             if (result == CoreActionResult.Accepted || result is CoreActionResult.QueuedOffline) {
                 cancelHandledNotification(context, notificationTag, notificationId, event)
                 val affectsNeedsYouBadge = alertKind == "needs_you" || requestId != null
                 if (affectsNeedsYouBadge) {
-                    val liveCount = client.workspace.value.needsYouCount
+                    val liveCount = activeClient.workspace.value.needsYouCount
                     val currentStored = NotificationBadgeSynchronizer.currentCount(context)
                     if (liveCount in 0 until currentStored) {
                         NotificationBadgeSynchronizer.sync(context, liveCount)
@@ -245,8 +262,9 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
             val req = requestId ?: return CoreActionResult.Rejected("Missing requestId.")
             val inboxClient = client as? InboxQueueClient
             if (inboxClient != null) {
+                val listedItemId = listedNotificationRequest(client, envId, req)?.id ?: req
                 inboxClient.respondInboxApproval(
-                    InboxRequestRef(itemId = req, requestId = req, threadId = rawThreadId, environmentId = envId, machineId = envId),
+                    InboxRequestRef(itemId = listedItemId, requestId = req, threadId = rawThreadId, environmentId = envId, machineId = envId),
                     if (approve) "accept" else "decline",
                 )
             } else {
@@ -368,6 +386,8 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
 
         private const val MAX_DIRECT_REPLY_CHARS: Int = 16_384
         private const val DISPATCH_TIMEOUT_MS: Long = 10_000L
+        /** The part of it for a connection that is not open: the app closes it in the background (BackgroundSocketClose). */
+        private const val CONNECT_TIMEOUT_MS: Long = 7_000L
 
         private val SUPPORTED_ACTIONS: Set<String> = setOf(
             ACTION_DIRECT_REPLY,

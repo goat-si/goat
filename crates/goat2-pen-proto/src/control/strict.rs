@@ -1,7 +1,5 @@
-//! Strict decoding with exact, case-sensitive member names (pen/internal/strictjson/strictjson.go), over [Value].
-//!
-//! The crate's strictjson module (lane P1-B) holds the signed-record decoder; this one serves the control ops,
-//! which mix strictjson with encoding/json on the same line.
+//! Strict control fields (`pen/internal/strictjson/strictjson.go`) share a [Value] with
+//! ordinary `encoding/json` fields. Signed records use `crate::strictjson`.
 
 use super::godecode::{GoStruct, decode_struct};
 use super::gojson::{Error, Value, field_matches};
@@ -39,8 +37,7 @@ pub fn unmarshal<T: GoStruct>(dst: &mut T, value: &Value) -> Result<(), Error> {
     decode_struct(dst, value)
 }
 
-/// strictjson.UnmarshalNested: unknown names are ignored, but a duplicate, or a name that differs from a known one
-/// only by case, is refused.
+/// `strictjson.UnmarshalNested` ignores unknown names but rejects duplicates and case variants of known names.
 pub fn unmarshal_nested<T: GoStruct>(dst: &mut T, value: &Value) -> Result<(), Error> {
     for (name, _) in keys(value)? {
         if !T::FIELDS.contains(&name.as_str())

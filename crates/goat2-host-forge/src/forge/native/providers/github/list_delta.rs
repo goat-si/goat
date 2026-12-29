@@ -1,19 +1,9 @@
-//! Repeated pull request lists: read again only what changed.
-//!
-//! GitHub bills at least one GraphQL point per query, and a full list of 50 rows costs four. So:
-//!
-//! 1. The first read of a page is the recorded helper query. Its rows are kept.
-//! 2. An ordinary repeat within [UNCHANGED_WINDOW_MS] asks REST for the repository's newest pull
-//!    request activity. When that lies [INDEX_LAG_MS] before the page was read, nothing in the
-//!    repository changed since and the page is served again for no points.
-//! 3. Any other repeat, and every refresh, sends one light index query. A row is kept when its
-//!    `updatedAt` is the one it was read with. The others are read again by id.
-//!
-//! `updatedAt` does not move when checks finish or a base branch makes a pull request conflict. The
-//! index names those values itself, so only step 2 can show them late, by its few seconds.
-//!
-//! Additions and deletions are fixed by the head and base commits. They are kept by those ids, so a
-//! comment or a label does not make GitHub compute the diff again.
+//! A full 50-row GitHub query costs four GraphQL points. Cache the first page read. Within
+//! [UNCHANGED_WINDOW_MS], reuse it for zero points if REST shows the newest PR activity predates
+//! the read by at least [INDEX_LAG_MS]. Otherwise, including explicit refreshes, query the index
+//! and refetch changed rows by ID. The index refreshes checks and conflicts independently of
+//! `updatedAt`, so only the REST shortcut can briefly lag. Cache diff counts by head and base
+//! commit IDs across comment and label changes.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
@@ -27,11 +17,9 @@ use super::rows::{self, Page};
 const INDEX: &str = include_str!("list_index.graphql");
 const ROWS: &str = include_str!("list_rows_by_id.graphql");
 
-/// How long a page may be served on the proof of step 2. Clients that do not mark a pressed
-/// Refresh get this answer too, so it stays short.
+/// Keep REST reuse brief because some clients send refreshes as ordinary reads.
 const UNCHANGED_WINDOW_MS: u64 = 5_000;
-/// A page, each row in it and its line counts are read in full again after this long. It bounds what no
-/// `updatedAt` reveals, such as a renamed user.
+/// Limit the age of rows and counts even for changes invisible to `updatedAt`, like renames.
 const MAX_AGE_MS: u64 = 10 * 60_000;
 /// The search index may show a change this much later than the pull request itself.
 const INDEX_LAG_MS: u64 = 60_000;
@@ -111,8 +99,7 @@ struct StatsKey {
     base: String,
 }
 
-/// When something was read: this machine's clock for its age, and GitHub's for comparing with
-/// `updatedAt` (absent until GitHub named its time).
+/// Use local time for age and GitHub time, when known, to compare with `updatedAt`.
 #[derive(Clone, Copy)]
 struct ReadAt {
     local: u64,
@@ -217,12 +204,11 @@ impl ListCache {
     }
 }
 
-/// One answered list search.
 pub(super) struct Listing {
     pub page: Page,
     /// Every row was read in full by the recorded query.
     pub full: bool,
-    /// Set when the rows were served without reading them now: when they were read.
+    /// Original read time when serving a cached page.
     pub served_from: Option<u64>,
 }
 
@@ -299,8 +285,7 @@ pub(super) async fn search(
     })
 }
 
-/// Whether the repository's newest pull request activity lies safely before `read`. Only a proof
-/// counts: a failed or unclear answer is "no", and the index query reports real errors.
+/// Only trust conclusive REST evidence. Propagate fence errors and defer others to the index.
 async fn unchanged(cx: &Ctx, repository: &str, read: ReadAt) -> Result<bool, GhError> {
     let Some(read) = read.github else {
         return Ok(false);
@@ -355,8 +340,7 @@ async fn delta(
         })
     };
 
-    // Each index entry is a kept row or an id to read. Entries without either are not readable
-    // pull requests, and the full query leaves those out as well.
+    // Like the full query, skip entries with neither a reusable row nor a readable ID.
     let mut slots: Vec<Result<Row, String>> = Vec::new();
     let mut stats_known = true;
     for entry in &index.rows {

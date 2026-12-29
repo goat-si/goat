@@ -1,12 +1,6 @@
-//! Where a path on a Windows computer really leads, found out without contacting another computer.
-//!
-//! The first look at a network share signs in to its server with the user's NTLM credentials. So nothing here opens a
-//! path as a whole, which would follow every link in it. The walk looks at one name at a time, does not follow it, and
-//! reads where a link leads as text. What leads to another computer is refused before anything looks there, and so is
-//! everything that cannot be read or understood.
-//!
-//! The walk asks a [Disk], so its decisions are the same on every system and are tested on all of them. The real one is
-//! in "windows_links/system.rs".
+//! Looking up a share can send NTLM credentials. Read each link as text without following it,
+//! rejecting remote or uncertain targets before lookup. [Disk] abstracts local operations
+//! implemented in `windows_links/system.rs`.
 
 use std::collections::VecDeque;
 use std::io;
@@ -28,8 +22,7 @@ const SYMLINK_IS_RELATIVE: u32 = 1;
 const DRIVE_REMOTE: u32 = 4;
 /// Removable, fixed, CD and RAM disks.
 const LOCAL_DRIVES: [u32; 4] = [2, 3, 5, 6];
-/// What Windows answers when nothing is under a name in a folder that was looked at: no such file, no such folder, and a
-/// name that no file can have. Not Rust's "NotFound", which holds errors of the network and of drives as well.
+/// Only local missing or invalid names count. Rust `NotFound` includes network and drive errors.
 const NOTHING_THERE: [u32; 3] = [2, 3, 123];
 /// The same for the name of a drive: no such file.
 const NO_SUCH_DEVICE: i32 = 2;
@@ -89,16 +82,14 @@ pub(crate) enum Entry {
     Link(Vec<u8>),
 }
 
-/// What the walk asks the system. No call may follow a link in the last name of its path. Those before it were looked
-/// at already.
+/// Never follow the final component. Earlier components have already been checked.
 pub(crate) trait Disk {
     /// What the name of a drive ("C:") or volume ("Volume{...}") stands for, such as "\Device\HarddiskVolume3".
     fn device(&self, name: &str) -> io::Result<String>;
     /// What GetDriveTypeW answers for a root.
     fn drive_type(&self, root: &str) -> u32;
     fn look(&self, path: &str) -> io::Result<Entry>;
-    /// The name the system has for what is open at "path", such as "\Device\HarddiskVolume3\work". None when it cannot be
-    /// opened.
+    /// Return the native device path, or `None` if the file cannot be opened.
     fn device_path(&self, path: &str) -> io::Result<Option<String>>;
     /// Whether the root of a drive is locked or closed to this user.
     fn is_unavailable(&self, root: &str) -> bool;
@@ -162,8 +153,7 @@ impl Place {
     }
 }
 
-/// Whether every program reads this name in the same way. Behind "\\?\" Windows takes it as it is, elsewhere it drops
-/// dots and blanks at the end.
+/// Extended paths preserve trailing dots and spaces that ordinary Windows paths drop.
 fn is_clear(name: &str) -> bool {
     !name.ends_with(['.', ' ']) && !name.contains(['/', '\0'])
 }
@@ -189,8 +179,7 @@ fn strip_device(path: &str) -> Option<&str> {
     start.eq_ignore_ascii_case(r"\Device\").then(|| &path[8..])
 }
 
-/// Read the data of a reparse point that stands for another name. The name for programs in it is taken, and the one for
-/// people, which can say something else, is not.
+/// Use the reparse substitute name because the display name may differ.
 pub(crate) fn read_link(data: &[u8]) -> Result<Target, Refusal> {
     let unreadable = Refusal::Unclear(LINK_UNREADABLE);
     let short = |at: usize| -> Result<usize, Refusal> {
@@ -412,8 +401,7 @@ impl<D: Disk> Walk<'_, D> {
         Ok(None)
     }
 
-    /// Ask the system under which name it has the deepest of the first "there" names that this user can open. This finds
-    /// what no link shows, such as a drive that a filter moved elsewhere.
+    /// Check the deepest accessible prefix for redirects invisible to the link walk.
     fn confirm(&self, there: usize, end: Leads) -> Result<Leads, Refusal> {
         for depth in (0..=there).rev() {
             let path = Place {

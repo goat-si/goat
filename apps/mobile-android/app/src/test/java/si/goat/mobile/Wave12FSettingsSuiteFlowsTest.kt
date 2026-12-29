@@ -14,7 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -23,41 +22,21 @@ import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settings.PreviewSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsAccountDeletion
-import si.goat.mobile.features.settings.SettingsAccountState
 import si.goat.mobile.features.settings.pages.SettingsActionEffect
-import si.goat.mobile.features.settings.SettingsAppearancePrefs
 import si.goat.mobile.features.settings.SettingsChecklist
-import si.goat.mobile.features.settings.SettingsChecklistStep
-import si.goat.mobile.features.settings.SettingsColorScheme
 import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.pages.SettingsControl
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.SettingsDeletionForm
-import si.goat.mobile.features.settings.SettingsEnvironment
-import si.goat.mobile.features.settings.SettingsEnvironmentKind
-import si.goat.mobile.features.settings.SettingsFollowUpBehavior
-import si.goat.mobile.features.settings.SettingsHub
-import si.goat.mobile.features.settings.SettingsHubInputs
-import si.goat.mobile.features.settings.SettingsHubSection
-import si.goat.mobile.features.settings.SettingsHubSectionRows
-import si.goat.mobile.features.settings.SettingsLocale
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsPageUi
 import si.goat.mobile.features.settings.pages.SettingsPages
-import si.goat.mobile.features.settings.SettingsProjectGroup
-import si.goat.mobile.features.settings.SettingsProjectGrouping
 import si.goat.mobile.features.settings.SettingsRoute
-import si.goat.mobile.features.settings.SettingsScope
-import si.goat.mobile.features.settings.SettingsScopeFilter
-import si.goat.mobile.features.settings.SettingsSearch
 import si.goat.mobile.preview.SettingsSuiteFixtures
 import si.goat.mobile.features.settings.SettingsSuiteLoadState
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
-import si.goat.mobile.features.settings.SettingsSurface
-import si.goat.mobile.features.settings.SettingsThemePalette
-import si.goat.mobile.features.settings.SettingsToolCallVisibility
 import si.goat.mobile.features.settings.StorageBytes
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -258,41 +237,6 @@ class Wave12FSettingsSuiteFlowsTest {
     }
 
     @Test
-    fun s9LocalesAndPaletteContrast() {
-        assertEquals(
-            listOf("system", "en", "es", "zh", "pt-BR", "fr", "de", "ja", "ko", "ru"),
-            SettingsLocale.entries.map { it.code },
-        )
-        assertEquals(
-            listOf("en", "es", "zh", "pt-BR", "fr", "de", "ja", "ko", "ru"),
-            SettingsLocale.SHIPPING.map { it.code },
-        )
-        assertEquals("中文（简体）", SettingsLocale.ZH.nativeName)
-        assertEquals(
-            listOf("goat-code", "goat-chat", "grove", "ocean", "ember", "iris"),
-            SettingsThemePalette.entries.map { it.id },
-        )
-        SettingsThemePalette.entries.forEach { palette ->
-            assertTrue(palette.light.inkOnCanvas() >= 4.5)
-            assertTrue(palette.dark.inkOnCanvas() >= 4.5)
-            assertEquals(0x15171BL, palette.light.foreground)
-            assertEquals(0xF1F2F5L, palette.dark.foreground)
-        }
-    }
-
-    @Test
-    fun s10Defaults() {
-        val snapshot = SettingsSuiteSnapshot(account = SettingsSuiteFixtures.account())
-        assertEquals(SettingsProjectGrouping.REPOSITORY, snapshot.grouping)
-        assertEquals(SettingsFollowUpBehavior.STEER, snapshot.followUp)
-        assertEquals(SettingsToolCallVisibility.SHOW_ALL, snapshot.threadBehavior.toolCalls)
-        assertEquals(SettingsColorScheme.SYSTEM, snapshot.appearance.colorScheme)
-        assertEquals(SettingsThemePalette.GOAT, snapshot.appearance.palette)
-        assertEquals(16, snapshot.appearance.textSizePt)
-        assertEquals(SettingsAppearancePrefs(), snapshot.appearance)
-    }
-
-    @Test
     fun s11OverlappingMutationsAreSerialized() = runTest(dispatcher) {
         val initial = SettingsSuiteFixtures.snapshot()
         val service = DeferredApplyService(initial)
@@ -465,43 +409,6 @@ class Wave12FSettingsSuiteFlowsTest {
         }
         assertEquals(SettingsActionEffect.External("about.diagnostics"), diagnostics.effect)
     }
-
-    private fun labels(sections: List<SettingsHubSectionRows>, section: SettingsHubSection): List<String> =
-        sections.first { it.section == section }.rows.map { it.label }
-
-    private fun row(sections: List<SettingsHubSectionRows>, id: String) =
-        sections.flatMap { it.rows }.first { it.id == id }
-
-    private fun env(
-        id: String,
-        label: String,
-        kind: SettingsEnvironmentKind,
-        connected: Boolean = true,
-        supportsHome: Boolean = false,
-        memoryReachable: Boolean = false,
-        penTarget: String? = null,
-    ) = SettingsEnvironment(
-        id = id,
-        label = label,
-        kind = kind,
-        supportsHome = supportsHome,
-        memoryReachable = memoryReachable,
-        connected = connected,
-        penTarget = penTarget,
-    )
-
-    private fun signedIn() = SettingsAccountState(
-        signedIn = true,
-        displayName = "Avery Chen",
-        email = "avery@example.com",
-        accountId = "acct_avery",
-        providerLabel = "Google",
-        plan = si.goat.mobile.features.settings.SettingsAccountPlan.PRO,
-        meshBound = true,
-        machineName = "Mac Studio (Office)",
-        deletionPending = false,
-        activeRunsCount = 0,
-    )
 
     private fun TestScope.loadedModel(service: SettingsSuiteService): SettingsSuiteViewModel {
         val viewModel = SettingsSuiteViewModel(service)

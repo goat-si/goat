@@ -3,7 +3,6 @@
 import type { TimelineEntry } from "../../session-logic.ts";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic.ts";
 
-/** Whether the cited response is in the loaded history, after paging toward it. */
 export type CitedHistory =
   | { readonly _tag: "loading" }
   | { readonly _tag: "found" }

@@ -297,6 +297,185 @@ pub fn parse_engine_ref_driver(obj: &Map<String, Value>) -> Option<String> {
     }
 }
 
+const INSTANCE_DRIVER_PREFIXES: &[(&str, &str)] = &[
+    ("claudecloud", "claudeCloud"),
+    ("claude-cloud", "claudeCloud"),
+    ("claude_cloud", "claudeCloud"),
+    ("claudeagent", "claudeAgent"),
+    ("claude-agent", "claudeAgent"),
+    ("claude_agent", "claudeAgent"),
+    ("claude", "claudeAgent"),
+    ("codex", "codex"),
+    ("antigravity", "antigravity"),
+    ("aside", "aside"),
+    ("grok", "grok"),
+    ("devincloud", "devinCloud"),
+    ("devin-cloud", "devinCloud"),
+    ("devin_cloud", "devinCloud"),
+    ("devin", "devinCloud"),
+    ("acpregistry", "acpRegistry"),
+    ("acp-registry", "acpRegistry"),
+    ("acp_registry", "acpRegistry"),
+    ("gemini", "gemini"),
+    ("opencode", "opencode"),
+    ("muse", "muse"),
+    ("omo", "omo"),
+    ("mhc", "mhc"),
+    ("pi", "pi"),
+    ("fx", "fx"),
+];
+
+const RETIRED_PROVIDER_COMPACTS: &[&str] = &[
+    "cursor",
+    "cursorcloud",
+    "cursoragent",
+    "geminicli",
+    "acpregistrygemini",
+];
+
+fn is_retired_provider_slug(raw: &str) -> bool {
+    let compact: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if compact.is_empty() {
+        return false;
+    }
+    let stripped = compact.trim_end_matches(|c: char| c.is_ascii_digit());
+    RETIRED_PROVIDER_COMPACTS
+        .iter()
+        .any(|&retired| compact == retired || stripped == retired)
+}
+
+/// Infers a built-in provider driver slug from a numbered or suffixed `providerInstanceId`
+/// (e.g. `"antigravity-3"`, `"antigravity_2"`, `"antigravity3"`, `"codex-2"`, `"claude-2"`).
+/// Retired providers (`cursor*`, `gemini-cli*`, `acpRegistry_gemini*`) always return `None` so
+/// native clients render their generic fallback mark instead of an active vendor glyph.
+/// For display/icon fallback only — never used for capability/auto-review gating.
+pub fn infer_provider_driver_from_instance_id(raw: &str) -> Option<&'static str> {
+    if is_retired_provider_slug(raw) {
+        return None;
+    }
+    let normalized = raw.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    for &(prefix, driver) in INSTANCE_DRIVER_PREFIXES {
+        if normalized == prefix {
+            return Some(driver);
+        }
+        if let Some(rest) = normalized.strip_prefix(prefix)
+            && (rest.starts_with('-')
+                || rest.starts_with('_')
+                || rest.starts_with(':')
+                || (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())))
+        {
+            return Some(driver);
+        }
+    }
+    None
+}
+
+/// Infers a built-in provider driver slug from a model name when neither catalog, `engineRef.driver`,
+/// nor `providerInstanceId` names one.
+pub fn infer_provider_driver_from_model(model: &str) -> Option<&'static str> {
+    let normalized = model.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    if normalized.starts_with("ag/") {
+        return Some("antigravity");
+    }
+    let bare = normalized
+        .strip_prefix("anthropic/")
+        .or_else(|| normalized.strip_prefix("openai/"))
+        .or_else(|| normalized.strip_prefix("xai/"))
+        .or_else(|| normalized.strip_prefix("google/"))
+        .or_else(|| normalized.strip_prefix("opencodex/"))
+        .unwrap_or(&normalized);
+
+    let matches_token = |prefix: &str| {
+        bare == prefix
+            || bare
+                .strip_prefix(prefix)
+                .is_some_and(|r| r.starts_with(['-', '_', '.', ' ']))
+    };
+
+    if [
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-helium",
+        "gemini-4-hydrogen",
+        "gemini-4-argon",
+        "orchestrator-neon",
+        "orchestrator-carbon",
+    ]
+    .iter()
+    .any(|p| matches_token(p))
+    {
+        return Some("antigravity");
+    }
+    if matches_token("claude") {
+        return Some("claudeAgent");
+    }
+    if ["gpt", "o1", "o3", "o4", "codex"]
+        .iter()
+        .any(|p| matches_token(p))
+    {
+        return Some("codex");
+    }
+    if matches_token("grok") {
+        return Some("grok");
+    }
+    None
+}
+
+/// Resolves the best display/icon provider driver for a card when a remote machine's provider
+/// instance is not in the local catalog (precedence: explicit `engineRef.driver`, then
+/// `providerInstanceId` prefix, then `model` inference). Retired providers (`cursor*`,
+/// `gemini-cli*`, `acpRegistry_gemini*`) short-circuit to `None` so native clients never leak a
+/// retired slot to an active brand glyph.
+pub fn resolve_display_provider_driver(
+    engine_driver: Option<&str>,
+    provider_instance_id: Option<&str>,
+    model_id: Option<&str>,
+) -> Option<String> {
+    if let Some(driver) = engine_driver.and_then(|s| clean_text(Some(s))) {
+        if is_retired_provider_slug(&driver) {
+            return None;
+        }
+        if driver.eq_ignore_ascii_case("acpRegistry")
+            && provider_instance_id.is_some_and(|id| {
+                is_retired_provider_slug(id)
+                    || id
+                        .trim()
+                        .to_ascii_lowercase()
+                        .trim_end_matches(|c: char| c.is_ascii_digit())
+                        == "gemini"
+            })
+        {
+            return None;
+        }
+        return Some(
+            infer_provider_driver_from_instance_id(&driver)
+                .map(str::to_owned)
+                .unwrap_or(driver),
+        );
+    }
+    if let Some(instance_id) = provider_instance_id {
+        if is_retired_provider_slug(instance_id) {
+            return None;
+        }
+        if let Some(inferred) = infer_provider_driver_from_instance_id(instance_id) {
+            return Some(inferred.to_owned());
+        }
+    }
+    model_id
+        .and_then(infer_provider_driver_from_model)
+        .map(str::to_owned)
+}
+
 /// Detects whether a wire `ThreadCard` reports auto-review active (silent `false` at default `full-access`).
 ///
 /// Strict resolution priority:

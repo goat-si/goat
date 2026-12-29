@@ -14,8 +14,7 @@ struct Lane {
 /// A running thread, an idle one it launched, and a project to move it to.
 async fn lane() -> Lane {
     let t = setup_with(manual(), |o| o.plan_mode_enabled = true).await;
-    let launcher = start_user_thread(&t, "sp-main", Some("go")).await;
-    eventually("launcher running", || running(&t, &launcher)).await;
+    let launcher = t.start_running("sp-main", "go", "launcher running").await;
     let me = caller(&t, &launcher).await;
     let args = json!({"title": "lane", "cwd": "/tmp", "scratch": true, "clientRequestId": "lane"});
     let launched = t

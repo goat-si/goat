@@ -33,8 +33,16 @@ internal data class PersistedPairedHost(
  * [LiveGoatCoreClientPairing].
  */
 internal object PairingHostPersistence {
+    internal fun isTailscaleEndpoint(endpoint: String): Boolean {
+        val lower = endpoint.trim().lowercase()
+        return lower.startsWith("100.") ||
+            lower.startsWith("[fd7a:115c:a1e0:") ||
+            lower.startsWith("fd7a:115c:a1e0:") ||
+            lower.contains(".ts.net")
+    }
+
     fun computeRouteKind(direct: List<String>): ConnectionRouteKind = when {
-        direct.any { it.startsWith("100.") || it.contains(".ts.net", ignoreCase = true) } -> ConnectionRouteKind.TAILSCALE
+        direct.any(::isTailscaleEndpoint) -> ConnectionRouteKind.TAILSCALE
         direct.isNotEmpty() -> ConnectionRouteKind.DIRECT_LAN
         else -> ConnectionRouteKind.PEN_RELAY
     }

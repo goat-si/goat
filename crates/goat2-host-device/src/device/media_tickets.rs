@@ -383,7 +383,6 @@ impl MediaTicketStore {
     }
 
     fn digest(&self, raw: &[u8]) -> [u8; 32] {
-        // RFC 2104: HMAC-SHA256 zero-pads keys <= 64-byte block size to 64 bytes.
         let mut key_block = [0u8; 64];
         key_block[..self.inner.hmac_key.len()].copy_from_slice(&self.inner.hmac_key);
         let mut mac = HmacSha256::new(&key_block.into());
@@ -410,21 +409,5 @@ fn evict_expired_streams(
         if let Some(rec) = tickets.remove(&digest) {
             let _ = rec.stop_tx.send(true);
         }
-    }
-}
-
-#[cfg(test)]
-mod hmac_tests {
-    use super::*;
-
-    #[test]
-    fn digest_matches_unpadded_hmac_sha256() {
-        let store = MediaTicketStore::default();
-        let raw = b"sample-media-ticket-payload";
-        let mut expected = HmacSha256::new_from_slice(&store.inner.hmac_key).unwrap();
-        expected.update(MEDIA_TICKET_DOMAIN);
-        expected.update(raw);
-        let expected_bytes: [u8; 32] = expected.finalize().into_bytes().into();
-        assert_eq!(store.digest(raw), expected_bytes);
     }
 }

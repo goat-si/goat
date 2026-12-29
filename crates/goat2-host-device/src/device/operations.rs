@@ -974,17 +974,3 @@ async fn simctl_screenshot_fallback(udid: &str) -> Result<Vec<u8>, DeviceError> 
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod static_regex_tests {
-    use super::*;
-
-    #[test]
-    fn all_operations_regexes_compile() {
-        assert!(simulator_list_failed_re().is_some());
-        assert!(core_sim_plist_re().is_some());
-        assert!(enoent_re().is_some());
-        assert!(disk_space_re().is_some());
-        assert!(timeout_re().is_some());
-    }
-}

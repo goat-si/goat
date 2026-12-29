@@ -1,9 +1,5 @@
-//! Strictly public macOS Stage Manager and `<1280pt` logical display width guard.
-//!
-//! Uses only public CoreFoundation (`CFPreferencesCopyAppValue("GloballyEnabled",
-//! "com.apple.WindowManager")`) and public CoreGraphics (`CGGetActiveDisplayList` +
-//! `CGDisplayBounds`) APIs on macOS, behind an injectable [DisplayLayoutProbe] trait so unit
-//! tests and CI runs stay 100% deterministic.
+//! Check Stage Manager and logical widths below 1280 pt through [DisplayLayoutProbe] using
+//! public macOS CoreFoundation preferences and CoreGraphics display bounds.
 
 use super::frames::Rect;
 use crate::cua::screen_error::{ScreenRunError, fail};

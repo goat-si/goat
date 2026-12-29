@@ -21,7 +21,6 @@ function desktopBridge() {
   return bridge?.getNotificationStatus && bridge.openNotificationSettings ? bridge : null;
 }
 
-// One read shared by the mounted rows: asked when the first row mounts and whenever the window regains focus.
 let current: Read = "checking";
 let generation = 0;
 const listeners = new Set<() => void>();

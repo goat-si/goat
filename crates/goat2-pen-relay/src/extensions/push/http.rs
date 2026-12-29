@@ -6,14 +6,9 @@
 //! POST   /v1/push/notify              a host rings the doorbell (body signed, pen-push/1, /2 or /3 notify)
 //! ```
 //!
-//! Every request carries a relay entitlement (`Authorization: Bearer` or `X-Pen-Entitlement`) whose account id is the
-//! request's account, as account rooms do. Notify needs a host-scoped entitlement whose node id is the signing key's
-//! node id. The entitlement is read through the [`EntitlementGate`] port, which P3-A's wiring implements over P3-C's
-//! verifier.
-//!
-//! The entry point is [`serve_push`], which P3-A's public router calls for every path under `/v1/push/`
-//! ([`crate::route::Route::Push`]). Every answer carries `cache-control: no-store`; refusals are Go's `http.Error`
-//! (plain text, the message and a newline).
+//! [`EntitlementGate`] requires a matching account via bearer token or `X-Pen-Entitlement`. Notify also requires
+//! host scope and the signer's node ID. [`serve_push`] sets `cache-control: no-store` and returns plain-text
+//! refusals with a trailing newline.
 
 use std::sync::Arc;
 
@@ -58,13 +53,8 @@ pub const MAX_PUSH_REGISTER_BODY: usize = 4 << 10;
 /// `maxPushNotifyBody`: sixteen sealed envelopes of the largest size fit.
 pub const MAX_PUSH_NOTIFY_BODY: usize = 64 << 10;
 
-/// `servePush` (`push_http.go:131-164`): routes one request under `/v1/push/`.
-///
-/// `push` is the relay's push service (Go's `Server.Push`); without one every push path is 404. `gate` is the
-/// relay's entitlement verifier and the `Server` helpers around it; `peer` is the connection (for the per-source
-/// limits and the request origin). The path is percent-decoded here as Go's `URL.Path` is, so an escaped device id
-/// is the plain one. Bodies are read up to the route's limit and no further. The blocking store work runs on tokio's
-/// blocking pool, so the returned future is `Send` and never blocks a runtime thread on a disk.
+/// Route percent-decoded `/v1/push/` paths (`push_http.go:131-164`). Missing service returns 404. Use `peer` for
+/// source limits and origin, bound reads by route and run disk work on Tokio's blocking pool.
 pub async fn serve_push<B>(
     push: Option<&Arc<PushService>>,
     gate: &dyn EntitlementGate,

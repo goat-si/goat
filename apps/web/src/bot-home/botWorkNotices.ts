@@ -26,7 +26,6 @@ export interface BotWorkNotice {
   readonly at: string;
 }
 
-/** The results of one piece of work that stand together: the newest, and the ones before it. */
 export interface BotWorkItem {
   readonly latest: BotWorkNotice;
   readonly earlier: readonly BotWorkNotice[];
@@ -106,7 +105,6 @@ function reportText(report: Reported): string {
   return text;
 }
 
-/** What the person can read of the result: the worker's whole report, or the line's own words when it left none. */
 function wholeReport(report: Reported | undefined, words: string): string {
   const summary = report ? reportText(report).trim() : "";
   return summary === "" || isSuppressedBotAssistantReply(summary) ? words : summary;

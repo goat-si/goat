@@ -125,9 +125,7 @@ export function UpdateEverythingDialog({
   const [applyUnknownOutcome, setApplyUnknownOutcome] = useState<boolean>(false);
   const [orderEnforced, setOrderEnforced] = useState<boolean>(false);
   const [syncState, setSyncState] = useState<OpenCodexSyncState>({ status: "idle" });
-  // A Force update now waiting for the person's confirmation (#4750).
   const [forceRequest, setForceRequest] = useState<ForceRequest | null>(null);
-  // Machines opened on the Runtimes tab; every machine starts closed.
   const [expandedMachines, setExpandedMachines] = useState<ReadonlySet<string>>(() => new Set());
 
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -486,7 +484,6 @@ export function UpdateEverythingDialog({
     void applyItemIds(new Set([id]), tab);
   };
 
-  // #4750: rows that waited for their machine's threads, on this tab, and the machines they are on.
   const runtimeRowIds = new Set((check?.runtimes ?? []).map((item) => item.id));
   const waitingIdsOn = (tab: FleetUpdateTab): string[] =>
     Object.entries(rowProgress)

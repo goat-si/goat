@@ -1,6 +1,6 @@
 //! Attach to the host-created WebRTC call before returning its SDP answer.
 //! The multipart session accepts instructions, not conversation history.
-//! https://developers.openai.com/api/docs/guides/realtime-server-controls/
+//! <https://developers.openai.com/api/docs/guides/realtime-server-controls/>
 use super::{ByokRealtimeError, ThreadRealtimeInitialItem, ValidatedByokApiKey};
 use crate::speech::realtime::{ConversationTextRole, gemini};
 use futures_util::{SinkExt, StreamExt};

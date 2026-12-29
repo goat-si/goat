@@ -6,7 +6,6 @@ type LanStore = { readonly subscribe: (cb: () => void) => () => void; readonly g
 const lanStores = new WeakMap<HostClient, LanStore>();
 const NO_LAN: LanStore = { subscribe: () => () => {}, get: () => null };
 
-/** host_status.lanConnections as an external store per client (as CodeJoinGate reads its capabilities). */
 function lanStore(client: HostClient | null): LanStore {
   if (client === null) return NO_LAN;
   const existing = lanStores.get(client);
@@ -33,11 +32,8 @@ export function useLanConnections(client: HostClient | null): LanConnectionsStat
 /** The switch as this connection's host_status reports it; lan null in a status: a host without the switch. */
 export type LanRead = { readonly kind: "known"; readonly lan: LanConnectionsStatus | null } | { readonly kind: "timeout" } | { readonly kind: "aborted" };
 
-/**
- * Waits for this connection's host_status: between a (re)connect and the host's first status the feed holds null,
- * which must not read as "a host without the switch" (review r2: a cached phone capacity keeps Pair a device on screen
- * through a reconnect).
- */
+/** Pairing can stay visible during reconnect.
+ * A null feed means support is unknown until this connection’s first host_status. */
 export function readLanConnections(client: HostClient, timeoutMs = 10_000, signal?: AbortSignal): Promise<LanRead> {
   return new Promise((resolve) => {
     let done = false;
@@ -65,8 +61,6 @@ export function readLanConnections(client: HostClient, timeoutMs = 10_000, signa
   });
 }
 
-/** How waiting for Pen's direct listener ended: listening, a failed open (with Pen's error), no answer in time, or the
- * person left (aborted). */
 export type ListenerWait =
   | { readonly kind: "listening" }
   | { readonly kind: "failed"; readonly message: string }

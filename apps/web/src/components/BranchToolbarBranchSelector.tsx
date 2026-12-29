@@ -988,7 +988,6 @@ export function BranchToolbarBranchSelector({
                 <MiddleTruncate value={triggerLabel} variant="cap-aligned" className="w-full" aria-hidden />
               </ComposerContextLabel>
             ) : (
-              // The strip cuts this label when it is short of room, so hovering it shows the whole text.
               <Tooltip>
                 <TooltipTrigger render={<span className="inline-flex min-w-0" />}>
                   <ComposerContextLabel>

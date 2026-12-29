@@ -64,7 +64,6 @@ function useKeptTerminals(registry: ReturnType<typeof useThreadTerminals>["regis
 const currentLayout = (threadRef: ScopedThreadRef) =>
   selectThreadTerminalUiState(useTerminalUiStateStore.getState().terminalUiStateByThreadKey, threadRef);
 
-/** v1's split / new / close chords for the focused terminal's owner (v1 useChatTerminalActions.ts:347-372). */
 function useTerminalChords(owner: TerminalFocusOwner, enabled: boolean, keybindings: ResolvedKeybindingsConfig, actions: {
   split: (direction: "horizontal" | "vertical") => void; create: () => void; close: () => void;
 }) {
@@ -239,7 +238,6 @@ export interface PersistentThreadTerminalPanelProps {
   readonly threadRef: ScopedThreadRef;
   readonly threadId: ThreadId;
   readonly surface: Extract<RightPanelSurface, { kind: "terminal" }>;
-  /** The thread's workspace folder: where the tab's new terminals start. */
   readonly cwd: string;
   /** The panel is open and this tab is its active surface (hidden: no painting, v1 :399). */
   readonly visible: boolean;

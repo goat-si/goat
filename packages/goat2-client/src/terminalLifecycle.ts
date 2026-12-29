@@ -1,4 +1,3 @@
-// Terminal UX states, titles and the idle fold (Part 7 MUX-3 §3.3-§3.4). Pure.
 import type { TerminalHostReach } from "./terminalCwd.ts";
 import { sanitizeOscTitle } from "./terminalOsc.ts";
 

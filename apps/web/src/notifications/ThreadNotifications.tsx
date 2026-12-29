@@ -1,7 +1,4 @@
-// P5-N: mounts thread notifications for the workspace (v1 starts them at app start, routes/__root.tsx, with
-// startThreadNotifications and startBackgroundThreadAnnouncements; BackgroundThreadAnnouncer.tsx:89-92 renders the live
-// region): the coordinator over the host cards, the sound unlock v1 applyMode does (ThreadNotificationCoordinator.tsx:
-// 715-747), the badge (the inbox count while desktop notifications are on) and the announcer's region.
+// Workspace notifications use host cards with the v1 sound and badge rules (ThreadNotificationCoordinator.tsx:715-747).
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { v1Notifications } from "../surfaces.shell.ts";
 import { useDocumentListener } from "../hooks/useGlobalListener.ts";
@@ -22,9 +19,7 @@ import { watchNeedsYouCount } from "./needsYouBadge.ts";
 import { openThreadPatch } from "./openThreadPatch.ts";
 export { openThreadPatch };
 
-/** Threads on screen: thread mode's thread; in inbox mode the selected detail thread; in bot mode the bot's chat, worker
- * panel, and split thread. The Pool's main bot on another desktop (poolMain) is the main row there, under its
- * machine-scoped key. */
+/** Count visible bot chats, worker panels and split threads, using the machine-scoped key for a remote main bot. */
 export function threadsOnScreen(ui: UiState, state: Pick<HostState, "cards" | "bots" | "cardsCaughtUp">, poolMain: PoolSnapshot = null): string[] {
   if (ui.mode === "threads") return ui.threadId ? [ui.threadId] : [];
   if (ui.mode === "inbox") {
@@ -33,8 +28,7 @@ export function threadsOnScreen(ui: UiState, state: Pick<HostState, "cards" | "b
   }
   if (ui.mode !== "bots") return [];
   const rows = poolMain ? poolMainRows(state.cards, poolMain) : botRows(state);
-  // As the workspace selects (usePoolSelection): before the local roster is complete, a selected bot not here yet is
-  // waited for instead of falling back to main.
+  // Match usePoolSelection by waiting for the selected bot while the local roster loads.
   const waiting = !poolMain && !state.cardsCaughtUp && Boolean(ui.botId);
   const bot = rows.find((r) => r.botId === ui.botId) ?? (waiting ? undefined : rows.find((r) => r.role === "main"));
   const ids: string[] = [];
@@ -53,8 +47,7 @@ export function desktopNotificationId(tag: string): string {
   return "n-" + hash.toString(16) + "-" + tag.length.toString(36);
 }
 
-/** The page's notification port: the desktop main process owns OS notifications when the shell offers it (N-2: they
- * survive a reload and close on a dismissal from another device), else DOM notifications. */
+/** Desktop notifications survive reloads and support cross-device dismissal. Use DOM notifications elsewhere. */
 function domEnv(open: (threadId: string) => void): { readonly env: NotificationEnv; readonly dispose: () => void } {
   const bridge = window.goat2Desktop;
   const reveal = () => {
@@ -140,14 +133,12 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
   useEffect(() => notificationPrefs.attach(client), [client]);
 
   useEffect(() => {
-    // W2-Pool: the Pool's main bot on another desktop opens and counts as on screen as the main bot (host_status.poolMain).
     const poolMain = () => poolMainReaderFor(client).snapshot();
     const open = (threadId: string) => ui.set(openThreadPatch(threadId, client.getSnapshot().state, poolMain()));
     const port = domEnv(open);
     const stopNotif = startThreadNotifications({
       kit: v1Notifications,
-      // The client itself: watchCards wakes it from host frames, also while the window is hidden or covered (no
-      // animation frames then; S19), coalesced and with the changed cards only.
+      // watchCards coalesces changed cards even in hidden windows where animation frames stop.
       source: client,
       env: port.env,
       threadAlerts: notificationPrefs.threadAlerts,
@@ -163,8 +154,7 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
       ui,
       subscribeRoster: (onChange) => {
         const stopPool = poolMainReaderFor(client).subscribe(onChange);
-        // Standalone, the bot on screen follows the local profiles and the roster answer (botRows): after a host
-        // restart they arrive after the cards, so presence is told again when they change.
+        // After a restart, profiles and roster readiness can arrive after cards. Refresh presence for both.
         const roster = () => { const { bots, cardsCaughtUp } = client.getSnapshot().state; return { bots, cardsCaughtUp }; };
         let seen = roster();
         const stopLocal = client.subscribe(() => {
@@ -195,11 +185,8 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
   useDocumentListener("pointerdown", unlockAudio, { enabled: sound });
   useDocumentListener("keydown", unlockAudio, { enabled: sound });
 
-  // The OS dock/taskbar badge (PRD part6/health.md 알림) tracks everything waiting on the person across all cards while
-  // desktop notifications are enabled (v1 ties its dock badge to them, :725-733). Turning off desktop notifications
-  // clears only the OS dock badge; the system tray menu (desktop/trayMenuFeed.ts) reads host card needs-you counts
-  // independently so "Needs you N" in the tray is never zeroed when OS banners are muted. "Only my agents" narrows the
-  // badge as it does banners and phone pushes; the bell, the tray and the Inbox keep listing everything.
+  // The OS badge follows desktop notifications and the "Only my agents" filter.
+  // The bell, tray and Inbox count all pending requests independently.
   useEffect(() => {
     if (!v1Notifications.hasDesktopNotifications(mode)) {
       setNotificationBadge(0);

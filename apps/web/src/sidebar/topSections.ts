@@ -144,7 +144,6 @@ export function changeTopSections(action: Action) {
   notify();
 }
 
-// #6109: a thread started from a section's + joins that section.
 setTopSectionJoin((id, member) => changeTopSections({ type: "add", id, member }));
 
 // A new synchronized subscription (including reconnect) restores shortcuts beyond the first

@@ -360,11 +360,14 @@ internal fun GoatBotTaskPeekOverlay(
         )
 
         if (failed && activity.isEmpty()) {
-            Text(text = "Couldn't load this thread's messages.", style = MaterialTheme.typography.bodySmall, color = colors.danger)
+            val isKo = java.util.Locale.getDefault().language.equals("ko", ignoreCase = true)
+            Text(text = if (isKo) "이 스레드의 메시지를 불러올 수 없습니다." else "Couldn't load this thread's messages.", style = MaterialTheme.typography.bodySmall, color = colors.danger)
         } else if (loading && activity.isEmpty()) {
-            Text(text = "Loading messages…", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            val isKo = java.util.Locale.getDefault().language.equals("ko", ignoreCase = true)
+            Text(text = if (isKo) "메시지 불러오는 중…" else "Loading messages…", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         } else if (activity.isEmpty()) {
-            Text(text = "No messages yet.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            val isKo = java.util.Locale.getDefault().language.equals("ko", ignoreCase = true)
+            Text(text = if (isKo) "아직 메시지가 없습니다." else "No messages yet.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 activity.forEach { item ->

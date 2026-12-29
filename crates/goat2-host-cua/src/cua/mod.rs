@@ -1,13 +1,9 @@
-//! Computer use (lane P3-U): the host side of goat-cu's cua-driver.
-//!
-//! The host runs the pinned driver as its own child (`cua-driver mcp --direct --embedded`), so
-//! macOS attributes Accessibility and Screen Recording to the app the host runs in (GOAT 2 (Dev)):
-//! the driver never prompts and never relaunches itself under its own identity. Every call goes
-//! through [driver::CuaDriver]: typed requests and results come from goat-cu's own
-//! `cua-driver-contract` crate at the driver's commit ([pin]), and the capability manifest
-//! ([manifest], v1 ADR-0022) is the launch-time ceiling the driver enforces on every call. The
-//! driver carries the input guards (security prompts, Save/Open dialogs, key hand-back, screen
-//! lock, held-input journal); this module wires them to the host and never re-implements them.
+//! Host interface to goat-cu's pinned `cua-driver-contract` ([pin]).
+//! The host launches `cua-driver mcp --direct --embedded` as a child so macOS attributes
+//! Accessibility and Screen Recording to the host app. The driver never prompts or relaunches
+//! under its own identity. All calls use [driver::CuaDriver]. The driver enforces the launch
+//! [manifest] (v1 ADR-0022) and owns input guards for security prompts, file dialogs, key
+//! hand-back, screen lock and held-input recovery.
 
 pub mod action_outcome;
 pub mod app_names;

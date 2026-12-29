@@ -29,8 +29,7 @@ impl PeerDialer for Counting {
 
 #[tokio::test]
 async fn one_request_marks_every_thread_of_the_machine() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let (a, b) = unlinked_pair(manual_script()).await;
     let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
     dialer.register("peer-b", "peer-b", b.streams.clone());
     let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -38,8 +37,7 @@ async fn one_request_marks_every_thread_of_the_machine() {
         .set_peer_dialer(Arc::new(Counting(dialer, opened.clone())));
     let mut entries = Vec::new();
     for key in ["many-1", "many-2", "many-3"] {
-        let (id, _) =
-            create_active_thread(&b.host, &b.fake, key, "Remote", RuntimeMode::Auto).await;
+        let (id, _) = b.active_thread(key, "Remote", RuntimeMode::Auto).await;
         let seq = b.host.store().card(&id).unwrap().applied_seq;
         entries.push(serde_json::json!({"threadId": id, "seq": seq}));
     }

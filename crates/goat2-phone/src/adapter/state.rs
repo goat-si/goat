@@ -9,8 +9,7 @@ impl Goat2PhoneAdapter {
         self.privacy_curtain.is_global_curtain()
     }
 
-    /// Returns `true` when `device_id` is currently curtained, stopped by an emergency stop, or
-    /// paused in either the sidecar or local command engine.
+    /// Checks for a curtain, emergency stop or pause in either engine or sidecar.
     pub fn is_device_stopped(&self, device_id: &str) -> bool {
         if self.privacy_curtain.is_global_curtain() || self.privacy_curtain.is_active(device_id) {
             return true;
@@ -234,8 +233,7 @@ impl Goat2PhoneAdapter {
             .and_then(|o| o.snapshot_id.clone())
     }
 
-    /// [Self::cached_snapshot_id] unless only GOAT saw that observation. A ref that names no
-    /// snapshot means the last screen the agent was shown, so it must not resolve against a newer one.
+    /// Exclude host-only observations so bare refs still target the agent's last screen.
     pub fn shown_snapshot_id(&self, device_id: &str) -> Option<SnapshotId> {
         self.last_observed
             .lock()
@@ -263,11 +261,9 @@ impl Goat2PhoneAdapter {
         receipt
     }
 
-    /// Finds a safe text-area focus point inside `ref_id` that prefers avoiding interactive child
-    /// controls (such as inline attachment chips inside a composer, #6590) while always enforcing
-    /// real security/state guards (taint, privacy curtain, snapshot match, locked/secure screen,
-    /// complete tree, and never tapping a secure/password element). Non-secure overlays never
-    /// block focusing the editable field.
+    /// Prefer focus points away from child controls (#6590). Require a matching, complete, unlocked
+    /// snapshot with no taint, curtain or secure screen. Never tap secure elements. Ordinary
+    /// overlays do not block focus.
     pub fn safe_fill_focus_point(
         &self,
         device_id: &str,
@@ -291,13 +287,9 @@ impl Goat2PhoneAdapter {
         crate::cover::find_safe_fill_focus_point(&elements, ref_id)
     }
 
-    /// Rechecks a ref tap the sidecar refused with an AX cover/occlusion error (`target_covered`,
-    /// `occluded_by_higher_window`, `target_obscured_by_ime`) on the cached observation, which
-    /// must be the snapshot `expected` the tap was resolved against.
-    ///
-    /// Non-secure overlapping UI elements never block taps; only real security/state guards
-    /// (taint, privacy curtain, snapshot mismatch, locked/secure screen, incomplete tree, or a
-    /// secure/disabled target or secure element covering the center) keep the refusal.
+    /// Recheck AX occlusion refusals against the exact cached snapshot. Ignore ordinary overlaps
+    /// but refuse taint, curtain, mismatch, locked or secure screens, incomplete trees, secure or
+    /// disabled targets and secure center covers.
     pub fn recheck_covered_ref_tap(
         &self,
         device_id: &str,
@@ -328,9 +320,8 @@ impl Goat2PhoneAdapter {
         crate::cover::recheck_ref_tap_cover(&elements, ref_id)
     }
 
-    /// Clears session taint only after every pending contact release is confirmed and a fresh
-    /// post-taint, post-release [`SnapshotId`] is presented. Serialized per device with mutating
-    /// input admission so concurrent recoveries can never send late cancels into new gestures.
+    /// Require confirmed releases and a fresh post-taint, post-release [`SnapshotId`]. Serialize
+    /// with input per device so late cancels cannot reach new gestures.
     pub async fn clear_taint(
         &self,
         device_id: &str,
@@ -364,8 +355,7 @@ impl Goat2PhoneAdapter {
                             taint.tainted_at_gen = taint.tainted_at_gen.max(released_gen);
                         }
                         Err(()) => {
-                            // Spawned cancel failed or could not run (e.g. dropped outside runtime):
-                            // retry TouchCancel synchronously while holding `_recovery_guard`.
+                            // Retry failed or unstarted TouchCancel under `_recovery_guard`.
                             let cancel = LiveInputEvent::TouchCancel {
                                 contact_id: pending.contact_id,
                             };
@@ -492,8 +482,7 @@ impl Goat2PhoneAdapter {
         Ok(())
     }
 
-    /// Scoped emergency stop for a single `device_id` (SIM-13): raises only that device's
-    /// privacy curtain and pauses/releases HID on `device_id` without affecting other devices.
+    /// Raise only this device's curtain and pause/release its HID (SIM-13).
     pub async fn emergency_stop_device(&self, device_id: &str) -> EmergencyStopReport {
         let was_stopped = self.is_device_stopped(device_id);
         self.count_device_stop(device_id);
@@ -621,18 +610,14 @@ impl Goat2PhoneAdapter {
             .await
     }
 
-    /// Captures a fresh observation with secure-screen scrubbing and Privacy Curtain enforcement.
-    ///
-    /// The values of `isSecure` elements are cleared on every path (sidecar and in-process), so
-    /// a typed password never reaches a caller through `detail.elements`.
+    /// Enforce the Privacy Curtain and clear all `isSecure` values in `detail.elements` on both
+    /// sidecar and in-process observations.
     pub async fn observe(&self, target: impl Into<CommandTarget>) -> CommandReceipt {
         self.observe_with_image(target, false).await
     }
 
-    /// One `background: true` sidecar observation for a wait that reports no elements (`waitStable`):
-    /// the same redaction and policy check as [Self::observe], but nothing reaches the snapshot cache,
-    /// so a later bare `@eN` action still targets the snapshot the caller saw, never a frame sampled
-    /// while waiting.
+    /// Sample a background frame for `waitStable` with [Self::observe] redaction and policy checks.
+    /// Leave the cache unchanged so bare `@eN` refs target the screen the caller saw.
     pub(super) async fn observe_background_for_wait(
         &self,
         target: &CommandTarget,
@@ -820,8 +805,7 @@ impl Goat2PhoneAdapter {
             if initial_curtain.active || attempt >= max_retries {
                 return (current, capture_started_gen);
             }
-            // Strictly read-only observe transport recovery (#6587): allow 1 bounded retry when a
-            // system picker / remote-view transition drops the sidecar transport before returning.
+            // Retry read-only transport loss once during picker or remote-view transitions (#6587).
             let retry_transport = current.verdict == CommandVerdict::Refused
                 && current.effect == ActionEffect::NotSent
                 && current.error_code.as_deref() == Some("transport_error")
@@ -839,8 +823,7 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// One interactive observation with every host check. An `unchanged` answer is returned as it
-    /// came, unchecked, for [Self::observe_with_options] to judge.
+    /// Return `unchanged` unchecked for [Self::observe_with_options] to judge.
     pub(super) async fn observe_frame(
         &self,
         target: CommandTarget,
@@ -851,8 +834,7 @@ impl Goat2PhoneAdapter {
             std::time::Duration::from_millis(250);
 
         let device_id = target.device_id.clone();
-        // Stamp observation generation BEFORE dispatching the capture so a response that arrives
-        // after a concurrent taint or TouchCancel release can never pass as a post-release capture.
+        // Stamp before capture so a late response cannot count as post-taint or post-release.
         let use_sidecar = self.use_sidecar_for(&device_id).await;
         let (mut receipt, capture_started_gen) = if use_sidecar {
             self.note_sidecar_device(&device_id);
@@ -955,8 +937,7 @@ impl Goat2PhoneAdapter {
         self.act_with(target.into(), command, None).await
     }
 
-    /// [Self::act] for one step of a host-run batch (`phone.batch` in a screen cell): the step gets
-    /// batch rules, so a Home step never takes the single-action hung-app escape (#6367).
+    /// Batch steps cannot use the single-Home escape for hung apps (#6367).
     pub async fn act_batch_step(
         &self,
         target: impl Into<CommandTarget>,
@@ -966,10 +947,8 @@ impl Goat2PhoneAdapter {
             .await
     }
 
-    /// [Self::act] for `FillSecret` with a host-held secret: `provider` resolves the handle only
-    /// after every engine fence passed. A device served by the sidecar is refused before anything
-    /// resolves (`secret_fill_unsupported`): its wire carries a handle it cannot resolve, never a
-    /// host-resolved value.
+    /// Resolve host-held `FillSecret` handles only after all engine guards pass. Refuse sidecars
+    /// before resolution (`secret_fill_unsupported`). Only handles may cross the wire.
     pub async fn act_with_secret_provider(
         &self,
         target: impl Into<CommandTarget>,

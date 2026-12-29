@@ -361,11 +361,9 @@ pub fn probe_windows_preflight_with_status(
     })
 }
 
-/// Merges the driver's, its helper's, the driver source's and the host's own elevation answers
-/// (ADR-0023). Any `Some(true)` from any of them blocks; an elevated host token blocks even
-/// before the driver answers (the driver inherits that token). When the driver answered
-/// (`driver_reported`) without its elevation, no other "not elevated" stands in for it: the
-/// answer stays unknown and fails closed.
+/// Any elevated token blocks (ADR-0023), including the host's before the driver inherits it. If a
+/// responding driver omits elevation, other negative checks cannot replace that missing answer.
+/// Fail closed.
 pub(crate) fn resolve_elevation(
     driver: Option<bool>,
     helper: Option<bool>,

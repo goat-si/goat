@@ -1,16 +1,11 @@
-//! Host-known names for memory files (MEM-V25-P1). The store derives labels from file content
-//! (`goat2_memory::labels`); the host knows what a file's path only encodes: the project behind
-//! `projects/<key>.md`, the thread behind `threads/<id>.md` and the bot behind `bots/<id>/...`.
-//! Labels are display-only; no file is renamed or moved.
+//! Add display names from host state to content-derived labels. File paths never change.
 
 use std::collections::BTreeMap;
 
 use goat2_contracts::MemoryFileEntry;
 use goat2_memory::paths::sanitize_slug;
 
-/// Looks up the human names behind memory file paths. Implemented by the host over its project
-/// list, thread store and bot registry; every method is cheap and never blocks on I/O beyond an
-/// in-memory read.
+/// Resolve project, thread and bot names from memory without blocking I/O.
 pub trait MemoryLabelResolver: Send + Sync {
     /// `(project key, project name)` for every known project (the key memory files use, i.e. the
     /// project id).
@@ -21,17 +16,9 @@ pub trait MemoryLabelResolver: Send + Sync {
     fn bot_name(&self, bot_id: &str) -> Option<String>;
 }
 
-/// Overlays host-known names on `entries`:
-///
-/// - `projects/<slug>.md`: the project whose key sanitizes to `<slug>` (file names hold the
-///   sanitized key). When two projects map to one slug the file stays unlabeled.
-/// - Project family members keep their topic and use the project as subtitle.
-/// - `threads/<id>.md`: the thread's title.
-/// - `bots/<id>/MEMORY.md`: the bot's name as title; other files under `bots/<id>/` get it as
-///   subtitle and keep their own title.
-///
-/// A host name replaces a content-derived title (the host's name is the current one). Blank names
-/// are ignored.
+/// Prefer nonblank host names for project pages, thread pages and bot `MEMORY.md`. Preserve
+/// topic titles on project family members and other bot files, placing the host name in the
+/// subtitle. Skip ambiguous sanitized project slugs.
 pub fn apply_host_labels(entries: &mut [MemoryFileEntry], resolver: &dyn MemoryLabelResolver) {
     let mut projects: Option<BTreeMap<String, Option<String>>> = None;
     for entry in entries.iter_mut() {

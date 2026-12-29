@@ -1,7 +1,4 @@
-// Request keys of mutating commands sent to another machine, held until that machine answers (owner rule #7, R2
-// remote parity). A dropped link, a timeout or a lost connection after a command left says nothing about whether it
-// ran; asking again with the same key lets the target's request dedupe answer what it already did instead of doing it
-// twice (a second skill removal after the folder was made again, a second install).
+// A timeout can follow a successful write. Keep the key until the target answers so retries cannot apply it twice.
 import type { MachineRef } from "@goat2/contracts-rs";
 import { newId } from "@goat2/client";
 
@@ -30,11 +27,8 @@ function keysOf(owner: object): Map<string, string> {
   return keys;
 }
 
-/**
- * Sends one mutating command to another machine. The key is reserved before the command leaves and released only by an
- * answer from the target; an unknown outcome is asked once more with the same key. `action` names what is changed
- * and with what (e.g. `remove_global_skill:goat:demo`): a different payload is a different action with its own key.
- */
+/** Include the full payload in the action so distinct writes never share a key.
+ * Retry an unknown outcome once with the same key. */
 export async function sendRemoteMutation<R extends RemoteAnswer>(
   owner: object,
   machine: MachineRef,

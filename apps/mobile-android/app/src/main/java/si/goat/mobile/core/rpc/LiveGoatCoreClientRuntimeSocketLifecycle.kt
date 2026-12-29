@@ -14,6 +14,7 @@ import si.goat.mobile.core.ffi.RustHubHealth
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.transport.DialSlotDecision
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.PersistedPairedHost
@@ -36,6 +37,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
     private const val KEEPALIVE_TIMEOUT_REASON: String = "keepalive_timeout"
     private const val KEEPALIVE_SEND_FAILED_REASON: String = "keepalive_send_failed"
     private const val PENDING_DIAL_TIMEOUT_REASON: String = "pending_dial_timeout"
+    private const val BACKGROUND_CLOSE_REASON: String = "background"
     internal const val REPLACED_REASON: String = "replaced"
 
     private class RuntimeState {
@@ -87,8 +89,13 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         rt.reconnect.bindClock(rt.clockMs)
         val nowMs = rt.clockMs()
         val requested = consumeExplicitDemand(rt, host.environmentId)
-        val explicitDemand = requested || (rt.activeEnvironmentId == host.environmentId && !rt.attachedSockets.containsKey(host.environmentId))
-        val decision = rt.reconnect.reserveSlotForDial(host.environmentId, explicitDemand, nowMs)
+        val explicitDemand = requested
+        val decision = if (requested && !rt.reconnect.isForeground() && !rt.isConnected(host.environmentId)) {
+            // For an answer from a notification, or for a new push token (BackgroundSocketClose). The supervisor dials nothing in the
+            // background, and what the person looks at stays as it is.
+            rt.reconnect.keepalive.forgetDroppedSocket(host.environmentId)
+            DialSlotDecision(permitted = !rt.reconnect.isDialBlocked(host.environmentId, nowMs))
+        } else rt.reconnect.reserveSlotForDial(host.environmentId, explicitDemand, nowMs)
         if (!decision.permitted) {
             rt.reconnect.ensureRecoveryArmed(host.environmentId, nowMs)
             return
@@ -261,6 +268,19 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 },
             ),
         )
+    }
+
+    /** The app rests and does not need this connection. For the phone it is one that the system closed, so opening the app dials again. */
+    internal fun closeInBackground(rt: LiveGoatCoreClientRuntime, envId: String) {
+        synchronized(rt.dialLock(envId)) {
+            val attached = rt.attachedSockets[envId] ?: return
+            if (rt.reconnect.isForeground()) return
+            GoatCoreLog.i("Closing the connection of env=$envId in the background: its alerts come by push")
+            runCatching { rt.bridge.closePenSocket(attached.socketId, 1000, BACKGROUND_CLOSE_REASON) }
+            handleTerminalSocketClose(rt, envId, attached.socketId, attached.attachmentEpoch, 1000, null)
+        }
+        // The app came to the front meanwhile and found this connection still open.
+        if (rt.reconnect.isForeground()) rt.retryOfflineHostsImmediately(reason = "foreground", supersedePending = false)
     }
 
     private fun evictManagedSocket(rt: LiveGoatCoreClientRuntime, envId: String, reason: String, keepsSecond: Boolean = false) {

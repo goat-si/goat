@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Fixture test for scripts/lane-merge.sh (single branch and --batch train). Builds a scratch origin (bare repo) with
-# lane branches in a mktemp folder and runs the script against it with GOAT2_MERGE_SKIP_GATES=1, where the gate is
-# the conflict-marker check: a branch that adds a marker line is the "red" squash the batch bisect must name.
+# lane branches and local cargo/pnpm fixtures. A branch that adds a marker line is the red squash for bisect.
 # Never touches the real origin; it takes this machine's merge lock for a few seconds per merge, like a real merge.
 #
 # usage: scripts/test-lane-merge.sh [--compat <git ref>]
@@ -17,12 +16,28 @@ COMPAT_REF=""
 [ "${1:-}" = --compat ] && COMPAT_REF=${2:?--compat needs a git ref}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
+ln -s "$ROOT/node_modules" "$WORK/node_modules"
 # Isolate from the caller's git config (signing, hooks, templates) and pin dates, so shas repeat across fixtures.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_DATE="2026-12-04T00:00:00Z" GIT_COMMITTER_DATE="2026-12-04T00:00:00Z"
 export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
-export GOAT2_MERGE_SKIP_GATES=1
+unset GOAT2_MERGE_SKIP_GATES GOAT2_MERGE_TEST_GATE_HOOK FAKE_ON_INSTALL
+# Real gate path with a fake cargo (no crates) and a fake pnpm whose "install" (the first gate step) runs
+# $FAKE_ON_INSTALL: that is how a test makes Desk A land, withdraw or replace its candidate while Desk B gates.
+FAKE2="$WORK/fakebin2"; mkdir -p "$FAKE2"
+cat > "$FAKE2/cargo" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = metadata ] && printf '{"workspace_root":"%s","packages":[]}\n' "$PWD"
+exit 0
+EOF
+cat > "$FAKE2/pnpm" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = install ] && [ -n "${FAKE_ON_INSTALL:-}" ]; then exec bash -c "$FAKE_ON_INSTALL" >/dev/null 2>&1; fi
+exit 0
+EOF
+chmod +x "$FAKE2/cargo" "$FAKE2/pnpm"
+export PATH="$FAKE2:$PATH"
 unset GOAT2_MERGE_DRY GOAT2_MERGE_FULL GOAT2_MERGE_TEST_BASE GOAT2_MERGE_SKIP_TESTS
 # Gate results recorded by --batch runs stay inside this test (the fixtures repeat shas: dates are pinned).
 export GOAT2_MERGE_CACHE_DIR="$WORK/gate-cache"
@@ -51,7 +66,19 @@ fixture() {
   (
     cd "$d/seed"
     git checkout -q -b goat2
-    echo base > base.txt; mkdir -p apps/web crates/k/src scripts; cp "$ROOT/scripts/check-discipline.ts" scripts/; printf '1
+    echo base > base.txt; mkdir -p apps/web crates/k/src scripts/lib
+    cp "$ROOT/scripts/check-discipline.ts" "$ROOT/scripts/ratchets.json" scripts/
+    cp "$ROOT/scripts/lib/"{ratchet-test-bloat,discipline-ast}.ts scripts/lib/
+    cat > scripts/run-policy.sh <<'EOF'
+set -eu
+[ "$#" = 2 ] && [ "$1" = "$(git rev-parse "$1")" ] && [ "$2" = "$(git rev-parse HEAD)" ] || exit 2
+[ -z "${DISCIPLINE_TRAIN:-}${DISCIPLINE_MANIFEST:-}${DISCIPLINE_SKIP_PR_BUDGET:-}" ] || exit 2
+echo "fixture policy $1 $2"
+node scripts/check-discipline.ts "$1" "$2"
+pnpm check:ratchets
+if [ -n "${REJECT_BASE:-}" ] && [ "$1" = "$REJECT_BASE" ]; then exit 1; fi
+EOF
+    printf '1
 2
 3
 4
@@ -173,6 +200,17 @@ A=$(sha "$D" goat2_a); B=$(sha "$D" goat2_b); C=$(sha "$D" goat2_c); BAD=$(sha "
 X=$(sha "$D" goat2_x); Y=$(sha "$D" goat2_y); APPROVED=$(sha "$D" goat2_late~1)
 G0=$(sha "$D" goat2)
 
+for flag in GOAT2_MERGE_SKIP_GATES GOAT2_MERGE_TEST_BASE GOAT2_MERGE_TEST_GATE_HOOK; do
+  export "$flag=1"
+  run "$D" "$NEW_SCRIPT" "$D/desk" goat2_bad "bad"
+  unset "$flag"
+  expect "fixture: $flag refused outside a dry run" 2 'GOAT2_MERGE_DRY=1'
+done
+GOAT2_MERGE_SKIP_GATES=1 GOAT2_MERGE_DRY=1 run "$D" "$NEW_SCRIPT" "$D/desk" --batch --precheck "goat2_a@$A" "a"
+expect "fixture: skipped gates cannot certify precheck" 2 'GOAT2_MERGE_DRY=1'
+GOAT2_MERGE_SKIP_GATES=1 GOAT2_MERGE_DRY=1 run "$D" "$NEW_SCRIPT" "$D/desk" goat2_a "a"
+expect "fixture: dry marker-only run still works" 0 'gates skipped'
+[ "$(sha "$D" goat2)" = "$G0" ] && ok "fixture: no skipped gate landed" || fail "fixture: goat2 moved"
 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_a@$A" "a" "goat2_bad@$BAD" "bad" "goat2_b@$B" "b" "goat2_c@$C" "c"
 expect "batch: red train exits 1" 1 "^GATE FAILED on "
 expect "batch: bisect names the red squash" 1 "^BROKEN BY squash 2 of 4: goat2_bad@$BAD "
@@ -215,9 +253,13 @@ git -C "$D/origin.git" cat-file -e goat2:late.txt && ! git -C "$D/origin.git" ca
 [ "$(git -C "$D/origin.git" rev-parse goat2_a)" = "$A" ] && ok "batch: lane branch refs untouched" || fail "batch: goat2_a was rewritten"
 [ -z "$(git -C "$D/origin.git" for-each-ref refs/locks)" ] && ok "batch: merge lock released" || fail "batch: lock ref left behind"
 
-# Fast path: origin moves (goat2_other lands) after the train was gated on the old goat2. GOAT2_MERGE_TEST_BASE
-# makes the round build on the old goat2 while origin/goat2 is already newer; the paths do not overlap, so the whole
-# train is cherry-picked onto the new goat2 without re-gating.
+# Move the scratch origin once, during the first gate, as a concurrent landing would.
+move_during_gate() {
+  local old=$1 new; shift
+  new=$(sha "$D" goat2)
+  git -C "$D/origin.git" update-ref refs/heads/goat2 "$old" "$new"
+  FAKE_ON_INSTALL="if git -C '$D/origin.git' rev-parse goat2 | grep -qx $old; then git -C '$D/origin.git' update-ref refs/heads/goat2 $new $old; fi" run "$@"
+}
 G1=$(sha "$D" goat2)
 git -C "$D/seed" push -q origin "goat2_other:goat2" 2>/dev/null || {
   git -C "$D/seed" fetch -q origin goat2 && git -C "$D/seed" rebase -q origin/goat2 goat2_other && git -C "$D/seed" push -q origin goat2_other:goat2; }
@@ -227,7 +269,12 @@ run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_c@$C" "c" "goat2_x@$X" "x"
 expect "batch: fast path (control run on the current goat2)" 0 "^MERGED train of 2 squashes "
 G3=$(sha "$D" goat2)
 git -C "$D/origin.git" update-ref refs/heads/goat2 "$G2" "$G3"   # undo the control run, keep the fixture
-GOAT2_MERGE_TEST_BASE=$G1 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_c@$C" "c" "goat2_x@$X" "x"
+REJECT_BASE=$G2 move_during_gate "$G1" "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_c@$C" "c" "goat2_x@$X" "x"
+expect "batch: a red policy after recombination stops the push" 1 "^cheap check red: policy on $G2\.\.[0-9a-f]{40}$"
+[ "$(sha "$D" goat2)" = "$G2" ] && ok "batch: failed recombination leaves origin alone" || fail "batch: pushed a red recombination"
+DISCIPLINE_TRAIN=1 DISCIPLINE_MANIFEST=unverified DISCIPLINE_SKIP_PR_BUDGET=1 move_during_gate "$G1" "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_c@$C" "c" "goat2_x@$X" "x"
+expect "batch: cached cheap checks still measure the original candidate" 0 "^fixture policy $G1 [0-9a-f]{40}$"
+expect "batch: the fast path measures the new base and exact pushed tip" 0 "^fixture policy $G2 $(sha "$D" goat2)$"
 expect "batch: origin moved without overlap -> cherry-pick the whole train" 0 "fast path: origin moved without overlap"
 [ "$(git -C "$D/origin.git" rev-list --count "$G2..goat2")" = 2 ] && [ "$(sha "$D" goat2~2)" = "$G2" ] &&
   git -C "$D/origin.git" cat-file -e goat2:other.txt &&
@@ -241,40 +288,40 @@ land_on_goat2() {
 # TS-only: the train and the newer goat2 both edit apps/web/shared.ts (other lines). goat2 moved only in TS paths since
 # the round-1 gate, so round 2 re-gates without cargo and the train lands on the new goat2.
 TSM=$(sha "$D" goat2_tsm); G4=$(sha "$D" goat2); land_on_goat2 goat2_tst; G5=$(sha "$D" goat2)
-GOAT2_MERGE_TEST_BASE=$G4 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_tsm@$TSM" "tsm"
+move_during_gate "$G4" "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_tsm@$TSM" "tsm"
 expect "overlap: TS-only goat2 move re-gates without cargo" 0 "re-gating on the new goat2 without cargo \(goat2 moved only in TS/docs paths since cargo passed on ${G4:0:11}\)"
 expect "overlap: TS-only re-gate lands the train" 0 "^MERGED train of 1 squashes \(goat2_tsm@$TSM\)"
 [ "$(sha "$D" goat2~1)" = "$G5" ] && [ "$(git -C "$D/origin.git" show goat2:apps/web/shared.ts | tr '\n' ' ')" = "one 2 3 4 five " ] &&
   ok "overlap: TS-only train sits on the new goat2 with both edits" || fail "overlap: TS-only result"
 # Rust: the same with crates/k/src/lib.rs re-gates in full (cargo runs again).
 RSM=$(sha "$D" goat2_rsm); G6=$(sha "$D" goat2); land_on_goat2 goat2_rst
-GOAT2_MERGE_TEST_BASE=$G6 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rsm@$RSM" "rsm"
+move_during_gate "$G6" "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rsm@$RSM" "rsm"
 expect "overlap: Rust goat2 move re-gates in full" 0 "with overlap \(paths: crates/k/src/lib.rs \): re-gating on the new goat2$"
 expect "overlap: Rust re-gate lands the train" 0 "^MERGED train of 1 squashes \(goat2_rsm@$RSM\)"
 grep -q "without cargo" <<<"$OUT" && fail "overlap: Rust move skipped cargo" || ok "overlap: Rust move never skips cargo"
 # A Rust-manifest train while goat2 moved only in a Node manifest: different classes, so the fast path applies.
 RMAN=$(sha "$D" goat2_rman); G7=$(sha "$D" goat2); land_on_goat2 goat2_nman
-GOAT2_MERGE_TEST_BASE=$G7 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rman@$RMAN" "rman"
+move_during_gate "$G7" "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rman@$RMAN" "rman"
 expect "manifests: Cargo.toml train vs package.json move takes the fast path" 0 "fast path: origin moved without overlap"
 # A crate's Cargo.toml in the train while goat2 moved pnpm-workspace.yaml (Rust tests install through it): re-gate.
 CMAN=$(sha "$D" goat2_cman); G8=$(sha "$D" goat2); land_on_goat2 goat2_nws
-GOAT2_MERGE_TEST_BASE=$G8 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_cman@$CMAN" "cman"
+move_during_gate "$G8" "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_cman@$CMAN" "cman"
 expect "manifests: crate Cargo.toml train vs pnpm-workspace.yaml move re-gates" 0 "both touch a Rust manifest or a Node manifest Rust tests read.*: re-gating on the new goat2"
 # Two Node manifests (pnpm-lock.yaml in the train, packages/foo/package.json on goat2) still re-gate.
 NLOCK=$(sha "$D" goat2_nlock); G8b=$(sha "$D" goat2); land_on_goat2 goat2_npkg2
-GOAT2_MERGE_TEST_BASE=$G8b run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_nlock@$NLOCK" "nlock"
+move_during_gate "$G8b" "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_nlock@$NLOCK" "nlock"
 expect "manifests: two Node manifests re-gate" 0 "both touch a Node manifest.*: re-gating on the new goat2"
 # A Node train (apps/web/package.json) while goat2 moved only in Cargo.lock: the fast path, too.
 WPKG=$(sha "$D" goat2_wpkg); G10=$(sha "$D" goat2); land_on_goat2 goat2_rlock
-GOAT2_MERGE_TEST_BASE=$G10 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_wpkg@$WPKG" "wpkg"
+move_during_gate "$G10" "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_wpkg@$WPKG" "wpkg"
 expect "manifests: package.json train vs Cargo.lock move takes the fast path" 0 "fast path: origin moved without overlap"
 # A Rust-manifest train while goat2 moved a helper's package.json (Rust tests install from it): re-gate.
 RTOOL=$(sha "$D" goat2_rtool); G11=$(sha "$D" goat2); land_on_goat2 goat2_hpkg
-GOAT2_MERGE_TEST_BASE=$G11 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rtool@$RTOOL" "rtool"
+move_during_gate "$G11" "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rtool@$RTOOL" "rtool"
 expect "manifests: rust-toolchain.toml train vs forge-helper package.json move re-gates" 0 "both touch a Rust manifest or a Node manifest Rust tests read.*: re-gating on the new goat2"
 # goat2 moved in a TS file the train also edits plus apps/web/extra.ts: the re-gate skips cargo.
 TSM2=$(sha "$D" goat2_tsm2); G9=$(sha "$D" goat2); land_on_goat2 goat2_v1d
-GOAT2_MERGE_TEST_BASE=$G9 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_tsm2@$TSM2" "tsm2"
+move_during_gate "$G9" "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_tsm2@$TSM2" "tsm2"
 expect "overlap: TS + apps/web/extra.ts move re-gates without cargo" 0 "re-gating on the new goat2 without cargo"
 expect "overlap: TS + extra web file re-gate lands the train" 0 "^MERGED train of 1 squashes \(goat2_tsm2@$TSM2\)"
 
@@ -296,7 +343,7 @@ chmod +x "$FAKE/cargo" "$FAKE/pnpm"
 CORES=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)
 export CARGO_LOG="$D/cargo.log"
 : > "$CARGO_LOG"
-PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 RUST_TEST_THREADS=64 CARGO_BUILD_JOBS=99 \
+PATH="$FAKE:$PATH" GOAT2_MERGE_DRY=1 RUST_TEST_THREADS=64 CARGO_BUILD_JOBS=99 \
   run "$D" "$NEW_SCRIPT" "$D/desk" goat2_rsm "rsm"
 expect "budget: a Rust squash gates with fake cargo and merges (dry run)" 0 "^MERGED goat2_rsm -> goat2 .*\[DRY RUN\]"
 WANT_THREADS=4; [ "$CORES" -lt 4 ] && WANT_THREADS=$CORES
@@ -311,13 +358,13 @@ for sub in clippy test; do
   fi
 done
 : > "$CARGO_LOG"
-PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 GOAT2_MERGE_JOBS=1 GOAT2_MERGE_TEST_THREADS=2 \
+PATH="$FAKE:$PATH" GOAT2_MERGE_DRY=1 GOAT2_MERGE_JOBS=1 GOAT2_MERGE_TEST_THREADS=2 \
   run "$D" "$NEW_SCRIPT" "$D/desk" goat2_rsm "rsm"
 expect "budget: overrides still merge (dry run)" 0 "^MERGED goat2_rsm -> goat2 "
 grep -q '^test .*-p k.*| CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=2$' "$CARGO_LOG" &&
   ok "budget: GOAT2_MERGE_JOBS / GOAT2_MERGE_TEST_THREADS override the budget" ||
   { fail "budget: overrides not applied:"; sed 's/^/    /' "$CARGO_LOG"; }
-PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 GOAT2_MERGE_GB_PER_JOB=0 \
+PATH="$FAKE:$PATH" GOAT2_MERGE_DRY=1 GOAT2_MERGE_GB_PER_JOB=0 \
   run "$D" "$NEW_SCRIPT" "$D/desk" goat2_rsm "rsm"
 expect "budget: a bad GOAT2_MERGE_GB_PER_JOB stops the gate with a message" 1 "^gate budget: GOAT2_MERGE_GB_PER_JOB"
 unset CARGO_LOG
@@ -363,7 +410,7 @@ CA=$(sha "$D" goat2_ca); CB=$(sha "$D" goat2_cb); CC=$(sha "$D" goat2_cc); RSM=$
 export GOAT2_MERGE_SERIAL_TESTS=1
 # Green order: compile, then the cheap stage (contracts tests, typecheck, ratchets), then clippy and the long tests.
 : > "$CARGO_LOG"
-PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_ca@$CA" "ca" "goat2_rsm@$RSM" "rsm"
+PATH="$FAKE:$PATH" GOAT2_MERGE_DRY=1 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_ca@$CA" "ca" "goat2_rsm@$RSM" "rsm"
 expect "cheap: green train with fake cargo merges (dry run)" 0 "^MERGED train of 2 squashes .*\[DRY RUN\]"
 ORDER=$(grep -E '^(cargo (fmt|check|clippy|test)|pnpm (-r typecheck|check:ratchets))' "$CARGO_LOG" | sed 's/ --.*//; s/ -p goat2-contracts -p k/ -p both/' | tr '\n' ',')
 [ "$ORDER" = "cargo fmt,cargo check,cargo test -p goat2-contracts,pnpm -r typecheck,pnpm check:ratchets,cargo clippy -p both,cargo test -p both," ] &&
@@ -371,7 +418,7 @@ ORDER=$(grep -E '^(cargo (fmt|check|clippy|test)|pnpm (-r typecheck|check:ratche
   { fail "cheap: gate order is '$ORDER'"; sed 's/^/    /' "$CARGO_LOG"; }
 # Red combination in a real train: found by the cheap stage, bisected with the cheap stage only.
 : > "$CARGO_LOG"
-PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_ca@$CA" "ca" "goat2_cc@$CC" "cc" "goat2_cb@$CB" "cb"
+PATH="$FAKE:$PATH" run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_ca@$CA" "ca" "goat2_cc@$CC" "cc" "goat2_cb@$CB" "cb"
 expect "cheap: combined contracts failure stops the train" 1 "^cheap check red: cargo test -p goat2-contracts$"
 expect "cheap: exit 4 makes the bisect run the cheap stage only" 1 "^cheap combined checks failed: the bisect runs the compile and the cheap checks only$"
 expect "cheap: the bisect names the later squash of the pair" 1 "^BROKEN BY squash 3 of 3: goat2_cb@$CB "
@@ -381,7 +428,7 @@ grep -Eq '^cargo (clippy|test -p k|test -p goat2-contracts -p k)' "$CARGO_LOG" &
 [ "$(sha "$D" goat2)" = "$G0" ] && ok "cheap: red train leaves goat2 untouched" || fail "cheap: goat2 moved"
 # Precheck: names the offender, drops it, checks the rest; no lock, no push, no long stage.
 : > "$CARGO_LOG"
-PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
+PATH="$FAKE:$PATH" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
   run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_ca@$CA" "goat2_cb@$CB" "goat2_cc@$CC"
 expect "precheck: offender found, exit 4" 4 "^  drop: goat2_cb@$CB: breaks the combination with the squashes before it$"
 expect "precheck: the rest of the train is green" 4 "^  train: goat2_ca@$CA goat2_cc@$CC \(green\)$"
@@ -395,12 +442,12 @@ grep -Eq '^cargo (clippy|test -p k)' "$CARGO_LOG" && fail "precheck: ran clippy 
   ok "precheck: worktree back on its branch and clean" || fail "precheck: worktree left dirty or detached"
 # Precheck: a conflicting squash is dropped too, and a green train exits 0.
 X=$(sha "$D" goat2_x); Y=$(sha "$D" goat2_y)
-PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
+PATH="$FAKE:$PATH" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
   run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_x@$X" "goat2_y@$Y" "goat2_cc@$CC"
 expect "precheck: conflicting squash is dropped" 4 "^  drop: goat2_y@$Y: does not apply on goat2 plus the squashes before it$"
 expect "precheck: train without the conflict" 4 "^  train: goat2_x@$X goat2_cc@$CC \(green\)$"
 expect "precheck: a conflict outcome still names the goat2 it built on" 4 "^precheck base: goat2 $G0$"
-PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
+PATH="$FAKE:$PATH" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
   run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_ca@$CA" "goat2_cc@$CC"
 expect "precheck: green train exits 0" 0 "^  train: goat2_ca@$CA goat2_cc@$CC \(green\)$"
 run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_ca"
@@ -409,7 +456,7 @@ run "$D" "$NEW_SCRIPT" "$D/desk" --precheck goat2_ca "ca"
 expect "precheck: --precheck without --batch is a usage error" 2 "^usage: --precheck goes with --batch"
 # goat2 moves while the precheck runs: drops found on the old goat2 are not trusted; it starts over on the new one.
 MOVED=$(sha "$D" goat2_moved); touch "$D/move_once"
-PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
+PATH="$FAKE:$PATH" GOAT2_PRECHECK_LANE_MERGE="$NEW_SCRIPT" \
   FAKE_MOVE_ONCE="$D/move_once" FAKE_ORIGIN="$D/origin.git" FAKE_MOVED="$MOVED" \
   run "$D" "$ROOT/scripts/train-precheck.sh" "$D/desk" "goat2_ca@$CA" "goat2_cb@$CB" "goat2_cc@$CC"
 expect "precheck: goat2 moved between iterations -> start over" 4 "^== goat2 moved from ${G0:0:11} to ${MOVED:0:11} between iterations: starting over with the whole train$"
@@ -420,20 +467,6 @@ unset CARGO_LOG
 
 # ---- speculative pre-gate: Desk A publishes its candidate, Desk B gates on it (owner 2026-12-05) -----------------
 unset GOAT2_MERGE_SERIAL_TESTS
-# Real gate path with a fake cargo (no crates) and a fake pnpm whose "install" (the first gate step) runs
-# $FAKE_ON_INSTALL: that is how a test makes Desk A land, withdraw or replace its candidate while Desk B gates.
-FAKE2="$WORK/fakebin2"; mkdir -p "$FAKE2"
-cat > "$FAKE2/cargo" <<'EOF'
-#!/usr/bin/env bash
-[ "$1" = metadata ] && printf '{"workspace_root":"%s","packages":[]}\n' "$PWD"
-exit 0
-EOF
-cat > "$FAKE2/pnpm" <<'EOF'
-#!/usr/bin/env bash
-if [ "$1" = install ] && [ -n "${FAKE_ON_INSTALL:-}" ]; then bash -c "$FAKE_ON_INSTALL" >/dev/null 2>&1; fi
-exit 0
-EOF
-chmod +x "$FAKE2/cargo" "$FAKE2/pnpm"
 # cand_case <name>: fresh fixture in $D; Desk A's in-flight candidate CT = goat2_a's tip (two commits on goat2),
 # published as refs/goat2-candidates/deskA; G0 = goat2.
 cand_case() {
@@ -442,7 +475,7 @@ cand_case() {
   G0=$(sha "$D" goat2); CT=$(sha "$D" goat2_a); B=$(sha "$D" goat2_b); C=$(sha "$D" goat2_c); OTHER=$(sha "$D" goat2_other)
   git -C "$D/origin.git" update-ref refs/goat2-candidates/deskA "$CT"
 }
-deskb() { PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch --on-candidate "$@"; }
+deskb() { run "$D" "$NEW_SCRIPT" "$D/desk" --batch --on-candidate "$@"; }
 land_cand() { echo "git -C '$D/origin.git' update-ref refs/heads/goat2 $CT && git -C '$D/origin.git' update-ref -d refs/goat2-candidates/deskA"; }
 
 cand_case land
@@ -499,14 +532,14 @@ expect "candidate: --precheck never publishes" 2 "^usage: --precheck never publi
 cand_case publish
 git -C "$D/origin.git" update-ref -d refs/goat2-candidates/deskA
 FAKE_ON_INSTALL="git -C '$D/origin.git' rev-parse refs/goat2-candidates/deskA > '$D/seen'" \
-  PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch --publish-candidate deskA "goat2_c@$C" "c"
+  run "$D" "$NEW_SCRIPT" "$D/desk" --batch --publish-candidate deskA "goat2_c@$C" "c"
 expect "publish: green train merges" 0 "^MERGED train of 1 squashes \(goat2_c@$C\)"
 expect "publish: the round's tip is published" 0 "^candidate published: refs/goat2-candidates/deskA = "
 [ "$(cat "$D/seen" 2>/dev/null)" = "$(sha "$D" goat2)" ] && ok "publish: the ref named the gated tip during the gate (= the pushed goat2)" ||
   fail "publish: ref during the gate was '$(cat "$D/seen" 2>/dev/null)', goat2 is $(sha "$D" goat2)"
 [ -z "$(git -C "$D/origin.git" for-each-ref refs/goat2-candidates)" ] && ok "publish: withdrawn after the push" || fail "publish: candidate ref left behind"
 BAD=$(sha "$D" goat2_bad)
-PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch --publish-candidate deskA "goat2_a@$CT" "a" "goat2_bad@$BAD" "bad"
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch --publish-candidate deskA "goat2_a@$CT" "a" "goat2_bad@$BAD" "bad"
 expect "publish: red train withdraws before the bisect" 1 "^candidate withdrawn: refs/goat2-candidates/deskA"
 [ -z "$(git -C "$D/origin.git" for-each-ref refs/goat2-candidates)" ] && ok "publish: no candidate ref after a red train" || fail "publish: candidate ref left after red"
 # The withdrawal is refused once (origin hook): the ref is kept in mind and withdrawn again when the script exits.
@@ -520,7 +553,7 @@ done
 exit 0
 EOF
 chmod +x "$D/origin.git/hooks/pre-receive"; touch "$D/refuse_once"
-PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" run "$D" "$NEW_SCRIPT" "$D/desk" --batch --publish-candidate deskA "goat2_b@$B" "b"
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch --publish-candidate deskA "goat2_b@$B" "b"
 expect "publish: a refused withdrawal is retried at exit" 0 "^note: could not withdraw refs/goat2-candidates/deskA now; retrying when the script exits$"
 expect "publish: the exit retry withdraws it" 0 "^candidate withdrawn: refs/goat2-candidates/deskA$"
 [ -z "$(git -C "$D/origin.git" for-each-ref refs/goat2-candidates)" ] && ok "publish: no candidate ref after the retry" || fail "publish: candidate ref left after a refused withdrawal"
@@ -536,8 +569,7 @@ D=$WORK/webflat; mkdir -p "$D"; fixture "$D"
 )
 git -C "$D/desk" fetch -q origin
 C=$(sha "$D" goat2_c); V1=$(sha "$D" goat2_v1); G0=$(sha "$D" goat2)
-PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" \
-  run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_c@$C" "c" "goat2_v1@$V1" "v1"
+run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_c@$C" "c" "goat2_v1@$V1" "v1"
 expect "graph: checker ran" 1 "^fixture graph check failed$"
 expect "graph: failure blocks the cheap gate" 1 "^cheap check red: web flat check$"
 expect "graph: bisect identifies the changed graph" 1 "^BROKEN BY squash 2 of 2: goat2_v1@$V1 "
@@ -659,7 +691,7 @@ chmod +x "$FAKE/cargo" "$FAKE/rustc" "$FAKE/pnpm" "$D/fake_exe"
 mkdir -p "$D/red" "$D/flaky"
 export CARGO_LOG="$D/cargo.log" FAKE_EXE="$D/fake_exe" FAKE_RED_DIR="$D/red" FAKE_FLAKY_DIR="$D/flaky"
 resume_run() {  # resume_run <train...>: the desk's --batch call, dry run, results in $D/cache (RESUME_CACHE)
-  PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 GOAT2_MERGE_SHARD_ALLOW_THIS_HOST=1 \
+  PATH="$FAKE:$PATH" GOAT2_MERGE_DRY=1 GOAT2_MERGE_SHARD_ALLOW_THIS_HOST=1 \
     GOAT2_SHARD_ALLOW_THIS_HOST=1 GOAT2_MERGE_CACHE_DIR="${RESUME_CACHE:-$D/cache}" run "$D" "$NEW_SCRIPT" "$D/desk" --batch "$@"
 }
 log_has() { grep -Eq -- "$1" "$CARGO_LOG"; }
@@ -708,8 +740,7 @@ chmod 700 "$D/rocache"
 unset CARGO_LOG FAKE_EXE FAKE_RED_DIR FAKE_FLAKY_DIR
 
 # ---- checkout lock: one landing owns its checkout for the whole run (mac-studio 2026-12-07) ----------------------
-# GOAT2_MERGE_TEST_GATE_HOOK holds a landing inside its (skipped) gate as the gate's background child, the way the
-# --shard run is held, until the test drops the go file. A second run in the same checkout must not touch it.
+# Hold installation until the test drops the go file. A second run in the same checkout must not touch it.
 D=$WORK/colock; mkdir -p "$D"; fixture "$D"
 DESK=$D/desk; HOLD=$D/hold; mkdir -p "$HOLD"
 COL="$(git -C "$DESK" rev-parse --absolute-git-dir)/goat2-lane-merge.lock"
@@ -719,7 +750,7 @@ wait_file() { local i=0; until [ -e "$1" ]; do sleep 0.1; i=$((i + 1)); [ "$i" -
 desk_state() { git -C "$DESK" rev-parse HEAD; git -C "$DESK" reflog | wc -l; git -C "$DESK" status --porcelain; }
 gone() { local i=0; while ps -p "$1" -o pid= >/dev/null 2>&1; do sleep 0.1; i=$((i + 1)); [ "$i" -lt 50 ] || return 1; done; }
 
-(cd "$DESK" && GOAT2_MERGE_TEST_GATE_HOOK="$HOOK" exec bash "$NEW_SCRIPT" goat2_a "a") > "$D/first.out" 2>&1 &
+(cd "$DESK" && FAKE_ON_INSTALL="$HOOK" exec bash "$NEW_SCRIPT" goat2_a "a") > "$D/first.out" 2>&1 &
 P1=$!
 wait_file "$HOLD/started" && ok "lock: first landing is inside its gate" || fail "lock: first landing never reached its gate"
 [ -d "$COL" ] && grep -q "^pid=$P1\$" "$COL/owner" && ok "lock: the owner file names the gating run" ||
@@ -753,7 +784,7 @@ expect "lock: a red gate fails the run" 1 "GATE FAILED"
 # red-gate handling, the lock is released and the checkout is back on its branch, nothing pushed.
 rm -f "$HOLD"/*; G0=$(sha "$D" goat2)
 set -m
-(cd "$DESK" && GOAT2_MERGE_TEST_GATE_HOOK="$HOOK" exec bash "$NEW_SCRIPT" goat2_c "c") > "$D/int.out" 2>&1 &
+(cd "$DESK" && GOAT2_MERGE_DRY=1 GOAT2_MERGE_SKIP_GATES=1 GOAT2_MERGE_TEST_GATE_HOOK="$HOOK" exec bash "$NEW_SCRIPT" goat2_c "c") > "$D/int.out" 2>&1 &
 P3=$!
 set +m
 wait_file "$HOLD/started" || fail "lock: interrupted run never reached its gate"
@@ -779,7 +810,7 @@ expect "lock: the run after the takeover lands" 0 "^MERGED goat2_c"
 
 # Something outside the landing moves HEAD under the gate (here: back to goat2, the squash's parent): the run stops, pushes nothing, leaves the checkout alone.
 G0=$(sha "$D" goat2); git -C "$DESK" checkout -q goat2; git -C "$DESK" reset -q --hard origin/goat2
-GOAT2_MERGE_TEST_GATE_HOOK="git checkout -q --detach HEAD~1" run "$D" "$NEW_SCRIPT" "$DESK" goat2_late "late"
+FAKE_ON_INSTALL="git checkout -q --detach HEAD~1" run "$D" "$NEW_SCRIPT" "$DESK" goat2_late "late"
 expect "lock: HEAD moved under the gate stops the run" 1 "^CHECKOUT CHANGED UNDER THE GATE"
 [ "$(sha "$D" goat2)" = "$G0" ] && ok "lock: nothing pushed after HEAD moved" || fail "lock: goat2 moved after a foreign HEAD move"
 [ "$(git -C "$DESK" rev-parse HEAD)" = "$G0" ] && ok "lock: the moved checkout is left as found" ||

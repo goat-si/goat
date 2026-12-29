@@ -1,9 +1,7 @@
 import { filterSidebarV2VisibleThreads } from "../Sidebar.logic";
 
-// AppSidebarLayout owns this so drawer and Settings remounts preserve the chosen project scope.
-// Only route changes may widen that scope; scroll position is lost on remount.
-// Leaving Settings commits the router's location before its matches, briefly hiding thread params.
-// Ignore null keys so the same thread does not look new during that gap.
+// Keep scope across drawer and Settings remounts.
+// Ignore transient null keys while route matches catch up so returning to the same thread cannot widen scope.
 export interface SidebarRouteReveal {
   observedKey: string | null;
   pendingKey: string | null;

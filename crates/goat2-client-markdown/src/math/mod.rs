@@ -1,11 +1,5 @@
-//! Strictly linear O(N) display-math block splitter and currency-safe inline LaTeX math extractor.
-//!
-//! Supports:
-//! - Block display math: `$$...$$` and `\[...\]` (single-line and multi-line, preserving raw LaTeX
-//!   escapes such as `\,`, `\\`, `\{`, `\_`, outside fenced code blocks).
-//! - Inline math: `$...$`, `$$...$$`, `\(...\)`, `\[...\]` with strict currency safety so
-//!   `$100-$200`, `$10/$20`, `$100–$200`, `$5 and $10`, `$100-$200($x^2$)`, `$100은($x$)`,
-//!   `$10/$mo`, `$100-$USD` are NEVER hijacked.
+//! Extract display and inline math without interpreting prices as formulas.
+//! Display math preserves LaTeX escapes and skips fenced code.
 
 use crate::details::{is_closing_fence, match_opening_fence};
 use crate::span::Span;

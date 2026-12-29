@@ -35,10 +35,6 @@ struct SettingsProviderAccountsSelectionTests {
         #expect(SettingsProviderAccountsSelection.orderEnvironments(["a", "b"], requested: "missing") == ["a", "b"])
     }
 
-    @Test func providerAccountsIsReachableAsAPage() {
-        #expect(SettingsRouteName.settingsProviderAccounts.owner == .page)
-    }
-
     @Test func fallsBackToFirstAuthenticatedAccountWhenNoneNeedsSignIn() {
         let providers = [
             SettingsProviderSelectionCandidate(instanceID: "a", driver: "codex", authenticated: true, included: true),

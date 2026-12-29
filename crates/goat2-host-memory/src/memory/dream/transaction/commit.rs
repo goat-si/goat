@@ -118,9 +118,8 @@ impl MemoryDreamEngine {
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
         }
 
-        // Layer 1: Materialize all gated files into `.dream/<runId>/` UNDER the store lock after
-        // re-checking live `forgotten.jsonl` tombstones, serializing staging creation against
-        // concurrent local and remote `forget` so forgotten text can never be written to staging.
+        // Recheck live tombstones and stage under the same store lock so local and remote
+        // forgets cannot race forgotten text into staging.
         let stage_root = self.memory_root.clone();
         let stage_run_id = run_id.clone();
         let stage_ts = ts_str.clone();
@@ -157,10 +156,8 @@ impl MemoryDreamEngine {
         let mut file_changes = Vec::new();
         let mut facts_written: u32 = 0;
         let mut committed_demoted_keys: BTreeSet<String> = BTreeSet::new();
-        // Each topic page family (a lone topic page is a family of one) commits through one
-        // store-locked call that re-checks every member's hash first, so no sync, edit or forget can
-        // land between members; a family stops at its first failed member, whose later members
-        // only lose lines to earlier ones, and its main path stays skipped for a retry.
+        // Check all family hashes and commit under one lock. Stop on first failure to protect
+        // later donors and leave the main path skipped for retry.
         let mut idx = 0;
         // A mixed dream has one preflight and one rollback boundary, including L1
         // approvals. The empty-plan case still needs to publish pending approvals.
@@ -238,9 +235,8 @@ impl MemoryDreamEngine {
                         opts.dry_run,
                     )
                 };
-                // Keep approval state stable across preflight, writes and publish.
-                // NEVER abort L2/project writes because an old L1 approval is pending: skip only
-                // the conflicting L1 item(s) while preserving the existing proposal on disk.
+                // Hold approval state through publication. Preserve existing proposals and skip
+                // only conflicting L1 items so L2 and project writes can proceed.
                 let pending_guard = if pending_l1_list.is_empty() {
                     None
                 } else {
@@ -401,9 +397,8 @@ impl MemoryDreamEngine {
             }
         }
 
-        // Phase B (cross-file relocations): ONLY after Phase A destination files have ACTUALLY
-        // committed to disk, verify each relocation source against already-on-disk non-L1 files
-        // (NEVER against unapproved pending L1 proposals).
+        // Verify relocation sources only against committed non-L1 destinations on disk. Pending
+        // L1 proposals cannot justify deletion.
         if allow_cross_file_relocation && !deferred_relocation_plans.is_empty() {
             let deferred_paths: BTreeSet<String> = deferred_relocation_plans
                 .iter()
@@ -581,9 +576,8 @@ impl MemoryDreamEngine {
             }
         }
 
-        // Validate and persist pending L1 approval queue (`MEMORY.md` and/or `USER.md`) AFTER
-        // non-L1 topic pages have committed, so cleanup-migration L1 relocations verify strictly
-        // against files actually on disk (matching `approve_pending_l1_inner`).
+        // Persist pending L1 only after topic commits so relocation checks see the same durable
+        // files as `approve_pending_l1_inner`.
         for target_path in ["MEMORY.md", "USER.md"] {
             let deps = pending_l1_archive_deps.get(target_path);
             let archived_keys = pending_l1_archived_keys.get(target_path);
@@ -788,10 +782,8 @@ impl MemoryDreamEngine {
                 .await;
         }
 
-        // Advance `.dream/cursor.json` sidecar (never mutating episodic shards).
-        // Do NOT mark entries consumed if any target file they feed (topic page or L1 file) was
-        // skipped in Stage 3 or Stage 4 (concurrent edit, conflict, write error, or gate refusal)
-        // so their facts are preserved and retried on the next dream cycle.
+        // Advance the cursor without changing shards. Retry an entry if any of its topic or L1
+        // targets failed gating or commit.
         let (consumed_count, has_more_unconsumed) = if opts.pressure_only {
             self.commit_pressure_cursor(&cursor_store, run_epoch)
                 .await?;
@@ -879,14 +871,9 @@ impl MemoryDreamEngine {
             (consumed_count, has_more_unconsumed || cleanup_stalled)
         };
 
-        // Apply episodic retention pruning (`Never | 30d | 90d`), preserving provenance stub,
-        // emitting deletion tombstones into `forgotten.jsonl` + Pen 2 `sync_db`, and suppressing
-        // watcher self-echo on the pruned shards.
-        // Deferred entries, and entries whose target page or family was skipped, remain in their
-        // shards until a later run has consumed them.
-        // Only prune expired episodic shards once NO unconsumed backlog remains anywhere
-        // (`!has_more_unconsumed`, i.e., `!bounded && consumed_count == entries.len()`) and zero
-        // contradictions were deferred, so a bounded batch never erases unscanned expired shards.
+        // Prune only after all backlog and deferred contradictions clear. Otherwise a bounded
+        // run could erase unscanned or skipped entries. Pruning leaves provenance stubs,
+        // records local and Pen 2 tombstones and suppresses watcher echoes.
         let pruned_episodic_shards =
             if !opts.pressure_only && deferred_contradictions == 0 && !has_more_unconsumed {
                 service
@@ -966,9 +953,8 @@ impl MemoryDreamEngine {
             agentic_telemetry,
         };
 
-        // Crash-durable ledger publication: publish the revertible Dreaming run in
-        // `.history/runs.jsonl` BEFORE marking `.dream/<runId>` Committed and removing the
-        // manifest. Retain the `Committing` manifest on ledger error so crash recovery retries.
+        // Publish the revertible ledger entry before marking Committed and removing staging. On
+        // failure keep the Committing manifest for recovery.
         let ledger_ok = opts.dry_run
             || result.file_changes.is_empty()
             || publish_dream_history_run(service, &result).await;

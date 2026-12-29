@@ -490,4 +490,280 @@ fn oauth_redirect_uri_allows_native_schemes_and_rejects_lookalikes() {
             "expected redirect URI {rejected:?} to be rejected"
         );
     }
+    for raw_rejected in [
+        "goat2://oauth/callback\n",
+        " goat2://oauth/callback",
+        "goat2://oauth/callback ",
+        "goat2://@oauth/callback",
+        "goat2://:@oauth/callback",
+        "goat2://oauth:/callback",
+        "goat2://oauth/x/../callback",
+        "goat2://oauth/callback/.",
+    ] {
+        assert!(
+            !is_allowed_oauth_redirect_uri(raw_rejected),
+            "expected raw redirect URI {raw_rejected:?} to be rejected"
+        );
+    }
+}
+
+#[test]
+fn oauth_callback_canonicalizes_benign_artifacts_and_emits_distinct_safe_reasons() {
+    let expected_redirect = "goat2://oauth/callback";
+    let expected_state = "STATE_SECRET_0123456789abcdef";
+    let secret_code = "HANDOFF_SECRET_99887766";
+
+    // Benign browser/server redirect artifacts MUST succeed.
+    for valid_url in [
+        format!("goat2://oauth/callback?state={expected_state}&handoff={secret_code}#"),
+        format!("goat2://oauth/callback/?state={expected_state}&handoff={secret_code}"),
+        format!("GOAT2://OAUTH/callback/?state={expected_state}&handoff={secret_code}#"),
+    ] {
+        let outcome = validate_oauth_callback(&valid_url, expected_redirect, expected_state)
+            .unwrap_or_else(|err| panic!("expected {valid_url:?} to succeed, got {err:?}"));
+        assert_eq!(outcome.code.as_str(), secret_code);
+        assert_eq!(outcome.state.as_str(), expected_state);
+    }
+
+    // Native scheme trailing slash + bare `#` MUST also succeed.
+    let native_ok = validate_oauth_callback(
+        &format!("goat2-native://oauth/callback/?state={expected_state}&handoff={secret_code}#"),
+        "goat2-native://oauth/callback",
+        expected_state,
+    )
+    .expect("native scheme trailing slash + bare # should succeed");
+    assert_eq!(native_ok.code.as_str(), secret_code);
+
+    // Every failure category MUST return its distinct safe static reason without echoing secrets.
+    let secret_frag = "FRAG_SECRET_554433";
+    let secret_err = "ERR_SECRET_221100";
+    let oversized_code = format!("{secret_code}{}", "x".repeat(16 * 1024));
+    let cases: &[(&str, &str, &str, &str)] = &[
+        (
+            "invalid_session_params",
+            &format!("goat2://oauth/callback?state={expected_state}&handoff={secret_code}"),
+            "https://evil.example/callback",
+            expected_state,
+        ),
+        (
+            "invalid_session_params",
+            &format!("goat2://oauth/callback?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            "short",
+        ),
+        (
+            "malformed_url",
+            "://not-a-url",
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "malformed_url",
+            &format!("goat2://oauth/callback?state={expected_state}&handoff={secret_code}\r\n"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "malformed_url",
+            &format!("goat2://oauth/callback?state={expected_state}&handoff={secret_code}\t"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "malformed_url",
+            &format!(" goat2://oauth/callback?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "malformed_url",
+            &format!("goat2://oauth/callback?state={expected_state}&handoff={secret_code} "),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth/callback/extra?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth/callback/.?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth/callback/./?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth/callback/%2e?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth/callback/%2E?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!(
+                "goat2://oauth/callback/extra/..?state={expected_state}&handoff={secret_code}"
+            ),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!(
+                "goat2://oauth/callback/extra/%2e%2e?state={expected_state}&handoff={secret_code}"
+            ),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth/x/../callback?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://@oauth/callback?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://:@oauth/callback?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth:/callback?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth/callback//?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth/CALLBACK?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://user@oauth/callback?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth:8080/callback?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "unexpected_fragment",
+            &format!(
+                "goat2://oauth/callback?state={expected_state}&handoff={secret_code}#{secret_frag}"
+            ),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "unexpected_fragment",
+            &format!("goat2://oauth/callback/?state={expected_state}&handoff={secret_code}##"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "unexpected_fragment",
+            &format!("goat2://oauth/callback?state={expected_state}&handoff={secret_code}# "),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "duplicate_param",
+            &format!(
+                "goat2://oauth/callback?state={expected_state}&state=other&handoff={secret_code}"
+            ),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "missing_state",
+            &format!("goat2://oauth/callback?handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "state_mismatch",
+            &format!("goat2://oauth/callback?state=WRONG_STATE_SECRET_777&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "provider_denied",
+            &format!(
+                "goat2://oauth/callback?state={expected_state}&error={secret_err}&handoff={secret_code}"
+            ),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "missing_code",
+            &format!("goat2://oauth/callback?state={expected_state}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "invalid_code_format",
+            &format!("goat2://oauth/callback?state={expected_state}&handoff={oversized_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "invalid_code_format",
+            &format!("goat2://oauth/callback?state={expected_state}&handoff={secret_code}%0A"),
+            expected_redirect,
+            expected_state,
+        ),
+    ];
+
+    for &(expected_reason, url, redirect, state) in cases {
+        let err = validate_oauth_callback(url, redirect, state)
+            .expect_err(&format!("expected {url:?} to fail with {expected_reason}"));
+        match &err {
+            CloudAuthError::InvalidCallback { reason } => {
+                assert_eq!(reason, expected_reason, "unexpected reason for {url:?}");
+            }
+            other => panic!("expected InvalidCallback for {url:?}, got {other:?}"),
+        }
+        let rendered = format!("{err} | {err:?}");
+        for secret in [
+            expected_state,
+            secret_code,
+            secret_frag,
+            secret_err,
+            "WRONG_STATE_SECRET_777",
+        ] {
+            assert!(
+                !rendered.contains(secret),
+                "error leaked secret {secret:?}: {rendered}"
+            );
+        }
+    }
 }

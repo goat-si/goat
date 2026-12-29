@@ -1,5 +1,4 @@
-//! Text a page writes to a voice vendor, itself or through this host. It can quote any chat the page
-//! shows, and the host cannot tell which, so every chat has to be allowed.
+//! Page text can quote unidentified chats, so its vendor must be allowed to receive every chat.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,10 +11,8 @@ use crate::speech::{SpeechService, live_action::LiveActionPort};
 
 /// A page holds its own connection to OpenAI and answers the model's questions about chats on it.
 pub(super) const OPENAI: &str = "live-voice:openai";
-/// How often a call looks for a newly saved answer or newly arrived data.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-/// The chats of a session, the way a live target names them.
 pub(crate) fn live_targets(
     thread: Option<&str>,
     bot: Option<&str>,
@@ -24,7 +21,6 @@ pub(crate) fn live_targets(
     thread.into_iter().chain(bot.map(|id| format!("bot:{id}")))
 }
 
-/// A call whose page talks to the vendor itself.
 pub(super) struct PageCall {
     port: Arc<dyn LiveActionPort>,
     receiver: &'static str,
@@ -34,8 +30,7 @@ pub(super) struct PageCall {
 }
 
 impl PageCall {
-    /// None when the vendor may not get every chat. The counts are read first, so a change during the
-    /// check is looked at again. `tell`: this page can be told about chats of linked machines.
+    /// Read counters first to catch concurrent changes. Only `tell` pages may learn about linked chats.
     pub(super) fn admit(
         port: Arc<dyn LiveActionPort>,
         receiver: &'static str,
@@ -50,7 +45,6 @@ impl PageCall {
         })
     }
 
-    /// Whether the page may quote chats of linked machines during this call.
     pub(super) fn linked_chats_allowed(&self) -> bool {
         self.linked
     }
@@ -60,7 +54,6 @@ impl PageCall {
             && (!self.linked || self.port.may_quote_linked_chats(self.receiver))
     }
 
-    /// Ends when the vendor may no longer get every chat the page may quote.
     async fn refused(mut self) {
         loop {
             tokio::time::sleep(LOOK_EVERY).await;
@@ -88,8 +81,7 @@ impl PageCall {
 }
 
 impl SpeechService {
-    /// Whether text a page wrote for Codex may go there. Other machines' chats count as refused
-    /// unless every app is allowed: their marks are not known here.
+    /// Codex needs all apps allowed for remote chats because their marks are unknown here.
     pub(super) fn may_send_page_context(&self, thread: Option<&str>, bot: Option<&str>) -> bool {
         self.may_voice(thread, bot, "codex")
             && (self.live_action_port()).is_none_or(|port| port.may_send_page_text("codex", true))

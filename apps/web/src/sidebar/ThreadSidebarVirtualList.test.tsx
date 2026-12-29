@@ -3,23 +3,23 @@ import { installJsdomLayoutMocks, VIEWPORT_HEIGHT } from "../test/virtualListLay
 import { ProjectCardPager } from "@goat2/client";
 import type { ProjectCardRequest } from "@goat2/contracts-rs";
 import { DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS } from "../palette/search.ts";
-import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { act } from "react";
+import {
+  indexedCards, installSidebarSearch, offlineSidebarClient, pressSearchKeys,
+  sidebarListProps, sidebarRoot, sidebarTree, typeSearch,
+} from "./__tests__/sidebarFixtures.tsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
-import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { threadKey } from "../host/threadIdentity.ts";
-import { OfflineTransport } from "../host/transport.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { resolveAdjacentThreadId, visibleSidebarThreadIds } from "../ui-state/shortcuts.ts";
 import { dismissContextMenu } from "../contextMenuFallback.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { __resetNewThreadDraftForTests, readNewThreadDraft } from "../newThreadDraft.ts";
-import { V1I18n } from "../i18n.tsx";
 import { clearSidebarUndo, pushSidebarUndo } from "../components/sidebar/sidebarUndoStore.ts";
-import { clearPalettePortStateForTests, installPalettePort } from "../palette/palettePort.ts";
+import { clearPalettePortStateForTests } from "../palette/palettePort.ts";
 import { clearThreadSidebarSearch, ThreadSidebarHeader } from "./ThreadSidebarHeader.tsx";
 import { SIDEBAR_VIRTUALIZE_THRESHOLD, ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
 import { buildSidebarVirtualItems } from "./ThreadSidebarVirtualList.tsx";
@@ -29,125 +29,40 @@ import { resetLaunchGroupShowMore } from "./launchGroupShowMore.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-function makeCard(
-  id: string,
-  title: string,
-  index: number,
-  overrides: Partial<Goat2SidebarCard> = {},
-): Goat2SidebarCard {
-  const updatedAt = new Date(Date.UTC(2026, 10, 30, 12, 0, 0) - index * 1000).toISOString();
-  return {
-    id,
-    kind: "user",
-    botId: null,
-    title,
-    projectId: null,
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6" },
-      runtimeMode: "full-access",
-      cwd: "/Users/dev/goat2",
-    },
-    engineRef: null,
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "",
-    children: { running: 0, waiting: 0, total: 0 },
-    followUpMode: "followup",
-    archivedAt: null,
-    updatedAt,
-    epoch: "e1",
-    appliedSeq: 1,
-    cardSeq: 1,
-    ...overrides,
-  } as Goat2SidebarCard;
-}
-
+const makeCard = indexedCards(Date.UTC(2026, 10, 30, 12));
 let cleanup: (() => void) | null = null;
+
+function numberedCards(count: number, prefix: string, title: string, patch: Partial<Goat2SidebarCard> = {}) {
+  const cards: Record<string, Goat2SidebarCard> = {};
+  for (let i = 0; i < count; i++) {
+    const id = `${prefix}-${String(i).padStart(3, "0")}`;
+    cards[id] = makeCard(id, `${title} ${i}`, i, patch);
+  }
+  return cards;
+}
 
 function renderList(
   props: Partial<ThreadSidebarListProps> & { readonly cards: Record<string, Goat2SidebarCard> },
   options?: { readonly includeHeader?: boolean; readonly client?: HostClient },
 ) {
-  const container = document.createElement("div");
-  container.style.height = `${VIEWPORT_HEIGHT}px`;
-  document.body.appendChild(container);
-  const root = createRoot(container);
+  const { container, render, unmount } = sidebarRoot(VIEWPORT_HEIGHT);
+  const client = options?.client ?? offlineSidebarClient();
+  const mergedProps = sidebarListProps({ projects: [], ...props });
   const noop = () => {};
-  const hostClient = options?.client ?? new HostClient(new OfflineTransport(), {
-    outbox: memoryStorage(),
-    cache: null,
-    demo: null,
-  });
-  const mergedProps: ThreadSidebarListProps = {
-    activeThreadId: null,
-    foldOpen: true,
-    onFoldOpenChange: noop,
-    snoozedOpen: false,
-    onSnoozedOpenChange: noop,
-    onOpenThread: noop,
-    onPin: noop,
-    onUnpin: noop,
-    onReorderPinned: async () => true,
-    onRename: noop,
-    onSettle: noop,
-    onUnsettle: noop,
-    onSnooze: noop,
-    onUnsnooze: noop,
-    onSetAutoSettle: noop,
-    onArchive: noop,
-    onRegenerateTitle: noop,
-    onDelete: noop,
-    onError: noop,
-    onMarkThreadsRead: async () => new Set<string>(),
-    providers: null,
-    projects: [],
-    ...props,
-  };
-  const renderElement = (nextProps: ThreadSidebarListProps) =>
-    createElement(
-      V1I18n,
-      null,
-      createElement(
-        HostProvider,
-        {
-          value: {
-            client: hostClient,
-            now: () => new Date("2026-11-30T12:10:00.000Z"),
-            desktop: false,
-            build: null,
-          },
-          children: createElement(
-            "div",
-            { style: { display: "flex", flexDirection: "column", height: `${VIEWPORT_HEIGHT}px` } },
-            options?.includeHeader
-              ? createElement(ThreadSidebarHeader, {
-                  projects: [],
-                  onNewThread: noop,
-                  onOpenThread: nextProps.onOpenThread,
-                })
-              : null,
-            createElement(ThreadSidebarList, nextProps),
-          ),
-        },
-      ),
-    );
-
-  act(() => {
-    root.render(renderElement(mergedProps));
-  });
-  cleanup = () => {
-    act(() => root.unmount());
-    container.remove();
-  };
+  const renderElement = (nextProps: ThreadSidebarListProps) => render(sidebarTree(
+    client,
+    <div style={{ display: "flex", flexDirection: "column", height: `${VIEWPORT_HEIGHT}px` }}>
+      {options?.includeHeader
+        ? <ThreadSidebarHeader projects={[]} onNewThread={noop} onOpenThread={nextProps.onOpenThread} />
+        : null}
+      <ThreadSidebarList {...nextProps} />
+    </div>,
+  ));
+  renderElement(mergedProps);
+  cleanup = () => unmount(options?.client ? undefined : () => client.close());
   return {
     container,
-    rerender: (patch: Partial<ThreadSidebarListProps>) => {
-      act(() => {
-        root.render(renderElement({ ...mergedProps, ...patch }));
-      });
-    },
+    rerender: (patch: Partial<ThreadSidebarListProps>) => renderElement({ ...mergedProps, ...patch }),
   };
 }
 
@@ -167,10 +82,36 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function checkUndo(container: HTMLElement, onUndo: () => void) {
+  const undoBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+    (btn) => btn.textContent === "Undo",
+  );
+  expect(undoBtn).toBeDefined();
+  await act(async () => {
+    undoBtn!.click();
+  });
+  expect(onUndo).toHaveBeenCalledTimes(1);
+  expect(container.querySelector("[data-sidebar-undo-notice]")).toBeNull();
+}
+
+function expectBoundedRows(container: HTMLElement) {
+  const mountedCards = container.querySelectorAll('[data-testid="sidebar-row-card"]');
+  expect(mountedCards.length).toBeGreaterThan(0);
+  expect(mountedCards.length).toBeLessThan(80);
+}
+
+function openRowMenu(row: HTMLElement, point: number) {
+  return act(async () => {
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: point, clientY: point }));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  });
+}
+
+const menuItems = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
 
 /** Opens the row menu's More submenu (owner 2026-12-11), where the secondary thread actions live. */
 function openMoreSubmenu(): void {
-  const more = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.trim() === "More");
+  const more = menuItems().find((b) => b.textContent?.trim() === "More");
   expect(more, "More submenu").toBeDefined();
   more!.click();
 }
@@ -288,9 +229,7 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     expect(listRoot!.getAttribute("data-goat2-thread-list-virtualized")).toBe("true");
 
     // Bounded DOM row count: 500 threads exist, but LegendList mounts only the visible viewport + overscan.
-    const mountedCards = view.container.querySelectorAll('[data-testid="sidebar-row-card"]');
-    expect(mountedCards.length).toBeGreaterThan(0);
-    expect(mountedCards.length).toBeLessThan(80);
+    expectBoundedRows(view.container);
 
     // O(1) unread styling via data-goat2-unread (no giant dynamic <style data-goat2-unread-rows>).
     expect(view.container.querySelector("style[data-goat2-unread-rows]")).toBeNull();
@@ -335,11 +274,7 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
   });
 
   it("keeps below-threshold lists and collapsed 500-thread settled folds non-virtualized so existing paging stays intact", () => {
-    const cards: Record<string, Goat2SidebarCard> = {};
-    for (let i = 0; i < 500; i++) {
-      const id = `t-${String(i).padStart(3, "0")}`;
-      cards[id] = makeCard(id, `Thread ${i}`, i);
-    }
+    const cards = numberedCards(500, "t", "Thread");
 
     // Collapsed Threads fold has 0 expanded rows -> non-virtualized.
     const view = renderList({ cards, foldOpen: false });
@@ -351,9 +286,7 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     view.rerender({ foldOpen: true });
     const expandedRoot = view.container.querySelector('[data-goat2-thread-list]');
     expect(expandedRoot?.getAttribute("data-goat2-thread-list-virtualized")).toBe("true");
-    const mountedCards = view.container.querySelectorAll('[data-testid="sidebar-row-card"]');
-    expect(mountedCards.length).toBeGreaterThan(0);
-    expect(mountedCards.length).toBeLessThan(80);
+    expectBoundedRows(view.container);
     expect(visibleSidebarThreadIds(document)).toHaveLength(500);
   });
 
@@ -400,13 +333,8 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     expect(document.activeElement?.getAttribute("data-sidebar-row")).toContain("owner-0");
 
     // Context menu on a virtualized row opens and executes Pin thread.
-    await act(async () => {
-      ownerRow!.dispatchEvent(
-        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }),
-      );
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    });
-    const pinBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+    await openRowMenu(ownerRow!, 30);
+    const pinBtn = menuItems().find(
       (btn) => btn.textContent?.includes("Pin thread"),
     );
     expect(pinBtn).toBeDefined();
@@ -440,9 +368,7 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     expect(view.container.querySelector('[data-goat2-thread-list]')?.getAttribute("data-goat2-thread-list-virtualized")).toBe("true");
     expect(view.container.querySelector('[data-testid="sidebar-pinned-header"]')?.textContent).toContain("Pinned");
 
-    const mountedCards = view.container.querySelectorAll('[data-testid="sidebar-row-card"]');
-    expect(mountedCards.length).toBeGreaterThan(0);
-    expect(mountedCards.length).toBeLessThan(80);
+    expectBoundedRows(view.container);
 
     // Mounted pinned rows carry sortable data-thread-item attributes and follow pinOrderKey order.
     const logicalIds = visibleSidebarThreadIds(document);
@@ -466,9 +392,7 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     expect(view.container.querySelector('[data-goat2-thread-list]')?.getAttribute("data-goat2-thread-list-virtualized")).toBe("true");
     const snoozedHeader = view.container.querySelector('[data-testid="sidebar-snoozed-header"]');
     expect(snoozedHeader?.textContent?.trim()).toBe("Snoozed · 250");
-    const mountedCards = view.container.querySelectorAll('[data-testid="sidebar-row-card"]');
-    expect(mountedCards.length).toBeGreaterThan(0);
-    expect(mountedCards.length).toBeLessThan(80);
+    expectBoundedRows(view.container);
     // First mounted snoozed row shows a relative wake badge (e.g. "2h").
     const firstSnoozed = view.container.querySelector('[data-sidebar-row*="snz-000"]');
     expect(firstSnoozed?.textContent).toMatch(/\d+[hm]/);
@@ -525,15 +449,10 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
 
     // Context menu on an idle row offers live "Mark unread" and calls onMarkUnread.
     const settledRow = view.container.querySelector<HTMLElement>('[data-sidebar-row*="set-1"]')!;
-    await act(async () => {
-      settledRow.dispatchEvent(
-        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }),
-      );
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    });
+    await openRowMenu(settledRow, 20);
     // Mark unread sits in the row menu's More submenu (owner 2026-12-11).
     await act(async () => openMoreSubmenu());
-    const markUnreadBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+    const markUnreadBtn = menuItems().find(
       (btn) => btn.textContent?.includes("Mark unread"),
     );
     expect(markUnreadBtn).toBeDefined();
@@ -545,11 +464,7 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
   });
 
   it("ignores defaultPrevented ArrowDown events and retries active-thread scroll when a late-arriving card enters the list", () => {
-    const cards: Record<string, Goat2SidebarCard> = {};
-    for (let i = 0; i < 250; i++) {
-      const id = `t-${String(i).padStart(3, "0")}`;
-      cards[id] = makeCard(id, `Thread ${i}`, i, { status: "running" });
-    }
+    const cards = numberedCards(250, "t", "Thread", { status: "running" });
     const view = renderList({ cards, activeThreadId: "late-arrival", foldOpen: true });
 
     // A defaultPrevented ArrowDown event (e.g. handled by an open child menu trigger) must not move focus.
@@ -575,23 +490,8 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
   });
 
   it("virtualizes 500+ inline search results with bounded DOM option count and working selection", async () => {
-    const cards: Record<string, Goat2SidebarCard> = {};
-    for (let i = 0; i < 500; i++) {
-      const id = `match-${String(i).padStart(3, "0")}`;
-      cards[id] = makeCard(id, `Deploy pipeline ${i}`, i);
-    }
-    installPalettePort({
-      browse: async () => ({ error: { message: "unused" } }),
-      openProjectFolder: async () => ({ error: "unused" }),
-      cards: () => cards as unknown as Record<string, ThreadCard>,
-      openThread: () => {},
-      openNewThread: () => {},
-      openBot: () => {},
-      projectsUnavailable: () => null,
-      connected: true,
-      bots: [],
-      searcher: async () => ({ matches: [] }),
-    });
+    const cards = numberedCards(500, "match", "Deploy pipeline");
+    installSidebarSearch(() => cards as unknown as Record<string, ThreadCard>, async () => ({ matches: [] }));
 
     const opened: string[] = [];
     const view = renderList(
@@ -601,11 +501,7 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
 
     const input = view.container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]');
     expect(input).not.toBeNull();
-    const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    await act(async () => {
-      valueSetter?.call(input!, "deploy");
-      input!.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeSearch(input!, "deploy");
 
     // A programmatic query can arrive before focus has preloaded the search view.
     await act(async () => { await vi.dynamicImportSettled(); });
@@ -617,10 +513,7 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     expect(mountedOptions.length).toBeLessThan(80);
 
     // ArrowDown + Enter selects the second search result cleanly.
-    await act(async () => {
-      input!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-      input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    });
+    await pressSearchKeys(input!, "ArrowDown", "Enter");
     expect(opened).toEqual(["match-001"]);
   });
 
@@ -633,12 +526,7 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     const view = renderList({ cards: baseCards, foldOpen: true });
 
     act(() => {
-      pushSidebarUndo({
-        kind: "archive",
-        summary: "Archived Fix parser",
-        onUndo,
-        ttlMs: 0,
-      });
+      pushSidebarUndo({ kind: "archive", summary: "Archived Fix parser", onUndo, ttlMs: 0 });
     });
 
     // Without Snoozed rows, Threads shelf hosts the single undo notice.
@@ -658,36 +546,19 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     expect(view.container.querySelectorAll('[data-sidebar-undo-notice="archive"]')).toHaveLength(1);
     expect(view.container.querySelector('[data-testid="sidebar-settled-header"] [data-sidebar-undo-notice="archive"]')).not.toBeNull();
 
-    const undoBtn = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (btn) => btn.textContent === "Undo",
-    );
-    expect(undoBtn).toBeDefined();
-    await act(async () => {
-      undoBtn!.click();
-    });
-    expect(onUndo).toHaveBeenCalledTimes(1);
-    expect(view.container.querySelector("[data-sidebar-undo-notice]")).toBeNull();
+    await checkUndo(view.container, onUndo);
   });
 
   it("mounts SidebarThreadUndoNotice once in virtualized mode even when shelf headers are scrolled off-screen, and in Projects view", async () => {
     const onUndo = vi.fn();
-    const cards: Record<string, Goat2SidebarCard> = {};
-    for (let i = 0; i < SIDEBAR_VIRTUALIZE_THRESHOLD + 50; i++) {
-      const id = `p-${String(i).padStart(3, "0")}`;
-      cards[id] = makeCard(id, `Priority ${i}`, i, { status: "running" });
-    }
+    const cards = numberedCards(SIDEBAR_VIRTUALIZE_THRESHOLD + 50, "p", "Priority", { status: "running" });
     const view = renderList({ cards, foldOpen: true });
     expect(view.container.querySelector('[data-goat2-thread-list]')?.getAttribute("data-goat2-thread-list-virtualized")).toBe("true");
     // Shelf header is virtualized off-screen beyond the 250 Priority rows, yet the undo notice still mounts once.
     expect(view.container.querySelector('[data-testid="sidebar-settled-header"]')).toBeNull();
 
     act(() => {
-      pushSidebarUndo({
-        kind: "archive",
-        summary: "Archived Priority 0",
-        onUndo,
-        ttlMs: 0,
-      });
+      pushSidebarUndo({ kind: "archive", summary: "Archived Priority 0", onUndo, ttlMs: 0 });
     });
 
     const virtualNotices = view.container.querySelectorAll('[data-sidebar-undo-notice="archive"]');
@@ -698,14 +569,7 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     view.rerender({ sidebarView: "projects" });
     expect(view.container.querySelectorAll('[data-sidebar-undo-notice="archive"]')).toHaveLength(1);
 
-    const undoBtn = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (btn) => btn.textContent === "Undo",
-    );
-    await act(async () => {
-      undoBtn!.click();
-    });
-    expect(onUndo).toHaveBeenCalledTimes(1);
-    expect(view.container.querySelector("[data-sidebar-undo-notice]")).toBeNull();
+    await checkUndo(view.container, onUndo);
   });
 });
 
@@ -744,11 +608,8 @@ describe("remote rows (owner remote parity sweep, 2026-12-04)", () => {
     });
     const row = () => [...view.container.querySelectorAll<HTMLElement>("[data-sidebar-row]")].find((r) => r.textContent?.includes("Remote thread"))!;
     const pick = async (label: string) => {
-      await act(async () => {
-        row().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
-        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-      });
-      const button = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.trim().startsWith(label));
+      await openRowMenu(row(), 20);
+      const button = menuItems().find((b) => b.textContent?.trim().startsWith(label));
       expect(button, label).toBeDefined();
       // What the person sees: the action is live, without the old "isn't available yet" note.
       expect(button!.disabled || button!.getAttribute("aria-disabled") === "true", label).toBe(false);
@@ -793,20 +654,16 @@ describe("remote rows (owner remote parity sweep, 2026-12-04)", () => {
     expect(statusSub).toBeDefined();
     act(() => transport.emit({ type: "host_status", subId: statusSub!.subId, remoteThreadCommands: true, remoteSideChatFork: true }));
     const row = [...view.container.querySelectorAll<HTMLElement>("[data-sidebar-row]")].find((r) => r.textContent?.includes("Remote thread"))!;
-    await act(async () => {
-      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    });
-    const items = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    await openRowMenu(row, 20);
     // What the person sees: Fork is live, without "Fork thread on mac-studio isn't available yet".
     expect(document.body.textContent).not.toContain("Fork thread on mac-studio isn't available yet");
-    const fork = items().find((b) => b.textContent?.trim().startsWith("Fork thread"));
+    const fork = menuItems().find((b) => b.textContent?.trim().startsWith("Fork thread"));
     expect(fork).toBeDefined();
     expect(fork!.textContent).not.toContain("isn't available");
     expect(fork!.disabled || fork!.getAttribute("aria-disabled") === "true").toBe(false);
     await act(async () => { fork!.click(); await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
     // Fork thread is a submenu in v1 (current / new worktree) when the thread can fork into a worktree.
-    const current = items().find((b) => /^Fork( thread)?( in same worktree)?$|^Current/.test(b.textContent?.trim() ?? "") && b !== fork);
+    const current = menuItems().find((b) => /^Fork( thread)?( in same worktree)?$|^Current/.test(b.textContent?.trim() ?? "") && b !== fork);
     if (current) await act(async () => { current.click(); });
     const sent = transport.sent.find((f) => f.type === "fork_thread") as { reqId: string; threadId: string; machine?: { nodeId: string } } | undefined;
     expect(sent, "fork_thread sent").toBeDefined();
@@ -826,13 +683,10 @@ describe("remote rows (owner remote parity sweep, 2026-12-04)", () => {
     const remote = makeCard("remote-b", "Remote branch thread", 0, { machine, projectId: "proj-r", workspace: { branch: "feature/remote", worktreePath: null, preparation: null } } as Partial<Goat2SidebarCard>);
     const view = renderList({ cards: { [threadKey("remote-b", machine)]: remote }, foldOpen: true });
     const row = [...view.container.querySelectorAll<HTMLElement>("[data-sidebar-row]")].find((r) => r.textContent?.includes("Remote branch thread"))!;
-    await act(async () => {
-      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    });
+    await openRowMenu(row, 20);
     // In the row menu's More submenu, worded "New chat on <branch>" (owner 2026-12-11).
     await act(async () => openMoreSubmenu());
-    const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.trim().startsWith("New chat on feature/remote"));
+    const item = menuItems().find((b) => b.textContent?.trim().startsWith("New chat on feature/remote"));
     expect(item).toBeDefined();
     expect(item!.disabled || item!.getAttribute("aria-disabled") === "true").toBe(false);
     expect(item!.textContent).not.toContain("isn't available");
@@ -845,12 +699,15 @@ describe("remote rows (owner remote parity sweep, 2026-12-04)", () => {
   });
 });
 
-it("shows the unloaded shelf count, retries the same cursor and keeps less and collapse local", async () => {
-  const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
-  const records = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => {
+function projectEntries(count: number) {
+  return Object.fromEntries(Array.from({ length: count }, (_, index) => {
     const id = "entry-" + index;
     return [id, makeCard(id, "Entry " + index, index, { projectId: "alpha" })];
   }));
+}
+
+it("shows the unloaded shelf count, retries the same cursor and keeps less and collapse local", async () => {
+  const client = offlineSidebarClient();
   const page = { projectId: "alpha", before: "ten", remaining: 990, totalCount: 1000 };
   const requests: ProjectCardRequest[] = [];
   const first = Promise.withResolvers<never>();
@@ -861,7 +718,7 @@ it("shows the unloaded shelf count, retries the same cursor and keeps less and c
   }, () => {});
   Object.defineProperty(client, "projectPages", { value: pager });
   pager.replace([page]);
-  const { container, rerender } = renderList({ cards: records(10), sidebarView: "activity" }, { client });
+  const { container, rerender } = renderList({ cards: projectEntries(10), sidebarView: "activity" }, { client });
   const more = () => container.querySelector<HTMLButtonElement>('[data-sidebar-row="settled:more"]')!;
   const less = () => container.querySelector<HTMLButtonElement>('[data-sidebar-row="settled:less"]')!;
   const rows = () => container.querySelectorAll('[data-sidebar-row*="entry-"]').length;
@@ -874,15 +731,15 @@ it("shows the unloaded shelf count, retries the same cursor and keeps less and c
   expect(requests).toHaveLength(1);
   await act(async () => more().click());
   expect(requests).toEqual(Array(2).fill({ kind: "next", before: "ten", projectId: "alpha", sort: "updated_at" }));
-  rerender({ cards: records(30), projects: [] });
+  rerender({ cards: projectEntries(30), projects: [] });
   expect(rows()).toBe(30);
   expect(more().textContent).toContain("970 left");
   act(() => less().click());
   expect(rows()).toBe(10);
   act(() => more().click());
   expect(rows()).toBe(30);
-  rerender({ cards: records(30), foldOpen: false });
-  rerender({ cards: records(30), foldOpen: true });
+  rerender({ cards: projectEntries(30), foldOpen: false });
+  rerender({ cards: projectEntries(30), foldOpen: true });
   expect(rows()).toBe(10);
   expect(requests).toHaveLength(2);
 });
@@ -890,9 +747,8 @@ it("shows the unloaded shelf count, retries the same cursor and keeps less and c
 it("hydrates a deep title hit without changing the open project window or its cursor", async () => {
   vi.useFakeTimers();
   try {
-    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
-    const cards = Object.fromEntries(Array.from({ length: 30 }, (_, i) =>
-      ["entry-" + i, makeCard("entry-" + i, "Entry " + i, i, { projectId: "alpha" })]));
+    const client = offlineSidebarClient();
+    const cards = projectEntries(30);
     const requests: ProjectCardRequest[] = [];
     const pager = new ProjectCardPager(async (request) => {
       requests.push(request);
@@ -905,18 +761,15 @@ it("hydrates a deep title hit without changing the open project window or its cu
     const view = renderList({ cards: { ...cards }, sidebarView: "projects" }, { client, includeHeader: true });
     const input = view.container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
     act(() => view.container.querySelector<HTMLButtonElement>("[data-project-show-more]")!.click());
-    const type = (query: string) => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, query);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    };
-    await act(async () => {
-      type("찾기");
-    });
+    await typeSearch(input, "찾기");
     await act(async () => { await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS); });
     expect(requests).toEqual([{ kind: "search", query: "찾기" }]);
     view.rerender({ cards: { ...cards }, projects: [] });
     expect(view.container.querySelector('[role="option"]')?.textContent).toContain("찾기");
-    act(() => type(""));
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     expect(view.container.querySelectorAll("[data-project-group] [data-sidebar-row]")).toHaveLength(30);
     expect(view.container.querySelector("[data-project-show-more]")?.textContent).toContain("970 left");
     expect(pager.getSnapshot()[0]).toMatchObject({ before: "thirty", remaining: 970 });
@@ -929,7 +782,7 @@ it("hydrates a deep title hit without changing the open project window or its cu
 it("continues a short title query without growing the project window", async () => {
   vi.useFakeTimers();
   try {
-    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    const client = offlineSidebarClient();
     const load = vi.fn<ConstructorParameters<typeof ProjectCardPager>[0]>()
       .mockResolvedValueOnce({ cards: [], pages: [{ projectId: null, before: "xy20", remaining: 1, totalCount: 21 }] })
       .mockResolvedValueOnce({ cards: [], pages: [] });
@@ -938,10 +791,7 @@ it("continues a short title query without growing the project window", async () 
     pager.replace([{ projectId: "alpha", before: "ten", remaining: 990, totalCount: 1000 }]);
     const view = renderList({ cards: { xy: makeCard("xy", "xy", 1, { projectId: "alpha" }) }, sidebarView: "projects" }, { client, includeHeader: true });
     const input = view.container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "xy");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeSearch(input, "xy");
     await act(async () => { await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS); });
     const more = Array.from(view.container.querySelectorAll("button")).find(b => b.textContent === "Show 1 more");
     expect(more).toBeTruthy();
@@ -957,7 +807,7 @@ it("continues a short title query without growing the project window", async () 
 it("counts the launched threads the host holds back and pages them with a children read", async () => {
   resetLaunchGroupSession();
   resetLaunchGroupShowMore();
-  const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  const client = offlineSidebarClient();
   const cards: Record<string, Goat2SidebarCard> = { launcher: makeCard("launcher", "Launcher", 0) };
   const launchedBy = { kind: "launch", threadId: "launcher", environmentId: null, environmentLabel: null, threadTitle: "Launcher", via: "thread_launch" };
   for (let i = 0; i < 10; i++) cards["launched-" + i] = makeCard("launched-" + i, "Launched " + i, i + 1, { launchedBy } as Partial<Goat2SidebarCard>);
@@ -980,14 +830,14 @@ it("counts the launched threads the host holds back and pages them with a childr
 it("reads titles from the host when only launched threads are held back", async () => {
   vi.useFakeTimers();
   try {
-    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    const client = offlineSidebarClient();
     const load = vi.fn<ConstructorParameters<typeof ProjectCardPager>[0]>().mockResolvedValue({ cards: [], pages: [] });
     const pager = new ProjectCardPager(load, () => {});
     Object.defineProperty(client, "projectPages", { value: pager });
     pager.replace([{ projectId: null, parentThreadId: "launcher", before: "c1", remaining: 1334, totalCount: 1344 }]);
     const view = renderList({ cards: { xy: makeCard("xy", "xy", 1, { projectId: "alpha" }) }, sidebarView: "projects" }, { client, includeHeader: true });
     const input = view.container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
-    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "xy"); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    await typeSearch(input, "xy");
     await act(async () => { await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS); });
     expect(load).toHaveBeenCalledWith({ kind: "search", query: "xy" });
   } finally {

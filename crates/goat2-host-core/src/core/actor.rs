@@ -259,7 +259,7 @@ struct ActiveRun {
     /// The latest message that may be the answer, held back while files wait for it
     /// ([goat2_host_kit::reply_files]).
     held_reply: Option<Box<ItemCompleted>>,
-    /// Aside runs this turn. Dropped with the run, which ends what outside clients got from it.
+    /// Aside runs this turn for an account that shares its thread. Dropped with the run, which ends what its calls got.
     aside_turn: Option<goat2_host_ports::mcp::aside_turns::AsideTurnLease>,
 }
 

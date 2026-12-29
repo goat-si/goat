@@ -112,7 +112,6 @@ export function markdownPlainText(markdown: string): string {
 const MINIMAP_PREFIX_LENGTH = 1_500;
 
 function markdownMinimapPreview(markdown: string | null) {
-  // The tooltip only shows a few lines, including while assistant text is streaming.
   if (markdown === null) return null;
   const end = splitsSurrogatePair(markdown, MINIMAP_PREFIX_LENGTH)
     ? MINIMAP_PREFIX_LENGTH - 1

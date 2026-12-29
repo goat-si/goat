@@ -32,7 +32,7 @@ final class NewTerminalSheetViewModelTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private final class MockLauncherClient: GoatCoreClientProtocol, @unchecked Sendable {
+    private final class MockLauncherClient: UnattachedTestClient, @unchecked Sendable {
         var snapshotHandler: @MainActor () async throws -> TerminalLauncherSnapshot
         var createHandler: @MainActor (CreateTerminalBackingThreadRequest) async throws -> String
         var openTerminalWithOptionsHandler: (@MainActor (String, String?, String, String?, String?) async throws -> TerminalSnapshot)?
@@ -88,50 +88,6 @@ final class NewTerminalSheetViewModelTests: XCTestCase {
             )
             return TerminalSnapshot(revision: 1, activeSessionID: terminalID, sessions: [session])
         }
-
-        // Unused protocol requirements fail closed.
-        private func unused(_ op: String) -> GoatCoreError { .coreBindingNotAttached(operation: op) }
-        func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot { throw unused("loadWorkspaceSnapshot") }
-        func selectMachine(id: String) async throws -> WorkspaceSnapshot { throw unused("selectMachine") }
-        func reconnectMachine(id: String) async throws -> MachineSummary { throw unused("reconnectMachine") }
-        func removeMachine(id: String) async throws -> WorkspaceSnapshot { throw unused("removeMachine") }
-        func pairMachine(input: PairingMethodInput) async throws -> MachineSummary { throw unused("pairMachine") }
-        func launchBotPrompt(botID: String, prompt: String, modelID: String?) async throws -> ThreadSummary { throw unused("launchBotPrompt") }
-        func searchThreads(query: ThreadSearchQuery) async throws -> ThreadPageResult { throw unused("searchThreads") }
-        func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary { throw unused("setThreadPinned") }
-        func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary { throw unused("setThreadArchived") }
-        func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws { throw unused("resolveDecision") }
-        func answerDecision(decisionID: String, answer: String) async throws { throw unused("answerDecision") }
-        func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot { throw unused("loadThreadDetail") }
-        func sendMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?) async throws -> ThreadMessageItem { throw unused("sendMessage") }
-        func stopThreadRun(threadID: String) async throws -> ThreadDetailSnapshot { throw unused("stopThreadRun") }
-        func updateComposerConfiguration(threadID: String, configuration: ComposerConfiguration) async throws -> ComposerConfiguration { throw unused("updateComposerConfiguration") }
-        func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem]) async throws -> OutboxMessageEntry { throw unused("queueOutboxMessage") }
-        func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem { throw unused("retryOutboxMessage") }
-        func cancelOutboxMessage(entryID: String) async throws { throw unused("cancelOutboxMessage") }
-        func loadLibrarySettings(identity: GoatAppIdentity) async throws -> LibrarySettingsSnapshot { throw unused("loadLibrarySettings") }
-        func updateNotificationPrivacy(_ mode: NotificationPrivacyMode) async throws -> NotificationPrivacyMode { throw unused("updateNotificationPrivacy") }
-        func updateAppearancePreference(_ preference: AppearancePreference) async throws -> AppearancePreference { throw unused("updateAppearancePreference") }
-        func clearVolatileCache() async throws -> StorageCacheBreakdown { throw unused("clearVolatileCache") }
-        func loadDiffSnapshot(threadID: String?, scope: DiffScope) async throws -> DiffSnapshot { throw unused("loadDiffSnapshot") }
-        func loadDiffFile(threadID: String?, scope: DiffScope, path: String) async throws -> DiffFileDetail { throw unused("loadDiffFile") }
-        func toggleDiffFileReviewed(threadID: String?, scope: DiffScope, path: String) async throws -> Bool { throw unused("toggleDiffFileReviewed") }
-        func loadDiffReviewComments(threadID: String?, path: String) async throws -> [PrReviewCommentItem] { throw unused("loadDiffReviewComments") }
-        func loadFilesSnapshot(threadID: String?, dirPath: String) async throws -> FilesSnapshot { throw unused("loadFilesSnapshot") }
-        func setDirectoryExpanded(threadID: String?, dirPath: String, expanded: Bool) async throws -> FilesSnapshot { throw unused("setDirectoryExpanded") }
-        func loadFilePreview(threadID: String?, path: String, startLine: Int, endLine: Int) async throws -> FilePreviewResult { throw unused("loadFilePreview") }
-        func searchFiles(threadID: String?, query: String, limit: Int) async throws -> [FileSearchMatchItem] { throw unused("searchFiles") }
-        func invalidateFilePath(threadID: String?, path: String) async throws -> FilesSnapshot { throw unused("invalidateFilePath") }
-        func selectTerminalSession(sessionID: String) async throws -> TerminalSnapshot { throw unused("selectTerminalSession") }
-        func createTerminalSession(threadID: String?, cwd: String?, title: String?) async throws -> TerminalSessionItem { throw unused("createTerminalSession") }
-        func sendTerminalInput(sessionID: String, input: String) async throws -> TerminalSessionItem { throw unused("sendTerminalInput") }
-        func clearTerminalScrollback(sessionID: String) async throws -> TerminalSessionItem { throw unused("clearTerminalScrollback") }
-        func reconnectTerminalSession(sessionID: String) async throws -> TerminalSessionItem { throw unused("reconnectTerminalSession") }
-        func closeTerminalSession(sessionID: String) async throws -> TerminalSnapshot { throw unused("closeTerminalSession") }
-        func loadPullRequests(filter: PrFilter) async throws -> PrSnapshot { throw unused("loadPullRequests") }
-        func loadPullRequestDetail(prID: String) async throws -> PrDetailItem { throw unused("loadPullRequestDetail") }
-        func setPullRequestWatched(prID: String, watched: Bool) async throws -> PrSummaryItem { throw unused("setPullRequestWatched") }
-        func performPullRequestAction(prID: String, action: PrActionKind) async throws -> PrDetailItem { throw unused("performPullRequestAction") }
     }
 
     private func makeStudio(awake: Bool = true, canOperate: Bool = true) -> TerminalLauncherMachineInfo {

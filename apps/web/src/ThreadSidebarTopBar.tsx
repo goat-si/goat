@@ -82,9 +82,7 @@ export function ThreadTitlebarControls(props: {
   readonly width?: number | undefined;
   /** Retained for caller compatibility; topbar brand renders logo SVG only (no text wordmark). */
   readonly wordmark?: boolean | undefined;
-  /** Fill available horizontal width inside a flex container (shared TopBar). */
   readonly fill?: boolean | undefined;
-  /** Disable the sidebar toggle on screens that have no sidebar (Inbox, Usage). */
   readonly sidebarToggleDisabled?: boolean | undefined;
   /** Width probe copy: inert, no ids. */
   readonly probe?: boolean | undefined;

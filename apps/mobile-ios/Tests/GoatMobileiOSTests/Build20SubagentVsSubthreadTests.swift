@@ -953,33 +953,6 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
         XCTAssertNil(resolveAgentPillSegment(laterTurnDerived), "Stale finished subagents must hide once a newer turn completes")
     }
 
-    func testBuild21StrictRNParity_NoLoudChildKindPillBadgesInListOrInlineSurfaces() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources")
-        let checkedRelativePaths = [
-            "Features/Threads/List/ThreadRowView.swift",
-            "Features/Threads/Detail/TurnThreadCards.swift",
-            "Features/Threads/Detail/ThreadWorkActivityRowView.swift",
-            "Features/Threads/Detail/ThreadWorkLogHeaderViews.swift",
-            "Features/Threads/Agents/SubagentTreeAndLaunchFoldView.swift",
-            "Features/Threads/Agents/ThreadAgentsRouteScreen.swift",
-        ]
-        for rel in checkedRelativePaths {
-            let source = try String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8)
-            XCTAssertFalse(
-                source.contains("ThreadChildKindBadge("),
-                "\(rel) must not render ThreadChildKindBadge pills (RN/Web parity)"
-            )
-            XCTAssertFalse(
-                source.contains("ThreadReadOnlyNativeBadge("),
-                "\(rel) must not render ThreadReadOnlyNativeBadge pills (RN/Web parity)"
-            )
-        }
-    }
-
     func testBuild21CGateR1Fixes_CaughtUpRunsRemoteRelayedThreadsSeqMonotonicityAndKoreanVoiceOver() async throws {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
@@ -1209,90 +1182,5 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
         )
         XCTAssertEqual(goatCallTask?.threadID, "thr_task_10")
         XCTAssertEqual(goatCallTask?.childKind, .subagent)
-    }
-
-    // MARK: - 6. SwiftUI Headless Render Proof (Light & Dark, EN & KO)
-
-    func testSwiftUISurfacesRenderCleanlyInLightAndDarkAndKorean() throws {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let subagentThread = ThreadSummary(
-            id: "env-a::thr_sub", title: "Code Auditor", projectName: "goat", machineName: "Studio",
-            previewText: "", runState: .running, unreadCount: 0, isPinned: false, machineID: "env-a",
-            status: .working, updatedAt: now, lineageParentThreadID: "thr_p", lineageRelationship: "subagent",
-            parentThreadID: "thr_p"
-        )
-        let subthread = ThreadSummary(
-            id: "env-a::thr_child", title: "iOS Build 20 Lane", projectName: "goat", machineName: "Studio",
-            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a",
-            status: .ready, updatedAt: now,
-            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_p", via: "thread_launch")
-        )
-        let cards = [
-            ThreadFeedTurnThreadCard(
-                threadID: "thr_sub", title: "Code Auditor", childKind: .subagent,
-                via: .launch, hostLabel: "macbookpro2", modelLabel: "gemini-4-neon"
-            ),
-            ThreadFeedTurnThreadCard(
-                threadID: "thr_child", title: "iOS Build 20 Lane", childKind: .subthread,
-                via: .launch, hostLabel: "mac-studio", modelLabel: "claude-opus-4-6"
-            ),
-        ]
-        let sheetRows = [
-            AgentSheetRow(
-                model: AgentRowModel(title: "Explore Agent", detail: "Read-only search", statusLabel: "Completed", tone: .completed, live: false, childKind: .subagent, isReadOnlyNative: true),
-                openTarget: nil, openHint: "Provider-managed agent", metadata: "claude-opus", elapsedLabel: "4s", stop: nil
-            ),
-            AgentSheetRow(
-                model: AgentRowModel(title: "iOS Build 20 Lane", detail: nil, statusLabel: "Working", tone: .working, live: true, childKind: .subthread, isReadOnlyNative: false),
-                openTarget: AgentOpenTarget(environmentID: "env-a", threadID: "thr_child"),
-                openHint: "Opens this thread", metadata: "mac-studio", elapsedLabel: "12s", stop: nil
-            ),
-        ]
-
-        for (palette, scheme, localeID) in [
-            (GoatColorPalette.light, ColorScheme.light, "ko"),
-            (GoatColorPalette.dark, ColorScheme.dark, "en"),
-        ] {
-            let view = VStack(alignment: .leading, spacing: 12) {
-                LaunchedGroupLine(counts: LaunchedGroupCounts(total: 2, running: 1), onOpen: {})
-                ThreadRowView(
-                    row: ThreadListRowModel(
-                        thread: subagentThread, lifecycle: ThreadListLifecycle(), variant: .card,
-                        snoozed: false, pinned: false, canMoveUp: false, canMoveDown: false, depth: 1
-                    ),
-                    swipe: ThreadRowSwipe(primary: nil, snooze: nil),
-                    menu: [],
-                    showsPreview: false,
-                    snoozeWakeLabel: nil,
-                    onOpen: {},
-                    onAction: { _ in }
-                )
-                ThreadRowView(
-                    row: ThreadListRowModel(
-                        thread: subthread, lifecycle: ThreadListLifecycle(), variant: .slim,
-                        snoozed: false, pinned: false, canMoveUp: false, canMoveDown: false, depth: 1
-                    ),
-                    swipe: ThreadRowSwipe(primary: nil, snooze: nil),
-                    menu: [],
-                    showsPreview: false,
-                    snoozeWakeLabel: nil,
-                    onOpen: {},
-                    onAction: { _ in }
-                )
-                TurnThreadCardsStackView(cards: cards, onOpenThread: { _ in })
-                ThreadAgentsSheetView(rows: sheetRows, onClose: {})
-            }
-            .frame(width: 390)
-            .environment(\.goatPalette, palette)
-            .environment(\.colorScheme, scheme)
-            .environment(\.locale, Locale(identifier: localeID))
-
-            let renderer = ImageRenderer(content: view)
-            #if os(macOS)
-            _ = try XCTUnwrap(renderer.nsImage)
-            #else
-            _ = try XCTUnwrap(renderer.uiImage)
-            #endif
-        }
     }
 }

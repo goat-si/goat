@@ -19,6 +19,15 @@ private func releaseOwnedShareFiles(_ reader: any IncomingShareFileReader, _ uri
     }
 }
 
+/// Resolves a local `file://` URL or raw leading-`/` path consistently with `LocalIncomingShareFileReader`.
+private func localShareFileURL(from uri: String) -> URL? {
+    let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if let url = URL(string: trimmed), url.isFileURL { return url }
+    if trimmed.hasPrefix("/") { return URL(fileURLWithPath: trimmed) }
+    return nil
+}
+
 /// RN estimateBase64ByteSize: decoded length of a base64 string.
 private func estimatedBase64ByteSize(_ base64: String) -> Int {
     let padding = base64.hasSuffix("==") ? 2 : (base64.hasSuffix("=") ? 1 : 0)
@@ -126,6 +135,71 @@ public func buildIncomingShareDraft(
         // RN: incoming-share-model.ts:382-451
         if uri.isEmpty || !mime.hasPrefix("image/") {
             warnings.append(GoatL10n.sourceText("One shared item was not a supported image."))
+            await releaseOwnedShareFiles(fileReader, [uri])
+            continue
+        }
+        let isHEIC = (mime == "image/heic" || mime == "image/heif")
+        if isHEIC {
+            if let known = payload.sizeBytes, known > IncomingShareCopy.fileByteLimit {
+                warnings.append(GoatL10n.sourceText("'\(name)' exceeds the 50 MB attachment limit."))
+                await releaseOwnedShareFiles(fileReader, [uri])
+                continue
+            }
+            var transcoded: (data: Data, fileName: String, mimeType: String)?
+            var failureWarning: String?
+            if let localURL = localShareFileURL(from: uri),
+               let attrs = try? FileManager.default.attributesOfItem(atPath: localURL.path) {
+                // Match LocalIncomingShareFileReader: reject symlinks/non-regular files and verify on-disk byte size.
+                let fileType = attrs[.type] as? FileAttributeType
+                let values = try? localURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                let diskSize = values?.fileSize ?? (attrs[.size] as? NSNumber)?.intValue
+                if fileType != .typeRegular || values?.isSymbolicLink == true || values?.isRegularFile != true {
+                    failureWarning = GoatL10n.sourceText("Could not read '\(name)'.")
+                } else if let diskSize, diskSize <= 0 {
+                    failureWarning = GoatL10n.sourceText("'\(name)' is empty or could not be read.")
+                } else if let diskSize, diskSize > IncomingShareCopy.fileByteLimit {
+                    failureWarning = GoatL10n.sourceText("'\(name)' exceeds the 50 MB attachment limit.")
+                } else if diskSize == nil {
+                    failureWarning = GoatL10n.sourceText("Could not read '\(name)'.")
+                } else {
+                    transcoded = await LiveGoatCoreClient.transcodeHEICToDataOffMainActor(
+                        from: localURL,
+                        originalName: name,
+                        maxOutputBytes: UInt64(IncomingShareCopy.imageByteLimit)
+                    )
+                }
+            } else {
+                if let measured = await fileReader.readSize(uri), measured > IncomingShareCopy.fileByteLimit {
+                    failureWarning = GoatL10n.sourceText("'\(name)' exceeds the 50 MB attachment limit.")
+                } else if let rawBase64 = try? await fileReader.readBase64(uri),
+                          let rawData = Data(base64Encoded: rawBase64) {
+                    if rawData.isEmpty {
+                        failureWarning = GoatL10n.sourceText("'\(name)' is empty or could not be read.")
+                    } else if rawData.count > IncomingShareCopy.fileByteLimit {
+                        failureWarning = GoatL10n.sourceText("'\(name)' exceeds the 50 MB attachment limit.")
+                    } else {
+                        transcoded = await LiveGoatCoreClient.transcodeHEICToDataOffMainActor(
+                            from: rawData,
+                            originalName: name,
+                            maxOutputBytes: UInt64(IncomingShareCopy.imageByteLimit)
+                        )
+                    }
+                }
+            }
+            if let transcoded, !transcoded.data.isEmpty, transcoded.data.count <= IncomingShareCopy.imageByteLimit {
+                let dataURL = "data:\(transcoded.mimeType);base64,\(transcoded.data.base64EncodedString())"
+                attachments.append(IncomingShareAttachment(
+                    id: "\(id)-image-\(index)",
+                    type: "image",
+                    name: transcoded.fileName,
+                    mimeType: transcoded.mimeType,
+                    sizeBytes: transcoded.data.count,
+                    dataURL: dataURL,
+                    previewURI: dataURL
+                ))
+            } else {
+                warnings.append(failureWarning ?? GoatL10n.sourceText("Could not read '\(name)'."))
+            }
             await releaseOwnedShareFiles(fileReader, [uri])
             continue
         }

@@ -449,7 +449,11 @@ private fun MachineRow(
     onOpen: () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    val dotColor = if (machine.online) colors.statusOnline else colors.danger
+    val dotColor = when {
+        machine.online -> colors.statusOnline
+        machine.connectionState == "error" -> colors.danger
+        else -> colors.foregroundTertiary
+    }
     val baseModifier = Modifier
         .fillMaxWidth()
         .heightIn(min = GoatTokens.MinTouchTarget)

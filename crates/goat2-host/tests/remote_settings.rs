@@ -21,6 +21,66 @@ use tokio_tungstenite::tungstenite::Message;
 mod remote_settings_support;
 use remote_settings_support::*;
 
+async fn command_result(ws: &mut UiSocket, req_id: &str) -> Value {
+    read_until(ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == req_id
+    })
+    .await
+}
+
+async fn subscribe_settings(ws: &mut UiSocket, sub_id: &str) {
+    send_json(
+        ws,
+        json!({
+            "type": "subscribe_settings",
+            "subId": sub_id,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+}
+
+async fn subscribe_providers(ws: &mut UiSocket, sub_id: &str) -> Value {
+    send_json(
+        ws,
+        json!({
+            "type": "subscribe_providers",
+            "subId": sub_id,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    read_until(ws, |v| v["type"] == "providers" && v["subId"] == sub_id).await
+}
+
+async fn refresh_providers(ws: &mut UiSocket, req_id: &str) {
+    send_json(
+        ws,
+        json!({
+            "type": "refresh_providers",
+            "reqId": req_id,
+            "clientRequestId": format!("{req_id}-k"),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+}
+
+async fn disable_remote_computer_use(ws: &mut UiSocket, req_id: &str, key: &str) -> Value {
+    send_json(
+        ws,
+        json!({
+            "type": "update_settings",
+            "reqId": req_id,
+            "clientRequestId": key,
+            "computerUseEnabled": false,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    command_result(ws, req_id).await
+}
+
 #[tokio::test]
 async fn host_status_advertises_remote_settings_capability() {
     let mesh = Mesh::new().await;
@@ -57,11 +117,7 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
     assert!(local_initial.get("machine").is_none(), "{local_initial}");
     assert_eq!(local_initial["settings"]["computerUseEnabled"], true);
 
-    send_json(
-        &mut ws,
-        json!({"type": "subscribe_settings", "subId": "sub-remote", "machine": remote_machine()}),
-    )
-    .await;
+    subscribe_settings(&mut ws, "sub-remote").await;
     let remote_initial = read_until(&mut ws, |v| {
         v["type"] == "settings" && v["subId"] == "sub-remote"
     })
@@ -81,28 +137,22 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
         true
     );
 
-    // Update settings on remote machine B only.
-    send_json(
-        &mut ws,
+    let update = |req_id: &str| {
         json!({
             "type": "update_settings",
-            "reqId": "upd-1",
+            "reqId": req_id,
             "clientRequestId": "upd-key-1",
             "computerUseEnabled": false,
             "newWorktreesStartFromOrigin": false,
             "defaultExecutionMachine": "desk-b",
             "pullRequestWatchPolicy": {"checksFailed":"keep_as_context","botRemarks":"react","allowedBotLogins":["ci-bot"],"conflictMaxIdleDays":7},
             "machine": remote_machine()
-        }),
-    )
-    .await;
-    let res = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "upd-1"
-    })
-    .await;
+        })
+    };
+    send_json(&mut ws, update("upd-1")).await;
+    let res = command_result(&mut ws, "upd-1").await;
     assert_eq!(res["ok"], true, "{res}");
 
-    // Remote subscription sees live updated settings with machine echoed.
     let remote_updated = read_until(&mut ws, |v| {
         v["type"] == "settings"
             && v["subId"] == "sub-remote"
@@ -119,7 +169,6 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
         false
     );
 
-    // Local host A stayed untouched; remote host B changed.
     let local_settings = WsHost::watch_settings(&mesh.a.host).borrow().clone();
     let remote_settings = WsHost::watch_settings(&mesh.b.host).borrow().clone();
     assert!(local_settings.computer_use_enabled);
@@ -140,25 +189,8 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
     );
     assert_eq!(local_settings.pull_request_watch_policy, Default::default());
 
-    // Idempotent retry with the same clientRequestId succeeds cleanly.
-    send_json(
-        &mut ws,
-        json!({
-            "type": "update_settings",
-            "reqId": "upd-1-retry",
-            "clientRequestId": "upd-key-1",
-            "computerUseEnabled": false,
-            "newWorktreesStartFromOrigin": false,
-            "defaultExecutionMachine": "desk-b",
-            "pullRequestWatchPolicy": {"checksFailed":"keep_as_context","botRemarks":"react","allowedBotLogins":["ci-bot"],"conflictMaxIdleDays":7},
-            "machine": remote_machine()
-        }),
-    )
-    .await;
-    let retry = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "upd-1-retry"
-    })
-    .await;
+    send_json(&mut ws, update("upd-1-retry")).await;
+    let retry = command_result(&mut ws, "upd-1-retry").await;
     assert_eq!(retry["ok"], true, "{retry}");
 
     mesh.close().await;
@@ -169,18 +201,9 @@ async fn remote_providers_set_binary_path_secret_env_refresh_and_delete() {
     let mesh = Mesh::new().await;
     let mut ws = mesh.connect().await;
 
-    send_json(
-        &mut ws,
-        json!({"type": "subscribe_providers", "subId": "prov-remote", "machine": remote_machine()}),
-    )
-    .await;
-    let initial = read_until(&mut ws, |v| {
-        v["type"] == "providers" && v["subId"] == "prov-remote"
-    })
-    .await;
+    let initial = subscribe_providers(&mut ws, "prov-remote").await;
     assert_eq!(initial["machine"], remote_machine(), "{initial}");
 
-    // Add a remote provider instance with binaryPath and a secret environment variable.
     let secret_val = "sk-remote-settings-super-secret-value";
     send_json(
         &mut ws,
@@ -198,17 +221,13 @@ async fn remote_providers_set_binary_path_secret_env_refresh_and_delete() {
         }),
     )
     .await;
-    let set_res = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "set-p1"
-    })
-    .await;
+    let set_res = command_result(&mut ws, "set-p1").await;
     assert_eq!(set_res["ok"], true, "{set_res}");
     assert!(
         !set_res.to_string().contains(secret_val),
         "secret env value must never echo in command_result"
     );
 
-    // Remote providers subscription sees the new instance (names only, never secret value).
     let updated = read_until(&mut ws, |v| {
         v["type"] == "providers"
             && v["subId"] == "prov-remote"
@@ -246,7 +265,6 @@ async fn remote_providers_set_binary_path_secret_env_refresh_and_delete() {
         "{entry}"
     );
 
-    // Local host A does not have codex-remote.
     let local_providers = mesh.a.host.current_providers().unwrap_or_default();
     assert!(
         !local_providers
@@ -310,7 +328,6 @@ async fn remote_providers_set_binary_path_secret_env_refresh_and_delete() {
         "providers frame before command_result must carry refreshed probe: {fresh_frame}"
     );
 
-    // Delete the added remote provider instance.
     send_json(
         &mut ws,
         json!({
@@ -322,10 +339,7 @@ async fn remote_providers_set_binary_path_secret_env_refresh_and_delete() {
         }),
     )
     .await;
-    let del_res = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "del-p1"
-    })
-    .await;
+    let del_res = command_result(&mut ws, "del-p1").await;
     assert_eq!(del_res["ok"], true, "{del_res}");
     let after_delete = read_until(&mut ws, |v| {
         v["type"] == "providers"
@@ -352,33 +366,11 @@ async fn remote_settings_denies_worker_voter_phone_and_revoked_peers() {
     ] {
         mesh.access.set_member_role("node-a", role);
         let req_id = format!("deny-{label}");
-        send_json(
-            &mut ws,
-            json!({
-                "type": "update_settings",
-                "reqId": req_id,
-                "clientRequestId": format!("key-{label}"),
-                "computerUseEnabled": false,
-                "machine": remote_machine()
-            }),
-        )
-        .await;
-        let denied = read_until(&mut ws, |v| {
-            v["type"] == "command_result" && v["reqId"] == req_id
-        })
-        .await;
+        let denied = disable_remote_computer_use(&mut ws, &req_id, &format!("key-{label}")).await;
         assert_eq!(denied["ok"], false, "{label} must be denied: {denied}");
 
         let sub_id = format!("sub-deny-{label}");
-        send_json(
-            &mut ws,
-            json!({
-                "type": "subscribe_settings",
-                "subId": sub_id,
-                "machine": remote_machine()
-            }),
-        )
-        .await;
+        subscribe_settings(&mut ws, &sub_id).await;
         let err = read_until(&mut ws, |v| v["type"] == "error" && v["subId"] == sub_id).await;
         assert!(
             err["code"] == "remote_unreachable" || err["code"] == "not_allowed",
@@ -386,27 +378,11 @@ async fn remote_settings_denies_worker_voter_phone_and_revoked_peers() {
         );
     }
 
-    // Revoked full peer is also denied.
     mesh.access.set_member_role("node-a", PeerRole::Peer);
     mesh.access.revoke_member("node-a");
-    send_json(
-        &mut ws,
-        json!({
-            "type": "update_settings",
-            "reqId": "deny-revoked",
-            "clientRequestId": "key-revoked",
-            "computerUseEnabled": false,
-            "machine": remote_machine()
-        }),
-    )
-    .await;
-    let revoked_res = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "deny-revoked"
-    })
-    .await;
+    let revoked_res = disable_remote_computer_use(&mut ws, "deny-revoked", "key-revoked").await;
     assert_eq!(revoked_res["ok"], false, "{revoked_res}");
 
-    // Host B settings remained untouched throughout.
     assert!(
         WsHost::watch_settings(&mesh.b.host)
             .borrow()
@@ -511,22 +487,7 @@ async fn outdated_peer_without_ui_remote_settings_returns_remote_outdated() {
 
     let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
 
-    // Unary RPC returns remote_outdated with exact actionable message.
-    send_json(
-        &mut ws,
-        json!({
-            "type": "update_settings",
-            "reqId": "outdated-1",
-            "clientRequestId": "outdated-k1",
-            "computerUseEnabled": false,
-            "machine": remote_machine()
-        }),
-    )
-    .await;
-    let res = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "outdated-1"
-    })
-    .await;
+    let res = disable_remote_computer_use(&mut ws, "outdated-1", "outdated-k1").await;
     assert_eq!(res["ok"], false, "{res}");
     assert_eq!(res["error"]["reason"], "remote_outdated", "{res}");
     assert_eq!(
@@ -534,16 +495,7 @@ async fn outdated_peer_without_ui_remote_settings_returns_remote_outdated() {
         "{res}"
     );
 
-    // Streaming subscribe_settings also returns remote_outdated.
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_settings",
-            "subId": "outdated-sub",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
+    subscribe_settings(&mut ws, "outdated-sub").await;
     let err = read_until(&mut ws, |v| {
         v["type"] == "error" && v["subId"] == "outdated-sub"
     })
@@ -570,15 +522,7 @@ async fn offline_peer_returns_remote_unreachable_and_mid_flight_write_drop_retur
         .store(false, std::sync::atomic::Ordering::SeqCst);
     let mut ws = mesh.connect().await;
 
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_settings",
-            "subId": "offline-sub",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
+    subscribe_settings(&mut ws, "offline-sub").await;
     let err = read_until(&mut ws, |v| {
         v["type"] == "error" && v["subId"] == "offline-sub"
     })
@@ -586,20 +530,8 @@ async fn offline_peer_returns_remote_unreachable_and_mid_flight_write_drop_retur
     assert_eq!(err["code"], "remote_unreachable", "{err}");
     assert_eq!(err["message"], "Mac B is offline or unreachable", "{err}");
 
-    send_json(
-        &mut ws,
-        json!({
-            "type": "refresh_providers",
-            "reqId": "offline-ref",
-            "clientRequestId": "offline-ref-k",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
-    let ref_err = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "offline-ref"
-    })
-    .await;
+    refresh_providers(&mut ws, "offline-ref").await;
+    let ref_err = command_result(&mut ws, "offline-ref").await;
     assert_eq!(ref_err["ok"], false, "{ref_err}");
     assert_eq!(
         ref_err["error"]["reason"], "remote_unreachable",
@@ -614,21 +546,7 @@ async fn offline_peer_returns_remote_unreachable_and_mid_flight_write_drop_retur
     mesh.a
         .host
         .set_peer_dialer(Arc::new(DropAfterReceiveDialer));
-    send_json(
-        &mut ws,
-        json!({
-            "type": "update_settings",
-            "reqId": "drop-upd",
-            "clientRequestId": "drop-upd-k",
-            "computerUseEnabled": false,
-            "machine": remote_machine()
-        }),
-    )
-    .await;
-    let drop_res = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "drop-upd"
-    })
-    .await;
+    let drop_res = disable_remote_computer_use(&mut ws, "drop-upd", "drop-upd-k").await;
     assert_eq!(drop_res["ok"], false, "{drop_res}");
     assert_eq!(drop_res["error"]["reason"], "unknown_outcome", "{drop_res}");
     assert_eq!(drop_res["error"]["retryable"], true, "{drop_res}");
@@ -825,56 +743,21 @@ async fn remote_refresh_rejects_invalid_reply_drops_and_preserves_single_stream_
     mesh.a.host.set_peer_dialer(fault.clone());
     let mut ws = mesh.connect().await;
 
-    // 1. Unsubscribed refresh over /mesh/rpc receiving an invalid reply MUST return ok: false.
-    send_json(
-        &mut ws,
-        json!({
-            "type": "refresh_providers",
-            "reqId": "bad-rpc-ref",
-            "clientRequestId": "bad-rpc-ref-k",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
-    let res = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "bad-rpc-ref"
-    })
-    .await;
+    refresh_providers(&mut ws, "bad-rpc-ref").await;
+    let res = command_result(&mut ws, "bad-rpc-ref").await;
     assert_eq!(
         res["ok"], false,
         "invalid refresh_providers RPC reply must never silently succeed: {res}"
     );
     assert_eq!(res["error"]["reason"], "internal", "{res}");
 
-    // 2. Subscribed refresh travels over the same /mesh/panel_stream: stale frame drains BEFORE
-    //    fresh frame, fresh frame drains BEFORE command_result, and nothing stale follows.
+    // The panel stream must deliver both versions in order before command_result.
     fault.mode.store(
         ScriptedRefreshFaultDialer::STALE_THEN_FRESH_SINGLE_STREAM,
         std::sync::atomic::Ordering::SeqCst,
     );
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_providers",
-            "subId": "sub-order",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
-    let _ = read_until(&mut ws, |v| {
-        v["type"] == "providers" && v["subId"] == "sub-order"
-    })
-    .await;
-    send_json(
-        &mut ws,
-        json!({
-            "type": "refresh_providers",
-            "reqId": "order-ref",
-            "clientRequestId": "order-ref-k",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
+    subscribe_providers(&mut ws, "sub-order").await;
+    refresh_providers(&mut ws, "order-ref").await;
     let mut versions_seen = Vec::new();
     let order_res = tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(Ok(Message::Text(text))) = ws.next().await {
@@ -905,38 +788,13 @@ async fn remote_refresh_rejects_invalid_reply_drops_and_preserves_single_stream_
     )
     .await;
 
-    // 3. Subscribed refresh over /mesh/panel_stream where peer drops mid-refresh MUST fail.
     fault.mode.store(
         ScriptedRefreshFaultDialer::DROP_PANEL_ON_REFRESH,
         std::sync::atomic::Ordering::SeqCst,
     );
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_providers",
-            "subId": "sub-drop-ref",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
-    let _ = read_until(&mut ws, |v| {
-        v["type"] == "providers" && v["subId"] == "sub-drop-ref"
-    })
-    .await;
-    send_json(
-        &mut ws,
-        json!({
-            "type": "refresh_providers",
-            "reqId": "drop-stream-ref",
-            "clientRequestId": "drop-stream-ref-k",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
-    let drop_res = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "drop-stream-ref"
-    })
-    .await;
+    subscribe_providers(&mut ws, "sub-drop-ref").await;
+    refresh_providers(&mut ws, "drop-stream-ref").await;
+    let drop_res = command_result(&mut ws, "drop-stream-ref").await;
     assert_eq!(
         drop_res["ok"], false,
         "dropped panel stream mid-refresh must never silently succeed: {drop_res}"
@@ -946,38 +804,13 @@ async fn remote_refresh_rejects_invalid_reply_drops_and_preserves_single_stream_
         "{drop_res}"
     );
 
-    // 4. Subscribed refresh over /mesh/panel_stream receiving malformed command_result MUST fail.
     fault.mode.store(
         ScriptedRefreshFaultDialer::INVALID_PANEL_REPLY,
         std::sync::atomic::Ordering::SeqCst,
     );
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_providers",
-            "subId": "sub-bad-ref",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
-    let _ = read_until(&mut ws, |v| {
-        v["type"] == "providers" && v["subId"] == "sub-bad-ref"
-    })
-    .await;
-    send_json(
-        &mut ws,
-        json!({
-            "type": "refresh_providers",
-            "reqId": "bad-stream-ref",
-            "clientRequestId": "bad-stream-ref-k",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
-    let bad_res = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "bad-stream-ref"
-    })
-    .await;
+    subscribe_providers(&mut ws, "sub-bad-ref").await;
+    refresh_providers(&mut ws, "bad-stream-ref").await;
+    let bad_res = command_result(&mut ws, "bad-stream-ref").await;
     assert_eq!(
         bad_res["ok"], false,
         "invalid panel stream command_result must fail: {bad_res}"
@@ -991,76 +824,41 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
     let mesh = Mesh::new().await;
     let mut ws = mesh.connect().await;
 
-    // 1. Open 16 remote settings subscriptions (per-UI connection cap).
+    // Fill the per-connection subscription limit.
     for i in 0..16 {
         let sub_id = format!("cap-sub-{i}");
-        send_json(
-            &mut ws,
-            json!({
-                "type": "subscribe_settings",
-                "subId": sub_id,
-                "machine": remote_machine()
-            }),
-        )
-        .await;
+        subscribe_settings(&mut ws, &sub_id).await;
         let _ = read_until(&mut ws, |v| v["type"] == "settings" && v["subId"] == sub_id).await;
     }
 
-    // 2. 17th distinct remote subscription MUST be rejected with bad_frame.
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_settings",
-            "subId": "cap-sub-overflow",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
+    subscribe_settings(&mut ws, "cap-sub-overflow").await;
     let overflow = read_until(&mut ws, |v| {
         v["type"] == "error" && v["subId"] == "cap-sub-overflow"
     })
     .await;
     assert_eq!(overflow["code"], "bad_frame", "{overflow}");
 
-    // 3. Re-subscribing an existing sub_id replaces in place even at the cap.
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_settings",
-            "subId": "cap-sub-0",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
+    // Replacing a subscription still works at the limit.
+    subscribe_settings(&mut ws, "cap-sub-0").await;
     let replaced = read_until(&mut ws, |v| {
         v["type"] == "settings" && v["subId"] == "cap-sub-0"
     })
     .await;
     assert_eq!(replaced["machine"], remote_machine());
 
-    // 4. Unsubscribing frees a slot so a new remote subscription succeeds.
     send_json(
         &mut ws,
         json!({ "type": "unsubscribe", "subId": "cap-sub-1" }),
     )
     .await;
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_settings",
-            "subId": "cap-sub-freed",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
+    subscribe_settings(&mut ws, "cap-sub-freed").await;
     let freed = read_until(&mut ws, |v| {
         v["type"] == "settings" && v["subId"] == "cap-sub-freed"
     })
     .await;
     assert_eq!(freed["machine"], remote_machine());
 
-    // 5. Live role downgrade from Peer -> Worker immediately closes the open settings stream
-    //    fail-closed (terminating `cap-sub-freed` with an error) and blocks further updates.
+    // Downgrading a live peer must close the stream and block further updates.
     mesh.access.set_member_role("node-a", PeerRole::Worker);
     let downgrade_err = read_until(&mut ws, |v| {
         v["type"] == "error" && v["subId"] == "cap-sub-freed"
@@ -1074,99 +872,15 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
         "downgrading peer from Peer to Worker must terminate open settings sub fail-closed: {downgrade_err}"
     );
     // Subsequent local settings change on Mac B must never reach Mac A; re-subscribing fails closed.
-    mesh.b
-        .host
-        .command(ClientFrame::UpdateSettings {
-            github_account_choices: None,
-            github_account_choice_patch: None,
-            pull_request_watch_policy: None,
-            req_id: "local-b-after-downgrade".into(),
-            client_request_id: "local-b-after-downgrade".into(),
-            provider_order: None,
-            set_model_favorites: None,
-            allowed_model_providers: None,
-            driver_default_accounts: None,
-            provider_account_order: None,
-            paused_accounts: None,
-            automatic_account_switching: None,
-            exclude_api_keys_from_auto_switch: None,
-            codex_allow_extra_credits: None,
-            running_session_switch_policy: None,
-            claude_oauth_usage_checks: None,
-            remote_live_access: None,
-            notifications: None,
-            machine: None,
-            goat_bot_alerts: None,
-            proactive_bot: None,
-            storage_cleanup: None,
-            worktree_cleanup: None,
-            snooze_presets: None,
-            snooze_limited_threads: None,
-            auto_resume_limited_threads: None,
-            sidebar_auto_settle_on_merge: None,
-            sidebar_auto_settle_keep_pull_requests: None,
-            keep_awake_while_agents_work: None,
-            keep_awake_display: None,
-            artifact_storage_limit_gib: None,
-            project_server_idle_minutes: None,
-            project_server_max_per_project: None,
-            project_server_max_global: None,
-            project_server_memory_cap_mib: None,
-            hub_standby_replication: None,
-            hub_standby_machines: None,
-            lan_connections: None,
-            public_webhook_base_url: None,
-            direct_mode: None,
-            automatic_runtime_updates: None,
-            automatic_server_updates: None,
-            automatic_update_window: None,
-            computer_use_enabled: Some(false),
-            cua_strict_input_guards: None,
-            enable_computer_screen_capture: None,
-            final_confirm: None,
-            vault_fence_enabled: None,
-            enforce_workspace_transfer_in_full_access: None,
-            default_execution_machine: None,
-            prompt_suggestions: None,
-            enable_agent_browser_access: None,
-            blocked_browser_hosts: None,
-            browser_capture_redaction: None,
-            show_agent_cursor: None,
-            cursor_name_label: None,
-            cursor_window_border: None,
-            new_worktrees_start_from_origin: None,
-            text_generation_model_selection: None,
-            source_control_writing_style: None,
-            source_control_custom_instructions: None,
-            follow_change_request_templates: None,
-            thread_title_instructions: None,
-            disabled_global_skills: None,
-            agent_tool_listing: None,
-            enable_agent_theme_writes: None,
-            mcp_lazy_start_servers: None,
-            mcp_eager_servers: None,
-            disabled_built_in_skills: None,
-            memory_enabled: None,
-            memory_sync_enabled: None,
-            memory_episodic_retention: None,
-            memory_dream_enabled: None,
-            memory_dream_require_l1_approval: None,
-            memory_dream_model: None,
-            memory_dream_authorized_providers: None,
-            memory_semantic_enabled: None,
-            automatic_git_fetch_interval: None,
-        })
-        .await
-        .unwrap();
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_settings",
-            "subId": "cap-sub-after-downgrade",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
+    let local_change: ClientFrame = serde_json::from_value(json!({
+        "type": "update_settings",
+        "reqId": "local-b-after-downgrade",
+        "clientRequestId": "local-b-after-downgrade",
+        "computerUseEnabled": false
+    }))
+    .unwrap();
+    mesh.b.host.command(local_change).await.unwrap();
+    subscribe_settings(&mut ws, "cap-sub-after-downgrade").await;
     let resub_err = read_until(&mut ws, |v| {
         assert!(
             !(v["type"] == "settings" && v["subId"] == "cap-sub-freed"),
@@ -1349,36 +1063,14 @@ async fn remote_refresh_flushes_concurrent_late_subscribe_before_command_result(
     // Scenario A: refresh starts with 0 streams (/mesh/rpc fallback), and `late-sub` opens
     // WHILE the RPC is still in flight and receives an older "1.0.0" initial snapshot.
     // `late-sub` MUST receive the flushed "2.0.0" frame BEFORE `command_result` arrives!
-    send_json(
-        &mut ws,
-        json!({
-            "type": "refresh_providers",
-            "reqId": "late-rpc-ref",
-            "clientRequestId": "late-rpc-ref-k",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
+    refresh_providers(&mut ws, "late-rpc-ref").await;
     tokio::time::timeout(Duration::from_secs(5), dialer.rpc_received.notified())
         .await
         .expect("rpc refresh did not reach peer");
 
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_providers",
-            "subId": "late-sub",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
-    let initial_late = read_until(&mut ws, |v| {
-        v["type"] == "providers" && v["subId"] == "late-sub"
-    })
-    .await;
+    let initial_late = subscribe_providers(&mut ws, "late-sub").await;
     assert_eq!(initial_late["providers"][0]["probe"]["version"], "1.0.0");
 
-    // Now allow the in-flight RPC refresh to complete on the peer.
     dialer.allow_rpc_reply.notify_one();
 
     let mut late_sub_fresh_before_result = false;
@@ -1431,31 +1123,10 @@ async fn remote_refresh_flushes_concurrent_late_subscribe_before_command_result(
     dialer
         .version_is_fresh
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_providers",
-            "subId": "sib-1",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
-    let init_sib1 = read_until(&mut ws, |v| {
-        v["type"] == "providers" && v["subId"] == "sib-1"
-    })
-    .await;
+    let init_sib1 = subscribe_providers(&mut ws, "sib-1").await;
     assert_eq!(init_sib1["providers"][0]["probe"]["version"], "1.0.0");
 
-    send_json(
-        &mut ws,
-        json!({
-            "type": "refresh_providers",
-            "reqId": "sib-ref",
-            "clientRequestId": "sib-ref-k",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
+    refresh_providers(&mut ws, "sib-ref").await;
     tokio::time::timeout(
         Duration::from_secs(5),
         dialer.first_panel_refresh_received.notified(),
@@ -1463,20 +1134,7 @@ async fn remote_refresh_flushes_concurrent_late_subscribe_before_command_result(
     .await
     .expect("sib-1 refresh did not reach peer");
 
-    // Register sib-2 while sib-1's refresh is in flight.
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_providers",
-            "subId": "sib-2",
-            "machine": remote_machine()
-        }),
-    )
-    .await;
-    let init_sib2 = read_until(&mut ws, |v| {
-        v["type"] == "providers" && v["subId"] == "sib-2"
-    })
-    .await;
+    let init_sib2 = subscribe_providers(&mut ws, "sib-2").await;
     assert_eq!(init_sib2["providers"][0]["probe"]["version"], "1.0.0");
 
     // Release sib-1's refresh reply; fixed-point barrier must flush sib-2 too before command_result.
@@ -1530,15 +1188,7 @@ async fn remote_provider_install_runs_on_target_and_progress_streams_home() {
         .fake
         .set_provider_setup(None, Some(provider_install_state("downloading")));
     let mut ws = mesh.connect().await;
-    send_json(
-        &mut ws,
-        json!({"type": "subscribe_providers", "subId": "prov-setup", "machine": remote_machine()}),
-    )
-    .await;
-    read_until(&mut ws, |v| {
-        v["type"] == "providers" && v["subId"] == "prov-setup"
-    })
-    .await;
+    subscribe_providers(&mut ws, "prov-setup").await;
 
     send_json(
         &mut ws,
@@ -1551,10 +1201,7 @@ async fn remote_provider_install_runs_on_target_and_progress_streams_home() {
         }),
     )
     .await;
-    let started = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "inst-1"
-    })
-    .await;
+    let started = command_result(&mut ws, "inst-1").await;
     assert_eq!(started["ok"], true, "{started}");
     assert_eq!(
         started["value"]["installState"]["phase"], "downloading",
@@ -1600,10 +1247,7 @@ async fn remote_provider_install_runs_on_target_and_progress_streams_home() {
         }),
     )
     .await;
-    let cancelled = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "inst-cancel"
-    })
-    .await;
+    let cancelled = command_result(&mut ws, "inst-cancel").await;
     // The target answers exactly as it does for its own window (this fake driver has no cancel,
     // as no shipping driver has today): the refusal comes from the target, not the home host.
     let local = mesh
@@ -1639,10 +1283,7 @@ async fn remote_provider_sign_out_reaches_only_the_target() {
         }),
     )
     .await;
-    read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "out-1"
-    })
-    .await;
+    command_result(&mut ws, "out-1").await;
     assert_eq!(mesh.b.fake.logouts(), 1, "sign-out must run on the target");
     assert_eq!(mesh.a.fake.logouts(), 0, "the home machine stays signed in");
 
@@ -1665,10 +1306,7 @@ async fn remote_provider_sign_out_reaches_only_the_target() {
             }),
         )
         .await;
-        let denied = read_until(&mut ws, |v| {
-            v["type"] == "command_result" && v["reqId"] == req_id
-        })
-        .await;
+        let denied = command_result(&mut ws, &req_id).await;
         assert_eq!(denied["ok"], false, "{label} must be denied: {denied}");
     }
     assert_eq!(
@@ -1711,10 +1349,7 @@ async fn provider_setup_on_peer_without_capability_is_remote_outdated() {
         }),
     )
     .await;
-    let res = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "old-1"
-    })
-    .await;
+    let res = command_result(&mut ws, "old-1").await;
     assert_eq!(res["ok"], false, "{res}");
     assert_eq!(res["error"]["reason"], "remote_outdated", "{res}");
     assert!(
@@ -1735,35 +1370,42 @@ async fn watch_policy_write_to_old_settings_peer_fails_closed() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
     send_json(&mut ws, json!({"type":"update_settings", "reqId":"policy-old", "clientRequestId":"policy-old-key", "pullRequestWatchPolicy":{"botRemarks":"react"}, "machine":remote_machine()})).await;
-    let res = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "policy-old"
-    })
-    .await;
+    let res = command_result(&mut ws, "policy-old").await;
     assert_eq!(res["ok"], false, "{res}");
     assert_eq!(res["error"]["reason"], "remote_outdated", "{res}");
     a.host.shutdown().await;
     server.abort();
+}
+async fn connect_through_proxy(mesh: &Mesh) -> UiSocket {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    let mut request = format!("{}?token=ui-token", mesh.url)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("x-forwarded-for", "203.0.113.7".parse().unwrap());
+
+    tokio_tungstenite::connect_async(request).await.unwrap().0
 }
 
 fn vault_fence(host: &goat2_host::core::Host) -> bool {
     host.settings_store().get().vault_fence_enabled
 }
 
-async fn set_vault_fence(
+async fn set_flag(
     ws: &mut UiSocket,
+    key: &str,
     req_id: &str,
     on: bool,
     machine: Option<Value>,
 ) -> Value {
-    let mut frame = json!({"type": "update_settings", "reqId": req_id, "clientRequestId": req_id, "vaultFenceEnabled": on});
+    let mut frame =
+        json!({"type": "update_settings", "reqId": req_id, "clientRequestId": req_id, (key): on});
     if let Some(machine) = machine {
         frame["machine"] = machine;
     }
     send_json(ws, frame).await;
-    read_until(ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == req_id
-    })
-    .await
+    command_result(ws, req_id).await
 }
 
 #[tokio::test]
@@ -1774,7 +1416,7 @@ async fn the_window_turns_the_vault_fence_on_and_off_for_its_own_machine() {
     // A build that cannot put agents behind the fence does not save that somebody wants it. Off always works.
     let is_offered = goat2_host_projects::vault_fence::is_offered();
     for on in [true, false] {
-        let reply = set_vault_fence(&mut ws, &format!("own-{on}"), on, None).await;
+        let reply = set_flag(&mut ws, "vaultFenceEnabled", &format!("own-{on}"), on, None).await;
         assert_eq!(reply["ok"], !on || is_offered, "{reply}");
         assert_eq!(vault_fence(&mesh.a.host), on && is_offered);
     }
@@ -1786,7 +1428,14 @@ async fn the_window_turns_the_vault_fence_on_and_off_for_its_own_machine() {
 async fn the_vault_fence_of_a_linked_machine_cannot_be_changed_from_here() {
     let mesh = Mesh::new().await;
     let mut ws = mesh.connect().await;
-    let reply = set_vault_fence(&mut ws, "far", true, Some(remote_machine())).await;
+    let reply = set_flag(
+        &mut ws,
+        "vaultFenceEnabled",
+        "far",
+        true,
+        Some(remote_machine()),
+    )
+    .await;
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
     assert!(!vault_fence(&mesh.a.host));
@@ -1797,47 +1446,20 @@ async fn the_vault_fence_of_a_linked_machine_cannot_be_changed_from_here() {
 /// Behind a proxy the host cannot tell whose browser it is. Its other settings changes work as before.
 #[tokio::test]
 async fn a_browser_that_the_host_cannot_place_cannot_change_the_vault_fence() {
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
     let mesh = Mesh::new().await;
-    let mut request = format!("{}?token=ui-token", mesh.url)
-        .into_client_request()
-        .unwrap();
-    request
-        .headers_mut()
-        .insert("x-forwarded-for", "203.0.113.7".parse().unwrap());
-    let mut ws = tokio_tungstenite::connect_async(request).await.unwrap().0;
-    let reply = set_vault_fence(&mut ws, "browser", true, None).await;
+    let mut ws = connect_through_proxy(&mesh).await;
+    let reply = set_flag(&mut ws, "vaultFenceEnabled", "browser", true, None).await;
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
     assert!(!vault_fence(&mesh.a.host));
     send_json(&mut ws, json!({"type": "update_settings", "reqId": "other", "clientRequestId": "other", "promptSuggestions": false})).await;
-    let other = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "other"
-    })
-    .await;
+    let other = command_result(&mut ws, "other").await;
     assert_eq!(other["ok"], true, "{other}");
     mesh.close().await;
 }
 
 fn workspace_check(host: &goat2_host::core::Host) -> bool {
     (host.settings_store().get()).enforce_workspace_transfer_in_full_access
-}
-
-async fn set_workspace_check(
-    ws: &mut UiSocket,
-    req_id: &str,
-    on: bool,
-    machine: Option<Value>,
-) -> Value {
-    let mut frame = json!({"type": "update_settings", "reqId": req_id, "clientRequestId": req_id, "enforceWorkspaceTransferInFullAccess": on});
-    if let Some(machine) = machine {
-        frame["machine"] = machine;
-    }
-    send_json(ws, frame).await;
-    read_until(ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == req_id
-    })
-    .await
 }
 
 /// The window decides for its own machine whether full access checks Google Workspace data. The change for a
@@ -1848,11 +1470,25 @@ async fn the_window_changes_the_workspace_transfer_check_for_its_own_machine_onl
     let mut ws = mesh.connect().await;
     for on in [true, false] {
         let key = format!("far-{on}");
-        let far = set_workspace_check(&mut ws, &key, on, Some(remote_machine())).await;
+        let far = set_flag(
+            &mut ws,
+            "enforceWorkspaceTransferInFullAccess",
+            &key,
+            on,
+            Some(remote_machine()),
+        )
+        .await;
         assert_eq!(far["ok"], false, "{far}");
         assert_eq!(far["error"]["reason"], "not_allowed", "{far}");
         assert!(!workspace_check(&mesh.b.host));
-        let own = set_workspace_check(&mut ws, &format!("own-{on}"), on, None).await;
+        let own = set_flag(
+            &mut ws,
+            "enforceWorkspaceTransferInFullAccess",
+            &format!("own-{on}"),
+            on,
+            None,
+        )
+        .await;
         assert_eq!(own["ok"], true, "{own}");
         assert_eq!(workspace_check(&mesh.a.host), on);
     }
@@ -1862,19 +1498,19 @@ async fn the_window_changes_the_workspace_transfer_check_for_its_own_machine_onl
 /// Behind a proxy the host cannot tell whose browser it is.
 #[tokio::test]
 async fn a_browser_that_the_host_cannot_place_cannot_change_the_workspace_transfer_check() {
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
     let mesh = Mesh::new().await;
     (mesh.a.host.settings_store())
         .update(|s| s.enforce_workspace_transfer_in_full_access = true)
         .unwrap();
-    let mut request = format!("{}?token=ui-token", mesh.url)
-        .into_client_request()
-        .unwrap();
-    request
-        .headers_mut()
-        .insert("x-forwarded-for", "203.0.113.7".parse().unwrap());
-    let mut ws = tokio_tungstenite::connect_async(request).await.unwrap().0;
-    let reply = set_workspace_check(&mut ws, "browser", false, None).await;
+    let mut ws = connect_through_proxy(&mesh).await;
+    let reply = set_flag(
+        &mut ws,
+        "enforceWorkspaceTransferInFullAccess",
+        "browser",
+        false,
+        None,
+    )
+    .await;
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
     assert!(workspace_check(&mesh.a.host));

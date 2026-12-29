@@ -23,11 +23,8 @@ if (typeof document !== "undefined") {
   }, true);
 }
 
-/**
- * What a key does for this card (the value of its card attribute): the index of the option it chooses, "send" for the
- * visible button, or null when the key is not the card's. A card beside the chat in front (besideChat) takes only Enter
- * on its own chosen option. The caller still checks that the option exists and that its button is enabled.
- */
+/** A card beside the active chat takes Enter only on its own chosen option.
+ * Callers must still check the option and button state. */
 export function questionKey(event: KeyboardEvent, cardId: string, multiSelect: boolean, besideChat = false): number | "send" | null {
   if (event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return null;
   if (isImeComposingEvent(event) || hasBlockingShortcutOverlay()) return null;
@@ -54,7 +51,6 @@ export function questionKey(event: KeyboardEvent, cardId: string, multiSelect: b
   return index;
 }
 
-/** Presses the visible button of an Inbox card; a disabled one does nothing. */
 export function pressInboxSubmit(cardId: string): void {
   questionCard(cardId)?.querySelector<HTMLButtonElement>("[data-inbox-submit]")?.click();
 }

@@ -1,4 +1,3 @@
-// The places of the workspace: Back and Forward over them, what a picked row opens, and a cloud session opened from anywhere.
 import { cloudSessionPlace, onOpenCloudSession } from "../cloud-agents/openCloudSession.ts";
 import { bindUiHistory } from "./history.ts";
 import type { UiStore } from "./uiState.ts";

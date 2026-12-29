@@ -1,16 +1,11 @@
 // What the document's motion clock (motionClock.ts) decided, for motion that CSS cannot pause: script timers and Web
 // Animations. CSS loops read html[data-motion-rest] themselves (motion.css).
 
-/**
- * "awake": ambient motion runs. "resting": 20 s without input or a change on screen, or a hidden page; ambient motion is
- * still. "away": resting while another window has the focus; activity signals (a running row, a working face) are still too.
- */
+/** After 20 s without input or visual change, ambient motion stops.
+ * Hidden pages and unfocused resting windows also pause activity signals. */
 export type MotionRest = "awake" | "resting" | "away";
 
-/**
- * Whether the person is in this window. A browser tab shown inside it is a page of its own: while that has the focus this
- * document reports none, and nothing here tells it from another window's, so it counts as this window.
- */
+/** A focused webview makes the parent document report lost focus even while the window is in use. */
 export function windowInUse(doc: Document = document): boolean {
   if (doc.hidden || doc.visibilityState === "hidden") return false;
   return doc.hasFocus() || doc.activeElement?.tagName === "WEBVIEW";

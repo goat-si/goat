@@ -1,11 +1,7 @@
-//! A byte-level port of Go's `net/url.Parse` (and `net/netip.ParseAddr` for bracketed hosts), as built for Pen by the
-//! Go toolchain that builds goat2-pen: Go 1.26.0, from `go 1.26.0` in `pen/go.mod` (`go-version-file` in release and CI),
-//! so `urlstrictcolons=1`.
-//!
-//! Pen's relay rules (`wire.RelayOrigin`, `mesh.relayScheme`, `login.ValidTempWebOrigin`) are defined by what Go's
-//! parser accepts and how it splits a URL, so they cannot use a WHATWG parser (the `url` crate or the facade's
-//! `wire::relay_origin`): the two disagree on hosts with colons, percent escapes, IPv6 zones, userinfo and ports.
-//! Every function here follows `$GOROOT/src/net/url/url.go` line by line; the comments name the Go function.
+//! Byte-level `net/url.Parse` and `net/netip.ParseAddr` from Go 1.26.0 (`pen/go.mod`,
+//! `urlstrictcolons=1`, `$GOROOT/src/net/url/url.go`). Pen's `wire.RelayOrigin`, `mesh.relayScheme`
+//! and `login.ValidTempWebOrigin` depend on Go's handling of colons, percent escapes, IPv6
+//! zones, userinfo and ports, which differs from WHATWG URL parsing.
 
 use crate::control::go_quote;
 use thiserror::Error;
@@ -15,9 +11,7 @@ use thiserror::Error;
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
 #[error("parse {}: {kind}", go_quote(.url))]
 pub struct UrlError {
-    /// `Error.URL`.
     pub url: Vec<u8>,
-    /// `Error.Err`.
     pub kind: UrlErrorKind,
 }
 
@@ -66,7 +60,6 @@ pub enum UrlErrorKind {
 pub struct AddrError {
     /// The whole string given to `ParseAddr`.
     pub input: Vec<u8>,
-    /// Go's explanation.
     pub msg: &'static str,
     /// The unparsed rest where the failure was found, empty when Go names none.
     pub at: Vec<u8>,
@@ -87,33 +80,25 @@ impl std::error::Error for AddrError {}
 /// Go's `url.Userinfo`: the unescaped user name and, when the userinfo held a colon, the password.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Userinfo {
-    /// `Userinfo.Username()`.
     pub username: Vec<u8>,
     /// `Userinfo.Password()`, `None` when no password was set.
     pub password: Option<Vec<u8>>,
 }
 
-/// The fields of Go's `url.URL` that Pen reads, as bytes (Go strings may hold any bytes).
-///
-/// `RawPath` and `RawFragment` are not kept: Pen only ever asks whether `Path` is empty, and `RawPath` is empty
-/// whenever `Path` is (url.go `setPath`).
+/// Keep `url.URL` fields as arbitrary bytes. Pen only checks path emptiness, so `RawPath`
+/// adds nothing (`url.go` `setPath`). Pen also ignores `RawFragment`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct GoUrl {
     /// `URL.Scheme`, lowercased by `parse`.
     pub scheme: Vec<u8>,
-    /// `URL.Opaque`.
     pub opaque: Vec<u8>,
-    /// `URL.User`.
     pub user: Option<Userinfo>,
     /// `URL.Host` (host or host:port, unescaped).
     pub host: Vec<u8>,
     /// `URL.Path` (unescaped).
     pub path: Vec<u8>,
-    /// `URL.OmitHost`.
     pub omit_host: bool,
-    /// `URL.ForceQuery`.
     pub force_query: bool,
-    /// `URL.RawQuery`.
     pub raw_query: Vec<u8>,
     /// `URL.Fragment` (unescaped).
     pub fragment: Vec<u8>,
@@ -296,8 +281,7 @@ fn find_byte(s: &[u8], b: u8) -> Option<usize> {
     s.iter().position(|&c| c == b)
 }
 
-/// url.go `Parse`: cuts the fragment, parses the rest, then unescapes the fragment. An error names the text before
-/// `#`, or the whole text when the fragment failed, as Go's `url.Error` does.
+/// `url.go` `Parse` splits off the fragment before parsing and unescapes it last (see [`UrlError`]).
 pub fn parse(raw: &[u8]) -> Result<GoUrl, UrlError> {
     let (head, fragment) = match find_byte(raw, b'#') {
         Some(i) => (&raw[..i], &raw[i + 1..]),
@@ -389,11 +373,9 @@ fn parse_authority(
     Ok((Some(user), host))
 }
 
-/// url.go `parseHost` of Go 1.26.0, the toolchain `pen/go.mod` names and release and CI build goat2-pen with
-/// (`go-version-file: pen/go.mod`). Two rules differ from later Go: the last `[` starts an IP literal wherever it is,
-/// and whatever comes before it is dropped (`"a[::1]"` is `[::1]`); and a second colon outside brackets makes the port
-/// invalid for every scheme but `postgres` / `postgresql` (`urlstrictcolons=1`, the default for a `go 1.26` module).
-/// Where Go 1.26.0 would slice past itself and panic (a `]` before the last `[`), this refuses with `missing ']'`.
+/// Go 1.26.0 `parseHost` discards text before the last `[` (`a[::1]` becomes `[::1]`).
+/// Reject `]` before that `[` as `missing ']'` instead of panicking. `urlstrictcolons=1`
+/// forbids a second unbracketed colon except for `postgres` and `postgresql`.
 fn parse_host(scheme: &[u8], host: &[u8]) -> Result<Vec<u8>, UrlErrorKind> {
     match rfind_byte(host, b'[') {
         Some(open) => {
@@ -430,8 +412,7 @@ fn parse_host(scheme: &[u8], host: &[u8]) -> Result<Vec<u8>, UrlErrorKind> {
         None => {
             if let Some(first) = find_byte(host, b':') {
                 let last = rfind_byte(host, b':').unwrap_or(first);
-                // Go 1.26.0 with urlstrictcolons=1: the port starts at the first colon, so a second one makes it
-                // invalid; only postgres URLs (a host list) split at the last colon.
+                // Only PostgreSQL host lists split on the last colon under `urlstrictcolons=1`.
                 let split = if last != first && (scheme == b"postgresql" || scheme == b"postgres") {
                     last
                 } else {
@@ -512,8 +493,7 @@ pub enum GoAddr {
     },
 }
 
-/// `netip.ParseAddr` (`$GOROOT/src/net/netip/netip.go`): the first `.`, `:` or `%` picks the parser. Errors carry
-/// Go's `parseAddrError` text.
+/// `netip.ParseAddr` (`$GOROOT/src/net/netip/netip.go`) selects by first `.`, `:` or `%`.
 pub fn parse_addr(s: &[u8]) -> Result<GoAddr, AddrError> {
     for &c in s {
         match c {

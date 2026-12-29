@@ -1,7 +1,5 @@
-// GOAT 2: the Diff panel's tools. One toolbar grammar: every control is a 28px ghost square in a fixed slot, grouped as
-// actions | layout | view options. A control with nothing to act on stays in its slot, disabled, so the strip never
-// reflows. In a narrow panel the last tools move, in the same order, into a menu at the end of the strip
-// (diffToolbarLayout.ts decides from the row's width and the scope, never from what the diff holds).
+// Keep disabled tools in place so diff changes never shift the controls.
+// Only row width and scope determine which trailing tools move into the menu, in order.
 import { Fragment, type ReactNode, type Ref, useState } from "react";
 
 import {

@@ -1,4 +1,3 @@
-//! Approval and question handling ported from GOAT v1.
 use crate::contract::{
     ApprovalDecision, ApprovalOption, ItemId, NativeItemRef, NativeRefStrength,
     ProviderRequestKind, RequestId, RequestOutcome, RuntimeMode, ThreadId, TurnItem, TurnItemBody,
@@ -289,19 +288,13 @@ fn rule_label(rule: &CommandDecision) -> String {
     }
 }
 
-/// Codex's MCP tool approval question id prefix (codex-rs `core/src/mcp_tool_call.rs`
-/// `MCP_TOOL_APPROVAL_QUESTION_ID_PREFIX`). Codex asks an MCP tool approval as
-/// `item/tool/requestUserInput` when its `tool_call_mcp_elicitation` feature is off (or the
-/// build predates it), instead of the `mcpServer/elicitation/request` form GOAT already
-/// auto-accepts in full access.
+/// Without `tool_call_mcp_elicitation`, Codex uses this question ID prefix on
+/// `item/tool/requestUserInput` for MCP approvals.
 pub const MCP_TOOL_APPROVAL_QUESTION_ID_PREFIX: &str = "mcp_tool_call_approval_";
 /// Codex's accept-once answer to that question (`MCP_TOOL_APPROVAL_ACCEPT`).
 pub const MCP_TOOL_APPROVAL_ACCEPT: &str = "Allow";
 
-/// The answer a full-access thread gives Codex's MCP tool approval question by itself: "Allow"
-/// (this call only, never a session or persistent grant), the same as the elicitation form
-/// auto-accept. None for any other question, which a person still answers, and outside full
-/// access, where the approval stays the person's.
+/// In full access, allow only this MCP call. Leave other questions and modes to the user.
 pub fn full_access_mcp_tool_approval_answer(
     mode: RuntimeMode,
     questions: &[UserInputQuestion],
@@ -324,12 +317,7 @@ pub fn full_access_mcp_tool_approval_answer(
         .then(|| json!({"answers": {question.id.clone(): {"answers": [MCP_TOOL_APPROVAL_ACCEPT]}}}))
 }
 
-/// Strict MCP-only sandbox approval helper for Codex `ServerRequest::UserInput` tool approval
-/// questions. Accepts ONLY a single `mcp_tool_call_approval_*` question that explicitly references
-/// the `goat` MCP server and one of `allowed_tools`; returns `None` for any other question so the
-/// caller responds with an empty cancel answer (never hanging Codex).
-/// The answer a bot API confined session sends for every provider request: decline, never an
-/// approval the host has to show. Exhaustive over [ServerRequest].
+/// Decline every provider request in a confined bot API session without prompting the host.
 pub fn bot_api_confined_response(request: &ServerRequest) -> Value {
     // Same wire shapes as CommandApprovalResponse / FileChangeApprovalResponse decline,
     // PermissionsApprovalResponse::decline, an empty UserInputResponse, and
@@ -344,6 +332,8 @@ pub fn bot_api_confined_response(request: &ServerRequest) -> Value {
     }
 }
 
+/// Accept only a single GOAT MCP approval naming an allowed tool. On `None`, the caller
+/// must send an empty answer so Codex stops waiting.
 pub fn strict_mcp_tool_approval_answer(
     questions: &[UserInputQuestion],
     allowed_tools: &[String],

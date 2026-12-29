@@ -68,10 +68,7 @@ async function openStorage(): Promise<OfficePackStorage | undefined> {
 
 const reply = (message: OfficePackReply) => self.postMessage(message);
 
-/**
- * Tells the waiting windows that this download moves. They cannot see it in the folder when nothing is kept there. Only the worker
- * with the lock tells them: another one that moves says nothing about the one they wait for.
- */
+/** Only the lock holder can report progress for the download other windows await when no file is visible. */
 const moves = new BroadcastChannel(LOCK);
 let holdsLock = false;
 let told = -Infinity;

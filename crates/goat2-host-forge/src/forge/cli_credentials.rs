@@ -1,13 +1,10 @@
-//! GitHub login of the user, for forge reads when GOAT stores no credential for the host.
+//! GitHub fallback after stored credentials. Prefer GH_TOKEN/GITHUB_TOKEN on github.com or
+//! GH_ENTERPRISE_TOKEN/GITHUB_ENTERPRISE_TOKEN only on GH_HOST, then `gh auth token --hostname`
+//! for signed-in hosts. Reread each snapshot and verify with `gh api user`. Never expose tokens
+//! through errors, logs or Debug.
 //!
-//! Order (GOAT 1 origin/dev packages/source-control-github/src/server/GitHubCredentials.ts:123-138,
-//! 154-191, 225-241): the host's stored credential wins (resolved by the caller), then
-//! GH_TOKEN/GITHUB_TOKEN for github.com, GH_ENTERPRISE_TOKEN/GITHUB_ENTERPRISE_TOKEN only for the
-//! host named in GH_HOST, then 'gh auth token --hostname <host>'. gh answers only for hosts the user
-//! signed in to, so a repository remote naming another host never receives a token. The token's
-//! account is established with 'gh api user' before the snapshot is made, and every snapshot reads
-//! the token again (CredentialSource contract, credentials.rs). No token reaches an error, a log or
-//! a Debug string.
+//! GOAT 1 origin/dev
+//! `packages/source-control-github/src/server/GitHubCredentials.ts:123-138,154-191,225-241`.
 
 use crate::forge::fenced_starts::CredentialFolder;
 use goat2_host_kit::fenced_start::sign_in_hint;
@@ -36,8 +33,7 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a killed gh child may take to be reaped before it is left to kill_on_drop.
 const ACCOUNT_CACHE_CAP: usize = 64;
 
-/// Non-secret variables a gh child may see. Token variables are never forwarded; the one token a
-/// child needs is set explicitly.
+/// Forward only the explicitly selected token alongside these non-secret variables.
 pub(super) const ENV_ALLOWLIST: &[&str] = &[
     "PATH",
     "HOME",
@@ -75,8 +71,7 @@ pub(super) const ENV_ALLOWLIST: &[&str] = &[
     "ProgramData",
 ];
 
-/// Where the CLI login is read from. Production uses the defaults (the host process environment,
-/// PATH plus the usual install folders); tests point it at a fake gh and a fixed environment.
+/// Defaults to the host environment, PATH and standard gh install directories.
 #[derive(Clone, Default)]
 pub struct CliCredentialConfig {
     /// gh executable to run. None: search PATH, then the platform's usual install folders.
@@ -165,8 +160,7 @@ impl CliCredentialProblem {
 }
 
 type Resolution = Result<CredentialSnapshot, CliCredentialProblem>;
-/// (normalized host, routed login and whether an owner or repository rule chose it): repositories
-/// with the same key read the same login.
+/// Share logins by host, routed login and whether a repository or owner rule matched.
 pub(crate) type RouteKey = (String, Option<(String, bool)>);
 pub type AccountChoicesGetter = Arc<dyn Fn() -> HashMap<String, String> + Send + Sync>;
 
@@ -212,15 +206,13 @@ impl CliCredentials {
         }
     }
 
-    /// One fresh snapshot for 'host', or the reason none can be made. Dropping the future kills the
-    /// gh child it is waiting on (process group guard and kill_on_drop in 'run').
+    /// Resolve a fresh snapshot or refusal. Dropping the future kills the gh process group.
     pub async fn resolve(self: &Arc<Self>, host: &str) -> Resolution {
         self.resolve_for_repository(host, None).await
     }
 
-    /// One fresh snapshot for `(host, repository)`. When an opt-in owner/repo route matches, the
-    /// mapped account is resolved explicitly via `gh auth token --user <login>` (never hijacked by
-    /// ambient `GH_TOKEN`) and fails closed on mismatch or unavailability.
+    /// Owner and repository routes require `gh auth token --user <login>` even with GH_TOKEN set.
+    /// Fail closed on unavailable or mismatched accounts.
     pub async fn resolve_for_repository(
         self: &Arc<Self>,
         host: &str,
@@ -330,8 +322,7 @@ impl CliCredentials {
         self.selected_snapshot_for_repository(host, None).await
     }
 
-    /// Resolve a configured gh account for `(host, repository)` for a child process. No ambient
-    /// token is used.
+    /// Resolve the configured child account without ambient tokens.
     pub async fn selected_snapshot_for_repository(
         self: &Arc<Self>,
         host: &str,
@@ -711,8 +702,7 @@ impl CliCredentials {
         {
             return Ok(account.clone());
         }
-        // An empty gh config: gh can only use the token given here, never another stored login,
-        // so the account read is the account of this token (or the read fails).
+        // Empty config prevents gh from substituting another account during token verification.
         let config_dir = CredentialFolder::new("goat2-gh-account-")
             .await
             .map_err(|_| CliCredentialProblem::Failed {

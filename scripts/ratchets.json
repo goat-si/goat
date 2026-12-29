@@ -2,7 +2,7 @@
   "baselineCommit": "8a536f23a4a",
   "ratchets": {
     "rust-file-lines-over-1000": {
-      "max": 118,
+      "max": 65,
       "description": "Production Rust files exceeding 1000 lines"
     },
     "rust-file-lines-over-5000": {
@@ -14,7 +14,7 @@
       "description": "Rust todo! and unimplemented! outside tests"
     },
     "rust-production-unwrap-expect": {
-      "max": 1610,
+      "max": 1217,
       "description": ".unwrap() and .expect( calls in production Rust under crates/*/src: test files, #[cfg(test)] code and modules, comments and strings excluded (scripts/lib/ratchet-source.ts)"
     },
     "unwired-stub-placeholders": {
@@ -66,7 +66,7 @@
       "description": "Raw engine.cwd reads in goat2-host/web outside the resolver and explicit allowlist"
     },
     "goat2-host-src-lines": {
-      "max": 8000,
+      "max": 7967,
       "description": "Lines in crates/goat2-host/src: the facade only shrinks while it is split (PART_HOT)"
     },
     "crates-without-layer": {
@@ -102,7 +102,7 @@
       "description": "OS prompt, window, focus, sound, sleep, background-item and non-loopback listen APIs beyond OS_SIDE_EFFECT_ALLOWLIST (docs/design/os-side-effects.md; scripts/lib/os-side-effects.ts)"
     },
     "prompt-budget": {
-      "max": 15129,
+      "max": 14733,
       "description": "Bytes of resident agent prompt text and tool listing: instructions.rs string literals, resident skill cores, goat_call Common paths list and the MCP tools listed to every engine with their contract schemas (scripts/lib/ratchets-prompt-budget.ts)"
     },
     "react-compiler-bailouts": {
@@ -119,11 +119,11 @@
     },
     "host-core-inner-fields": {
       "max": 50,
-      "description": "Fields of struct Inner in crates/goat2-host-core/src/core/mod.rs (PART_HOT_W4.md \u00a72: domain sub-structs)"
+      "description": "Fields of struct Inner in crates/goat2-host-core/src/core/mod.rs (PART_HOT_W4.md §2: domain sub-structs)"
     },
     "host-core-inner-locks": {
       "max": 19,
-      "description": "Fields of struct Inner whose type names Mutex< or RwLock< (PART_HOT_W4.md \u00a71.3)"
+      "description": "Fields of struct Inner whose type names Mutex< or RwLock< (PART_HOT_W4.md §1.3)"
     },
     "host-core-inner-pub-fields": {
       "max": 0,
@@ -131,11 +131,11 @@
     },
     "host-core-internal-deps": {
       "max": 34,
-      "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md \u00a73)"
+      "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md §3)"
     },
     "host-core-src-lines": {
-      "max": 81182,
-      "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md \u00a74)"
+      "max": 80928,
+      "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md §4)"
     },
     "v1-seam-pkg-v1-imports": {
       "max": 0,
@@ -232,6 +232,22 @@
     "regex-linear-allow-comments": {
       "max": 1,
       "description": "// regex-linear-ok: <reason> comments in rich-content text code, each exempting one regex scripts/check-regex-linear.ts flags as super-linear (the reason says why its input is bounded or its shape is linear); the count only goes down"
+    },
+    "test-files-total": {
+      "max": 8986,
+      "description": "Authored test files across TS/JS, Rust, Go, Swift and Kotlin/Java excluding generated fixtures (downward-only; scripts/lib/ratchet-test-bloat.ts)"
+    },
+    "test-lines-total": {
+      "max": 3134869,
+      "description": "Total test lines including inline Rust in TS/JS, Rust, Go, Swift and Kotlin/Java (downward-only ceiling; scripts/lib/ratchet-test-bloat.ts)"
+    },
+    "test-files-over-1000": {
+      "max": 357,
+      "description": "Authored test files exceeding 1000 lines across TS/JS, Rust, Go, Swift and Kotlin/Java (downward-only ceiling; scripts/lib/ratchet-test-bloat.ts)"
+    },
+    "comment-lines-total": {
+      "max": 388862,
+      "description": "Total comment lines across authored TS/JS, Rust, Go, Swift and Kotlin/Java code (downward-only comment diet; scripts/lib/ratchet-test-bloat.ts)"
     }
   }
 }

@@ -21,10 +21,8 @@ export function hostHelloOf(status: HostStatus | null): HostHello | null {
   return { capabilities, contractsVersion: status.contractsVersion ?? 0 };
 }
 
-// One hello per status frame and one subscribe function per client: the feed replays its latest status on every
-// subscribe, so a fresh object or a fresh subscribe each render would make React subscribe and render again forever. The
-// last hello is kept only while a gated slot is subscribed: after the last one unmounts the feed's later statuses do not
-// reach this map, so a remount starts from "not known yet" (pending) until the feed replays the live status.
+// Status replays on subscribe, so unstable callbacks or snapshots cause a render loop.
+// Drop the last hello on final unsubscribe to avoid stale gates on remount.
 const hellos = new WeakMap<HostStatus, HostHello>();
 const latest = new WeakMap<StatusSource, HostHello | null>();
 const subscriberCounts = new WeakMap<StatusSource, number>();

@@ -314,4 +314,101 @@
     <string name="rich_thread_link_unavailable_title">Тред недоступен</string>
     <string name="rich_thread_link_ambiguous">Тред с этим ID есть на нескольких машинах.</string>
     <string name="rich_thread_link_unplaced">Приложение не может определить, на какой машине работает этот тред.</string>
+
+    <string name="b21_a14_close_tab">Закрыть вкладку</string>
+    <string name="b21_a14_close_tab_failed">Не удалось закрыть вкладку браузера</string>
+    <string name="b21_a14_external_content">Внешнее содержимое</string>
+
+    <!-- Terminal menu, shares that wait behind an open draft, links with no computer to ask -->
+    <string name="b23_terminal_line_wrap">Перенос строк</string>
+    <string name="b23_share_waiting_title">Есть материалы, которыми вы поделились</string>
+    <string name="b23_share_waiting_detail">Они откроются в новой задаче, когда вы выйдете из этой.</string>
+    <string name="b23_share_add_here">Добавить сюда</string>
+    <string name="b23_share_discard">Удалить</string>
+    <string name="b23_share_files_lost">Некоторые файлы не удалось сохранить.</string>
+    <string name="b23_share_no_room">В эту задачу больше нельзя добавить вложения.</string>
+    <string name="b23_link_no_machine_title">Нет подключённых компьютеров</string>
+    <string name="b23_link_no_machine_detail">Ссылка откроется, как только подключится один из ваших компьютеров.</string>
+
+    <string name="b24_voice_needs_webrtc">Голосовая связь этого компьютера использует вход в ChatGPT или ключ OpenAI. Для таких звонков нужен WebRTC, который это приложение пока не поддерживает. Чтобы звонить с этого телефона, настройте на компьютере Gemini, Grok или локальную речь.</string>
+    <string name="b24_notes_unavailable_title">Заметки недоступны</string>
+    <string name="b24_notes_unavailable_message">Ни один из ваших компьютеров не предоставляет заметки. Заметки, сохранённые на этом телефоне, остаются.</string>
+
+    <string name="b26_terminal_close_row_a11y">Закрыть терминал %1$s</string>
+    <string name="b26_terminal_close_title">Закрыть терминал «%1$s»?</string>
+    <string name="b26_terminal_close_body">Запущенный процесс остановится, а его история будет удалена.</string>
+    <string name="b26_terminal_close_exited">Закрыть все завершённые терминалы (%1$d)</string>
+    <string name="b26_terminal_close_exited_title">Закрыть все завершённые терминалы (%1$d)?</string>
+    <string name="b26_terminal_close_exited_body">Их история будет удалена.</string>
+    <string name="b26_terminal_close_exited_body_machines">Их история на %1$s будет удалена.</string>
+    <string name="b26_terminal_close_not_allowed">Этот телефон может только смотреть терминалы на %1$s. Разрешите там управление терминалами, чтобы закрывать их.</string>
+    <string name="b26_terminal_close_not_allowed_here">Этот телефон может только смотреть терминалы на этом компьютере. Разрешите там управление терминалами, чтобы закрывать их.</string>
+    <string name="b26_terminal_close_failed">Не удалось закрыть %1$s. %2$s</string>
+    <string name="b26_terminal_close_some_failed">Терминалы, которые не удалось закрыть: %1$d</string>
+    <string name="b26_terminal_link_refused">GOAT не открывает ссылки на сопряжение или подтверждение из терминала.</string>
+    <string name="b26_that_computer">терминала</string>
+    <string name="b26_live_no_tabs">Нет открытых вкладок</string>
+    <string name="b26_live_no_window">Нет открытого окна</string>
+    <string name="b26_live_no_window_detail">Когда агент откроет окно, оно появится здесь.</string>
+    <string name="b26_live_finished">Агент закончил работу.</string>
+    <string name="b26_live_controls_browser">Управляет браузером</string>
+    <string name="b26_live_controls_desktop">Управляет экраном</string>
+    <string name="b26_live_controls_phone">Управляет устройством</string>
+    <string name="b26_live_unreachable">Сейчас компьютер недоступен.</string>
+    <string name="b26_device_remove_from_thread">Убрать из ветки</string>
+    <string name="b26_device_remove_unsupported">GOAT на этом компьютере пока не умеет убирать устройство из ветки. Обновите его или уберите устройство там.</string>
+    <string name="b26_device_remove_failed">Не удалось убрать устройство из этой ветки.</string>
+    <string name="b26_task_app_event">Событие приложения</string>
+    <string name="b26_task_unknown_trigger">Триггер, который это приложение не знает</string>
+    <string name="b26_task_read_only">Настраивается на компьютере. Здесь её можно только приостановить и возобновить.</string>
+    <string name="b26_task_bot">Бот</string>
+    <string name="b26_task_no_bot">Без бота</string>
+    <string name="b26_task_bot_footer">Поручите задачу боту, и он ответит в своём чате.</string>
+    <string name="b26_live_no_history">В этой ветке компьютер ещё не использовался.</string>
+    <string name="b26_device_input_needs_stream">Касания и кнопки сейчас не доходят до этого устройства.</string>
+    <string name="b26_device_no_picture">Изображения с устройства пока нет.</string>
+    <string name="b26_device_unsupported">GOAT на этом компьютере пока не поддерживает это с телефона. Обновите его или используйте устройство там.</string>
+    <string name="b26_device_list_failed">Не удалось загрузить устройства.</string>
+
+    <string name="b34_file_loading">Скачивание…</string>
+    <string name="b34_file_failed">Не удалось скачать. Повторите попытку.</string>
+    <string name="b34_file_gone">Этого файла больше нет на компьютере.</string>
+    <string name="b34_file_save">Сохранить на телефон</string>
+    <string name="b34_file_save_named">Сохранить %1$s или поделиться</string>
+    <string name="b34_file_retry_named">Повторить для %1$s</string>
+
+    <string name="b33_l6_discard_title">Отменить изменения?</string>
+    <string name="b33_l6_discard_message">Введённый здесь текст не сохранён и будет потерян.</string>
+    <string name="b33_l6_discard_keep">Продолжить</string>
+    <string name="b33_l6_discard">Отменить</string>
+
+    <string name="b33_l7_folder_title">Папки на %1$s</string>
+    <string name="b33_l7_folder_search">Имя папки или путь</string>
+    <string name="b33_l7_folder_path">Полный путь к папке</string>
+    <string name="b33_l7_folder_start">Начать здесь · %1$s</string>
+    <string name="b33_l7_folder_home">Домашняя папка</string>
+    <string name="b33_l7_folder_parent">Родительская папка</string>
+    <string name="b33_l7_folder_new">Новая папка</string>
+    <string name="b33_l7_folder_new_message">Новая папка будет создана в %1$s.</string>
+    <string name="b33_l7_folder_name">Имя папки</string>
+    <string name="b33_l7_folder_empty">В %1$s нет папок для показа</string>
+    <string name="b33_l7_folder_no_match">Нет папок, соответствующих «%1$s»</string>
+    <string name="b33_l7_folder_truncated">Показаны не все папки. Введите имя, чтобы найти остальные.</string>
+    <string name="b33_l7_folder_not_listed">Этот телефон не может показать или проверить папки на %1$s. Введите полный путь к папке, которая там существует.</string>
+    <string name="b33_l7_folder_retry">Повторить</string>
+    <string name="b33_l7_folder_missing">«%1$s» не существует на %2$s.</string>
+    <string name="b33_l7_folder_unreadable">Не удалось открыть «%1$s» на %2$s.</string>
+    <string name="b33_l7_folder_no_answer">%1$s не отвечает. Проверьте подключение и повторите попытку.</string>
+    <string name="b33_l7_folder_full_path">Введите полный путь, начиная с / или буквы диска, например C:\\.</string>
+    <string name="b33_l7_folder_bad_name">Это имя нельзя использовать для папки.</string>
+    <string name="b33_l7_folder_name_taken">«%1$s» уже существует.</string>
+    <string name="b33_l7_folder_not_created">Не удалось создать «%1$s».</string>
+    <string-array name="b33_l7_start_text">
+        <item>Папка {0} не существует на этом компьютере. Выберите другую папку.</item>
+        <item>Не удалось открыть папку {0} на этом компьютере. Выберите другую папку.</item>
+        <item>GOAT не может найти {0} на компьютере, доступном через другой компьютер. Выберите папку по полному пути.</item>
+    </string-array>
+
+    <string name="w11f_mount_in_goat_browser">в браузере GOAT</string>
+    <string name="w11f_mount_open_live_view">Открыть прямую трансляцию</string>
 </resources>

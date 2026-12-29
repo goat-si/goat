@@ -10,11 +10,9 @@ use crate::CacheConfig;
 use crate::error::CacheError;
 use crate::shared_fs;
 
-/// SQLite page cache per connection, in KiB (`PRAGMA cache_size` takes a negative KiB count). SQLite's default is
-/// also 2 MiB, but the pragma pins it so no build option or later default can grow it on the phone.
+/// Pin each connection's page cache in KiB regardless of SQLite build defaults.
 pub(crate) const PAGE_CACHE_KIB: i64 = 2_000;
 
-/// Live connection and transaction counts shared by every connection of one cache.
 #[derive(Default)]
 pub(crate) struct Counters {
     pub open: AtomicU32,
@@ -51,7 +49,6 @@ impl CountedConnection {
         }
         let conn = Connection::open_with_flags(path, flags)?;
         counters.open.fetch_add(1, Ordering::SeqCst);
-        // From here a failure drops `me`, which closes the connection and uncounts it.
         let me = CountedConnection {
             conn: Some(conn),
             counters: Arc::clone(counters),
@@ -77,9 +74,7 @@ impl Drop for CountedConnection {
                 self.counters.open.fetch_sub(1, Ordering::SeqCst);
             }
             Err((conn, _err)) => {
-                // sqlite3_close refused (an unfinalized statement): the handle and its file locks stay. Keep it
-                // counted so open_connection_count tells the truth, and never run rusqlite's drop, which panics on
-                // a failed close.
+                // A failed close leaves locks live. Count the handle and avoid a panic in Drop.
                 self.counters.close_failures.fetch_add(1, Ordering::SeqCst);
                 std::mem::forget(conn);
             }
@@ -89,8 +84,7 @@ impl Drop for CountedConnection {
 
 fn configure(conn: &Connection, role: Role, config: &CacheConfig) -> Result<(), CacheError> {
     conn.busy_timeout(config.busy_timeout)?;
-    // Keep -wal and -shm on disk when the last connection closes: reopening in the background (device locked,
-    // data protection on) never has to create them, and close never deletes files.
+    // Persist WAL sidecars so reopening on a locked device need not create protected files.
     let expected = expected_journal(conn);
     if expected == "wal" {
         // In a shared folder the log must go: one that is kept brings the file back into WAL.
@@ -108,15 +102,12 @@ fn configure(conn: &Connection, role: Role, config: &CacheConfig) -> Result<(), 
     }
     // No memory-mapped database pages: every file access goes through the handles that close() releases.
     conn.pragma_update(None, "mmap_size", 0)?;
-    // Bounded page cache on every connection (writer and each reader), and the WAL size limit on every connection:
-    // journal_size_limit is per connection, and a checkpoint run by any of them truncates to its own value.
+    // Any connection can checkpoint using its own WAL limit, so set both limits on every handle.
     conn.pragma_update(None, "cache_size", -PAGE_CACHE_KIB)?;
     conn.pragma_update(None, "journal_size_limit", config.journal_size_limit_bytes)?;
     if role == Role::Writer {
-        // Only on a brand-new, empty file (ensure_schema creates the tables after this). On an existing file the pragma
-        // starts a write transaction, so a reopen would fail while another process holds the write lock; an older
-        // file keeps its mode and `incremental_vacuum` is then a no-op (converting it needs a VACUUM of the whole file,
-        // which no suspension deadline bounds).
+        // Set only on empty files. On reopen this would contend for the write lock. Older files
+        // skip incremental vacuum because converting them requires an unbounded full VACUUM.
         let pages: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
         if pages == 0 {
             conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
@@ -136,10 +127,8 @@ fn configure(conn: &Connection, role: Role, config: &CacheConfig) -> Result<(), 
         Role::Writer => {
             let synchronous = if expected == "wal" { "NORMAL" } else { "FULL" };
             conn.pragma_update(None, "synchronous", synchronous)?;
-            // No checkpoint inside COMMIT: COMMIT runs under the epoch gate, so an automatic checkpoint there would
-            // stall resume_writes for its whole length. The writer checkpoints PASSIVE between writes instead
-            // (writer.rs CHECKPOINT_EVERY) and TRUNCATE once the -wal passes journal_size_limit, where the drain can
-            // cancel and interrupt it.
+            // Auto-checkpointing inside COMMIT would block resume under the epoch gate. The writer
+            // runs interruptible PASSIVE or size-triggered TRUNCATE checkpoints between writes.
             conn.pragma_update(None, "wal_autocheckpoint", 0)?;
         }
         Role::Reader => conn.pragma_update(None, "query_only", true)?,
@@ -207,7 +196,6 @@ pub(crate) fn persist_wal_enabled(conn: &Connection) -> bool {
     rc == ffi::SQLITE_OK && query == 1
 }
 
-/// Counts one open transaction in `active_transaction_count` for its lifetime.
 pub(crate) struct TxCount {
     counters: Arc<Counters>,
 }

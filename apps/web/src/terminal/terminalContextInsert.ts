@@ -1,5 +1,3 @@
-// Bridges terminal "Add to chat" selections (ThreadTerminalDrawer) into GOAT 2's published main composer
-// (threads/mainComposer.ts), formatting a safe fenced block with the terminal label and line range.
 import { useMainComposer, type MainComposerSend } from "../threads/mainComposer.ts";
 import { webT } from "../i18n/index.ts";
 import { buildTerminalContextChip } from "@goat2/client";
@@ -25,7 +23,6 @@ function readActiveComposerDraft(): string {
   return input.textContent ?? "";
 }
 
-/** Formats a terminal selection as a fenced Markdown snippet ready to append to the active composer draft. */
 export function formatTerminalContextInsert(
   selection: TerminalContextSelection,
   existingDraft = "",
@@ -46,7 +43,6 @@ export function formatTerminalContextInsert(
   return `\n\n${block}`;
 }
 
-/** Inserts a terminal selection into a published MainComposerSend; returns true when inserted. */
 export function insertTerminalContextIntoComposer(
   composer: MainComposerSend | null,
   selection: TerminalContextSelection,
@@ -69,7 +65,6 @@ export type TerminalAttachSelectionAction = {
   readonly attach: () => boolean;
 };
 
-/** Builds a disabled-aware "Attach selection as context" action bound to a composer and terminal selection. */
 export function createTerminalAttachSelectionAction(
   composer: MainComposerSend | null,
   selection: TerminalContextSelection | null,
@@ -93,7 +88,6 @@ export function createTerminalAttachSelectionAction(
   };
 }
 
-/** Returns an "Attach selection as context" action bound to the thread's published main composer. */
 export function useTerminalAttachSelection(
   threadId: string | null,
   selection: TerminalContextSelection | null,
@@ -102,7 +96,6 @@ export function useTerminalAttachSelection(
   return createTerminalAttachSelectionAction(mainComposer, selection);
 }
 
-/** Returns an `onAddTerminalContext` callback bound to the thread's published main composer. */
 export function useTerminalContextInserter(
   threadId: string | null,
 ): (selection: TerminalContextSelection) => void {

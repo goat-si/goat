@@ -1,7 +1,5 @@
-// English bundled with the entry (P14-4b, devlog 2026-12-12-p14-4b-web-entry-bundle-diet): every domain file of
-// translations/en except those of the lazy catalog groups (groups/*.ts), whose strings register when a module that names
-// their keys imports them. A new domain file is core until a group lists it. catalogGroups.test.ts proves this list
-// matches the groups and that every module naming a lazy key loads only after its group.
+// English domains ship in the entry unless excluded here. Each lazy group must
+// register its strings before first use. catalogGroups.test.ts checks both lists and load order.
 const domains = import.meta.glob<Readonly<Record<string, string>>>(
   [
     "./translations/en/*.json",

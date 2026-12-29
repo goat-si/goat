@@ -1,8 +1,5 @@
-// P6-I seam: GOAT 1's i18n (apps/web/src/i18n/ at goat 916b5ccc1b2, lifted verbatim to src/i18n/) for GOAT 2.
-// V1I18n is v1's I18nProvider plus v1's one-time startI18n() (v1 appInit.tsx:161): the locale follows the
-// Settings > General > Language client setting (system = browser languages), and each language's catalog loads
-// when first chosen. GOAT 2 mounts it once at the app root (main.tsx, through surfaces.ts) and again inside every
-// V1Boundary, where it reads the same runtime snapshot, so surfaces and portals rendered apart stay in one language.
+// Share the v1 runtime (appInit.tsx:161 @916b5ccc1b2) across the root and V1Boundary providers
+// so separately rendered surfaces and portals use the same language.
 import { initializeGT } from "gt-react";
 import type { ReactNode } from "react";
 

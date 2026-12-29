@@ -22,3 +22,13 @@ it("drops every project when the window hides or memory runs low", () => {
     expect(projectOf(card, "reclaim", "/reclaim")).toEqual(before);
   }
 });
+
+it("skips enumerating cards when projectCache is already empty", () => {
+  noteIdleReclaimCandidate("memory-watchdog");
+  let enumerations = 0;
+  const watched = new Proxy({} as Record<string, Goat2SidebarCard>, {
+    ownKeys(target) { enumerations += 1; return Reflect.ownKeys(target); },
+  });
+  pruneProjectCache(watched, "No project", (c) => c.engine.cwd);
+  expect(enumerations).toBe(0);
+});

@@ -30,7 +30,6 @@ export function shouldConfirmThreadAction(
   }
 }
 
-/** What the delete prompt knows about where the thread is deleted. */
 export interface ThreadDeletePromptContext {
   /** The connected host's `host_status.softDeleteReceipts`: true keeps deleted threads 7 days, false deletes
    * permanently; null/undefined is unknown (no status yet, or a host before the field, which may have soft delete off). */
@@ -94,11 +93,7 @@ export function threadConfirmationPrompt(
 
 const defaultInFlightConfirmations = new Set<string>();
 
-/**
- * Runs `onConfirmed` immediately when the corresponding confirmation setting is disabled,
- * or asks via the themed `confirmDialog` primitive first when enabled.
- * Guards against re-entrant / double-click triggers while a confirmation dialog is active or in flight.
- */
+/** Guard against double clicks until the confirmation finishes. */
 export function runWithThreadConfirmation(input: {
   readonly action: ThreadConfirmationAction;
   readonly title: string;

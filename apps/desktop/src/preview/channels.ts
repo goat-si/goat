@@ -1,7 +1,4 @@
-// GOAT v1 apps/desktop/src/ipc/channels.ts:14,102-123,134-136,140-142,144,150,165 @ 916b5ccc1b2: the channel values
-// the slice-1, 2a and 2b browser uses, unchanged; PREVIEW_RECORDING_PRIVATE_CHANNEL is GOAT 2 (recording.onPrivate).
-// preload.cts inlines the same literals (a sandboxed preload can require only electron);
-// preview/preloadChannels.test.ts keeps the two equal.
+// Sandboxed preload.cts must inline these channels. preloadChannels.test.ts checks that the literals match.
 export { MENU_ACTION_CHANNEL } from "./mainChannels.ts";
 export const PREVIEW_SET_FORWARDED_SHORTCUTS_CHANNEL = "desktop:preview-set-forwarded-shortcuts";
 export const PREVIEW_CREATE_TAB_CHANNEL = "desktop:preview-create-tab";
@@ -30,9 +27,7 @@ export const PREVIEW_OPEN_DEVTOOLS_CHANNEL = "desktop:preview-open-devtools";
 export const PREVIEW_GET_CONFIG_CHANNEL = "desktop:preview-get-config";
 export const PREVIEW_STATE_CHANGE_CHANNEL = "desktop:preview-state-change";
 export const PREVIEW_OPEN_LINK_CHANNEL = "desktop:preview-open-link";
-/** GOAT 2 (automation port, P3-B): main asks the renderer to open or close a thread's agent Browser tab. */
 export const PREVIEW_AGENT_TAB_CHANNEL = "desktop:preview-agent-tab";
-/** Renderer -> main: whether Goat2BrowserHost has an active onAgentTab listener (#7090). */
 export const PREVIEW_AGENT_TAB_READY_CHANNEL = "desktop:preview-agent-tab-ready";
 export const PREVIEW_CAPTURE_SCREENSHOT_CHANNEL = "desktop:preview-capture-screenshot";
 export const PREVIEW_REVEAL_ARTIFACT_CHANNEL = "desktop:preview-reveal-artifact";

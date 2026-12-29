@@ -113,7 +113,13 @@ internal fun ThreadSideChatsSegment(sideChats: ThreadSideChats, isAlone: Boolean
     val colors = GoatTheme.colors
     val name = sideChats.label()
     val word = sideChats.state.word()
-    val opens = stringResource(if (sideChats.chats.size == 1) R.string.w11f_mount_open_side_chat else R.string.side_chats_title)
+    val opens = stringResource(
+        if (sideChats.chats.size == 1 && sideChats.archivedChats.isEmpty()) {
+            R.string.w11f_mount_open_side_chat
+        } else {
+            R.string.side_chats_title
+        },
+    )
     val style = GoatTheme.textAppearance.text(PendingNoteStyle.copy(fontWeight = FontWeight.SemiBold))
     Row(
         modifier = modifier.sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)

@@ -36,8 +36,7 @@ pub const WFP_ERROR_BFE_NOT_RUNNING: u32 = 0x8032_001B;
 /// Dedicated dynamic sublayer display name used for GOAT sandbox WFP egress rules.
 pub const WFP_SANDBOX_SUBLAYER_NAME: &str = "GOAT2 Sandbox Egress Filter";
 
-/// Deterministic planning-only placeholder AppContainer SID used by `build_windows_plan_for_profile`
-/// when no live AppContainer profile SID has been created yet.
+/// Planning-only SID for `build_windows_plan_for_profile` before profile creation.
 pub const DEFAULT_PLANNING_APP_CONTAINER_SID: &str = "S-1-15-2-1-0-0-0-0-0-0";
 
 /// High weight for explicit loopback/proxy `Permit` rules inside the dedicated dynamic sublayer.
@@ -50,10 +49,8 @@ pub const WFP_BLOCK_RULE_WEIGHT: u8 = 1;
 pub enum WfpEnforcementMode {
     /// Fail closed if the caller is non-elevated or WFP is unavailable.
     StrictFailClosed,
-    /// When non-elevated (`ERROR_ACCESS_DENIED` / `FWP_E_ACCESS_DENIED`), degrade cleanly to
-    /// [`WfpApplyOutcome::DegradedUnprivileged`] for `NetworkPolicy::Deny` only; still fails
-    /// closed on invalid plans, non-access WFP failures (e.g. BFE stopped), or network modes that
-    /// cannot be safely enforced without WFP (`LoopbackOnly`, `ProxyOnly`).
+    /// Only access denial under `NetworkPolicy::Deny` may yield
+    /// [`WfpApplyOutcome::DegradedUnprivileged`]. Invalid plans and all other errors fail closed.
     CleanDegradeWhenUnprivileged,
 }
 
@@ -114,10 +111,7 @@ pub struct WindowsWfpEgressPlan {
     pub rules: Vec<WfpFilterRule>,
 }
 
-/// RAII guard owning an open dynamic WFP engine session (`FWPM_SESSION_FLAG_DYNAMIC`).
-///
-/// Dropping this guard closes the WFP engine handle, atomically removing the dynamic sublayer and
-/// every filter added in this session.
+/// Dropping the engine handle atomically removes the dynamic sublayer and its filters.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct WfpSessionGuard {
@@ -158,19 +152,14 @@ impl Drop for WfpSessionGuard {
 pub enum WfpApplyOutcome {
     /// Dynamic WFP sublayer and all AppContainer-scoped egress rules are active in the kernel.
     Active(WfpSessionGuard),
-    /// Caller was non-elevated under [`WfpEnforcementMode::CleanDegradeWhenUnprivileged`].
-    /// `fallback_enforced` is `true` ONLY when zero-capability AppContainer network isolation is
-    /// verified active for the target process.
+    /// Non-elevated caller. Set `fallback_enforced` only for verified zero-capability isolation.
     DegradedUnprivileged {
         reason: String,
         fallback_enforced: bool,
     },
 }
 
-/// Validate that `sid` is a well-formed Windows AppContainer package SID (`S-1-15-2-<rids>`).
-///
-/// Rejecting non-AppContainer or malformed SIDs guarantees every WFP rule binds to
-/// `FWPM_CONDITION_ALE_PACKAGE_ID` and can never blackhole host-wide networking.
+/// Require an AppContainer package SID (`S-1-15-2-<rids>`) to prevent host-wide rules.
 pub fn validate_app_container_sid(sid: &str) -> Result<(), SandboxError> {
     let Some(rest) = sid.strip_prefix("S-1-15-2-") else {
         return Err(SandboxError::EnforcementFailed {
@@ -252,13 +241,8 @@ fn push_catchall_blocks(rules: &mut Vec<WfpFilterRule>, sid: &str) {
     });
 }
 
-/// Compile a loopback-safe, AppContainer-scoped [`WindowsWfpEgressPlan`] for `policy`.
-///
-/// - `app_container_sid` MUST be a valid `S-1-15-2-...` package SID (bound via
-///   `FWPM_CONDITION_ALE_PACKAGE_ID` on every rule).
-/// - `loopback_ipc_ports` lists explicit GOAT host loopback IPC ports (`1..=65535`) to permit on
-///   `127.0.0.1` / `::1` TCP while blocking all other egress. Under `NetworkPolicy::Deny`, passing
-///   `&[]` emits zero loopback permits.
+/// Bind every rule to a valid `S-1-15-2-...` package SID. Permit explicit host IPC ports
+/// (`1..=65535`) on `127.0.0.1` and `::1` TCP. Under `Deny`, `&[]` permits no loopback.
 pub fn build_windows_wfp_egress_plan(
     policy: &SandboxPolicy,
     app_container_sid: &str,
@@ -290,11 +274,8 @@ pub fn build_windows_wfp_egress_plan(
     let mut rules = Vec::new();
     match &policy.network {
         NetworkPolicy::Deny => {
-            // Strict deny by default: emit zero blanket loopback permits; permit ONLY explicit
-            // opt-in GOAT host loopback IPC ports if requested by the caller.
-            // Because loopback IPC ports require `CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER`,
-            // non-empty `ipc_ports` MUST enforce `StrictFailClosed` so a non-elevated caller
-            // cannot degrade and leave LAN egress unrestricted.
+            // IPC requires `CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER`. Without strict WFP
+            // enforcement that capability would also allow LAN egress.
             if !ipc_ports.is_empty() && enforcement_mode != WfpEnforcementMode::StrictFailClosed {
                 return Err(SandboxError::EnforcementFailed {
                     stage: "windows_wfp",
@@ -400,12 +381,8 @@ pub fn build_windows_wfp_egress_plan(
     })
 }
 
-/// Classify a WFP engine open/install error code into either a clean non-elevated degradation or a
-/// fail-closed [`SandboxError`].
-///
-/// Only `ERROR_ACCESS_DENIED` (`5`) and `FWP_E_ACCESS_DENIED` (`0x8032_0001`) are treated as
-/// unprivileged-caller errors; every other failure (such as `FWP_E_BFE_NOT_RUNNING`) fails closed
-/// regardless of [`WfpEnforcementMode`].
+/// Only `ERROR_ACCESS_DENIED` and `FWP_E_ACCESS_DENIED` indicate insufficient privilege. All other
+/// errors, including a stopped BFE, return [`SandboxError`] regardless of [`WfpEnforcementMode`].
 pub fn classify_wfp_open_error(
     raw_error: u32,
     enforcement_mode: WfpEnforcementMode,
@@ -492,12 +469,9 @@ impl Drop for WinSidGuard {
     }
 }
 
-/// Install a validated [`WindowsWfpEgressPlan`] into a dedicated dynamic WFP session
-/// (`FWPM_SESSION_FLAG_DYNAMIC`) before resuming the sandboxed Windows child process.
-///
-/// Fails closed on invalid SIDs, non-access WFP errors, or non-elevated callers under
-/// [`WfpEnforcementMode::StrictFailClosed`]. Degrades cleanly with honest `fallback_enforced`
-/// status when non-elevated under [`WfpEnforcementMode::CleanDegradeWhenUnprivileged`].
+/// Install the dynamic session before resuming the child. Invalid SIDs and non-access errors always
+/// fail closed. Only [`WfpEnforcementMode::CleanDegradeWhenUnprivileged`] can report fallback on
+/// access denial.
 #[cfg(windows)]
 pub fn apply_windows_wfp_egress_plan(
     plan: &WindowsWfpEgressPlan,

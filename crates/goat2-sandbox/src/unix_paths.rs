@@ -1,9 +1,5 @@
-//! Shared Unix path normalization, symlink canonicalization, and forbidden write-root checks.
-//!
-//! Compiled on all target platforms so cross-platform Seatbelt and Landlock policy
-//! planners can validate Unix paths everywhere. The `getpwuid_r` passwd fallback is
-//! enabled on `cfg(unix)` so stripped-environment invocations still protect the
-//! invoking user's home directory.
+//! Validate Unix paths for Seatbelt and Landlock on every platform. On Unix `getpwuid_r` preserves
+//! home protection when the environment is empty.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -17,14 +13,11 @@ pub(crate) const MAX_SYMLINK_HOPS: usize = 16;
 /// Home folders that hold keys: a write root may not be one, contain one, or sit inside one.
 pub(crate) const HOME_KEY_STORES: &[&str] = &[".ssh", ".gnupg"];
 
-/// GOAT's data folders in the home (host token, thread store, settings): the same rule as
-/// [HOME_KEY_STORES], except for folders strictly inside [GOAT_WORKTREES_DIR], where GOAT-managed
-/// worktrees live.
+/// Apply [HOME_KEY_STORES] rules to GOAT data except strictly inside [GOAT_WORKTREES_DIR].
 pub(crate) const GOAT_DATA_DIRS: &[&str] = &[".goat2", ".goat2-dev", ".goat2-release"];
 pub(crate) const GOAT_WORKTREES_DIR: &str = "worktrees";
 
-/// Critical system and top-level Unix roots that must never be granted broad write
-/// access via `write_paths` (either directly or through symlink resolution).
+/// Reject broad writes to these roots, directly or through symlinks.
 pub(crate) const FORBIDDEN_WRITE_ROOTS: &[&str] = &[
     "/",
     "/etc",
@@ -51,8 +44,7 @@ pub(crate) const FORBIDDEN_WRITE_ROOTS: &[&str] = &[
     "/private/var",
 ];
 
-/// Lexically normalize a validated Unix absolute path by collapsing redundant
-/// slashes and `.` segments.
+/// Collapse repeated slashes and `.` in a validated absolute Unix path.
 pub(crate) fn normalize_lexical_unix(raw: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for seg in raw.split('/') {
@@ -68,8 +60,7 @@ pub(crate) fn normalize_lexical_unix(raw: &str) -> String {
     }
 }
 
-/// Resolve a symlink target (which may be relative and may contain `..`)
-/// against `link_parent`, returning a normalized Unix absolute path.
+/// Resolve relative targets and `..` against `link_parent` to an absolute Unix path.
 fn resolve_symlink_target_lexically(link_parent: &Path, target: &Path) -> Option<String> {
     let combined = if target.is_absolute() {
         target.to_path_buf()
@@ -107,10 +98,7 @@ pub(crate) fn is_symlink_loop_error(err: &io::Error) -> bool {
     false
 }
 
-/// Resolve `normalized` to its real canonical path using `std::fs::canonicalize`
-/// (`realpath`). When the leaf does not yet exist, walk up to the deepest
-/// existing ancestor, canonicalize that ancestor, and re-append the normalized
-/// relative tail.
+/// Canonicalize the deepest existing ancestor and append the normalized missing suffix.
 pub(crate) fn canonicalize_unix_path(
     field: &'static str,
     raw: &str,
@@ -140,8 +128,7 @@ pub(crate) fn canonicalize_unix_path(
             Err(_) => {}
         }
 
-        // Walk up ancestors until we find either a canonicalizable existing
-        // ancestor or a dangling symlink whose target we can follow.
+        // Follow dangling links encountered while finding the deepest existing ancestor.
         let mut cursor = current.clone();
         let mut tail: Vec<String> = Vec::new();
         let mut followed_dangling = false;
@@ -258,8 +245,7 @@ pub(crate) fn canonicalize_unix_path(
     })
 }
 
-/// Strip the macOS APFS Data volume prefix (`/System/Volumes/Data`) so firmlink-canonicalized
-/// paths such as `/System/Volumes/Data/home` map back to `/home`.
+/// Strip `/System/Volumes/Data` to compare macOS firmlink aliases.
 fn strip_macos_data_volume(path: &str) -> Option<&str> {
     let rest = path.strip_prefix("/System/Volumes/Data")?;
     if rest.is_empty() {
@@ -335,9 +321,7 @@ fn passwd_home_for_uid(uid: libc::uid_t) -> Option<String> {
     }
 }
 
-/// Collect candidate home directories from both `$HOME` (if set) and the Unix passwd
-/// database (`getpwuid_r` for real/effective UID) so stripped-env invocations still
-/// protect the user's home directory.
+/// Combine `$HOME` with passwd entries for the real and effective UIDs.
 pub(crate) fn candidate_home_dirs() -> Vec<String> {
     let mut homes = Vec::with_capacity(3);
     if let Some(home_os) = std::env::var_os("HOME")
@@ -366,10 +350,8 @@ pub(crate) fn candidate_home_dirs() -> Vec<String> {
     homes
 }
 
-/// Union of [`candidate_home_dirs`] and any Unix-absolute `HOME` configured in `policy.env.set`.
-///
-/// Captured before `clear_process_environment()` so macOS Seatbelt credential masking and Linux
-/// Bubblewrap credential masking still protect the user's home directory after environment wipe.
+/// Capture `candidate_home_dirs` plus absolute Unix `policy.env.set` HOME before clearing the
+/// environment so Seatbelt and Bubblewrap still mask credentials.
 pub fn candidate_home_dirs_with_policy(policy: &crate::policy::SandboxPolicy) -> Vec<String> {
     let mut homes = candidate_home_dirs();
     if let Some(policy_home) = policy.env.set.get("HOME")
@@ -411,14 +393,11 @@ fn lexical_and_canonical(path: &str) -> Vec<String> {
     forms
 }
 
-/// True when a write root at `path` would reach the home `home_str` or what it protects: the
-/// home itself or a folder containing it, or a key store ([HOME_KEY_STORES]) or GOAT data folder
-/// ([GOAT_DATA_DIRS]) itself, a folder containing one, or anything inside one (files included),
-/// except folders strictly inside a data folder's [GOAT_WORKTREES_DIR].
+/// Protect the home and ancestors, plus [HOME_KEY_STORES] and [GOAT_DATA_DIRS] with their ancestors
+/// and descendants. Only GOAT data strictly inside [GOAT_WORKTREES_DIR] is exempt.
 fn reaches_protected_home(path: &str, home_str: &str) -> bool {
     let norm_home = normalize_lexical_unix(home_str);
-    // A home of `/` (service accounts): every path is inside it, so only its key stores and data
-    // folders are protected (`/` itself is a static forbidden root).
+    // Service accounts with home `/` still protect key stores and data under that root.
     let (mut above, base) = if norm_home == "/" {
         (Vec::new(), "")
     } else {
@@ -451,8 +430,7 @@ fn reaches_protected_home(path: &str, home_str: &str) -> bool {
     );
     path_variants(path).into_iter().any(|candidate| {
         let contains_protected = above.iter().any(|g| is_same_or_ancestor(candidate, g));
-        // The worktree exception covers GOAT data folders only, never a key store (one that is a
-        // symlink into a worktree stays protected under its real path).
+        // Key stores linked into managed worktrees remain protected under their real paths.
         let in_key_store = key_stores.iter().any(|s| is_same_or_ancestor(s, candidate));
         let in_data_dir = data_dirs.iter().any(|d| is_same_or_ancestor(d, candidate));
         let in_worktrees = worktrees
@@ -467,16 +445,13 @@ fn is_forbidden_write_root_for_homes(path: &str, homes: &[String]) -> bool {
         || homes.iter().any(|home| reaches_protected_home(path, home))
 }
 
-/// Returns `true` if `path` (assumed lexically normalized) names a forbidden critical Unix
-/// system root, or would reach the current user's home (resolved via `$HOME` and the
-/// `getpwuid_r` fallback): the home or a folder containing it, its key stores and GOAT data
-/// folders or a folder containing them, or anything inside a key store.
+/// Check a normalized path against system roots and protected home paths for `$HOME` and passwd
+/// entries.
 pub(crate) fn is_forbidden_write_root(path: &str) -> bool {
     is_forbidden_write_root_for_homes(path, &candidate_home_dirs())
 }
 
-/// Enforce that neither the lexically normalized nor canonicalized target of a Unix
-/// `write_paths` entry resolves to a forbidden system or home root.
+/// Check both lexical and canonical write targets against forbidden roots.
 pub(crate) fn validate_unix_write_path(
     field: &'static str,
     raw: &str,
@@ -493,8 +468,7 @@ pub(crate) fn validate_unix_write_path(
     Ok(())
 }
 
-/// Re-validate an already-canonicalized filesystem path (e.g. immediately after
-/// `std::fs::canonicalize` in `apply_linux`) against forbidden write roots.
+/// Recheck a resolved path against forbidden write roots before enforcement.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn validate_resolved_write_path(resolved: &Path) -> Result<(), SandboxError> {
     let Some(resolved_str) = resolved.to_str() else {

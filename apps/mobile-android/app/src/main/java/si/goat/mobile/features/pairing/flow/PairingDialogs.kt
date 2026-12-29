@@ -42,7 +42,7 @@ internal fun PairingDialogs(
         )
         is PairingDialog.ClientNotSupported -> PairingAlert(
             title = stringResource(R.string.threads_empty_unsupported_title),
-            message = dialog.message,
+            message = tr(dialog.message),
             dismissLabel = null,
             onDismiss = onDismiss,
             confirmLabel = stringResource(R.string.action_ok),

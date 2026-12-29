@@ -2,9 +2,8 @@
 
 use super::*;
 
-/// Non-secret persisted link (or unlink tombstone) between a thread and its pull request
-/// (v1 `ThreadPullRequestLink` / `stack-dismissed`, `packages/shared/src/threadPullRequests.ts:3-8`
-/// @ 064e2b2814d).
+/// Non-secret link or unlink tombstone (v1 `ThreadPullRequestLink` and `stack-dismissed`,
+/// `packages/shared/src/threadPullRequests.ts:3-8` @ 064e2b2814d).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkedPullRequest {
@@ -30,9 +29,8 @@ pub(super) fn pr_identity_key(
     )
 }
 
-/// GOAT 1 `ThreadPullRequestService.ts:56-67` (@ 064e2b2814d): skip already-merged/closed PRs
-/// whose state-specific terminal timestamp (`mergedAt` / `closedAt`, never `updatedAt`) predates
-/// the thread's creation (reused branch names).
+/// Exclude reused branches by comparing mergedAt or closedAt, never updatedAt, to thread creation
+/// (v1 `ThreadPullRequestService.ts:56-67` @ 064e2b2814d).
 pub fn is_historical_pr_for_thread(
     thread_created_at: Option<&str>,
     pr: &PullRequestSummary,
@@ -175,10 +173,8 @@ impl ForgeHost {
         Ok(result)
     }
 
-    /// Run `f` with the thread's visible (non-dismissed) linked PRs while holding
-    /// `thread_prs_save_lock`, so callers can evaluate PR state and commit a thread decision
-    /// atomically against concurrent link, unlink, discovery, or summary mutations without
-    /// blocking concurrent read-only card projections (`linked_thread_prs`).
+    /// Hold `thread_prs_save_lock` across `f` so decisions on visible links are atomic with all
+    /// link mutations. Read-only card projections remain available.
     pub fn with_linked_thread_prs<R>(
         &self,
         thread_id: &ThreadId,
@@ -198,10 +194,8 @@ impl ForgeHost {
         f(&visible)
     }
 
-    /// Explicitly link (or update in place) a PR on a thread, clearing any unlink tombstone, and
-    /// return an error if persisting `thread-prs.json` fails. A visible link keeps its place and
-    /// `linked_at`; a re-link after an unlink is the newest link, so it moves to the end of the
-    /// link-order list with a fresh `linked_at` (clients list links newest first).
+    /// Persist or return an error. Updates retain position and `linked_at`. Relinking clears the
+    /// tombstone and appends a fresh timestamped link (clients show newest first).
     pub fn try_link_thread_pr(
         &self,
         thread_id: ThreadId,
@@ -247,9 +241,8 @@ impl ForgeHost {
         Ok(())
     }
 
-    /// Link (or update in place) a PR on a thread without overwriting sibling linked PRs, and
-    /// persist the non-secret mapping atomically. Explicitly linking a previously unlinked PR
-    /// clears its unlink tombstone (v1 `Orchestrator.ts:3353-3365` @ 064e2b2814d).
+    /// Atomically persist one link, clearing its tombstone and preserving siblings (v1
+    /// `Orchestrator.ts:3353-3365` @ 064e2b2814d).
     pub fn link_thread_pr(&self, thread_id: ThreadId, cwd: PathBuf, summary: PullRequestSummary) {
         if let Err(err) = self.try_link_thread_pr(thread_id, cwd, summary) {
             tracing::warn!(error = %err, "failed to persist thread PR link");
@@ -311,9 +304,8 @@ impl ForgeHost {
         Ok(())
     }
 
-    /// Record an unlink tombstone for a matching linked PR on `thread_id`, persist it atomically
-    /// before mutating in-memory state so reload cannot resurrect the link, and invalidate that PR.
-    /// Returns `Ok(true)` if a visible link was unlinked (v1 `Orchestrator.ts:3335-3347`).
+    /// Persist the tombstone atomically before memory changes and invalidate the PR. `Ok(true)`
+    /// means a visible link was removed (v1 `Orchestrator.ts:3335-3347`).
     pub fn unlink_thread_pr(
         &self,
         thread_id: &ThreadId,
@@ -365,9 +357,8 @@ impl ForgeHost {
             })
     }
 
-    /// Update an existing non-dismissed linked PR summary in place without reviving tombstones or
-    /// creating new links. Returns `true` if the stored entry changed. A summary read from the data folder leaves a
-    /// link's folder on an external volume as it is: the checkout is still there, it only could not be read now.
+    /// Update only visible links and report changes. A data-folder read must preserve an
+    /// unavailable external checkout's path.
     pub fn update_linked_pr_summary(
         &self,
         thread_id: &ThreadId,
@@ -405,10 +396,8 @@ impl ForgeHost {
         changed
     }
 
-    /// Atomically link discovered PR candidates onto `thread_id`, skipping tombstoned PRs and
-    /// new historical closed/merged PRs predating `thread_created_at` (exempting already-linked
-    /// visible PRs per v1 `ThreadPullRequestService.ts:283-286`). Never resurrects an unlinked PR
-    /// even under concurrent unlink. Returns the newly linked or updated summaries.
+    /// Atomically return new or updated links. Respect concurrent tombstones and skip historical
+    /// PRs unless already visible (v1 `ThreadPullRequestService.ts:283-286`).
     pub(super) fn link_discovered_prs(
         &self,
         thread_id: &ThreadId,
@@ -472,10 +461,8 @@ impl ForgeHost {
         touched
     }
 
-    /// Headless branch PR discovery for `thread_id` (v1 `ThreadPullRequestService.ts:340-415`):
-    /// discovers open PRs for the current upstream-tracked branch, rechecks checkout branch after
-    /// async I/O before committing, skips tombstoned and historical PRs, persists any new or
-    /// updated links, and returns `Ok(true)` if linked PR state changed.
+    /// Discover open PRs on the tracked branch. Recheck the branch after I/O before persisting
+    /// eligible links. Report whether links changed (v1 `ThreadPullRequestService.ts:340-415`).
     pub async fn discover_branch_prs(
         &self,
         thread_id: &ThreadId,
@@ -529,12 +516,9 @@ impl ForgeHost {
             .unwrap_or_default()
     }
 
-    /// P5-07 `worktree_on_merge`: the merged pull request that shipped the worktree at `worktree`
-    /// on `branch`, as GOAT 1 asks for the pull request of that checkout and branch
-    /// (`storageCleanupShipping.ts` `branchPullRequest({ cwd: worktreePath, branch })`). A link
-    /// counts only when it was found from inside that worktree, its head is that branch, it merged
-    /// after the thread began (a reused branch name's older pull request does not), and no link of
-    /// the same repository and branch is still open.
+    /// For `worktree_on_merge`, require discovery in this worktree, matching head branch and
+    /// merge after thread creation. An open link for the same repo and branch vetoes cleanup
+    /// (GOAT 1 `storageCleanupShipping.ts`, `branchPullRequest`).
     pub fn merged_pr_for_worktree(
         &self,
         thread_id: &ThreadId,

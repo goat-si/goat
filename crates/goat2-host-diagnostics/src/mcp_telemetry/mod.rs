@@ -1,24 +1,12 @@
-//! Per-server MCP telemetry (PERF-P0-09 slice 1, read-only).
-//!
-//! For each MCP server a session was given (the built-in `goat` server and every GOAT-configured
-//! external server) it reports live sessions, processes (count, RSS, start), calls in total and per
-//! thread, and the last call; for each live engine it reports the engine's other direct children by
-//! fixed category. It observes only: nothing here starts, stops or shares a server.
-//!
-//! Inputs: the host publishes a session's servers once its engine registered
-//! ([McpTelemetry::session_registered]), records each accepted completed tool item
-//! ([McpTelemetry::record_tool_call]), and asks for a [McpTelemetrySnapshot] with the live engines
-//! and one process-table read. Calls come from the host's own items. Processes are attributed by a
-//! launch match: a direct child of the verified engine root, in the root's session, whose executable
-//! (or an interpreter's script) and argument text both match the launch the host configured. A
-//! process started with the same executable and arguments under the same engine cannot be told
-//! apart from the server; two such children leave the server unattributed for that thread
-//! (`ambiguous`). An opted-in server's direct child is the bridge's on-demand proxy; it is matched
-//! by the launch after its `--` and counted with its subtree (reaper and server) for that server.
-//!
-//! Privacy: launches are kept as keyed digests only ([procs::LaunchDigest]); the snapshot carries
-//! server names from settings, thread ids, pids, times, sizes, counts and fixed categories, never a
-//! command line, argument, environment value or executable name.
+//! Read-only MCP telemetry (PERF-P0-09). [McpTelemetry::session_registered] records built-in
+//! and configured servers. [McpTelemetry::record_tool_call] counts completed items per server
+//! and thread. [McpTelemetrySnapshot] combines live sessions, calls and last call times with
+//! one process table for counts, RSS, start times and categories of other direct children.
+//! Only same-session children of verified engine roots qualify. External launches match by
+//! executable or script basename and argument text. Identical launches are indistinguishable,
+//! so multiple matches leave that thread's server `ambiguous`. Count a lazy proxy and its
+//! subtree against the launch after `--`. Keep only keyed launch digests. Snapshots expose
+//! configured server names and IDs but never commands, arguments, environment or executables.
 
 pub mod procs;
 #[cfg(test)]
@@ -60,12 +48,10 @@ const MAX_SEEN_ITEMS: usize = 4096;
 pub const MAX_LISTED: usize = 64;
 /// A process-table read is reused this long, so concurrent diagnostics calls coalesce.
 const TABLE_REUSE: Duration = Duration::from_secs(2);
-/// `lstart` has one-second resolution: a root may appear to start up to this long after it
-/// registered.
+/// Allow for `lstart` rounding a root's start past registration.
 const ROOT_START_SLACK_MS: i64 = 1000;
 
-/// A server launch as the host configured it for a session. Used only to build a
-/// [McpSessionConfig]; `Debug` shows no command or argument.
+/// Launch input to [McpSessionConfig]. [McpServerLaunch] hides commands and arguments in `Debug`.
 pub enum McpLaunch {
     Stdio { command: String, args: Vec<String> },
     Http,
@@ -278,8 +264,7 @@ impl McpTelemetry {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Reduces a session's servers to a config (names and keyed digests only). `builtin`: the
-    /// session was given GOAT's own MCP server.
+    /// Keep names and keyed digests. `builtin` indicates access to GOAT's MCP server.
     pub fn session_config(
         &self,
         driver: &str,
@@ -309,8 +294,7 @@ impl McpTelemetry {
         }
     }
 
-    /// Publishes a session's config once its engine is registered (a newer generation of the
-    /// thread replaces the older one).
+    /// Publish the registered session, replacing older generations of the same thread.
     pub fn session_registered(
         &self,
         thread_id: &str,
@@ -352,9 +336,8 @@ impl McpTelemetry {
         }
     }
 
-    /// Counts a completed tool item of `thread_id` for the server its name names, once per item.
-    /// `pgen`: the generation of the session that produced it (None: no live session). Returns
-    /// whether it was counted.
+    /// Returns whether this completed tool item counted toward its server (once per item).
+    /// `pgen` identifies the producing session generation, or `None` without a live session.
     pub fn record_tool_call(
         &self,
         thread_id: &str,
@@ -375,8 +358,7 @@ impl McpTelemetry {
         at_ms: i64,
     ) -> bool {
         let mut st = self.lock();
-        // Candidates: the built-in names always, the thread's external servers when the item comes
-        // from the generation that was given them.
+        // Built-ins always qualify. External servers must match the item's generation.
         let mut candidates: Vec<(String, String, McpTransportKind, String)> = BUILTIN_ALIASES
             .iter()
             .map(|a| {
@@ -444,8 +426,7 @@ impl McpTelemetry {
         true
     }
 
-    /// One process-table read, reused for [TABLE_REUSE] and taken by one caller at a time, so
-    /// concurrent diagnostics calls run one `ps`. Blocking: call it off the async runtime.
+    /// Share one blocking `ps` per `TABLE_REUSE` interval. Call off the async runtime.
     pub fn process_table(&self) -> Arc<ProcessTable> {
         self.process_table_with(read_process_table)
     }
@@ -463,9 +444,8 @@ impl McpTelemetry {
         table
     }
 
-    /// The telemetry for the engines in `live` (copied from the host's session table, its lock
-    /// released) and one process-table read. Configs of threads not in `live` at their
-    /// generation are dropped; call counts stay.
+    /// Snapshot one process table against `live` after releasing the session lock.
+    /// Drop configs missing from `live` at their generation and retain call counts.
     pub fn snapshot(
         &self,
         live: &[LiveEngine],
@@ -619,7 +599,6 @@ impl McpTelemetry {
         engine.root = RootStatus::Verified;
         engine.root_pid = Some(root.pid);
 
-        // Which configured servers each direct child matches.
         let children = tree.children(root.pid);
         let mut kinds = HashMap::new();
         let mut matches: Vec<(&ProcessSample, Vec<&str>)> = Vec::new();
@@ -660,8 +639,7 @@ impl McpTelemetry {
             let entry = out
                 .entry((server.to_owned(), thread.to_owned()))
                 .or_default();
-            // The built-in bridge is identified by its executable, so each is its own process; a
-            // launch match must be unique to count.
+            // Only built-in bridges are identifiable by executable alone.
             if server != BUILTIN_SERVER && procs.len() > 1 {
                 entry.ambiguous = true;
                 continue;
@@ -720,7 +698,6 @@ struct ThreadProcesses {
     ambiguous: bool,
 }
 
-/// The process table indexed by pid and by parent.
 struct Tree<'a> {
     by_pid: HashMap<u32, &'a ProcessSample>,
     children: HashMap<u32, Vec<&'a ProcessSample>>,
@@ -875,8 +852,7 @@ pub struct EngineChildren {
     pub root: RootStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_pid: Option<u32>,
-    /// Direct children of the engine not attributed to a configured server: servers from the
-    /// provider's own config, helpers and running tool commands.
+    /// Other direct children, including provider servers, helpers and tool commands.
     pub unattributed: Vec<UnattributedChild>,
     pub unattributed_truncated: bool,
     /// The session had more external servers than telemetry keeps per session.

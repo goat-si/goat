@@ -82,8 +82,7 @@ pub(super) fn missing_above(
 }
 
 impl Startup {
-    /// The answer is where to go on when a folder above `path` is a link that leads to nothing. Whoever makes what it leads
-    /// to makes the startup file.
+    /// Continue at the dangling parent link's target. Creating it supplies the startup path.
     fn add_missing(&mut self, path: &Path) -> Option<PathBuf> {
         let above = (path.ancestors().skip(1))
             .find_map(|dir| Some((path.strip_prefix(dir).ok()?, real_path(dir).ok()?)));

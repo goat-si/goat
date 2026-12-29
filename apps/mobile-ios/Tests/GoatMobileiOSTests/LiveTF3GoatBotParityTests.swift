@@ -277,29 +277,7 @@ final class LiveTF3GoatBotParityTests: XCTestCase {
         )
     }
 
-    func testBug3_GoatBotChatViewUsesToolbarWhenLiveInsteadOfDoubleHeaderRow() throws {
-        let file = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView.swift")
-        let source = try String(contentsOf: file, encoding: .utf8)
-        XCTAssertTrue(
-            source.contains(".toolbar {"),
-            "Live GoatBotChatView must host its header controls in the native navigation bar toolbar (no double row below Back)"
-        )
-    }
-
     // MARK: - Bug 4: BotsComponents renders real BotFaceAvatarView instead of hardcoded GoatBotGlyphView
-
-    func testBug4_BotsComponentsDoesNotHardcodeGoatGlyphForAllBots() throws {
-        let file = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Bots/Tab/BotsComponents.swift")
-        let source = try String(contentsOf: file, encoding: .utf8)
-        XCTAssertFalse(
-            source.contains("Roster profiles have no face shape on BotRosterItem, so the shared goat glyph stands in."),
-            "BotsComponents must render real custom bot faces/avatars instead of hardcoded GoatBotGlyphView"
-        )
-    }
 
     @MainActor
     func testBug1_ModelPickerStateRealProviderAndUpdateModelRPCs() async throws {

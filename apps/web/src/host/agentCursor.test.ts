@@ -10,7 +10,7 @@ import {
   isBrowserTabCursorTargetId,
   isDesktopComputerUseCursor,
   selectPrimaryDesktopAgentCursor,
-} from "./agentCursor.ts";
+} from "@goat2/client";
 
 class ScriptedTransport implements Transport {
   state: ConnectionState = "connecting";

@@ -44,18 +44,8 @@ fn should_ignore_dir_component(name: &str) -> bool {
     IGNORED_DIR_COMPONENTS.contains(&lower.as_str()) || name.starts_with('.')
 }
 
-/// Returns `true` if a memory-root-relative path must be ignored by the external watcher.
-///
-/// Ignores:
-/// - Empty paths or paths containing `..`, root, or prefix components.
-/// - Any path with a component matching `.index`, `.sync`, `.history`, `.dream`, `.obsidian`,
-///   `.trash`, `.git` (or any hidden dot-prefixed component).
-/// - Files whose filename ends with `.swp`, `.swo`, `.tmp`, `.part`, `.icloud`.
-/// - Files whose filename starts with `~$` or `.`.
-/// - Files whose filename contains ` (conflicted copy` (case-insensitive).
-/// - Files whose filename starts with `Untitled` (case-insensitive) and ends with `.md`.
-/// - Non-Markdown files (only `.md` files are tracked; internal `.jsonl` files such as
-///   `forgotten.jsonl` are ignored).
+/// Track only root-relative Markdown files. Skip empty paths, `..`, roots, prefixes, hidden
+/// components, editor and sync artifacts, conflicted copies and untitled drafts.
 pub fn should_ignore_memory_rel_path(rel: &Path) -> bool {
     let mut normals: Vec<String> = Vec::new();
     for component in rel.components() {
@@ -196,12 +186,9 @@ pub enum ExternalMemoryChange {
     Removed { path: String },
 }
 
-/// Content-SHA-256 reconciler for `<dataDir>/memory/`.
-///
-/// Compares the on-disk Markdown tree against the last known SHA-256 map so atomic-rename saves
-/// (Obsidian, VSCode) are detected reliably, unchanged touches produce zero churn, internal
-/// `MemoryService` writes are suppressed, and rapid external edits coalesce `.history/` snapshots
-/// to at most one per `history_coalesce` window per page.
+/// Compare Markdown SHA-256 hashes to catch atomic saves (Obsidian, VSCode) and ignore touches
+/// and internal writes. Keep at most one external `.history/` snapshot per page per
+/// `history_coalesce` window.
 #[derive(Debug)]
 pub struct MemoryFsReconciler {
     memory_root: PathBuf,
@@ -227,8 +214,7 @@ impl MemoryFsReconciler {
         }
     }
 
-    /// Overrides the internal-operation suppression window (used by [`spawn_memory_watcher`] to
-    /// match the configured debounce window).
+    /// Match internal notification suppression to the watcher debounce window.
     pub fn with_suppression_window(mut self, window: Duration) -> Self {
         self.suppression_window = window;
         self
@@ -276,8 +262,7 @@ impl MemoryFsReconciler {
         Ok(self.tracked.len())
     }
 
-    /// Records an internal write performed by `MemoryService` so the subsequent OS filesystem
-    /// notification is not misclassified as an external edit.
+    /// Suppress the OS echo of an internal write.
     pub fn record_internal_write(&mut self, rel_path: &str, content: &str) {
         let Some(norm) = normalize_rel_path_str(rel_path) else {
             return;
@@ -307,8 +292,7 @@ impl MemoryFsReconciler {
         );
     }
 
-    /// Records an internal removal performed by `MemoryService` so the subsequent OS filesystem
-    /// notification is not misclassified as an external deletion.
+    /// Suppress the OS echo of an internal removal.
     pub fn record_internal_remove(&mut self, rel_path: &str) {
         let Some(norm) = normalize_rel_path_str(rel_path) else {
             return;
@@ -323,11 +307,8 @@ impl MemoryFsReconciler {
         );
     }
 
-    /// Refreshes internal tracking for `rel_path` directly from its current on-disk state
-    /// (recording an internal write when the file exists, or an internal removal when absent).
-    ///
-    /// Useful after multi-file internal mutations (Pen 2 remote sync, snapshot apply, forget, or
-    /// retention pruning) where the caller has affected paths rather than in-memory file bodies.
+    /// Record a write or removal from disk when a batch mutation supplies only paths, as in
+    /// sync, snapshot application, forget or pruning.
     pub fn record_internal_sync_from_disk(&mut self, rel_path: &str) {
         let Some(norm) = normalize_rel_path_str(rel_path) else {
             return;
@@ -341,8 +322,7 @@ impl MemoryFsReconciler {
         }
     }
 
-    /// Suppresses watcher self-echo for a batch of internally written/updated and removed paths
-    /// (e.g. from `apply_remote_ops`, `apply_snapshot_chunk`, `forget`, or `prune_expired_episodic`).
+    /// Suppress watcher echoes for a batch of internal writes and removals.
     pub fn record_internal_batch(&mut self, written_paths: &[String], removed_paths: &[String]) {
         for path in removed_paths {
             self.record_internal_remove(path);
@@ -352,16 +332,13 @@ impl MemoryFsReconciler {
         }
     }
 
-    /// Marks the start of an in-flight internal disk mutation so watcher reconciliation is
-    /// deferred until the mutation finishes and updates tracked state post-I/O.
+    /// Defer reconciliation until internal I/O and tracking updates finish.
     pub fn begin_internal_mutation(&mut self) {
         self.in_flight_internal_ops = self.in_flight_internal_ops.saturating_add(1);
     }
 
-    /// Marks the end of an in-flight internal disk mutation.
-    ///
-    /// Returns `true` when the last in-flight mutation finished and a watcher reconciliation was
-    /// deferred while it was running (so the caller should reschedule an `FsDirty` reconcile).
+    /// Return `true` if this was the last pending mutation and a deferred `FsDirty`
+    /// reconciliation needs rescheduling.
     pub fn end_internal_mutation(&mut self) -> bool {
         self.in_flight_internal_ops = self.in_flight_internal_ops.saturating_sub(1);
         if self.in_flight_internal_ops == 0 && self.deferred_reconcile {
@@ -372,10 +349,8 @@ impl MemoryFsReconciler {
         }
     }
 
-    /// Reconciles disk only when no internal mutations are currently in flight.
-    ///
-    /// If one or more internal mutations are active, records `deferred_reconcile = true` and
-    /// returns an empty change list so the deferred reconcile runs once the last guard drops.
+    /// During internal mutations, return no changes and defer reconciliation until the last
+    /// guard drops.
     pub fn reconcile_disk_if_idle(&mut self, now: Instant) -> Vec<ExternalMemoryChange> {
         if self.in_flight_internal_ops > 0 {
             self.deferred_reconcile = true;
@@ -385,8 +360,7 @@ impl MemoryFsReconciler {
         self.reconcile_disk(now)
     }
 
-    /// Updates tracked state directly after a durable internal write completed on disk, clearing
-    /// any pending pre-I/O suppression entry without creating a new suppression window.
+    /// Record a durable write and clear pending suppression without renewing it.
     pub fn record_post_io_write(&mut self, rel_path: &str, content: &str) {
         let Some(norm) = normalize_rel_path_str(rel_path) else {
             return;
@@ -409,8 +383,7 @@ impl MemoryFsReconciler {
         self.pending_internal.remove(&norm);
     }
 
-    /// Updates tracked state directly after a durable internal removal completed on disk,
-    /// clearing any pending pre-I/O suppression entry without creating a new suppression window.
+    /// Record a durable removal and clear pending suppression without renewing it.
     pub fn record_post_io_remove(&mut self, rel_path: &str) {
         let Some(norm) = normalize_rel_path_str(rel_path) else {
             return;
@@ -419,8 +392,7 @@ impl MemoryFsReconciler {
         self.pending_internal.remove(&norm);
     }
 
-    /// Syncs tracked state for `rel_path` directly from its durable on-disk bytes (or removes
-    /// tracking if absent), without creating a `PendingInternalOp` window.
+    /// Track durable bytes or absence without opening a suppression window.
     pub fn record_post_io_sync_from_disk(&mut self, rel_path: &str) {
         let Some(norm) = normalize_rel_path_str(rel_path) else {
             return;
@@ -434,8 +406,7 @@ impl MemoryFsReconciler {
         }
     }
 
-    /// Syncs tracked state for a batch of completed internal writes and removals directly from
-    /// durable on-disk state.
+    /// Refresh tracking from disk after a batch of durable writes and removals.
     pub fn record_post_io_batch(&mut self, written_paths: &[String], removed_paths: &[String]) {
         for path in removed_paths {
             self.record_post_io_remove(path);
@@ -618,8 +589,7 @@ fn is_relevant_fs_event(raw_root: &Path, canonical_root: &Path, event: &notify::
             return true;
         }
 
-        // Directory creations, renames, or removals can add/remove nested `.md` files even though
-        // the directory path itself does not end with `.md`.
+        // Directory events can affect nested Markdown files regardless of the directory name.
         if path.is_dir() {
             return true;
         }
@@ -637,20 +607,15 @@ fn is_relevant_fs_event(raw_root: &Path, canonical_root: &Path, event: &notify::
     false
 }
 
-/// Handle to a running recursive `<dataDir>/memory/` watcher.
-///
-/// Automatically shuts down the watcher thread and releases OS watches on drop.
+/// Dropping the handle stops the watcher thread and releases OS watches.
 pub struct MemoryWatcherHandle {
     reconciler: Arc<Mutex<MemoryFsReconciler>>,
     tx: Arc<Mutex<Option<mpsc::Sender<WatcherMsg>>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
-/// RAII guard bracketing an internal `MemoryService` disk mutation.
-///
-/// While at least one guard is live, watcher reconciliation is deferred instead of racing
-/// partial or in-flight disk I/O. Call `record_*` strictly AFTER durable disk I/O completes;
-/// dropping the last guard triggers a deferred reconciliation if any FS event arrived in flight.
+/// Defer reconciliation during internal mutations. Call `record_*` only after durable I/O.
+/// Dropping the last guard triggers reconciliation for any events received in flight.
 pub struct InternalMutationGuard {
     reconciler: Arc<Mutex<MemoryFsReconciler>>,
     tx: Arc<Mutex<Option<mpsc::Sender<WatcherMsg>>>>,
@@ -701,8 +666,7 @@ impl Drop for InternalMutationGuard {
 }
 
 impl MemoryWatcherHandle {
-    /// Begins a bracketed internal disk mutation, deferring watcher reconciliation until the
-    /// returned [`InternalMutationGuard`] is dropped.
+    /// Defer reconciliation while the returned [`InternalMutationGuard`] lives.
     pub fn begin_internal_mutation(&self) -> InternalMutationGuard {
         {
             let mut guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
@@ -726,15 +690,13 @@ impl MemoryWatcherHandle {
         guard.record_internal_remove(rel_path);
     }
 
-    /// Suppresses external-change emission for `rel_path` by syncing its current on-disk state
-    /// (write if present, remove if absent).
+    /// Suppress watcher echoes by recording the current file or its absence.
     pub fn notify_internal_sync_from_disk(&self, rel_path: &str) {
         let mut guard = self.reconciler.lock().unwrap_or_else(|p| p.into_inner());
         guard.record_internal_sync_from_disk(rel_path);
     }
 
-    /// Suppresses external-change emission for a batch of internally written and removed paths
-    /// (e.g. Pen 2 remote sync, snapshot apply, forget, or retention pruning).
+    /// Suppress watcher echoes for a batch of internal writes and removals.
     pub fn notify_internal_batch(&self, written_paths: &[String], removed_paths: &[String]) {
         if written_paths.is_empty() && removed_paths.is_empty() {
             return;
@@ -755,9 +717,7 @@ impl MemoryWatcherHandle {
         guard.tracked_sha256(rel_path).map(str::to_owned)
     }
 
-    /// Stops the live watcher and waits for its background debounce worker to exit.
-    ///
-    /// Safe to call multiple times.
+    /// Stop the watcher and join the debounce worker. Safe to repeat.
     pub fn shutdown(&self) {
         let sender = {
             let mut tx_guard = self.tx.lock().unwrap_or_else(|p| p.into_inner());
@@ -784,11 +744,8 @@ impl Drop for MemoryWatcherHandle {
     }
 }
 
-/// Spawns a recursive `notify` filesystem watcher on `memory_root` with burst debouncing and
-/// content SHA-256 reconciliation.
-///
-/// `on_changes` is invoked on the watcher worker thread whenever a debounced reconciliation detects
-/// one or more real external modifications or removals.
+/// Watch `memory_root` recursively. After debounce and SHA-256 reconciliation, the worker calls
+/// `on_changes` only for external modifications or removals.
 pub fn spawn_memory_watcher(
     memory_root: PathBuf,
     config: MemoryWatcherConfig,

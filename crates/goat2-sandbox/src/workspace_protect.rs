@@ -1,12 +1,6 @@
-//! Which paths in a writable root a sandboxed program must not change.
-//!
-//! Code that git, GOAT or another agent later runs outside the sandbox can hide in repository
-//! control files (`.git/hooks`, `.git/config`, ...) and agent settings folders. This module only decides
-//! which paths those are; the macOS, Linux and Windows planners enforce the answer.
-//!
-//! The answer has two parts. `read_only` paths must not be written, replaced or created. `pinned_dirs`
-//! are the folders between a writable root and a read-only path: they stay writable, but renaming or
-//! removing one would let a program build a new, unprotected copy at the old path.
+//! Repository controls and agent settings can run code outside the sandbox. Platform planners must
+//! deny writes, replacement and creation at `read_only` paths. Their `pinned_dirs` ancestors stay
+//! writable but must resist renames and removal to prevent substitution.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
@@ -48,8 +42,7 @@ pub enum ProtectedState {
     Present,
     /// A symbolic link. Its target is listed separately when a program could write it.
     Link,
-    /// Nothing. Without a placeholder, git does not read this path and only planners that can deny a
-    /// name act on it.
+    /// Missing. Without a placeholder Git ignores it and only name-based rules apply.
     Missing(Option<Placeholder>),
     /// Nothing, and a link points here. Linux cannot protect it and refuses.
     DanglingTarget,
@@ -70,8 +63,7 @@ pub struct WorkspaceProtection {
     pub read_only: Vec<ProtectedPath>,
     /// Parents before children. None lies in a read-only folder.
     pub pinned_dirs: Vec<PathBuf>,
-    /// Git folders that the writable roots use and that lie in none of them, such as the one a linked worktree
-    /// shares. Nothing here grants access to them.
+    /// Shared Git directories outside writable roots. Listing them grants no access.
     pub git_dirs_outside: Vec<PathBuf>,
 }
 
@@ -81,8 +73,7 @@ impl WorkspaceProtection {
     }
 }
 
-/// Refuse a policy that grants write access to a protected path by name, or a scratch folder that is
-/// not writable.
+/// Reject explicit writes to protected paths and scratch directories without write access.
 pub(crate) fn validate_write_paths(policy: &SandboxPolicy) -> Result<(), SandboxError> {
     let invalid = |field, path: &Path, reason| {
         Err(SandboxError::InvalidPath {
@@ -112,8 +103,7 @@ pub(crate) fn validate_write_paths(policy: &SandboxPolicy) -> Result<(), Sandbox
     Ok(())
 }
 
-/// Whether `path` is, or lies in, a repository control path, or is an agent settings folder. Compared
-/// without case, since macOS and Windows file systems usually ignore it.
+/// Check repository control paths and agent settings ignoring case as on macOS and Windows.
 pub(crate) fn names_protected_path(path: &Path) -> bool {
     let parts: Vec<Vec<u8>> = path
         .as_os_str()
@@ -140,9 +130,8 @@ pub(crate) fn names_protected_path(path: &Path) -> bool {
     in_git || settings
 }
 
-/// Whether `path` is, or lies in, a git folder or an agent settings folder. Stricter than
-/// [names_protected_path], for paths an agent asks for: no approval opens any of these. A managed
-/// worktree under `.goat2/worktrees` is an ordinary folder.
+/// Stricter than [names_protected_path]. No approval opens Git or agent settings trees. Managed
+/// `.goat2/worktrees` worktrees remain ordinary directories.
 pub(crate) fn lies_in_protected_folder(path: &Path) -> bool {
     let parts: Vec<Vec<u8>> = path
         .as_os_str()
@@ -204,8 +193,7 @@ fn resolve(
     resolver.finish()
 }
 
-/// The path a writable root really has. On Windows it comes without the prefix `\\?\`, so that every path
-/// has one form.
+/// Resolve the writable root and strip the Windows `\\?\` prefix.
 pub(crate) fn real_root(path: &Path) -> Result<PathBuf, SandboxError> {
     #[cfg(unix)]
     {
@@ -358,8 +346,7 @@ fn is_git_dir(path: &Path) -> Result<bool, SandboxError> {
         || is_file(&join(path, "commondir")))
 }
 
-/// The path a small pointer file (`commondir`, or `.git` with its `gitdir:` prefix) names in its first
-/// line. `None` when it is anything else.
+/// Read the first line of a `commondir` or `.git` pointer, or return `None`.
 fn pointer(path: &Path, prefix: &[u8]) -> Option<PathBuf> {
     if !is_file(path) {
         return None;
@@ -422,8 +409,7 @@ impl Resolver {
             }
             self.add_git_dir(root)?;
         }
-        // Looking like a git folder proves nothing: a program can put HEAD and objects in its
-        // workspace. Only a root inside a `.git` is one for certain, because the host named it.
+        // Only trust a host-named `.git` root. Programs can fabricate `HEAD` and `objects`.
         if root.components().any(|part| part.as_os_str() == ".git") {
             return Ok(());
         }

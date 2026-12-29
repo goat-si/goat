@@ -1,8 +1,5 @@
-//! [WireBackend]: a [WireProvider] behind the host's forge seam.
-//!
-//! Each dispatch builds the RPC params exactly as `HelperBackend` does (`helper/scoped.rs`,
-//! `helper_pr_reads.rs`), runs [WireBackend::rpc] (the provider plus the helper server's rules from
-//! `apps/forge-helper/src/server.ts`) and decodes the answer with the host's own validators.
+//! Build [WireProvider] RPCs as in `helper/scoped.rs` and `helper_pr_reads.rs`. Apply
+//! `apps/forge-helper/src/server.ts` rules before host validation.
 
 use std::{num::NonZeroU32, path::PathBuf, sync::Arc, time::Duration};
 
@@ -327,8 +324,7 @@ async fn answer<P: WireProvider + ?Sized>(
     }
 }
 
-/// The host-side decode of a PR read, as `helper_pr_reads.rs` `decode` does it for the reads these
-/// providers serve.
+/// Decode supported PR reads as in `helper_pr_reads.rs`.
 fn decode_read(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeError> {
     if !matches!(
         operation,
@@ -437,8 +433,7 @@ impl<P: WireProvider> ScopedForgeBackend for WireBackend<P> {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<ForgeRead> {
-        // Issues are GitHub-only in the helper registry; the other reads are not implemented
-        // by either helper adapter. Both answer unavailable.
+        // Issues are GitHub-only. Neither adapter serves the remaining excluded reads.
         if !matches!(
             params,
             PrReadParams::CheckoutInfo

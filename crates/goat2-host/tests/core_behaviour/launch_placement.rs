@@ -88,30 +88,17 @@ async fn a_launch_with_a_cwd_is_filed_under_the_project_that_holds_it() {
     let other = project(&t, "other", &base.join("other")).await;
     std::fs::create_dir_all(base.join("other/crates")).unwrap();
     let a = t
-        .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r-place-a".into(),
-            client_request_id: "place-a".into(),
-            kind: ThreadKind::User,
-            title: Some("caller".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(selection()),
-            runtime_mode: None,
-            cwd: Some(base.join("home").display().to_string()),
-            text: Some("go".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: Some(home.clone()),
-        })
+        .command_ok(
+            ThreadStart {
+                title: "caller".into(),
+                cwd: base.join("home").display().to_string(),
+                text: Some("go".into()),
+                project_id: Some(home.clone()),
+                ..ThreadStart::user("place-a")
+            }
+            .frame(),
+        )
         .await
-        .unwrap()
         .thread_id
         .unwrap();
     eventually("caller running", || running(&t, &a)).await;
@@ -185,7 +172,6 @@ async fn a_launch_with_a_cwd_is_filed_under_the_project_that_holds_it() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
-                capabilities: None,
                 cwd: Some(base.join("other").display().to_string()),
                 ..thread_start_input("work in other")
             },
@@ -217,8 +203,7 @@ async fn a_launch_into_the_tilde_is_filed_under_the_acknowledged_home() {
     })
     .await;
     let home = register(&t, "user-home", &user_home).await.unwrap();
-    let a = start_user_thread(&t, "caller", Some("go")).await;
-    eventually("caller running", || running(&t, &a)).await;
+    let a = t.start_running("caller", "go", "caller running").await;
     let me = caller(&t, &a).await;
     let tilde = std::path::Path::new("~");
     for (title, named) in [("tilde", None), ("tilde and project", Some(&home))] {
@@ -243,8 +228,7 @@ async fn a_launch_into_a_project_is_refused_while_the_projects_cannot_be_read() 
         std::fs::write(o.data_dir.join("projects.json"), "not json").unwrap();
     })
     .await;
-    let a = start_user_thread(&t, "caller", Some("go")).await;
-    eventually("caller running", || running(&t, &a)).await;
+    let a = t.start_running("caller", "go", "caller running").await;
     let me = caller(&t, &a).await;
     let refused = t
         .host
@@ -297,30 +281,16 @@ async fn caller_in_dirty_repository(t: &T) -> (std::path::PathBuf, Caller) {
     )
     .unwrap();
     let me = t
-        .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r-snapshot-caller".into(),
-            client_request_id: "snapshot-caller".into(),
-            kind: ThreadKind::User,
-            title: Some("caller".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(selection()),
-            runtime_mode: None,
-            cwd: Some(root.display().to_string()),
-            text: Some("go".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command_ok(
+            ThreadStart {
+                title: "caller".into(),
+                cwd: root.display().to_string(),
+                text: Some("go".into()),
+                ..ThreadStart::user("snapshot-caller")
+            }
+            .frame(),
+        )
         .await
-        .unwrap()
         .thread_id
         .unwrap();
     eventually("caller running", || running(t, &me)).await;

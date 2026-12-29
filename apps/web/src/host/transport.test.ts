@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WebSocketTransport } from "./transport.ts";
+import { isLoopbackWsUrl, WebSocketTransport } from "./transport.ts";
 import { SwitchableTransport } from "./switchableTransport.ts";
 import { readSendTrace, sendTraceDigest } from "./sendTrace.ts";
 import { HostClient } from "./client.ts";
@@ -408,7 +408,7 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
     vi.stubGlobal("WebSocket", RecordingSocket);
 
     const frames: unknown[] = [];
-    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "", {
+    const transport = new WebSocketTransport("wss://studio.tailnet.ts.net:4123/ws", "", {
       loadZstdCodec: async () => codec,
     });
     transport.onFrame((f) => frames.push(f));
@@ -621,7 +621,7 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
     }
     vi.stubGlobal("WebSocket", RecordingSocket);
 
-    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "", {
+    const transport = new WebSocketTransport("wss://studio.tailnet.ts.net:4123/ws", "", {
       loadZstdCodec: async () => codec,
     });
     const socket = FakeSocket.instances[0] as unknown as RecordingSocket;
@@ -639,6 +639,45 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
     expect(closes).toEqual([{ code: 4007, reason: "client_ws_zstd_decode_error" }]);
     expect(transport.state).toBe("closed");
     transport.close();
+  });
+
+  it("skips client_ws.zstd/1 and lazy codec load on loopback URLs while keeping zstd on remote links", async () => {
+    expect(isLoopbackWsUrl("ws://127.0.0.1:4123/ws")).toBe(true);
+    expect(isLoopbackWsUrl("ws://127.0.0.2:4123/ws")).toBe(true);
+    expect(isLoopbackWsUrl("ws://localhost:4123/ws")).toBe(true);
+    expect(isLoopbackWsUrl("ws://app.localhost:4123/ws")).toBe(true);
+    expect(isLoopbackWsUrl("ws://[::1]:4123/ws")).toBe(true);
+    expect(isLoopbackWsUrl("wss://studio.tailnet.ts.net:4123/ws")).toBe(false);
+    expect(isLoopbackWsUrl("ws://100.64.0.10:4123/ws")).toBe(false);
+    expect(isLoopbackWsUrl("wss://relay.trygoat.ai/ws")).toBe(false);
+    expect(isLoopbackWsUrl("ws://192.168.1.50:4123/ws")).toBe(false);
+    expect(isLoopbackWsUrl(null)).toBe(false);
+
+    const { createClientWsZstdCodec } = await import("@goat2/client/client-ws-zstd");
+    const codec = createClientWsZstdCodec();
+    for (const url of ["ws://127.0.0.1:4123/ws", "ws://localhost:4123/ws", "ws://[::1]:4123/ws"]) {
+      const sent: string[] = [];
+      class RecordingSocket extends FakeSocket {
+        binaryType = "blob";
+        override send(data: string) {
+          sent.push(data);
+        }
+      }
+      FakeSocket.instances = [];
+      vi.stubGlobal("WebSocket", RecordingSocket);
+      const loadZstdCodec = vi.fn(async () => codec);
+
+      const transport = new WebSocketTransport(url, "", { loadZstdCodec });
+      const socket = FakeSocket.instances[0] as unknown as RecordingSocket;
+      socket.open();
+      await until(() => sent.length === 1, `loopback offer for ${url}`);
+      expect(loadZstdCodec).not.toHaveBeenCalled();
+      expect(JSON.parse(sent[0] ?? "{}")).toEqual({
+        type: "transport_negotiate",
+        offer: ["terminal_ws.binary/1", "client-ping/1", "terminal_seq/1"],
+      });
+      transport.close();
+    }
   });
 
   it("H-41 reconnectNow() cancels backoff immediately and forwards through SwitchableTransport", async () => {

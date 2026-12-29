@@ -12,7 +12,8 @@ export const environmentCatalog = {
         : "offline" as const;
     let phase = readPhase();
     if (client) {
-      const unsubscribe = client.subscribe(() => {
+      const sub = client.subscribeConnection ?? client.subscribe;
+      const unsubscribe = sub(() => {
         const nextPhase = readPhase();
         if (nextPhase === phase) return;
         phase = nextPhase;

@@ -1,5 +1,3 @@
-// HostClient layer 8: provider commands, git actions, pull requests, issues and forge commands, and close(). The commands
-// are built by the shared core (@goat2/client forgeCommands.ts); this layer only plugs in this client's dispatch.
 import { createForgeCommands, type ForgeCommands, type HostCommandBody } from "../forgeCommands.ts";
 import type { CommandBody, CommandResult } from "../wire.ts";
 import type { ClientFrame } from "@goat2/contracts-rs";

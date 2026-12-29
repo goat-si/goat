@@ -177,13 +177,8 @@ function classifyFinishedBlocks(
   return classification;
 }
 
-/**
- * Splits Markdown at blank lines that close every open block, reusing already-finalized prefix
- * blocks cached by array identity in a WeakMap. Non-retroactive tail syntax (`$$`, `<tag`, `:::`,
- * or duplicate/ambiguous tail headings) stops splitting at the open tail block rather than
- * collapsing finalized prefix blocks N -> 1. Genuinely retroactive reference definitions (`]:`)
- * or footnotes (`[^`) that can affect earlier finalized blocks safely fall back to null.
- */
+/** Ambiguous tail syntax stops splitting but preserves cached blocks.
+ * Fall back to a full parse when references or footnotes can change earlier blocks. */
 export function splitStreamingMarkdownBlocks(
   text: string,
   previousFinishedBlocks: readonly string[] = EMPTY_FINISHED_MARKDOWN_BLOCKS,

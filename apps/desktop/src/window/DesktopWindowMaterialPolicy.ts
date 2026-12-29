@@ -1,9 +1,4 @@
-// Recessed Precision Desktop Electron Native Material Policy (INV-06 / INV-10):
-// Windows stay 100% opaque by default (liquid-glass OFF). Native macOS vibrancy and Windows 11 Mica
-// activate only on explicit opt-in + verified OS capability + passing accessibility/safe-mode/lifecycle
-// guards, with zero stacked CSS backdrop blur and safe fallback to solid #0B0B0D / #F1F2F4 (or the kept
-// palette background via DesktopWindowAppearance).
-// Pure Electron-runtime-free module (no runtime @goat2/contracts or Effect imports) for desktop boot budget.
+// Avoid runtime imports of Electron, contracts and Effect on the desktop startup path.
 import { release as osRelease } from "node:os";
 import type * as Electron from "electron";
 import {
@@ -114,12 +109,7 @@ export function isDesktopWindowMaterialRequested(preference: DesktopWindowMateri
   return preference.desktopSystemMaterialEnabled || preference.appearancePreset === "liquid-glass";
 }
 
-/**
- * Probes OS and Electron API capability without loading native FFI addons.
- * - macOS: requires macOS 14+ and BrowserWindow.prototype.setVibrancy (native Electron vibrancy).
- * - Windows: requires Windows 11 22H2+ (build >= 22621, matching GOAT 1) and setBackgroundMaterial.
- * - Linux and other OSes: always unsupported to prevent X11/Wayland compositor bleed.
- */
+// Linux stays opaque to avoid X11 and Wayland compositor bleed.
 export function probeDesktopWindowMaterialCapability(
   input: DesktopWindowMaterialProbeInput,
 ): DesktopWindowMaterialCapability {
@@ -168,10 +158,7 @@ export function probeRuntimeWindowMaterialCapability(input: {
   });
 }
 
-/**
- * Evaluates native material policy in strict fail-closed precedence order (matching GOAT 1 materialPolicy.ts):
- * unsupported -> off (incl. safe-mode) -> accessibility -> opaque (100%) -> restart -> unrevealed -> fullscreen -> active.
- */
+// The first failing guard determines the reported reason.
 export function resolveDesktopWindowMaterial(
   input: DesktopWindowMaterialResolveInput,
 ): DesktopWindowMaterialResolution {
@@ -208,11 +195,6 @@ export type WindowMaterialConstructorOptions = Pick<
   "backgroundColor" | "vibrancy" | "visualEffectState" | "backgroundMaterial"
 >;
 
-/**
- * Computes safe BrowserWindow constructor options.
- * Default opaque mode returns only `{ backgroundColor }` (solid #0B0B0D / #F1F2F4 or kept palette background).
- * Native vibrancy / Mica constructor properties are attached strictly when opt-in + capability + guards pass.
- */
 export function getWindowMaterialConstructorOptions(input: {
   readonly shouldUseDarkColors: boolean;
   readonly keptBackground: KeptWindowBackground | null;
@@ -287,13 +269,7 @@ export interface DesktopWindowMaterialController {
   sync(): DesktopWindowMaterialState;
 }
 
-/**
- * Per-window native material lifecycle controller:
- * - Defaults to 100% opaque solid backing (#0B0B0D / #F1F2F4 or kept palette background).
- * - Applies macOS vibrancy or Windows Mica only when opted in and all guards pass.
- * - Reverts cleanly to solid opaque backing (and restores Windows WCO symbol contrast) on opt-out,
- *   accessibility changes, fullscreen, or native API failure.
- */
+// When disabling native material, restore the solid backing and Windows title bar contrast.
 export function createDesktopWindowMaterialController(deps: {
   readonly win: DesktopWindowMaterialWindowLike;
   readonly platform: NodeJS.Platform;
@@ -487,10 +463,6 @@ function readReducedTransparency(env: MainWindowMaterialEnv): boolean {
   return false;
 }
 
-/**
- * Prepares opaque-default BrowserWindow material constructor options and a lifecycle attacher for main.ts.
- * Keeps Electron window creation under main.ts's line budget while wiring full per-window lifecycle guards.
- */
 export function prepareMainWindowMaterial(env: MainWindowMaterialEnv): {
   readonly constructorOptions: WindowMaterialConstructorOptions;
   attach(

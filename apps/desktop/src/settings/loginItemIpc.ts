@@ -1,5 +1,3 @@
-// Electron runtime adapter for Discussion #2667 ("Open at login").
-// Loaded lazily via mainSubsystems.ts so both this adapter and loginItemSettings.ts stay out of the boot chunk.
 import { existsSync } from "node:fs";
 import { app } from "electron";
 import {

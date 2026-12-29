@@ -518,6 +518,7 @@ data class BoardSteerState(
     val target: String? = null,
     val drafts: Map<String, String> = emptyMap(),
     val held: Boolean = false,
+    val urgent: Boolean = false,
     val pending: BoardSteerAttempt? = null,
     val failed: Map<String, BoardSteerAttempt> = emptyMap(),
     val editedWhileSending: Boolean = false,

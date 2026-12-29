@@ -1,6 +1,4 @@
-// Reusable humanized onboarding & connection error banner for Web Settings & Auth surfaces.
-// Classifies raw errors into 9-locale plain-language guidance with collapsible redacted technical
-// details and 1-tap Copy Diagnostics (WCAG 2.2 AA contrast, zero raw hex, keyboard accessible).
+// Show localized recovery steps and redact technical details before display or copying.
 import { useId, useState, type CSSProperties, type KeyboardEvent } from "react";
 import {
   classifyOnboardingError,

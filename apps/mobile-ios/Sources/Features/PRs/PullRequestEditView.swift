@@ -3,9 +3,6 @@ import SwiftUI
 /// Form sheet (0.75 detent) for editing PR title, description, or comment (`GoatRoute.pullRequestEdit`).
 public struct PullRequestEditView: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
@@ -49,9 +46,9 @@ public struct PullRequestEditView: View {
 
     private var headerTitle: String {
         switch params.field {
-        case .title: return localized("Edit title")
-        case .body: return localized("Edit description")
-        case .comment: return localized("Edit comment")
+        case .title: return locale.sourceText("Edit title")
+        case .body: return locale.sourceText("Edit description")
+        case .comment: return locale.sourceText("Edit comment")
         }
     }
 
@@ -125,7 +122,7 @@ public struct PullRequestEditView: View {
             }
 
             Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)
-            GoatPrimaryButton(isSaving ? localized("Saving…") : localized("Save"), isFullWidth: true, isDisabled: !canSave) {
+            GoatPrimaryButton(isSaving ? locale.sourceText("Saving…") : locale.sourceText("Save"), isFullWidth: true, isDisabled: !canSave) {
                 Task { await save() }
             }
             .padding(GoatTokens.Layout.screenHorizontalPadding)
@@ -149,7 +146,7 @@ public struct PullRequestEditView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            Button(localized("Cancel")) { if isUnchanged { closeSheet() } else { asksToDiscard = true } }
+            Button(locale.sourceText("Cancel")) { if isUnchanged { closeSheet() } else { asksToDiscard = true } }
                 .font(GoatTokens.Typography.pill)
                 .foregroundStyle(palette.foreground.color)
         }
@@ -162,14 +159,14 @@ public struct PullRequestEditView: View {
         if isLoading && originalText == nil {
             HStack(spacing: 8) {
                 ProgressView().tint(palette.primary.color)
-                Text(localized("Loading…"))
+                Text(locale.sourceText("Loading…"))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             .padding(.vertical, 20)
         } else if params.field == .title {
             TextField(
-                localized("Title"),
+                locale.sourceText("Title"),
                 text: Binding(
                     get: { draftText },
                     set: { applyTextChange($0) }
@@ -185,7 +182,7 @@ public struct PullRequestEditView: View {
         } else {
             ZStack(alignment: .topLeading) {
                 if draftText.isEmpty {
-                    Text(localized("Write in Markdown…"))
+                    Text(locale.sourceText("Write in Markdown…"))
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .padding(.horizontal, 16)
@@ -333,9 +330,6 @@ public struct PullRequestEditView: View {
 /// Non-ScrollView edit sheet content for `ImageRenderer` headless snapshots.
 public struct PullRequestEditContentView: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     public let field: GoatPullRequestEditParams.Field
     public let number: Int
@@ -359,9 +353,9 @@ public struct PullRequestEditContentView: View {
 
     private var headerTitle: String {
         switch field {
-        case .title: return localized("Edit title")
-        case .body: return localized("Edit description")
-        case .comment: return localized("Edit comment")
+        case .title: return locale.sourceText("Edit title")
+        case .body: return locale.sourceText("Edit description")
+        case .comment: return locale.sourceText("Edit comment")
         }
     }
 
@@ -373,16 +367,16 @@ public struct PullRequestEditContentView: View {
                     Text(PullRequestNumberFormatting.targetSubtitle(number: number, repository: repository)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                Text(localized("Cancel")).font(GoatTokens.Typography.pill).foregroundStyle(palette.foreground.color)
+                Text(locale.sourceText("Cancel")).font(GoatTokens.Typography.pill).foregroundStyle(palette.foreground.color)
             }
             Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)
-            Text(draftText.isEmpty ? (field == .title ? localized("Title") : localized("Write in Markdown…")) : draftText)
+            Text(draftText.isEmpty ? (field == .title ? locale.sourceText("Title") : locale.sourceText("Write in Markdown…")) : draftText)
                 .font(GoatTokens.Typography.body)
                 .foregroundStyle(draftText.isEmpty ? palette.foregroundMuted.color : palette.foreground.color)
                 .frame(maxWidth: .infinity, minHeight: field == .title ? 44 : 180, alignment: .topLeading)
                 .padding(12)
                 .goatCardStyle(palette)
-            GoatPrimaryButton(localized("Save"), isFullWidth: true, isDisabled: !canSave) {}
+            GoatPrimaryButton(locale.sourceText("Save"), isFullWidth: true, isDisabled: !canSave) {}
         }
         .padding(GoatTokens.Layout.screenHorizontalPadding).frame(maxWidth: .infinity, alignment: .leading).background(palette.sheet.color)
     }

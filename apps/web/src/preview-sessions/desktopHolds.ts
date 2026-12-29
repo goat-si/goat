@@ -4,15 +4,8 @@ import { commandFailureMessage } from "./surfaceStopControls.ts";
 import "../i18n/groups/surfaceView.ts";
 import { webT } from "../i18n/index.ts";
 
-/**
- * Desktop threads a person took over from a preview card (SOFT_PAUSE): the person holds the thread's app
- * through live view control, the agent's input there is refused with nothing sent, and the run stays
- * alive until Hand back. An emergency stop (HARD_STOP) is a different path (stopComputerUse).
- *
- * The flag follows the host: it is set only after the host granted the hold, and it clears as soon as the
- * host reports the control ended (an emergency stop, a lost driver, a closed live view) or the host
- * connection drops, so a card never says "you're in control" while the agent may act again.
- */
+/** SOFT_PAUSE blocks agent input but keeps the run alive until handback.
+ * Show control only after the host grants it and clear it on loss of control or disconnect, including after HARD_STOP. */
 export const useDesktopHolds = create<{ readonly held: Readonly<Record<string, true>> }>(() => ({ held: {} }));
 
 interface ControlState {
@@ -66,11 +59,8 @@ function setHolding(threadId: string, client: DesktopHoldClient): void {
 
 const failed = (res: unknown): boolean => Boolean(res && typeof res === "object" && "ok" in res && res.ok === false);
 
-/**
- * Takes the thread's desktop app over for the person. False when this client cannot hold it (the caller decides).
- * `onSettled` hears whether the host granted the hold, once its answer arrives. `machine` names the machine of a thread
- * that runs on another one, so the hold goes to the machine whose desktop the agent drives.
- */
+/** Target the worker’s machine.
+ * A false return means no request could start, while onSettled reports the host’s decision. */
 export function holdDesktopThread(
   threadId: string,
   client: DesktopHoldClient | null | undefined,

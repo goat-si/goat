@@ -32,7 +32,6 @@ export const DEFAULT_PROACTIVE_BOT_SETTINGS: ProactiveBotSettings = {
   nudgeCooldownMinutes: 30,
 };
 
-/** Builds a `proactive_action` client frame. */
 export function buildProactiveActionFrame(
   reqId: string,
   clientRequestId: string,

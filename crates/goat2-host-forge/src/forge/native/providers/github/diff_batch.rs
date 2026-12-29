@@ -1,9 +1,5 @@
-//! pr.diff_batch: the changed files of a pull request with their sizes, and the patches of several
-//! of them at once.
-//!
-//! A page is one read of the files API, so a pull request too large for GitHub's own diff still
-//! lists. Small patches come along. Large ones are left out and read later from the same page,
-//! which the patches cursor names together with the two commits it was read at.
+//! `pr.diff_batch` lists files and sizes one files API page at a time, even for oversized diffs.
+//! Inline small patches. The cursor pins the page and both commits for later large patch reads.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
@@ -159,8 +155,7 @@ pub(crate) async fn rpc_diff_batch(cx: &Ctx, params: &Value) -> Result<Value, Fo
         },
     };
     let rows = rows(cx, &route, at.page).await?;
-    // The list has no commit of its own: it is the one of the cursor only if nothing moved while
-    // it was read.
+    // The files API omits commits. Verify neither tip moved during the read.
     if commits(cx, &route).await? != (at.base.clone(), at.head.clone()) {
         return Err(ForgeError::Invalidated);
     }
@@ -211,8 +206,7 @@ fn list(files: Vec<File>, rows: usize, at: &Position) -> Result<Value, ForgeErro
     }
 }
 
-/// The patches of the named files. A file whose patch GitHub withholds, or that no longer fits the
-/// answer, is reported with its size, and the single-file read can still try it.
+/// Keep sizes for withheld or over-budget patches so callers can retry individual files.
 fn patches(files: Vec<File>, paths: &[String], at: &Position) -> Result<Value, ForgeError> {
     let wanted: Vec<&File> = (paths.iter())
         .map(|path| files.iter().find(|file| file.entry["path"] == json!(path)))

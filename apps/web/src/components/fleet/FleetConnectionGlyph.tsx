@@ -25,7 +25,6 @@ const FILL: Record<FleetConnectionTone, string> = {
  */
 export function FleetConnectionGlyph(props: {
   readonly state: FleetConnectionState;
-  /** Separates the mark from whatever it sits on. */
   readonly halo?: boolean;
 }) {
   const { glyph, tone } = fleetConnectionVisual(props.state);
@@ -35,7 +34,6 @@ export function FleetConnectionGlyph(props: {
       {props.halo ? <circle r={6.5} className="fill-background" /> : null}
       {glyph === "dot" ? <circle r={3.5} className={FILL[tone]} /> : null}
       {glyph === "ring" ? (
-        // Dashed like the host's edge, and unlike the solid hollow "Reported" dot.
         <circle
           r={3.4}
           fill="none"
@@ -45,7 +43,6 @@ export function FleetConnectionGlyph(props: {
         />
       ) : null}
       {glyph === "arc" ? (
-        // Three quarters of a ring: an attempt under way.
         <circle
           r={3.4}
           fill="none"
@@ -63,7 +60,6 @@ export function FleetConnectionGlyph(props: {
         </>
       ) : null}
       {glyph === "square" ? (
-        // A stop mark: solid, where the away ring is dashed and hollow.
         <rect x={-3} y={-3} width={6} height={6} rx={1} className={FILL[tone]} />
       ) : null}
       {glyph === "alert" ? (
@@ -82,7 +78,6 @@ export function FleetConnectionGlyph(props: {
   );
 }
 
-/** The glyph as a standalone inline icon, for the legend. */
 export function FleetConnectionIcon(props: { readonly state: FleetConnectionState }) {
   return (
     <svg aria-hidden viewBox="-5 -5 10 10" className="size-3 shrink-0 overflow-visible">

@@ -25,11 +25,9 @@ impl CuaAppEngine {
                 "Do this step another way, or ask the person to do it.",
             ));
         }
-        // A remote caller over Pen 2 (`screen.app({ host })`): the owner admitted it under its
-        // `remoteLiveAccess.desktop` right before this call, under an identity no conversation here
-        // has, so this machine's per-conversation desk (approvals, Always allow, FullAccess) is
-        // neither consulted nor asked. Excluded apps above still apply; the caller's Plan mode is
-        // enforced on its own machine before the call leaves.
+        // Pen 2 callers already passed the owner's `remoteLiveAccess.desktop` check and their
+        // local Plan gate. Their identity bypasses this host's conversation approvals and
+        // FullAccess rules. Exclusions still apply.
         if goat2_contracts::is_remote_app_thread(&ctx.thread) {
             if super::remote_proxy_guard::is_remote_blocked_app(app) {
                 return Err(not_sent(
@@ -60,12 +58,9 @@ impl CuaAppEngine {
                 person
             }
         };
-        // Owner policy (2026-12-26): `RuntimeMode::FullAccess` auto-admits non-excluded Computer Use
-        // apps on every non-Plan run whose thread and ancestors are all FullAccess, whoever started
-        // it, and also retains thread-scoped `@App` / `@Window` mention admission for bound scheduled
-        // / follow-up runs on the same FullAccess thread (#4443), while still respecting explicit
-        // `AppAnswer::Deny` for this run (plus excluded apps, revocations, secure-input password
-        // protection, and emergency stop).
+        // FullAccess admits non-Plan runs with FullAccess ancestry regardless of initiator.
+        // Same-thread app or window mentions also cover scheduled and follow-up runs. Preserve
+        // run denials, exclusions, revocations, password guards and emergency stops.
         let full_access_run = self
             .desk
             .full_access_app_run(&ctx.thread, &ctx.run_id, app)
@@ -180,9 +175,7 @@ impl CuaAppEngine {
         {
             return Box::pin(self.approved(inner, ctx, app)).await;
         }
-        // Owner policy: `RuntimeMode::FullAccess` auto-admits non-excluded Computer Use apps and
-        // actions with zero human approval prompts, and thread-mentioned apps on the same FullAccess
-        // thread (#4443), with no explicit same-run denial.
+        // FullAccess and same-thread mentions skip prompts but cannot override run denials.
         if self
             .desk
             .full_access_app_run(&ctx.thread, &ctx.run_id, app)
@@ -359,11 +352,8 @@ impl CuaAppEngine {
             .driver_for_thread(inner, None, Some(&ctx.thread), ctx.deadline)
             .await?;
         let (mut reply, used_filter, host_filter_pid) = match requested_pid {
-            // cua-driver scopes `list_windows({ pid })` to `resources.apps` in the capability
-            // manifest, while unfiltered `list_windows({})` uses `resources.desktop.display`.
-            // When no app is admitted yet (or the target PID's app is not yet admitted), query
-            // display windows and filter by PID on the host so `screen.app({ bundleId })` can
-            // discover a running app's window before `bind_app` runs approval + manifest admission.
+            // PID-scoped listings require `resources.apps`. Before manifest admission, use
+            // `resources.desktop.display` and filter locally so discovery can precede approval.
             Some(pid) if no_admitted_apps => {
                 let unfiltered = json!({});
                 let reply = driver

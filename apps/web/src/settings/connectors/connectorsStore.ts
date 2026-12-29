@@ -1,6 +1,4 @@
-// External store for Settings -> Skills & MCP -> Connectors Hub (`/api/connectors/*`).
-// Zero useEffect hooks: initial snapshot fetch runs from the useSyncExternalStore subscribe
-// callback and cancels stale requests automatically when the selected machine scope changes.
+// Fetch on subscription and cancel stale requests when the selected machine changes.
 import type {
   BotReadOnlyAllowRecord,
   ConnectorApprovalDecisionRequest,
@@ -360,10 +358,8 @@ export function revokeBotReadOnlyAllow(
   );
 }
 
-/**
- * Records on the host that the person agreed (or no longer agrees) to send this Google app's content to the AI with this
- * fingerprint. Only for a host that sends googleAiTransfer: an older one has no such route.
- */
+/** Only hosts advertising googleAiTransfer support consent to send this app's content to the AI
+ * identified by the supplied fingerprint. */
 export function saveGoogleAiConsent(connectorId: string, fingerprint: string, consented: boolean): Promise<ConnectorMutationOutcome> {
   return runConnectorPost(null, `google-ai:${connectorId}`, "/api/connectors/google-ai-transfer/consent", { connectorId, fingerprint, consented });
 }

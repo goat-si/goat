@@ -17,10 +17,7 @@ export const SECRET_SCOPES: readonly SecretScope[] = [
 /** Fixed visual mask rendered for stored secrets. Raw values never enter UI state. */
 export const MASKED_SECRET_DISPLAY = "••••••••••••";
 
-/**
- * Metadata-only secret descriptor. Structurally omits raw secret bytes so UI list
- * state and DOM nodes can never hold or reveal stored values.
- */
+/** Omit raw secret bytes so neither list state nor the DOM can expose stored values. */
 export interface SecretEntry {
   readonly id: string;
   readonly name: string;
@@ -80,10 +77,7 @@ export type SecretNameValidationError =
 
 export const MAX_SECRET_NAME_LENGTH = 128;
 
-/**
- * Client-side validation mirroring the host secret store name rules:
- * non-empty, no path separators (`/` or `\`), no NUL/control characters, and no `.`/`..` segments.
- */
+/** Mirror host limits on name length, path separators, control characters and reserved `.` or `..` segments. */
 export function validateSecretName(raw: string): SecretNameValidationError | null {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return "empty";

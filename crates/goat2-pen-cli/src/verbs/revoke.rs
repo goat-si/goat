@@ -1,9 +1,4 @@
-//! `revoke <member> [--compromised]`: remove a member and push the revoke to the others. Also the helpers the
-//! membership verbs share: one request to the daemon over a checked connection (`daemon.Call`), `printResults` and
-//! `Resolve` (a member by name, node id or a unique node id prefix).
-//!
-//! Owner: lane P2-B (membership). Ports: `pen/internal/cli/revoke.go`, `resolve.go` (`Resolve`), `ls.go`
-//! (`fingerprintOf`) and `pen/internal/daemon/control.go:1039-1089` (`Call`, `CallWithin`).
+//! Revoke a member and propagate the change. Membership commands share lookup and control calls.
 
 use std::time::Duration;
 
@@ -18,16 +13,12 @@ use super::Invocation;
 use super::common::{Dialed, Flags, answer_error, dial_checked, fail, open_state, short};
 use crate::pq_flag::quote;
 
-/// `daemon.ErrNotRunning`.
 pub(super) const NOT_RUNNING: &str = "the pen daemon is not running (goat2-pen up starts it)";
 
-/// How one request to the daemon failed.
 pub(super) enum CallError {
-    /// Nothing listens (`ErrNotRunning`).
     NotRunning,
     /// The request did not reach the daemon (`ErrNotSent`).
     NotSent(String),
-    /// No answer within the bound.
     Timeout,
     /// An error answer, or the check refused the daemon.
     Failed(String),
@@ -44,8 +35,7 @@ impl CallError {
     }
 }
 
-/// `daemon.Call` / `CallWithin`: one request on a checked connection (only a Rust daemon passes the check) and its
-/// answer, an `error` answer being the error.
+/// Send one request on a checked Rust connection and propagate any daemon error.
 pub(super) fn call(home: &Home, req: &Value, within: Option<Duration>) -> Result<Value, CallError> {
     call_on(dial_checked(home), req, within)
 }
@@ -76,7 +66,6 @@ pub(super) fn call_on(
     serde_json::from_slice(&line).map_err(|e| CallError::Failed(e.to_string()))
 }
 
-/// `printResults`.
 pub(super) fn print_results(rs: &Value) {
     let rs = rs.as_array().map(Vec::as_slice).unwrap_or(&[]);
     if rs.is_empty() {
@@ -101,7 +90,6 @@ pub(super) fn fingerprint_of(noise_pub: &str) -> String {
     b64::decode_key(noise_pub).map_or_else(|| "?".into(), |k| fingerprint(&k))
 }
 
-/// A member as `ls` lists it (Go's `mesh.Member` fields the verbs read).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Mem {
     pub node_id: String,
@@ -136,8 +124,7 @@ fn ambiguous(arg: &str, ms: &[&Mem]) -> String {
     )
 }
 
-/// `Resolve`: one member by name, node id or a unique node id prefix of at least 4 characters; a leading ssh alias
-/// prefix (`alias`) is ignored.
+/// Match a name, ID or unique prefix of at least four characters. Try the SSH alias first.
 pub(super) fn resolve<'a>(members: &'a [Mem], arg: &str, alias: &str) -> Result<&'a Mem, String> {
     let q = arg.strip_prefix(alias).unwrap_or(arg).to_lowercase();
     if q.is_empty() {
@@ -189,7 +176,6 @@ pub(super) fn node_id_of(home: &Home, arg: &str) -> Result<String, String> {
     resolve(&all, arg, &alias(home)).map(|m| m.node_id.clone())
 }
 
-/// `normalFingerprint`.
 fn normal_fingerprint(s: &str) -> String {
     s.split_whitespace().collect::<String>().to_uppercase()
 }
@@ -211,8 +197,7 @@ fn state_of(current: &[Mem], m: &Mem) -> &'static str {
     }
 }
 
-/// `resolveCompromised`: among current members and the machines that left or were revoked; every way `arg` can name
-/// a machine counts, and more than one match is refused with the command that names each alone.
+/// Include departed and revoked machines. Reject ambiguous matches and report unique commands.
 fn resolve_compromised(
     current: &[Mem],
     revoked: &[Mem],
@@ -262,7 +247,6 @@ fn resolve_compromised(
     ))
 }
 
-/// The ssh alias prefix `Resolve` ignores (`state.SSHAlias`).
 pub(super) fn alias(home: &Home) -> String {
     format!("{}-pen-", goat2_pen_store::dirs::product(home.channel()))
 }

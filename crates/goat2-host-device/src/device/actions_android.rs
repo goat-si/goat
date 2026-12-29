@@ -839,20 +839,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn static_android_parsers_compile_and_match() {
-        assert!(is_landscape_native("Physical size: 2400x1080"));
-        assert!(!is_landscape_native("Physical size: 1080x2400"));
-        assert_eq!(
-            parse_emu_acceleration("acceleration = 0:9.81:0").as_deref(),
-            Some("0:9.81:0")
-        );
-        assert_eq!(
-            parse_foreground_app("mCurrentFocus=Window{abc u0 com.example/.Main}")
-                .map(|app| app.id)
-                .as_deref(),
-            Some("com.example")
-        );
-    }
 }

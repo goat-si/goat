@@ -9,11 +9,8 @@ const KNOWN = new Map<string, { readonly label: WebTranslationKey; readonly hint
   ["learning", { label: "settings.machines.availability.learning", hint: "settings.machines.availability.learningHint" }],
 ]);
 
-/**
- * P15-9: how a machine stayed on over its last 72 hours, as the machine classified itself: "Always on", "Sleeps" (off
- * or asleep for 20 minutes or more) or "Learning" (its first 3 days), beside the route badge, with what it means as
- * its hint. A host from before it, or a value a newer host sends, shows nothing.
- */
+/** The host learns for three days, then flags downtime of at least 20 minutes in the last 72 hours.
+ * Hide missing or unknown classifications. */
 export function MachineAvailabilityBadge({ availability }: { readonly availability: HostAvailability | undefined }) {
   const webT = useWebT();
   const known = availability === undefined ? undefined : KNOWN.get(availability);

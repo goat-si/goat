@@ -1,8 +1,5 @@
-//! Step 3h-2 frames through the real server: the inbox feed (lane E) answers with the host's open
-//! items, the attention feed (lane E) is accepted and sends nothing while there is no event,
-//! update_settings and answer_secret_request answer a not_available command_result, and a secret
-//! answer never appears in any frame (refused before the dedupe cache, generic bad_frame when
-//! malformed). The fleet feed (lane R-E) answers with this device's live sample.
+//! Inbox, project and fleet frames through the real host. Keep every received frame
+//! for the sentinel checks, including malformed requests and deduplicated refusals.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
@@ -18,9 +15,10 @@ use tokio_tungstenite::tungstenite::Message;
 
 const SENTINEL: &str = "SENTINEL-3h2-do-not-echo";
 
-#[tokio::test]
-async fn stop_agents_for_a_missing_parent_is_refused_keyed_and_never_echoes() {
-    let dir = tempfile::tempdir().unwrap();
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect(dir: &tempfile::TempDir) -> (goat2_host::server::Running, Ws) {
     let cfg = HostConfig {
         data_dir: dir.path().to_path_buf(),
         port: 0,
@@ -41,17 +39,24 @@ async fn stop_agents_for_a_missing_parent_is_refused_keyed_and_never_echoes() {
     )
     .await
     .unwrap();
-    let (mut ws, _) =
+    let (ws, _) =
         tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
             .await
             .unwrap();
+    (running, ws)
+}
+
+#[tokio::test]
+async fn stop_agents_for_a_missing_parent_is_refused_keyed_and_never_echoes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_running, mut ws) = connect(&dir).await;
     let mut all = Vec::new();
     let mut replies = Vec::new();
     for (req, subagent) in [("r1", "task-1"), ("r2", "task-1"), ("r3", SENTINEL)] {
         let f = json!({"type":"stop_agents", "reqId":req, "clientRequestId":"key", "threadId":"parent",
             "targets":[{"kind":"thread","threadId":"child","expectedRunId":"run-c"},
                 {"kind":"native","driver":"claudeAgent","subagentId":subagent,"expectedRunId":"run-p"}]});
-        ws.send(Message::text(f.to_string())).await.unwrap();
+        ws_send(&mut ws, &f).await;
         replies.push(until(&mut ws, &mut all, |f| f["reqId"] == req).await);
     }
     // C5-12: a parent that does not exist answers thread_not_found and stops nothing; the key
@@ -63,10 +68,10 @@ async fn stop_agents_for_a_missing_parent_is_refused_keyed_and_never_echoes() {
     // A target with a field the contract does not know is a malformed frame, never echoed.
     let bad = json!({"type":"stop_agents", "reqId":"r4", "clientRequestId":"bad", "threadId":"parent",
         "targets":[{"kind":"thread","threadId":"child","expectedRunId":"run-c","note":SENTINEL}]});
-    ws.send(Message::text(bad.to_string())).await.unwrap();
+    ws_send(&mut ws, &bad).await;
     let ping = json!({"type":"stop_agents", "reqId":"r5", "clientRequestId":"after", "threadId":"parent",
         "targets":[{"kind":"thread","threadId":"child","expectedRunId":"run-c"}]});
-    ws.send(Message::text(ping.to_string())).await.unwrap();
+    ws_send(&mut ws, &ping).await;
     let after = until(&mut ws, &mut all, |f| f["reqId"] == "r5").await;
     assert_eq!(after["error"]["reason"], "thread_not_found");
     assert!(!format!("{all:?}").contains(SENTINEL));
@@ -75,48 +80,22 @@ async fn stop_agents_for_a_missing_parent_is_refused_keyed_and_never_echoes() {
 #[tokio::test]
 async fn delete_thread_refusal_is_deduplicated_and_never_echoes() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
-    let running = goat2_host::server::start_with_engine(
-        cfg,
-        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
-    )
-    .await
-    .unwrap();
-    let (mut ws, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
-            .await
-            .unwrap();
+    let (_running, mut ws) = connect(&dir).await;
     let mut all = Vec::new();
     let mut replies = Vec::new();
     for (req, thread) in [("r1", "thread"), ("r2", "thread"), ("r3", SENTINEL)] {
         let f = json!({"type":"delete_thread", "reqId":req, "clientRequestId":"key", "threadId":thread});
-        ws.send(Message::text(f.to_string())).await.unwrap();
+        ws_send(&mut ws, &f).await;
         replies.push(until(&mut ws, &mut all, |f| f["reqId"] == req).await);
     }
-    // P5-T wired delete_thread: deleting a thread that does not exist is refused (it answered
-    // not_available before); the refusal is still deduplicated and never echoes the id.
     assert_eq!(replies[0]["error"]["reason"], "thread_not_found");
     assert_eq!(replies[1]["error"], replies[0]["error"]);
     assert_eq!(replies[2]["error"]["reason"], "idempotency_conflict");
     assert!(!format!("{all:?}").contains(SENTINEL));
 }
 
-/// C5-15 on the real host (lane P5-P): the UI's project commands run against projects.json through the
-/// normal dedupe (same key and arguments: the same answer; other arguments: idempotency_conflict), their
-/// changes reach subscribe_projects, refusals carry v1's tags, and a malformed frame quotes nothing.
+/// Project changes reach subscribers. Replays preserve the response, conflicting keys
+/// are refused, and malformed requests never echo their input.
 #[tokio::test]
 async fn project_commands_work_on_the_real_host() {
     let dir = tempfile::tempdir().unwrap();
@@ -127,43 +106,16 @@ async fn project_commands_work_on_the_real_host() {
     std::fs::create_dir_all(&other).unwrap();
     let notes = std::fs::canonicalize(&notes).unwrap().display().to_string();
     let other = std::fs::canonicalize(&other).unwrap().display().to_string();
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
-    let running = goat2_host::server::start_with_engine(
-        cfg,
-        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
-    )
-    .await
-    .unwrap();
-    let (mut ws, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
-            .await
-            .unwrap();
+    let (_running, mut ws) = connect(&dir).await;
     let mut all = Vec::new();
     // A malformed project frame is refused without quoting its input.
     let malformed = json!({"type":"create_project","reqId":"bad","clientRequestId":"bad","title":"notes","extra":SENTINEL});
-    ws.send(Message::text(malformed.to_string())).await.unwrap();
+    ws_send(&mut ws, &malformed).await;
     let bad = until(&mut ws, &mut all, |f| f["code"] == "bad_frame").await;
     assert_eq!(bad["type"], "error", "{bad}");
     assert!(!format!("{all:?}").contains(SENTINEL));
 
-    ws.send(Message::text(
-        json!({"type":"subscribe_projects","subId":"p"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    ws_send(&mut ws, &json!({"type":"subscribe_projects","subId":"p"})).await;
     let first = until(&mut ws, &mut all, |f| f["type"] == "projects").await;
     assert_eq!(first["projects"], json!([]));
 
@@ -173,10 +125,7 @@ async fn project_commands_work_on_the_real_host() {
         let req = format!("r{n}");
         f["reqId"] = json!(req);
         ws_send(ws, &f).await;
-        until(ws, all, |r| {
-            r["type"] == "command_result" && r["reqId"] == req
-        })
-        .await
+        command_reply(ws, all, &req).await
     };
 
     // create, its replay, and the key reused with other arguments
@@ -286,14 +235,11 @@ async fn project_commands_work_on_the_real_host() {
         deleted["value"]["project"]["deletedAt"].is_string(),
         "{deleted}"
     );
-    // The state after the delete by name (lane G flake fix): the deleted project gone AND the
-    // other-app project there. "Deleted id absent" alone also matched an earlier empty list.
+    // Require the surviving project to distinguish this frame from the initial empty list.
     let after = seen_or_until(&mut ws, &mut all, |f| after_delete(f, &id)).await;
     assert_eq!(after["projects"].as_array().unwrap().len(), 1);
 }
 
-/// The projects frame after the delete: the deleted project absent and exactly the other-app
-/// project listed.
 fn after_delete(f: &Value, deleted: &str) -> bool {
     f["type"] == "projects"
         && f["projects"].as_array().is_some_and(|p| {
@@ -301,8 +247,6 @@ fn after_delete(f: &Value, deleted: &str) -> bool {
         })
 }
 
-// lane G: an empty projects frame received before the opens must not be taken as the state after
-// the delete (it was, 2 of 4 runs on pen-linux).
 #[test]
 fn an_earlier_empty_project_list_is_not_the_state_after_the_delete() {
     let empty = json!({"type":"projects","subId":"p","projects":[]});
@@ -323,11 +267,7 @@ fn an_earlier_empty_project_list_is_not_the_state_after_the_delete() {
 
 /// A frame already received (feed frames may arrive before the command_result that caused them), or
 /// the next one that matches.
-async fn seen_or_until(
-    ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
-    all: &mut Vec<String>,
-    pred: impl Fn(&Value) -> bool,
-) -> Value {
+async fn seen_or_until(ws: &mut Ws, all: &mut Vec<String>, pred: impl Fn(&Value) -> bool) -> Value {
     if let Some(found) = all
         .iter()
         .rev()
@@ -339,16 +279,18 @@ async fn seen_or_until(
     until(ws, all, pred).await
 }
 
-async fn ws_send(
-    ws: &mut (impl SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
-    frame: &Value,
-) {
+async fn ws_send(ws: &mut Ws, frame: &Value) {
     ws.send(Message::text(frame.to_string())).await.unwrap();
 }
 
-async fn next_text(
-    ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
-) -> String {
+async fn command_reply(ws: &mut Ws, all: &mut Vec<String>, req: &str) -> Value {
+    until(ws, all, |f| {
+        f["type"] == "command_result" && f["reqId"] == req
+    })
+    .await
+}
+
+async fn next_text(ws: &mut Ws) -> String {
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(30), ws.next())
             .await
@@ -362,11 +304,7 @@ async fn next_text(
 }
 
 /// Frames until one matches; every frame text is kept for the sentinel check.
-async fn until(
-    ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
-    all: &mut Vec<String>,
-    pred: impl Fn(&Value) -> bool,
-) -> Value {
+async fn until(ws: &mut Ws, all: &mut Vec<String>, pred: impl Fn(&Value) -> bool) -> Value {
     loop {
         let text = next_text(ws).await;
         all.push(text.clone());
@@ -380,28 +318,7 @@ async fn until(
 #[tokio::test]
 async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     let dir = tempfile::tempdir().unwrap();
-    let fake = FakeEngine::new(FakeScript::default());
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
-    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake)))
-        .await
-        .unwrap();
-    let ready = running.ready.clone();
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("{}?token=ui-secret", ready.ws_url))
-        .await
-        .unwrap();
+    let (_running, mut ws) = connect(&dir).await;
     let mut all = Vec::new();
 
     for (req, frame) in [
@@ -422,11 +339,8 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             json!({"type":"start_thread","reqId":"project-start","clientRequestId":"c522-project","kind":"user","modelSelection":{"instanceId":"codex","model":"example"},"projectId":"proj-1"}),
         ),
     ] {
-        ws.send(Message::text(frame.to_string())).await.unwrap();
-        let res = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
-        .await;
+        ws_send(&mut ws, &frame).await;
+        let res = command_reply(&mut ws, &mut all, req).await;
         assert_eq!(res["ok"], false, "{res}");
         // P5-W wired start_thread projectId: an unknown project is project_not_found (C5-22).
         let expected = if req == "project-start" {
@@ -438,11 +352,8 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         assert!(!res.to_string().contains("Remote"), "{res}");
         let mut same = frame.clone();
         same["reqId"] = json!(format!("{req}-same"));
-        ws.send(Message::text(same.to_string())).await.unwrap();
-        let replay = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == format!("{req}-same")
-        })
-        .await;
+        ws_send(&mut ws, &same).await;
+        let replay = command_reply(&mut ws, &mut all, &format!("{req}-same")).await;
         assert_eq!(replay["error"], res["error"]);
         assert!(replay.get("value").is_none());
         let mut different = frame;
@@ -452,11 +363,8 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         } else {
             different["projectId"] = json!("sentinel-secret-arguments");
         }
-        ws.send(Message::text(different.to_string())).await.unwrap();
-        let conflict = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == format!("{req}-different")
-        })
-        .await;
+        ws_send(&mut ws, &different).await;
+        let conflict = command_reply(&mut ws, &mut all, &format!("{req}-different")).await;
         assert_eq!(
             conflict["error"]["reason"], "idempotency_conflict",
             "{conflict}"
@@ -491,22 +399,16 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             json!({"type":"create_phone_invite","reqId":"invite-same","clientRequestId":"rd-invite"}),
         ),
     ] {
-        ws.send(Message::text(frame.to_string())).await.unwrap();
-        let res = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
-        .await;
+        ws_send(&mut ws, &frame).await;
+        let res = command_reply(&mut ws, &mut all, req).await;
         assert_eq!(res["error"]["reason"], "not_available", "{res}");
     }
     // cancel_phone_invite: this host keeps a phone list, and an invite id that is not its live invite changes
     // nothing and succeeds (R-D contract: cancelling is idempotent), the same on a resend
     for req in ["cancel", "cancel-same"] {
         let frame = json!({"type":"cancel_phone_invite","reqId":req,"clientRequestId":"rd-cancel","inviteId":"0Fh_z1uKAGoODu_-"});
-        ws.send(Message::text(frame.to_string())).await.unwrap();
-        let res = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
-        .await;
+        ws_send(&mut ws, &frame).await;
+        let res = command_reply(&mut ws, &mut all, req).await;
         assert_eq!(res["ok"], true, "{res}");
     }
     for (kind, app) in [
@@ -519,11 +421,8 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             if let Some(app) = app {
                 frame["app"] = json!(app);
             }
-            ws.send(Message::text(frame.to_string())).await.unwrap();
-            let res = until(&mut ws, &mut all, |f| {
-                f["type"] == "command_result" && f["reqId"] == req
-            })
-            .await;
+            ws_send(&mut ws, &frame).await;
+            let res = command_reply(&mut ws, &mut all, req).await;
             assert_eq!(res["error"]["reason"], "not_available", "{res}");
         }
     }
@@ -555,22 +454,16 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         if app {
             frame["app"] = json!("Notes");
         }
-        ws.send(Message::text(frame.to_string())).await.unwrap();
-        let res = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
-        .await;
+        ws_send(&mut ws, &frame).await;
+        let res = command_reply(&mut ws, &mut all, req).await;
         assert_eq!(res["error"]["reason"], "idempotency_conflict", "{res}");
     }
     // C5-36: a first message's attachments must be uploads (tests/attachment_upload.rs): an id
     // nothing uploaded is attachment_not_uploaded, checked before any thread is made
     let frame = json!({"type":"start_thread","reqId":"start-attached","clientRequestId":"c536-start","kind":"user",
         "text":"see attached","attachments":[{"type":"file","id":"att-1","name":"notes.txt","mimeType":"text/plain","sizeBytes":12}]});
-    ws.send(Message::text(frame.to_string())).await.unwrap();
-    let res = until(&mut ws, &mut all, |f| {
-        f["type"] == "command_result" && f["reqId"] == "start-attached"
-    })
-    .await;
+    ws_send(&mut ws, &frame).await;
+    let res = command_reply(&mut ws, &mut all, "start-attached").await;
     assert_eq!(res["error"]["reason"], "attachment_not_uploaded", "{res}");
     // C5-38: computer use permissions. On supported OSes (macOS, Windows, Linux — see
     // `goat2_host::cua::status::serves`) the host answers (P3-U, crate::cua::status) and a
@@ -584,16 +477,12 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     };
     let mut checked = Vec::new();
     for req in ["cup", "cup-same"] {
-        ws.send(Message::text(
-            json!({"type":"computer_use_permissions","reqId":req,"clientRequestId":"c538"})
-                .to_string(),
-        ))
-        .await
-        .unwrap();
-        let res = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
+        ws_send(
+            &mut ws,
+            &json!({"type":"computer_use_permissions","reqId":req,"clientRequestId":"c538"}),
+        )
         .await;
+        let res = command_reply(&mut ws, &mut all, req).await;
         if serves_cua {
             let answer = &res["value"]["computerUsePermissions"];
             assert_eq!(answer["platform"], expected_platform, "{res}");
@@ -606,37 +495,29 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     }
     if serves_cua {
         assert!(checked[1] >= checked[0], "{checked:?}");
-        ws.send(Message::text(
-            json!({"type":"create_phone_invite","reqId":"cup-other","clientRequestId":"c538"})
-                .to_string(),
-        ))
-        .await
-        .unwrap();
-        let other = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == "cup-other"
-        })
+        ws_send(
+            &mut ws,
+            &json!({"type":"create_phone_invite","reqId":"cup-other","clientRequestId":"c538"}),
+        )
         .await;
+        let other = command_reply(&mut ws, &mut all, "cup-other").await;
         assert_eq!(other["error"]["reason"], "idempotency_conflict", "{other}");
     }
     // get_thread_workspace_status answers (P5-W A4): missing thread reports state "none", and
     // identical repeats with the same key re-read cleanly without caching.
     for attempt in 0..2 {
         let req = format!("get_thread_workspace_status-{attempt}");
-        ws.send(Message::text(
-            json!({
+        ws_send(
+            &mut ws,
+            &json!({
                 "type": "get_thread_workspace_status",
                 "reqId": req,
                 "clientRequestId": "get_thread_workspace_status",
                 "threadId": "t"
-            })
-            .to_string(),
-        ))
-        .await
-        .unwrap();
-        let response = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
+            }),
+        )
         .await;
+        let response = command_reply(&mut ws, &mut all, &req).await;
         assert_eq!(response["ok"], true, "{response}");
         assert_eq!(
             response["value"]["threadWorkspaceStatus"],
@@ -654,22 +535,18 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     // (a passing refusal, so the same key runs again rather than replaying a cached failure).
     for attempt in 0..2 {
         let req = format!("restore_thread_workspace-{attempt}");
-        ws.send(Message::text(
-            json!({
+        ws_send(
+            &mut ws,
+            &json!({
                 "type": "restore_thread_workspace",
                 "reqId": req,
                 "clientRequestId": "restore_thread_workspace",
                 "threadId": "t",
                 "mode": "restore"
-            })
-            .to_string(),
-        ))
-        .await
-        .unwrap();
-        let response = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
+            }),
+        )
         .await;
+        let response = command_reply(&mut ws, &mut all, &req).await;
         assert_eq!(response["ok"], false, "{response}");
         assert_eq!(response["error"]["code"], "not_found", "{response}");
         assert_eq!(
@@ -680,16 +557,12 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     // list_worktrees answers (P5-W): no project, so an empty inventory, each use scanned again.
     for attempt in 0..2 {
         let req = format!("list-{attempt}");
-        ws.send(Message::text(
-            json!({"type":"list_worktrees","reqId":req,"clientRequestId":"list_worktrees"})
-                .to_string(),
-        ))
-        .await
-        .unwrap();
-        let response = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
+        ws_send(
+            &mut ws,
+            &json!({"type":"list_worktrees","reqId":req,"clientRequestId":"list_worktrees"}),
+        )
         .await;
+        let response = command_reply(&mut ws, &mut all, &req).await;
         assert_eq!(response["ok"], true, "{response}");
         assert_eq!(
             response["value"]["worktreeInventory"],
@@ -701,27 +574,42 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     // passing refusal, so the same key is refused again rather than replayed as cached.
     for attempt in 0..2 {
         let req = format!("remove-{attempt}");
-        ws.send(Message::text(json!({"type":"remove_worktree","reqId":req,"clientRequestId":"remove_worktree","path":"/repo/worktree"}).to_string())).await.unwrap();
-        let response = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
+        ws_send(
+            &mut ws,
+            &json!({
+                "type": "remove_worktree", "reqId": req,
+                "clientRequestId": "remove_worktree",
+                "path": "/repo/worktree"
+            }),
+        )
         .await;
+        let response = command_reply(&mut ws, &mut all, &req).await;
         assert_eq!(response["error"]["reason"], "not_a_worktree", "{response}");
     }
-    ws.send(Message::text(json!({"type":"remove_worktree","reqId":"list-as-remove","clientRequestId":"list_worktrees","path":"/repo/worktree"}).to_string())).await.unwrap();
-    let as_remove = until(&mut ws, &mut all, |f| {
-        f["type"] == "command_result" && f["reqId"] == "list-as-remove"
-    })
+    ws_send(
+        &mut ws,
+        &json!({
+            "type": "remove_worktree", "reqId": "list-as-remove",
+            "clientRequestId": "list_worktrees",
+            "path": "/repo/worktree"
+        }),
+    )
     .await;
+    let as_remove = command_reply(&mut ws, &mut all, "list-as-remove").await;
     assert_eq!(
         as_remove["error"]["reason"], "idempotency_conflict",
         "{as_remove}"
     );
-    ws.send(Message::text(json!({"type":"list_worktrees","reqId":"list-other-repo","clientRequestId":"list_worktrees","repo":"/another"}).to_string())).await.unwrap();
-    let other_repo = until(&mut ws, &mut all, |f| {
-        f["type"] == "command_result" && f["reqId"] == "list-other-repo"
-    })
+    ws_send(
+        &mut ws,
+        &json!({
+            "type": "list_worktrees", "reqId": "list-other-repo",
+            "clientRequestId": "list_worktrees",
+            "repo": "/another"
+        }),
+    )
     .await;
+    let other_repo = command_reply(&mut ws, &mut all, "list-other-repo").await;
     assert_eq!(
         other_repo["error"]["reason"], "idempotency_conflict",
         "{other_repo}"
@@ -730,11 +618,8 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         let req = format!("{kind}-long-path");
         let mut request = json!({"type":kind,"reqId":req,"clientRequestId":req});
         request[field] = json!(format!("/{}", "x".repeat(4096)));
-        ws.send(Message::text(request.to_string())).await.unwrap();
-        let result = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
-        .await;
+        ws_send(&mut ws, &request).await;
+        let result = command_reply(&mut ws, &mut all, &req).await;
         assert_eq!(result["error"]["reason"], "invalid_request", "{result}");
         assert_eq!(
             result["error"]["message"], "worktree path is too long",
@@ -743,49 +628,60 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     }
     // A workspace status read reserves its key with its arguments (C5-37 review P1): the same key
     // for another thread, or for a command, is an idempotency_conflict; an identical read reran above.
-    ws.send(Message::text(json!({"type":"get_thread_workspace_status","reqId":"status-other","clientRequestId":"get_thread_workspace_status","threadId":"another"}).to_string())).await.unwrap();
-    let other_status = until(&mut ws, &mut all, |f| {
-        f["type"] == "command_result" && f["reqId"] == "status-other"
-    })
+    ws_send(
+        &mut ws,
+        &json!({
+            "type": "get_thread_workspace_status", "reqId": "status-other",
+            "clientRequestId": "get_thread_workspace_status",
+            "threadId": "another"
+        }),
+    )
     .await;
+    let other_status = command_reply(&mut ws, &mut all, "status-other").await;
     assert_eq!(
         other_status["error"]["reason"], "idempotency_conflict",
         "{other_status}"
     );
-    ws.send(Message::text(json!({"type":"run_storage_cleanup","reqId":"status-as-run","clientRequestId":"get_thread_workspace_status"}).to_string())).await.unwrap();
-    let as_run = until(&mut ws, &mut all, |f| {
-        f["type"] == "command_result" && f["reqId"] == "status-as-run"
-    })
+    ws_send(
+        &mut ws,
+        &json!({
+            "type": "run_storage_cleanup", "reqId": "status-as-run",
+            "clientRequestId": "get_thread_workspace_status"
+        }),
+    )
     .await;
+    let as_run = command_reply(&mut ws, &mut all, "status-as-run").await;
     assert_eq!(
         as_run["error"]["reason"], "idempotency_conflict",
         "{as_run}"
     );
     // P5-W A2b: run_storage_cleanup answers with the run's report (no project: no entries).
-    ws.send(Message::text(json!({"type":"run_storage_cleanup","reqId":"run-1","clientRequestId":"run_storage_cleanup"}).to_string())).await.unwrap();
-    let run = until(&mut ws, &mut all, |f| {
-        f["type"] == "command_result" && f["reqId"] == "run-1"
-    })
-    .await;
+    ws_send(&mut ws, &json!({"type":"run_storage_cleanup","reqId":"run-1","clientRequestId":"run_storage_cleanup"})).await;
+    let run = command_reply(&mut ws, &mut all, "run-1").await;
     assert_eq!(run["ok"], true, "{run}");
     assert_eq!(
         run["value"]["storageCleanupReport"]["trigger"], "manual",
         "{run}"
     );
-    ws.send(Message::text(json!({"type":"get_thread_workspace_status","reqId":"run-as-status","clientRequestId":"run_storage_cleanup","threadId":"t"}).to_string())).await.unwrap();
-    let as_status = until(&mut ws, &mut all, |f| {
-        f["type"] == "command_result" && f["reqId"] == "run-as-status"
-    })
+    ws_send(
+        &mut ws,
+        &json!({
+            "type": "get_thread_workspace_status", "reqId": "run-as-status",
+            "clientRequestId": "run_storage_cleanup",
+            "threadId": "t"
+        }),
+    )
     .await;
+    let as_status = command_reply(&mut ws, &mut all, "run-as-status").await;
     assert_eq!(
         as_status["error"]["reason"], "idempotency_conflict",
         "{as_status}"
     );
-    ws.send(Message::text(
-        json!({"type":"subscribe_storage_cleanup","subId":"cleanup"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    ws_send(
+        &mut ws,
+        &json!({"type":"subscribe_storage_cleanup","subId":"cleanup"}),
+    )
+    .await;
     // P5-W A1/A2b: the feed answers with the latest report: the manual run's above.
     let cleanup = until(&mut ws, &mut all, |f| f["subId"] == "cleanup").await;
     assert_eq!(cleanup["type"], "storage_cleanup_report", "{cleanup}");
@@ -796,11 +692,16 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     assert_eq!(last_run["run"]["state"], "finished", "{last_run}");
     assert_eq!(last_run["run"]["trigger"], "manual", "{last_run}");
     // A background run answers with the run it accepted; its end follows on the feed.
-    ws.send(Message::text(json!({"type":"run_storage_cleanup","reqId":"run-bg","clientRequestId":"run_storage_cleanup_bg","background":true}).to_string())).await.unwrap();
-    let bg = until(&mut ws, &mut all, |f| {
-        f["type"] == "command_result" && f["reqId"] == "run-bg"
-    })
+    ws_send(
+        &mut ws,
+        &json!({
+            "type": "run_storage_cleanup", "reqId": "run-bg",
+            "clientRequestId": "run_storage_cleanup_bg",
+            "background": true
+        }),
+    )
     .await;
+    let bg = command_reply(&mut ws, &mut all, "run-bg").await;
     assert_eq!(bg["ok"], true, "{bg}");
     let bg_id = bg["value"]["storageCleanupRun"]["runId"].clone();
     assert!(bg_id.is_string(), "{bg}");
@@ -818,17 +719,23 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     .await;
     assert!(ended["run"]["error"].is_null(), "{ended}");
     // Update merges nullable storage fields and custom rules, then null clears the override.
-    ws.send(Message::text(json!({"type":"update_settings","reqId":"cleanup-update","clientRequestId":"cleanup-update","storageCleanup":{"worktreeAfterDays":null},"worktreeCleanup":{"mode":"custom","rules":{"worktreeOnMerge":false}}}).to_string())).await.unwrap();
-    let updated = until(&mut ws, &mut all, |f| {
-        f["type"] == "command_result" && f["reqId"] == "cleanup-update"
-    })
+    ws_send(
+        &mut ws,
+        &json!({
+            "type": "update_settings", "reqId": "cleanup-update",
+            "clientRequestId": "cleanup-update",
+            "storageCleanup": {"worktreeAfterDays": null},
+            "worktreeCleanup": {"mode": "custom", "rules": {"worktreeOnMerge": false}}
+        }),
+    )
     .await;
+    let updated = command_reply(&mut ws, &mut all, "cleanup-update").await;
     assert_eq!(updated["ok"], true, "{updated}");
-    ws.send(Message::text(
-        json!({"type":"subscribe_settings","subId":"cleanup-settings"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    ws_send(
+        &mut ws,
+        &json!({"type":"subscribe_settings","subId":"cleanup-settings"}),
+    )
+    .await;
     let settings = until(&mut ws, &mut all, |f| {
         f["type"] == "settings" && f["subId"] == "cleanup-settings"
     })
@@ -843,17 +750,22 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         false
     );
     assert!(settings["settings"]["worktreeCleanup"]["rules"]["worktreeAfterDays"].is_null());
-    ws.send(Message::text(json!({"type":"update_settings","reqId":"cleanup-clear","clientRequestId":"cleanup-clear","worktreeCleanup":null}).to_string())).await.unwrap();
-    let cleared = until(&mut ws, &mut all, |f| {
-        f["type"] == "command_result" && f["reqId"] == "cleanup-clear"
-    })
+    ws_send(
+        &mut ws,
+        &json!({
+            "type": "update_settings", "reqId": "cleanup-clear",
+            "clientRequestId": "cleanup-clear",
+            "worktreeCleanup": null
+        }),
+    )
     .await;
+    let cleared = command_reply(&mut ws, &mut all, "cleanup-clear").await;
     assert_eq!(cleared["ok"], true, "{cleared}");
-    ws.send(Message::text(
-        json!({"type":"subscribe_settings","subId":"cleanup-cleared"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    ws_send(
+        &mut ws,
+        &json!({"type":"subscribe_settings","subId":"cleanup-cleared"}),
+    )
+    .await;
     let settings = until(&mut ws, &mut all, |f| {
         f["type"] == "settings" && f["subId"] == "cleanup-cleared"
     })
@@ -864,76 +776,57 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     for req in ["upload", "upload-same"] {
         let frame = json!({"type":"create_attachment_upload_url","reqId":req,"clientRequestId":"c536-upload","threadId":"t1",
             "attachment":{"type":"file","name":"notes.txt","mimeType":"text/plain","sizeBytes":12}});
-        ws.send(Message::text(frame.to_string())).await.unwrap();
-        let res = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
-        .await;
+        ws_send(&mut ws, &frame).await;
+        let res = command_reply(&mut ws, &mut all, req).await;
         assert_eq!(res["error"]["reason"], "thread_not_found", "{res}");
     }
     // R-D phones slice 3b: an answer for a pairing that does not wait is pairing_not_found, replayed on a resend
     for req in ["answer", "answer-same"] {
         let frame = json!({"type":"answer_phone_pairing","reqId":req,"clientRequestId":"rd-answer","pairingId":"cccccccccccccccccccccccccc","accept":false});
-        ws.send(Message::text(frame.to_string())).await.unwrap();
-        let res = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
-        .await;
+        ws_send(&mut ws, &frame).await;
+        let res = command_reply(&mut ws, &mut all, req).await;
         assert_eq!(res["error"]["reason"], "pairing_not_found", "{res}");
     }
     // R-D phones slice 3b: this host keeps a phone list, so remove_phones is served (an id not listed is ignored)
     // and a resend with the same clientRequestId gets the same answer.
     for req in ["remove", "remove-same"] {
         let frame = json!({"type":"remove_phones","reqId":req,"clientRequestId":"rd-remove","phoneIds":["aaaaaaaaaaaaaaaaaaaaaaaaaa"]});
-        ws.send(Message::text(frame.to_string())).await.unwrap();
-        let res = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
-        .await;
+        ws_send(&mut ws, &frame).await;
+        let res = command_reply(&mut ws, &mut all, req).await;
         assert_eq!(res["ok"], true, "{res}");
     }
     // and the local UI's phone feed: the whole list (none on a fresh host)
-    ws.send(Message::text(
-        json!({"type":"subscribe_phones","subId":"phones"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    ws_send(
+        &mut ws,
+        &json!({"type":"subscribe_phones","subId":"phones"}),
+    )
+    .await;
     let phones = until(&mut ws, &mut all, |f| f["type"] == "phones").await;
     assert_eq!(phones["subId"], "phones");
     assert_eq!(phones["phones"], json!([]));
 
-    // Lane E's inbox feed: the host's open items at once (none on a fresh host).
-    ws.send(Message::text(
-        json!({"type":"subscribe_inbox","subId":"inbox"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    ws_send(&mut ws, &json!({"type":"subscribe_inbox","subId":"inbox"})).await;
     let inbox = until(&mut ws, &mut all, |f| f["subId"] == "inbox").await;
     assert_eq!(inbox["type"], "inbox", "{inbox}");
     assert_eq!(inbox["items"], json!([]), "{inbox}");
-    ws.send(Message::text(
-        json!({"type":"subscribe_attention","subId":"att","afterSequence":3}).to_string(),
-    ))
-    .await
-    .unwrap();
-    // Lane E's attention feed: accepted (no refusal); a fresh host has no event after 3, so no
-    // frame comes for it before the next answer.
+    ws_send(
+        &mut ws,
+        &json!({"type":"subscribe_attention","subId":"att","afterSequence":3}),
+    )
+    .await;
+    // A fresh host has no attention events after sequence 3. The next reply acts as a barrier.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    ws.send(Message::text(
-        json!({"type":"subscribe_inbox","subId":"barrier"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    ws_send(
+        &mut ws,
+        &json!({"type":"subscribe_inbox","subId":"barrier"}),
+    )
+    .await;
     until(&mut ws, &mut all, |f| f["subId"] == "barrier").await;
     let to_att = |f: &String| serde_json::from_str::<Value>(f).is_ok_and(|v| v["subId"] == "att");
     assert!(!all.iter().any(to_att), "{all:?}");
 
-    // Lane R-E's fleet feed: this device alone, online, with its real reading once it is taken.
-    ws.send(Message::text(
-        json!({"type":"subscribe_fleet","subId":"fleet"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    // Wait for the first live sample from the only device.
+    ws_send(&mut ws, &json!({"type":"subscribe_fleet","subId":"fleet"})).await;
     let fleet = until(&mut ws, &mut all, |f| {
         f["type"] == "fleet"
             && f["subId"] == "fleet"
@@ -969,11 +862,11 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     }
 
     // Lane E's host status feed: the whole value at once (no fixed run cap on the real host).
-    ws.send(Message::text(
-        json!({"type":"subscribe_host_status","subId":"host"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    ws_send(
+        &mut ws,
+        &json!({"type":"subscribe_host_status","subId":"host"}),
+    )
+    .await;
     let status = until(&mut ws, &mut all, |f| {
         f["type"] == "host_status" && f["subId"] == "host"
     })
@@ -990,12 +883,8 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         assert!(status.get("keepAwakeWhileAgentsWork").is_none(), "{status}");
     }
 
-    // Host settings are served (lane E): the default at once, a change pushed after it.
-    ws.send(Message::text(
-        json!({"type":"subscribe_settings","subId":"set"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    // Expect the defaults followed by the pushed change.
+    ws_send(&mut ws, &json!({"type":"subscribe_settings","subId":"set"})).await;
     let first = until(&mut ws, &mut all, |f| {
         f["type"] == "settings" && f["subId"] == "set"
     })
@@ -1009,17 +898,13 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         first["settings"]["textGenerationModelSelection"]["model"], "gpt-6-luna",
         "{first}"
     );
-    ws.send(Message::text(
-        json!({"type":"update_settings","reqId":"u1","clientRequestId":"cu1","goatBotAlerts":"off",
-            "newWorktreesStartFromOrigin":false, "threadTitleInstructions":"  Be brief "})
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let res = until(&mut ws, &mut all, |f| {
-        f["type"] == "command_result" && f["reqId"] == "u1"
-    })
+    ws_send(
+        &mut ws,
+        &json!({"type":"update_settings","reqId":"u1","clientRequestId":"cu1","goatBotAlerts":"off",
+            "newWorktreesStartFromOrigin":false, "threadTitleInstructions":"  Be brief "}),
+    )
     .await;
+    let res = command_reply(&mut ws, &mut all, "u1").await;
     assert_eq!(res["ok"], true, "{res}");
     let changed = until(&mut ws, &mut all, |f| {
         f["type"] == "settings" && f["subId"] == "set" && f["settings"]["goatBotAlerts"] == "off"
@@ -1045,17 +930,9 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     // A real answer to a missing request, twice with the same clientRequestId: refused both times
     // with not_found and never cached under that id (a cached reply would come back deduped).
     for req in ["a1", "a2"] {
-        ws.send(Message::text(
-            json!({"type":"answer_secret_request","reqId":req,"clientRequestId":"ca","threadId":"t1",
-                "requestId":"rq1","answer":{"type":"save","secret":SENTINEL}})
-            .to_string(),
-        ))
-        .await
-        .unwrap();
-        let res = until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
-        .await;
+        ws_send(&mut ws, &json!({"type":"answer_secret_request","reqId":req,"clientRequestId":"ca","threadId":"t1",
+                "requestId":"rq1","answer":{"type":"save","secret":SENTINEL}})).await;
+        let res = command_reply(&mut ws, &mut all, req).await;
         assert_eq!(res["ok"], false, "{res}");
         assert_eq!(res["error"]["reason"], "not_found", "{res}");
         assert!(
@@ -1064,13 +941,12 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         );
     }
     // Malformed: the answer type is wrong, and the sentinel sits in a field serde rejects.
-    ws.send(Message::text(
-        json!({"type":"answer_secret_request","reqId":"a3","clientRequestId":"cb","threadId":"t1",
-            "requestId":"rq1","answer":{"type":"save","secret":SENTINEL,"extra":SENTINEL}})
-        .to_string(),
-    ))
-    .await
-    .unwrap();
+    ws_send(
+        &mut ws,
+        &json!({"type":"answer_secret_request","reqId":"a3","clientRequestId":"cb","threadId":"t1",
+            "requestId":"rq1","answer":{"type":"save","secret":SENTINEL,"extra":SENTINEL}}),
+    )
+    .await;
     let bad = until(&mut ws, &mut all, |f| {
         f["type"] == "error" && f["code"] == "bad_frame"
     })
@@ -1091,35 +967,10 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
 #[tokio::test]
 async fn an_invalid_device_id_turns_the_fleet_feed_off_with_its_reason() {
     let dir = tempfile::tempdir().unwrap();
-    // A hand-edited id lane C refuses: never rewritten, the feed says why it is off.
+    // An invalid id must survive the refusal unchanged.
     std::fs::write(dir.path().join("environment-id"), "not a valid id\n").unwrap();
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
-    let fake = FakeEngine::new(FakeScript::default());
-    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake)))
-        .await
-        .unwrap();
-    let (mut ws, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
-            .await
-            .unwrap();
-    ws.send(Message::text(
-        json!({"type":"subscribe_fleet","subId":"fleet"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    let (_running, mut ws) = connect(&dir).await;
+    ws_send(&mut ws, &json!({"type":"subscribe_fleet","subId":"fleet"})).await;
     let mut all = Vec::new();
     let err = until(&mut ws, &mut all, |f| f["subId"] == "fleet").await;
     assert_eq!(err["type"], "error", "{err}");
@@ -1134,34 +985,11 @@ async fn an_invalid_device_id_turns_the_fleet_feed_off_with_its_reason() {
     );
 }
 
-/// C5-23 served by P3-F: browse_directory lists a folder through the real host; a missing folder
-/// refuses without echoing the path; the key is reserved like a workspace read (an identical repeat
-/// runs again, other arguments on it are a conflict).
+/// Identical reads rerun. Reusing a key with different arguments must conflict.
 #[tokio::test]
 async fn browse_directory_lists_a_folder_and_never_echoes_a_missing_path() {
     let dir = tempfile::tempdir().unwrap();
-    let fake = FakeEngine::new(FakeScript::default());
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
-    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake)))
-        .await
-        .unwrap();
-    let ready = running.ready.clone();
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("{}?token=ui-secret", ready.ws_url))
-        .await
-        .unwrap();
+    let (_running, mut ws) = connect(&dir).await;
     let mut all = Vec::new();
     let work = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(work.path()).unwrap();
@@ -1170,11 +998,8 @@ async fn browse_directory_lists_a_folder_and_never_echoes_a_missing_path() {
     let root = root.to_str().unwrap().to_owned();
     let mut ask = async |req: &str, key: &str, partial: &str| {
         let frame = json!({"type":"browse_directory","reqId":req,"clientRequestId":key,"partialPath":partial});
-        ws.send(Message::text(frame.to_string())).await.unwrap();
-        until(&mut ws, &mut all, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
-        .await
+        ws_send(&mut ws, &frame).await;
+        command_reply(&mut ws, &mut all, req).await
     };
     let listed = ask("browse-1", "c523-browse", &format!("{root}/")).await;
     assert_eq!(listed["ok"], true, "{listed}");

@@ -1,6 +1,3 @@
-// Pure Web diff review ergonomics: surfaces accumulated multi-file line review comments in the
-// Changes tab with a one-click monochrome primary "Send to agent" action and 2-step inline "Clear"
-// confirmation, animated smoothly via compositor-friendly DisclosureFold (0fr <-> 1fr).
 import { useState } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { useClient, useClientActions } from "../host/HostProvider.tsx";

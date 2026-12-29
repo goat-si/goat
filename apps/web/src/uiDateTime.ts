@@ -3,10 +3,7 @@ import { getClientSettings } from "./hooks/useSettings";
 import type { WebLocale } from "./i18n/index.ts";
 import { resolveHour12, uiTimeLocale } from "./timestampFormat.ts";
 
-/**
- * A date formatter that follows the person's interface language and, when it shows a time, their time format setting.
- * Renders pass useWebLocale() and the setting, so a memoized label follows a change of either.
- */
+/** Pass both UI locale and time format so memoized labels update when either changes. */
 export function uiDateTimeFormat(
   options: Intl.DateTimeFormatOptions,
   locale?: WebLocale,

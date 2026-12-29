@@ -1,13 +1,7 @@
-//! Port of v1 apps/server/src/cua/ComputerUseDriverOutcome.ts @ 916b5ccc1b2: what a driver reply
-//! says about whether input went out.
-//!
-//! markUnverified runs on each driver reply in CuaDriver::call_envelope (v1 ran it in its lease
-//! proxy). Left out, with why: endForDriverExit is a re-export of ComputerUseDriverExit, outside
-//! this slice. The unappliedInput diagnostic is
-//! dropped as in action_outcome.rs.
-//!
-//! The message is the JSON-RPC envelope v1 reads: { result?, error?, status? }, where status is
-//! "not_started" or "unknown_outcome" when GOAT itself refused or lost the call.
+//! Interpret driver dispatch using v1 `apps/server/src/cua/ComputerUseDriverOutcome.ts` at
+//! `916b5ccc1b2`. Omit `unappliedInput` as in action_outcome.rs. In the JSON-RPC envelope `{
+//! result?, error?, status? }`, GOAT reports refused starts as `not_started` and lost calls as
+//! `unknown_outcome`.
 
 use std::sync::LazyLock;
 
@@ -557,24 +551,19 @@ pub fn refusal_safety(
 /// v1 UNVERIFIED_INPUT_NOTE (ComputerUseDriverOutcome.ts:51-52).
 pub const UNVERIFIED_INPUT_NOTE: &str = "GOAT: this input was already sent when the driver reported the error, so it may have acted. Do not resend it unchanged; observe the window before retrying.";
 
-/// Codes the pinned Linux driver answers with `effect: "none"` only when it refused before any
-/// input left (goat-cu platform-linux): `foreground_unavailable` (input/foreground.rs, the
-/// activation check or a text plan refused before the body runs; a stop after keys is rewrapped
-/// without the code), `element_bounds_unavailable` (tools/click.rs, unusable bounds before the
-/// click) and `stale_element_token` (the observed AT-SPI object is gone).
+/// In pinned goat-cu platform-linux, these `effect: "none"` refusals precede input.
+/// `input/foreground.rs` strips the code after keys, `tools/click.rs` checks bounds before
+/// clicking and a stale token means the AT-SPI object is gone.
 const NONE_EFFECT_NOT_SENT_CODES: &[&str] = &[
     "foreground_unavailable",
     "element_bounds_unavailable",
     "stale_element_token",
 ];
 
-/// Brings the pinned Linux driver's off-contract `effect: "none"` into the contract's
-/// `ActionEffect` before anything reads the reply. GOAT reads any effect other than `refused` as
-/// input that started, so "none" made refusals that sent nothing look possibly committed. It becomes
-/// `refused` only for [NONE_EFFECT_NOT_SENT_CODES]; every other "none" site may follow input
-/// (`foreground_timeout` after a worker that may have sent keys, `option_not_found` after the combo
-/// was opened, `close_window_failed` after the close request, `background_pointer_failed` after a
-/// real pointer dispatch), so it becomes `unverifiable`. The driver's word stays in `driver_effect`.
+/// Normalize Linux's off-contract `effect: "none"` before classification. Only
+/// [NONE_EFFECT_NOT_SENT_CODES] prove `refused`. Other errors can follow key delivery, opening a
+/// combo, a close request or pointer dispatch, so mark them `unverifiable`. Preserve the original
+/// as `driver_effect`.
 pub fn normalize_driver_effect(structured: &mut Value) {
     let Some(map) = structured.as_object_mut() else {
         return;
@@ -755,13 +744,10 @@ fn safety_value(safety: &ActionOutcomeSafety) -> Value {
     serde_json::to_value(safety).unwrap_or(Value::Null)
 }
 
-/// Port of v1 markUnverified (ComputerUseDriverOutcome.ts:313-375): the driver's reply with GOAT's
-/// outcome safety, and with effect "unverifiable" added when an input error may have acted. v1
-/// ran it in its lease proxy on every driver reply line; GOAT 2 runs it on the reply message in
-/// CuaDriver::call_envelope (the desktop engine's only driver path), so a driver error after
-/// dispatch reaches DesktopDriverReplies as unknown_outcome with effectStarted, never as a plain
-/// failure. A success without structuredContent gets the safety as a text block (v1: Codex shows
-/// a non-null structuredContent in place of every content block).
+/// Apply v1 `markUnverified` (ComputerUseDriverOutcome.ts:313-375) in `CuaDriver::call_envelope`.
+/// Post-dispatch errors reach DesktopDriverReplies as `unknown_outcome` with `effectStarted` and
+/// an unverifiable effect. For successes without structuredContent, append safety as text because
+/// Codex replaces all text blocks when structuredContent is present.
 pub fn mark_unverified(tool: Option<&str>, message: Value, args: Option<&Value>) -> Value {
     let Some(tool) = tool else {
         return message;

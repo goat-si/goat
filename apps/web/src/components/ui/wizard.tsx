@@ -142,11 +142,7 @@ export function WizardSteps({
   );
 }
 
-/**
- * A wizard step's body. Its height follows its content at once: animating the change between two steps would need
- * its heights measured (the old AnimatedHeight read them on every resize), which PRD Part 5-02 §2.5 removes. Content
- * that opens and closes inside a step folds with DisclosureFold (0fr <-> 1fr, no measuring).
- */
+/** Let step height change immediately to avoid measuring on resize. Use DisclosureFold for content within a step. */
 export function WizardPanel({
   children,
   className,

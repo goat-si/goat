@@ -7,12 +7,8 @@ use super::*;
 pub const PENDING_L1_MAX_AGE_DAYS: i64 = 7;
 
 impl MemoryDreamEngine {
-    /// Recovers any incomplete `.dream/<runId>/` transactional staging directories left behind
-    /// by a crash on boot:
-    /// - `staged`: rolls back cleanly by deleting `.dream/<runId>/`.
-    /// - `committing`: rolls forward remaining staged files whose on-disk SHA-256 still matches
-    ///   `base_sha256` (topic pages first, L1 last), then cleans up `.dream/<runId>/`.
-    /// - `committed`: removes the leftover staging directory.
+    /// On boot discard staged runs and clean up committed ones. Roll committing runs forward
+    /// only on matching base hashes, topics before L1.
     pub async fn recover_incomplete_dreams(
         &self,
         service: &MemoryService,
@@ -466,10 +462,8 @@ impl MemoryDreamEngine {
                         }
                     }
 
-                    // Idempotently publish a revertible Dreaming run in `.history/runs.jsonl` ONLY
-                    // once no transient I/O failures or unresolved groups remain, so a partial
-                    // recovery pass never publishes an incomplete run or discards an unresolved
-                    // manifest.
+                    // Publish the revertible run idempotently only after every group settles.
+                    // Keep the manifest on transient I/O failure.
                     if !transient_io_failure && !unresolved_groups && !recovered_diffs.is_empty() {
                         let already_recorded =
                             goat2_memory::history::read_history_runs(&self.memory_root)
@@ -528,14 +522,9 @@ impl MemoryDreamEngine {
         Ok(summary)
     }
 
-    /// Synchronously expires any staged `.dream/pending_l1_approval.json` items whose
-    /// `base_sha256` no longer matches the current on-disk SHA-256 of their target L1 file
-    /// (`MEMORY.md` or `USER.md`) OR whose RFC3339 `at` timestamp is older than
-    /// [`PENDING_L1_MAX_AGE_DAYS`] days.
-    ///
-    /// Preserves still-fresh items and the `cleanupMigration` envelope flag; removes the file
-    /// completely when no fresh items remain. Called at startup outside a runtime, so it never waits:
-    /// when an approve, dismiss or commit holds the proposal lock it skips (`Ok(Vec::new())`).
+    /// At startup expire proposals past [`PENDING_L1_MAX_AGE_DAYS`] or with changed base
+    /// hashes. Preserve fresh entries and `cleanupMigration`, removing the file if empty.
+    /// Return `Ok(Vec::new())` without waiting if the proposal lock is busy.
     pub fn expire_stale_pending_l1_approvals_sync(&self) -> Result<Vec<String>, MemoryError> {
         let Ok(_guard) = self.pending_l1_lock.try_lock() else {
             return Ok(Vec::new());

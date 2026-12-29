@@ -163,8 +163,6 @@ fn read_exact_at(file: &mut std::fs::File, pos: u64, buf: &mut [u8]) -> Option<(
     Some(())
 }
 
-// ---- ISO BMFF (.mp4 / .m4a) ----
-
 struct BmffBox {
     kind: [u8; 4],
     payload_start: u64,
@@ -336,8 +334,6 @@ fn parse_bmff_mvhd_decoded_bytes(file: &mut std::fs::File, start: u64, end: u64)
     ))
 }
 
-// ---- Ogg (.ogg / .oga / .opus) ----
-
 fn validate_ogg_audio(file: &mut std::fs::File, file_size: u64) -> Result<ContainerInfo, ()> {
     let mut pos = 0u64;
     let mut has_audio = false;
@@ -406,8 +402,6 @@ fn validate_ogg_audio(file: &mut std::fs::File, file_size: u64) -> Result<Contai
         Err(())
     }
 }
-
-// ---- WebM / EBML (.webm / .weba) ----
 
 const EBML_HEADER_ID: u32 = 0x1A45_DFA3;
 const EBML_SEGMENT_ID: u32 = 0x1853_8067;
@@ -658,8 +652,6 @@ fn parse_webm_info_decoded_bytes(file: &mut std::fs::File, start: u64, end: u64)
         Some(bytes as u64)
     }
 }
-
-// ---- WAV (RIFF / WAVE) decoded 24 kHz PCM16 estimate ----
 
 fn wav_decoded_pcm16_bytes(file: &mut std::fs::File, file_size: u64) -> Option<u64> {
     if file_size < 20 {

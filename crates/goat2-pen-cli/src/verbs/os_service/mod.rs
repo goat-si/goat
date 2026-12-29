@@ -1,14 +1,5 @@
-//! The OS service of `up`, `down` and `leave` (Phase 4a-1, docs/design/devlog/2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md):
-//! a systemd user unit, a launchd job or a Windows logon task that runs `goat2-pen-rust up --foreground --service`
-//! (`up --supervise` for the task), as Go's pen/internal/cli/service.go and service_task.go install them, under the same
-//! names (one service per node home, so Go and Rust never run one each on the same home).
-//!
-//! goat2-pen-rust installs a service on its own (Phase 4c: Rust is the default, so no variable opts in to it), and an `up`
-//! that installs one replaces a definition that starts anything but this channel's goat2-pen-rust (a Go service). It never
-//! starts a node beside a running Go daemon: `up` refuses while one answers, and `down` stops it, with or without its service.
-//! `leave` touches only a service it owns.
-//!
-//! Every effect goes through [Sys], so the tests drive the systemd, launchd and task paths with a fake system on any OS.
+//! Go and Rust share one service name per node home. `up` may replace a definition,
+//! but must refuse a running Go daemon. `down` stops either. `leave` removes only ours.
 
 mod manager;
 mod spawn;
@@ -40,27 +31,21 @@ pub(super) use templates::Owner;
 
 /// `readyTimeout`: how long `up` waits for a started daemon or service to answer.
 pub(super) const READY_TIMEOUT: Duration = Duration::from_secs(20);
-/// `probeTimeout`.
 pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
-/// `commandTimeout`: a service manager command that has not ended by then is ended.
 pub(super) const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
-/// `downWait`.
 pub(super) const DOWN_WAIT: Duration = Duration::from_secs(10);
 
-/// What a probe of the node's control socket found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Answer {
     /// A Rust daemon passed the implementation check (its pid from the compact status).
     Rust(i64),
     /// A Go daemon answered: goat2-pen-rust drives none (the text names it).
     Go(String),
-    /// Nothing listens.
     None,
     /// Something answered but did not pass the check: a start beside it is refused, a wait goes on.
     Unverified(String),
 }
 
-/// The operating system whose service manager applies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Os {
     Linux,
@@ -83,7 +68,6 @@ impl Os {
     }
 }
 
-/// The service a node runs under (`serviceMode`, `installedService`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     None,
@@ -103,7 +87,6 @@ impl Mode {
     }
 }
 
-/// Everything the service code asks of the machine.
 pub(super) trait Sys {
     fn os(&self) -> Os;
     /// The user's home folder (where LaunchAgents and the systemd user folder live).
@@ -117,7 +100,6 @@ pub(super) trait Sys {
     fn account(&self) -> Result<String, String>;
     /// A service manager command, ended after [COMMAND_TIMEOUT]; its failure carries its output.
     fn run(&self, name: &str, args: &[&str]) -> Result<(), String>;
-    /// A command whose standard output is read.
     fn output(&self, name: &str, args: &[&str]) -> Result<String, String>;
     /// Whether systemctl --user or launchctl answers here.
     fn manager_found(&self, mode: Mode) -> bool;
@@ -138,8 +120,7 @@ pub(super) trait Sys {
     fn random_id(&self) -> Result<String, String>;
 }
 
-/// `serviceOptedOut`: `--no-service`, `<PREFIX>SERVICE=none`, or a non-default state folder (scratch and test homes never
-/// get a service, so they cannot replace the real one).
+/// A nonempty home override disables service installation to protect the user's default service.
 pub(super) fn opted_out(sys: &dyn Sys, ch: ChannelTag, no_service: bool) -> bool {
     no_service
         || sys
@@ -151,7 +132,6 @@ pub(super) fn opted_out(sys: &dyn Sys, ch: ChannelTag, no_service: bool) -> bool
             .is_some_and(|h| !h.is_empty())
 }
 
-/// `serviceMode`: systemd --user, launchd, a Windows logon task, or none (a detached daemon).
 pub(super) fn service_mode(sys: &dyn Sys, ch: ChannelTag, no_service: bool) -> Mode {
     if opted_out(sys, ch, no_service) {
         return Mode::None;
@@ -164,7 +144,6 @@ pub(super) fn service_mode(sys: &dyn Sys, ch: ChannelTag, no_service: bool) -> M
     }
 }
 
-/// An installed service definition and whose it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Installed {
     pub mode: Mode,
@@ -190,9 +169,7 @@ pub(super) fn plist_path(user_home: &Path, ch: ChannelTag) -> PathBuf {
         .join(format!("{}.plist", templates::launchd_label(ch)))
 }
 
-/// `installedService`, with the program it starts, for the node in `home_dir`: none for a folder other than the
-/// channel's default one under this user's home (the only one a service runs). Go looks at `GOAT2_PEN_HOME` being set
-/// instead; the folder itself is checked here, so a variable that names the default folder still finds its service.
+/// Check the actual directory. An explicit home may still point at the channel default.
 pub(super) fn installed(sys: &dyn Sys, ch: ChannelTag, home_dir: &Path) -> Option<Installed> {
     let user = sys.user_home()?;
     let default = goat2_pen_store::dirs::default_dir_in(ch, &user);
@@ -235,9 +212,7 @@ pub(super) fn installed(sys: &dyn Sys, ch: ChannelTag, home_dir: &Path) -> Optio
     }
 }
 
-/// Whether a background start in `mode` may go on with `installed` on this machine; else why not. A start with a service
-/// replaces whatever definition is installed. One without (`--no-service`, no service manager) would leave another program's
-/// service in place, which starts its own daemon on this node again.
+/// A detached start would leave another program's service free to restart on this home.
 pub(super) fn up_guard(mode: Mode, installed: Option<&Installed>) -> Result<(), String> {
     match installed {
         Some(svc) if svc.owner == Owner::Go && mode == Mode::None => Err(format!(
@@ -254,7 +229,6 @@ pub(super) fn up_guard(mode: Mode, installed: Option<&Installed>) -> Result<(), 
     }
 }
 
-/// The installed service this implementation may stop or remove (`down`, `leave`): only its own.
 pub(super) fn own_service(sys: &dyn Sys, home: &Home) -> Option<Installed> {
     installed(sys, home.channel(), home.dir()).filter(|s| s.owner == Owner::Rust)
 }

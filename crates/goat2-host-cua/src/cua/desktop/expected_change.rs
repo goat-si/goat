@@ -1,17 +1,8 @@
-//! Inputs whose intended effect makes the driver's own check ambiguous (live field retro
-//! 20261211.1, slice M1): a Close or Done button that closes its window, or a typed value the
-//! control turns into something else (Finder's rename field giving way to the new name, an
-//! NSTokenField turning "Work\n" into a "Work" token). The driver can no longer read back the
-//! element it acted on, so it answers `partial` or an `unverifiable` error; before this, the host
-//! reported that as `unknown_outcome` and every later input of the cell came back `not_run`.
-//!
-//! Such an input is confirmed only on proof of the intended change: for a dismissal, the host's
-//! own complete listing of the bound process read after the input no longer holds the bound
-//! window; for a reconfiguration, the driver's own end-of-edit verdict on that write says
-//! `committed: "committed"` (the edit session ended with the written value in place). The host
-//! infers no commit from other rows of the window: a suggestion, a search result or another
-//! control's change could look the same. Anything
-//! else, including every transport loss, timeout or GOAT-side refusal, keeps its ambiguous answer.
+//! Dismissal and field replacement can remove the original control before readback (live field
+//! retro 20261211.1). Resolve `partial` or `unverifiable` only from a complete post-input
+//! process listing proving window closure or the driver's end-of-edit commit for this write.
+//! Other rows may show suggestions or search results. Transport loss, timeout and host refusals
+//! remain ambiguous.
 
 use serde_json::{Map, Value};
 
@@ -39,9 +30,7 @@ pub const RECONFIGURATION_EVIDENCE: &str = "observed:expected_reconfiguration";
 pub const WINDOW_CLOSED_EVIDENCE: &str = "observed:window_closed";
 pub const COMMITTED_EVIDENCE: &str = "driver:committed=committed";
 
-/// The driver's own end-of-edit verdict on a write: `committed: "committed"`
-/// (cua-driver-contract ActionCommit::Committed). `unproven`, `not_committed`, any other value or
-/// none at all is no proof.
+/// Only `committed: "committed"` proves the edit ended successfully (ActionCommit::Committed).
 pub fn driver_committed_the_edit(reply: &Value) -> bool {
     reply
         .get("result")

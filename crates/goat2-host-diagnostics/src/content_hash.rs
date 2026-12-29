@@ -1,7 +1,4 @@
-//! BLAKE3 helpers with bounded worker count and bounded input byte limits.
-//! Parallel hashing never uses more than four workers, and never more than the machine's
-//! available parallelism. The blake3 crate is built without its rayon feature, so it does
-//! not start a process-wide pool of its own.
+//! BLAKE3 uses at most four workers, capped by available parallelism, with no global Rayon pool.
 
 use std::io::{self, Read};
 
@@ -62,8 +59,7 @@ pub fn hash_bytes_bounded(bytes: &[u8], max_bytes: u64) -> Result<[u8; 32], Hash
     Ok(hash_bytes(bytes))
 }
 
-/// Streams `reader` into a BLAKE3 hasher in fixed 64 KiB chunks, stopping immediately if more
-/// than `max_bytes` bytes are available (never buffering the whole stream in memory).
+/// Streams 64 KiB chunks into BLAKE3 and fails as soon as input exceeds `max_bytes`.
 pub fn hash_reader_bounded(
     reader: impl Read,
     max_bytes: u64,

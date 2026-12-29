@@ -1,7 +1,4 @@
-// W3-Chat S2g (Grok Bot hands-on RM-02/05/08/11): puts the bot chat's own controls into the rows the v1 timeline renders,
-// without changing the v1 lift: small slot elements are added to each bot answer's row (Reply/Copy, Show more, the
-// unread divider) and to each table (Copy table), and React portals render into them. The list virtualizes, so a
-// MutationObserver places slots again as rows mount; slots are removed when the bot chat unmounts.
+// Portal bot actions into the v1 timeline. Virtualized rows remount, so the observer must replace missing slots.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { answerFor, botBubbleHasLiveVisual, isLongBotBubble, tableToTsv, type BotAnswer } from "./botChatText.ts";
@@ -43,14 +40,11 @@ interface SlotEntry {
 }
 
 const ANSWER_ROW = '[data-timeline-row-kind="message"][data-message-role="assistant"]';
-/** What ChatMarkdown draws for a live visual (LiveVisualFrame), a chart (ChartJsonCard) or an embedded page. */
 const LIVE_VISUAL = "[data-live-visual], [data-chart-json], [data-genui-card], iframe";
 const USER_ROW = '[data-timeline-row-kind="message"][data-message-role="user"]';
-/** v1's per-answer meta row (MessagesTimeline AssistantMessageMeta) holds this button; Reply joins it there. Matched by
- * its data hook (MessageCopyButton), never its label: the label is translated. */
+/** Find the translated Copy button by its data hook so Reply can sit beside it. */
 const V1_META_COPY = "button[data-message-copy]";
-/** v1's table copy menu (MarkdownTable.tsx); the bot chat hides it beside its own Copy table. Its label is translated and
- * reads Copied for a moment after a copy, so the data hook finds it. */
+/** The table menu label is localized and changes after copying. */
 const V1_TABLE_MENU = ':scope > button[aria-haspopup="menu"][data-table-copy-menu]';
 const SCROLLER = ".messages-timeline-scroll";
 const NO_SLOTS: readonly SlotEntry[] = [];
@@ -145,7 +139,6 @@ function metaRowCopy(root: HTMLElement, answer: BotAnswer): HTMLElement | null {
   return null;
 }
 
-/** Adds the missing slots for the rendered answers and the read receipt in page order. */
 function placeSlots(
   root: HTMLElement,
   threadId: string | null,
@@ -154,7 +147,6 @@ function placeSlots(
   latestReadId: string | null,
   foldOverrides: ReadonlyMap<string, FoldOverride>,
   findQuery: string,
-  /** Settings > Appearance "Fold long bot answers" (#4245): off shows every answer in full, with no Show more. */
   foldLong: boolean,
 ): SlotEntry[] {
   const out: SlotEntry[] = [];
@@ -196,9 +188,8 @@ function placeSlots(
       fold?.remove();
     }
 
-    // Mark v1's bottom meta container so CSS hides duplicate Copy/time below the bubble (preserving any
-    // AssistantStatusBadge such as Interrupted), and place the bot chat's own actions at the end of `body`. CSS puts them
-    // under the last bubble of a group and beside the ones before it.
+    // Hide duplicate copy and time controls while preserving status badges such as Interrupted.
+    // CSS positions actions beside grouped answers and below the last one.
     const metaCopy = body.querySelector<HTMLElement>(V1_META_COPY) ?? metaRowCopy(root, answer);
     const v1Meta = metaCopy?.parentElement ?? null;
     if (v1Meta) {
@@ -240,16 +231,13 @@ function placeSlots(
       attribution !== "automation" &&
       attribution !== "agent" &&
       userRow.dataset.messageId === latestReadId;
-    // v1's meta line under the bubble (time, then revert / copy buttons, shown on hover) and its time.
     const meta = userRow.querySelector<HTMLElement>("[data-user-message-meta]");
     const time = meta?.querySelector<HTMLElement>("[data-user-message-time]") ?? null;
     if (isLatestRead && body) {
       const slot = existing ?? makeSlot("read-receipt");
       const line = time?.parentElement ?? null;
       if (meta && time && line) {
-        // The receipt and the send time are the same moment: "Read · 8:52 PM" stands in for the time on v1's meta line,
-        // beside the copy button, so the bubble shows one meta line (as the mobile Bot chat's one caption). It goes last
-        // on the line, so it ends at the bubble's right edge and screen readers meet it where it shows (owner 2026-12-07).
+        // The receipt replaces the send time. Append it last so screen readers follow the visual order.
         if (line.lastElementChild !== slot) line.append(slot);
         meta.setAttribute("data-bot-read-meta", "");
         time.setAttribute("data-bot-read-time", "");
@@ -298,7 +286,6 @@ function answerRow(root: HTMLElement, answer: BotAnswer): HTMLElement | null {
   return workRow(root, answer.key);
 }
 
-/** The folded work results (timeline/BotWorkRow.tsx) that hold a message. */
 function workRow(root: HTMLElement, messageId: string): HTMLElement | null {
   return root.querySelector<HTMLElement>(`[data-timeline-row-kind="bot-work"][data-bot-work-ids~="${CSS.escape(messageId)}"]`);
 }
@@ -477,7 +464,6 @@ function SlotContent({
   if (!answer) return null;
   if (slot.kind === "fold") {
     const expanded = isExpandedFold(`${polish.threadId ?? ""}:${answer.key}`, answer.text, foldOverrides, findQuery);
-    // A quiet ghost toggle tucked on the bubble's bottom edge, over its fade (botChatPolish.css), never a boxed chip.
     return (
       <BotActionChip
         className="bot-fold-toggle"
@@ -529,7 +515,6 @@ interface MessageActionsProps {
   readonly onReply: () => void;
 }
 
-/** Copy, Reply and the time of an answer that is not the last of its group, behind one button beside its bubble. */
 function MessageMenu({ answer, copy, onReply }: MessageActionsProps) {
   const feedback = useCopyFeedback();
   const locale = useWebLocale();

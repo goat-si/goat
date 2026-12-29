@@ -1,9 +1,5 @@
 import { useLatestRef, useStableCallback } from "../lib/useLatest";
 import { useWebT, webT } from "../i18n/index";
-// GOAT 2 right-panel Browser tab body.
-// Renders navigation and address bar chrome (with trailing menu and Ask button), mounts the
-// browser surface slot with DOM overlays above the <webview> (live <AgentCursor /> and Cmd+F
-// find bar), and shows zoom and unreachable-page recovery states.
 import {
   FILL_PREVIEW_VIEWPORT,
   INCOGNITO_BROWSER_PROFILE_ID,
@@ -82,7 +78,6 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { RemoteBrowserLiveView, useHostBrowserThread, useRemoteBrowserThread } from "./RemoteBrowserLiveView";
 import "../i18n/groups/drawerView.ts";
 
-/** The page Ask hands to the thread's composer. */
 export interface Goat2BrowserAskPage {
   readonly url: string;
   readonly title: string;
@@ -570,8 +565,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
       {ask}
     </>
   ) : null;
-  // Which engine draws this tab and on which machine (PRD part3/engines.md:181): a Browser tab is this desktop's own
-  // <webview>, so the built-in engine on the machine this window's host runs on.
+  // This branch draws a local webview on the desktop host.
   const localMachineName = useLocalMachineName();
 
   const surfaceVisible = visible && !isUnreachable;

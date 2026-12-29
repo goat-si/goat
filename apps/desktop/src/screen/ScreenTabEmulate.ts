@@ -1,9 +1,5 @@
-// tab.emulate (2026-12-09): request checks, the emulation state merge and the CDP call plan. Pure: the debugger calls
-// run in ../preview/automation/AutomationEmulation.ts, which owns the tab's session (AutomationPort.ts layering).
-// Emulation is cell-scoped: the host sends emulate { reset: true } when the cell ends, and the desktop clears it when a
-// person takes the tab, so a person never inherits a device, theme or offline override.
-// Only type imports and the dependency-free EmulatedMedia.ts: the automation ports (subsystem chunk) import this plan,
-// and request-time modules such as ScreenTabVerify.ts must stay out of that chunk (startupImportGraph.test.ts).
+// Automation ports import this plan at startup. Keep request-time imports such as ScreenTabVerify type-only.
+// Reset overrides when the cell ends or a person takes the tab.
 import type { AgentTabRef, AutomationPort, AutomationReceipt } from "../preview/automation/AutomationPort.ts";
 import { composeMediaFeatures, type MediaFeature, type PreviewColorScheme } from "../preview/EmulatedMedia.ts";
 import type { ScreenTabOutcome } from "./ScreenTabVerify.ts";
@@ -13,7 +9,6 @@ export { composeMediaFeatures, type MediaFeature, type PreviewColorScheme };
 export const VIEWPORT_MIN = 100;
 export const VIEWPORT_MAX = 4096;
 export const LATENCY_MAX_MS = 10_000;
-/** Touch points an emulated touch screen reports. */
 export const EMULATED_TOUCH_POINTS = 5;
 
 export type EmulatedColorScheme = "light" | "dark" | "no-preference";
@@ -27,7 +22,6 @@ export interface EmulatedViewport {
   readonly hasTouch?: boolean;
 }
 
-/** What is emulated on a tab now. An empty state is represented as null. */
 export interface TabEmulationState {
   readonly viewport?: EmulatedViewport;
   readonly colorScheme?: EmulatedColorScheme;
@@ -76,7 +70,6 @@ function parseViewport(raw: unknown): EmulatedViewport | null {
   };
 }
 
-/** The checked request (the contract's bounds, again), or null: nothing is sent for a null. */
 export function parseEmulateRequest(raw: unknown): TabEmulationRequest | null {
   if (!isPlainObject(raw)) return null;
   const keys = Object.keys(raw);
@@ -112,7 +105,6 @@ export function parseEmulateRequest(raw: unknown): TabEmulationRequest | null {
   return Object.keys(out).length > 0 ? out : null;
 }
 
-/** The emulation after a request: fields left out keep their value; reset clears all (null). */
 export function mergeEmulation(previous: TabEmulationState | null, request: TabEmulationRequest): TabEmulationState | null {
   if ("reset" in request) return null;
   const merged = { ...(previous ?? {}), ...request };
@@ -129,10 +121,7 @@ const sameViewport = (a: EmulatedViewport | undefined, b: EmulatedViewport | und
     a.isMobile === b.isMobile &&
     a.hasTouch === b.hasTouch);
 
-/**
- * The CDP calls that move a tab from one emulation to the next (null = nothing emulated): only what changed, so a
- * reset clears exactly what was set and a theme change does not touch the viewport.
- */
+// Reset only the overrides this tab used.
 export function emulationPlan(
   previous: TabEmulationState | null,
   next: TabEmulationState | null,
@@ -192,7 +181,6 @@ function outcomeOf(receipt: AutomationReceipt): ScreenTabOutcome {
   return { kind: receipt.kind === "refused" ? "refused" : "unknown", reason: receipt.reason };
 }
 
-/** emulate op: check the request, let the port apply it, answer with the tab's emulation now. */
 export async function serveEmulateOp(input: {
   readonly port: AutomationPort;
   readonly id: string;

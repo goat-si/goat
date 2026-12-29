@@ -73,7 +73,6 @@ function statusOf(signal: OnboardingChecklistStepSignal): OnboardingChecklistSte
   return "pending";
 }
 
-/** Derives ordered, applicable Setup Checklist items and completion counts from live app signals. */
 export function deriveOnboardingChecklist(input: OnboardingChecklistInput): OnboardingChecklistState {
   const order = input.surface === "mobile" ? MOBILE_STEP_ORDER : WEB_STEP_ORDER;
   const items: OnboardingChecklistItem[] = [];
@@ -124,7 +123,6 @@ export function parseOnboardingChecklistPrefs(raw: string | null | undefined): O
   }
 }
 
-/** Serializes checklist visibility prefs cleanly. */
 export function serializeOnboardingChecklistPrefs(prefs: OnboardingChecklistPrefs): string {
   return JSON.stringify({
     dismissed: prefs.dismissed,

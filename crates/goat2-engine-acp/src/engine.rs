@@ -621,6 +621,8 @@ impl Shared {
 
 struct Shared {
     flavor: Arc<dyn AcpFlavor>,
+    /// [EngineSession::set_goat_turn] of the newest turn.
+    goat_turn: Mutex<Option<String>>,
     provider_instance_key: String,
     thread_id: ThreadId,
     provider_instance_id: goat2_contracts::ProviderInstanceId,

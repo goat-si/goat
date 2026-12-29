@@ -1,5 +1,3 @@
-// The instructions and client tools of a call on the OpenAI Realtime channel, and what a tool call becomes on screen.
-// It loads with that channel (liveVoiceByokEvents.ts).
 import type { LiveVoiceMode } from "@goat2/contracts-rs";
 import {
   extractRecentTurns,
@@ -36,10 +34,8 @@ export interface LiveVoiceByokToolDefinition {
   readonly parameters: Readonly<Record<string, unknown>>;
 }
 
-/**
- * The tools of the OpenAI route. hostBound: a v2 session, where the host takes a proposal only for the bound target
- * (in Bot Live the bot's own chat) and the instructions are the host's, so the tool carries that rule itself.
- */
+/** On v2 the host supplies instructions, so the tool itself must
+ * restrict proposals to the bound thread or bot’s own chat. */
 export function liveVoiceByokTools(mode: LiveVoiceMode, hostBound = false): readonly LiveVoiceByokToolDefinition[] {
   const commonRead: LiveVoiceByokToolDefinition = {
     type: "function",

@@ -1,12 +1,5 @@
-// A guest whose renderer process died (crash, out of memory, killed). Electron keeps the WebContents, its URL and its
-// history, so without this the tab went on claiming the page was loaded while every debugger command hung.
-// - Gone: the dead debugger session is dropped at once (ControlSession.rendererGone) and the tab shows a failed load
-//   with RENDERER_GONE_CODE; AutomationPorts.ts reads that as a new page surface, so agent refs from before the crash
-//   are stale.
-// - Alive again: any load starts a new renderer. The control session is restored once one runs, never while it is dead
-//   (its commands would not answer).
-// - Back: the tab stays failed until a load commits a document. One that was stopped, aborted or answered without a page
-//   (204) leaves a live but empty renderer, which must not read as the page that crashed (failureOf).
+// Electron retains WebContents after a crash, but its debugger hangs and agent references are stale.
+// Restore control on restart. Keep the failure until a document commits because a 204 leaves an empty renderer.
 import type { ControlSessions } from "./ControlSession.ts";
 import type { DesktopPreviewNavStatus, PreviewAutomationLoadError } from "./previewContracts.ts";
 import type { PreviewPort } from "./previewPort.ts";
@@ -26,15 +19,12 @@ export const createRendererCrashRecovery = (deps: {
   readonly port: PreviewPort;
   readonly store: TabStore;
   readonly control: Pick<ControlSessions, "rendererGone" | "rendererBack" | "restoreControlSession" | "ensureControlSession">;
-  /** The failure of a guest that may not be registered with a tab yet. */
   readonly onGone: (webContentsId: number, failure: PreviewAutomationLoadError) => void;
 }) => {
   const { port, store, control } = deps;
   const watched = new WeakSet<Electron.WebContents>();
-  /** The crash of each guest that has not loaded a document since. */
   const failures = new WeakMap<Electron.WebContents, PreviewAutomationLoadError>();
 
-  /** Watches a guest for the rest of its life. Repeating it is harmless. */
   const watch = (wc: Electron.WebContents): void => {
     if (watched.has(wc)) return;
     watched.add(wc);
@@ -45,7 +35,6 @@ export const createRendererCrashRecovery = (deps: {
       dead = false;
       control.rendererBack(webContentsId);
       const tabId = store.tabIdForWebContents(webContentsId);
-      // A popup or a guest without a tab yet gets its session as prepareWebview gave it one.
       if (tabId !== null) void control.restoreControlSession(tabId, wc);
       else void control.ensureControlSession(wc).catch(() => undefined);
     };
@@ -87,7 +76,6 @@ export const createRendererCrashRecovery = (deps: {
   };
   return {
     watch,
-    /** The crash a guest has not recovered from: what a finished load must keep showing unless it committed a document. */
     failureOf: (wc: Electron.WebContents): PreviewAutomationLoadError | undefined => failures.get(wc),
   };
 };

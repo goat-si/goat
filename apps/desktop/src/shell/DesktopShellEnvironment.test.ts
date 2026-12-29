@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
-  CACHED_LAUNCH_SHELL_GRACE_MS,
+  COLD_LAUNCH_SHELL_WAIT_MS,
   DesktopShellEnvironment,
   discoverWithRetries,
   installPosixEnvironment,
@@ -580,52 +580,60 @@ describe("a Finder launch gets the login shell's credentials and proxies (#5591,
     }
   });
 
-  it("a host start waits for the shell within a bound, and a key exported since the cache was written reaches it", async () => {
+  it("starts without login-shell stall on warm cache (while awaiting macOS session CA), bounds cold launches, and waits for owed credentials/proxies", async () => {
     const inherited = { PATH: "/usr/bin", SHELL: "/bin/zsh", HOME };
     const opts = options(answering({ PATH: "/shell/bin" }));
     await new DesktopShellEnvironment(inherited, opts).refresh({});
 
-    // The person added the key to ~/.zshrc after that launch; the shell answers before the grace ends.
-    const target: NodeJS.ProcessEnv = { ...inherited };
-    const environment = new DesktopShellEnvironment(inherited, { ...opts, run: answering({ PATH: "/shell/bin", ANTHROPIC_API_KEY: KEY }) });
-    assert.equal(environment.installCached(target), true);
-    assert.equal(environment.needsLiveAnswer, false);
-    const waits: number[] = [];
-    const discovery = environment.startDiscovery(target, { delays: [] });
-    await environment.hostStartReady(discovery.first, true, (ms) => {
-      waits.push(ms);
-      return new Promise<void>(() => undefined);
-    });
-    assert.deepEqual(waits, [CACHED_LAUNCH_SHELL_GRACE_MS]);
-    assert.equal(target.ANTHROPIC_API_KEY, KEY, "the host started without the key the shell exports");
-
-    // A shell that never answers holds a cached start only for the bound; the bound is longer when values are owed.
+    // Warm cache without owed live-only settings: waits only for fast session CA recovery, NEVER for the login shell.
+    let releaseCA!: (value: string) => void;
+    const caPromise = new Promise<string>((resolve) => (releaseCA = resolve));
     const never = new Promise<boolean>(() => undefined);
-    const bounded = async (owed: boolean) => {
-      const seen: number[] = [];
-      const written = options(answering(owed ? { PATH: "/shell/bin", HTTPS_PROXY: PROXY } : { PATH: "/shell/bin" }));
-      await new DesktopShellEnvironment(inherited, written).refresh({});
-      const { cacheFile } = written;
-      const launch = new DesktopShellEnvironment(inherited, { ...options(answering({})), cacheFile });
-      assert.equal(launch.installCached({ ...inherited }), true);
-      await launch.hostStartReady(never, true, async (ms) => {
-        seen.push(ms);
-      });
-      return seen;
-    };
-    assert.deepEqual(await bounded(false), [CACHED_LAUNCH_SHELL_GRACE_MS]);
-    assert.deepEqual(await bounded(true), [LIVE_ANSWER_WAIT_MS]);
-
-    // Without a cached answer the start waits for the first answer itself, as before.
-    let release!: (answered: boolean) => void;
-    const first = new Promise<boolean>((resolve) => (release = resolve));
-    let started = false;
-    const pending = new DesktopShellEnvironment(inherited, options(answering({}))).hostStartReady(first, false, async () => undefined).then(() => (started = true));
+    const cachedTarget: NodeJS.ProcessEnv = { ...inherited };
+    const warmLaunch = new DesktopShellEnvironment(inherited, {
+      ...opts,
+      run: async (command) => (command === "/bin/launchctl" ? caPromise : never.then(() => "")),
+    });
+    assert.equal(warmLaunch.installCached(cachedTarget), true);
+    assert.equal(warmLaunch.needsLiveAnswer, false);
+    assert.equal(cachedTarget.LC_CTYPE, "en_US.UTF-8", "macOS fallback locale applied immediately");
+    const warmDiscovery = warmLaunch.startDiscovery(cachedTarget, { delays: [] });
+    const warmWaits: number[] = [];
+    let warmResolved = false;
+    const warmReady = warmLaunch.hostStartReady(warmDiscovery.first, true, async (ms) => {
+      warmWaits.push(ms);
+    }).then(() => {
+      warmResolved = true;
+    });
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(started, false);
-    release(true);
-    await pending;
-    assert.equal(started, true);
+    assert.equal(warmResolved, false, "warm macOS spawn must await fast launchSessionCA");
+    releaseCA("/Library/Certificates/Corp.pem\n");
+    await warmReady;
+    assert.equal(warmResolved, true);
+    assert.equal(cachedTarget.NODE_EXTRA_CA_CERTS, "/Library/Certificates/Corp.pem");
+    assert.deepEqual(warmWaits, [], "cached launch without owed live-only env must not stall on login shell");
+
+    // Uncached cold launch: bounded by COLD_LAUNCH_SHELL_WAIT_MS instead of 10 s.
+    const coldTarget: NodeJS.ProcessEnv = { ...inherited };
+    const coldLaunch = new DesktopShellEnvironment(inherited, options(answering({ PATH: "/shell/bin" })));
+    assert.equal(coldLaunch.installCached(coldTarget), false);
+    const coldWaits: number[] = [];
+    await coldLaunch.hostStartReady(never, false, async (ms) => {
+      coldWaits.push(ms);
+    });
+    assert.deepEqual(coldWaits, [COLD_LAUNCH_SHELL_WAIT_MS]);
+
+    // Cache explicitly says the shell exported live-only credentials/proxies absent from launch env: waits up to LIVE_ANSWER_WAIT_MS.
+    const owedOpts = options(answering({ PATH: "/shell/bin", HTTPS_PROXY: PROXY }));
+    await new DesktopShellEnvironment(inherited, owedOpts).refresh({});
+    const owedLaunch = new DesktopShellEnvironment(inherited, { ...options(answering({})), cacheFile: owedOpts.cacheFile });
+    assert.equal(owedLaunch.installCached({ ...inherited }), true);
+    assert.equal(owedLaunch.needsLiveAnswer, true);
+    const owedWaits: number[] = [];
+    await owedLaunch.hostStartReady(never, true, async (ms) => {
+      owedWaits.push(ms);
+    });
+    assert.deepEqual(owedWaits, [LIVE_ANSWER_WAIT_MS]);
   });
 
   it("firstAnswer settles once the shell's proxy variables are in the target, and at once before discovery", async () => {

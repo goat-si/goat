@@ -1,5 +1,4 @@
-// The host's provider list and the provider port for the GOAT 2 provider screens. One port per host client
-// (hostProviderPort.ts); App creates it, installs it for the v1 seam and provides it here.
+// App shares one provider port per host client with the v1 adapter.
 import { createContext, useContext, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { HostProviderPort, PortProviderState } from "./hostProviderPort.ts";
 import type { ServerProviderEntry } from "./wire.ts";
@@ -57,11 +56,8 @@ function sameExceptCheckStamp(previous: ServerProviderEntry, next: ServerProvide
   return sameFrameValue(previousRest, nextRest) && sameFrameValue(previousProbeRest, nextProbeRest);
 }
 
-/**
- * The list to show for an incoming frame. Rows equal to the shown ones keep their objects, and a frame equal to the
- * shown list keeps the shown array, so memoized readers (the sidebar's provider map, model pickers) skip it.
- * "stamps": only probe.checkedAt moved, on at least one row.
- */
+/** Preserve unchanged row and array identities so memoized readers can skip equivalent frames.
+ * A stamps-only frame changes only probe.checkedAt. */
 export function reuseProviderEntries(
   shown: ServerProviderEntry[] | null,
   next: ServerProviderEntry[],
@@ -109,9 +105,7 @@ function storeForPort(port: HostProviderPort): PortStore {
       return;
     }
     const now = Date.now();
-    // A re-check moves every row's stamp although nothing shown changed; it re-rendered every provider reader
-    // (the whole app sits under this provider). Those land at most once per interval, never lost, and at once
-    // when this window asked for the refresh.
+    // Batch timestamp-only changes to avoid rerendering all readers. Explicit refreshes bypass the delay.
     if (change === "stamps" && refreshesRunning === 0 && snapshot?.refused == null && now - entriesShownAt < CHECK_STAMP_ONLY_INTERVAL_MS) {
       if (deferred) {
         deferred = { list, timer: deferred.timer };
@@ -186,7 +180,6 @@ function storeForPort(port: HostProviderPort): PortStore {
   return store;
 }
 
-/** `machine`: the other machine this port's providers belong to; none for this machine. */
 export function ProvidersProvider({ port, machine = null, children }: { port: HostProviderPort | null; machine?: MachineRef | null; children: ReactNode }) {
   const store = port ? storeForPort(port) : null;
   const held = useSyncExternalStore(store ? store.subscribe : emptySubscribe, store ? store.getSnapshot : emptySnapshot, emptySnapshot);
@@ -198,8 +191,7 @@ export function ProvidersProvider({ port, machine = null, children }: { port: Ho
   return <Ctx.Provider value={{ port, entries, refused, feed, machine }}>{children}</Ctx.Provider>;
 }
 
-/** The same providers context with another machine's provider list for one subtree (a page scoped to another
- * machine): its model pickers offer that machine's providers. */
+/** Override the model pickers' entries and machine for this subtree while retaining the current port. */
 export function ScopedProviderEntries({ entries, machine = null, children }: { readonly entries: ServerProviderEntry[] | null; readonly machine?: MachineRef | null; readonly children: ReactNode }) {
   const outer = useContext(Ctx);
   return <Ctx.Provider value={{ ...outer, entries, refused: null, machine }}>{children}</Ctx.Provider>;
@@ -218,7 +210,6 @@ export const useProvidersMachine = () => useContext(Ctx).machine;
 /** The port to this machine's provider list (null when not connected); one per page, so it can key a subscription. */
 export const useProviderPort = () => useContext(Ctx).port;
 
-/** True when the host advertises cross-provider context handoff (`providers.providerHandoff === true`). */
 export const useProviderHandoff = () => useContext(Ctx).feed?.providerHandoff === true;
 
 /** A provider command by v1 method name (hostProviderPort.toCommand); rejects with the host's sentence. */

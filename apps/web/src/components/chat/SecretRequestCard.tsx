@@ -117,7 +117,6 @@ const KIND_KEYS: Readonly<Record<"login" | "card" | "code" | "secret", WebTransl
 
 type CardKind = keyof typeof KIND_KEYS;
 
-/** A first name for the vault from the request's label. The person can change it before saving. */
 function suggestVaultName(label: string): string {
   const name = Array.from(label.trim().toUpperCase(), (char) => (isValidPendingKeyName(char) ? char : "_"))
     .join("")

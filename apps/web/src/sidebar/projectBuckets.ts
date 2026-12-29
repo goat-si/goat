@@ -5,7 +5,7 @@ import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models"
 import type { SidebarProjectGroupingMode, SidebarThreadSortOrder } from "@goat2/contracts/settings";
 import { cardFolderOf, folderPlacementOf, trimFolder } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { derivePhysicalProjectKeyFromPath, deriveProjectGroupingOverrideKey, type ProjectGroupingSettings } from "../logicalProject.ts";
+import { derivePhysicalProjectKeyFromPath, deriveProjectGroupingOverrideKey, type ProjectGroupingSettings } from "@goat2/client/runtime/state/projectGrouping";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 import {
@@ -115,10 +115,7 @@ export function projectBucketsOf({
       continue;
     }
     if (pinnedKeys.has(key) || thread.pinnedAt != null || card?.pinnedAt != null) continue;
-    // A thread on another machine shows under the project here it works in (remoteCardGroupOf), and a local
-    // project-less thread joins via workspace containment or confirmed repositoryKey (localCardGroupOf).
-    // A local card with `projectId` whose distinct linked worktree has an explicit `separate` override splits
-    // out into its own physical folder bucket instead of staying attached to the registered project bucket.
+    // A linked worktree explicitly marked separate gets its own folder even when the card has a registered project.
     const matchedGroupKey = (() => {
       if (card?.machine) return remoteCardGroupOf(card, projectGroups, grouping)?.projectKey;
       if (card?.projectId != null) {

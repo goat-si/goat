@@ -1,10 +1,4 @@
-//! Monotonic turn-ID barge-in cancellation state machine.
-//!
-//! Guarantees that once the user barges in (via explicit button, WS control frame,
-//! or `EnergyVad` `SpeechStart` while the assistant is speaking/thinking), the
-//! active turn ID advances monotonically, all in-flight producers watching the
-//! turn channel cancel immediately, and any delayed audio/text output tagged with
-//! `turn_id < active_turn_id` is dropped deterministically.
+//! Barge-in advances the turn ID. Producers watching the gate cancel and stale output is dropped.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +8,6 @@ use tokio::sync::watch;
 
 use crate::speech::VadEventKind;
 
-/// Outcome of a barge-in cancellation request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BargeInTransition {
     pub accepted: bool,
@@ -24,8 +17,6 @@ pub struct BargeInTransition {
     pub reason: String,
 }
 
-/// Thread-safe monotonic turn gate shared across HTTP handlers, WS audio/control
-/// loops, and streaming assistant output forwarders.
 pub struct MonotonicTurnGate {
     active_turn_id: AtomicU64,
     inner: Mutex<GateInner>,
@@ -66,14 +57,12 @@ impl MonotonicTurnGate {
         self.inner.lock().unwrap_or_else(|p| p.into_inner()).state
     }
 
-    /// Subscribes to monotonic turn-ID changes so in-flight TTS/LLM tasks abort
-    /// immediately when `*rx.borrow() > my_turn_id`.
+    /// Cancel in-flight TTS or model work when `*rx.borrow() > my_turn_id`.
     #[must_use]
     pub fn subscribe_turn(&self) -> watch::Receiver<u64> {
         self.turn_tx.subscribe()
     }
 
-    /// Advances to the next turn when starting a fresh user/assistant turn.
     pub fn begin_next_turn(&self, next_state: LiveVoiceSessionState) -> u64 {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let next = self
@@ -96,11 +85,7 @@ impl MonotonicTurnGate {
         true
     }
 
-    /// Triggers monotonic barge-in cancellation.
-    ///
-    /// If `expected_turn_id` is supplied and is strictly older than `active_turn_id`,
-    /// the request is idempotently ignored (`accepted = false`) so duplicate late
-    /// barge-in calls cannot double-cancel a newer turn.
+    /// Ignore older expected IDs so duplicate interruptions cannot cancel a newer turn.
     pub fn trigger_barge_in(
         &self,
         expected_turn_id: Option<u64>,
@@ -139,10 +124,7 @@ impl MonotonicTurnGate {
         turn_id >= self.active_turn_id.load(Ordering::SeqCst)
     }
 
-    /// Evaluates a host `EnergyVad` event for automatic voice barge-in.
-    ///
-    /// Only triggers when the assistant is currently `Speaking` or `Thinking`
-    /// and VAD detects `SpeechStart`.
+    /// VAD interrupts only on `SpeechStart` during `Speaking` or `Thinking`.
     pub fn evaluate_vad_barge_in(&self, event: VadEventKind) -> Option<BargeInTransition> {
         if event != VadEventKind::SpeechStart {
             return None;

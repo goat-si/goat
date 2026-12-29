@@ -1,11 +1,7 @@
-//! Layer 2 of the Dreaming 3-layer safety architecture: [`AntiWipeoutGuard`].
-//!
-//! Blocks destructive mass-deletion, empty-shell replacement, small-file truncation (even below
-//! the 4 KiB shrink-gate floor), `## History` truncation, and batch-wide aggregate wipeout across
-//! L1 (`USER.md`, `MEMORY.md`) and L2 topic pages — while accurately crediting every legitimate
-//! consolidation reduction (duplicate collapse, `## Current -> ## History` supersession, lossless
-//! topic synthesis, tombstoned forgets, proven archived L1 demotions, verified cross-file
-//! relocations, whole-family page splits, and one-time cleanup migration fragments).
+//! [`AntiWipeoutGuard`] detects destructive edits to L1 and topic pages, including small files,
+//! empty shells, History loss and batch-wide deletion. Credit duplicates, supersession,
+//! lossless synthesis, tombstones, verified demotions and relocations, family splits and
+//! recognized migration fragments.
 
 use std::collections::BTreeSet;
 
@@ -147,18 +143,15 @@ impl AntiWipeoutGuard {
             cleanup,
         );
 
-        // 1. Retiring/emptying a redundant page-family part (`<dir>/<stem>/part-<n>.md`) is
-        //    explicitly allowed so part-family compaction can retire emptied trailing parts.
-        //    Active main pages and L1 (`USER.md`, `MEMORY.md`) still forbid empty/heading-only
-        //    shell replacement whenever substantive lines would vanish unaccounted.
+        // Only redundant part pages may retire empty. Main and L1 pages still require
+        // accounting for lost content.
         let is_part_page = goat2_memory::parts::parse_member_path(path)
             .is_some_and(|m| matches!(m.member, goat2_memory::parts::FamilyMember::Part(_)));
         if is_part_page && stats.new_substantive_lines == 0 {
             return Ok(());
         }
 
-        // 2. Empty or heading/frontmatter-only shell replacement of a populated active page
-        //    (including wiping all active `## Current` bullets while leaving only `## History`).
+        // Leaving only History still counts as emptying the active page.
         if ((stats.base_substantive_lines > 0 && stats.new_substantive_lines == 0)
             || (stats.base_active_substantive_lines > 0 && stats.new_active_substantive_lines == 0))
             && stats.unaccounted_substantive_drops > 0
@@ -169,9 +162,8 @@ impl AntiWipeoutGuard {
             });
         }
 
-        // 3. Catastrophic unaccounted live-bullet wipeout: welcomes heavy legitimate compression
-        //    (e.g. 100 verbose one-offs -> 2-5 dense evergreen bullets), blocking only near-total
-        //    annihilation (>= 95% drop AND leaving fewer than 2 surviving live bullets!).
+        // Allow dense compaction unless loss reaches the configured threshold with fewer than
+        // two live bullets left.
         let is_l1 = matches!(path, "USER.md" | "MEMORY.md");
         if stats.unaccounted_bullet_drops > 0 {
             let max_loss_pct = if is_l1 {
@@ -193,7 +185,7 @@ impl AntiWipeoutGuard {
             }
         }
 
-        // 4. Catastrophic character truncation (> 95% on files >= 2,048 chars leaving < 120 chars).
+        // Guard against near-total truncation even on files without bullets.
         if stats.unaccounted_substantive_drops > 0
             && stats.base_chars >= self.config.min_chars_for_truncation_check
             && stats.new_chars < stats.base_chars
@@ -213,11 +205,8 @@ impl AntiWipeoutGuard {
         Ok(())
     }
 
-    /// Evaluates an entire batch of staged edits (with page families represented as merged units)
-    /// to catch distributed multi-file mass-deletion even if single files slip under per-file caps.
-    ///
-    /// Credits cross-file relocations across all non-L1 files in the batch so legitimate topic
-    /// reorganizations have zero net wipeout penalty.
+    /// Check merged families once to catch losses distributed across files. Credit relocations
+    /// between non-L1 files in the batch.
     pub fn check_batch(
         &self,
         deltas: &[AntiWipeoutFileDelta<'_>],
@@ -303,10 +292,8 @@ impl AntiWipeoutGuard {
             return Ok(());
         }
 
-        // Only treat batch-wide >95% shrink as catastrophic wipeout when surviving content across
-        // the touched existing files collapses below 2 evergreen bullets per file (or <120 chars
-        // per file), so heavy legitimate diet/compaction of bloated pages into dense evergreen
-        // bullets is welcomed.
+        // Require severe loss and a near-empty result averaging under two bullets or 120
+        // characters per existing file. Dense compaction alone is valid.
         let near_empty_chars = total_new_chars < existing_files_checked.saturating_mul(120);
         let near_empty_bullets = total_new_bullets < existing_files_checked.saturating_mul(2);
 

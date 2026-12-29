@@ -1,6 +1,3 @@
-// Workspace and terminal command core, shared by the Web host client and the phone runtime: workspace file commands,
-// the legacy worktree write guard, ref listing, thread search and lookup, terminal commands and chunked terminal input.
-// Everything goes through ports, so each platform keeps its own transport, thread resolution and terminal bookkeeping.
 import type {
   ClientFrame,
   CommandError,
@@ -17,32 +14,24 @@ import { dispatchCommand, type CommandDispatcher, type CommandWaitOptions, type 
 import { findThreadCard, threadKeyParts } from "./threadIdentity.ts";
 import type { CommandResult, FrameOf } from "./wire.ts";
 
-/** Which thread (and machine) a workspace file or terminal belongs to. */
 export type WorkspaceScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
 export type TerminalGridSize = { readonly cols: number; readonly rows: number };
-/** A command value the host must answer, or the host's command error. */
 export type CommandAnswer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: CommandError };
 
-/** Above the host's own limit for a repository read across the Windows and WSL bridge (CROSS_MOUNT_TOTAL, 50 s,
- * goat2-host-assets files/git_status.rs), so the host's answer arrives first. */
+// Exceeds host CROSS_MOUNT_TOTAL (50s) for Windows/WSL reads so the host's answer arrives first.
 const WORKSPACE_GIT_STATUS_TIMEOUT_MS = 60_000;
 
-/** How a platform tells whether a card is a worktree card from an older host, and the folder a current card works in. */
 export interface LegacyWorktreeRules {
   readonly isLegacy: (card: ThreadCard) => boolean;
   readonly effectiveCwd: (card: ThreadCard) => string | null;
 }
 
 export interface WorkspaceCommandPort extends CommandDispatcher {
-  /** The thread fields a workspace file command carries for this scope. */
   readonly workspaceScope: (scope?: WorkspaceScope) => ThreadFields;
-  /** The scope a terminal's commands carry: the caller's, the recorded one, or a watch's. */
   readonly resolveTerminalScope: (terminalId: string, scope?: WorkspaceScope) => ThreadFields;
   readonly recordTerminalScope: (terminalId: string, target: ThreadTarget) => void;
-  /** A closed terminal: drop its queued input and recorded scope. */
   readonly forgetTerminal: (terminalId: string, machine?: MachineRef) => void;
   readonly vcsTimeoutMs: () => number;
-  /** The platform's thread cards by store key. */
   readonly cards: () => Readonly<Record<string, ThreadCard>>;
   readonly legacyWorktree: LegacyWorktreeRules & { readonly reason: string };
 }
@@ -56,7 +45,6 @@ export interface WorkspaceCommands {
   readonly workspaceSearchEntries: (input: ProjectSearchEntriesInput, scope?: WorkspaceScope) => Promise<CommandResult>;
   readonly workspaceSearchContents: (input: ProjectSearchContentsInput, scope?: WorkspaceScope) => Promise<CommandResult>;
   readonly workspaceReadFile: (input: ReadFileInput) => Promise<CommandResult>;
-  /** Throws (synchronously) when a remote thread's machine is unknown. */
   readonly workspaceWriteFile: (input: WriteFileInput) => Promise<CommandResult>;
   readonly workspaceAssetUrl: (cwd: string, relativePath: string, scope?: WorkspaceScope) => Promise<CommandResult>;
   readonly terminalList: (threadId: string, scope?: WorkspaceScope) => Promise<CommandResult>;
@@ -68,10 +56,6 @@ export interface WorkspaceCommands {
   readonly terminalRestart: (terminalId: string, grid: TerminalGridSize, scope?: WorkspaceScope) => Promise<CommandResult>;
 }
 
-/**
- * Whether a write must wait for the thread's machine to update: the matched card is a legacy worktree card, or (no card,
- * no machine) the folder belongs to a legacy worktree card on this machine and to no current card.
- */
 export function legacyWorktreeWriteBlocked(
   cards: Readonly<Record<string, ThreadCard>>,
   input: { readonly threadId: string; readonly cwd: string; readonly machine?: MachineRef },
@@ -90,7 +74,6 @@ export function legacyWorktreeWriteBlocked(
   return legacy && !local.some((c) => !rules.isLegacy(c) && rules.effectiveCwd(c) === target);
 }
 
-/** The value a command must answer under key, or the host's error, or an internal error saying what was missing. */
 export function workspaceValueAnswer<K extends keyof CommandValue>(
   result: CommandResult,
   key: K,
@@ -101,10 +84,7 @@ export function workspaceValueAnswer<K extends keyof CommandValue>(
   return { ok: false, error: result.error ?? { code: "internal", reason: "internal", message: "The host answered " + missing + ".", retryable: false } };
 }
 
-/**
- * search_threads built from its named fields only: a caller's other keys (the palette's singular projectId) never ride
- * along to the host, which ignores what it does not know.
- */
+// Allowlist fields so unrelated caller keys (e.g. singular projectId) never leak onto the wire.
 export function searchThreadsBody(input: HostCommandInput<"search_threads">): HostCommandBody<"search_threads"> {
   const { query, projectIds, includeArchived, titlesOnly, kinds, excludeSideChats, limit, offset, hosts } = input;
   const { scope, threadId, since, until, roles, hitsPerThread, contextMessages } = input;
@@ -201,14 +181,11 @@ export function createWorkspaceCommands(port: WorkspaceCommandPort): WorkspaceCo
   };
 }
 
-/** Terminal input goes out in frames of at most this many UTF-16 units. */
 export const TERMINAL_INPUT_CHUNK_UNITS = 32 * 1024;
-/** Input queued for one terminal beyond this many UTF-16 units is refused. */
 export const TERMINAL_INPUT_MAX_QUEUED_UNITS = 16 * 1024 * 1024;
 const CHUNKS_PER_YIELD = 8;
 
 export type TerminalInputFrame = FrameOf<ClientFrame, "terminal_input">;
-/** One terminal's ordered input: later writes chain on tail; overflowed marks a queue dropped for overflow. */
 export interface TerminalInputQueue {
   tail: Promise<void>;
   pendingUnits: number;
@@ -217,11 +194,10 @@ export interface TerminalInputQueue {
 export interface TerminalInputPort {
   readonly queues: Map<string, TerminalInputQueue>;
   readonly send: (frame: TerminalInputFrame) => void;
-  /** Lets the platform's event loop run between batches of chunks. */
   readonly yieldToEventLoop: () => Promise<void>;
 }
 
-/** data cut into chunks of at most chunkUnits, never between the halves of a surrogate pair (UTF-8 keeps the character). */
+// Splits at chunkUnits without bisecting UTF-16 surrogate pairs.
 export function splitTerminalInput(data: string, chunkUnits: number): string[] {
   const chunks: string[] = [];
   for (let start = 0; start < data.length; ) {
@@ -233,10 +209,6 @@ export function splitTerminalInput(data: string, chunkUnits: number): string[] {
   return chunks;
 }
 
-/**
- * Sends terminal input in order: short input goes at once; long input goes in chunks behind any earlier write, letting
- * the event loop run every few chunks. A write whose queue was dropped stops (quietly when the queue overflowed).
- */
 export async function writeTerminalInput(port: TerminalInputPort, terminalId: string, data: string, scope: ThreadFields): Promise<void> {
   const queueKey = scope.machine ? `${scope.machine.nodeId}\u0000${terminalId}` : terminalId;
   const queued = port.queues.get(queueKey);

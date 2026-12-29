@@ -34,11 +34,7 @@ export function useChildSearchEscape(
   }, [dispatch, mode, open]);
 }
 
-/**
- * What the dialog's own Escape close means inside a child search: keep the
- * dialog open, and go back to the command view unless the key only ended a
- * composition. Anything else is a normal close.
- */
+/** Escape in a child search keeps the dialog open and returns to commands unless it only ends IME composition. */
 export function childSearchEscape(
   details: { readonly reason: string; readonly event: Event },
   open: boolean,

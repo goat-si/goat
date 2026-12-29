@@ -548,7 +548,7 @@ private fun AsideShareActiveThreadRow(shareActiveThreadMcp: Boolean) {
     val title = localizedSettingsText("Share active GOAT thread")
     val stateLabel = localizedSettingsText(if (shareActiveThreadMcp) "On" else "Off")
     val hint = localizedSettingsText(
-        "While an Aside turn runs, its goat2 MCP server acts as that GOAT thread. Anything else using the same browser or a full-access GOAT token can too.",
+        "While an Aside turn runs, its goat2 MCP server acts as that GOAT thread. Each turn has its own ID, so other conversations and programs cannot act as the thread.",
     )
     val desktopNote = localizedSettingsText("Change this in GOAT desktop Settings.")
 

@@ -37,7 +37,6 @@ export interface BotChatExportInput {
 
 export interface BotChatExport {
   readonly text: string;
-  /** Messages in the file, from the person and from bots. */
   readonly messages: number;
 }
 
@@ -47,7 +46,6 @@ const named = (key: "botChatTools.export.artifact" | "botChatTools.export.page" 
   webT(key, { name: oneLine(name ?? "") || webT("botChatTools.export.untitled") });
 const note = (text: string) => "> " + oneLine(text);
 
-/** The rows the bot chat shows for this log. */
 export function botChatExportRows({ threadId, lines, peerBotName }: Pick<BotChatExportInput, "threadId" | "lines" | "peerBotName">): MessagesTimelineRow[] {
   const projected = projectGoat2Lines(threadId, lines, undefined, undefined, true);
   const working = projected.activeRunId !== null;
@@ -133,7 +131,6 @@ export interface ChatExportFile extends BotChatExport {
   readonly save: () => void;
 }
 
-/** A chat's file with what the host's cards and bots say about it. */
 export function chatExportFile(state: HostState, chat: {
   readonly threadId: string;
   readonly machine: MachineRef | null;

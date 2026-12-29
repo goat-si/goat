@@ -247,7 +247,6 @@ export function useProactiveSettings(): ProactiveBotSettings | null {
   return useSyncExternalStore(store.subscribe, store.get);
 }
 
-/** The id of the Proactive card in Settings, the target of every Settings control. */
 export const PROACTIVE_SETTINGS_ANCHOR = "proactive-briefings";
 
 const UNDO_TOAST_MS = 10_000;

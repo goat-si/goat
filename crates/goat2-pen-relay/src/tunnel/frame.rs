@@ -1,10 +1,5 @@
-//! Tunnel frames: the client's frames as `onTunnelFrame` reads them (`tunnel.go:98-132`), the close codes a stream
-//! ends with on each side, the frames the relay writes toward the tunnel and toward the uplink, and the DATA frame the
-//! tunnel's queue builds (`offerTunnelFrame`, `offerTunnelFrameWith`, `outq.go:284-298`; the queue is P3-A's).
-//!
-//! A tunnel frame is the uplink's mux frame (`goat2_pen_proto::wire::MuxFrame`, Go's `wire.Frame`): `type(u8) ||
-//! sid(u32 LE) || payload`, with the client's own SID. [`decode`] keeps Go's `wire.DecodeFrame` rules and borrows the
-//! payload, so a DATA frame of up to a relay message is not copied before the room forwards it.
+//! Tunnel mux frames use `type(u8) || client_sid(u32 LE) || payload` (`tunnel.go:98-132`, `outq.go:284-298`).
+//! [`decode`] borrows DATA until forwarding.
 
 use goat2_pen_proto::wire::{FRAME_CLOSE, FRAME_DATA, FRAME_OPEN, HEADER_LEN, MuxFrame};
 

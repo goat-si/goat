@@ -1,11 +1,5 @@
-//! `serve` and `serveOn` (`relaycmd.go:438-623`): build what the relay core takes, run the public listener (plain,
-//! static TLS or ACME) and the admin listener, keep the meter state, reload the entitlement keys, and drain on
-//! shutdown.
-//!
-//! The relay core is P3-A's. It plugs in through [`RelayFactory`]: `serve` hands it a [`RelayParts`] (the
-//! settings, the hooks, the entitlement key store, the push service, the traffic log and the memory check) and the
-//! core answers a [`BuiltRelay`]: its [`RelayService`], the accept-time caps of `listen.go` ([`Admission`]) and,
-//! when it meters, its meter state.
+//! [`RelayFactory`] turns [`RelayParts`] into a [`BuiltRelay`] for the public and admin listeners
+//! (`relaycmd.go:438-623`). The server owns key reload, meter persistence and shutdown.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -52,8 +46,7 @@ pub enum TlsMode {
     Autocert { host: String, cache_dir: PathBuf },
 }
 
-/// Entitlement verification settings (`--entitlement-key`, `--entitlement-keys-file`, `--entitlement-issuer`,
-/// `--entitlement-audience`, `--entitlement-room`).
+/// Entitlement keys, issuer, audience and room from `relay serve` flags.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EntitlementOptions {
     /// The keys read at start (`parseEntitlementKeys`).
@@ -69,8 +62,7 @@ pub struct EntitlementOptions {
     pub room: String,
 }
 
-/// What the core's entitlement verifier is built from (Go's `EntitlementVerifier{Lookup, Issuer,
-/// ExpectedAudience, ExpectedRoom}`).
+/// Inputs for the core's entitlement verifier.
 #[derive(Clone, Debug)]
 pub struct EntitlementVerifierSettings {
     /// `Lookup`: the trusted key of a kid.
@@ -94,8 +86,7 @@ pub struct ServeOptions {
     pub read_timeout: Duration,
     /// Where operator lines go (stderr under `relay serve`).
     pub traffic_log: Option<LogSink>,
-    /// Optional fallible JSONL writer for traffic summaries (takes precedence over `traffic_log` for traffic records
-    /// so write errors propagate to `linesDropped` and summary retries).
+    /// Prefer this fallible JSONL sink over `traffic_log` to count drops and retry summaries.
     pub traffic_writer: Option<TrafficWriter>,
     /// `--meter-state`.
     pub meter_state: Option<PathBuf>,
@@ -170,9 +161,8 @@ pub struct RelayParts {
     pub memory: Arc<dyn MemoryPressure>,
 }
 
-/// The accept-time caps of `listen.go` (`Server.Listen`): every accepted connection of the public listener asks
-/// first, before any byte is read. `None` closes it at once; otherwise the returned guard holds its place in the
-/// caps until it is dropped, when the connection ends. The core also sets the fixed socket buffers here.
+/// Apply public caps and socket buffers before reading (`listen.go`). Close immediately on `None`. Hold the
+/// guard until disconnect.
 pub trait Admission: Send + Sync {
     fn admit(&self, stream: &TcpStream, remote: SocketAddr) -> Option<Box<dyn Send>>;
 }
@@ -193,13 +183,12 @@ pub struct BuiltWebhookListener {
     pub admission: Arc<dyn Admission>,
 }
 
-/// Builds the relay core (`relayserver.New` and the fields `serveOn` sets). P3-A implements it.
+/// Builds the relay core from settings and runtime handles (`relayserver.New`, `serveOn`).
 pub trait RelayFactory: Send + Sync {
     fn build(&self, parts: RelayParts) -> Result<BuiltRelay, Error>;
 }
 
-/// `net.Listen("tcp", addr)`: an empty host listens on every IPv4 and IPv6 address; a name listens on its first
-/// address. The error reads as Go's.
+/// Bind an empty host on all IPv4 and IPv6 addresses and a hostname on its first address.
 pub async fn listen(addr: &str) -> Result<TcpListener, Error> {
     let fail = |why: String| Error::Config(format!("listen tcp {addr}: {why}"));
     let (host, port) = split_host_port(addr).map_err(fail)?;
@@ -261,9 +250,8 @@ where
 
 type StopSignal = Shared<futures_util::future::BoxFuture<'static, ()>>;
 
-/// `serveOn`: runs the relay on `ln` until `shutdown` completes; `ready` gets the bound address just before the
-/// first accept. At shutdown the core is closed, the meter state saved a last time, and both listeners stop accepting
-/// and give requests in flight [`SHUTDOWN_GRACE`]. The final save's error is the result.
+/// Signal `ready` before accepting. On shutdown close the core, save the meter and drain both listeners within
+/// [`SHUTDOWN_GRACE`]. Propagate final save errors.
 pub async fn serve_on<S, R>(
     mut opts: ServeOptions,
     ln: TcpListener,
@@ -583,8 +571,7 @@ where
         tokio::time::timeout_at(grace, async { while tasks.join_next().await.is_some() {} })
             .await
             .is_ok();
-    // Past the grace period every connection still open is dropped: aborting an accept loop drops the connection
-    // tasks it owns.
+    // Aborting the accept loop drops its remaining connections.
     if !public_done {
         public.abort();
         let _ = public.await;
@@ -603,8 +590,7 @@ where
     }
 }
 
-/// Whether an accept error is one Go's `Serve` retries (a `Temporary` error: a connection that went away before it
-/// was accepted, or a lack of descriptors, buffers or memory) rather than one that ends serving.
+/// Retry aborted connections and temporary descriptor, buffer or memory exhaustion.
 fn temporary_accept_error(e: &std::io::Error) -> bool {
     use std::io::ErrorKind::*;
     if matches!(
@@ -620,11 +606,8 @@ fn temporary_accept_error(e: &std::io::Error) -> bool {
     )
 }
 
-/// Accepts until `stop` turns true, serving each connection on its own task; then waits for them (the caller
-/// bounds the wait, and aborting this task drops them). With `admission` (the public listener) each connection must
-/// be admitted first; one past a cap is closed at once, and an admitted one holds its place until its stream is
-/// dropped. Temporary accept errors are retried after a pause that grows to 1 s, as Go's `Serve` does; any other
-/// ends the loop with Go's `accept` error text.
+/// Admit public connections before serving and hold slots for the stream lifetime. Retry temporary errors with
+/// backoff up to one second. Stop accepting on `stop` and await connection tasks until the caller aborts.
 async fn accept_loop(
     ln: TcpListener,
     settings: ConnSettings,
@@ -680,8 +663,7 @@ async fn accept_loop(
     Ok(())
 }
 
-/// Go's `time.Duration.String` for the whole-millisecond durations the relay prints (`1m0s`, `2s`, `1h0m0s`,
-/// `250ms`).
+/// Go duration formatting for whole milliseconds.
 pub fn go_duration(d: Duration) -> String {
     let ms = d.as_millis();
     if ms == 0 {

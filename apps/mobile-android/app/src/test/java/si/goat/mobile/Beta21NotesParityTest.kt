@@ -7,7 +7,6 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
@@ -17,7 +16,6 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -78,6 +76,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.testsupport.findComposeRoots
 
 /**
  * Android Beta .21 lane A13: automatic note outbox flush (P1-23), inline note images (P2-91) and formatted live
@@ -693,18 +692,18 @@ class Beta21NotesParityTest {
                 frameTimeNanos += 16_000_000L
                 frameClock.sendFrame(frameTimeNanos)
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-                roots(controller.get().window.decorView).forEach { it.measureAndLayoutForTest() }
+                findComposeRoots(controller.get().window.decorView).forEach { it.measureAndLayoutForTest() }
             }
         }
 
-        fun nodes(): List<SemanticsNode> = roots(controller.get().window.decorView)
+        fun nodes(): List<SemanticsNode> = findComposeRoots(controller.get().window.decorView)
             .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
 
         fun editor(): SemanticsNode? = nodes().firstOrNull { it.config.getOrNull(SemanticsActions.SetText) != null }
 
         fun editorText(): String? = editor()?.config?.getOrNull(SemanticsProperties.EditableText)?.text
 
-        fun accessibilityProvider() = (roots(controller.get().window.decorView).first() as View).accessibilityNodeProvider
+        fun accessibilityProvider() = (findComposeRoots(controller.get().window.decorView).first() as View).accessibilityNodeProvider
 
         /** Taps the middle of one displayed character through real touch events. */
         fun tapEditorText(displayOffset: Int) {
@@ -713,7 +712,7 @@ class Beta21NotesParityTest {
             node.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
             val inset = 16f * controller.get().resources.displayMetrics.density
             val point = node.positionInRoot + layouts.single().getBoundingBox(displayOffset).center + Offset(inset, inset)
-            val view = roots(controller.get().window.decorView).first() as View
+            val view = findComposeRoots(controller.get().window.decorView).first() as View
             val downTime = SystemClock.uptimeMillis()
             for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
                 val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, point.x, point.y, 0)
@@ -726,7 +725,7 @@ class Beta21NotesParityTest {
         }
 
         fun click(label: String) {
-            val merged = roots(controller.get().window.decorView)
+            val merged = findComposeRoots(controller.get().window.decorView)
                 .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
             val node = merged.firstOrNull { node ->
                 node.config.getOrNull(SemanticsActions.OnClick) != null && (
@@ -736,12 +735,6 @@ class Beta21NotesParityTest {
             } ?: error("No clickable node '$label'")
             node.config[SemanticsActions.OnClick].action!!.invoke()
             pump()
-        }
-
-        private fun roots(view: View): List<ViewRootForTest> = when (view) {
-            is ViewRootForTest -> listOf(view)
-            is ViewGroup -> (0 until view.childCount).flatMap { roots(view.getChildAt(it)) }
-            else -> emptyList()
         }
     }
 

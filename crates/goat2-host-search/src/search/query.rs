@@ -60,20 +60,25 @@ impl SearchIndex {
         // rebuild emptying the index (one write transaction that also clears `complete`) is seen
         // either wholly or not at all.
         let snapshot = conn.unchecked_transaction()?;
-        let complete: Option<String> = snapshot
-            .query_row("SELECT value FROM meta WHERE key = 'complete'", [], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        let pair_complete: Option<String> = snapshot
-            .query_row(
-                "SELECT value FROM meta WHERE key = 'pairs_complete'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let index_complete =
-            complete.as_deref() == Some("1") && pair_complete.as_deref() == Some("1");
+        let (complete, pair_complete) = {
+            let mut complete = false;
+            let mut pair_complete = false;
+            let mut stmt = snapshot.prepare_cached(
+                "SELECT key, value FROM meta WHERE key IN ('complete', 'pairs_complete')",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let key: String = row.get(0)?;
+                let value: String = row.get(1)?;
+                match key.as_str() {
+                    "complete" => complete = value == "1",
+                    "pairs_complete" => pair_complete = value == "1",
+                    _ => {}
+                }
+            }
+            (complete, pair_complete)
+        };
+        let index_complete = complete && pair_complete;
         let progress = (!index_complete).then(|| self.backfill_progress());
         let conn = &*snapshot;
         let empty = SearchResults {

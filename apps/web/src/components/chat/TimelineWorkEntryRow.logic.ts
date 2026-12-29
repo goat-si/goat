@@ -215,9 +215,8 @@ export function workEntryIconName(workEntry: TimelineWorkEntry): WorkEntryIconNa
   return workToneIcon(workEntry.tone).iconName;
 }
 
-// Look past the visible label so long destinations and inline delimiters can close.
-// This is bounded lookahead, not document-wide Markdown parity: a closing delimiter
-// or reference definition beyond this prefix remains unresolved by the parser.
+// Look past the label for closing delimiters and long destinations. References or delimiters
+// beyond this bound stay unresolved.
 export const THOUGHT_PREVIEW_SOURCE_MAX_LENGTH = 8_192;
 export const THOUGHT_PREVIEW_MAX_LENGTH = 2_048;
 
@@ -303,7 +302,6 @@ export function thoughtPreviewPluginsFor(fallback: string): PluggableList {
   return plugins;
 }
 
-/** Phase 10: omit sub-5s work-log duration noise (`3ms`, `1s`, `4.9s`). */
 export const WORK_LOG_MIN_DURATION_MS = 5_000;
 
 function toEpochMs(value: unknown): number | null {
@@ -322,7 +320,6 @@ function toEpochMs(value: unknown): number | null {
   return null;
 }
 
-/** Format a work-log duration only when it is at least 5 seconds; otherwise omit noise. */
 export function formatWorkLogDuration(durationMs: number | null | undefined, locale?: WebLocale): string | null {
   if (durationMs === null || durationMs === undefined || !Number.isFinite(durationMs)) {
     return null;
@@ -331,7 +328,6 @@ export function formatWorkLogDuration(durationMs: number | null | undefined, loc
   return localizeDurationText(formatDuration(durationMs), locale);
 }
 
-/** Elapsed milliseconds of a completed work-log entry from its projected item timestamps. */
 export function workEntryDurationMs(workEntry: TimelineWorkEntry): number | null {
   if (workEntry.toolLifecycleStatus === "inProgress") return null;
   const item = workEntry.projectedItem?.item;
@@ -342,7 +338,6 @@ export function workEntryDurationMs(workEntry: TimelineWorkEntry): number | null
   return Math.max(0, completedAt - startedAt);
 }
 
-/** Elapsed milliseconds across a work group, using completed item bounds when available. */
 export function workGroupDurationMs(
   entries: ReadonlyArray<TimelineWorkEntry>,
 ): number | undefined {
@@ -361,7 +356,6 @@ export function workGroupDurationMs(
   return Math.max(0, maxEnd - minStart);
 }
 
-/** Resolve a work-log entry to one of the 6 canonical micro-glyph kinds (`INV-09`), or null if non-dedupable. */
 export function workEntryGlyphKind(workEntry: TimelineWorkEntry): WorkLogGlyphKind | null {
   if (workEntry.id.startsWith("session_cleared:")) return null;
   const item = workEntry.projectedItem?.item;
@@ -389,12 +383,8 @@ function workEntryHasCustomVisualIcon(
   return computerUseAppToolIcon(computerUse.app, observedApp) !== undefined;
 }
 
-/**
- * Phase 09 same-kind run deduplication (`INV-09`):
- * Returns the set of entry IDs whose leading glyph should collapse into a centered 3px mid-dot
- * because the immediately preceding row renders the exact same micro-glyph kind, neither row has
- * a custom icon/screenRun/error/warning/Needs-you state, and the predecessor is not expanded.
- */
+/** INV-09 replaces consecutive matching glyphs with 3px mid-dots. Custom icons, screen runs,
+ * warnings, failures and prompts break the run, as does expanding the preceding row. */
 export function computeDeduplicatedWorkEntryIds(
   entries: ReadonlyArray<TimelineWorkEntry>,
   decorations: ReadonlyMap<string, ToolRowDecoration>,

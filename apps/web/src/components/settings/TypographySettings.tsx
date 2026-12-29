@@ -324,9 +324,8 @@ export function TypographySection() {
     false,
     Schema.Boolean,
   );
-  // A deep link or history step must persist the flag too: the terminal reads it, so advanced
-  // rows without it would make terminal font edits do nothing. The rows follow the target
-  // directly so its row mounts in the first commit; the target clears once handled.
+  // Mount the search target on first commit before it clears. Persist the advanced flag too
+  // because the terminal ignores advanced font settings without it.
   const searchTargetId = useSettingsSearchTargetId();
   useEffect(() => {
     if (searchTargetId !== null) revealSettingsSearchTarget(searchTargetId);
@@ -485,8 +484,7 @@ function FontFamilySettingsRow({
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "Enter") flushDraft();
           if (event.key === "Escape" && draft !== value) {
-            // Discard uncommitted typing without closing the settings page,
-            // which is what an unhandled Escape does.
+            // Consume Escape so discarding the draft leaves Settings open.
             event.preventDefault();
             event.stopPropagation();
             cancelPendingCommit();

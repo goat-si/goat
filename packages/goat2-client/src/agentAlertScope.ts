@@ -14,7 +14,6 @@ export function agentAlertScopeOf(settings: Pick<HostNotificationSettings, "agen
   return settings?.agentScope === "owned_agents_only" ? "owned_only" : "all";
 }
 
-/** The settings with this scope, every other field as it was. */
 export function withAgentAlertScope(settings: HostNotificationSettings, scope: AgentAlertScope): HostNotificationSettings {
   return { ...settings, agentScope: scope === "owned_only" ? "owned_agents_only" : "all_agents" };
 }

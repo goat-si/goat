@@ -1,9 +1,5 @@
-//! Claude's `★ Insight ───` blocks as block quotes.
-//!
-//! A port of `packages/shared/src/markdownAssistantInsights.ts` and of the labelled form the phone shows
-//! (`apps/mobile/src/lib/markdownAssistantInsights.ts`). Blocks opened inside code, raw HTML, lists or quotes
-//! stay as written, and a rule inside code does not close a block. A block that has not ended yet is quoted to
-//! the end of the text, so a streaming message keeps its shape.
+//! Quote top-level `★ Insight` blocks outside code and raw HTML. A rule inside code cannot
+//! close the quote. Unfinished quotes extend to the end of the current stream.
 
 use crate::block::{Dialect, Kind};
 use crate::inline::source::{inline_texts, parse_source, scan};

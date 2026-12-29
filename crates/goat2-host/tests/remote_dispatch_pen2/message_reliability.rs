@@ -2,15 +2,13 @@ use super::*;
 
 fn send(s: &Setup, key: &str, mode: InputMode) -> ThreadSendArgs {
     ThreadSendArgs {
-        thread_id: s.lane_id.clone(),
-        host: s.remote.then(|| "peer-b".to_owned()),
-        text: format!("instruction {key}"),
         mode: Some(mode),
         client_request_id: Some(key.to_owned()),
-        wait_for_reply: None,
-        wait_timeout_ms: None,
-        reply_to: None,
-        attachments: None,
+        ..send_request(
+            s.lane_id.clone(),
+            s.remote.then_some("peer-b"),
+            format!("instruction {key}"),
+        )
     }
 }
 
@@ -181,7 +179,7 @@ async fn pending_origin_report_survives_worker_restart_and_preserves_correlation
     connect(&peer_a, &reopened);
     reopened.host.start(&settled).await.unwrap();
     unwrap_ok(peer_a.host.mcp().thread_send(&coord_caller, next).await);
-    let caller = wait_for_active_caller(&reopened.host, &reopened.fake, &lane_id).await;
+    let caller = reopened.active_caller(&lane_id).await;
     let mcp = reopened.host.mcp();
     let mut changed = report.clone();
     changed.summary = "different checkpoint".into();
@@ -206,15 +204,10 @@ async fn pending_origin_report_survives_worker_restart_and_preserves_correlation
 #[tokio::test]
 async fn a_remote_wait_replays_the_terminal_event_after_reconnect() {
     let s = Setup::new(true, "wait-reconnect").await;
-    let args = goat2_host::api::ThreadWaitArgs {
-        thread_id: s.lane_id.clone(),
+    let args = ThreadWaitArgs {
         host: Some("peer-b".into()),
         run_id: Some(s.lane_caller.run_id.clone()),
-        timeout_ms: Some(30000),
-        after_seq: None,
-        input_id: None,
-        return_reply: None,
-        until_delegated_work_settled: None,
+        ..wait_request(s.lane_id.clone(), 30000)
     };
     let mcp = s.peer_a.host.mcp();
     let wait = mcp.thread_wait(&s.coord_caller, args.clone());

@@ -3,7 +3,6 @@ import { splitSearchText } from "@goat2/client/runtime/shared/paletteSearchText"
 import type { SearchMatchHint } from "@goat2/client/runtime/shared/paletteRanking";
 import { useWebT } from "../i18n/index.ts";
 
-/** `text` with each range in semibold foreground. */
 function HighlightedSearchText(props: { text: string; ranges: ReadonlyArray<SearchRange> }) {
   if (props.ranges.length === 0) return props.text;
   return splitSearchText(props.text, props.ranges).map((part) =>
@@ -17,7 +16,6 @@ function HighlightedSearchText(props: { text: string; ranges: ReadonlyArray<Sear
   );
 }
 
-/** Why a row matched when its title does not show it: the field and its match. */
 export function SearchMatchHintLine(props: { hint: SearchMatchHint }) {
   return (
     <span className="truncate text-xs text-muted-foreground/85">

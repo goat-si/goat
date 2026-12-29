@@ -1,4 +1,3 @@
-// Reads the pages of a job into jobsStore.ts. Part of the chunk that jobsCode.ts loads.
 import { readCompleted, readJob } from "./jobRequests.ts";
 import { cardKeysOf, keepCards, keyOf, noAnswer, put, threadsOf, type JobsHost } from "./jobsStore.ts";
 
@@ -15,7 +14,6 @@ export async function readFirstPage(client: JobsHost, jobId: string): Promise<vo
   put(client, jobId, { detail, completed, next: paged ? before.next : detail.next, error: kept ? null : noAnswer(), again: !kept, missing: false });
 }
 
-/** The completed threads after the loaded ones. */
 export async function readNextPage(client: JobsHost, jobId: string, next: string): Promise<void> {
   const answer = await readCompleted(client, jobId, next);
   if (!answer.ok) return put(client, jobId, { error: answer.message });

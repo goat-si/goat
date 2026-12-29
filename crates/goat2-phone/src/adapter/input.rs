@@ -23,13 +23,9 @@ impl<'a> LiveInputOpts<'a> {
     }
 }
 
-/// RAII guard ensuring an in-flight multi-step `live_input` gesture never leaves a virtual
-/// contact held down if the future returns early or is cancelled mid-swipe.
-///
-/// On drop while armed, captures the live observation generation and snapshot ID at drop time,
-/// spawns a `TouchCancel` cleanup RPC tracked via [`PendingContactRelease`], and taints the
-/// session synchronously so recovery (`clear_taint`) serializes behind confirmed release and a
-/// strictly post-release observation.
+/// Dropping an armed gesture records its generation and snapshot, taints synchronously and tracks
+/// TouchCancel via [`PendingContactRelease`]. Recovery requires confirmed release and a subsequent
+/// observation.
 struct TouchCancelGuard {
     armed: bool,
     device_id: String,
@@ -206,8 +202,7 @@ impl Goat2PhoneAdapter {
         expected_peer: Option<UdsPeerIdentity>,
         use_sidecar: bool,
     ) {
-        // Install pending-release taint synchronously BEFORE awaiting TouchCancel so no
-        // concurrent caller can enter an input path while contact release is in flight.
+        // Block concurrent input before awaiting TouchCancel.
         let (tx, rx) = tokio::sync::watch::channel::<Option<Result<u64, ()>>>(None);
         let taint_id = self.mark_adapter_tainted_with_release(
             device_id,
@@ -259,8 +254,7 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Executes a swipe with explicit 60Hz `sleep_until` kinematics (`SwipeMotion::Flick`
-    /// or `SwipeMotion::Place`) and [`DigitizerEdge`] origin hints.
+    /// Pace Flick or Place at 60 Hz with `sleep_until` and [`DigitizerEdge`] hints.
     pub async fn swipe_with_options(
         &self,
         target: impl Into<CommandTarget>,
@@ -330,9 +324,7 @@ impl Goat2PhoneAdapter {
             };
 
             if use_sidecar && sidecar_caps.atomic_swipe_motion_edge {
-                // act_with_locked screens the trajectory after its foreground probe refreshed the
-                // secure boxes; screening the cache here first would refuse on boxes the probe has
-                // not had a chance to clear.
+                // Let act_with_locked refresh secure boxes before trajectory checks.
                 return self
                     .act_with_locked(
                         target,
@@ -653,9 +645,8 @@ impl Goat2PhoneAdapter {
             };
         }
 
-        // Sidecar swipes are screened inside act_with_locked after the foreground probe refreshed
-        // the secure boxes (or against the caller's observation on the fast path); screening the
-        // cache here first would refuse on boxes that probe is about to clear.
+        // Screen in act_with_locked after refreshing secure boxes, or against the caller's
+        // observation on the fast path. A stale box here could block a safe swipe.
         if !use_sidecar
             && let Some(refusal) = self.check_cached_swipe_security(&target.device_id, &request)
         {

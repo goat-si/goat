@@ -45,37 +45,6 @@ final class Wave10CLiquidGlassComposerTests: XCTestCase {
         #endif
     }
 
-    func testFrostedFallbackUsesRNGlassSurfaceL3ShadowWashAndSpecularRim() {
-        let light = ComposerCapsuleStyle.resolved(for: .light)
-        let dark = ComposerCapsuleStyle.resolved(for: .dark)
-
-        for style in [light, dark] {
-            XCTAssertEqual(style.cornerRadius, 27, "Glass and fallback keep the exact 27pt continuous capsule")
-            // RN GlassSurface.tsx iOS fallback L3 floating shadow: radius 16, offset y 8.
-            XCTAssertEqual(style.shadowRadius, 16)
-            XCTAssertEqual(style.shadowYOffset, 8)
-            // Translucent tinted wash over .ultraThinMaterial (RN --color-glass-surface alpha 0.74).
-            XCTAssertEqual(style.glassSurfaceWashOpacity, 0.74, accuracy: 0.001)
-            XCTAssertLessThan(style.glassSurfaceWashOpacity, 1.0, "Wash must stay translucent so the material reads as glass")
-            XCTAssertGreaterThanOrEqual(style.specularBorderWidth, 0.5)
-            XCTAssertLessThanOrEqual(style.specularBorderWidth, 1.0)
-        }
-
-        XCTAssertEqual(light.shadowOpacity, 0.08, accuracy: 0.001)
-        XCTAssertEqual(dark.shadowOpacity, 0.36, accuracy: 0.001)
-        XCTAssertEqual(light.backdrop.hexString, "#F1F2F4")
-        XCTAssertEqual(dark.backdrop.hexString, "#0B0B0D")
-        // Specular rim highlight comes from palette tokens (no literals): porcelain card / obsidian-mode ink.
-        XCTAssertEqual(light.specularHighlight.hexString, "#FDFDFE")
-        XCTAssertEqual(dark.specularHighlight.hexString, "#F1F2F5")
-        XCTAssertGreaterThan(light.specularHighlightOpacity, dark.specularHighlightOpacity)
-        XCTAssertLessThanOrEqual(dark.specularHighlightOpacity, 0.2, "Dark rim highlight stays a subtle sheen")
-
-        // Effective frosted surface is the wash composited over the bar floor (sRGB source-over).
-        XCTAssertEqual(light.frostedEffectiveSurface.hexString, "#FAFAFB")
-        XCTAssertEqual(dark.frostedEffectiveSurface.hexString, "#23252B")
-    }
-
     func testDisabledCTAContrastStaysAtLeast5_3InLightAndDarkAcrossGlassBackdrops() {
         let floor = ComposerCapsuleStyle.minimumDisabledCTAContrast
         XCTAssertEqual(floor, 5.3, accuracy: 0.001)

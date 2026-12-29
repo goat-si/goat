@@ -278,6 +278,9 @@ internal class LiveGoatCoreClientRpc(
         return awaited
     }
 
+    /** Whether somebody waits for an answer of this computer, for example for the files it restores. */
+    fun isWaiting(environmentId: String): Boolean = synchronized(lock) { pendingRpcs.values.any { it is PendingWaiter.Single && it.environmentId == environmentId } }
+
     fun failPendingRpcsForEnvironment(environmentId: String, message: String, isHostGone: Boolean = true) {
         if (isHostGone) clearHostGateFlags(environmentId)
         val (matching, cancelledIds) = synchronized(lock) {

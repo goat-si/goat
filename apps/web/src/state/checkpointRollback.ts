@@ -1,5 +1,3 @@
-// GOAT 2 seam: Checkpoint rollback state, diff-panel revision epoch, thread turn-checkpoint
-// discovery, durable Undo hydration, fresh restoreSafety checks, and revert_checkpoint / undo RPC orchestration.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { visibleTimeout } from "../lib/visibleInterval.ts";
@@ -38,7 +36,6 @@ export type {
   ThreadRevertedState,
 };
 
-/** Extracts optional external-edit restore safety metadata from a host `DiffList` response. */
 export function readDiffListRestoreSafety(
   list: DiffList | null | undefined,
 ): CheckpointRestoreSafety | null {
@@ -48,7 +45,6 @@ export function readDiffListRestoreSafety(
   return list.restoreSafety;
 }
 
-/** Extracts optional durable undo availability from a host `DiffList` response. */
 export function readDiffListHasUndo(list: DiffList | null | undefined): boolean | undefined {
   if (!list) return undefined;
   return typeof list.hasUndo === "boolean" ? list.hasUndo : undefined;
@@ -61,7 +57,6 @@ export interface ThreadUndoState {
   readonly durable?: boolean;
   /** Snapshot of the thread card's run marker at rollback time; any newer turn expires this undo. */
   readonly runMarker: string;
-  /** Completed run count at rollback time when known by the caller. */
   readonly completedRunCount?: number;
   /** checkpoint_restore record (part 2-02 §3.2): the strip's Undo and Redo send it as checkpoint_redo's redoId. */
   readonly redoId?: string;
@@ -69,10 +64,7 @@ export interface ThreadUndoState {
   readonly redoPhase?: "restored" | "undone";
 }
 
-/**
- * Computes a stable run-progress marker from a thread card so rollback Undo expires the moment a
- * new turn starts or finishes.
- */
+/** Undo expires when a new turn starts or finishes. */
 export function currentThreadUndoMarker(
   card: {
     readonly activeRunId?: string | null;
@@ -119,13 +111,11 @@ export interface ThreadCheckpointsCache {
 interface CheckpointRollbackStoreState {
   /** Monotonic per-thread counter bumped on rollback or undo so DiffPanel refreshes immediately. */
   readonly diffEpochByThread: Readonly<Record<string, number>>;
-  /** True while a revert_checkpoint (or undo) command is in flight for a thread. */
   readonly revertingByThread: Readonly<Record<string, boolean>>;
   /** Available pre-revert safety snapshot per thread for the inline Undo strip above the composer. */
   readonly undoByThread: Readonly<Record<string, ThreadUndoState>>;
   /** Threads whose durable Undo strip was explicitly dismissed during this session. */
   readonly dismissedUndoByThread: Readonly<Record<string, boolean>>;
-  /** Latest host vcs_diff turn checkpoints per thread (for accurate turn-number mapping). */
   readonly checkpointsByThread: Readonly<Record<string, ThreadCheckpointsCache>>;
   /** Checkpoint-reverted turn epochs per thread (independent of Undo banner dismissal). */
   readonly revertedByThread: Readonly<Record<string, ThreadRevertedState>>;
@@ -161,20 +151,17 @@ export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((
   bumpDiffEpoch: (threadId) =>
     set((state) => ({ diffEpochByThread: withNextEpoch(state.diffEpochByThread, threadId) })),
   setReverting: (threadId, reverting) =>
-    set((state) => ({
-      revertingByThread: {
-        ...state.revertingByThread,
-        [threadId]: reverting,
-      },
-    })),
+    set((state) => {
+      if (state.revertingByThread[threadId] === reverting) return state;
+      return {
+        revertingByThread: withNewestThread(state.revertingByThread, threadId, reverting),
+      };
+    }),
   setUndoAvailable: (threadId, undo) =>
     set((state) => {
       const { [threadId]: _undismissed, ...restDismissed } = state.dismissedUndoByThread;
       return {
-        undoByThread: {
-          ...state.undoByThread,
-          [threadId]: undo,
-        },
+        undoByThread: withNewestThread(state.undoByThread, threadId, undo),
         dismissedUndoByThread: restDismissed,
       };
     }),
@@ -332,10 +319,7 @@ export interface ResolvedCheckpointItemRollbackTarget {
   readonly filesSummary: CheckpointItemFilesSummary | null;
 }
 
-/**
- * Resolves a checkpoint timeline item to its host turn number using only authoritative
- * host checkpoint records or turn diff summaries. Never guesses from `item.ordinal`.
- */
+/** Only host checkpoints and turn diff summaries establish turn numbers. Never infer them from item.ordinal. */
 export function resolveCheckpointItemRollbackTarget(
   input: ResolveCheckpointItemRollbackTargetInput,
 ): ResolvedCheckpointItemRollbackTarget {
@@ -404,10 +388,7 @@ export interface ExecuteCheckpointRollbackOutcome {
   readonly errorMessage?: string;
 }
 
-/**
- * Sends `revert_checkpoint` cleanly (never emitting null/undefined optional keys under deny_unknown_fields),
- * bumps the thread's DiffPanel revision epoch on success, and updates the inline Undo strip state.
- */
+/** Omit absent optional fields from revert_checkpoint to satisfy the host's strict decoder. */
 export async function executeCheckpointRollback(
   input: ExecuteCheckpointRollbackInput,
 ): Promise<ExecuteCheckpointRollbackOutcome> {
@@ -484,8 +465,7 @@ export async function executeCheckpointRollback(
     const undoAvailable = revert?.undoAvailable ?? (!undo && restoredFiles);
 
     store.bumpDiffEpoch(threadId);
-    // backlog P1.md:318: a host with checkpointRevertMarkers keeps which turns are reverted (and takes
-    // them back on Undo) itself; this browser then records nothing, and an older record is not read.
+    // Hosts with checkpointRevertMarkers own the markers across Undo. Ignore any older browser record.
     const hostMarks = client.checkpointRevertMarkers?.() === true;
 
     if (undo) {
@@ -561,12 +541,8 @@ export async function executeCheckpointRollback(
 
 const EMPTY_TURNS: ReadonlyArray<TurnCheckpoint> = [];
 
-/**
- * The host read this thread's checkpoint index: an `unavailable` turn list that still carries it (its turns, or
- * durable Undo, which the host reports on every read past the repository check) says only that the asked turn has
- * no checkpoint; the earlier turns stay usable. Without them (the thread's folder could not be resolved) the list
- * did not load.
- */
+// Even an unavailable turn can return the index. Earlier checkpoints or a hasUndo
+// flag (including false) show the host reached the index after its repository check.
 function diffListAnswered(list: DiffList): boolean {
   return Array.isArray(list.turns) && (list.turns.length > 0 || readDiffListHasUndo(list) !== undefined);
 }
@@ -633,11 +609,7 @@ function applyDiffListCheckpoints(
   return restoreSafety;
 }
 
-/**
- * Fetches a fresh host `vcs_diff` turn checkpoint list (including up-to-date `restoreSafety` and `hasUndo`)
- * and updates `checkpointsByThread[threadId]`. Used when opening `CheckpointRollbackDialog` so external
- * edits made after the last turn ended are never missed.
- */
+/** Refresh restoreSafety and hasUndo when the dialog opens to catch edits since the last turn. */
 export async function refreshThreadCheckpoints(input: {
   readonly client: HostClient;
   readonly threadId: string;
@@ -661,7 +633,6 @@ export async function refreshThreadCheckpoints(input: {
   return applyDiffListCheckpoints(client, threadId, list, completedRunCount);
 }
 
-/** Structured reason category for a failed checkpoint read (#5532). */
 export type CheckpointLoadErrorReason =
   | "remote_unreachable"
   | "run_in_progress"
@@ -672,7 +643,6 @@ export type CheckpointLoadErrorReason =
   | "busy"
   | "unknown";
 
-/** Classify a host/RPC checkpoint load failure message into a specific user-facing reason (#5532). */
 export function classifyCheckpointLoadError(
   error: string | null,
   context?: { readonly running?: boolean; readonly diskCritical?: boolean },
@@ -733,7 +703,6 @@ export function classifyCheckpointLoadError(
   return "unknown";
 }
 
-/** Translation key for a classified checkpoint load failure reason, or null for unknown. */
 export function checkpointLoadErrorReasonKey(reason: CheckpointLoadErrorReason): WebTranslationKey | null {
   switch (reason) {
     case "remote_unreachable": return "rollback.checkpoints.reason.remoteUnreachable";
@@ -753,7 +722,6 @@ function isSuppressedRunningCheckpointError(error: string): boolean {
   return reason === "run_in_progress" || reason === "busy";
 }
 
-/** Localized banner copy and reason tag for a failed checkpoint read (#5532). */
 export function checkpointLoadErrorBanner(
   error: string | null,
   running: boolean,
@@ -809,12 +777,7 @@ export function useCheckpointRetry(threadId: string, loaded: boolean, error: str
   };
 }
 
-/**
- * Fetches and caches the thread's host `vcs_diff` turn checkpoints whenever a run finishes or a rollback completes,
- * hydrating durable Undo availability (`hasUndo`) and external-edit safety (`restoreSafety`) across reloads.
- */
-// backlog P1.md:318: the window coming back (focus, or the tab becoming visible) is when a person looks at a
-// thread another client may have reverted or undone meanwhile; the turn list is read again then.
+// Refresh on focus or visibility changes because another client may have reverted or undone a turn.
 let windowReturns = 0;
 const windowReturnListeners = new Set<() => void>();
 function onWindowReturn(): void {
@@ -838,12 +801,9 @@ function subscribeWindowReturns(listener: () => void): () => void {
   };
 }
 const noConnection = () => () => {};
-/**
- * A checkpoint list read the host refused as busy (its own 4 reads, or the owning machine's 4 peer reads for a remote
- * thread, are taken) is asked again after these waits, past the host client's own quick retries (about 2 s per read,
- * packages/goat2-client/src/vcsReadGate.ts), before the timeline says "Checkpoints didn't load". About 26 s in all; the
- * controls read as checking meanwhile.
- */
+// When all four local or peer read slots are busy, retry after the client's quick
+// retries (vcsReadGate.ts, about 2 s per read). Keep showing "checking" for the
+// bounded retry window of about 26 s.
 export const CHECKPOINT_BUSY_RETRY_DELAYS_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
 export function useThreadCheckpoints(input: {
   readonly client: HostClient | null;
@@ -868,7 +828,10 @@ export function useThreadCheckpoints(input: {
   const lastRunning = useRef(running);
   const cached = useCheckpointRollbackStore((state) => state.checkpointsByThread[threadId]);
   // Read again on reconnect and when the window comes back, without showing the list as loading then.
-  const connectionOpen = useSyncExternalStore(client?.subscribe ?? noConnection, () => client?.getSnapshot().connection === "open");
+  const connectionOpen = useSyncExternalStore(
+    client ? (typeof client.subscribeConnection === "function" ? client.subscribeConnection : client.subscribe) : noConnection,
+    () => client?.getSnapshot().connection === "open",
+  );
   const windowReturn = useSyncExternalStore(subscribeWindowReturns, () => windowReturns, () => 0);
   const loadKey = useRef<string | null>(null);
 

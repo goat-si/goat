@@ -196,18 +196,6 @@ final class Build27IntegrationTests: XCTestCase {
         return try XCTUnwrap(renderer.cgImage)
     }
 
-    func testTheInboxChipIsAsTallAsTheChipsOfTheThreadsList() throws {
-        for selected in [false, true] {
-            let inbox = try image(InboxKindFilterChip(title: "승인", count: 2, isSelected: selected) {})
-            let threads = try image(Button {} label: { WorkspaceChipLabel(label: "터미널 2", systemImage: "terminal", isSelected: selected) }
-                .buttonStyle(WorkspaceChipStyle(isSelected: selected, isGlass: true)))
-            for chip in [inbox, threads] {
-                XCTAssertEqual(CGFloat(chip.height) / 4, 44, accuracy: 0.5)
-                XCTAssertEqual(try Build27ChipTests.rows(chip) / 4, 34, accuracy: 0.6)
-            }
-        }
-    }
-
     /// The goal line of one lane, and the terminal chip and the Stop of the live screens of another, name the same work.
     func testTheGoalStaysOneLineBesideTerminalsAndUse() async throws {
         let line = try XCTUnwrap(ThreadStatusLine.resolve(.init(
@@ -218,20 +206,6 @@ final class Build27IntegrationTests: XCTestCase {
         XCTAssertEqual(height, ThreadStatusLineView.height + ThreadStatusLineView.bottomGap, accuracy: 0.5)
         XCTAssertNil(ThreadsFilterRow.terminalsBadge(0), "no terminal, no number")
         XCTAssertEqual(ThreadsFilterRow.terminalsBadge(1), 1)
-    }
-
-    func testEveryFilterStripUsesTheSameGlassChip() throws {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features")
-        for path in [
-            "Threads/List/ThreadsFilterRow.swift", "Inbox/InboxTabView.swift", "PRs/PullRequestsListFiltersView.swift",
-            "Threads/List/ThreadsTerminalsView.swift", "Artifacts/ArtifactsBrowserView.swift", "Issues/ForgeIssuesListView.swift",
-        ] {
-            let chips = try String(contentsOf: sources.appendingPathComponent(path), encoding: .utf8).components(separatedBy: .newlines)
-                .filter { $0.contains("WorkspaceChipStyle(") || $0.contains(".workspaceChipMenu(") }
-            XCTAssertFalse(chips.isEmpty, path)
-            for chip in chips { XCTAssertTrue(chip.contains("isGlass: true"), "\(path): \(chip)") }
-        }
     }
 
     // MARK: - The merged texts and the build

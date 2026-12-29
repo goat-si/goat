@@ -24,11 +24,8 @@ export function withArrivedKeys(
   return arrived.length === 0 ? order : [...(order ?? []), ...arrived];
 }
 
-/**
- * Keeps the order a list had when it opened, so a row that a pin moves does not slide out
- * from under the pointer or the keyboard highlight. Rows that load later join at the end and
- * then hold their place too. The new order shows on the next open.
- */
+/** Freeze row positions until the next open so pinning cannot move a target
+ * under the pointer or keyboard highlight. Append late arrivals. */
 export function useOrderWhileOpen<T>(
   items: ReadonlyArray<T>,
   key: (item: T) => string,

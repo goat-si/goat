@@ -107,10 +107,8 @@ impl ForgeHost {
         self.discovery_invalidated.receiver_count()
     }
 
-    /// Read local branch identity without contacting a forge. An answer git gave while the
-    /// repository's fingerprint (revision_probe.rs) was the same before and after is reused without
-    /// running git while that fingerprint stays the same. No git starts in a folder that did not answer the
-    /// fingerprint's check: it would hang there too.
+    /// Read local HEAD and upstream. Reuse only stable fingerprints matching before and after
+    /// Git. Skip unresponsive folders where Git could hang too.
     pub async fn discovery_revision(&self, cwd: &Path) -> Option<(String, Option<String>)> {
         let fingerprint = Self::revision_fingerprint(cwd).await.ok()?;
         if let Some(fingerprint) = &fingerprint
@@ -179,11 +177,8 @@ impl ForgeHost {
         goat2_engine_api::fs_gate::probe(cwd, move || revision_probe::fingerprint(&folder)).await
     }
 
-    /// Bounded TTL-cached, single-flight wrapper around `self.pr_driver.find_open_prs(cwd, branch)`.
-    /// Concurrent callers for the same `(canonical_cwd, branch)` share one `gh pr list` invocation;
-    /// successful empty and non-empty answers are cached for `DISCOVERY_CACHE_TTL` unless
-    /// invalidated (push, branch change, explicit refresh), while errors are never cached so
-    /// transient failures can retry.
+    /// Share one lookup per canonical cwd and branch. Cache successes including empty lists for
+    /// `DISCOVERY_CACHE_TTL` or until push, branch change or explicit refresh. Retry errors.
     pub(super) async fn discover_open_prs_cached(
         &self,
         cwd: &Path,

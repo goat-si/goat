@@ -5,9 +5,6 @@ import SwiftUI
 
 public struct ProjectOverviewView: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @Bindable public var viewModel: ProjectsManagerViewModel
     public var groupID: String?
@@ -47,7 +44,7 @@ public struct ProjectOverviewView: View {
                     chooseProject
                 }
             }
-            .addProjectScreen(localized("Project overview"), palette: palette)
+            .addProjectScreen(locale.sourceText("Project overview"), palette: palette)
             .alert(alertTitle, isPresented: alertPresented) {
                 alertActions
             } message: {
@@ -62,7 +59,7 @@ public struct ProjectOverviewView: View {
     // RN: SettingsProjectOverviewRouteScreen.tsx:107-116.
     private var chooseProject: some View {
         Section {
-            Text(localized("Choose a project with the filter above to manage its name, checkouts and removal."))
+            Text(locale.sourceText("Choose a project with the filter above to manage its name, checkouts and removal."))
                 .font(.body)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -70,7 +67,7 @@ public struct ProjectOverviewView: View {
 
     private var missingCheckout: some View {
         Section {
-            Text(localized("This project has no checkout on the selected connected environments. Change the filter above."))
+            Text(locale.sourceText("This project has no checkout on the selected connected environments. Change the filter above."))
                 .font(.body)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -92,7 +89,7 @@ public struct ProjectOverviewView: View {
                 Text(group.displayName)
                     .font(.title3)
                     .foregroundStyle(palette.foreground.color)
-                Text(group.members.count == 1 ? localized("1 checkout") : localized("\(group.members.count) checkouts"))
+                Text(group.members.count == 1 ? locale.sourceText("1 checkout") : locale.sourceText("\(group.members.count) checkouts"))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
@@ -106,21 +103,21 @@ public struct ProjectOverviewView: View {
     private func projectSection(_ group: ManagedProjectGroup) -> some View {
         let trimmed = (draftName ?? group.displayName).trimmingCharacters(in: .whitespacesAndNewlines)
         let canSave = !saving && !trimmed.isEmpty && trimmed != group.displayName
-        return Section(localized("Project")) {
-            Text(localized("Name"))
+        return Section(locale.sourceText("Project")) {
+            Text(locale.sourceText("Name"))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
             HStack(spacing: 12) {
-                TextField(localized("Project name"), text: nameBinding(group))
+                TextField(locale.sourceText("Project name"), text: nameBinding(group))
                     .font(.body)
                     .foregroundStyle(palette.foreground.color)
-                    .accessibilityLabel(localized("Project name"))
+                    .accessibilityLabel(locale.sourceText("Project name"))
                     .submitLabel(.done)
                     .disabled(saving)
                     .onSubmit { save(group) }
                 if canSave {
-                    GoatSecondaryButton(localized("Save")) { save(group) }
-                        .accessibilityHint(localized("Save project name"))
+                    GoatSecondaryButton(locale.sourceText("Save")) { save(group) }
+                        .accessibilityHint(locale.sourceText("Save project name"))
                 }
             }
             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
@@ -130,11 +127,11 @@ public struct ProjectOverviewView: View {
     // RN: SettingsProjectOverviewRouteScreen.tsx:373-397.
     private func organizeSection(_ group: ManagedProjectGroup) -> some View {
         let locked = group.isOrganizeOffline || !group.canOperate
-        return Section(localized("Organize")) {
+        return Section(locale.sourceText("Organize")) {
             Toggle(isOn: pinBinding(group)) {
                 Label {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(localized("Pin")).font(.body)
+                        Text(locale.sourceText("Pin")).font(.body)
                         Text(projectPinSubtitle(offline: group.isOrganizeOffline))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
@@ -172,10 +169,10 @@ public struct ProjectOverviewView: View {
 
     // RN: SettingsProjectOverviewRouteScreen.tsx:400-437.
     private func checkoutSection(_ group: ManagedProjectGroup) -> some View {
-        Section(localized("Checkouts")) {
+        Section(locale.sourceText("Checkouts")) {
             ForEach(group.members) { member in
                 ProjectCheckoutRow(
-                    environmentLabel: member.environmentLabel ?? localized("Environment"),
+                    environmentLabel: member.environmentLabel ?? locale.sourceText("Environment"),
                     displayURL: viewModel.environments.first(where: { $0.id == member.environmentId })?.displayURL,
                     workspaceRoot: member.workspaceRoot,
                     showsRemove: group.members.count > 1 || group.hasOtherMembers,
@@ -190,7 +187,7 @@ public struct ProjectOverviewView: View {
     // RN: SettingsProjectOverviewRouteScreen.tsx:454-481 and confirm :258-264.
     private func dangerSection(_ group: ManagedProjectGroup) -> some View {
         let count = group.members.count
-        return Section(localized("Danger")) {
+        return Section(locale.sourceText("Danger")) {
             Button {
                 viewModel.requestRemoval(
                     groupID: group.id,
@@ -278,9 +275,9 @@ public struct ProjectOverviewView: View {
                     confirmRemovalInFlight = false
                 }
             }
-            Button(localized("Cancel"), role: .cancel) { viewModel.cancelRemoval() }
+            Button(locale.sourceText("Cancel"), role: .cancel) { viewModel.cancelRemoval() }
         } else {
-            Button(localized("OK"), role: .cancel) { viewModel.dismissAlert() }
+            Button(locale.sourceText("OK"), role: .cancel) { viewModel.dismissAlert() }
         }
     }
 }
@@ -289,9 +286,6 @@ public struct ProjectOverviewView: View {
 // Choices: :134-144. Rows: :371-410. Stack title: Stack.tsx:315-318.
 public struct ProjectDefaultWorkspaceSection: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @Bindable public var viewModel: ProjectsManagerViewModel
     public var groupID: String
@@ -308,7 +302,7 @@ public struct ProjectDefaultWorkspaceSection: View {
     public var body: some View {
         if let group {
             choiceSection(
-                title: localized("Default workspace"),
+                title: locale.sourceText("Default workspace"),
                 choices: availableProjectThreadEnvModes(projectSelected: true),
                 selected: group.threadEnvMode,
                 enabled: group.canOperate
@@ -317,7 +311,7 @@ public struct ProjectDefaultWorkspaceSection: View {
                 Task { await viewModel.setThreadEnvMode(groupID: id, mode: mode) }
             }
             choiceSection(
-                title: localized("Worktree submodules"),
+                title: locale.sourceText("Worktree submodules"),
                 choices: availableProjectWorktreeSubmoduleModes(projectSelected: true),
                 selected: group.submoduleMode,
                 enabled: group.canOperate
@@ -326,7 +320,7 @@ public struct ProjectDefaultWorkspaceSection: View {
                 Task { await viewModel.setSubmoduleMode(groupID: id, mode: mode) }
             }
         } else {
-            Text(localized("Select a project with a checkout on a connected environment."))
+            Text(locale.sourceText("Select a project with a checkout on a connected environment."))
                 .font(.body)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -388,9 +382,6 @@ public struct ProjectDefaultWorkspaceSection: View {
 /// One checkout of a managed project (RN SettingsProjectOverviewRouteScreen.tsx:400-437).
 struct ProjectCheckoutRow: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     let environmentLabel: String
     let displayURL: String?
@@ -414,9 +405,9 @@ struct ProjectCheckoutRow: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .textSelection(.enabled)
             if showsRemove {
-                Button(localized("Remove checkout"), role: .destructive, action: remove)
+                Button(locale.sourceText("Remove checkout"), role: .destructive, action: remove)
                     .disabled(removeDisabled)
-                    .accessibilityLabel(localized("Remove checkout \(workspaceRoot)"))
+                    .accessibilityLabel(locale.sourceText("Remove checkout \(workspaceRoot)"))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

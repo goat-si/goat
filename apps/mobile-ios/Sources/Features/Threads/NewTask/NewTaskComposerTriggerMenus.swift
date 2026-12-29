@@ -57,7 +57,7 @@ public enum NewTaskComposerTriggerLogic {
                 title: GoatL10n.sourceText("Computer"),
                 subtitle: computerUnavailableReason ?? GoatL10n.sourceText("See and use apps on this computer for this turn"),
                 symbol: "surface:computer",
-                aliases: ["computer", "computer-use", "computer use", "desktop", "cua", "screen", "apps"],
+                aliases: ["computer", "computer-use", "computer use", "desktop", "cua", "screen", "apps", "컴퓨터"],
                 action: .insert("[Computer](goat-context://v1/capability/capability_computer-use)"),
                 isInactive: computerUnavailable,
                 isInert: computerUnavailable
@@ -68,7 +68,7 @@ public enum NewTaskComposerTriggerLogic {
                 title: GoatL10n.sourceText("Browser"),
                 subtitle: GoatL10n.sourceText("Use the built-in browser for this turn"),
                 symbol: "surface:browser",
-                aliases: ["browser", "web", "preview"],
+                aliases: ["browser", "web", "preview", "브라우저"],
                 action: .insert("[Browser](goat-context://v1/capability/capability_browser)")
             ),
             ComposerTriggerCandidate(
@@ -77,7 +77,7 @@ public enum NewTaskComposerTriggerLogic {
                 title: GoatL10n.sourceText("Phone"),
                 subtitle: GoatL10n.sourceText("See and operate a connected device or simulator for this turn"),
                 symbol: "surface:phone",
-                aliases: ["phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile"],
+                aliases: ["phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile", "폰", "휴대폰"],
                 action: .insert("[Phone](goat-context://v1/capability/capability_phone)")
             ),
         ]

@@ -746,4 +746,28 @@ describe("buildQuotaView merge with an unreadable check time", () => {
       expect(view.sections[0]?.instanceId).toBe("codex-good");
     }
   });
+
+  it("excludes Aside built-in subscription windows from sections and quiet list", () => {
+    const view = buildQuotaView(
+      [
+        makeProvider("aside", "aside", {
+          usage: {
+            providerInstanceId: "aside",
+            checkedAt: CHECKED_AT,
+            windows: [{ id: "weekly", kind: "weekly", label: "Free · Weekly", usedPercent: 100, exhausted: true }],
+          },
+        }),
+        makeProvider("codex", "codex", {
+          usage: {
+            providerInstanceId: "codex",
+            checkedAt: CHECKED_AT,
+            windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 40, exhausted: false }],
+          },
+        }),
+      ],
+      NOW,
+    );
+    expect(view.sections.map((s) => s.instanceId)).toEqual(["codex"]);
+    expect(view.quiet).toEqual([]);
+  });
 });

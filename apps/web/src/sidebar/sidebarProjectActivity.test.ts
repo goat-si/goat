@@ -3,7 +3,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import type { Project } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../host/wire.ts";
-import { publishCardRevision } from "../host/cardRevisions.ts";
+import { publishCardRevision } from "@goat2/client/card-sync";
 import { blankCard } from "../host/fakeHost.ts";
 import { createListCardsProjector } from "../threads/listCards.ts";
 import { environmentProjectsOf, sidebarProjectGroupsOf } from "./sidebarProjects.ts";

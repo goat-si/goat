@@ -176,9 +176,6 @@ impl Actor {
             signal,
             Signal::Output | Signal::Text | Signal::ToolWait(_, true)
         );
-        if active_output {
-            run.aside_turn.iter().for_each(|turn| turn.note_output());
-        }
         let now = crate::core::provider_wait::Now::read();
         // Republished only when something was or is shown (a delta is the common case).
         let was_shown = run.wait.shown();

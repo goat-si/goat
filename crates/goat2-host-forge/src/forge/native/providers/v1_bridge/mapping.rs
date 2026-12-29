@@ -1,7 +1,5 @@
-//! v1 provider shapes to the helper's closed DTOs: `apps/forge-helper/src/drivers/mapping.ts`
-//! (`toSummary`, `toDetail`), `checkout-info.ts` (`checkoutInfo`) and `safeHttpUrl.ts`. Fields are
-//! copied by name so a provider's extra keys never cross; v1 `null` means "not reported" and
-//! becomes an absent optional field. Answers are the helper's wire JSON.
+//! Closed wire DTOs from `apps/forge-helper/src/drivers/mapping.ts`, `checkout-info.ts` and
+//! `safeHttpUrl.ts`. Copy only named fields and omit optional v1 nulls (unreported values).
 
 use serde_json::{Map, Value, json};
 
@@ -25,8 +23,7 @@ pub(crate) fn safe_http_url(raw: &Value) -> Option<String> {
     Some(parsed.into())
 }
 
-/// A v1 field as the helper serialized it: an absent (`undefined`) key is dropped there; here it
-/// reads as `null`, which the DTO decode refuses wherever the field is required.
+/// Missing v1 keys read as null here, so DTO decoding rejects missing required fields.
 fn field(object: &Map<String, Value>, key: &str) -> Value {
     object.get(key).cloned().unwrap_or(Value::Null)
 }

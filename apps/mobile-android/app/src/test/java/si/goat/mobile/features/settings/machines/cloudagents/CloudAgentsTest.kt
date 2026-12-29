@@ -1,19 +1,10 @@
 package si.goat.mobile.features.settings.machines.cloudagents
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.os.Looper
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Surface
-import androidx.compose.ui.Modifier
 import java.io.File
-import java.time.Duration
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.resetMain
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -26,15 +17,9 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.ffi.DirectCloudAgentsUniFfi
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 
@@ -360,37 +345,6 @@ class CloudAgentsTest {
             val current = if (case.isNull("current")) null else case.getInt("current")
             val expect = if (case.isNull("expect")) null else case.getInt("expect")
             assertEquals(case.getString("typed"), expect, DirectCloudAgentsUniFfi.limitCents(case.getString("typed"), current))
-        }
-    }
-
-    /** Opt-in evidence for a pull request: every page in Light and Dark. */
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(sdk = [34], qualifiers = "w402dp-h874dp-xhdpi")
-    fun writesHeadlessRenders() {
-        val directory = System.getenv("CLOUD_AGENTS_RENDER_DIR")?.takeIf { it.isNotBlank() }?.let(::File)
-        assumeTrue("set CLOUD_AGENTS_RENDER_DIR to write headless renders", directory != null)
-        directory!!.mkdirs()
-        Dispatchers.resetMain()
-        val model = loaded(Computer())
-        for ((name, session) in listOf("list" to null, "session" to "running", "limit" to "budget")) {
-            for ((isDark, suffix) in listOf(false to "light", true to "dark")) {
-                val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
-                val activity = controller.get()
-                activity.setContent {
-                    GoatNativeTheme(darkTheme = isDark) {
-                        Surface(Modifier.fillMaxSize(), color = GoatTheme.colors.screen) {
-                            CloudAgentsScreen(model, onNavigateBack = {}, initialSessionId = session)
-                        }
-                    }
-                }
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
-                val view = activity.window.decorView
-                val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-                view.draw(Canvas(bitmap))
-                File(directory, "android-cloud-agents-$name-$suffix.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                controller.pause().stop().destroy()
-            }
         }
     }
 }

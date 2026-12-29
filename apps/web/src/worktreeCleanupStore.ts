@@ -10,7 +10,6 @@ export interface CleanupFeed {
   /** The host's latest cleanup run (lane WC); absent from a host that does not send it. */
   readonly run?: CleanupRunProgress | null;
 }
-/** The part of the host's StorageCleanupRun the panel shows. */
 export interface CleanupRunProgress {
   readonly runId: string;
   readonly state: string;
@@ -18,7 +17,6 @@ export interface CleanupRunProgress {
   readonly total: number;
 }
 export interface CleanupPort {
-  /** The host's storage cleanup feed (C5-37): ready once the host serves it. */
   readonly watch: (cb: (feed: CleanupFeed) => void) => () => void;
   readonly respond: (input: { previewId: string; response: "seen" | "confirm" }) => Promise<void>;
 }
@@ -29,10 +27,8 @@ export function writeStorageCleanupSettings(patch: typeof StorageCleanupSettings
   return settingsWrite(patch);
 }
 const NO_FEED: CleanupFeed = { ready: false, report: null };
-// Previews whose "Clean up now" is running here: the answer comes once the whole run is done. Kept outside the panel so
-// leaving and reopening Settings still shows the run and still offers no second one. A run the host reports as running
-// (lane WC: from any client, the schedule, or before a reload) counts too.
-// Each confirm owns its entry: a request from a replaced client that answers late does not clear a newer one.
+// Track local confirmations and host runs across Settings remounts to prevent duplicate cleanup.
+// A late reply from a replaced client must clear only its own request.
 const confirming = new Map<string, symbol>();
 let port: CleanupPort | null = null;
 let feed: CleanupFeed = NO_FEED;
@@ -66,7 +62,6 @@ export const cleanupConfirmingAtom = Atom.family((previewId: string) => Atom.mak
   get.addFinalizer(() => listeners.delete(refresh));
   return busy();
 }));
-/** The host's cleanup run while it is running (its progress), else null. */
 export const cleanupRunAtom = Atom.make((get): CleanupRunProgress | null => {
   const running = () => (feed.run?.state === "running" ? feed.run : null);
   const refresh = () => get.setSelf(running());

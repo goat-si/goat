@@ -190,6 +190,22 @@ fn set(hooks: &FakeHooks, child: ChildMode, home: HomeLinksRead) {
     *hooks.oc.home.lock().unwrap() = home;
 }
 
+fn attached_child(link: &str) -> ChildMode {
+    ChildMode::Answer {
+        status: owned(link),
+        detach: detached(),
+    }
+}
+
+fn issue_and_attach(fx: &TwoHostFixture, hooks: &FakeHooks, link: &str, generation: u64) {
+    record_issued(fx, link, generation);
+    set(
+        hooks,
+        attached_child(link),
+        home_status(&[(link, generation)]),
+    );
+}
+
 fn position(events: &[String], event: &str) -> usize {
     events
         .iter()
@@ -209,20 +225,9 @@ fn opts(uninstall: bool, leave: bool, forget: bool) -> MachineDecommissionOption
 #[tokio::test]
 async fn an_online_child_is_detached_and_its_recorded_lease_revoked_before_the_machine_tears_down()
 {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
-    record_issued(&fx, LINK, 1);
-    set(
-        &hooks,
-        ChildMode::Answer {
-            status: owned(LINK),
-            detach: detached(),
-        },
-        home_status(&[(LINK, 1)]),
-    );
-    let done =
-        ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let (fx, hooks) = decommission_fixture(false).await;
+    issue_and_attach(&fx, &hooks, LINK, 1);
+    let done = decommission_record(&fx, options()).await;
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(done["opencodexCleanup"], true);
     let events = hooks.oc.events();
@@ -250,18 +255,12 @@ async fn an_online_child_is_detached_and_its_recorded_lease_revoked_before_the_m
 
 #[tokio::test]
 async fn a_machine_that_vanishes_does_not_block_and_its_recorded_lease_is_still_revoked() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
+    let (fx, hooks) = decommission_fixture(false).await;
     *hooks.oc.online.lock().unwrap() = Some(fx.remote_online.clone());
     record_issued(&fx, LINK, 1);
     set(&hooks, ChildMode::Vanish, home_status(&[(LINK, 1)]));
     // Leave the mesh and forget, no uninstall: the machine is gone, so the hub revokes it from Pen.
-    let done = ok(run_decommission(
-        &fx.local,
-        request(opts(false, true, true), Some(REMOTE_DEVICE_ID)),
-    )
-    .await)["record"]
-        .clone();
+    let done = decommission_record(&fx, opts(false, true, true)).await;
     assert_eq!(done["state"], "done", "{done}");
     let oc = &stage(&done, "pen_leave")["data"]["opencodex"];
     assert_eq!(oc["child"]["outcome"], "unreachable", "{done}");
@@ -278,14 +277,11 @@ async fn a_machine_that_vanishes_does_not_block_and_its_recorded_lease_is_still_
 
 #[tokio::test]
 async fn a_child_that_never_answers_times_out_and_the_teardown_goes_on() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
+    let (fx, hooks) = decommission_fixture(false).await;
     *hooks.oc.child_budget.lock().unwrap() = Duration::from_millis(300);
     record_issued(&fx, LINK, 1);
     set(&hooks, ChildMode::Hang, home_status(&[(LINK, 1)]));
-    let done =
-        ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let done = decommission_record(&fx, options()).await;
     assert_eq!(done["state"], "done", "{done}");
     let oc = &stage(&done, "uninstall_wipe")["data"]["opencodex"];
     assert_eq!(oc["child"]["outcome"], "timed_out", "{done}");
@@ -295,12 +291,9 @@ async fn a_child_that_never_answers_times_out_and_the_teardown_goes_on() {
 
 #[tokio::test]
 async fn a_machine_without_a_link_is_asked_over_pen2_and_nothing_else_changes() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
+    let (fx, hooks) = decommission_fixture(false).await;
     // The real call: B answers (in this harness it refuses: no Pen delivery), hub A has no recorded link.
-    let done =
-        ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let done = decommission_record(&fx, options()).await;
     assert_eq!(done["state"], "done", "{done}");
     let oc = &stage(&done, "uninstall_wipe")["data"]["opencodex"];
     assert_eq!(oc["child"]["outcome"], "refused", "{done}");
@@ -322,8 +315,7 @@ async fn a_machine_without_a_link_is_asked_over_pen2_and_nothing_else_changes() 
 
 #[tokio::test]
 async fn a_hub_without_opencodex_keeps_its_record_and_finishes() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
+    let (fx, hooks) = decommission_fixture(false).await;
     record_issued(&fx, LINK, 1);
     set(
         &hooks,
@@ -333,9 +325,7 @@ async fn a_hub_without_opencodex_keeps_its_record_and_finishes() {
         },
         HomeLinksRead::NoOpenCodex,
     );
-    let done =
-        ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let done = decommission_record(&fx, options()).await;
     assert_eq!(done["state"], "done", "{done}");
     let oc = &stage(&done, "uninstall_wipe")["data"]["opencodex"];
     assert_eq!(oc["child"]["outcome"], "not_attached");
@@ -345,8 +335,7 @@ async fn a_hub_without_opencodex_keeps_its_record_and_finishes() {
 
 #[tokio::test]
 async fn no_key_or_peer_text_reaches_the_answer_or_the_records() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
+    let (fx, hooks) = decommission_fixture(false).await;
     record_issued(&fx, LINK, 1);
     let mut status = OpenCodexChildLinkStatus::detached();
     status.state = OpenCodexChildLinkState::Failed;
@@ -385,22 +374,9 @@ async fn no_key_or_peer_text_reaches_the_answer_or_the_records() {
 
 #[tokio::test]
 async fn a_forget_only_plan_cleans_up_before_the_forget_and_keeps_its_receipt() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
-    set(
-        &hooks,
-        ChildMode::Answer {
-            status: owned(LINK),
-            detach: detached(),
-        },
-        HomeLinksRead::NoOpenCodex,
-    );
-    let done = ok(run_decommission(
-        &fx.local,
-        request(opts(false, false, true), Some(REMOTE_DEVICE_ID)),
-    )
-    .await)["record"]
-        .clone();
+    let (fx, hooks) = decommission_fixture(false).await;
+    set(&hooks, attached_child(LINK), HomeLinksRead::NoOpenCodex);
+    let done = decommission_record(&fx, opts(false, false, true)).await;
     assert_eq!(done["state"], "done", "{done}");
     let forget = stage(&done, "fleet_forget");
     assert_eq!(
@@ -422,21 +398,10 @@ async fn a_forget_only_plan_cleans_up_before_the_forget_and_keeps_its_receipt() 
 
 #[tokio::test]
 async fn a_retry_acts_only_on_what_its_first_attempt_froze() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
-    record_issued(&fx, LINK, 1);
-    set(
-        &hooks,
-        ChildMode::Answer {
-            status: owned(LINK),
-            detach: detached(),
-        },
-        home_status(&[(LINK, 1)]),
-    );
+    let (fx, hooks) = decommission_fixture(false).await;
+    issue_and_attach(&fx, &hooks, LINK, 1);
     hooks.fail_start.store(true, Ordering::SeqCst);
-    let failed = ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)
-        ["record"]
-        .clone();
+    let failed = decommission_record(&fx, options()).await;
     assert_eq!(
         stage(&failed, "uninstall_wipe")["reason"],
         "finalizer_failed",
@@ -448,19 +413,9 @@ async fn a_retry_acts_only_on_what_its_first_attempt_froze() {
         "{failed}"
     );
     // Meanwhile hub A issued and attached a newer generation for the same machine.
-    record_issued(&fx, NEWER, 2);
-    set(
-        &hooks,
-        ChildMode::Answer {
-            status: owned(NEWER),
-            detach: detached(),
-        },
-        home_status(&[(NEWER, 2)]),
-    );
+    issue_and_attach(&fx, &hooks, NEWER, 2);
     hooks.fail_start.store(false, Ordering::SeqCst);
-    let done =
-        ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let done = decommission_record(&fx, options()).await;
     assert_eq!(done["state"], "done", "{done}");
     let oc = &stage(&done, "uninstall_wipe")["data"]["opencodex"];
     assert_eq!(oc["child"]["outcome"], "replaced", "{done}");
@@ -484,21 +439,11 @@ async fn a_retry_acts_only_on_what_its_first_attempt_froze() {
 
 #[tokio::test]
 async fn a_record_from_before_the_cleanup_and_a_drain_only_plan_never_run_it() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, true).await;
-    set(
-        &hooks,
-        ChildMode::Answer {
-            status: owned(LINK),
-            detach: detached(),
-        },
-        HomeLinksRead::NoOpenCodex,
-    );
+    let (fx, hooks) = decommission_fixture(true).await;
+    set(&hooks, attached_child(LINK), HomeLinksRead::NoOpenCodex);
     let mut busy = options();
     busy.mode = MachineDecommissionMode::FailIfBusy;
-    let failed =
-        ok(run_decommission(&fx.local, request(busy, Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let failed = decommission_record(&fx, busy).await;
     assert_eq!(failed["state"], "failed", "{failed}");
     // As a record written before this step existed: no flag.
     store_for_host(&fx.local)
@@ -509,9 +454,7 @@ async fn a_record_from_before_the_cleanup_and_a_drain_only_plan_never_run_it() {
         })
         .unwrap();
     finish_remote_run(&fx);
-    let done =
-        ok(run_decommission(&fx.local, request(busy, Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let done = decommission_record(&fx, busy).await;
     assert_eq!(done["state"], "done", "{done}");
     assert!(done.get("opencodexCleanup").is_none(), "{done}");
     assert!(
@@ -521,22 +464,9 @@ async fn a_record_from_before_the_cleanup_and_a_drain_only_plan_never_run_it() {
     );
 
     // A plan that only drains keeps the machine in the fleet and its link.
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
-    set(
-        &hooks,
-        ChildMode::Answer {
-            status: owned(LINK),
-            detach: detached(),
-        },
-        HomeLinksRead::NoOpenCodex,
-    );
-    let done = ok(run_decommission(
-        &fx.local,
-        request(opts(false, false, false), Some(REMOTE_DEVICE_ID)),
-    )
-    .await)["record"]
-        .clone();
+    let (fx, hooks) = decommission_fixture(false).await;
+    set(&hooks, attached_child(LINK), HomeLinksRead::NoOpenCodex);
+    let done = decommission_record(&fx, opts(false, false, false)).await;
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(done["opencodexCleanup"], false);
     assert!(hooks.oc.events().is_empty(), "{:?}", hooks.oc.events());
@@ -544,8 +474,7 @@ async fn a_record_from_before_the_cleanup_and_a_drain_only_plan_never_run_it() {
 
 #[tokio::test]
 async fn the_dry_run_discloses_the_cleanup_and_asks_nothing() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
+    let (fx, hooks) = decommission_fixture(false).await;
     record_issued(&fx, LINK, 1);
     let mut req = request(options(), None);
     req.dry_run = true;
@@ -560,8 +489,7 @@ async fn the_dry_run_discloses_the_cleanup_and_asks_nothing() {
 
 #[tokio::test]
 async fn an_abort_while_the_cleanup_runs_keeps_its_outcome_and_runs_nothing_after_the_stage() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
+    let (fx, hooks) = decommission_fixture(false).await;
     set(&hooks, ChildMode::Gate, HomeLinksRead::NoOpenCodex);
     let local = fx.local.clone();
     let run = tokio::spawn(async move {
@@ -599,14 +527,11 @@ async fn an_abort_while_the_cleanup_runs_keeps_its_outcome_and_runs_nothing_afte
 
 #[tokio::test]
 async fn a_device_answering_on_another_pen_node_is_never_asked() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, true).await;
+    let (fx, _hooks) = decommission_fixture(true).await;
     record_issued(&fx, LINK, 1);
     let mut busy = opts(false, false, true);
     busy.mode = MachineDecommissionMode::FailIfBusy;
-    let failed =
-        ok(run_decommission(&fx.local, request(busy, Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let failed = decommission_record(&fx, busy).await;
     assert_eq!(failed["state"], "failed", "{failed}");
     // The decommission pinned another Pen node than the one now answering for the device.
     store_for_host(&fx.local)
@@ -617,9 +542,7 @@ async fn a_device_answering_on_another_pen_node_is_never_asked() {
         })
         .unwrap();
     finish_remote_run(&fx);
-    let done =
-        ok(run_decommission(&fx.local, request(busy, Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let done = decommission_record(&fx, busy).await;
     assert_eq!(done["state"], "done", "{done}");
     let oc = &stage(&done, "fleet_forget")["data"]["opencodex"];
     assert_eq!(oc["child"]["outcome"], "identity_changed", "{done}");
@@ -636,13 +559,10 @@ async fn a_stage_resumed_after_a_restart_mid_cleanup_never_looks_targets_up_agai
         None,
         Some(goat2_host_ports::control::decommission_opencodex::attempt_started()),
     ] {
-        let hooks = FakeHooks::new(false);
-        let fx = fixture(&hooks, true).await;
+        let (fx, hooks) = decommission_fixture(true).await;
         let mut busy = options();
         busy.mode = MachineDecommissionMode::FailIfBusy;
-        let failed =
-            ok(run_decommission(&fx.local, request(busy, Some(REMOTE_DEVICE_ID))).await)["record"]
-                .clone();
+        let failed = decommission_record(&fx, busy).await;
         assert_eq!(failed["state"], "failed", "{failed}");
         // As the record stood when the host stopped: the stage started once, nothing kept.
         store_for_host(&fx.local)
@@ -657,19 +577,9 @@ async fn a_stage_resumed_after_a_restart_mid_cleanup_never_looks_targets_up_agai
                 Some((next, ()))
             })
             .unwrap();
-        record_issued(&fx, NEWER, 2);
-        set(
-            &hooks,
-            ChildMode::Answer {
-                status: owned(NEWER),
-                detach: detached(),
-            },
-            home_status(&[(NEWER, 2)]),
-        );
+        issue_and_attach(&fx, &hooks, NEWER, 2);
         finish_remote_run(&fx);
-        let done =
-            ok(run_decommission(&fx.local, request(busy, Some(REMOTE_DEVICE_ID))).await)["record"]
-                .clone();
+        let done = decommission_record(&fx, busy).await;
         assert_eq!(done["state"], "done", "{done}");
         let oc = &stage(&done, "uninstall_wipe")["data"]["opencodex"];
         assert_eq!(oc["child"]["outcome"], "not_run", "{done}");

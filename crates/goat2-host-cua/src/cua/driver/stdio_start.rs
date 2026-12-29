@@ -196,8 +196,8 @@ impl CuaDriver {
                 Err(error) => {
                     if let Some(job) = win_lifecycle.as_ref() {
                         job.terminate_job();
-                        // #4090. An initialization EOF precedes any tool dispatch. Reuse
-                        // the caller's deadline and only replace a confirmed-empty job.
+                        // Initialization EOF precedes dispatch. Retry within the same deadline
+                        // only after confirming the job is empty.
                         if retry_eof
                             && matches!(
                                 error,

@@ -1,5 +1,4 @@
-//! Implements [`crate::tunnel::TunnelRoom`] over [`Room`] + [`RoomState`], wiring P3-B's `/v2/tunnel` state machine
-//! directly into the room under the room's lock.
+//! [`crate::tunnel::TunnelRoom`] operations run under the room lock.
 
 use std::sync::Arc;
 use std::time::Instant;

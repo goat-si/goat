@@ -1,5 +1,4 @@
-//! Per-session supervisor for the speech worker (`goat2-host --speech-worker <engine dir>`,
-//! [super::worker]), backed by [`WarmWorkerPool`] for low-latency resident reuse across turns.
+//! Supervises `goat2-host --speech-worker <engine dir>` with [`WarmWorkerPool`].
 
 use super::vad::{VadConfig, trim_silence_pcm16};
 use super::warm_pool::{
@@ -54,9 +53,7 @@ fn failed(message: &str) -> SpeechBackendError {
 }
 
 impl HelperSpeechBackend {
-    /// A backend that supervises `program args...` (the worker command plus its engine folder),
-    /// retaining one healthy warm worker across dictation turns according to
-    /// [`WarmPoolConfig::from_env`].
+    /// Keeps one healthy worker across turns according to [`WarmPoolConfig::from_env`].
     pub fn new(service: &Arc<SpeechService>, program: PathBuf, args: Vec<OsString>) -> Self {
         let procs = Arc::new(WorkerProcessRegistry::default());
         let warm_pool = WarmWorkerPool::new(
@@ -77,8 +74,7 @@ impl HelperSpeechBackend {
         }
     }
 
-    /// Replaces the warm worker pool configuration (for example, to customize idle TTL or disable
-    /// warm reuse with `Duration::ZERO`).
+    /// Override the pool settings. A zero idle TTL disables reuse.
     #[must_use]
     pub fn with_warm_pool_config(mut self, config: WarmPoolConfig) -> Self {
         let shutdown_rx = self
@@ -89,21 +85,18 @@ impl HelperSpeechBackend {
         self
     }
 
-    /// Enables pure-Rust energy/RMS VAD silence trimming on one-shot and non-streaming dictation
-    /// buffers before encoding and sending PCM16 to the worker.
+    /// Trim silence with energy VAD before encoding non-streaming PCM16.
     #[must_use]
     pub fn with_vad_config(mut self, config: VadConfig) -> Self {
         self.vad_config = Some(config.normalized());
         self
     }
 
-    /// Returns a reference to the underlying [`WarmWorkerPool`].
     #[must_use]
     pub fn warm_pool(&self) -> &WarmWorkerPool {
         &self.warm_pool
     }
 
-    /// Returns observable warm worker pool statistics.
     #[must_use]
     pub fn warm_pool_stats(&self) -> WarmPoolStats {
         self.warm_pool.stats()
@@ -403,9 +396,7 @@ impl SpeechBackend for HelperSpeechBackend {
     ) -> Result<Option<String>, SpeechBackendError> {
         let slot = self.slot(id);
         let mut guard = slot.lock().await;
-        // Take ownership out of the slot before any fallible/cancellable work so any error,
-        // timeout, or future cancellation drops the Session (killing the wedged/desynced child
-        // via `WorkerRegistration::drop` + `kill_on_drop`) instead of retaining a broken process.
+        // Take the session before fallible work so cancellation or failure kills a desynced child.
         let mut session = match guard.take() {
             Some(session) => session,
             None => match self.start(config, true).await {

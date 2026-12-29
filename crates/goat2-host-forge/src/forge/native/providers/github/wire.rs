@@ -1,11 +1,7 @@
-//! The helper's wire contract on the host side, for native answers: request params built like
-//! `HelperBackend` built its frames and answers checked like it checked the helper's replies, so a
-//! native answer reaches `ForgeService` exactly as a helper answer did.
-//!
-//! Mirrors `src/forge/helper/scoped.rs` (`dispatch_list`, `dispatch_operation`),
+//! Host request frames and reply validation mirror `HelperBackend` at 82fda87602. See
+//! `src/forge/helper/scoped.rs` (`dispatch_list`, `dispatch_operation`),
 //! `src/forge/helper_pr_reads.rs` (`input_for`, `decode`), `src/forge/helper_pr_search.rs` and
-//! `src/forge/helper_repository.rs` @ 82fda87602; Forge Track B Step 6B removed the helper module
-//! and kept this copy.
+//! `src/forge/helper_repository.rs`.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -86,8 +82,7 @@ pub(crate) fn pr_read_input(
     shared::pr_read::pr_read_input(request, params)
 }
 
-/// The `pr.list` scope id and scope hash `dispatch_list` computes; a cursor for another scope is
-/// `BadRequest` before anything is sent.
+/// Reject a `pr.list` cursor from another scope with `BadRequest` before dispatch.
 pub(crate) fn list_scope(
     request: &PullRequestListRef,
     context: &ExecutionContext,
@@ -278,8 +273,7 @@ pub(crate) fn decode_repository(
     Ok(ForgeRead::RepositoryParent(result))
 }
 
-/// `dispatch_pr_write`'s params: the caller's input plus the request identity, which the input
-/// must not already name.
+/// `dispatch_pr_write` adds request identity and rejects input that supplies its own.
 pub(crate) fn write_params(
     request: &PullRequestRef,
     method: &str,

@@ -1,9 +1,5 @@
-// The agent's cursor over an app's live picture in its card, drawn with the same <AgentCursor /> the browser panel draws:
-// GOAT 1 PreviewSessionThumbnail.tsx:262-268,293-337 @ 916b5ccc1b2 ("drawn over its live picture like the helper draws
-// it on screen, with the browser's cursor mark"). The host's point is a fraction of the window's last screenshot and the
-// picture is that window at its own shape (FittedScreen), so the fraction maps onto this box, measured in fractional
-// pixels as v1 does. Local cursor settings apply as in the browser overlay; v1's card never dims for a person (its
-// controller is "agent" or "none").
+// As in GOAT 1 PreviewSessionThumbnail.tsx:262-268,293-337 @916b5ccc1b2, map screenshot fractions
+// to the fitted window in fractional pixels. Use local cursor settings without dimming for human control.
 import { AgentCursor } from "@goat2/agent-cursor/dom";
 import { type TargetSize } from "@goat2/agent-cursor";
 import { useEffect, useRef, useState } from "react";

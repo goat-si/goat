@@ -190,6 +190,20 @@ extension ThreadDetailViewModel {
         }
         return stagedCount
     }
+
+    public func requestKeyboardDismissal() {
+        keyboardDismissRequests &+= 1
+    }
+
+    /// A feed tap (RN `collapseComposer`, `ThreadDetailScreen.tsx:1368-1371`): blurs the composer editor only.
+    public func requestComposerBlur() {
+        composerBlurRequests &+= 1
+    }
+
+    /// RN `composerSlotHidden` (`ThreadDetailScreen.tsx:944-947`): a question without a pending approval hides the composer.
+    public var isComposerSlotHidden: Bool {
+        ThreadComposerSlot.isHidden(messages: messages)
+    }
 }
 
 /// Clipboard image payload extracted from `UIPasteboard.general` on paste (`W5-P1-2` / `S2-P2-6`).
@@ -230,4 +244,3 @@ public enum ComposerLocalCommand {
         ComposerSideChatCommand.parse(draft) != nil
     }
 }
-

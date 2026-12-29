@@ -1,7 +1,4 @@
-// Read-mode view of a memory page. The host keeps machine metadata in the Markdown file itself:
-// a leading YAML frontmatter block and `<!-- fact:… -->` / `<!-- mem:… -->` / `<!-- e:… -->` comments
-// above bullets. Read mode hides that metadata and shows observed date and source as small badges.
-// Read mode only changes what is displayed: Edit mode always gets the raw file content.
+// Hide frontmatter and host metadata only in read mode so the editor receives the raw Markdown.
 import type { ListItem, Nodes, Parent, Root, RootContent } from "mdast";
 
 export interface MemoryFrontmatter {
@@ -62,7 +59,6 @@ function unquoteYamlScalar(value: string): string {
   return value;
 }
 
-/** Read-mode body and title for a memory page. */
 export function prepareMemoryReadView(content: string): MemoryReadView {
   const split = splitMemoryFrontmatter(content);
   const body = split ? split.rest.replace(/^\s*\n/, "") : content.replace(/^\uFEFF/, "");
@@ -75,10 +71,7 @@ export function prepareMemoryReadView(content: string): MemoryReadView {
   };
 }
 
-/**
- * Drops a leading `# Heading` from `body` when it repeats `title`, so the reader header and the
- * page do not show the same words twice.
- */
+/** Skip a matching first heading to avoid repeating the reader title. */
 export function dropLeadingTitleHeading(body: string, title: string | null): string {
   if (title === null) return body;
   const match = /^\s*#[ \t]+(.+?)[ \t]*#*[ \t]*(?:\n|$)/.exec(body);
@@ -114,7 +107,6 @@ export function parseMemoryFactMeta(commentText: string): MemoryFactMeta | null 
   return { observed, source, superseded };
 }
 
-/** Removes every HTML comment from one line of text (fact lines shown outside the Markdown body). */
 export function stripInlineComments(line: string): string {
   return line.replace(COMMENT, " ").replace(/\s{2,}/g, " ").trim();
 }
@@ -166,11 +158,7 @@ function hideComments(parent: Parent, enclosingItem: ListItem | null): void {
   parent.children = kept;
 }
 
-/**
- * remark plugin for Read mode: removes HTML comments (Markdown never displays them) and moves
- * host metadata from a comment onto the bullet it describes as `data-memory-fact-*` properties.
- * Works on the parsed tree, so comment-like text inside code spans and code blocks is untouched.
- */
+/** Attach metadata to bullets in the parsed tree so comment syntax inside inline or fenced code stays literal. */
 export function remarkMemoryMetadata() {
   return (tree: Root) => {
     hideComments(tree, null);

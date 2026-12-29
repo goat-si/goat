@@ -1,8 +1,5 @@
-//! Webhook frames on a node's uplink (goat2_pen_proto::webhook): the capability offer, the Hub's requests and answers, and
-//! the deliveries the relay's webhook listener hands over. Only a relay with webhook routes reaches any of it.
-//!
-//! A delivery shares the uplink with client sessions, so its bytes stay out of their window and queue share, and at most
-//! one delivery frame is unacknowledged at a time.
+//! Webhooks share the uplink but consume no session window or queue share. Allow only one unacknowledged
+//! delivery at a time.
 
 use std::sync::Arc;
 
@@ -66,8 +63,7 @@ impl Room {
         }
     }
 
-    /// The verified identity behind an uplink, while its account may host webhooks: a live, unrevoked entitlement that
-    /// allows this node's uplink. An uplink without one never may, also on a relay that lets it connect.
+    /// Hosting requires a live unrevoked entitlement for this node even on anonymous relays.
     fn webhook_caller(&self, st: &RoomState, k: SockId) -> Option<Caller> {
         let m = st.members.get(&k)?;
         let ent = m.ent.as_ref()?;
@@ -214,8 +210,7 @@ impl Room {
         Some((k, link))
     }
 
-    /// Writes one delivery frame on the uplink its link belongs to. False when that link ended meanwhile; Err when the
-    /// relay has no memory left for it.
+    /// Return false for a stale link and an error for insufficient memory.
     pub(crate) fn send_delivery(
         &self,
         k: SockId,

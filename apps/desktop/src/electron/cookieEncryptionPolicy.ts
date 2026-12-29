@@ -1,9 +1,4 @@
-// Alignment with the Electron EnableCookieEncryption security fuse (apps/desktop/scripts/electron-fuses-config.ts).
-// Packaged desktop builds enable EnableCookieEncryption at build time so Chromium encrypts its cookie database
-// with OS-backed storage. Launching a packaged binary with Chromium's plaintext cookie or mock-store switches
-// would silently weaken that guarantee, so main.ts rejects those switches before app.whenReady().
-//
-// Zero runtime dependencies and pure ASCII so the desktop boot chunk stays within its size and Latin-1 budgets.
+// A packaged app must reject plaintext and mock stores before ready or Chromium can bypass cookie encryption.
 
 export const COOKIE_ENCRYPTION_FUSE_REQUIRED = true as const;
 export const ERR_COOKIE_ENCRYPTION_DOWNGRADE = "ERR_COOKIE_ENCRYPTION_DOWNGRADE" as const;
@@ -47,10 +42,6 @@ function pushUnique(out: string[], item: string): void {
   if (!out.includes(item)) out.push(item);
 }
 
-/**
- * Inspects process argv and Electron's app.commandLine for Chromium switches that downgrade
- * cookie encryption to plaintext or an unencrypted mock backend.
- */
 export function detectInsecureCookieSwitches(
   argv: readonly string[],
   commandLine?: CookieCommandLineLike,
@@ -96,10 +87,6 @@ export function detectInsecureCookieSwitches(
   return violations;
 }
 
-/**
- * Fails closed before app.whenReady() when a packaged build is launched with switches that
- * undermine the EnableCookieEncryption Electron fuse.
- */
 export function enforcePackagedCookieEncryptionPolicy(
   input: CookieEncryptionPolicyInput,
 ): CookieEncryptionPolicyResult {

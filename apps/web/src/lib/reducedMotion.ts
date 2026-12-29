@@ -1,8 +1,4 @@
-/**
- * The person asks for less motion, in the operating system (prefers-reduced-motion: reduce) or with the app's own Reduce
- * motion switch (html[data-reduced-motion="true"]). Read once at call time. Use it for motion that CSS cannot stop:
- * smooth scrolling from script and Web Animations.
- */
+/** Check OS and app motion preferences at call time for scripted scrolling and animations CSS cannot stop. */
 export function prefersReducedMotion(): boolean {
   return appRoot()?.getAttribute("data-reduced-motion") === "true" || systemQuery()?.matches === true;
 }

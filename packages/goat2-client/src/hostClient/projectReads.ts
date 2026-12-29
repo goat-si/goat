@@ -59,7 +59,6 @@ export class ProjectReads {
         read.cards.push(...frame.cards);
         break;
       case "group_rollups":
-        // the rows under the page's cards
         this.rows(frame);
         break;
       case "card_page":

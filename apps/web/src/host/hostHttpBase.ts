@@ -1,15 +1,10 @@
 import { desktopHostEndpoint } from "./desktopHostEndpoint.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 
-// In-memory capture of the URL auth token (`#token=` or `?token=`) so the token is
-// scrubbed from `window.location` immediately on first read while surviving re-renders,
-// React StrictMode double-mounts, and later HTTP/WS helper reads.
+// Keep the scrubbed token in memory for StrictMode remounts and later HTTP and WebSocket requests.
 let capturedWindowAuthToken: string | null = null;
 
-/**
- * True when running on a hosted browser origin without a desktop-injected host preload.
- * On hosted origins, URL `?host=` and `?token=`/`#token=` parameters are never trusted.
- */
+/** Hosted origins without a desktop preload must ignore URL host and token overrides. */
 function isHostedOriginWithoutInjectedHost(loc?: Location): boolean {
   if (desktopHostEndpoint() !== null) return false;
   return loc?.hostname !== undefined ? isHostedBrowserOrigin(loc) : isHostedBrowserOrigin();
@@ -61,12 +56,8 @@ function extractAndStripHashToken(hash: string): {
   };
 }
 
-/**
- * Captures `?token=` or `#token=` (preferring fragment `#token=`) from `loc`, stores it
- * in memory when `loc === window.location`, and immediately scrubs `token` from
- * `window.location` via `history.replaceState` while preserving path, non-token query
- * parameters, and non-token hash content.
- */
+/** Prefer the fragment token. On the live window, immediately strip tokens from both query and fragment
+ * with replaceState, preserving the path and unrelated parameters. */
 export function captureLocationAuthToken(
   loc: Location | undefined = typeof window !== "undefined" ? window.location : undefined,
 ): string | null {

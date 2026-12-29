@@ -30,7 +30,6 @@ export class ByteBuffer {
     return this.#length;
   }
 
-  /** The largest capacity this buffer has held. */
   get peakCapacity(): number {
     return this.#peak;
   }

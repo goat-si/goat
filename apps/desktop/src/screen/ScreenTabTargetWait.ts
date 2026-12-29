@@ -1,5 +1,3 @@
-// How click and hover wait for their target with timeoutMs: until it is there, and for a click until nothing covers it.
-// Every wait of one request ends at the same time, on the shared retry ladder, and sends no input to the page.
 import { retryOnLadder } from "../preview/automation/ActionabilityRetry.ts";
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import type { ObservedElement } from "../preview/automation/Observation.ts";
@@ -16,7 +14,6 @@ import {
   type ScreenTabTarget,
 } from "./ScreenTabVerify.ts";
 
-/** When a request's waits for its target end (one end for all of them), or undefined without a timeoutMs. */
 export const targetWaitEnd = (timeoutMs: unknown, deadline: number, now: () => number): number | undefined =>
   typeof timeoutMs === "number" && timeoutMs > 0 ? Math.min(now() + timeoutMs, deadline) : undefined;
 
@@ -58,11 +55,8 @@ export async function resolveObservedElementForChecked(
   return retryOnLadder({ attempt, retry: (found) => !("kind" in found) && found.element === null, until, now });
 }
 
-/**
- * Waits for a layer over the target to go away, sending no input. One lease serves the whole wait, because every new one
- * switches the page's focus emulation on and off, which the page can see. It ends before the click reads the page state its
- * result is compared with, so the layer leaving never counts as the click's effect.
- */
+// Reuse one lease because the page can detect focus emulation changes.
+// Take the baseline snapshot after the layer disappears so its removal cannot count as a click effect.
 export async function refuseWhileCovered(
   port: AutomationPort,
   tabRef: AgentTabRef,

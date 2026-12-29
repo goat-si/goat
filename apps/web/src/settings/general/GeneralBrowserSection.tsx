@@ -1,4 +1,3 @@
-// Settings › General: live client-local Links & browser preferences.
 import { useState } from "react";
 import {
   DEFAULT_GENERAL_CLIENT_SETTINGS,

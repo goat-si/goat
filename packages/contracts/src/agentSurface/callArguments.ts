@@ -2,8 +2,7 @@ import { resolveAgentSurfaceName } from "./names.ts";
 
 /**
  * The argument shapes agents send goat_describe and goat_call first, mapped onto path and args:
- * MCP's own tools/call shape ({name, arguments}), tool, input, and resource with verb. Agents that
- * guessed these spent a turn on the refusal before (D8, docs/operations/agent-surface-eval.md).
+ * MCP's own tools/call shape ({name, arguments}), tool, input, and resource with verb.
  * The server accepts them and every reader of a goat_call's target reads it through here, so an
  * approval or a label cannot judge an aliased call differently from the call that ran.
  */

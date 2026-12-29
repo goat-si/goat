@@ -1,29 +1,37 @@
 package si.goat.mobile.features.inbox
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
@@ -50,6 +58,8 @@ import si.goat.mobile.designsystem.components.GoatInboxActionCard
 import si.goat.mobile.designsystem.components.GoatInboxError
 import si.goat.mobile.designsystem.components.GoatInboxExpanded
 import si.goat.mobile.designsystem.components.GoatInboxFocusHeader
+import si.goat.mobile.designsystem.components.LocalGoatHaptics
+import si.goat.mobile.designsystem.components.NoOpGoatHapticEngine
 import si.goat.mobile.designsystem.components.fleet.FleetSwitcherSheet
 import si.goat.mobile.designsystem.components.fleet.MachinePill
 import si.goat.mobile.designsystem.components.fleet.rememberFleetSelectionStore
@@ -72,6 +82,7 @@ fun InboxScreen(
     modifier: Modifier = Modifier,
 ) = CompositionLocalProvider(LocalMarkdownClient provides coreClient) { InboxContent(coreClient, onOpenPairing, onOpenThread, viewModel, modifier) }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun InboxContent(
     coreClient: GoatCoreClient,
@@ -164,13 +175,43 @@ private fun InboxContent(
     val openSideChat = navigator.inboxSideChatOpener()
 
     val empty = queue.items.isEmpty() && queue.checkingItem == null && !queue.isLoading && queue.unreachable.isEmpty()
-    if (empty) {
-        GoatInboxEmpty(modifier.background(colors.screen))
-        return
+    val haptics = LocalGoatHaptics.current
+    val hostView = LocalView.current
+    val refreshScope = rememberCoroutineScope()
+    var isPullRefreshing by remember { mutableStateOf(false) }
+    val onPullRefresh: () -> Unit = remember(haptics, hostView, coreClient, refreshScope) {
+        {
+            if (!isPullRefreshing) {
+                if (haptics !== NoOpGoatHapticEngine) {
+                    haptics.lightTap()
+                } else {
+                    hostView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                isPullRefreshing = true
+                refreshScope.launch {
+                    try {
+                        coreClient.refreshWorkspace()
+                    } finally {
+                        isPullRefreshing = false
+                    }
+                }
+            }
+        }
     }
-    val bottomClearance = si.goat.mobile.navigation.LocalWorkspaceDockClearance.current
-    Column(modifier.fillMaxSize().background(colors.screen).verticalScroll(rememberScrollState())
-        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomClearance + 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    PullToRefreshBox(
+        isRefreshing = isPullRefreshing,
+        onRefresh = onPullRefresh,
+        modifier = modifier.fillMaxSize().background(colors.screen),
+    ) {
+        if (empty) {
+            BoxWithConstraints(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                GoatInboxEmpty(Modifier.fillMaxWidth().heightIn(min = maxHeight))
+            }
+            return@PullToRefreshBox
+        }
+        val bottomClearance = si.goat.mobile.navigation.LocalWorkspaceDockClearance.current
+        Column(Modifier.fillMaxSize().background(colors.screen).verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomClearance + 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -297,6 +338,7 @@ private fun InboxContent(
                     }
                 }
             }
+        }
         }
     }
     if (fleetOpen) FleetSwitcherSheet(machines = machines, selectedId = fleetState.selectedMachineId,

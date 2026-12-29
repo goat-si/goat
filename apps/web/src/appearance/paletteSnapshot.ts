@@ -1,4 +1,3 @@
-// What the appearance store holds (../appearanceHostSync.ts), and what it holds before anything is read.
 import type { AppearanceLayoutSlots, AppearanceThemeReview, AppearanceThemeSnapshot, MachineColorRecord } from "@goat2/contracts-rs";
 import { DEFAULT_THEME_PALETTE_ID, type ImportedThemePalette } from "../appearanceThemeImport.ts";
 

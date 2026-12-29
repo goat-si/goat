@@ -1,17 +1,7 @@
-//! Inline parsing: the commonmark.js delimiter algorithm, emitted as flat styled runs.
-//!
-//! Linear time on any input:
-//! - emphasis uses `openers_bottom` per (character, can open, run length % 6);
-//! - code spans find closers in a per-length index of backtick runs whose cursors only move forward;
-//! - only the nearest bracket is tried at `]`, and "links cannot contain links" is a watermark on the
-//!   bracket stack (images do not move it);
-//! - link destination and title scans are memoized, bare destinations nest at most 32 parentheses, and
-//!   entity and autolink scans are bounded.
-//!
-//! GFM: `~~strike~~` (two tildes only, like web's `singleTilde: false`), extended autolinks (`http(s)://`,
-//! `www.`) plus bare `goat-thread://v1/<id>`. Emphasis flanking is CJK-friendly (remark-cjk-friendly, as
-//! web's pipeline): `**한글(강조)**입니다` is strong. Raw HTML stays text; reference links are not
-//! resolved (a later definition would rewrite a settled block).
+//! Emit flat styled runs. To avoid quadratic rescans, track emphasis lower bounds by
+//! delimiter class, advance backtick cursors only forward and memoize link scans.
+//! Only the nearest bracket can match. The link watermark prevents nested links
+//! without restricting images.
 
 use crate::model::{
     LinkKind, RichText, RunKind, STYLE_EMPHASIS, STYLE_STRIKETHROUGH, STYLE_STRONG,
@@ -448,10 +438,7 @@ impl Parser<'_> {
         }
     }
 
-    // This renderer displays formulas as source. Keep the markers and their contents
-    // together so emphasis cannot consume a subscript or cross a formula boundary, while
-    // never mistaking currency ranges (`$100-$200`, `$10/$20`, `$100 and **$200**-$300`)
-    // for inline math.
+    // Keep formulas intact so emphasis cannot consume subscripts or cross a math boundary.
     fn literal_math(&mut self) {
         let at = self.pos;
         let b = self.b;
@@ -569,9 +556,8 @@ impl Parser<'_> {
         let (left, right) = flanking(before, after);
         let (can_open, can_close) = if ch == b'_' {
             (
-                // Relax intraword underscores for CJK+punctuation boundaries, and for double+
-                // CJK-flanked `__` bold runs while keeping single intraword `_` (e.g.
-                // `snake_case_name`, `한국어_일반_단어`) literal.
+                // Allow CJK punctuation and intraword CJK strong emphasis, but keep single
+                // underscores literal in identifiers such as `한국어_일반_단어`.
                 left && (!right
                     || is_unicode_punct(before)
                     || (is_cjk(before) && (is_unicode_punct(after) || (n >= 2 && is_cjk(after))))),

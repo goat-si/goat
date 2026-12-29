@@ -29,9 +29,8 @@ impl MemoryDreamEngine {
         }
 
         let mut gated_plans: Vec<CandidateFilePlan> = Vec::new();
-        // During one-time cleanup migration, non-L1 plans that remove relocated facts are held in
-        // Phase B until Phase A (additive/destination) plans actually commit, preventing any
-        // cross-file relocation from deleting a fact if the destination fails or is unapproved L1.
+        // Defer source removals until migration destinations commit. A failed write or
+        // unapproved L1 proposal cannot preserve the relocated fact.
         let mut deferred_relocation_plans: Vec<CandidateFilePlan> = Vec::new();
         let mut conflicts: Vec<MemoryDreamConflict> = l1_conflicts;
         conflicts.extend(family_conflicts);
@@ -191,8 +190,7 @@ impl MemoryDreamEngine {
             !failed
         });
 
-        // Layer 2 aggregate batch wipeout check over Stage 3 Phase A gated plans (representing each
-        // page family once by its merged `(base, new)` so splits are never double-counted).
+        // Count each merged family once in the batch wipeout check, even after splits.
         if !gated_plans.is_empty() {
             let mut seen_families: BTreeSet<&str> = BTreeSet::new();
             let mut batch_deltas: Vec<AntiWipeoutFileDelta<'_>> = Vec::new();
@@ -337,9 +335,7 @@ impl MemoryDreamEngine {
             });
         }
 
-        // Stage 3 optimistic base-SHA check for pending L1 approvals so any concurrent L1 edit
-        // during gating is detected before Stage 4 commit (Stage 4 re-verifies under lock after
-        // non-L1 commits for cross-file relocation safety).
+        // Catch concurrent L1 edits here and recheck under lock after non-L1 commits.
         if !pending_l1_list.is_empty() {
             let mut checked_pending = Vec::new();
             for pending in pending_l1_list.drain(..) {

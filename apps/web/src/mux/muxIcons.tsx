@@ -1,4 +1,3 @@
-// Multiplexer glyphs: 1.75px stroke, currentColor, monochrome (DESIGN.md ICON-SYSTEM-01).
 const base = { fill: "none", stroke: "currentColor", strokeWidth: 1.75, strokeLinecap: "round", strokeLinejoin: "round" } as const;
 
 export function TerminalGlyph({ size = 16 }: { readonly size?: number }) {

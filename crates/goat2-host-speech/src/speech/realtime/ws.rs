@@ -1,15 +1,5 @@
-//! Authenticated full-duplex WebSocket endpoint for Unified Realtime Live Voice
-//! (`/ws/speech/live/{session_id}`).
-//!
-//! Handles:
-//! - Ticket or Bearer authentication with `HttpGuard` origin validation
-//! - Binary PCM16 frames fed into host `EnergyVad` (for automatic VAD barge-in)
-//!   and into `SpeechBackend` when running in `ComposablePipeline` mode
-//! - JSON control frames (`barge_in`, `assistant_state`, `commit_utterance`, `stop`)
-//! - Strict monotonic turn-ID gating: drops any stale event whose `turn_id < active_turn_id`
-//! - Composable turns commit on `EnergyVad` end of speech (or an explicit `commit_utterance`)
-//! - The socket owns its session: when it closes for any reason the session is stopped,
-//!   its open STT turn is cancelled and the host audio lock is released
+//! Live voice authenticates tickets or Bearer tokens and checks Origin. Composable PCM16 commits
+//! on VAD end or explicit request. Closing a v1 socket cancels STT and releases the audio lock.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -193,9 +183,7 @@ async fn send_event(socket: &mut WebSocket, event: &LiveVoiceServerEvent) -> boo
     )
 }
 
-/// Returns the turn id for assistant-generated outputs that MUST be dropped once
-/// a barge-in advances `active_turn_id`. Finalized user transcripts (`TranscriptDone`)
-/// are not assistant playback and must still be delivered when advancing to the next turn.
+/// Drop stale assistant output after barge-in but always deliver finalized user transcripts.
 fn assistant_output_turn_id(event: &LiveVoiceServerEvent) -> Option<u64> {
     match event {
         LiveVoiceServerEvent::AssistantTextDelta { turn_id, .. }
@@ -209,9 +197,7 @@ fn composable_stt_session(session: &LiveVoiceSession, turn_id: u64) -> String {
     format!("{}-t{turn_id}", session.session_id)
 }
 
-/// The one composable STT turn this socket has open on the backend (if any) and its bytes.
-/// Exactly one slot is open at a time: a barge-in that moves to a new turn cancels the old
-/// slot before the new one opens, so no warm worker is left behind.
+/// Cancel the previous STT slot before opening another so no worker is stranded.
 #[derive(Default)]
 struct ComposableStt {
     open_turn: Option<u64>,
@@ -244,8 +230,7 @@ fn emit_user_preview(session: &LiveVoiceSession, turn_id: u64, delta: String) {
     });
 }
 
-/// Finishes the current composable STT turn: a non-empty transcript becomes `TranscriptDone`
-/// for the composer and the session moves to the next turn.
+/// Emit nonempty `TranscriptDone` and advance the turn.
 async fn commit_composable_turn(
     service: &SpeechService,
     session: &LiveVoiceSession,
@@ -288,8 +273,7 @@ async fn commit_composable_turn(
     match finished {
         Ok(text) if session.gate.should_accept_output(turn_id) => {
             let Some(text) = finished_slot.turn.finish(&text) else {
-                // Composable deltas replace the preview. Clear it before the client
-                // can promote a rejected interim transcript on timeout.
+                // Clear rejected previews before the client promotes them on timeout.
                 if finished_slot.preview_emitted {
                     emit_user_preview(session, turn_id, String::new());
                 }
@@ -327,8 +311,7 @@ async fn run_live_ws(
     run_live_ws_with_cancel(socket, service, session, sample_rate_hz, None).await;
 }
 
-/// Runs a live voice WebSocket session until close, host shutdown, or external cancellation
-/// (such as paired-phone revocation or `PhoneGate` closure).
+/// Serve until socket close, host shutdown or external cancellation such as phone revocation.
 pub async fn run_live_ws_with_cancel(
     socket: WebSocket,
     service: Arc<SpeechService>,
@@ -452,8 +435,7 @@ async fn feed_composable(
             };
             Some(backend)
         };
-        // Only split at an actual end. Incomplete frames are buffered by the VAD,
-        // but the backend still needs those bytes exactly once.
+        // Split only at speech end. Feed partial frames to the backend exactly once despite VAD buffering.
         let len = if chunk.end_of_speech {
             chunk.processed_bytes
         } else {
@@ -461,9 +443,8 @@ async fn feed_composable(
         };
         let (audio, tail) = pcm.split_at(len);
         let audio = if changed_turn && chunk.speech_started {
-            // The cancelled slot may already have received pre-roll and part of
-            // the onset. Replay the VAD's complete frames in the new slot, plus
-            // the current partial frame that normal raw feeds won't send again.
+            // Replay complete VAD frames in the new slot, including pre-roll and onset sent to the old one.
+            // Include the current partial frame since normal feeds will skip it.
             chunk
                 .voiced_pcm16
                 .extend_from_slice(&audio[chunk.processed_bytes..]);
@@ -531,7 +512,6 @@ async fn drive_live_ws(
     } else {
         EnergyVad::new(VadConfig::for_sample_rate(sample_rate_hz))
     };
-    // Composable turns are cut by end of speech, so its VAD always runs.
     let run_vad = session.vad_enabled || composable;
 
     loop {
@@ -683,8 +663,7 @@ pub(super) enum LocalEvent {
     },
 }
 
-/// The caller owns both bounded queues. Never stall inference on a slow recorder
-/// or silently lose a speech boundary and join unrelated utterances.
+/// Never block inference or drop speech boundaries on either caller-owned queue.
 fn emit_local(events: &mpsc::Sender<LocalEvent>, event: LocalEvent) -> Result<(), LiveV2Code> {
     events.try_send(event).map_err(|error| match error {
         mpsc::error::TrySendError::Full(_) => LiveV2Code::Overloaded,
@@ -692,8 +671,7 @@ fn emit_local(events: &mpsc::Sender<LocalEvent>, event: LocalEvent) -> Result<()
     })
 }
 
-/// One local STT worker per call. Stop drops the in-flight backend future before
-/// cancelling its slot, including when the worker is idle waiting for more PCM.
+/// One worker per call. Drop in-flight work before cancelling the slot, even on idle shutdown.
 pub(super) async fn local_v2(
     service: Arc<SpeechService>,
     session_id: String,

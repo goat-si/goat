@@ -2,26 +2,25 @@ import { expect, it, vi } from "vitest";
 import { FakeBoards } from "./fake-host/boards.ts";
 import { demoWorld } from "./demoWorld.ts";
 import { FakeHost, FAKE_BOARD_OWNER_THREAD_ID } from "./fakeHost.ts";
-import type { ClientFrame, HostFrame } from "./wire.ts";
+import type { ClientFrame, CommandBody, FrameOf } from "./wire.ts";
+import { recordHost } from "./__tests__/fakeHostFixtures.ts";
 
 const boardId = `brd_${FAKE_BOARD_OWNER_THREAD_ID}`;
 
 it("serves the fixture board, cursors, subscriptions and actions", async () => {
   const host = new FakeHost(demoWorld(), { now: () => "2026-11-28T15:41:00.000Z" });
-  const frames: HostFrame[] = [];
-  host.onFrame((frame) => frames.push(frame));
+  const { frames, result } = recordHost(host);
   // The fake host opens on its own schedule; frames sent before that are dropped.
   await vi.waitFor(() => { if (host.state !== "open") throw new Error("not open yet"); });
-  const result = (reqId: string) => frames.find((f) => f.type === "command_result" && f.reqId === reqId);
   // Each frame is answered (its command_result, or the status a subscribe starts); pushed updates follow in order.
-  const send = async (frame: { readonly type: string; readonly reqId?: string; readonly subId?: string; readonly [field: string]: unknown }) => {
-    host.send(frame as ClientFrame);
+  const send = async (frame: FrameOf<ClientFrame, "subscribe_host_status" | "subscribe_board" | "unsubscribe_board" | "board_action">) => {
+    host.send(frame);
     await vi.waitFor(() => {
-      const answered = frame.reqId ? result(frame.reqId) : frames.some((f) => "subId" in f && f.subId === frame.subId);
+      const answered = "reqId" in frame ? result(frame.reqId) : frames.some((f) => "subId" in f && f.subId === frame.subId);
       if (!answered) throw new Error("not answered yet");
     });
   };
-  const act = (reqId: string, action: object) => send({ type: "board_action", reqId, clientRequestId: reqId, action });
+  const act = (reqId: string, action: CommandBody<"board_action">["action"]) => send({ type: "board_action", reqId, clientRequestId: reqId, action });
   await send({ type: "subscribe_host_status", subId: "status" });
   expect(frames).toContainEqual(expect.objectContaining({ type: "host_status", boardWs: true }));
   await send({ type: "subscribe_board", reqId: "sub", boardId });
@@ -32,7 +31,7 @@ it("serves the fixture board, cursors, subscriptions and actions", async () => {
   expect(result("page")).toMatchObject({ value: { boardAction: { result: { events: [{ seq: 3 }, { seq: 4 }], nextAfterSeq: 4, more: true } } } });
   await act("epoch", { action: "read", input: { boardId, afterSeq: 1, epoch: "old" } });
   expect(result("epoch")).toMatchObject({ ok: false, error: { reason: "epoch_mismatch", details: { currentEpoch: "e1" } } });
-  const input = { boardId, kind: "instruction", text: "Ship it", clientRequestId: "post-key" };
+  const input = { boardId, kind: "instruction" as const, text: "Ship it", clientRequestId: "post-key" };
   await act("expired", { action: "read", input: { boardId, afterSeq: -1, epoch: "e1" } });
   expect(result("expired")).toMatchObject({ ok: false, error: { reason: "cursor_expired", details: { retainedFromSeq: 1 } } });
   await send({ type: "subscribe_board", reqId: "resume", boardId, afterSeq: 12, epoch: "e1" });

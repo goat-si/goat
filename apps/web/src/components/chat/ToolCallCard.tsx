@@ -34,10 +34,7 @@ export function ToolCallCard(props: {
   );
 }
 
-/**
- * Wraps one part of a tool call with its own copy button, shown on hover or keyboard focus.
- * The wrapped content reserves the button's lane with `pe-7` so the button never covers text.
- */
+/** Reserve space for the copy button so it never covers text on hover or keyboard focus. */
 export function CopyRegion(props: {
   readonly text: string;
   readonly label: string;

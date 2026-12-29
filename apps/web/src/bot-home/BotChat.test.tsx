@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { createElement, act, Profiler, Suspense, useState, type ReactNode } from "react";
-import { createRoot } from "react-dom/client";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
 import { BotChat } from "../app/BotChat.tsx";
@@ -9,48 +8,23 @@ import { Face } from "./Face.tsx";
 import { ThreadColumn } from "../threads/ThreadMode.tsx";
 import { SplitThreadPane } from "./SplitThreadPane.tsx";
 import { requestToggleModelPicker } from "../ui-state/v1ShortcutsDispatch.ts";
-import { HostProvider } from "../host/HostProvider.tsx";
-import { ProvidersProvider } from "../providers/context.tsx";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import type { BotRowData } from "../host/store.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
-import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
+import type { LogLine, ThreadCard } from "../host/wire.ts";
+import { BotChatTestTransport, botRow, connectedClient, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId } from "./botChatTestHarness.tsx";
+import { pasteText, pressEnter } from "./__tests__/botChatFixtures.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const origMatchMedia = window.matchMedia;
-const origRAF = globalThis.requestAnimationFrame;
-const origCAF = globalThis.cancelAnimationFrame;
-const origRO = globalThis.ResizeObserver;
+let restoreTimeline: () => void;
 const origRangeRect = Range.prototype.getBoundingClientRect;
 const origDOMRect = globalThis.DOMRect;
 
 beforeEach(() => {
   window.localStorage.clear();
-  window.matchMedia = vi.fn((query: string) => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    dispatchEvent: vi.fn(() => false),
-  })) as unknown as typeof window.matchMedia;
-  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-    cb(0);
-    return 1;
-  }) as typeof requestAnimationFrame;
-  globalThis.cancelAnimationFrame = vi.fn() as unknown as typeof cancelAnimationFrame;
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    } as unknown as typeof ResizeObserver;
-  }
+  restoreTimeline = installTimelineDomShims();
   if (typeof globalThis.DOMRect === "undefined") {
     globalThis.DOMRect = class {
       x: number;
@@ -85,100 +59,36 @@ beforeEach(() => {
   }
 });
 
-class TestTransport implements Transport {
-  state: ConnectionState = "open";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
-  send(frame: ClientFrame) {
-    this.sent.push(frame);
-  }
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frameCbs.add(cb);
-    return () => {
-      this.frameCbs.delete(cb);
-    };
-  }
-  onState(cb: (s: ConnectionState) => void) {
-    this.stateCbs.add(cb);
-    return () => {
-      this.stateCbs.delete(cb);
-    };
-  }
-  emit(frame: HostFrame) {
-    for (const cb of this.frameCbs) cb(frame);
-  }
-  setState(next: ConnectionState) {
-    this.state = next;
-    for (const cb of this.stateCbs) cb(next);
-  }
-  close() {}
-}
-
 let cleanup: (() => void) | null = null;
 afterEach(() => {
   cleanup?.();
   cleanup = null;
   document.body.innerHTML = "";
-  window.matchMedia = origMatchMedia;
-  globalThis.requestAnimationFrame = origRAF;
-  globalThis.cancelAnimationFrame = origCAF;
-  globalThis.ResizeObserver = origRO;
+  restoreTimeline();
   Range.prototype.getBoundingClientRect = origRangeRect;
   globalThis.DOMRect = origDOMRect;
 });
 
-function makeCard(id: string, patch: Partial<ThreadCard> = {}): ThreadCard {
-  return {
-    id,
-    kind: "bot",
-    title: "GOAT",
-    projectId: null,
-    botId: "main",
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-5" },
-      runtimeMode: "full-access",
-      cwd: "/repo",
-    },
-    engineRef: null,
-    status: "running",
-    needsYou: null,
-    latestAnswerExcerpt: "",
-    children: { running: 0, waiting: 0, total: 0 },
-    followUpMode: "queue",
-    archivedAt: null,
-    updatedAt: "2026-11-30T00:00:00Z",
-    epoch: "e1",
-    appliedSeq: 1,
-    cardSeq: 1,
-    ...patch,
-  } as ThreadCard;
+function makeCard(id: string, patch: Partial<ThreadCard> = {}) {
+  return makeBotCard(id, { status: "running", ...patch });
+}
+
+function testClient() {
+  const transport = new BotChatTestTransport();
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  return { transport, client };
 }
 
 function mount(client: HostClient, node: ReactNode) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => {
-    root.render(
-      <HostProvider value={{ client, now: () => new Date("2026-11-30T00:01:00Z"), desktop: false, build: null }}>
-        <ProvidersProvider port={null}>{node}</ProvidersProvider>
-      </HostProvider>,
-    );
-  });
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
+  const { host, unmount } = mountWithHost(client, node);
+  cleanup = unmount;
   return host;
 }
 
 beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
   it("reopens a suspended split pane with a working composer", async () => {
-    const client = new HostClient(new TestTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    const { client } = testClient();
     const card = makeCard("t-suspense", { kind: "user", status: "idle" });
     let release!: () => void;
     let pending = true;
@@ -205,11 +115,10 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     expect(host.textContent).not.toContain("editor view is not available");
   });
   it("routes the model shortcut to the focused bot or split composer", async () => {
-    const transport = new TestTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { client } = testClient();
     const card = makeCard("t-bot-1");
     const split = makeCard("t-split", { kind: "user", title: "Split" });
-    const bot: BotRowData = { botId: "main", name: "GOAT", purpose: "", role: "main", face: { shape: "squircle", color: "goat", goat: true }, threadId: card.id, card, state: "working", line: "", updatedAt: card.updatedAt };
+    const bot: BotRowData = { ...botRow(card), state: "working" };
     const host = mount(client, <><div data-bot-test=""><BotChat bot={bot} onOpenTask={vi.fn()} /></div><div data-split-thread-pane=""><ThreadColumn card={split} onStarted={vi.fn()} splitPane /></div></>);
     const botArea = host.querySelector<HTMLElement>("[data-bot-test]")!;
     const splitArea = host.querySelector<HTMLElement>("[data-split-thread-pane]")!;
@@ -224,10 +133,9 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     expect(splitArea.querySelector('[data-model-chip] button[aria-expanded="true"]')).toBeNull();
   });
   it("sends the selected runtime mode to the bot session thread", async () => {
-    const transport = new TestTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = testClient();
     const card = makeCard("t-bot-1");
-    const bot: BotRowData = { botId: "main", name: "GOAT", purpose: "", role: "main", face: { shape: "squircle", color: "goat", goat: true }, threadId: card.id, card, state: "working", line: "", updatedAt: card.updatedAt };
+    const bot: BotRowData = { ...botRow(card), state: "working" };
     const host = mount(client, <BotChat bot={bot} onOpenTask={vi.fn()} />);
     const trigger = host.querySelector<HTMLElement>('[aria-label="Runtime mode"]')!;
     // Cmd+Shift+A (composer.mode) reaches the bot chat's picker as it does a thread's.
@@ -239,8 +147,7 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     expect(transport.sent).toContainEqual(expect.objectContaining({ type: "change_thread", threadId: card.id, runtimeMode: "approval-required" }));
   });
   it("keeps a side chat's parent-aware composer controls inside Split", async () => {
-    const transport = new TestTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { client } = testClient();
     const parent = makeCard("t-parent", { kind: "user", status: "idle" });
     const side = makeCard("t-side", { kind: "user", sideChatOf: parent.id, status: "idle" });
     const host = mount(client, <SplitThreadPane threadId={side.id} cards={{ [parent.id]: parent, [side.id]: side }} onOpen={vi.fn()} onOpenComputerUseSettings={vi.fn()} />);
@@ -248,27 +155,11 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     expect(host.querySelector("[data-send-to-main]")).not.toBeNull();
   });
   it("mounts V1ThreadTimeline inside a scoped [data-v1] boundary, shows Stop, queued banner, work items, and context ring", async () => {
-    const transport = new TestTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const card = makeCard("t-bot-1");
-    const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards")!;
-    if (cardsSub.type === "subscribe_cards") {
-      transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
-      transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
-    }
+    const { transport, client } = connectedClient(card);
+    expect(transport.sent.some((f) => f.type === "subscribe_cards")).toBe(true);
 
-    const bot: BotRowData = {
-      botId: "main",
-      name: "GOAT",
-      purpose: "Chief of staff",
-      role: "main",
-      face: { shape: "squircle", color: "goat", goat: true },
-      threadId: "t-bot-1",
-      card,
-      state: "working",
-      line: "Working",
-      updatedAt: "2026-11-30T00:00:00Z",
-    };
+    const bot: BotRowData = { ...botRow(card), purpose: "Chief of staff", state: "working", line: "Working" };
 
     const onOpenTask = vi.fn();
     const host = mount(client, createElement(BotChat, { bot, onOpenTask }));
@@ -277,71 +168,32 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     expect(threadSub?.type).toBe("subscribe_thread");
     const subId = threadSub?.type === "subscribe_thread" ? threadSub.subId : "";
 
+    const emitLine = (line: LogLine) => transport.emit({ type: "thread_event", subId, threadId: card.id, line });
+    const acceptInput = (seq: number, at: string, id: number, text: string) => emitLine({
+      v: 1, seq, at, type: "input.accepted", inputId: `in-${id}`, clientRequestId: `cr-${id}`,
+      text, mode: "followup", from: { kind: "user" },
+    });
+
     act(() => {
-      transport.emit({
-        type: "thread_event",
-        subId,
-        threadId: "t-bot-1",
-        line: {
-          v: 1,
-          seq: 1,
-          at: "2026-11-30T00:00:00Z",
-          type: "input.accepted",
-          inputId: "in-1",
-          clientRequestId: "cr-1",
-          text: "Check the build",
-          mode: "followup",
-          from: { kind: "user" },
-        },
+      acceptInput(1, "2026-11-30T00:00:00Z", 1, "Check the build");
+      emitLine({
+        v: 1, seq: 2, at: "2026-11-30T00:00:01Z", type: "run.started",
+        runId: "r-1", inputIds: ["in-1"], generation: 1, engineRef: null,
       });
-      transport.emit({
-        type: "thread_event",
-        subId,
-        threadId: "t-bot-1",
-        line: {
-          v: 1,
-          seq: 2,
-          at: "2026-11-30T00:00:01Z",
-          type: "run.started",
-          runId: "r-1",
-          inputIds: ["in-1"],
-          generation: 1,
-          engineRef: null,
-        },
-      });
-      transport.emit({
-        type: "thread_event",
-        subId,
-        threadId: "t-bot-1",
-        line: makeLine(3, "2026-11-30T00:00:02.000Z", {
-          type: "item.completed",
-          runId: "r-1",
-          engineLocator: null,
-          item: makeItem("t-bot-1", "r-1", "cmd-1", "2026-11-30T00:00:02.000Z", {
-            type: "command_execution",
-            input: "pnpm test",
-            exitCode: 0,
-            output: "ok",
-          }),
+      const at = "2026-11-30T00:00:02.000Z";
+      emitLine(makeLine(3, at, {
+        type: "item.completed",
+        runId: "r-1",
+        engineLocator: null,
+        item: makeItem(card.id, "r-1", "cmd-1", at, {
+          type: "command_execution",
+          input: "pnpm test",
+          exitCode: 0,
+          output: "ok",
         }),
-      });
+      }));
       // Queued message waiting behind active run
-      transport.emit({
-        type: "thread_event",
-        subId,
-        threadId: "t-bot-1",
-        line: {
-          v: 1,
-          seq: 4,
-          at: "2026-11-30T00:00:03Z",
-          type: "input.accepted",
-          inputId: "in-2",
-          clientRequestId: "cr-2",
-          text: "Then deploy staging",
-          mode: "followup",
-          from: { kind: "user" },
-        },
-      });
+      acceptInput(4, "2026-11-30T00:00:03Z", 2, "Then deploy staging");
       // Live token usage
       transport.emit({
         type: "thread_usage",
@@ -386,21 +238,7 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
 
     // Populate a non-empty draft via plain-text paste, then verify CJK IME Enter (isComposing & keyCode === 229)
     // does NOT submit while a normal Enter DOES emit send_input.
-    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
-    Object.defineProperty(pasteEvent, "clipboardData", {
-      value: {
-        getData: (type: string) => (type === "text/plain" ? "안녕하세요" : ""),
-        files: [],
-        items: [],
-        types: ["text/plain"],
-      },
-    });
-    act(() => {
-      textbox!.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "v", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
-      );
-      textbox!.dispatchEvent(pasteEvent);
-    });
+    pasteText(textbox!, "안녕하세요");
     expect(textbox!.textContent).toContain("안녕하세요");
 
     const sentBeforeIme = transport.sent.filter((f) => f.type === "send_input").length;
@@ -416,10 +254,7 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     expect(transport.sent.filter((f) => f.type === "send_input").length).toBe(sentBeforeIme);
 
     // Normal Enter on the non-empty draft emits send_input
-    await act(async () => {
-      textbox!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      await Promise.resolve();
-    });
+    await pressEnter(textbox!);
     const sendFrames = transport.sent.filter((f) => f.type === "send_input");
     expect(sendFrames.length).toBe(sentBeforeIme + 1);
     const lastSent = sendFrames.at(-1);
@@ -427,24 +262,7 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
 
     // Bot chat triggers: / lists bot commands (no coding-only plan/default/side/fork), and an unknown
     // /command still goes to the bot as written instead of being refused.
-    const pasteText = (value: string) => {
-      const event = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
-      Object.defineProperty(event, "clipboardData", {
-        value: {
-          getData: (type: string) => (type === "text/plain" ? value : ""),
-          files: [],
-          items: [],
-          types: ["text/plain"],
-        },
-      });
-      act(() => {
-        textbox!.dispatchEvent(
-          new KeyboardEvent("keydown", { key: "v", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
-        );
-        textbox!.dispatchEvent(event);
-      });
-    };
-    pasteText("/");
+    pasteText(textbox!, "/");
     await act(async () => {
       // The first trigger lazy-loads ComposerTriggerMenu behind a null Suspense fallback.
       await vi.dynamicImportSettled();
@@ -452,12 +270,9 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     const menuText = document.body.querySelector('[data-composer-trigger-menu], [role="listbox"]')?.textContent ?? "";
     expect(menuText).toContain("/model");
     for (const codingOnly of ["/plan", "/default", "/side", "/fork"]) expect(menuText).not.toContain(codingOnly);
-    pasteText("foo");
+    pasteText(textbox!, "foo");
     expect(textbox!.textContent).toBe("/foo");
-    await act(async () => {
-      textbox!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      await Promise.resolve();
-    });
+    await pressEnter(textbox!);
     const afterCommand = transport.sent.filter((f) => f.type === "send_input");
     expect(afterCommand.length).toBe(sentBeforeIme + 2);
     const commandSent = afterCommand.at(-1);
@@ -489,21 +304,15 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
   });
 
   it("WorkerPanel renders assistant answers with V1BotMarkdown (formatted HTML, not raw markdown)", () => {
-    const transport = new TestTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const workerCard = makeCard("t-worker-1", { kind: "worker", title: "Review PR #42", status: "idle" });
-    const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards")!;
-    if (cardsSub.type === "subscribe_cards") {
-      transport.emit({ type: "card_changed", subId: cardsSub.subId, card: workerCard });
-      transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
-    }
+    const { transport, client } = connectedClient(workerCard);
+    expect(transport.sent.some((f) => f.type === "subscribe_cards")).toBe(true);
 
     const host = mount(
       client,
       createElement(WorkerPanel, { threadId: "t-worker-1", onBack: vi.fn(), onOpen: vi.fn() }),
     );
-    const threadSub = transport.sent.find((f) => f.type === "subscribe_thread");
-    const subId = threadSub?.type === "subscribe_thread" ? threadSub.subId : "";
+    const subId = threadSubId(transport);
 
     act(() => {
       transport.emit({
@@ -539,8 +348,7 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
 
 describe("Bot-Perf-UX-2: an unrelated card never re-renders the bot chat or its face", () => {
   function setup() {
-    const transport = new TestTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = testClient();
     const card = makeCard("t-bot-1", { status: "idle" });
     const worker = makeCard("t-worker", { kind: "worker", title: "Worker", parent: { threadId: "t-bot-1" } as ThreadCard["parent"], status: "idle" });
     const other = makeCard("t-other", { kind: "user", title: "Elsewhere", status: "idle" });
@@ -551,7 +359,7 @@ describe("Bot-Perf-UX-2: an unrelated card never re-renders the bot chat or its 
     emitCard(worker);
     emitCard(other);
     transport.emit({ type: "cards_caught_up", subId, cursor: { epoch: "e1", cardSeq: 3 } });
-    const bot: BotRowData = { botId: "main", name: "GOAT", purpose: "", role: "main", face: { shape: "squircle", color: "goat", goat: true }, threadId: card.id, card, state: "idle", line: "", updatedAt: card.updatedAt };
+    const bot = botRow(card);
     return { transport, client, card, worker, other, bot, emitCard };
   }
 

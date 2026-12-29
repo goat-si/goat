@@ -1,16 +1,7 @@
-//! Codex input items for a turn start or steer, ported from GOAT v1 (origin/dev 916b5ccc):
-//! - `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:2636-2696` (`toCodexInput`,
-//!   `resolveCodexAttachment`): text item when non-empty, then every native image as a local path;
-//!   an unresolvable or unreadable image is an error before anything is sent.
-//! - `packages/provider-core/src/server/attachmentPrompt.ts:154-176`
-//!   (`isProviderNativeImageAttachment`, `providerMessageTextWithAttachmentPaths`): every
-//!   attachment is named in the text with its saved path, or marked unavailable.
-//! - `apps/server/src/orchestration-v2/Adapters/CodexTextHelpers.ts:14` with
-//!   `packages/shared/src/composerInlineTokens.ts:25-30`: a skill typed with any currency sign
-//!   (`€review`) becomes Codex's `$review`.
-//!
-//! GOAT 2 has no document text extraction and no captured-window sources, so those v1 branches
-//! have nothing to carry.
+//! Build turn and steer inputs following CodexAdapterV2.ts:2636-2696 and
+//! attachmentPrompt.ts:154-176. List saved paths or mark unavailable attachments in text, then
+//! supply local images. Reject unreadable images before sending. Normalize currency-prefixed skills
+//! to `$review` syntax (CodexTextHelpers.ts:14).
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -446,10 +446,6 @@ function hasTransitionalConnection(state: BotChannelHostState): boolean {
   );
 }
 
-/**
- * Shared hook loading unified bot channel connections (`slack`, `discord`, `telegram`) from the host.
- * A single effect serves both the overview and the per-platform detail pages.
- */
 export function useBotChannelsHost(override: BotChannelHostPort | null | undefined): UseBotChannelsHostResult {
   const client = useOptionalHostClient();
   const connection = useSyncExternalStore(client ? client.subscribe : NO_SUBSCRIBE, connectionOf(client));

@@ -51,7 +51,6 @@ export function formatMediaProviderName(
   return raw;
 }
 
-/** Resolve a model identifier to its capability displayName when known, falling back cleanly. */
 export function formatMediaModelDisplayName(
   provider: string | null | undefined,
   modelId: string | null | undefined,
@@ -70,7 +69,6 @@ export function formatMediaModelDisplayName(
   return rawModel ?? "";
 }
 
-/** Format "Provider · Model" using human display names rather than raw provider/model IDs. */
 export function formatFriendlyMediaModelLabel(
   provider: string | null | undefined,
   modelId: string | null | undefined,
@@ -90,7 +88,6 @@ export function mediaRatioDescriptorKey(ratio: string | null | undefined): WebTr
   return RATIO_LABEL_KEYS[ratio.trim()] ?? null;
 }
 
-/** Format an aspect ratio with its localized orientation descriptor (e.g. "16:9 · Widescreen"). */
 export function formatMediaRatioLabel(
   ratio: string | null | undefined,
   t: (key: WebTranslationKey) => string,
@@ -111,7 +108,6 @@ const ERROR_KIND_KEYS: Readonly<Record<MediaGenerationErrorKind, WebTranslationK
   upstream: "mediaGen.error.upstream",
 };
 
-/** The plain sentence for a known failure kind (`classifyMediaGenerationError`, `MediaPendingJob.errorKind`). */
 export function mediaErrorKindMessage(kind: MediaGenerationErrorKind, t: (key: WebTranslationKey) => string): string {
   return t(ERROR_KIND_KEYS[kind]);
 }
@@ -120,10 +116,6 @@ const RAW_JSON_OR_STACK = /^\s*[{[]|\n\s*at\s+\S+|\bHTTP\s+\d{3}\b/i;
 const RAW_CODE_TOKEN = /^[a-z][a-z0-9_.:-]{2,}$/;
 const RAW_ENV_SECRET = /\b[A-Z]{2,}_(?:API_KEY|KEY|TOKEN|SECRET)\b/;
 
-/**
- * Turn raw provider/network error strings into clean localized user copy while keeping
- * already-readable human messages intact (e.g. "Quota exceeded").
- */
 export function sanitizeMediaErrorMessage(
   raw: string | null | undefined,
   fallback: string,
@@ -159,7 +151,6 @@ export function mediaQualityLabel(quality: string, t: (key: WebTranslationKey) =
 
 const FORMAT_LABELS: Readonly<Record<string, string>> = { png: "PNG", jpeg: "JPEG", jpg: "JPEG", webp: "WebP", gif: "GIF", svg: "SVG" };
 
-/** A file format's usual name (PNG, JPEG, WebP). */
 export function mediaFormatLabel(format: string): string {
   return FORMAT_LABELS[format.trim().toLowerCase()] ?? format.trim().toUpperCase();
 }

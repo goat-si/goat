@@ -62,6 +62,7 @@ impl Store {
     ) -> Result<(Store, StartupReport)> {
         let t_total = Instant::now();
         let root = root.to_path_buf();
+        evict_segment_cache_prefix(&root);
         let mut timings = StartupTimings::default();
         let t = Instant::now();
         // Coordinator decision 1 (goat2_win_store_write_gate), checked before anything else: on a
@@ -167,6 +168,7 @@ impl Store {
                 loading: true,
             }),
             crashed: std::sync::atomic::AtomicBool::new(false),
+            cleanly_closed: std::sync::atomic::AtomicBool::new(false),
             logs_opened: std::sync::atomic::AtomicU64::new(0),
             faults: Mutex::new(initial_faults),
             index_complete: std::sync::atomic::AtomicBool::new(true),
@@ -263,6 +265,16 @@ impl Store {
                     }
                 }
             }
+        }
+
+        // Durably record the current OS boot ID before any startup settlement or hot append runs
+        // under `synchronous=NORMAL`, so an unclean OS power loss/reboot is detected on next open.
+        if store.read_only.is_none()
+            && let Some(boot_id) = index::os_boot_id()
+        {
+            lock(&store.shared)
+                .index
+                .set_meta_durable(index::META_UNCLEAN_BOOT_ID, boot_id)?;
         }
 
         store.reconcile_restore_intents(&mut report)?;
@@ -703,4 +715,268 @@ impl Store {
         }
         self.sync_group.sync(file)
     }
+}
+
+/// Maximum combined decompressed bytes retained in the bounded LRU segment snapshot cache
+/// (fits a default 64 MiB compacted segment plus its line-offset table after `shrink_to_fit`).
+const SEGMENT_CACHE_MAX_BYTES: usize = 76 * 1024 * 1024;
+const SEGMENT_CACHE_MAX_ENTRIES: usize = 8;
+/// Short idle TTL so purged or deleted segments never stay pinned in process-global memory.
+const SEGMENT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SegmentCacheKey {
+    path: PathBuf,
+    first: u64,
+    last: u64,
+    file_len: u64,
+    modified: Option<std::time::SystemTime>,
+    /// OS-stable file identity (Unix `(dev, ino)`, Windows NTFS `(volume_serial, file_index)`).
+    file_id: Option<FileId>,
+    #[cfg(unix)]
+    ctime: (i64, i64),
+    /// First and last 16 bytes of the compressed `.jsonl.zst` file (includes zstd header and
+    /// trailing XXH64 content checksum so equal-length in-place rewrites never collide).
+    head: [u8; 16],
+    tail: [u8; 16],
+}
+
+pub(super) struct SegmentSnapshot {
+    data: Vec<u8>,
+    ends: Vec<usize>,
+}
+
+impl SegmentSnapshot {
+    pub(super) fn line(&self, idx: usize) -> &[u8] {
+        let start = if idx == 0 { 0 } else { self.ends[idx - 1] };
+        &self.data[start..self.ends[idx]]
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    fn approx_bytes(&self) -> usize {
+        self.data.capacity() + self.ends.capacity() * std::mem::size_of::<usize>()
+    }
+}
+
+struct CacheEntry {
+    key: SegmentCacheKey,
+    snapshot: Arc<SegmentSnapshot>,
+    bytes: usize,
+    last_used: Instant,
+}
+
+#[derive(Default)]
+struct SegmentCache {
+    entries: std::collections::VecDeque<CacheEntry>,
+    total_bytes: usize,
+}
+
+impl SegmentCache {
+    fn evict_expired(&mut self, now: Instant, prune_missing: bool) {
+        let mut kept = std::collections::VecDeque::with_capacity(self.entries.len());
+        let mut total = 0usize;
+        for entry in self.entries.drain(..) {
+            let fresh = now.saturating_duration_since(entry.last_used) <= SEGMENT_CACHE_TTL;
+            if fresh && (!prune_missing || entry.key.path.exists()) {
+                total += entry.bytes;
+                kept.push_back(entry);
+            }
+        }
+        self.entries = kept;
+        self.total_bytes = total;
+    }
+
+    fn evict_path(&mut self, path: &Path) {
+        let mut idx = 0;
+        while idx < self.entries.len() {
+            if self.entries[idx].key.path == path
+                && let Some(removed) = self.entries.remove(idx)
+            {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+                continue;
+            }
+            idx += 1;
+        }
+    }
+
+    fn evict_prefix(&mut self, root: &Path) {
+        let mut idx = 0;
+        while idx < self.entries.len() {
+            if self.entries[idx].key.path.starts_with(root)
+                && let Some(removed) = self.entries.remove(idx)
+            {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+                continue;
+            }
+            idx += 1;
+        }
+    }
+
+    fn get(&mut self, key: &SegmentCacheKey) -> Option<Arc<SegmentSnapshot>> {
+        let now = Instant::now();
+        self.evict_expired(now, false);
+        if let Some(pos) = self.entries.iter().position(|e| e.key == *key) {
+            let mut entry = self.entries.remove(pos)?;
+            entry.last_used = now;
+            let snapshot = Arc::clone(&entry.snapshot);
+            self.entries.push_back(entry);
+            return Some(snapshot);
+        }
+        // Any stale cached snapshot for the same path (e.g. rewritten by connector_purge) goes immediately.
+        self.evict_path(&key.path);
+        None
+    }
+
+    fn insert(&mut self, key: SegmentCacheKey, snapshot: Arc<SegmentSnapshot>) {
+        let now = Instant::now();
+        self.evict_expired(now, true);
+        let bytes = snapshot.approx_bytes();
+        if bytes > SEGMENT_CACHE_MAX_BYTES {
+            self.evict_path(&key.path);
+            return;
+        }
+        self.evict_path(&key.path);
+        while (self.total_bytes + bytes > SEGMENT_CACHE_MAX_BYTES
+            || self.entries.len() >= SEGMENT_CACHE_MAX_ENTRIES)
+            && let Some(evicted) = self.entries.pop_front()
+        {
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
+        }
+        self.total_bytes += bytes;
+        self.entries.push_back(CacheEntry {
+            key,
+            snapshot,
+            bytes,
+            last_used: now,
+        });
+    }
+}
+
+static SEGMENT_CACHE: std::sync::OnceLock<Mutex<SegmentCache>> = std::sync::OnceLock::new();
+
+fn segment_cache() -> &'static Mutex<SegmentCache> {
+    SEGMENT_CACHE.get_or_init(|| Mutex::new(SegmentCache::default()))
+}
+
+fn evict_segment_cache_prefix(root: &Path) {
+    if let Some(cache) = SEGMENT_CACHE.get() {
+        lock(cache).evict_prefix(root);
+    }
+}
+
+fn segment_cache_key(seg: &segment::Segment) -> std::io::Result<SegmentCacheKey> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = match File::open(&seg.path) {
+        Ok(f) => f,
+        Err(e) => {
+            if let Some(cache) = SEGMENT_CACHE.get() {
+                lock(cache).evict_path(&seg.path);
+            }
+            return Err(e);
+        }
+    };
+    let meta = file.metadata()?;
+    let file_len = meta.len();
+    let mut head = [0u8; 16];
+    let head_n = (file_len as usize).min(head.len());
+    if head_n > 0 {
+        file.read_exact(&mut head[..head_n])?;
+    }
+    let mut tail = [0u8; 16];
+    let tail_n = (file_len as usize).min(tail.len());
+    if tail_n > 0 {
+        file.seek(SeekFrom::Start(file_len - tail_n as u64))?;
+        file.read_exact(&mut tail[..tail_n])?;
+    }
+    let fid = file_id(&file, &meta, &seg.path);
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Ok(SegmentCacheKey {
+        path: seg.path.clone(),
+        first: seg.first,
+        last: seg.last,
+        file_len,
+        modified: meta.modified().ok(),
+        file_id: fid,
+        #[cfg(unix)]
+        ctime: (meta.ctime(), meta.ctime_nsec()),
+        head,
+        tail,
+    })
+}
+
+pub(super) enum LoadedSegment {
+    Snapshot(Arc<SegmentSnapshot>),
+    TooLarge,
+}
+
+/// Loads a sealed `.jsonl.zst` segment in a single decompression pass and caches its raw line
+/// snapshot under a handle-verified key (file identity + size + mtime + zstd header/XXH64 tail)
+/// with a short idle TTL so multi-page backward/forward reads avoid O(P^2) re-decompression while
+/// staying strictly memory-bounded and immune to stale reads after rewrites or deletions.
+pub(super) fn load_segment_snapshot(
+    id_text: &str,
+    seg: &segment::Segment,
+) -> Result<LoadedSegment> {
+    let key = segment_cache_key(seg)?;
+    if let Some(hit) = lock(segment_cache()).get(&key) {
+        return Ok(LoadedSegment::Snapshot(hit));
+    }
+    let max_records = seg.last.saturating_sub(seg.first).saturating_add(1);
+    let seg_total_cap = segment_read_decompressed_cap(seg.first, seg.last);
+    let segment_error = |detail: String| StoreError::CorruptLog {
+        thread: id_text.to_owned(),
+        detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
+    };
+    let mut data = Vec::new();
+    let mut ends = Vec::new();
+    let mut seen_lines = 0u64;
+    let mut too_large = false;
+    segment::for_each_line_bounded(
+        seg,
+        Some(MAX_RECOVERY_LINE_BYTES),
+        seg_total_cap,
+        segment_error,
+        |raw| -> Result<bool> {
+            seen_lines += 1;
+            if seen_lines > max_records {
+                return Err(segment_error(
+                    "segment has more lines than declared range".into(),
+                ));
+            }
+            let next_bytes = data
+                .len()
+                .saturating_add(raw.len())
+                .saturating_add((ends.len() + 1).saturating_mul(std::mem::size_of::<usize>()));
+            if next_bytes > SEGMENT_CACHE_MAX_BYTES {
+                too_large = true;
+                return Ok(false);
+            }
+            data.extend_from_slice(raw);
+            ends.push(data.len());
+            Ok(true)
+        },
+    )?;
+    if too_large {
+        return Ok(LoadedSegment::TooLarge);
+    }
+    if seen_lines < max_records {
+        return Err(segment_error(format!(
+            "ends at seq {} instead of {}",
+            seg.first.saturating_add(seen_lines).saturating_sub(1),
+            seg.last
+        )));
+    }
+    // Trim spare Vec growth capacity (e.g., 64 MiB -> 128 MiB doubling) before accounting/caching.
+    data.shrink_to_fit();
+    ends.shrink_to_fit();
+    let snapshot = Arc::new(SegmentSnapshot { data, ends });
+    // Close TOCTOU: cache only if the segment on disk still matches the pre-read fingerprint.
+    if segment_cache_key(seg).ok().as_ref() == Some(&key) {
+        lock(segment_cache()).insert(key, Arc::clone(&snapshot));
+    }
+    Ok(LoadedSegment::Snapshot(snapshot))
 }

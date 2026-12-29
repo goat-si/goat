@@ -1,15 +1,9 @@
-//! Starts a program on Windows in a container of its own, with host lists enforced by the system.
-//!
-//! The container (an AppContainer) gets no network capability, so Windows refuses every connection the
-//! program makes to the internet, to the local network and to other programs on this computer. That needs no
-//! elevation. It has one gap: a UDP datagram to a server on this same computer arrives when it is sent from a port
-//! that a program outside used with that server shortly before. Only filters that need elevation can close it.
-//! The way out is the egress proxy ([crate::egress_proxy]): it runs in this process, outside the
-//! container, and its listener is opened while this process acts with a token of the container. Windows lets a
-//! container talk to itself, so the program reaches that listener, and nobody else does.
-//!
-//! This process stays as the parent and holds the only handle to the job the program runs in. When it ends, for
-//! whatever reason, everything the program started ends too.
+//! An AppContainer without network capabilities blocks internet, LAN and local connections without
+//! elevation. Local UDP can still reach a server from a port recently used with it outside the
+//! container. Closing that gap requires elevated filters.
+//! The parent runs [crate::egress_proxy] outside the container but opens its listener under the
+//! container token so only that container can connect. The parent owns the sole job handle, so its
+//! exit terminates the entire process tree.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -125,7 +119,6 @@ fn enforced(policy: &SandboxPolicy) -> Result<SandboxPolicy, SandboxError> {
             network: NetworkPolicy::Deny,
             ..policy.clone()
         }),
-        // The planner says why it cannot do the others.
         NetworkPolicy::LoopbackOnly { .. } | NetworkPolicy::ProxyOnly { .. } => {
             build_windows_plan(policy).map(|_| policy.clone())
         }
@@ -148,8 +141,7 @@ pub fn check_windows_launch(policy: &SandboxPolicy) -> Result<(), SandboxError> 
     Ok(())
 }
 
-/// Permissions are set on files of this computer. A path of another system would name a different one, and a
-/// share has permissions that are not ours.
+/// Apply ACLs only to local Windows paths. Foreign paths can name unrelated files.
 fn refuse_other_places(policy: &SandboxPolicy) -> Result<(), SandboxError> {
     let paths = policy.read_paths.iter().chain(&policy.write_paths);
     for path in paths.chain(&policy.masked_paths).chain(&policy.working_dir) {
@@ -191,22 +183,19 @@ fn refuse_masked_grants(
     Ok(())
 }
 
-/// Where something that has to stay hidden lies on this computer. A person's own credential folder can be a link to a
-/// share, and is never looked at then: a container has no network, so it cannot get there. None for that, and when a
-/// link leads to nothing, such as a drive that is not connected.
+/// Resolve local masks without touching shares. Return `None` for shares the offline container
+/// cannot reach and dangling links, including disconnected drives.
 fn mask_here(masked: &Path) -> Result<Option<PathBuf>, SandboxError> {
     let raw = masked
         .to_str()
         .ok_or_else(|| failed(format!("{masked:?} must be valid UTF-8")))?;
     match leads(raw) {
         Ok(Leads::Nowhere) | Err(Refusal::Remote(_)) => Ok(None),
-        // An unclear one is an error here.
         _ => real_root(masked).map(Some),
     }
 }
 
-/// Start "program" under "policy", wait for it and answer its exit code. Once for each process: the proxy's
-/// threads end with it.
+/// Run once per process and return the child exit code. Proxy threads end with the launcher.
 pub fn run_windows_launch(
     policy: &SandboxPolicy,
     program: &Path,
@@ -321,8 +310,7 @@ fn refuse_open_masks(policy: &SandboxPolicy, bare: &ContainerToken) -> Result<()
     Ok(())
 }
 
-/// The names of the variables Windows keeps for this user and this computer. A container can read them in the
-/// registry, whatever its own environment holds.
+/// Containers can read user and machine environment names directly from the registry.
 fn stored_variables() -> Result<Vec<String>, SandboxError> {
     let places = [
         (HKEY_CURRENT_USER, "Environment"),
@@ -421,8 +409,7 @@ fn checked_program(program: &Path) -> Result<PathBuf, SandboxError> {
     real_root(program)
 }
 
-/// The command line that C programs and Rust take apart into the same arguments. Only what needs quotes gets them,
-/// because cmd.exe reads its own options and commands only without.
+/// Quote only as needed for C and Rust argument parsing. `cmd.exe` needs unquoted options.
 fn command_line(program: &Path, args: &[OsString]) -> Result<Vec<u16>, SandboxError> {
     const QUOTE: u16 = b'"' as u16;
     const BACKSLASH: u16 = b'\\' as u16;
@@ -663,9 +650,8 @@ fn open(path: &Path, rights: u32) -> io::Result<File> {
     options.open(path)
 }
 
-/// Try to get out with the rights of the container before the program can. "own" is a server of this process
-/// that a container must not reach. The rules that keep a container in belong to a service of Windows, so they
-/// are not taken for granted.
+/// Verify network denial under the container token before launch. The Windows service must block
+/// even the parent server `own`.
 fn prove_no_network(container: &ContainerToken, own: &TcpListener) -> Result<(), SandboxError> {
     let address = own
         .local_addr()

@@ -4,8 +4,7 @@
 // does not name leaves the panel. An older host sends no such flag and its list leaves headless tabs out: nothing is
 // removed then.
 import { useRightPanelStore } from "../rightPanelStore";
-import { extractRuntimeTabId } from "../host/agentCursor.ts";
-import type { BrowserOwnerEvent } from "@goat2/client";
+import { extractRuntimeTabId, type BrowserOwnerEvent } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";
 import { dropUnlistedHostTabs } from "./hostBrowserTabClose.ts";
 

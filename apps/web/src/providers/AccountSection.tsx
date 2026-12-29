@@ -1,5 +1,4 @@
-// One account's sign-in (board 1Q0P-2): who is signed in, and every step of a running sign-in flow. Settings > Providers
-// shows it on the provider's page and the add-account dialog shows it as its second step.
+// Provider settings and the second step of Add Account share this sign-in flow.
 import "../i18n/groups/providers.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { localizeHostError } from "../i18n/hostErrors";
@@ -104,8 +103,7 @@ export function AccountSection({ e, onAddAccount, autoSignIn = 0, autoSignInMeth
   const failure = flow?.failure;
   const failedText = failure?.reason === "duplicate_account" ? tr("providers.auth.duplicate", { account: failure.alias ?? failure.instanceId }) : flow?.message ?? tr("providers.auth.failed");
   let body;
-  // Signed in, account still loading: only while the re-probe runs. A probe that then reports signed out falls through to
-  // Sign in, and one that cannot tell the account falls through to the signed-in row.
+  // After success, wait only for the re-probe. Its result may still require sign-in or lack account details.
   if (flow?.phase === "verifying" || (flow?.phase === "succeeded" && a.status !== "authenticated" && isProbeChecking(e.probe))) {
     // Checking the account the browser step signed in: a running check can still be cancelled (the way back out).
     const cancellable = !hideCancel && flow.phase === "verifying" && flow.flowId;
@@ -180,8 +178,7 @@ export function AccountSection({ e, onAddAccount, autoSignIn = 0, autoSignInMeth
       const sendLine = () => { const data = terminalLine + "\r"; setTerminalLine(""); void act.run("terminal", () => respond(step.id, { type: "terminal", data })); };
       const transcript = <SignInTranscript output={step.output} onOpen={openUrl} />;
       const input = <><TerminalLineInput label={tr("providers.auth.terminalAria")} placeholder={tr("providers.auth.terminalPlaceholder")} value={terminalLine} onChange={setTerminalLine} onSend={sendLine} /><Button disabled={act.busy !== null} onClick={sendLine}>{tr("providers.auth.send")}</Button></>;
-      // With a sign-in page (Claude's one-click link) the person finishes in the browser; the terminal stays for a code the
-      // page may show instead, or the printed link a browser on another device can use.
+      // Keep the terminal available for a code or a link to open on another device.
       heading = tr(signInUrl ? "providers.auth.finishInBrowser" : "providers.auth.terminalHeading");
       detail = signInUrl ? <div style={{ display: "flex", flexDirection: "column", gap: 8 }}><div style={text(13, MUTED)}>{tr(pageOpened ? "providers.auth.pageOpened" : "providers.auth.openPage")}</div><div style={text(12, MUTED)}>{tr("providers.auth.pasteCode")}</div><div style={{ alignItems: "center", display: "flex", gap: 8 }}>{input}</div>{transcript}</div> : transcript;
       if (!signInUrl) actions = <>{input}{cancel}</>;

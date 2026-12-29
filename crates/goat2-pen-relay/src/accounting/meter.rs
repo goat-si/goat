@@ -1,13 +1,7 @@
-//! Metering (contract "Relay metering", v1.4): each account may move `Meter::cap` metered payload bytes per UTC month;
-//! control sessions draw on a free allowance first. Past the cap the account's metered sessions end `4430` and new
-//! ones are refused, while control keeps working. Entitlements override the cap and allowance per account (`ultra` or
-//! `unmetered` lifts the cap). The relay keeps at most `MAX_ACCOUNTS` accounts; an idle one (nothing metered this
-//! month, allowance full) is forgotten once no room holds it.
-//!
-//! The core (P3-A) keeps one [`RoomBilling`] per room and asks [`MeterBook`] under its room lock; rooms are named by
-//! an id the core chooses ([`RoomId`]). Ending sessions stays with the core: the book says when.
-//!
-//! Ports: `pen/internal/relayserver/meter.go`.
+//! Per-account UTC monthly metering (v1.4, `pen/internal/relayserver/meter.go`). Control uses its allowance
+//! first and survives cap exhaustion. Entitlements override both limits (`ultra` and `unmetered` lift the cap).
+//! The core calls [`MeterBook`] under the room lock and closes metered sessions with 4430. Only idle accounts
+//! with no rooms can be evicted at `MAX_ACCOUNTS`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -182,8 +176,7 @@ impl AccountState {
     }
 }
 
-/// The rooms that hold an account (Go's `rooms` and `roomSet` on the account, guarded by `meterMu`): read and written
-/// only with the book's lock held, so the lock order is the book, then these, then the counts.
+/// Lock order for account membership is book, rooms, counts.
 #[derive(Debug, Default)]
 pub(super) struct Refs {
     rooms: usize,
@@ -218,8 +211,7 @@ impl Account {
         self.lock().effective(base).cap > 0
     }
 
-    /// `applyEntitlement`: the entitlement's cap, unmetered flag and allowance; a larger allowance than the new burst
-    /// is cut to it.
+    /// `applyEntitlement` clamps remaining control allowance to the new burst.
     pub fn apply_entitlement(&self, ent: &Entitlement, now: GoTime, base: Meter) {
         let mut a = self.lock();
         a.cap = ent.cap_bytes;
@@ -260,8 +252,7 @@ impl Account {
         metered == 0 || a.usage.used < eff.cap
     }
 
-    /// `charge`: count `n` bytes queued for a session. Returns whether the cap is now reached (by metered bytes) and
-    /// whether control bytes ran past the allowance.
+    /// `charge` reports cap exhaustion and control allowance overrun for queued bytes.
     pub fn charge(
         &self,
         now: GoTime,
@@ -349,8 +340,7 @@ pub struct MeterBook {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Forward {
     Go,
-    /// Past the cap: end the session `4430`, every metered session of the room, and (outside the room lock) the
-    /// metered sessions of [`MeterBook::sibling_rooms`] for the room's account.
+    /// Close metered sessions with 4430 here, then in [`MeterBook::sibling_rooms`] outside the room lock.
     OverCap,
 }
 
@@ -404,8 +394,7 @@ impl MeterBook {
         self.lock().prunes
     }
 
-    /// `accountLocked`: the account, held once more by `room`; `None` when the book is full and no account in it is
-    /// idle (a full map is pruned at most every [`PRUNE_EVERY`]).
+    /// `accountLocked` retains the account for `room` or returns `None` if still full after any due prune.
     pub fn account(&self, id: &str, room: Option<RoomId>) -> Option<Arc<Account>> {
         let mut b = self.lock();
         if !b.accounts.contains_key(id) {
@@ -439,8 +428,7 @@ impl MeterBook {
         Some(a)
     }
 
-    /// `dropAccountLocked`: `room` lets go of the account (on the account itself, as Go); an idle one no room holds is
-    /// forgotten if the book still lists it under `id`.
+    /// `dropAccountLocked` removes an idle account only if unreferenced and still mapped by `id`.
     pub fn drop_account(&self, id: &str, room: Option<RoomId>, acct: &Arc<Account>) {
         let now = self.now();
         let mut b = self.lock();
@@ -458,9 +446,8 @@ impl MeterBook {
         }
     }
 
-    /// The rooms holding `acct` other than `exclude` (`overCapSiblings`' list). Takes the account handle the caller
-    /// captured, so a delayed sibling kick reaches the rooms of that account even if the room has since moved to another;
-    /// account rooms (P3-D) pass no room to exclude (`accountroom.go:396,404`).
+    /// Delayed kicks follow the captured account even if the room rebinds. Account rooms exclude no room
+    /// (`accountroom.go:396,404`).
     pub fn sibling_rooms(&self, acct: &Arc<Account>, exclude: Option<RoomId>) -> Vec<RoomId> {
         let mut out: Vec<RoomId> = {
             let _book = self.lock();
@@ -475,8 +462,7 @@ impl MeterBook {
         out
     }
 
-    /// `bindRoomAccountLocked`: bind the room to the entitlement's account (`acct:<id>`), or back to the node's own
-    /// on an anonymous reconnect, carrying the counts across.
+    /// `bindRoomAccountLocked` preserves counts across account changes and anonymous reconnects.
     pub fn bind_room_account(&self, rm: &mut RoomBilling, ent: Option<&Entitlement>) {
         let old_id = rm.account_id.clone();
         let old = rm.acct.clone();
@@ -526,8 +512,7 @@ impl MeterBook {
         rm.acct = new;
     }
 
-    /// `room.admit`: a control session always opens; a metered one while the account is under its cap (`4430`), and
-    /// not at all when the relay keeps no account for the room (`4429`). A room without an account asks again.
+    /// Control always opens. Metered sessions retry missing accounts (4429) and fail at cap (4430).
     pub fn admit(&self, rm: &mut RoomBilling, control: bool) -> Result<(), u16> {
         if !self.metering() && rm.acct.as_ref().is_none_or(|a| !a.has_cap(self.meter)) {
             return Ok(());
@@ -562,9 +547,9 @@ impl MeterBook {
         }
     }
 
-    /// `room.chargeForwarded`: count `n` bytes about to be queued, mark the meter changed, and log a control session's
-    /// first run past the allowance (`session_over` is its flag). Returns whether the cap is now reached: queue the
-    /// message, then end the room's metered sessions and its siblings' (`finishOverCap`).
+    /// `room.chargeForwarded` marks the meter dirty and logs the first control overrun per session.
+    /// A true result means the cap was reached. Queue this message before closing metered sessions here
+    /// and in sibling rooms.
     pub fn charge_forwarded(&self, rm: &RoomBilling, c: Charge<'_>) -> bool {
         let Some(a) = &rm.acct else {
             return false;

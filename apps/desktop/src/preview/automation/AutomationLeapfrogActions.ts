@@ -1,9 +1,4 @@
-// Port methods for Browser 4.1 (2026-12-09): waitForFunction, waitForDownload, printPdf, exportHar, routeTab and
-// unrouteTab, plus the profile checks openAgentTab runs for screen.openTab({ profileId | incognito }).
-//
-// Every debugger call goes through the tab's own session (never the agent lease). The reads follow evaluate's fence:
-// refused redaction_refused on a page fenced by a secret fill, the masking memory refreshed from the page first, the
-// page tainted for later fills like evaluate taints it, and every string passed through the thread's masking session.
+// Use the tab's debugger session for these operations. Page reads follow evaluate's secret fence.
 import { checkBlockedEvaluateExpression } from "@goat2/secret-redaction";
 import { isBrowserPartition, resolvePartitionScope } from "../BrowserSession.ts";
 import { GOAT2_BROWSER_PARTITION, type DesktopPreviewTabState } from "../previewContracts.ts";
@@ -56,12 +51,8 @@ export interface LeapfrogContext extends Omit<InspectContext, "live" | "requestE
   readonly now: () => number;
 }
 
-// --- Profiles (screen.openTab({ url, profileId | incognito })) ---
-
-/** The renderer's profile id: "incognito" is the in-memory profile. */
 export const rendererProfileId = (profile: AgentTabProfile): string => (profile.incognito === true ? "incognito" : profile.profileId ?? "");
 
-/** Refusal before anything opens: unwired desktop, a malformed id, or a named profile the person has not set up. */
 export function agentProfileRefusal(tabs: Pick<AutomationTabSource, "guestPartition" | "hasPartition">, threadKey: string, profile: AgentTabProfile): AutomationRefusal | null {
   if (typeof tabs.guestPartition !== "function" || typeof tabs.hasPartition !== "function") {
     return refusal("method_not_allowed", "Browser profiles for agent tabs are not wired on this desktop build; nothing was opened.");
@@ -76,7 +67,6 @@ export function agentProfileRefusal(tabs: Pick<AutomationTabSource, "guestPartit
   return tabs.hasPartition(resolvePartitionScope(environmentId, id).partition) ? null : refusal("params_not_allowed", "No browser profile with that id is set up on this desktop; nothing was opened.");
 }
 
-/** Whether a guest's actual partition is the one the profile asked for (never the default for another profile). */
 export function partitionMatchesProfile(partition: string, threadKey: string, profile: AgentTabProfile, tabNonce?: string): boolean {
   if (!isBrowserPartition(partition)) return false;
   if (profile.profileId === "default" && profile.incognito !== true) return partition === GOAT2_BROWSER_PARTITION;
@@ -86,10 +76,7 @@ export function partitionMatchesProfile(partition: string, threadKey: string, pr
   return partition === resolvePartitionScope(environmentId, rendererProfileId(profile), profile.incognito === true, profile.incognito === true ? tabNonce : undefined).partition;
 }
 
-/**
- * After the guest attached (on about:blank): read its partition back and load the page only when it is the requested
- * profile. Anything else closes the tab before the page loads (an older renderer would have used the default profile).
- */
+// Check the guest's partition on about:blank before navigating. Older renderers may use the default profile.
 export async function landAgentTabInProfile(input: {
   readonly tabs: Pick<AutomationTabSource, "guestPartition" | "navigate" | "state">;
   readonly requestId: string;
@@ -122,9 +109,6 @@ export async function landAgentTabInProfile(input: {
   }
 }
 
-// --- Reads ---
-
-/** A download's URL as an agent may see it. blob: and data: records hold only their scheme (sanitizeDownloadUrl). */
 const agentDownloadUrl = (url: string): string => (url === "blob:" || url === "data:" ? url : scrubLogUrl(url));
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
@@ -170,7 +154,6 @@ export function printCheckText(strings: ReadonlyArray<string>): string | null {
   return kept.join("\n");
 }
 
-/** CDP Runtime.evaluate's by-value result read as JavaScript truthiness. */
 export function cdpTruthy(result: { readonly type?: unknown; readonly value?: unknown; readonly unserializableValue?: unknown } | undefined): boolean {
   if (!result || result.type === "undefined") return false;
   if (typeof result.unserializableValue === "string") return !["NaN", "-0", "0n"].includes(result.unserializableValue);
@@ -195,7 +178,6 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
     if (exemption.everything()) return "off";
     return exemption.frame(origin ?? undefined) ? "frames" : "full";
   };
-  /** Refuses a page that holds a secret, else answers the check for the printed text. */
   const printChecker = async (ref: AgentTabRef, full: boolean): Promise<AutomationRefusal | ((text: string) => boolean)> => {
     const sources = await ctx.tabs.observeSources(ref.tabId);
     if (sources === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
@@ -263,7 +245,6 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
               : "The expression threw; nothing changed (fix it or catch inside it).");
           }
           if (!cdpTruthy(evaluated.result)) return null;
-          // Met: the same post-checks as evaluate before any value leaves the desktop.
           const after = ctx.live(ref);
           if ("kind" in after) return after;
           const afterOrigin = liveOriginOf(after.state, after.tab.url);

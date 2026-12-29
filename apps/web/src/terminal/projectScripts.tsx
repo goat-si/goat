@@ -1,7 +1,4 @@
 import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
-// P3-T project script terminals, run side: the thread's project scripts, terminal folder and script shortcuts for the open
-// thread's project (v1's ProjectScriptsControl itself is ThreadProjectScriptsControl.tsx, P14-4b), over the run logic in projectScriptRun.ts (which lists every GOAT 2 difference). docs/PROVENANCE.md
-// "P3-T project scripts".
 import type { ProjectScript } from "@goat2/contracts";
 import { cardFolderOf, type MachineRef } from "@goat2/contracts-rs";
 import type { EnvironmentProject } from "@goat2/client/runtime/state/models";
@@ -27,8 +24,7 @@ import {
   scriptRunCwd, setProjectScriptRunError, threadProjectScriptsOf, threadRefOf, type ThreadProjectScripts,
 } from "./projectScriptRun";
 
-/** The owning machine's projects for a thread on another machine (watchProjects with machine; the host reads them there
- * while host_status.remoteProjects says so); null for a thread on this machine. */
+/** Watch projects on the owning machine for remote threads. Local threads use the host feed. */
 export function useMachineProjects(machine: MachineRef | null): MachineProjectsFeed | null {
   const client = useOptionalHostClient();
   const nodeId = machine?.nodeId ?? null;
@@ -44,8 +40,7 @@ export function useMachineProjects(machine: MachineRef | null): MachineProjectsF
 
 const PENDING_MACHINE_PROJECTS: MachineProjectsFeed = { state: "pending", projects: [], unavailable: null };
 
-/** The thread's project and scripts: this host's projects, or for a thread on another machine that machine's own
- * (its card's projectId and folder name the owner's project), with the relay's state. */
+/** Resolve the card's project ID and folder on the thread's owning machine. */
 export function useThreadProjectScripts(threadId: string | null, cwd?: string | null): ThreadProjectScripts & { readonly remote: MachineProjectsFeed | null } {
   const machine = useRemoteThreadMachine(threadId);
   const card = useCardsSelector((snapshot) => (threadId === null ? undefined : findThreadCard(snapshot.state.cards, threadId)));
@@ -59,10 +54,7 @@ export function useProjectScriptRunError(threadId: string | null) {
   return { error, dismiss: () => { if (threadId !== null) setProjectScriptRunError(threadId, null); } };
 }
 
-/** The folder the thread's terminals open in (v1 gitCwd = worktree path or project root, and a script run's targetCwd
- * becomes the drawer's launch folder): the thread's own, or its project's root for a thread without one; null without
- * either (v1 terminalAvailable = an active project). Works without a host (null, unless the thread has a folder) and
- * watches the projects feed only for a thread without a folder. */
+/** Subscribe to the project root only as a fallback for a missing cwd. Block unready worktrees even with a cwd. */
 export function useThreadTerminalCwd(threadId: string | null, cwd: string | null): string | null {
   const client = useOptionalHostClient();
   const machine = useRemoteThreadMachine(threadId);
@@ -120,8 +112,6 @@ function subscribeProjectFeed(
   };
 }
 
-/** The thread's run action and its last-run memory (v1 useChatTerminalActions runProjectScript +
- * lastInvokedScriptByProjectId). A thread without a folder runs in its project's root (v1 targetCwd). */
 export function useProjectScriptRunner(threadId: string | null, cwd: string | null) {
   const client = useClient();
   const writeDisabledReason = useCardsSelector((snapshot) =>
@@ -131,8 +121,7 @@ export function useProjectScriptRunner(threadId: string | null, cwd: string | nu
     {},
     LastInvokedScriptByProjectSchema,
   );
-  // A thread on another machine runs the script there: the drawer's terminal frames go to the thread's machine
-  // (REMOTE_THREAD_OPS terminal_open owner), in the owner's folder for the thread.
+  // terminal_open routes to the thread's machine, so use the owner's folder.
   const run = threadId === null ? null : (script: ProjectScript, project: EnvironmentProject) => {
     if (writeDisabledReason !== null) {
       setProjectScriptRunError(threadId, writeDisabledReason);

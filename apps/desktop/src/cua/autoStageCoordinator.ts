@@ -16,7 +16,6 @@ export interface StageFrame {
   readonly h: number;
 }
 
-/** GOAT's own window while it may be moved. */
 export interface GoatWindowPort {
   bounds(): DesktopWindowBounds;
   /** Also lets the window be narrower than usual; `before` is what to save and come back to. */
@@ -34,7 +33,6 @@ export interface AutoStageDeps {
   /** The frame the app's window really took, null when it was refused or the answer is unknown, "busy" when the host
    *  did not get to it and nothing moved. */
   readonly place: (target: ForegroundWindow, frame: StageFrame) => Promise<StageFrame | "busy" | null>;
-  /** null when the host did not answer. */
   readonly restore: () => Promise<RestoreStatus | null>;
   readonly setTimer: (callback: () => void, delayMs: number) => unknown;
   readonly clearTimer: (handle: unknown) => void;
@@ -43,7 +41,6 @@ export interface AutoStageDeps {
 export interface AutoStageCoordinator {
   setEnabled(enabled: boolean): void;
   setForeground(target: ForegroundWindow | null): void;
-  /** Settles once nothing is in progress. */
   idle(): Promise<void>;
   dispose(): void;
 }

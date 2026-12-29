@@ -5,9 +5,7 @@ import { MACOS_WINDOW_BUTTON_RADIUS, MACOS_WINDOW_BUTTON_X } from "./macosWindow
 export { MACOS_WINDOW_BUTTON_RADIUS, MACOS_WINDOW_BUTTON_X } from "./macosWindowButtons.ts";
 
 const TITLEBAR_HEIGHT = 40;
-// Matches --workspace-topbar-height in apps/web/src/index.css. Native macOS
-// buttons do not scale with the renderer's zoom (geometry per macOS generation: macosWindowButtons.ts).
-// GOAT 2: 40 (docs/DECISIONS.md "Top bar 40px", supersedes v1's 52).
+// Keep in sync with --workspace-topbar-height in apps/web/src/index.css.
 export const MACOS_WORKSPACE_TOPBAR_HEIGHT = 40;
 
 const TITLEBAR_COLOR = "#01000000"; // #00000000 does not work correctly on Linux
@@ -29,10 +27,7 @@ export interface KeptWindowBackground {
   readonly dark: boolean;
 }
 
-/**
- * The window's colour before the page paints: the kept palette background while the OS look is the one it was kept
- * under (a "follow the system" theme may paint the other half now), else GOAT 2's own background.
- */
+// A system theme may have switched palettes since the last window closed.
 export function getInitialWindowBackgroundColor(
   shouldUseDarkColors: boolean,
   kept: KeptWindowBackground | null = null,
@@ -41,7 +36,6 @@ export function getInitialWindowBackgroundColor(
   return color ?? (shouldUseDarkColors ? DEFAULT_DARK_WINDOW_BACKGROUND : DEFAULT_LIGHT_WINDOW_BACKGROUND);
 }
 
-/** A #rrggbb colour (how Electron reports a page theme colour), lowercased; anything else is null. */
 export function normalizeWindowBackground(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const value = raw.trim().toLowerCase();
@@ -53,10 +47,7 @@ function srgbLinearChannel(byte: number): number {
   return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
 }
 
-/**
- * Classifies a normalized #rrggbb window background as dark or light via WCAG relative luminance
- * (`L < 0.179`, the contrast midpoint between black and white symbols). Returns null for non-#rrggbb input.
- */
+// Black and white symbols have equal WCAG contrast at about 0.179 relative luminance.
 export function isDarkWindowBackground(raw: unknown): boolean | null {
   const hex = normalizeWindowBackground(raw);
   if (hex === null) return null;
@@ -79,7 +70,6 @@ export function readWindowBackground(file: string): KeptWindowBackground | null 
   }
 }
 
-/** Keeps the page's background in a small file beside window-state.json. */
 export function writeWindowBackground(file: string, kept: KeptWindowBackground): void {
   const temporary = `${file}.tmp`;
   writeFileSync(temporary, JSON.stringify({ backgroundColor: kept.color, dark: kept.dark }));
@@ -90,12 +80,8 @@ interface ThemeColorSource {
   on(event: "did-change-theme-color", listener: (event: unknown, color: string | null) => void): unknown;
 }
 
-/**
- * Follows the page's <meta name="theme-color"> (apps/web/src/appearanceThemeImport.ts: the painted background, the
- * default look's included; untouched in safe mode) and keeps it for the next window. Writes only on a change. A null
- * colour is ignored: Electron reports one at every navigation and reload, before the page sets its colour again, and a
- * page that crashes or starts in safe mode then must not make the next window forget the kept colour.
- */
+// Electron reports null on navigation. Keep the last colour in case the page crashes
+// or starts in safe mode before it supplies a new theme colour.
 export function rememberWindowBackground(
   contents: ThemeColorSource,
   file: string,
@@ -138,10 +124,7 @@ export function getWindowTitleBarOptions(
   };
 }
 
-/**
- * Where the traffic lights go for a page zoom factor: x stays at 16 window points (the buttons never scale), y centres
- * them in the zoomed 40 px top bar and never goes above the window's top edge (a zoom far below 1 would ask for y < 0).
- */
+// Native buttons stay the same size. Clamp the vertical offset at low zoom.
 export function macosWindowButtonPosition(zoomFactor: number): { x: number; y: number } {
   const zoom = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
   return {
@@ -158,10 +141,6 @@ export function syncMacosWindowButtons(window: Electron.BrowserWindow): void {
   window.setWindowButtonPosition(macosWindowButtonPosition(window.webContents.getZoomFactor()));
 }
 
-/**
- * Syncs Windows/Linux native titleBarOverlay (`40px` height + Light/Dark symbolColor) whenever the page's
- * painted background changes. No-op on macOS, destroyed windows, or WMs/hosts without setTitleBarOverlay.
- */
 export function syncTitleBarOverlay(
   window: Electron.BrowserWindow,
   shouldUseDarkColors: boolean,

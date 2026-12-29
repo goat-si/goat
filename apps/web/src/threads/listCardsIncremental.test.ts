@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { blankCard } from "../host/fakeHost.ts";
-import { changedCardKeys, publishCardRevision } from "../host/cardRevisions.ts";
+import { changedCardKeys, publishCardRevision } from "@goat2/client/card-sync";
 import { createListCardsProjector, listCardsOf } from "./listCards.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 
@@ -104,4 +104,70 @@ it("does not retain old raw maps or projected results", async () => {
   for (let i = 0; i < 3; i++) { await new Promise((resolve) => setTimeout(resolve, 0)); gc(); }
   expect(refs.slice(0, 25).filter(([raw, projected]) => raw.deref() || projected.deref())).toHaveLength(0);
   expect(cards.a.title).toBe("29");
+});
+
+it("stays on the incremental path during live streaming ticks (live !== cards) and threadId switches", () => {
+  const ui = { readPositions: {}, firstSeenAnswers: {}, hostReadState: true, threadId: null as string | null };
+  const unread = new Set<string>();
+  const a = blankCard("a", "user", "A", "2026-12-01", { botId: null, parent: null, model: "m", cwd: "/w" });
+  const b = { ...a, id: "b", title: "B" };
+  const c = { ...a, id: "c", title: "C" };
+  const first = { a, b, c };
+  const project = createListCardsProjector();
+  const rows1 = project(first, ui, unread, false, first);
+
+  // Live moves ahead with an unread update on "a" while displayed `cards` stays `first`.
+  const live2Raw = { ...first, a: { ...a, unread: true, latestAnswerExcerpt: "streaming answer" } };
+  const live2Accesses: string[] = [];
+  const live2 = new Proxy(live2Raw, {
+    get(target, key, receiver) {
+      if (typeof key === "string") live2Accesses.push(key);
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  publishCardRevision(first, live2, new Set(["a"]));
+  const rows2 = project(first, ui, unread, false, live2);
+  expect(live2Accesses).not.toContain("b");
+  expect(live2Accesses).not.toContain("c");
+  expect(rows2.b).toBe(rows1.b);
+  expect(rows2.c).toBe(rows1.c);
+  expect(rows2.a?.unread).toBe(true);
+  expect(changedCardKeys(rows1, rows2)).toEqual(["a"]);
+  expect(rows2).toEqual(listCardsOf(first, ui, unread, false, live2));
+
+  // Switching ui.threadId to "a" clears "a"'s unread without scanning "b" or "c".
+  const firstAccesses: string[] = [];
+  const live2SwitchAccesses: string[] = [];
+  const live3 = new Proxy(live2Raw, {
+    get(target, key, receiver) {
+      if (typeof key === "string") live2SwitchAccesses.push(key);
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  publishCardRevision(live2, live3, new Set());
+  const cardsWatch = new Proxy(first, {
+    get(target, key, receiver) {
+      if (typeof key === "string") firstAccesses.push(key);
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  publishCardRevision(first, cardsWatch, new Set());
+  const uiSwitched = { ...ui, threadId: "a" };
+  const rows3 = project(cardsWatch, uiSwitched, unread, false, live3);
+  expect(firstAccesses).not.toContain("b");
+  expect(firstAccesses).not.toContain("c");
+  expect(live2SwitchAccesses).not.toContain("b");
+  expect(live2SwitchAccesses).not.toContain("c");
+  expect(rows3.b).toBe(rows2.b);
+  expect(rows3.c).toBe(rows2.c);
+  expect(rows3.a).toBe(a);
+  expect(changedCardKeys(rows2, rows3)).toEqual(["a"]);
+  expect(rows3).toEqual(listCardsOf(first, uiSwitched, unread, false, live2Raw));
+
+  // When `live` later converges back to `cards` after having diverged, stale unread must be recomputed.
+  const rowsDiverged = project(first, ui, unread, false, live2Raw);
+  expect(rowsDiverged.a?.unread).toBe(true);
+  const rowsConverged = project(first, ui, unread, false, first);
+  expect(rowsConverged.a?.unread ?? false).toBe(false);
+  expect(rowsConverged).toEqual(listCardsOf(first, ui, unread, false, first));
 });

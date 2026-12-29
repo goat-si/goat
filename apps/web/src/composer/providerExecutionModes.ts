@@ -1,7 +1,3 @@
-// Provider execution mode capability matrix for V1ThreadComposer (U-23b).
-// Filters the runtime mode dropdown to modes actually supported by the active provider driver
-// (or explicit provider/prop capability lists), while remaining forward-compatible with
-// host-advertised `supportedRuntimeModes` fields.
 import type { RuntimeMode } from "@goat2/contracts";
 import type { ServerProviderEntry } from "@goat2/contracts-rs";
 
@@ -18,7 +14,6 @@ function isKnownRuntimeMode(value: string): value is RuntimeMode {
   return KNOWN_MODES.has(value);
 }
 
-/** Static driver -> supported runtime modes capability matrix matching GOAT 2 engine drivers. */
 export const PROVIDER_DRIVER_RUNTIME_MODES: Readonly<Record<string, ReadonlyArray<RuntimeMode>>> = {
   codex: ALL_MODES,
   claudeAgent: ALL_MODES,
@@ -66,14 +61,9 @@ export interface ResolveProviderSupportedRuntimeModesInput {
   readonly providerEntry?: ServerProviderEntry | null | undefined;
 }
 
-/**
- * Resolves the supported runtime modes for the active composer provider in priority order:
- * 1. Explicit non-empty `supportedRuntimeModes` prop (filtered to valid `RuntimeMode` strings)
- * 2. Host-advertised `providerEntry.capabilityManifest.supportedRuntimeModes`
- * 3. Legacy/forward-compatible `supportedRuntimeModes` array on `providerEntry` or `providerEntry.probe`
- * 4. Driver capability matrix for `providerDriver ?? providerEntry?.driver`
- * 5. `undefined` (all 4 modes via `resolveCompatibleRuntimeMode`)
- */
+// Prefer explicit modes, then the host manifest. Older hosts may list modes on
+// the entry or probe. Fall back to the driver table. Undefined leaves all modes
+// available to resolveCompatibleRuntimeMode.
 export function resolveProviderSupportedRuntimeModes(
   input: ResolveProviderSupportedRuntimeModesInput,
 ): ReadonlyArray<RuntimeMode> | undefined {
@@ -110,10 +100,7 @@ export function resolveProviderSupportedRuntimeModes(
   return undefined;
 }
 
-/**
- * Ensures the thread's real active `runtimeMode` is always present in the selectable options
- * so the footer never displays a misleading stricter label than what the thread actually runs in.
- */
+/** Include the active mode so the footer cannot imply stricter permissions than the thread has. */
 export function includeActiveRuntimeMode(
   activeMode: RuntimeMode,
   supported: ReadonlyArray<RuntimeMode> | undefined,

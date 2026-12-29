@@ -1,5 +1,3 @@
-//! Configuration, request builders, auth headers, and error types for [super::ForgeHttpClient].
-
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -120,8 +118,7 @@ pub enum ForgeHttpError {
     BodyTooLarge,
     #[error("forge answer could not be decoded")]
     Decode,
-    /// The dispatch fence refused the request before it was written (the credential was rotated,
-    /// revoked or the call invalidated): nothing left. Carries the fence's own error.
+    /// A pre-write refusal carries the fence's error. No request was sent.
     #[error("forge request refused: its credential changed before it was sent")]
     Fenced(ForgeError),
 }
@@ -306,9 +303,8 @@ impl ForgeRequest {
         self
     }
 
-    /// The credential this request runs under. Required for quota accounting and ETag reuse. The
-    /// key covers the whole identity (provider, origin, account, secret, configured generation and
-    /// secret kind), so two accounts that share a secret never share cached reads.
+    /// Quota and ETag keys include provider, origin, account, secret, configured generation and
+    /// secret kind. Accounts sharing a secret still have separate caches.
     pub fn credential(mut self, identity: &CredentialIdentity) -> Self {
         self.scope = Some(identity.watch_scope_key());
         self
@@ -332,8 +328,7 @@ impl ForgeRequest {
         self
     }
 
-    /// A read answers a 3xx as a response (with its `Location`) instead of
-    /// [ForgeHttpError::Redirected]. Never applies to a mutation.
+    /// Return read redirects with `Location` instead of failing. Mutations are unaffected.
     pub fn manual_redirects(mut self) -> Self {
         self.manual_redirects = true;
         self

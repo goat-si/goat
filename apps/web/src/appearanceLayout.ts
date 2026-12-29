@@ -1,7 +1,5 @@
-// Applies the agent-owned appearance layout slots (host `ClientAppearanceSettings.layout`, set by
-// `appearance.theme_set` `layout`) as root data attributes that GOAT's own stylesheet reads
-// (index.css "Appearance layout slots"). Agent CSS never hides or moves UI; these attributes do the
-// structural part, and only for the allowlisted values. Unknown values read as the default.
+// Agent CSS must never hide or move controls.
+// Only GOAT's stylesheet applies allowlisted layout attributes, with defaults for unknown values.
 import type { AppearanceLayoutSlots } from "@goat2/contracts-rs";
 
 export type ComposerStyleSlot = "floating" | "docked" | "minimal";
@@ -19,7 +17,6 @@ export interface ResolvedTypography {
   readonly ui: string | null;
   /** A font-family list to put before GOAT's default code stack, or null for the default. */
   readonly mono: string | null;
-  /** Multiplies the person's text sizes; 1 = unchanged. */
   readonly scale: number;
   /** Local family names the agent asked for (for the "not installed" hint). */
   readonly localNames: ReadonlyArray<string>;
@@ -166,7 +163,6 @@ export function resolveFontPreference(person: string, agent: string | null): str
   return person.trim().length > 0 ? person : (agent ?? "");
 }
 
-/** The person's own size times the agent's scale, rounded to a tenth of a pixel. */
 export function scaledFontSize(personPx: number, scale: number): number {
   return Math.round(personPx * scale * 10) / 10;
 }

@@ -51,7 +51,6 @@ function requestFor(path: string, body: Record<string, unknown>): FleetRoutingRe
 const json = (status: number, value: unknown) =>
   new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 
-/** A fetch for the routing and Remote MCP stores that answers from `machine` through this host. */
 export function machineFleetRoutingFetch(client: HostClient, machine: MachineRef): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;

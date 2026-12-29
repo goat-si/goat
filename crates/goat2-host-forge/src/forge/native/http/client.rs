@@ -1,5 +1,3 @@
-//! Origin-bound [ForgeHttpClient] execution loop, conditional ETag handling, and body reading.
-
 use std::sync::{Arc, Mutex};
 
 use reqwest::header::{self, HeaderValue};
@@ -12,8 +10,7 @@ use super::types::{
     ForgeAuth, ForgeHttpConfig, ForgeHttpError, ForgeMethod, ForgeRequest, MAX_READ_RETRIES,
 };
 
-/// The cache key of a conditional read: its URL and every plain request header (they can select
-/// the representation, such as `Accept`). The credential scope is a separate part of the key.
+/// URL and all plain headers select the representation. Credential scope is keyed separately.
 fn conditional_key(request: &ForgeRequest) -> String {
     let mut headers: Vec<(&str, &[u8])> = request
         .headers
@@ -31,8 +28,7 @@ fn conditional_key(request: &ForgeRequest) -> String {
     key
 }
 
-/// Drops a credential's cached reads again when its mutation finishes, however it finishes. A
-/// mutation sent without a credential scope drops every cached read.
+/// Invalidate again on every mutation exit, globally for unscoped writes.
 struct InvalidateOnDrop<'a> {
     etags: &'a Mutex<ConditionalCache>,
     scope: Option<&'a str>,
@@ -57,14 +53,12 @@ impl Drop for InvalidateOnDrop<'_> {
     }
 }
 
-/// A client bound to one origin (`scheme://host[:port]`). Cheap to clone; clones share the
-/// connection pool, the ETag cache and the quota guard.
+/// Clones share an origin (`scheme://host[:port]`), pool, ETag cache and quota guard.
 #[derive(Clone)]
 pub struct ForgeHttpClient {
     origin: String,
     client: reqwest::Client,
-    /// No idle pool: a fenced mutation opens its own connection, so the connector's fence check
-    /// is the last wait before it is written (rule 6).
+    /// Fenced writes need a fresh connector check, so never use the idle pool (rule 6).
     unpooled: reqwest::Client,
     config: Arc<ForgeHttpConfig>,
     etags: Arc<Mutex<ConditionalCache>>,
@@ -262,8 +256,7 @@ impl ForgeHttpClient {
                     .header(header::CONTENT_TYPE, *content_type)
                     .body(body.clone());
             }
-            // The request is fully built: nothing awaits between this check and the send, and the
-            // connector checks again once the connection is up.
+            // Never await between check and send. New connections check again after setup.
             let sent = match &fence {
                 Some(fence) => {
                     fence.run(|| ()).map_err(ForgeHttpError::Fenced)?;
@@ -332,8 +325,7 @@ impl ForgeHttpClient {
                     continue;
                 }
             };
-            // A read answered after its credential changed may have left on a pooled connection
-            // the connector never saw: drop the answer, cache nothing (rule 6).
+            // Pooled reads may skip the connector check. Discard stale replies before caching.
             if !mutation
                 && let Some(fence) = &fence
                 && let Err(kind) = fence.run(|| ())
@@ -354,8 +346,7 @@ impl ForgeHttpClient {
                     .as_ref()
                     .is_some_and(|scope| self.etag_cache().generation(scope) == generation);
                 if !current {
-                    // A write invalidated this credential's reads while the request was out: read
-                    // again without the old ETag (once, beyond the retry budget).
+                    // A write invalidated the ETag. Retry once beyond budget without it.
                     if !unconditional {
                         unconditional = true;
                         max_attempts += 1;

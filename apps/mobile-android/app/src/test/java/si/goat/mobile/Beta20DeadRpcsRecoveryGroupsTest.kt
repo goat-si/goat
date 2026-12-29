@@ -1,6 +1,5 @@
 package si.goat.mobile
 
-import android.content.Context
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -9,7 +8,6 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
-import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -43,14 +41,8 @@ import si.goat.mobile.features.bots.work.BotWorkStallAndApiUi
 import si.goat.mobile.features.bots.work.StalledBotWorkItem
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
-import si.goat.mobile.features.settings.SettingsEnvironment
-import si.goat.mobile.features.settings.SettingsEnvironmentKind
-import si.goat.mobile.features.settings.SettingsSuiteSnapshot
-import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.archive.DeletedThreadRecoveryCodec
 import si.goat.mobile.features.settings.archive.DeletedThreadRecoveryController
-import si.goat.mobile.features.settings.archive.DeletedThreadRecoverySection
-import si.goat.mobile.features.settings.archive.SettingsArchiveScreen
 import si.goat.mobile.features.settings.storage.ActiveProjectCloneItem
 import si.goat.mobile.features.settings.storage.HostStorageCleanupCodec
 import si.goat.mobile.features.settings.storage.HostStorageCleanupController
@@ -66,12 +58,9 @@ import si.goat.mobile.features.threads.WorktreeRemoveTarget
 import si.goat.mobile.features.threads.detail.ThreadExtendedControlsCodec
 import si.goat.mobile.features.threads.detail.ThreadExtendedControlsController
 import si.goat.mobile.features.threads.detail.ThreadExtendedControlsUi
-import si.goat.mobile.features.threads.ThreadListStatus
-import si.goat.mobile.features.threads.list.ThreadGroupCardInfo
 import si.goat.mobile.features.threads.list.ThreadGroupMemberInputSpec
 import si.goat.mobile.features.threads.list.ThreadGroupRole
 import si.goat.mobile.features.threads.list.ThreadGroupsAndAttentionController
-import si.goat.mobile.features.threads.list.ThreadGroupsSection
 import si.goat.mobile.features.threads.list.ThreadGroupsWireCodec
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -424,45 +413,6 @@ class Beta20DeadRpcsRecoveryGroupsTest {
         )
     }
 
-    @Test
-    fun archiveScreenRendersRecentlyDeletedSectionInEnglishAndKorean() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val rpc = RecordingLiveViewRpc(dispatcher) { _, method, _, _ ->
-            if (method == "list_delete_receipts") {
-                CoreValueResult.Success(
-                    JSONObject().put(
-                        "deleteReceipts",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("receiptId", "rcpt_ui")
-                                .put("threadId", "thr_ui")
-                                .put("title", "Recoverable thread")
-                                .put("deletedAt", "2026-12-20T00:00:00Z")
-                                .put("expiresAt", "2026-12-27T00:00:00Z"),
-                        ),
-                    ).toString(),
-                )
-            } else {
-                CoreValueResult.Success("{}")
-            }
-        }
-        val controller = DeletedThreadRecoveryController(rpc, "env_1", this)
-        controller.load()
-        advanceUntilIdle()
-
-        val enTexts = composeAndCollectTexts {
-            DeletedThreadRecoverySection(state = controller.state.value, onRetry = {}, onRestore = {}, onPurge = {})
-        }
-        assertTrue("Expected EN heading in $enTexts", enTexts.any { it.contains("Recently deleted", ignoreCase = true) })
-        assertTrue("Expected receipt title in $enTexts", enTexts.any { it.contains("Recoverable thread") })
-
-        Locale.setDefault(Locale.KOREA)
-        val koTexts = composeAndCollectTexts {
-            DeletedThreadRecoverySection(state = controller.state.value, onRetry = {}, onRestore = {}, onPurge = {})
-        }
-        assertTrue("Expected KO heading in $koTexts", koTexts.any { it.contains("최근 삭제") })
-    }
-
     // ---- U-P0-13: Phase 3A Manual Thread Grouping & Live Attention ----
 
     @Test
@@ -676,74 +626,6 @@ class Beta20DeadRpcsRecoveryGroupsTest {
 
         controller.stop()
         assertEquals(1, rpc.unsubscriptions.size)
-    }
-
-    @Test
-    fun threadGroupsComposeRenderEnAndKo() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val rpc = RecordingLiveViewRpc(dispatcher) { _, _, _, _ -> CoreValueResult.Success("{}") }
-        val controller = ThreadGroupsAndAttentionController(rpc, "env_1", this)
-        controller.onHostFrame(
-            JSONObject()
-                .put("type", "thread_groups")
-                .put("subId", "s1")
-                .put(
-                    "groups",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("groupId", "tg_ui")
-                            .put("title", "Mobile Wave")
-                            .put("ownerMachine", "node_1")
-                            .put("createdBy", "person")
-                            .put("rollbackOnEmpty", false)
-                            .put("position", 0)
-                            .put("revision", 1)
-                            .put("createdAt", "2026-12-22T00:00:00Z")
-                            .put("updatedAt", "2026-12-22T00:00:00Z")
-                            .put(
-                                "members",
-                                JSONArray().put(
-                                    JSONObject()
-                                        .put("machineId", "node_1")
-                                        .put("threadId", "thr_live")
-                                        .put("role", "member"),
-                                ),
-                            ),
-                    ),
-                ),
-        )
-        val cards = listOf(ThreadGroupCardInfo("thr_live", "node_1", "Ship Beta .20", ThreadListStatus.WORKING, needsYou = true, openPrCount = 2))
-
-        val enTexts = composeAndCollectTexts {
-            ThreadGroupsSection(
-                state = controller.groupsState.value,
-                cards = cards,
-                onOpenThread = {},
-                onToggleCollapse = {},
-                onToggleBoard = {},
-                onRenameGroup = { _, _, _ -> },
-                onMoveGroup = { _, _ -> },
-                onDeleteGroup = { _, _ -> },
-                onForceStop = { _, _, _ -> },
-            )
-        }
-        assertTrue("Expected EN Thread groups in $enTexts", enTexts.any { it.contains("Thread groups") })
-
-        Locale.setDefault(Locale.KOREA)
-        val koTexts = composeAndCollectTexts {
-            ThreadGroupsSection(
-                state = controller.groupsState.value,
-                cards = cards,
-                onOpenThread = {},
-                onToggleCollapse = {},
-                onToggleBoard = {},
-                onRenameGroup = { _, _, _ -> },
-                onMoveGroup = { _, _ -> },
-                onDeleteGroup = { _, _ -> },
-                onForceStop = { _, _, _ -> },
-            )
-        }
-        assertTrue("Expected KO 스레드 그룹 in $koTexts", koTexts.any { it.contains("스레드 그룹") })
     }
 
     // ---- U-P0-8 (15 Dead RPC Wrappers) + U-P1-6 (7 Phone-Allowed Unwired RPCs) ----

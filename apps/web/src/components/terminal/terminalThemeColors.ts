@@ -1,4 +1,3 @@
-// Read visibility when WASM finishes loading, not when setup starts.
 export function normalizeComputedColor(value: string | null | undefined, fallback: string): string {
   const normalizedValue = value?.trim().toLowerCase();
   if (

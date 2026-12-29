@@ -1,8 +1,5 @@
-// GOAT 2 seam (lane goat2_right_panel_git_pr S1; branchChanges wired in lane goat2_git_live_refresh S3):
-// resolveChangesTotals adapts GOAT 1 apps/web/src/components/GitActionsControl.logic.ts:540-600 and useChangesTotals
-// adapts apps/web/src/components/useChangesTotals.ts:15-74 @ 916b5ccc1b2. v1 read the Diff panel's branch-range preview
-// (one cached query); GOAT 2 asks the host's `vcs_diff` branch scope with the same base and whitespace choice the
-// Changes tab uses, and falls back to `status.branchChanges` -> `status.workingTree` in exact v1 precedence order.
+// As in v1 useChangesTotals.ts:15-74 @ 916b5ccc1b2, use the Changes tab's base and whitespace
+// settings so the totals match its branch comparison.
 import type { PullRequestChangeBreakdown } from "@goat2/contracts";
 import { summarizeChangedFiles } from "@goat2/client/changed-file-kind";
 import type { GitStatusResult } from "@goat2/contracts-rs";
@@ -72,7 +69,6 @@ export function resolveChangesTotals(
   };
 }
 
-/** v1 useChangesTotals: reads the branch comparison again whenever the status or a workspace mutation moves. */
 export function useChangesTotals(input: {
   readonly client: HostClient | null;
   readonly threadId: string | null;

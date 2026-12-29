@@ -1,7 +1,5 @@
-//! Helper RPC coordination for PRD Part 4 reliability features:
-//! - Menubar AX shortcut cache refresh (wired automatically on observe)
-//! - Structured AX text read via the TCC-granted macOS helper (with full enabled/stop/lock/excluded gates)
-//! - Host-managed `SCRecordingOutput` native recording lifecycle & abort hooks.
+//! Helper RPCs refresh AX shortcuts on observe, gate structured text reads on enablement, stop,
+//! lock and exclusion checks, and manage `SCRecordingOutput` recording and abort.
 
 use std::time::Duration;
 

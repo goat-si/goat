@@ -7,7 +7,6 @@ import {
   GOAT_MARK_VIEWBOX,
 } from "@goat2/client/goat-mark";
 
-/** The GOAT mark. Inherits color; size it with layout classes. */
 export function GoatWordmark(props: SVGProps<SVGSVGElement>) {
   return (
     <svg {...props} viewBox={GOAT_MARK_VIEWBOX} fill="none" xmlns="http://www.w3.org/2000/svg">

@@ -1432,59 +1432,56 @@ fn file_change_patch_redacts_ruleset_and_session_secrets() {
         "goat-mcp-TOKEN-1234",
         Some(std::path::Path::new("/nonexistent/instance-home")),
     )
-    .with_extra_secrets(["sk-session-overlap-0123456789.SECRET_TAIL"]);
+    .with_extra_secrets([
+        "sk-session-overlap-0123456789.SECRET_TAIL",
+        "first-part\nsecond-part",
+    ]);
     let mut p = projector().with_redaction(Arc::new(redaction));
     let mut out = Vec::new();
     let gh_token = format!("ghp_{}", "A".repeat(36));
     let sk_token = format!("sk-{}", "B".repeat(24));
+    let deleted_sk = format!("sk-{}", "C".repeat(24));
+    let deleted_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
     let new_text = format!(
         "const gh = \"{gh_token}\";\nconst oa = \"{sk_token}\";\nconst mcp = \"goat-mcp-TOKEN-1234\";\nconst extra = \"sk-session-overlap-0123456789.SECRET_TAIL\";\nconst dir = \"/nonexistent/instance-home/.config\";\n"
     );
-    let deleted_sk = format!("sk-{}", "C".repeat(24));
-    let deleted_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl".to_owned();
-    let old_text = format!("{deleted_sk}\n{deleted_jwt}\nconst a = 1;\n");
+    let old_text = format!("{deleted_sk}\n{deleted_jwt}\nfirst-part\nsecond-part\nconst a = 1;\n");
     p.apply(
-        &json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": "sec-1",
-            "kind": "edit",
-            "status": "in_progress",
-            "content": [{
-                "type": "diff",
-                "path": "/repo/cfg.ts",
-                "oldText": old_text,
-                "newText": new_text
-            }]
-        }),
+        &json!({ "sessionUpdate": "tool_call", "toolCallId": "sec-1", "kind": "edit", "status": "in_progress", "content": [{ "type": "diff", "path": "/repo/cfg.ts", "oldText": old_text, "newText": new_text }] }),
         &mut out,
     );
     let (started, _) = started_and_completed(&out);
     assert_eq!(started.len(), 1);
-    match &started[0].body {
-        TurnItemBody::FileChange {
-            patch: Some(patch),
-            patch_omitted: None,
-            ..
-        } => {
-            for leak in [
-                gh_token.as_str(),
-                sk_token.as_str(),
-                deleted_sk.as_str(),
-                deleted_jwt.as_str(),
-                "goat-mcp-TOKEN-1234",
-                "sk-session-overlap-0123456789",
-                "SECRET_TAIL",
-                "/nonexistent/instance-home",
-            ] {
-                assert!(!patch.contains(leak), "{leak} leaked in {patch}");
-            }
-            assert!(patch.contains("-[REDACTED]\n-[REDACTED]\n"), "{patch}");
-            assert!(patch.contains("[REDACTED]"), "{patch}");
-            assert!(patch.contains("[redacted]"), "{patch}");
-            assert!(patch.contains("const extra = \"[redacted]\";"), "{patch}");
-            assert!(patch.contains("<instance home>/.config"), "{patch}");
-        }
-        other => panic!("{other:?}"),
+    let TurnItemBody::FileChange {
+        patch: Some(patch),
+        patch_omitted: None,
+        ..
+    } = &started[0].body
+    else {
+        panic!("{:?}", started[0].body);
+    };
+    for leak in [
+        gh_token.as_str(),
+        sk_token.as_str(),
+        deleted_sk.as_str(),
+        deleted_jwt,
+        "first-part",
+        "second-part",
+        "goat-mcp-TOKEN-1234",
+        "sk-session-overlap-0123456789",
+        "SECRET_TAIL",
+        "/nonexistent/instance-home",
+    ] {
+        assert!(!patch.contains(leak), "{leak} leaked in {patch}");
+    }
+    for expected in [
+        "-[REDACTED]\n-[REDACTED]\n",
+        "[REDACTED]",
+        "[redacted]",
+        "const extra = \"[redacted]\";",
+        "<instance home>/.config",
+    ] {
+        assert!(patch.contains(expected), "{patch}");
     }
 
     // Front-truncated Antigravity source text fails closed (patch omitted).

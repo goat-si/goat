@@ -8,7 +8,7 @@ import type { HostClient } from "../host/client.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { useWindowListener } from "../hooks/useGlobalListener.ts";
-import { changedCardKeys } from "../host/cardRevisions.ts";
+import { changedCardKeys } from "@goat2/client/card-sync";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { excerptKey, MAX_READ_POSITIONS, prunedReadState, type ReadPosition } from "./readState.ts";
 import { cardsSettled, type HostState } from "../host/store.ts";

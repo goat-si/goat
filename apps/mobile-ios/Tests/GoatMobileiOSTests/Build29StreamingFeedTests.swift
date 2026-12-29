@@ -8,16 +8,6 @@ import XCTest
 /// replaced, sent again from its start, or handed over to the saved message. Needs a simulator.
 @MainActor
 final class Build29StreamingFeedTests: XCTestCase {
-    private struct Screen: View {
-        @Bindable var viewModel: ThreadDetailViewModel
-        @State private var row: String?
-        var body: some View {
-            if let detail = viewModel.feedDetail {
-                ThreadFeedScrollView(viewModel: viewModel, detail: detail, scrolledRowID: $row).environment(\.goatPalette, .light)
-            }
-        }
-    }
-
     /// Looks at the feed once for each frame of the display.
     @MainActor
     private final class FrameWatch: NSObject {
@@ -58,25 +48,9 @@ final class Build29StreamingFeedTests: XCTestCase {
         settings.selectToolCall("showAll")
         addTeardownBlock { @MainActor in settings.selectToolCall(saved) }
         let host = try await SlowNetHost()
-        var lines: [[String: Any]] = (1...40).map { seq in
-            var line = SlowNetHost.message(
-                seq, seq.isMultiple(of: 2) ? "Answer \(seq). " + String(repeating: "More words about it. ", count: 20) : "Question \(seq)",
-                user: !seq.isMultiple(of: 2)
-            )
-            line["runId"] = "run-\((seq + 1) / 2)"
-            return line
-        }
-        lines.append(["v": 1, "seq": 41, "type": "run.started", "runId": "live", "at": Self.at])
-        lines.append(["v": 1, "seq": 42, "type": "item.completed", "runId": "live", "at": Self.at, "item": [
-            "id": "ask", "type": "user_message", "messageId": "ask", "text": "Go on",
-        ]])
-        log = PagedLog(lines)
-        let log = log
-        host.bridge.inner.rpcStructuredResponder = { log.answer($0, $1) }
-        let vm = host.screen()
-        await vm.load()
-        await vm.waitForLiveRefreshIdle()
-        let screen = Build23Screen(Screen(viewModel: vm))
+        log = PagedLog(Build27BlankFeedTests.runningThread)
+        let vm = await host.loadedScreen(log: log)
+        let screen = Build23Screen(Build26ScrollUpFeedTests.Screen(viewModel: vm))
         self.screen = screen
         self.host = host
         try await settle(1)
@@ -95,21 +69,15 @@ final class Build29StreamingFeedTests: XCTestCase {
 
     // MARK: The screen
 
-    private func all<View: UIView>(_ type: View.Type, in view: UIView) -> [View] {
-        ((view as? View).map { [$0] } ?? []) + view.subviews.flatMap { all(type, in: $0) }
-    }
-
     private var feed: UIScrollView? {
-        screen?.window.rootViewController.map { all(UIScrollView.self, in: $0.view) }?
-            .filter { !($0 is UITextView) && $0.bounds.width > 300 && $0.bounds.height > 200 }
-            .max { $0.contentSize.height < $1.contentSize.height }
+        Build30StreamingFeedTests.feedScrollView(in: screen?.window.rootViewController?.view)
     }
 
     private func look() -> (isBlank: Bool, tail: CGFloat?, note: String) {
         guard let feed else { return (true, nil, "no feed") }
         let insets = feed.adjustedContentInset, height = feed.bounds.height - insets.top - insets.bottom
         var shown: [String] = [], tail: CGFloat?
-        for marker in all(ThreadFeedRowMarkerView.self, in: feed) where marker.places?.isShown(marker.rowID) == true {
+        for marker in Build30StreamingFeedTests.all(ThreadFeedRowMarkerView.self, in: feed) where marker.places?.isShown(marker.rowID) == true {
             let frame = marker.convert(marker.bounds, to: feed), top = frame.minY - feed.contentOffset.y - insets.top
             if marker.rowID == Self.tailID { tail = frame.height }
             // A row that only touches the edge shows nothing.
@@ -243,7 +211,7 @@ final class Build29StreamingFeedTests: XCTestCase {
 
     private func topRow() -> (id: String, top: CGFloat)? {
         guard let feed else { return nil }
-        return all(ThreadFeedRowMarkerView.self, in: feed).lazy.first?.places?.current.map { ($0.rowID, $0.top) }
+        return Build30StreamingFeedTests.all(ThreadFeedRowMarkerView.self, in: feed).lazy.first?.places?.current.map { ($0.rowID, $0.top) }
     }
 
     /// Many turns with long replies: rows go to the lazy stack on the way.
@@ -275,13 +243,13 @@ final class Build29StreamingFeedTests: XCTestCase {
     }
 
     private var mountedRows: Int {
-        feed.map { all(ThreadFeedRowMarkerView.self, in: $0).count { $0.places?.isShown($0.rowID) == true } } ?? 0
+        feed.map { Build30StreamingFeedTests.all(ThreadFeedRowMarkerView.self, in: $0).count { $0.places?.isShown($0.rowID) == true } } ?? 0
     }
 
     /// The top edge of a row in the visible area.
     private func top(_ rowID: String) -> CGFloat? {
         guard let feed else { return nil }
-        return all(ThreadFeedRowMarkerView.self, in: feed).first { $0.rowID == rowID && $0.places?.isShown(rowID) == true }
+        return Build30StreamingFeedTests.all(ThreadFeedRowMarkerView.self, in: feed).first { $0.rowID == rowID && $0.places?.isShown(rowID) == true }
             .map { $0.convert($0.bounds, to: feed).minY - feed.contentOffset.y - feed.adjustedContentInset.top }
     }
 

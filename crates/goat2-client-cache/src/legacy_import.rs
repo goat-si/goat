@@ -1,6 +1,4 @@
-//! Crash-safe legacy RN database & disk store cutover importer and unified sibling shell store (`M1-C`).
-//!
-//! Disjoint lane ownership: `M1-C` owns `crates/goat2-client-cache/src/legacy_import.rs` and `legacy_import/**`.
+//! Resumable migration from React Native storage to the sibling shell store.
 
 pub mod importer;
 mod snapshot;
@@ -28,9 +26,7 @@ pub use sources::{
 };
 pub use store::{SHELL_STORE_SCHEMA_VERSION, ShellStoreSchema, SiblingShellStore};
 
-/// Durable cutover migration checkpoint persisted in `kv_entries` (RFC Section 1.4).
-///
-/// Variant layout is frozen by `M1-0` (`sibling_store_seam.rs`).
+/// Durable phase in `kv_entries` with fixed variants (`sibling_store_seam.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MigrationPhase {
@@ -39,10 +35,7 @@ pub enum MigrationPhase {
     Complete,
 }
 
-/// Manifest of legacy RN files, `note_outbox` keys, and App Group keys pending idempotent cleanup
-/// before network reconnects or outbox dispatch begin.
-///
-/// Field layout is frozen by `M1-0` (`sibling_store_seam.rs`).
+/// Finish idempotent cleanup before reconnecting or dispatching the outbox. Fields are fixed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanupManifest {
@@ -51,9 +44,7 @@ pub struct CleanupManifest {
     pub app_group_keys: Vec<String>,
 }
 
-/// Summary returned after importing legacy RN SQLite databases and disk stores.
-///
-/// Field layout is frozen by `M1-0` (`sibling_store_seam.rs`).
+/// Import totals and cleanup targets with fixed layout (`sibling_store_seam.rs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MigrationReport {

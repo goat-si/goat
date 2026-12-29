@@ -2,15 +2,10 @@
 
 use super::*;
 
-/// Resolves a direct `cua-driver` executable through [crate::cua::provision::provision_driver] for
-/// non-macOS-bundle hosts (`WL-103` / `WL-205`):
-/// - Packaged hosts (`resources/bin/`, Linux AppImage `/tmp/.mount_*`, server core archive with
-///   `runtime-manifest.json`) MUST pass `provision_driver` (verifying regular non-symlink driver,
-///   required platform companions, and `--version`) and fail closed without ever consulting
-///   `GOAT2_CUA_DRIVER`.
-/// - Unpackaged hosts try `provision_driver` (bundled beside `host_exe` -> verified SHA-256 cache
-///   `<data_dir>/cua-driver/<ver>/<platform>/` -> opt-in HTTPS auto-install) and fall back to
-///   [crate::cua::driver::choose_executable] for local dev/test binaries or explicit `GOAT2_CUA_DRIVER`.
+/// Outside macOS bundles use [crate::cua::provision::provision_driver]. Packaged hosts require a
+/// regular, non-symlink driver, platform companions and version verification. Never consult
+/// `GOAT2_CUA_DRIVER` there. Unpackaged hosts try the adjacent binary, SHA-256 verified cache and
+/// opt-in HTTPS install before [crate::cua::driver::choose_executable].
 pub(crate) async fn resolve_direct_driver_with_ops(
     data_dir: &Path,
     host_exe: &Path,
@@ -230,21 +225,10 @@ pub(crate) async fn resolve_launch_cached(
     resolved
 }
 
-// ============================================================================
-// Shared Helper Service Manager & `openSession` Multiplexing (`DF-106`)
-// ============================================================================
-
-/// Resolves the active computer use helper for a host with zero legacy fallback:
-/// 1. Packaged host:
-///    - GOAT 2's bundled helper (`<app>/Contents/Helpers/*.app`) installed atomically at
-///      `<dataDir>/computer-use-helper/GOAT Computer Use.app` (for Developer ID builds), or run in
-///      place (`Bundled`) for ad-hoc dev builds / busy-or-error fallback.
-///    - If GOAT 2's own helper is missing or unusable, fails closed with an actionable diagnostic
-///      and never scans or adopts legacy helper directories.
-/// 2. Unpackaged host: `GOAT2_CUA_HELPER` if set and valid.
-///
-/// Serialized per process and backed by the stat-fingerprint cache so concurrent status checks and
-/// engine starts never trigger subprocess storms or race installer directories.
+/// Resolve only GOAT 2's own bundled or managed helper for packaged hosts. Report missing or
+/// invalid helpers without scanning legacy directories. Unpackaged hosts may use a valid
+/// `GOAT2_CUA_HELPER`. Serialize resolution and cache stat fingerprints to avoid concurrent
+/// installs and repeated probes.
 pub async fn resolve_helper(
     data_dir: &Path,
     host_exe: Option<&Path>,
@@ -294,10 +278,7 @@ pub(crate) async fn resolve_packaged_helper_with_preverified(
             root: managed_root.clone(),
             busy: input.busy,
         };
-        // `DF-703`: a valid bundled helper inside `Contents/Helpers/GOAT 2 Computer Use*.app`
-        // runs directly in place (`HelperSource::Bundled`) without duplicating into
-        // `<dataDir>/computer-use-helper/generations/`. Managed copy is reserved for headless /
-        // explicit opt-in fallback.
+        // Run verified bundles in place unless a managed copy was explicitly requested.
         if !force_managed_helper_copy_from_env() {
             match verify_bundled_source(&install_input, installer_ops, preverified).await {
                 Ok(verified) => {

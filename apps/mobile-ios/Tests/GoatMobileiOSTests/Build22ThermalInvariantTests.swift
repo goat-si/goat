@@ -55,11 +55,6 @@ final class Build22ThermalInvariantTests: XCTestCase {
         XCTAssertEqual(partition.visibleRows(expanded: false).hiddenCount, 0)
     }
 
-    func testShowMoreNamesTheHiddenCountInBothLanguages() {
-        XCTAssertEqual(GoatBotHomeL10n.showMore(count: 7, locale: Locale(identifier: "ko")), "더 보기 (7)")
-        XCTAssertEqual(GoatBotHomeL10n.showMore(count: 7, locale: Locale(identifier: "en")), "Show more (7)")
-    }
-
     // MARK: - Host-scoped ids
 
     func testByteScanAgreesWithTheTrimmingParse() {

@@ -177,17 +177,21 @@ impl SearchIndex {
         vacuum(&conn, SQLITE_INCREMENTAL_VACUUM_PAGES)
     }
 
+    pub(super) fn has_merge_pending(&self) -> bool {
+        self.merge_pending
+            .iter()
+            .any(|flag| flag.load(Ordering::Acquire))
+    }
+
     pub(super) fn schedule_merges(&self) {
         for pending in &self.merge_pending {
-            pending.store(true, Ordering::Relaxed);
+            pending.store(true, Ordering::Release);
         }
+        self.wake_indexer();
     }
 
     pub(super) fn merge_if_idle(&self) {
-        if self
-            .merge_pending
-            .iter()
-            .any(|flag| flag.load(Ordering::Relaxed))
+        if self.has_merge_pending()
             && let Ok(conn) = self.write.try_lock()
         {
             self.merge_step(&conn);
@@ -204,12 +208,25 @@ impl SearchIndex {
                 if started.elapsed() >= MERGE_BUDGET {
                     break;
                 }
-                if pending.swap(false, Ordering::Relaxed) {
-                    // Work done, or a step stopped by its time limit or a busy writer: the next
-                    // idle tick tries this table again.
+                if pending.swap(false, Ordering::AcqRel) {
+                    // Re-arm only when more merge work remains or a transient lock/deadline
+                    // interrupted the step; permanent SQLite errors (corrupt, read-only, disk
+                    // full) stay cleared so the idle indexer never spins.
                     let more = merge(conn, sql, MERGE_PAGES);
-                    if !matches!(more, Ok(false)) {
-                        pending.store(true, Ordering::Relaxed);
+                    let rearm = match &more {
+                        Ok(true) => true,
+                        Ok(false) => false,
+                        Err(err) => matches!(
+                            err.sqlite_error_code(),
+                            Some(
+                                rusqlite::ErrorCode::OperationInterrupted
+                                    | rusqlite::ErrorCode::DatabaseBusy
+                                    | rusqlite::ErrorCode::DatabaseLocked
+                            )
+                        ),
+                    };
+                    if rearm {
+                        pending.store(true, Ordering::Release);
                     }
                     more?;
                 }

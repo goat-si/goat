@@ -222,12 +222,8 @@ fn detect_xvfb_display(display: Option<&str>) -> Option<bool> {
     Some(comm.trim().eq_ignore_ascii_case("xvfb"))
 }
 
-/// Pure evaluator for Linux computer-use preflight diagnostics.
-///
-/// Wayland sessions using `xdg-desktop-portal` + `libei` are treated as valid out of the box
-/// without requiring `/dev/uinput` write access. Wayland compositors launched from a TTY
-/// (`SWAYSOCK`, `HYPRLAND_INSTANCE_SIGNATURE`, `NIRI_SOCKET`, `UMBRIEL_SOCKET`) are recognized
-/// even when `XDG_SESSION_TYPE=tty`.
+/// Wayland portal + libei sessions need no `/dev/uinput` write access. Recognize compositor
+/// sockets (Sway, Hyprland, Niri, Umbriel) even with `XDG_SESSION_TYPE=tty`.
 pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPreflightDiagnostics {
     let mut out = PlatformPreflightDiagnostics::default();
     let session = snapshot
@@ -427,10 +423,8 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
     out
 }
 
-/// The session checks Settings shows, from the same snapshot and blocking code
-/// [evaluate_linux_preflight] decided on. Nothing here needs a driver: a working desktop reads
-/// ready before one is installed, and a driver's own answer (`atspi`, `wayland_enabled`) only
-/// sharpens a check when there is one.
+/// Settings uses the same snapshot and blocking code as [evaluate_linux_preflight]. Driver answers
+/// refine AT-SPI and Wayland checks but are optional.
 fn linux_session_checks(
     snapshot: &LinuxPreflightSnapshot,
     diag: &PlatformPreflightDiagnostics,
@@ -535,12 +529,9 @@ fn linux_session_checks(
     }
 }
 
-/// The session-level part of the Linux preflight, read from an environment list alone: no display
-/// (SSH, a headless service), a session type without its display variable, no D-Bus session bus or
-/// an unusable `XDG_RUNTIME_DIR`. It starts nothing and reads only `XDG_RUNTIME_DIR`'s metadata, so
-/// readiness can refuse such a session before it starts a driver that would wait on a display or a
-/// portal prompt nobody can answer. It runs the same [evaluate_linux_preflight] decision (compositor
-/// sockets, session type precedence, XWayland), leaving out the driver-dependent checks.
+/// Apply [evaluate_linux_preflight] session rules, including compositor precedence and XWayland,
+/// using only environment and `XDG_RUNTIME_DIR` metadata. Reject missing displays, buses or
+/// invalid runtime directories before a driver can block on an unattended portal.
 pub fn linux_session_gate(env: &[(String, String)]) -> Option<&'static str> {
     let env_nonempty = |k: &str| {
         env.iter()

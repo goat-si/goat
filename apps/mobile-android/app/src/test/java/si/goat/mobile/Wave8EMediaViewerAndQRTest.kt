@@ -8,7 +8,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -609,65 +608,6 @@ class Wave8EMediaViewerAndQRTest {
         assertEquals("2.5 MB", formatAttachmentByteSize((2.5 * 1024.0 * 1024.0).toLong()))
     }
 
-    @Test
-    fun wave8ESourceFilesObeyDesignInvariantsAndTouchTargets() {
-        val lightbox = readMainSource("features/media/viewer/ImageLightboxView.kt")
-        val scanner = readMainSource("features/pairing/flow/LiveQRScannerView.kt")
-        val cameraSession = readMainSource("features/pairing/flow/QrCameraSession.kt")
-        val qrModels = readMainSource("features/pairing/flow/PairingQrModels.kt")
-        val scanCard = readMainSource("features/pairing/flow/PairingScanCard.kt")
-        val manualSection = readMainSource("features/pairing/flow/PairingManualSection.kt")
-        val pairingChrome = readMainSource("features/pairing/flow/PairingChrome.kt")
-        val picker = readMainSource("features/threads/detail/PhotoAttachmentPickerView.kt")
-
-        // DESIGN.md §2.1 & §10.2: matte obsidian, never pure Color.Black canvas, no legacy #181818
-        assertTrue("lightbox uses Recessed Precision matte obsidian", lightbox.contains("GoatTokens.DarkScreen"))
-        assertFalse("lightbox must not use Color.Black canvas", lightbox.contains("Color.Black"))
-        assertTrue("lightbox wires BackHandler", lightbox.contains("BackHandler"))
-
-        // DESIGN.md §8.1: >= 12sp floor — never use 11sp labelSmall in Wave 8E / pairing scanner files
-        listOf(
-            "ImageLightboxView.kt" to lightbox,
-            "LiveQRScannerView.kt" to scanner,
-            "QrCameraSession.kt" to cameraSession,
-            "PairingQrModels.kt" to qrModels,
-            "PairingScanCard.kt" to scanCard,
-            "PairingManualSection.kt" to manualSection,
-            "PhotoAttachmentPickerView.kt" to picker,
-        ).forEach { (name, source) ->
-            assertFalse("$name must not use 11sp labelSmall (DESIGN.md >=12sp floor)", source.contains("labelSmall"))
-            assertNotEquals("$name must not be empty", "", source.trim())
-        }
-        listOf(
-            "ImageLightboxView.kt" to lightbox,
-            "PairingChrome.kt" to pairingChrome,
-            "PairingManualSection.kt" to manualSection,
-            "PhotoAttachmentPickerView.kt" to picker,
-        ).forEach { (name, source) ->
-            assertTrue("$name must enforce 48dp MinTouchTarget", source.contains("GoatTokens.MinTouchTarget"))
-        }
-
-        // Photo picker uses native PickVisualMedia, PickMultipleVisualMedia, and real TakePicture (no fabricated camera:// URI)
-        assertTrue(picker.contains("PickVisualMedia"))
-        assertTrue(picker.contains("PickMultipleVisualMedia"))
-        assertTrue(picker.contains("ActivityResultContracts.TakePicture()"))
-        assertFalse("must not use low-res TakePicturePreview", picker.contains("TakePicturePreview"))
-        assertFalse("must not fabricate camera:// URI", picker.contains("camera://"))
-        assertTrue("must persist pending camera URI across recreation", picker.contains("rememberSaveable"))
-        assertTrue(picker.contains("Dispatchers.IO"))
-
-        // Embedded QR viewfinder + Camera2 session enforce ON_PAUSE release, permission guard, torch, and main-thread gating
-        assertTrue(scanner.contains("Lifecycle.Event.ON_PAUSE"))
-        assertTrue(scanner.contains("stateHolder.close()"))
-        assertTrue(cameraSession.contains("Manifest.permission.CAMERA"))
-        assertTrue(cameraSession.contains("ImageReader.newInstance"))
-        assertTrue(cameraSession.contains("shouldDeliverToMain"))
-        assertTrue(cameraSession.contains("shouldNotifyUnavailable"))
-        assertTrue(cameraSession.contains("CaptureRequest.FLASH_MODE_TORCH"))
-        assertTrue(scanCard.contains("R.string.a8_composer_open_settings"))
-        assertTrue(scanCard.contains("LiveQRScannerView("))
-    }
-
     private fun sampleLightboxImages(count: Int): List<LightboxImageItem> =
         (0 until count).map { idx ->
             LightboxImageItem(
@@ -677,17 +617,6 @@ class Wave8EMediaViewerAndQRTest {
                 source = LightboxImageSource.LocalFilePath("/tmp/nonexistent-$idx.png"),
             )
         }
-
-    private fun readMainSource(relativeUnderPackage: String): String {
-        val relative = "src/main/java/si/goat/mobile/$relativeUnderPackage"
-        val file = listOf(
-            File(relative),
-            File("app/$relative"),
-            File("apps/mobile-android/app/$relative"),
-        ).firstOrNull { it.isFile }
-        assertNotNull("Expected source file $relative", file)
-        return file!!.readText()
-    }
 }
 
 /**

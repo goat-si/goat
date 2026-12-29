@@ -1,17 +1,9 @@
-//! Port of the app half of v1 apps/server/src/screenCode/ScreenObservations.ts @ 916b5ccc1b2: the
-//! host-owned index that mints observation and element ids for app reads, resolves an element ref
-//! back to its driver token and a screenshot point back to window coordinates, and renders a
-//! draft into the wire observation within the tree budget (an over-budget app read gives up its
-//! url, its title, then elements in DesktopObservationBudget's order).
-//!
-//! Left to the tab side (lane P3-S): normalizeTabSnapshot, the tab query filter, Playwright ref
-//! numbering, tab generations and droppedDetail. v1's app callers always pass a diff as
-//! prediffed with its base (DesktopObserveLatency.ts:812-814), so the TabObservationDiff path a
-//! non-prediffed diff would take is not reachable for apps; here it resets to a full read.
-//!
-//! Sizes are measured as v1 measures them: the byte length of the JSON text, with whole numbers
-//! written without a fraction (js_number), and text cut at a UTF-8 byte boundary the way Node's
-//! Buffer cut decodes it (a split character becomes U+FFFD).
+//! App observation IDs, refs and window points from v1
+//! apps/server/src/screenCode/ScreenObservations.ts @ 916b5ccc1b2. Over budget, drop URL, then
+//! title, then elements in DesktopObservationBudget order. App diffs arrive prediffed with a
+//! base (DesktopObserveLatency.ts:812-814). Otherwise reset to a full read. Measure JSON bytes
+//! with integral `js_number` formatting and replace split UTF-8 characters with U+FFFD as Node
+//! Buffer does.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};

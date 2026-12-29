@@ -7,7 +7,6 @@ import { useOpenPrLink } from "../../forge/openPullRequestLink.ts";
 import { useQuietThreadShell } from "../../state/entities.ts";
 import { ThreadDetailsPrRows } from "./ThreadDetailsPrRows.tsx";
 
-/** Whether the rows below have a pull request to show from the thread shell alone. */
 export function threadShellHasPullRequest(thread: EnvironmentThreadShell | null): boolean {
   if (!thread) return false;
   return (

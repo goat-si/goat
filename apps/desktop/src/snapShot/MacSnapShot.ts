@@ -9,9 +9,6 @@ export const PNG_MAGIC_BYTES: Readonly<Uint8Array> = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
 
-/**
- * Returns true iff `bytes` begins with the exact 8-byte PNG signature.
- */
 export function isPngBuffer(bytes: Uint8Array): boolean {
   if (bytes.byteLength < PNG_MAGIC_BYTES.byteLength) {
     return false;
@@ -151,9 +148,6 @@ function isTimeoutError(error: unknown): boolean {
   return record.killed === true && record.signal === "SIGTERM";
 }
 
-/**
- * Builds the explicit argv array passed to `/usr/sbin/screencapture` (never shell-interpolated).
- */
 export function buildScreenCaptureArgs(
   options: MacSnapShotOptions,
   outputPath: string,
@@ -227,14 +221,7 @@ export function buildScreenCaptureArgs(
   return args;
 }
 
-/**
- * Captures a PNG snapshot on macOS using `/usr/sbin/screencapture` after verifying TCC
- * Screen Recording access. Always removes its temporary directory in `finally`.
- *
- * Fails closed whenever Screen Recording access is not `"granted"` (including `"not-determined"`)
- * so callers trigger the OS Screen Recording permission prompt explicitly before calling
- * `captureMacSnapShot`.
- */
+// Capture must never trigger the TCC prompt. Callers request Screen Recording access separately.
 export async function captureMacSnapShot(
   options: MacSnapShotOptions,
   deps: MacSnapShotDeps,
@@ -252,10 +239,8 @@ export async function captureMacSnapShot(
     throw new MacSnapShotError("CAPTURE_FAILED", "timeoutMs must be a positive finite number");
   }
 
-  // Validate options before touching TCC or disk.
   buildScreenCaptureArgs(options, "placeholder.png");
 
-  // TCC Screen Recording guard: fail closed BEFORE creating temp dirs or spawning a process.
   const accessStatus = await deps.checkScreenRecordingAccess();
   if (accessStatus !== "granted") {
     throw new MacSnapShotError(
@@ -331,9 +316,6 @@ export async function captureMacSnapShot(
   }
 }
 
-/**
- * Convenience wrapper binding dependencies for repeated macOS snapshot captures.
- */
 export class MacSnapShotCapturer {
   readonly #deps: MacSnapShotDeps;
 

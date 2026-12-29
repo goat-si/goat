@@ -398,6 +398,7 @@ pub struct Store {
     slots: RwLock<HashMap<ThreadId, Arc<Mutex<Slot>>>>,
     shared: Mutex<Shared>,
     crashed: std::sync::atomic::AtomicBool,
+    cleanly_closed: std::sync::atomic::AtomicBool,
     logs_opened: std::sync::atomic::AtomicU64,
     faults: Mutex<Faults>,
     index_complete: std::sync::atomic::AtomicBool,
@@ -671,8 +672,23 @@ fn read_card_file(dir: &Path) -> Result<Option<CardFile>> {
 impl Drop for Store {
     fn drop(&mut self) {
         self.compact_queue.stop();
-        if !self.crashed.load(std::sync::atomic::Ordering::Relaxed) {
-            let _ = self.flush();
+        if !self.crashed.load(std::sync::atomic::Ordering::Relaxed)
+            && !self
+                .cleanly_closed
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            let flushed = self.flush();
+            if self.read_only.is_none() && flushed.is_ok() {
+                let shared = lock(&self.shared);
+                if !shared.loading {
+                    let _ = shared.index.maintain();
+                    if index::os_boot_id().is_some() {
+                        let _ = shared
+                            .index
+                            .set_meta_durable(index::META_UNCLEAN_BOOT_ID, "");
+                    }
+                }
+            }
         }
     }
 }

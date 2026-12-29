@@ -87,10 +87,7 @@ function paceMarkStyles(timeLeft: number | null) {
   };
 }
 
-/**
- * Pace mark styles for the bar given the returned ref. Below 6px there is no room for the gap
- * and tick, so the bar draws neither, as the mobile bars do.
- */
+/** Below 6px the gap and tick cannot fit together, so omit both. */
 export function usePaceMark(timeLeft: number | null) {
   const [bar, setBar] = useState<HTMLElement | null>(null);
   const [roomy, setRoomy] = useState(false);
@@ -180,7 +177,6 @@ function ResetCreditDialog({
   );
 }
 
-/** The banked reset credits in the interface language. */
 function resetCreditsSummary(credits: ServerProviderResetCredits, now: number): string {
   const count = credits.availableCount;
   if (count === 0) return webT("usageView.creditsNone");

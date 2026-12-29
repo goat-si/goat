@@ -1,8 +1,4 @@
 import { HostErrorText } from "../../i18n/HostErrorText";
-// Seam (lane F / MCP-5): replaces v1 apps/web/src/components/chat/HandoffCard.tsx @916b5cc.
-// Renders human handoff cards in the timeline or dock with status badges, inherited-thread provenance,
-// offline notices, and keyboard-accessible resolve/dismiss/withdraw controls.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useState, type Dispatch, type SetStateAction } from "react";
 import { isHandoffPending, type EnvironmentId, type Handoff, type HandoffKind } from "@goat2/contracts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";

@@ -56,22 +56,6 @@ fn value(result: &SurfaceResult) -> &serde_json::Value {
     }
 }
 
-async fn start_child(t: &T, parent: &Caller, task: &str) -> ThreadId {
-    let started = t
-        .host
-        .mcp()
-        .thread_start(
-            parent,
-            ThreadStartMcpInput {
-                capabilities: None,
-                task: task.into(),
-                ..thread_start_input("")
-            },
-        )
-        .await;
-    child_id(&started)
-}
-
 #[tokio::test]
 async fn a_thread_reads_an_unrelated_local_thread_but_cannot_write_to_it() {
     let t = setup(manual()).await;
@@ -120,7 +104,7 @@ async fn a_thread_reads_an_unrelated_local_thread_but_cannot_write_to_it() {
     assert_ne!(reason(&diff), Some("not_your_child"), "{diff:?}");
 
     // A worker child of A reads B the same way.
-    let kid = start_child(&t, &me, "look around").await;
+    let kid = t.child(&me, "look around").await;
     eventually("kid running", || running(&t, &kid)).await;
     let kid_caller = caller(&t, &kid).await;
     let kid_read = t.host.mcp().thread_read(&kid_caller, read_args(&b)).await;
@@ -177,7 +161,7 @@ async fn waiting_on_another_parents_child_leaves_the_parents_wake_alone() {
     eventually("parent running", || running(&t, &parent)).await;
     eventually("other running", || running(&t, &other)).await;
     let owner = caller(&t, &parent).await;
-    let child = start_child(&t, &owner, "work").await;
+    let child = t.child(&owner, "work").await;
     eventually("child running", || running(&t, &child)).await;
     let observer = caller(&t, &other).await;
 
@@ -230,16 +214,8 @@ async fn stopping_an_observers_run_never_stops_the_thread_it_watched() {
             .await
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
-    t.host
-        .command(ClientFrame::StopThread {
-            machine: None,
-            req_id: "r-xt-stop".into(),
-            client_request_id: "xt-stop".into(),
-            thread_id: other.clone(),
-            expected_run_id: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(stop_frame(other.clone(), "r-xt-stop", "xt-stop"))
+        .await;
     eventually("observer's run ended", || {
         count(&t, &other, "run.finished") == 1
     })
@@ -258,8 +234,7 @@ async fn watching_a_thread_whose_run_has_not_started_yet_waits_for_that_run() {
         ..FakeScript::default()
     })
     .await;
-    let a = start_user_thread(&t, "xt-cold-a", Some("go")).await;
-    eventually("a running", || running(&t, &a)).await;
+    let a = t.start_running("xt-cold-a", "go", "a running").await;
     let me = caller(&t, &a).await;
     let b = start_user_thread(&t, "xt-cold-b", Some("go")).await;
     let host = t.host.clone();
@@ -280,10 +255,11 @@ async fn watching_a_thread_whose_run_has_not_started_yet_waits_for_that_run() {
 #[tokio::test]
 async fn a_child_waiting_for_its_parent_to_settle_never_waits_on_itself() {
     let t = setup(manual()).await;
-    let parent = start_user_thread(&t, "xt-settle-parent", Some("go")).await;
-    eventually("parent running", || running(&t, &parent)).await;
+    let parent = t
+        .start_running("xt-settle-parent", "go", "parent running")
+        .await;
     let owner = caller(&t, &parent).await;
-    let kid = start_child(&t, &owner, "work").await;
+    let kid = t.child(&owner, "work").await;
     eventually("kid running", || running(&t, &kid)).await;
     let kid_caller = caller(&t, &kid).await;
     let host = t.host.clone();
@@ -306,11 +282,9 @@ async fn a_child_waiting_for_its_parent_to_settle_never_waits_on_itself() {
 #[tokio::test]
 async fn a_wait_ends_when_its_thread_goes_idle_with_no_further_line() {
     let t = setup(manual()).await;
-    let a = start_user_thread(&t, "xt-quiet-a", Some("go")).await;
-    eventually("a running", || running(&t, &a)).await;
+    let a = t.start_running("xt-quiet-a", "go", "a running").await;
     let me = caller(&t, &a).await;
-    let b = start_user_thread(&t, "xt-quiet-b", Some("go")).await;
-    eventually("b running", || running(&t, &b)).await;
+    let b = t.start_running("xt-quiet-b", "go", "b running").await;
     t.fake.finish_turn(&b, "done");
     let busy = || t.host.runtime_of(&b).is_some_and(|rt| rt.busy);
     eventually("b idle", || count(&t, &b, "run.finished") == 1 && !busy()).await;
@@ -336,8 +310,7 @@ async fn a_wait_ends_when_its_thread_goes_idle_with_no_further_line() {
 #[tokio::test]
 async fn a_watcher_gives_up_its_run_slot_so_the_watched_thread_can_start() {
     let t = setup_with(manual(), |o| o.max_runs = Some(1)).await;
-    let a = start_user_thread(&t, "xt-slot-a", Some("go")).await;
-    eventually("a running", || running(&t, &a)).await;
+    let a = t.start_running("xt-slot-a", "go", "a running").await;
     let me = caller(&t, &a).await;
     // The only run slot is A's, so B's input waits for it.
     let b = start_user_thread(&t, "xt-slot-b", Some("go")).await;
@@ -358,17 +331,7 @@ async fn a_watcher_gives_up_its_run_slot_so_the_watched_thread_can_start() {
 }
 
 fn send_args(id: &ThreadId, text: &str, key: Option<&str>) -> goat2_host::api::ThreadSendArgs {
-    goat2_host::api::ThreadSendArgs {
-        thread_id: id.clone(),
-        host: None,
-        text: text.into(),
-        mode: None,
-        client_request_id: key.map(str::to_owned),
-        wait_for_reply: None,
-        wait_timeout_ms: None,
-        reply_to: None,
-        attachments: None,
-    }
+    mcp_send_args(id.clone(), text, None, key.map(str::to_owned))
 }
 
 fn accepted_from(t: &T, id: &ThreadId, text: &str) -> Option<goat2_contracts::InputAccepted> {
@@ -380,30 +343,15 @@ fn accepted_from(t: &T, id: &ThreadId, text: &str) -> Option<goat2_contracts::In
 
 async fn start_with_mode(t: &T, key: &str, mode: goat2_contracts::RuntimeMode) -> ThreadId {
     let value = t
-        .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            kind: ThreadKind::User,
-            title: Some(key.into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(selection()),
-            runtime_mode: Some(mode),
-            cwd: Some("/tmp".into()),
-            text: Some("go".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap();
+        .command_ok(
+            ThreadStart {
+                runtime_mode: Some(mode),
+                text: Some("go".into()),
+                ..ThreadStart::user(key)
+            }
+            .frame(),
+        )
+        .await;
     value.thread_id.unwrap()
 }
 
@@ -435,7 +383,7 @@ async fn a_thread_sends_to_an_unrelated_local_thread_under_its_own_name() {
     assert_eq!(count(&t, &a, "child.started"), 0);
 
     // A worker child of A messages B the same way.
-    let kid = start_child(&t, &me, "help").await;
+    let kid = t.child(&me, "help").await;
     eventually("kid running", || running(&t, &kid)).await;
     let kid_caller = caller(&t, &kid).await;
     let from_kid = t
@@ -477,7 +425,7 @@ async fn a_thread_cannot_message_an_archived_thread_or_one_with_broader_runtime_
     let low = caller(&t, &narrow).await;
 
     // Work an agent started (here the narrow thread's child) never escalates: refused outright.
-    let kid = start_child(&t, &low, "help").await;
+    let kid = t.child(&low, "help").await;
     eventually("kid running", || running(&t, &kid)).await;
     let kid_caller = caller(&t, &kid).await;
     let kid_up = t
@@ -506,16 +454,13 @@ async fn a_thread_cannot_message_an_archived_thread_or_one_with_broader_runtime_
     assert!(accepted_from(&t, &broad, "escalate").is_none());
 
     let high = caller(&t, &broad).await;
-    t.host
-        .command(ClientFrame::ArchiveThread {
-            req_id: "r-xs-archive".into(),
-            client_request_id: "xs-archive".into(),
-            thread_id: archived.clone(),
-            archived: true,
-            machine: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(archive_frame(
+        archived.clone(),
+        "r-xs-archive",
+        "xs-archive",
+        true,
+    ))
+    .await;
     let to_archived = t
         .host
         .mcp()
@@ -543,16 +488,8 @@ async fn another_threads_message_never_undoes_a_persons_stop() {
     eventually("a running", || running(&t, &a)).await;
     eventually("b running", || running(&t, &b)).await;
     let me = caller(&t, &a).await;
-    t.host
-        .command(ClientFrame::StopThread {
-            machine: None,
-            req_id: "r-xs-stop".into(),
-            client_request_id: "xs-stop".into(),
-            thread_id: b.clone(),
-            expected_run_id: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(stop_frame(b.clone(), "r-xs-stop", "xs-stop"))
+        .await;
     eventually("b stopped", || count(&t, &b, "run.finished") == 1).await;
     let refused = t
         .host
@@ -581,19 +518,17 @@ async fn a_lowered_card_does_not_open_a_turn_that_started_with_broader_mode() {
     eventually("broad running", || running(&t, &broad)).await;
     let low = caller(&t, &narrow).await;
     // The person lowers the broad thread's mode while its full-access turn still runs.
-    t.host
-        .command(ClientFrame::ChangeThread {
-            machine: None,
-            interaction_mode: None,
-            req_id: "r-xs-lower".into(),
-            client_request_id: "xs-lower".into(),
-            thread_id: broad.clone(),
-            model_selection: None,
-            runtime_mode: Some(goat2_contracts::RuntimeMode::ApprovalRequired),
-            follow_up_mode: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(ClientFrame::ChangeThread {
+        machine: None,
+        interaction_mode: None,
+        req_id: "r-xs-lower".into(),
+        client_request_id: "xs-lower".into(),
+        thread_id: broad.clone(),
+        model_selection: None,
+        runtime_mode: Some(goat2_contracts::RuntimeMode::ApprovalRequired),
+        follow_up_mode: None,
+    })
+    .await;
     eventually("card lowered", || {
         t.host.store().card(&broad).is_some_and(|c| {
             c.engine.runtime_mode == goat2_contracts::RuntimeMode::ApprovalRequired
@@ -638,7 +573,7 @@ async fn a_parent_cannot_message_its_own_child_after_a_person_raised_the_child_a
     .await;
     eventually("parent running", || running(&t, &parent)).await;
     let me = caller(&t, &parent).await;
-    let kid = start_child(&t, &me, "help").await;
+    let kid = t.child(&me, "help").await;
     eventually("kid running", || running(&t, &kid)).await;
     t.fake.finish_turn(&kid, "done");
     eventually("kid idle", || count(&t, &kid, "run.finished") == 1).await;
@@ -652,10 +587,8 @@ async fn a_parent_cannot_message_its_own_child_after_a_person_raised_the_child_a
         runtime_mode: Some(mode),
         follow_up_mode: None,
     };
-    t.host
-        .command(change("xs-raise", goat2_contracts::RuntimeMode::FullAccess))
-        .await
-        .unwrap();
+    t.command_ok(change("xs-raise", goat2_contracts::RuntimeMode::FullAccess))
+        .await;
     eventually("kid raised", || {
         t.host
             .store()
@@ -682,13 +615,11 @@ async fn a_parent_cannot_message_its_own_child_after_a_person_raised_the_child_a
         "a refused send registered a child round"
     );
     // Back at the parent's mode, the parent reaches its child again.
-    t.host
-        .command(change(
-            "xs-lower-kid",
-            goat2_contracts::RuntimeMode::ApprovalRequired,
-        ))
-        .await
-        .unwrap();
+    t.command_ok(change(
+        "xs-lower-kid",
+        goat2_contracts::RuntimeMode::ApprovalRequired,
+    ))
+    .await;
     eventually("kid lowered", || {
         t.host.store().card(&kid).is_some_and(|c| {
             c.engine.runtime_mode == goat2_contracts::RuntimeMode::ApprovalRequired
@@ -710,23 +641,21 @@ async fn a_parent_cannot_message_its_own_child_after_a_person_raised_the_child_a
 #[tokio::test]
 async fn a_parent_cannot_message_its_archived_child_and_registers_no_round() {
     let t = setup(manual()).await;
-    let parent = start_user_thread(&t, "xs-arch-parent", Some("go")).await;
-    eventually("parent running", || running(&t, &parent)).await;
+    let parent = t
+        .start_running("xs-arch-parent", "go", "parent running")
+        .await;
     let me = caller(&t, &parent).await;
-    let kid = start_child(&t, &me, "help").await;
+    let kid = t.child(&me, "help").await;
     eventually("kid running", || running(&t, &kid)).await;
     t.fake.finish_turn(&kid, "done");
     eventually("kid idle", || count(&t, &kid, "run.finished") == 1).await;
-    t.host
-        .command(ClientFrame::ArchiveThread {
-            req_id: "r-xs-arch-kid".into(),
-            client_request_id: "xs-arch-kid".into(),
-            thread_id: kid.clone(),
-            archived: true,
-            machine: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(archive_frame(
+        kid.clone(),
+        "r-xs-arch-kid",
+        "xs-arch-kid",
+        true,
+    ))
+    .await;
     eventually("kid archived", || {
         t.host
             .store()

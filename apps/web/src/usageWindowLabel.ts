@@ -1,6 +1,5 @@
 import { webT, type WebLocale, type WebTranslationKey } from "./i18n/index.ts";
 
-/** The names the engines give a usage window (crates/goat2-engine-*, usage*.rs). */
 const WINDOW_KEYS: ReadonlyMap<string, WebTranslationKey> = new Map([
   ["Session", "providers.usageWindow.session"],
   ["5-hour", "providers.usageWindow.fiveHour"],
@@ -13,10 +12,7 @@ const WINDOW_KEYS: ReadonlyMap<string, WebTranslationKey> = new Map([
   ["Other Models", "providers.usageWindow.otherModels"],
 ]);
 
-/**
- * A usage window's label in the interface language. The host sends finished English, also joined with a model or plan name
- * ("Gemini Models · Weekly"), so each known part is translated and every other part stays as the host sent it.
- */
+/** The host mixes English window labels with model and plan names, so translate only recognized parts. */
 export function localizeUsageWindowLabel(label: string, locale: WebLocale): string {
   if (locale === "en") return label;
   return label.split(" · ").map((part) => {

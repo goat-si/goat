@@ -31,7 +31,7 @@ fun resolveVisibleActiveTickKeys(
         when (entry) {
             is ThreadListV2Entry.ThreadRow -> {
                 val activeStatus = entry.status == ThreadListStatus.WORKING || entry.status == ThreadListStatus.WAITING
-                if (activeStatus && entry.thread.activeRunStartedAtMs != null) {
+                if (activeStatus && entry.isMachineOnline && entry.thread.activeRunStartedAtMs != null) {
                     ticking.add(entry.key)
                 }
             }

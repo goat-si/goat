@@ -5,7 +5,6 @@
 import { getLiveVoiceSnapshot, isLiveVoiceSessionActive, sendLiveVoiceTypedInput, triggerLiveVoiceBargeIn } from "./liveVoiceSession.ts";
 import { liveRowGeneration, liveScopeGeneration } from "./liveVoiceTimeline.ts";
 
-/** What the model reads before the corrected words. Plain words, so every provider and language model understands it. */
 export const LIVE_CORRECTION_PREFIX = "Correction: you misheard what I just said. I meant: ";
 
 /** What the call is bound to right now. A correction opened under one binding is never sent under another. */
@@ -14,19 +13,13 @@ export function liveCorrectionBinding(): string {
   return [snap.callId, snap.sessionId, snap.mode, snap.activeThreadId, snap.activeBotId].join("|");
 }
 
-/**
- * Whether a transcript row was said to the call's current target: it first appeared in the current scope generation
- * (liveVoiceTimeline.ts). A row from before a target or session change, however it is placed or timed, never is.
- */
+/** A row belongs to the scope where it first appeared, regardless of its timestamp or position. */
 export function rowIsInCurrentScope(rowId: string): boolean {
   return liveRowGeneration(rowId) === liveScopeGeneration();
 }
 
-/**
- * Sends the corrected words. False when this call cannot take typed input, runs on v2 (the host owns that transcript
- * and replays it on a scope change, so the line's target cannot be known here), moved to another target or session
- * since the editor opened (expectedBinding), the line was said to an earlier target (rowId), or nothing would be sent.
- */
+/** Reject stale bindings and rows from earlier scopes.
+ * Disable corrections on v2 because host replay obscures the original target. */
 export function sendLiveVoiceCorrection(raw: string, expectedBinding?: string, rowId?: string): boolean {
   const text = raw.trim().slice(0, 4_000 - LIVE_CORRECTION_PREFIX.length);
   const snap = getLiveVoiceSnapshot();

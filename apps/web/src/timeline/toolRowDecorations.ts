@@ -1,6 +1,4 @@
-// GOAT 2 seam: extracts Universal Code Mode (`goat_run`) decomposed inner calls and
-// safe `goat_screen_run` metadata from completed log lines and live running items, keyed with
-// the same ItemIdOwners rules as projectThread.ts so reused item ids across runs never collide.
+// Match projectThread.ts ownership rules because different runs can reuse item IDs.
 import { createContext } from "react";
 import {
   isKnownTurnItem,
@@ -214,12 +212,7 @@ function mergeScreenRun(previous: ScreenRunMeta | undefined, next: ScreenRunMeta
   return { ...previous, ...defined };
 }
 
-/**
- * Extracts per-row decorations (`innerCalls`, `innerCallsTotal`, `screenRun`) from completed
- * thread log lines and live running items. Completed lines claim ownership in log order via
- * `ItemIdOwners` and win once finished; active running items supply live updates (including
- * qualified keys when a later run reuses an earlier item id).
- */
+/** Completed items claim IDs in log order and supersede live updates. Qualify live keys when later runs reuse an ID. */
 export function toolRowDecorationsByItem(
   lines: ReadonlyArray<LogLine>,
   runningItems?: Readonly<Record<string, TurnItem>> | ReadonlyArray<TurnItem>,

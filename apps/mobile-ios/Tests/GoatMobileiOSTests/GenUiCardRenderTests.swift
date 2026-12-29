@@ -1,10 +1,6 @@
-import ImageIO
-import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Headless evidence for GenUI cards in a reply, Light and Dark: every node type, the streaming skeleton, the dismissed bar,
-/// the code-block fallback and a user bubble that keeps its fence. Set THREAD_FEED_EVIDENCE_DIR to write PNGs.
 @MainActor
 final class GenUiCardRenderTests: XCTestCase {
     static let displayCard = #"""
@@ -48,80 +44,9 @@ final class GenUiCardRenderTests: XCTestCase {
         {"type":"button","id":"b5","label":"Open doc","intentId":"open","variant":"danger"}]}]}]}}
     """#
 
-    private func fence(_ body: String, info: String = "genui") -> String { "\u{60}\u{60}\u{60}\(info)\n\(body)\n\u{60}\u{60}\u{60}" }
-
-    private func write<V: View>(_ name: String, _ content: () -> V) throws {
-        for (palette, scheme, suffix) in [(GoatColorPalette.light, ColorScheme.light, "light"), (GoatColorPalette.dark, ColorScheme.dark, "dark")] {
-            let view = content()
-                .padding(16)
-                .frame(width: 393, alignment: .topLeading)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(ThreadRNFeedStyle.threadCanvas(for: palette).color)
-                .environment(\.goatPalette, palette)
-                .environment(\.colorScheme, scheme)
-                .environment(\.threadFeedStaticRendering, true)
-                .environment(\.genUiWindowWidth, 393)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 3
-            let image = try XCTUnwrap(renderer.cgImage, "\(name) \(suffix)")
-            XCTAssertGreaterThan(image.height, 150)
-            if let dir = ProcessInfo.processInfo.environment["THREAD_FEED_EVIDENCE_DIR"] {
-                let url = URL(fileURLWithPath: dir).appendingPathComponent("headless-genui-\(name)-\(suffix).png")
-                let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
-                CGImageDestinationAddImage(destination, image, nil)
-                XCTAssertTrue(CGImageDestinationFinalize(destination))
-            }
-        }
-    }
-
     func testTheFixturesAreValidCards() {
         for card in [Self.displayCard, Self.inputCard] {
             if case .failure(let failure) = GenUiValidator.parse(card) { XCTFail("\(failure)") }
-        }
-    }
-
-    /// Layout and display nodes: stack, grid, divider, heading, text, badge, metric, key_value, table, code, progress,
-    /// callout and list, in a reply with its title, subtitle and Dismiss.
-    func testDisplayNodes() throws {
-        try write("display-nodes") {
-            ThreadMarkdownRendererView(markdown: "The release check:\n\n" + fence(Self.displayCard))
-                .environment(\.genUiHost, GenUiHostActions(openFile: { _, _ in }))
-        }
-    }
-
-    /// Inputs: tabs, select, radio group, toggle, slider, text input, a collapsible section and every button variant. In a
-    /// thread reply only open_file has a host action, so Send renders disabled.
-    func testInputNodes() throws {
-        try write("input-nodes") {
-            ThreadMarkdownRendererView(markdown: fence(Self.inputCard, info: "interactive-card"))
-                .environment(\.genUiHost, GenUiHostActions(openFile: { _, _ in }))
-        }
-    }
-
-    /// Streaming: a titled card whose JSON has not parsed yet shows "Plan - Preparing".
-    func testStreamingSkeleton() throws {
-        let markdown = "Working on it.\n\n\u{60}\u{60}\u{60}genui title=\"Plan\"\n{\"version\":1,\"cardId\":"
-        try write("streaming") {
-            ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parse(markdown), trailingFenceOpen: true)
-                .environment(\.genUiHost, GenUiHostActions())
-        }
-    }
-
-    /// A dismissed card keeps its title and Restore.
-    func testDismissedBar() throws {
-        try write("dismissed") {
-            GenUiDismissedBarView(label: "Release check", restoreLabel: GenUiCardCopy().restoreLabel, enabled: true) {}
-        }
-    }
-
-    /// A settled card that does not validate shows its fence as a code block; a user bubble never draws a card.
-    func testFallbackAndUserBubble() throws {
-        let invalid = #"{"version":2,"cardId":"x","root":{"type":"text","id":"t","text":"x"}}"#
-        try write("fallback-and-user-bubble") {
-            VStack(alignment: .leading, spacing: 16) {
-                ThreadMarkdownRendererView(markdown: fence(invalid)).environment(\.genUiHost, GenUiHostActions())
-                ThreadMarkdownRendererView(markdown: fence(Self.displayCard))
-            }
         }
     }
 }

@@ -1,5 +1,4 @@
-// Which documents a capture leaves unscreened, from the person's browserCaptureRedaction setting (AgentBrowserPolicy).
-// Decided per frame from the origin the frame's own document names, so a site embedded in a local page stays screened.
+// Check each frame's own origin so a site embedded in a local page stays screened.
 // A secret GOAT filled wins over the setting: its tab, its thread and its origin are screened as if it were "all".
 import { agentBrowserPolicy, isLoopbackOrigin, onCaptureRedactionChanged, type CaptureRedactionMode } from "./automation/browserPolicy.ts";
 import { matchesFilledSecret } from "./captureRedactionDecide.ts";
@@ -10,7 +9,6 @@ export interface CaptureTaint {
   readonly tab: boolean;
   /** Origins GOAT filled a secret on, in any tab. */
   readonly origins: ReadonlySet<string>;
-  /** Every value GOAT filled. */
   readonly values: ReadonlyArray<string>;
   /** GOAT filled more values than it keeps: values no longer holds all of them. */
   readonly forgot: boolean;
@@ -64,17 +62,14 @@ export const onScreeningChanged =
     return () => { for (const stop of stops) stop(); };
   };
 
-/** Every text and value of a frame, for holdsFilled. */
 export const textsOf = ({ texts, fields }: Pick<CollectedFrame, "texts" | "fields">): ReadonlyArray<string> => [
   ...texts.map((item) => item.text),
   ...fields.map((field) => field.value),
 ];
 
-/** Whether a filled value could stand in the text of a frame that was not read. unread: it has more than a capture reads. */
 export const mayHideFilled = (exemption: CaptureExemption | undefined, unread: boolean): boolean =>
   unread && (exemption?.filled().length ?? 0) > 0;
 
-/** Shows a whole frame. */
 export const showFrame = ({ fields }: CollectedFrame): FrameDecision => ({
   show: fields.map((field) => field.index),
   mask: [],
@@ -82,7 +77,6 @@ export const showFrame = ({ fields }: CollectedFrame): FrameDecision => ({
   plain: fields.filter((field) => field.hiddenEmpty === true && field.value === "").map((field) => field.index),
 });
 
-/** showFrame for what a recorded frame changed. */
 export const showLive = ({ fields, texts }: LiveCandidates): LiveDecision => ({
   show: fields.map((field) => field.index),
   unmask: texts.map((text) => text.index),

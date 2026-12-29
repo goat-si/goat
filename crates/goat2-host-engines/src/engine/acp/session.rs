@@ -21,6 +21,9 @@ impl EngineSession for OnLaunch {
     ) -> Result<Option<Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
         self.session.native_skill_snapshot().await
     }
+    fn set_goat_turn(&self, goat_turn: Option<String>) {
+        self.session.set_goat_turn(goat_turn)
+    }
     fn goal_recorded(&self, goal: Option<goat2_contracts::ProviderGoal>, recorded: bool) {
         self.session.goal_recorded(goal, recorded)
     }

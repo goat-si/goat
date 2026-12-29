@@ -13,10 +13,7 @@ import { ForkParentNotice } from "./ForkParentNotice";
 import { useMachineRepositoryParent } from "./useMachineRepositoryParent";
 import { PublishRepositoryDialog } from "./deferredPublishRepositoryDialog";
 import { useOpenLink } from "../browser/useOpenLink";
-// GOAT 2 seam (P3-G / S12): lifted from GOAT 1 `apps/web/src/components/GitActionsControl.tsx`
-// (:147-1345) @ 916b5ccc1b2, bound 1:1 to `@goat2/contracts-rs` `GitStatusResult`,
-// `GitStackedAction`, and `GitActionResult`. Provides the split quick-action button,
-// Commit / Push / Create PR dropdown menu, modal dialog, and default-branch confirmation dialog.
+// Adapted from GOAT 1 apps/web/src/components/GitActionsControl.tsx:147-1345 @ 916b5ccc1b2.
 // Strictly gated on host forge capability (`host_status.forge === true`, PART1.md rule 6).
 import { useEffect, useId, useRef, useState } from "react";
 import { GOAT2_NEW_THREAD_DRAFT_ID, useNewThreadDraft } from "../newThreadDraft";

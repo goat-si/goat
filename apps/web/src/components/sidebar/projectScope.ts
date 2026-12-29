@@ -8,10 +8,7 @@ export type SidebarProjectScopeInput = ActiveThreadWorkInput & {
   readonly projectId: string;
 };
 
-/**
- * Activity's project filter arranges finished history. Active work stays listed under any
- * filter, from every connected machine, whether or not this client registered its project.
- */
+/** Project filters apply only to finished history. Active work stays visible even for unregistered remote projects. */
 export function isInSidebarProjectScope(
   thread: SidebarProjectScopeInput,
   scopedProjectKeys: ReadonlySet<string> | null,

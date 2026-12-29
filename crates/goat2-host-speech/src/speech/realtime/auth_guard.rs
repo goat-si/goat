@@ -1,9 +1,5 @@
-//! Strict authentication boundary for Unified Realtime & Modular Live Voice.
-//!
-//! HARD INVARIANT: GOAT NEVER proxies consumer OAuth tokens or consumer session
-//! cookies. BYOS sessions delegate exclusively to official `codex app-server`
-//! JSON-RPC; BYOK sessions accept only explicit, positively validated provider
-//! API keys (`OPENAI_API_KEY`, `ELEVENLABS_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`).
+//! Never proxy consumer OAuth tokens or cookies. BYOS uses only official Codex app-server JSON-RPC.
+//! BYOK requires a positively validated provider API key.
 
 use std::fmt;
 
@@ -13,12 +9,10 @@ use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 /// Structural invariant: consumer OAuth token proxying is permanently forbidden.
 pub const CONSUMER_OAUTH_PROXYING_ALLOWED: bool = false;
 
-/// Minimum plausible length for an explicit provider API key.
 const MIN_API_KEY_LEN: usize = 20;
 /// Upper bound on API key length to prevent header abuse.
 const MAX_API_KEY_LEN: usize = 512;
 
-/// Validated, redacted explicit BYOK API key.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ValidatedByokApiKey {
     provider: LiveVoiceByokProvider,
@@ -44,7 +38,6 @@ impl ValidatedByokApiKey {
     }
 }
 
-/// Reason an API key or auth credential was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AuthGuardError {
     #[error("BYOK API key is missing")]
@@ -78,8 +71,7 @@ fn looks_like_jwt(value: &str) -> bool {
         && first.starts_with("ey")
 }
 
-/// Validates that `raw_key` is strictly an explicit provider API key and NOT a
-/// consumer OAuth token, JWT, refresh token, or session cookie.
+/// Reject consumer OAuth, JWTs, refresh tokens and session cookies even on the API key path.
 pub fn validate_byok_api_key(
     provider: LiveVoiceByokProvider,
     raw_key: &str,
@@ -87,8 +79,7 @@ pub fn validate_byok_api_key(
     if raw_key.is_empty() {
         return Err(AuthGuardError::Missing);
     }
-    // Reject any whitespace, CR/LF, or non-printable ASCII before checking prefixes so
-    // header injection or padded `Bearer ...` strings always fail closed.
+    // Reject whitespace and nonprintable bytes before prefix checks to prevent header injection.
     if raw_key.len() > MAX_API_KEY_LEN
         || !raw_key
             .bytes()
@@ -107,7 +98,6 @@ pub fn validate_byok_api_key(
         return Err(AuthGuardError::InvalidCharacters);
     }
 
-    // Explicit consumer OAuth / session token deny-list.
     if looks_like_jwt(raw_key) {
         return Err(AuthGuardError::ConsumerOAuthForbidden("jwt_token"));
     }
@@ -136,7 +126,6 @@ pub fn validate_byok_api_key(
     }
 
     let is_token_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
-    // Strict positive per-provider API key validation.
     let matches_provider = match provider {
         LiveVoiceByokProvider::Openai => {
             raw_key.starts_with("sk-") && raw_key.bytes().all(is_token_char)

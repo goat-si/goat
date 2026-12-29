@@ -1,12 +1,7 @@
-// Whether a tab's network is idle (tab.waitFor({ load: "networkIdle" })), fed by the log collector's debugger events.
-// The rules match Core CDP's (crates/goat2-host-screen/src/direct_cdp/network_record.rs): the page is idle when no page
-// load or data request of the main frame or the page's own origin has started, ended or been open for half a second.
-// Holds request ids and counts only; URLs are read to compare origins and never kept.
+// Match direct_cdp/network_record.rs by tracking main-frame or same-origin activity without retaining URLs.
 
-/** How long no counted request may start, end or be open. */
 export const NETWORK_QUIET_MS = 500;
 const MAX_TRACKED = 512;
-/** Streams, media, beacons and preflights do not hold a page back. */
 const NOISE: ReadonlySet<string> = new Set(["EventSource", "WebSocket", "Media", "Ping", "Preflight", "CSPViolationReport"]);
 
 interface OpenRequest {
@@ -16,11 +11,8 @@ interface OpenRequest {
 
 export interface NetworkIdleTracker {
   feed(method: string, params: unknown, now: number): void;
-  /** The main frame as the page tree names it, for a tracker that started after the document did. */
   seed(frame: { readonly id: string; readonly url: string }): void;
-  /**
-   * "quiet" or "busy"; "incomplete" when requests may have been open before the tracker started, until the next document.
-   */
+  // A late start may miss open requests, so report incomplete until the next document.
   state(now: number): "quiet" | "busy" | "incomplete";
 }
 
@@ -34,7 +26,6 @@ const originOf = (url: unknown): string | null => {
 };
 const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
 
-/** complete: the tracker runs since the tab's guest attached, so it saw every request of the page. */
 export function createNetworkIdleTracker(startedAt: number, complete: boolean): NetworkIdleTracker {
   const open = new Map<string, OpenRequest>();
   let lastActivity = startedAt;

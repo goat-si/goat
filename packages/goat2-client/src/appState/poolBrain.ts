@@ -1,7 +1,3 @@
-// The Pool's brain for every client (host_status.poolBrain, W2-Pool Step 3): which desktop answers for the Pool's main
-// bot, the primary computer the owner names with pool_primary_set (or Auto), and the failover notice while the primary
-// computer is asleep or offline. One reading for the web, the desktop tray and the phone. Pure: no React, Effect or DOM.
-//
 // Availability has two axes the clients word separately: the brain (does any desktop answer for the main bot now?) and
 // the primary computer (is it awake?). "Brain online, primary asleep" is a stand-in; "brain offline, primary asleep" means
 // messages wait until a desktop that may answer is back.
@@ -10,7 +6,6 @@ import { fleetMachineState } from "../fleetMachineState.ts";
 
 export type { PoolBrainStatus, PoolFailoverNotice } from "@goat2/contracts-rs";
 
-/** A desktop of the fleet as the Pool views read it. */
 export interface PoolMachine {
   readonly nodeId: string;
   readonly name: string;

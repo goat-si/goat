@@ -5322,6 +5322,7 @@ mod removal_tests {
                 &format!("160000,{head},vendor/lib"),
             ],
         );
+        let spawns_before = crate::worktree::git::spawn_log::under_by(&wt).len();
         let reason = kept(
             remove(
                 &f.git,
@@ -5335,6 +5336,11 @@ mod removal_tests {
         assert_eq!(
             reason,
             "it has submodules, which cleanup does not remove yet"
+        );
+        let removal_spawns = &crate::worktree::git::spawn_log::under_by(&wt)[spawns_before..];
+        assert!(
+            !removal_spawns.iter().any(|(_, sub)| sub == "submodule"),
+            "removal must skip `git submodule status --recursive` when no nested .gitmodules exists: {removal_spawns:?}"
         );
         assert!(wt.exists() && listed(&f, &wt));
     }

@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.os.*
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
@@ -25,7 +26,6 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.AppPreferences
 import si.goat.mobile.core.ffi.*
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.*
 import si.goat.mobile.designsystem.theme.*
 import si.goat.mobile.features.bots.parseLiveBotProfile
@@ -841,13 +841,6 @@ class Beta21ChannelsP0AndSettingsTest {
         return client
     }
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean = true.also { data[key] = value }
-        override fun remove(key: String) = data.remove(key) != null
-    }
 
     private companion object {
         const val ENV = "env-hub-1"

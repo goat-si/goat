@@ -1,13 +1,5 @@
-// Unified 6-hook perceived-performance prewarm layer (PRD Part 5):
-//   1. folded-turn      — folded turn summary expand prefetch
-//   2. rail-destination — workspace rail destination chunk prewarm
-//   3. sidebar-thread   — thread/bot row speculative route & transcript prewarm
-//   4. right-panel-tab  — inactive right-panel tab (browser/device) chunk prewarm
-//   5. settings-section — settings nav section chunk prewarm
-//   6. composer-palette — command palette / new-bot dialog chunk prewarm
-//
-// Strictly L2-kit: zero L3/L4 imports, zero background polling timers, network-aware via
-// createHoverIntent(), and lazy-loads its registry chunk on first prewarm trigger.
+// Keep this layer independent of L3 and L4.
+// Load the registry only on demand and respect connection limits without polling.
 import {
   createHoverIntent,
   HOVER_PREFETCH_DELAY_MS,
@@ -68,10 +60,7 @@ export interface PrewarmIntentController {
   readonly propsFor: (key: string, enabled?: boolean) => PrewarmRequiredHandlers;
 }
 
-/**
- * Shared hover/focus intent controller for controls and lists (rail destinations, settings sections, bot rows, tabs).
- * Keeps at most one active timer across the whole list so sweeping across items never fans out work.
- */
+/** One timer per list prevents a pointer sweep from starting a load for every item. */
 export function createPrewarmIntentController(
   hook: PerceivedPerfHookId,
   onTrigger: (key: string) => void,

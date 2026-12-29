@@ -1,5 +1,4 @@
-//! Single-flight live route probing & 15s TTL capability cache across BYOK Vault,
-//! `codex` CLI, `agy` CLI, and `grok` CLI.
+//! Shared single-flight cache for live CLI readiness.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -24,17 +23,14 @@ use crate::provider_prefs::MediaProviderPrefs;
 /// TTL for live CLI route readiness probes (shared per `data_dir`).
 pub const LIVE_PROBE_TTL: Duration = Duration::from_secs(15);
 
-/// Overall hard ceiling for parallel live capability probing (< 2.5s).
 const TOTAL_PROBE_BUDGET: Duration = Duration::from_millis(2400);
 
-/// Runtime hooks for live probing and BYOS execution (production defaults + test DI).
 #[derive(Clone)]
 pub struct ByosRuntime {
     pub cli_runner: Arc<dyn ByosCliRunner>,
     pub codex_home: Option<PathBuf>,
     pub agy_brain_dir: Option<PathBuf>,
-    /// The `grok` CLI's own home when no GOAT Grok slot is signed in (None: an inherited
-    /// `GROK_HOME`, else `~/.grok`).
+    /// CLI home override when no GOAT Grok slot is signed in.
     pub grok_home: Option<PathBuf>,
     /// When false, skips probing host CLIs (used by pure BYOK tests).
     pub enable_live_probes: bool,
@@ -71,7 +67,6 @@ pub struct LiveRoutesSnapshot {
 }
 
 impl Default for LiveRoutesSnapshot {
-    /// Nothing probed: no CLI route detected.
     fn default() -> Self {
         Self {
             codex_cli: MediaCliAuthState::NotInstalled,
@@ -101,10 +96,7 @@ struct CacheEntry {
     snapshot: LiveRoutesSnapshot,
 }
 
-/// Single-flight 15s TTL cache shared by all `MediaGenService` instances for one `data_dir`.
-///
-/// Holding the async `Mutex` across the bounded `<2.5s` probe guarantees concurrent callers
-/// (MCP `describe`, `tools/list`, HTTP `/api/media-gen/capabilities`) coalesce into one probe.
+/// Hold the mutex across the bounded probe so all callers for a data directory share one run.
 #[derive(Debug, Default)]
 pub struct LiveProbeCache {
     inner: Mutex<Option<CacheEntry>>,
@@ -137,8 +129,7 @@ impl LiveProbeCache {
     }
 }
 
-/// Run parallel bounded probes across `codex` CLI, `agy` CLI, and `grok` CLI (<2.5s). The `grok`
-/// probe runs with the launch [GrokCliLaunch] resolves for `data_dir`.
+/// Probe all CLIs in parallel using the Grok slot for `data_dir`.
 pub async fn probe_live_routes(runtime: &ByosRuntime, data_dir: &Path) -> LiveRoutesSnapshot {
     if !runtime.enable_live_probes {
         return LiveRoutesSnapshot::default();
@@ -161,8 +152,7 @@ pub async fn probe_live_routes(runtime: &ByosRuntime, data_dir: &Path) -> LiveRo
         .unwrap_or_default()
 }
 
-/// Merge BYOK secret readiness, persisted ON/OFF preferences, and live BYOS CLI availability
-/// into the wire [MediaCapabilitiesResponse].
+/// Combine vault readiness, provider preferences and CLI availability.
 pub fn merge_capabilities(
     has_secret: impl Fn(&str) -> bool,
     has_vault_secret: impl Fn(&str) -> bool,
@@ -172,8 +162,7 @@ pub fn merge_capabilities(
     merge_capabilities_with_circuits(has_secret, has_vault_secret, live, prefs, |_| None)
 }
 
-/// Merge BYOK secret readiness, persisted ON/OFF preferences, live BYOS CLI availability, and
-/// live BYOK circuit breaker operator status into the wire [MediaCapabilitiesResponse].
+/// Include live BYOK circuit status in [MediaCapabilitiesResponse].
 pub fn merge_capabilities_with_circuits(
     has_secret: impl Fn(&str) -> bool,
     has_vault_secret: impl Fn(&str) -> bool,

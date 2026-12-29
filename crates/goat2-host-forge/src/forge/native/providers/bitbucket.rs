@@ -1,11 +1,7 @@
-//! Native Bitbucket backend, owned by Forge-to-Rust Track B Step 4 (Azure DevOps + Bitbucket lane).
-//!
-//! A port of the forge helper's Bitbucket adapter (`apps/forge-helper/src/drivers/bitbucket*.ts`) and the
-//! pinned v1 provider under it (`packages/v1/source-control-bitbucket`). Reads go to Bitbucket Cloud's API
-//! (`api.bitbucket.org` for a `bitbucket.org` credential; the helper's production settings name no other
-//! API), mutations straight to the pull request's API path. Every answer goes through
-//! [v1_wire::WireBackend]; parity is proven by recorded helper fixtures in
-//! `tests/fixtures/forge-contract/bitbucket/`.
+//! Bitbucket Cloud port of `apps/forge-helper/src/drivers/bitbucket*.ts` and
+//! `packages/v1/source-control-bitbucket`. Production reads use `api.bitbucket.org` for
+//! `bitbucket.org` credentials. Writes target the PR's API path directly. [v1_wire::WireBackend]
+//! checks replies replayed in `tests/fixtures/forge-contract/bitbucket/`.
 
 mod api;
 mod direct;
@@ -45,7 +41,6 @@ pub(super) fn build(context: &NativeContext) -> Option<Arc<dyn NativeForgeBacken
     Some(v1_wire::backend(Bitbucket::new(context)))
 }
 
-/// The Bitbucket adapter.
 pub(super) struct Bitbucket {
     api: Api,
 }

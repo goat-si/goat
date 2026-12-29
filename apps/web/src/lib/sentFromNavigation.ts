@@ -8,7 +8,6 @@ declare module "~/npm-shims/tanstack-react-router.tsx" {
 }
 
 export interface SentFromTarget {
-  /** The thread that sent it, whose timeline reveals the call. */
   readonly senderThreadId: ThreadId;
   /** Set when the sender is on another machine; absent means the same environment. */
   readonly senderEnvironmentId?: EnvironmentId;

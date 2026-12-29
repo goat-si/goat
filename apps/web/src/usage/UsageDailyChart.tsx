@@ -1,5 +1,3 @@
-// GOAT 2 usage time-series chart ($dev-design: neutral chrome, color strictly in data & focus, zero side-accent bars,
-// crisp tabular-nums Y-axis & tooltip): stacked bars or stacked lines per provider, by day (7D, 90D) or by hour (1D).
 import { useState } from "react";
 import type { UsageProviderKind } from "@goat2/contracts";
 import { formatDayShort, type DailyTotals } from "@goat2/usage-model";
@@ -11,7 +9,6 @@ import { formatUsd } from "./usageNumberFormat";
 import { formatTokens } from "@goat2/client/runtime/shared/formatTokens";
 
 export type DailyChartMetric = "tokens" | "cost";
-/** Stacked bars or vertically stacked lines, one per provider. */
 export type UsageChartKind = "bar" | "line";
 
 export interface UsageDailyChartProps {
@@ -20,7 +17,6 @@ export interface UsageDailyChartProps {
   readonly daily: readonly DailyTotals[];
   readonly metric: DailyChartMetric;
   readonly onOpenModelPrices?: (() => void) | undefined;
-  /** Bars (default) or lines. */
   readonly kind?: UsageChartKind;
   /** Column keys are hours of the day ("00".."23") instead of days. */
   readonly hourly?: boolean;
@@ -40,10 +36,7 @@ interface StackedDayColumn {
 
 const TICK_COUNT = 4;
 
-/**
- * Fritsch-Carlson tangents of the monotone cubic through (xs, ys): the curve bends between readings without
- * overshooting them, never leaves the range of its two end readings and stays flat where two readings are equal.
- */
+/** Fritsch-Carlson tangents avoid overshoot and keep equal readings flat. */
 function monotoneTangents(xs: readonly number[], ys: readonly number[]): number[] {
   const n = xs.length;
   if (n < 2) return xs.map(() => 0);
@@ -95,12 +88,8 @@ function hermitePath(xs: readonly number[], ys: readonly number[], tangents: rea
   return parts.join("");
 }
 
-/**
- * Vertically stacked smooth lines (monotone cubic, Fritsch-Carlson), bottom layer first: `bands[k][i]` is layer k's
- * own height (percent of the plot) at `xs[i]`, and line k is drawn at the sum of layers 0..k. Each band is smoothed on
- * its own (a monotone curve through non-negative readings stays non-negative) and the curves are added, so line k lands
- * on the stacked total at every reading and never dips below line k-1 between readings. SVG y runs down.
- */
+// Smooth each nonnegative band independently before stacking so adjacent lines never cross.
+// bands[k][i] is layer k's own height as a percentage of the plot at xs[i]. SVG y increases down.
 export function stackedSmoothLinePaths(
   xs: readonly number[],
   bands: ReadonlyArray<readonly number[]>,
@@ -132,10 +121,7 @@ function stackedCurves(
   });
 }
 
-/**
- * The highest point of the top stacked line, readings and the curve between them. Each band stays within its own
- * readings, but their sum can bend slightly above the highest stacked reading, so the axis is sized to this peak.
- */
+/** Size the axis for the sum of the curves, which can peak between readings. */
 export function stackedCurvePeak(xs: readonly number[], bands: ReadonlyArray<readonly number[]>): number {
   const top = stackedCurves(xs, bands).at(-1);
   if (top === undefined) return 0;
@@ -240,13 +226,11 @@ export function UsageDailyChart({
   if (hourly) {
     while (lastFilled > 0 && (rawColumns[lastFilled]?.total ?? 0) <= 0) lastFilled -= 1;
   }
-  // Lines stack vertically like the bars: each provider is drawn on top of the providers listed before it.
   const lineColumns = rawColumns.slice(0, lastFilled + 1);
   const lineXs = lineColumns.map((_, index) => index + 0.5);
   const lineBands = activeProviders.map((provider) =>
     lineColumns.map((column) => column.items.find((item) => item.provider === provider)?.value ?? 0),
   );
-  // The smoothed stacked top can bend a little above the tallest column between readings: the axis covers it too.
   const scale = niceScale(isLine ? Math.max(peak, stackedCurvePeak(lineXs, lineBands)) : peak, TICK_COUNT);
 
   const columns: readonly StackedDayColumn[] = rawColumns.map((col) => ({
@@ -267,7 +251,6 @@ export function UsageDailyChart({
     lineBands.map((band) => band.map(heightPct)),
   );
   const linePaths = new Map(activeProviders.map((provider, index) => [provider, stackedPaths[index] ?? ""] as const));
-  /** Top of a provider's layer in a column: its own value plus every provider stacked below it. */
   const stackedTop = (column: StackedDayColumn, provider: UsageProviderKind) => {
     let top = 0;
     for (const segment of column.segments) {

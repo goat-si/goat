@@ -1,12 +1,4 @@
-//! Tolerant YAML frontmatter parser for `<dataDir>/skills/<folder>/SKILL.md`.
-//!
-//! Port of GOAT v1 `apps/server/src/skills/SkillFrontmatter.ts` @ `916b5ccc1b2`:
-//! - Matches leading `---` ... `---` frontmatter block (CRLF or LF).
-//! - Parses `name`, `description`, `disable-model-invocation` -> `user_invocation_only`,
-//!   and `user-invocable` -> `user_invocable`.
-//! - Accepts YAML 1.1 booleans (`true`/`yes`/`on`/`y`/`1`, `false`/`no`/`off`/`n`/`0`).
-//! - Tolerates unquoted `: ` inside scalar values (Claude-style skill descriptions) as well as
-//!   quoted strings and YAML block scalars (`|`, `>`).
+//! Accept YAML 1.1 booleans, block scalars and unquoted colons in fenced skill metadata.
 
 use std::collections::HashMap;
 
@@ -22,19 +14,17 @@ pub enum SkillFrontmatter {
     },
 }
 
-/// Extract the body between leading `---` fences (`/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/`).
+/// Extract text between leading fences with LF or CRLF endings.
 pub(super) fn extract_frontmatter(contents: &str) -> Option<&str> {
     let rest = contents
         .strip_prefix("---\r\n")
         .or_else(|| contents.strip_prefix("---\n"))?;
 
-    // Walk line-by-line to find the first closing `---` fence on its own line.
     let mut offset = 0usize;
     for line in rest.split_inclusive('\n') {
         let stripped = line.trim_end_matches(['\r', '\n']);
         if stripped == "---" {
             let body = &rest[..offset];
-            // Strip the single trailing newline immediately preceding the closing fence.
             let body = body
                 .strip_suffix("\r\n")
                 .or_else(|| body.strip_suffix('\n'))
@@ -43,7 +33,6 @@ pub(super) fn extract_frontmatter(contents: &str) -> Option<&str> {
         }
         offset += line.len();
     }
-    // Check final line without trailing newline.
     if rest[offset..].trim_end_matches('\r') == "---" {
         let body = &rest[..offset];
         let body = body
@@ -101,7 +90,6 @@ fn parse_double_quoted(raw: &str) -> Result<String, ()> {
         match c {
             '\\' => escaped = true,
             '"' => {
-                // Remaining characters on the line may only be whitespace or an inline comment.
                 let tail = chars.as_str().trim();
                 if tail.is_empty() || tail.starts_with('#') {
                     return Ok(out);
@@ -147,7 +135,6 @@ fn is_valid_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Parses YAML frontmatter from the head of a `SKILL.md` file.
 pub fn parse_skill_frontmatter(contents: &str) -> SkillFrontmatter {
     match parse_fields(contents) {
         Ok(fields) => skill_fields(&fields),
@@ -162,7 +149,6 @@ pub(crate) fn frontmatter_field(contents: &str, key: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-/// The top-level scalars. Err is why there are none: `Missing` or `Malformed`.
 fn parse_fields(contents: &str) -> Result<HashMap<String, String>, SkillFrontmatter> {
     let Some(block) = extract_frontmatter(contents) else {
         return Err(SkillFrontmatter::Missing);
@@ -179,7 +165,6 @@ fn parse_fields(contents: &str) -> Result<HashMap<String, String>, SkillFrontmat
             i += 1;
             continue;
         }
-        // Top-level YAML list or indented stray line without a preceding key is malformed.
         if line.starts_with([' ', '\t']) || trimmed.starts_with('-') {
             return Err(SkillFrontmatter::Malformed);
         }
@@ -196,7 +181,6 @@ fn parse_fields(contents: &str) -> Result<HashMap<String, String>, SkillFrontmat
         }
         let val_part = raw_rest.trim_start_matches([' ', '\t']);
 
-        // Block scalar (`|`, `|-`, `|+`, `>`, `>-`, `>+`).
         let block_header = strip_inline_comment(val_part);
         if matches!(block_header, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
             let folded = block_header.starts_with('>');
@@ -233,7 +217,6 @@ fn parse_fields(contents: &str) -> Result<HashMap<String, String>, SkillFrontmat
             continue;
         }
 
-        // Empty value on the key line: either an empty scalar or a nested mapping/sequence.
         if val_part.is_empty() || val_part.starts_with('#') {
             i += 1;
             // Skip any indented nested structure for unknown keys (e.g. `metadata:`).
@@ -248,7 +231,6 @@ fn parse_fields(contents: &str) -> Result<HashMap<String, String>, SkillFrontmat
             continue;
         }
 
-        // Quoted scalar.
         if val_part.starts_with('"') {
             let Ok(parsed) = parse_double_quoted(val_part) else {
                 return Err(SkillFrontmatter::Malformed);
@@ -266,8 +248,7 @@ fn parse_fields(contents: &str) -> Result<HashMap<String, String>, SkillFrontmat
             continue;
         }
 
-        // Unquoted scalar (tolerates `: ` inside value like v1 SkillFrontmatter.ts repair).
-        // Also absorbs indented continuation lines for multi-line plain scalars.
+        // Allow embedded colons and indented continuations in plain scalars.
         let mut scalar = strip_inline_comment(val_part).to_owned();
         i += 1;
         while i < lines.len() {

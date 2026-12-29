@@ -1,18 +1,7 @@
-//! In-root symlink containment loader for workspace instruction markdown files
-//! (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, etc. — PRD Part 2-03 §3.3, `B100-03`).
-//!
-//! Security properties:
-//! - Symlinked instruction files load ONLY when their canonical `realpath` stays strictly inside
-//!   `canonicalize(workspace_root)` (`canon_target != canon_root && canon_target.starts_with(&canon_root)`).
-//! - Rejects escaping symlinks, chained escapes, prefix-confused sibling dirs, dangling symlinks,
-//!   symlink loops, directories, FIFOs/devices, oversized files, and invalid UTF-8 fail-closed.
-//! - On Unix, opens the checked file by walking its canonical path from `/` with `libc::openat`
-//!   and `O_NOFOLLOW | O_CLOEXEC` on every component (`O_NONBLOCK` on the final file). A canonical
-//!   path holds no symlinks, so a workspace root, ancestor or parent folder swapped for a symlink
-//!   after the check makes the open fail instead of being followed, and a FIFO cannot hang it.
-//! - Elsewhere (Windows), the final component is opened without following a reparse point and the
-//!   path is resolved again after the open; a junction swapped into a parent folder in between is
-//!   still followed, so the race-free guarantee is Unix-only.
+//! Accept only bounded UTF-8 regular files resolving strictly inside the workspace.
+//! Unix walks the canonical path from `/` with `openat` and `O_NOFOLLOW` at every step.
+//! A nonblocking final open prevents FIFO hangs. Windows checks the final reparse point and
+//! resolves again after opening, but a parent junction can still race the open.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -30,7 +19,6 @@ pub const WORKSPACE_INSTRUCTION_CLIP_BYTES: usize = 24 * 1024;
 /// Standard workspace instruction file names checked by [`discover_workspace_instruction_files`].
 pub const DEFAULT_WORKSPACE_INSTRUCTION_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md", "GEMINI.md"];
 
-/// A verified, in-root workspace instruction file loaded with TOCTOU and symlink containment guards.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedInstructionFile {
     pub requested_path: PathBuf,
@@ -39,7 +27,6 @@ pub struct LoadedInstructionFile {
     pub content_hash: String,
 }
 
-/// Fail-closed error variants returned by [`read_workspace_instruction_file`].
 #[derive(Debug, thiserror::Error)]
 pub enum InstructionLoadError {
     #[error("invalid workspace root")]
@@ -70,8 +57,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Resolves `candidate` under `workspace_root` and ensures its canonical `realpath` stays strictly
-/// inside `canonicalize(workspace_root)`. Returns `(canon_root, canon_target)`.
+/// Return the canonical root and target only if the target lies strictly beneath it.
 pub(crate) fn resolve_confined_workspace_path(
     workspace_root: &Path,
     path: &Path,
@@ -90,7 +76,6 @@ pub(crate) fn resolve_confined_workspace_path(
         return Err(InstructionLoadError::InvalidWorkspaceRoot);
     }
 
-    // Reject explicit parent-dir traversal (`..`) in caller-supplied relative paths before resolution.
     if !path.is_absolute() && path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(InstructionLoadError::InvalidPath);
     }
@@ -117,8 +102,7 @@ pub(crate) fn resolve_confined_workspace_path(
     Ok((canon_root, canon_target))
 }
 
-/// Flags for opening a folder only to walk through it: search (`x`) permission is enough, so a
-/// traverse-only ancestor (mode 0311) does not block the walk.
+/// Traversal needs search permission only, even on a mode 0311 ancestor.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const WALK_DIR_FLAGS: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
 #[cfg(target_vendor = "apple")]
@@ -240,7 +224,6 @@ fn open_confined_regular_file(
     Ok(file)
 }
 
-/// The beginning of a workspace instruction file, where its most important rules are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstructionHead {
     /// The whole file, or its beginning up to the end of a line.
@@ -269,9 +252,7 @@ fn clip_notice(kept: u64, total: u64) -> String {
     )
 }
 
-/// Reads the beginning of a workspace instruction file with the checks of
-/// [read_workspace_instruction_file]. A file over `max_bytes` is cut so that the text and its notice stay
-/// within `max_bytes`; at most `max_bytes` + 1 bytes of it are read.
+/// Read at most one extra byte to detect clipping. The notice counts toward `max_bytes`.
 pub fn read_workspace_instruction_head(
     workspace_root: &Path,
     path: &Path,
@@ -320,9 +301,7 @@ fn read_head(
     Ok(InstructionHead { text, total_bytes })
 }
 
-/// Reads a workspace instruction file (`AGENTS.md`, etc.) fail-closed:
-/// symlinked files load ONLY when their canonical `realpath` stays strictly inside
-/// `canonicalize(workspace_root)` and passes race-resistant `openat` + `O_NOFOLLOW` + `O_NONBLOCK` checks.
+/// Read a verified regular file, allowing symlinks only to targets inside the workspace.
 pub fn read_workspace_instruction_file(
     workspace_root: &Path,
     path: &Path,
@@ -354,8 +333,7 @@ pub fn read_workspace_instruction_file(
     })
 }
 
-/// Discovers and loads workspace instruction files in order, deduplicating identical canonical targets
-/// (e.g. when `CLAUDE.md` is an in-root symlink to `AGENTS.md`). Escaping or unreadable files are skipped.
+/// Load in order, skipping duplicate canonical targets, escapes and unreadable files.
 pub fn discover_workspace_instruction_files(
     workspace_root: &Path,
     filenames: &[&str],

@@ -1,12 +1,11 @@
-//! Bot notes: one markdown file per bot, one note per line, newest last.
+//! One Markdown file per bot, newest notes last. Format, constants and recall budgets come from
+//! GOAT v1 `origin/dev` at `916b5ccc1b2` under `apps/server/src/channels/`.
+//! `channelBotNoteLines.ts` defines corrections, `channelBotNotes.ts` limits appends to 500
+//! characters and `channelBotNotesRecall.ts` scans the last 256 KiB for recent notes and older
+//! BM25 matches.
 //!
-//! Lifted from GOAT v1 (goat origin/dev 916b5ccc1b2) `apps/server/src/channels/channelBotNoteLines.ts`
-//! (line format, corrections with ` (replaces: "<old>")`), `channelBotNotes.ts` (append,
-//! NOTE_MAX_CHARS 500) and `channelBotNotesRecall.ts` (standing 6,000 chars newest first plus
-//! 3,000 chars of older notes matched by BM25, scan the last 256 KiB). GOAT 2 path:
-//! `<dataDir>/bots/<botId>/MEMORY.md` (PRD injection.md layer 3). Adapted: search terms are
-//! lowercase letter/number runs with v1's prefix match (v1 uses GOAT memory's recallTerms with
-//! Hangul particle stripping); the v1 "(asked in <inputId>)" source names the asking MCP call.
+//! Layer 3 (`injection.md`) uses `memory/bots/<botId>/MEMORY.md` after migration. Recall uses
+//! lowercase terms and v1 prefix matching. The source names the asking MCP call.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -14,19 +13,14 @@ use std::path::{Path, PathBuf};
 
 pub use self::select::{recall_terms, select};
 
-/// v1 NOTES_HEADER.
 pub const NOTES_HEADER: &str = "# GOAT Bot notes\n\nStanding notes people asked GOAT Bot to keep, newest last. Edit or delete lines freely.\n\n";
-/// v1 NOTE_MAX_CHARS.
 pub const NOTE_MAX_CHARS: usize = 500;
-/// v1 NOTES_RECENT_CHARS.
+/// Budget for newest notes, selected first.
 pub const NOTES_RECENT_CHARS: usize = 6_000;
-/// v1 NOTES_MATCHED_CHARS.
+/// Additional budget for older BM25 matches.
 pub const NOTES_MATCHED_CHARS: usize = 3_000;
-/// v1 NOTES_SECTION_CHARS.
 pub const NOTES_SECTION_CHARS: usize = NOTES_RECENT_CHARS + NOTES_MATCHED_CHARS;
-/// v1 NOTES_SCAN_BYTES.
 pub const NOTES_SCAN_BYTES: u64 = 256 * 1024;
-/// v1 NOTES_REPLACED_RULE.
 pub const NOTES_REPLACED_RULE: &str = "A note line ending in (replaces: \"<old text>\") replaces the earlier note with that text; follow the newer note.";
 const MARKER: &str = " (replaces: ";
 const BM25_K1: f64 = 1.2;
@@ -46,10 +40,8 @@ pub fn notes_path(data_dir: &Path, bot_id: &str) -> PathBuf {
     canonical_notes_path(data_dir, bot_id)
 }
 
-/// Ensures any legacy `<dataDir>/bots/<botId>/MEMORY.md` has been losslessly migrated into the
-/// canonical `<dataDir>/memory/bots/<botId>/MEMORY.md` path, then returns the canonical path.
-///
-/// Must be called outside `NOTES_LOCK` because `migrate_legacy_bot_notes` acquires `NOTES_LOCK`.
+/// Attempt lossless migration and return the canonical path. Call outside `NOTES_LOCK` because
+/// migration takes that lock.
 pub fn resolved_notes_path(data_dir: &Path, bot_id: &str) -> PathBuf {
     if let Err(err) = crate::memory::bot_notes::migrate_legacy_bot_notes(data_dir, bot_id) {
         tracing::warn!(bot = %bot_id, %err, "failed to migrate legacy bot notes before access");
@@ -296,10 +288,9 @@ struct Scan {
     truncated: bool,
 }
 
-/// Read the notes file once, from one opened handle (a rename that replaces it mid-read cannot
-/// mix two versions): the revision is streamed over every byte and only the last
-/// `NOTES_SCAN_BYTES` (+1, to find the first whole line) are kept, so a large file costs a scan,
-/// never its size in memory. None when there is no file; a non-regular file is refused.
+/// Hash every byte from one handle so a rename cannot mix revisions. Keep only the last
+/// `NOTES_SCAN_BYTES` plus one byte to locate a whole line. Return None for absence and refuse
+/// non-regular files.
 fn scan(path: &Path) -> std::io::Result<Option<Scan>> {
     // Checked before opening too: opening a FIFO would block.
     match std::fs::metadata(path) {
@@ -429,10 +420,8 @@ fn only_one(candidates: &[usize]) -> Named {
     }
 }
 
-/// v1 noteNamedBy (channelBotNoteLines.ts): a whole dated line counts by its text; words no
-/// current note reads but a replaced one does lead to the note that replaced it (the end of its
-/// chain), so corrections saved one after another each replace the latest; a note is named only
-/// when exactly one candidate fits.
+/// v1 `noteNamedBy` (channelBotNoteLines.ts) matches dated lines by text. If only a replaced
+/// note matches, follow corrections to the latest note. Require one unique candidate.
 pub fn note_named_by(lines: &[NoteLine], named: &str) -> Named {
     let collapsed = collapse(named);
     let parsed = parse_line(&collapsed, 0);
@@ -552,9 +541,8 @@ fn replace_file(path: &Path, body: &str) -> std::io::Result<()> {
     })
 }
 
-/// `list_bot_notes`: the newest 256 KiB of the notes as lines (v1 channelBotNotes list shape).
-/// `revision` is a digest of the whole file (None = no file), the token `write_bot_notes`
-/// checks.
+/// List the newest 256 KiB (v1 channelBotNotes). `write_bot_notes` checks the whole-file
+/// revision (`None` for a missing file).
 pub fn list(path: &Path) -> std::io::Result<goat2_contracts::ChannelListBotNotesResult> {
     // One read: the lines and the revision describe the same file.
     let Some(file) = scan(path)? else {
@@ -602,9 +590,7 @@ pub fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(), Writ
         return Err(WriteError::TooLarge);
     }
     let current = scan(path).map_err(WriteError::Io)?.map(|s| s.revision);
-    // The edit must start from the file as it is now: a revision names that file, and no
-    // revision means the person edited while there was no file (list gave revision null), so a
-    // note saved since then is never overwritten silently.
+    // A missing revision requires an absent file, protecting notes created since listing.
     if current.as_deref() != expected {
         return Err(WriteError::Changed);
     }

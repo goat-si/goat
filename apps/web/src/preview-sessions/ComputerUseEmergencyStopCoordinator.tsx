@@ -61,7 +61,6 @@ export function ComputerUseEmergencyStopCoordinator() {
       continue;
     }
 
-    // Active iOS Simulator, Android Emulator, physical Android, or remote device session.
     if (!seenGeneric.has(key)) {
       seenGeneric.add(key);
       genericTargets.push({ deviceId: session.deviceId, hostId: session.hostId });

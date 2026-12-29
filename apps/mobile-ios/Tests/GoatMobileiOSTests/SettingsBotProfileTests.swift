@@ -9,12 +9,17 @@ struct SettingsBotProfileTests {
         var supported = false
         var writable = true
     }
+
+    private var editableProfile: SettingsBotProfileSnapshot {
+        .init(environmentID: "home", connected: true, writable: true, supportsProfileEditing: true, bots: [
+            .init(id: "main", name: "GOAT Bot", isMain: true, archived: false)
+        ])
+    }
+
     @Test func nameSaveCallsClientAndRefreshes() async {
         var names: [String] = []
         let model = SettingsBotProfileModel(
-            load: { .init(environmentID: "home", connected: true, writable: true, supportsProfileEditing: true, bots: [
-                .init(id: "main", name: "GOAT Bot", isMain: true, archived: false)
-            ]) },
+            load: { self.editableProfile },
             rename: { _, _, name in names.append(name) }
         )
         await model.refresh()
@@ -39,9 +44,7 @@ struct SettingsBotProfileTests {
 
     @Test func failedSaveSurfacesErrorAndKeepsLoadedName() async {
         let model = SettingsBotProfileModel(
-            load: { .init(environmentID: "home", connected: true, writable: true, supportsProfileEditing: true, bots: [
-                .init(id: "main", name: "GOAT Bot", isMain: true, archived: false)
-            ]) },
+            load: { self.editableProfile },
             rename: { _, _, _ in throw GoatCoreError.coreBindingNotAttached(operation: "rename") }
         )
         await model.refresh()
@@ -139,9 +142,7 @@ struct SettingsBotProfileTests {
     @Test func profileSaveSendsNameAndSelectedImageTogether() async {
         var result: [String] = []
         let model = SettingsBotProfileModel(
-            load: { .init(environmentID: "home", connected: true, writable: true, supportsProfileEditing: true, bots: [
-                .init(id: "main", name: "GOAT Bot", isMain: true, archived: false)
-            ]) }, rename: { _, _, _ in result.append("unexpected rename") },
+            load: { self.editableProfile }, rename: { _, _, _ in result.append("unexpected rename") },
             updateProfile: { _, id, name, image in result = [id, name, image] }
         )
         await model.refresh()
@@ -205,9 +206,7 @@ struct SettingsBotProfileTests {
         let model = SettingsBotProfileModel(
             load: {
                 if reader.fail { throw GoatCoreError.coreBindingNotAttached(operation: "profile read") }
-                return .init(environmentID: "home", connected: true, writable: true, supportsProfileEditing: true, bots: [
-                    .init(id: "main", name: "GOAT Bot", isMain: true, archived: false)
-                ])
+                return self.editableProfile
             }, rename: { _, _, _ in }
         )
         await model.refresh()
@@ -225,9 +224,7 @@ struct SettingsBotProfileTests {
         let model = SettingsBotProfileModel(
             load: {
                 if reader.offline { throw GoatCoreError.environmentOffline(environmentID: "home") }
-                return .init(environmentID: "home", connected: true, writable: true, supportsProfileEditing: true, bots: [
-                    .init(id: "main", name: "GOAT Bot", isMain: true, archived: false)
-                ])
+                return self.editableProfile
             }, rename: { _, _, _ in writes += 1 }
         )
         await model.refresh()
@@ -250,9 +247,7 @@ struct SettingsBotProfileTests {
     @Test func profileSheetSavesRuntimeAndPurposeWithOtherEdits() async {
         var received: SettingsBotProfileUpdate?
         let model = SettingsBotProfileModel(load: {
-            .init(environmentID: "home", connected: true, writable: true, supportsProfileEditing: true, bots: [
-                .init(id: "main", name: "GOAT Bot", isMain: true, archived: false)
-            ])
+            self.editableProfile
         }, rename: { _, _, _ in }, saveProfile: { _, _, update in received = update })
         await model.refresh()
         await model.saveProfile(botID: "main", update: .init(name: "Helper", avatarImageURL: nil,
@@ -265,9 +260,7 @@ struct SettingsBotProfileTests {
     @Test func unsupportedInstructionsAreNotSent() async {
         var calls = 0
         let model = SettingsBotProfileModel(load: {
-            .init(environmentID: "home", connected: true, writable: true, supportsProfileEditing: true, bots: [
-                .init(id: "main", name: "GOAT Bot", isMain: true, archived: false)
-            ])
+            self.editableProfile
         }, rename: { _, _, _ in }, saveProfile: { _, _, _ in calls += 1 })
         await model.refresh()
         await model.saveProfile(botID: "main", update: .init(name: "Helper", avatarImageURL: nil,
@@ -294,9 +287,7 @@ struct SettingsBotProfileTests {
     @Test func avatarPreviewLoadsThroughTheHomeClient() async throws {
         var requested: [String] = []
         let model = SettingsBotProfileModel(load: {
-            .init(environmentID: "home", connected: true, writable: true, supportsProfileEditing: true, bots: [
-                .init(id: "main", name: "GOAT Bot", isMain: true, archived: false)
-            ])
+            self.editableProfile
         }, rename: { _, _, _ in }, loadAvatar: { environment, path in
             requested = [environment, path]
             return Data([1, 2])
@@ -318,8 +309,7 @@ struct SettingsBotProfileTests {
         var calls = 0
         let model = SettingsBotProfileModel(load: {
             if reader.denied { throw GoatCoreError.coreBindingNotAttached(operation: "read") }
-            return .init(environmentID: "home", connected: true, writable: true, supportsProfileEditing: true,
-                bots: [.init(id: "main", name: "GOAT Bot", isMain: true, archived: false)])
+            return self.editableProfile
         }, rename: { _, _, _ in }, loadAvatar: { _, _ in calls += 1; return Data([1]) })
         await model.refresh()
         reader.denied = true
@@ -332,8 +322,7 @@ struct SettingsBotProfileTests {
     @Test func editingPurposeDoesNotResendUnchangedName() async {
         var received: SettingsBotProfileUpdate?
         let model = SettingsBotProfileModel(load: {
-            .init(environmentID: "home", connected: true, writable: true, supportsProfileEditing: true,
-                bots: [.init(id: "main", name: "GOAT Bot", isMain: true, archived: false)])
+            self.editableProfile
         }, rename: { _, _, _ in }, saveProfile: { _, _, update in received = update })
         await model.refresh()
         await model.saveProfile(botID: "main", update: .init(name: nil, avatarImageURL: nil,

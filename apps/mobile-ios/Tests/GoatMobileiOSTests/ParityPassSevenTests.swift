@@ -5,23 +5,13 @@ import XCTest
 /// Parity pass 7 rows for the GOAT Bot screen, its Home sheet, the Decision inbox and the Bots tab.
 @MainActor
 final class ParityPassSevenTests: XCTestCase {
-    private func appWorkspace() async -> WorkspaceViewModel {
-        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { route in
-            XCTFail("Unregistered route \(route.name.rawValue)")
-        })
-        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator)
-        GoatAppDestinations.register(into: navigator.registry, workspace: workspace)
-        await workspace.refresh()
-        return workspace
-    }
-
     private func navigation(_ workspace: WorkspaceViewModel) -> GoatBotFullNavigation {
         GoatBotRouteScreen.navigation(workspace: workspace, state: GoatBotRouteState(), openURL: { _ in })
     }
 
     /// P7T1a-04: an artifact row opens the artifact viewer on its machine (RN GoatBotNativeFeed.tsx:690-698).
     func testArtifactRowOpensTheArtifactViewer() async throws {
-        let workspace = await appWorkspace()
+        let workspace = await refreshedAppWorkspace()
         XCTAssertTrue(workspace.navigator.canOpen(.artifactViewer))
         let ref = GoatBotArtifactRef(artifactID: "art-release-notes", title: "Release notes draft", version: 3,
                                      machineLabel: "mac-studio", machineID: "mac-studio")
@@ -37,7 +27,7 @@ final class ParityPassSevenTests: XCTestCase {
 
     /// RN opens nothing without the chat's machine (environmentId === null).
     func testArtifactOnAnUnknownMachineOpensNothing() async {
-        let workspace = await appWorkspace()
+        let workspace = await refreshedAppWorkspace()
         let stray = GoatBotArtifactRef(artifactID: "a", title: "A", version: nil, machineLabel: "not-a-machine")
         navigation(workspace).openArtifact(stray)
         XCTAssertEqual(workspace.navigator.path, [])
@@ -45,7 +35,7 @@ final class ParityPassSevenTests: XCTestCase {
 
     /// Review round 1 (P1): a machine id on the artifact is the machine it opens on, whatever the label says.
     func testArtifactMachineIDWinsOverItsLabel() async throws {
-        let workspace = await appWorkspace()
+        let workspace = await refreshedAppWorkspace()
         let machines = try XCTUnwrap(workspace.snapshot?.machines)
         XCTAssertGreaterThan(machines.count, 1)
         let other = machines[1]
@@ -97,7 +87,7 @@ final class ParityPassSevenTests: XCTestCase {
 
     /// P7T1a-05: the Channels action shows only when SettingsChannels can open (RN MobileBotWork.tsx:722).
     func testChannelsActionFollowsTheRegistry() async {
-        let workspace = await appWorkspace()
+        let workspace = await refreshedAppWorkspace()
         XCTAssertEqual(navigation(workspace).channelsAvailable(), workspace.navigator.canOpen(.settingsChannels))
         let bare = GoatBotRouteScreen.navigation(
             workspace: WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview),
@@ -111,7 +101,7 @@ final class ParityPassSevenTests: XCTestCase {
 
     /// P7T1a-08: Pair a machine pushes Add Environment with intent hub (RN SettingsDecisionInboxRouteScreen.tsx:87).
     func testPairMachinePushesAddEnvironmentWithIntentHub() async throws {
-        let workspace = await appWorkspace()
+        let workspace = await refreshedAppWorkspace()
         let pair = try XCTUnwrap(DecisionInboxRouteScreen.pairMachine(workspace.navigator))
         pair()
         XCTAssertEqual(workspace.navigator.path.last,

@@ -2,10 +2,7 @@ import type { Element, Root, RootContent } from "hast";
 
 const BLOCKS = new Set(["p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "td", "th", "dd", "dt", "summary"]);
 
-/**
- * Names the strongest mark (rank 1 first) a block holds on the block itself, as data-has-mark-rank, so a theme can draw
- * a margin bar, plate or band without :has(). Only the nearest block carries it: a list item, not the list around it.
- */
+/** Expose the strongest mark (rank 1 first) on the nearest block so themes need no relational selector. */
 export function rehypeMarkBlocks() {
   return (tree: Root) => {
     const visit = (node: Root | RootContent, block: Element | null) => {

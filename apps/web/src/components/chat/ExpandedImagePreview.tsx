@@ -1,7 +1,5 @@
 import { webT } from "../../i18n/index.ts";
-// Seam (lane F / Wave 2C): replaces v1 apps/web/src/components/chat/ExpandedImagePreview.tsx @916b5cc.
-// Builds sanitized lightbox previews for markdown media, workspace images, and attachments.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// Sanitize Markdown media, workspace images and attachment URLs before lightbox preview.
 import type {
   AssetCreateUrlResult,
   AssetResource,

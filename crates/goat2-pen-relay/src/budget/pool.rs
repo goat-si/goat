@@ -1,10 +1,5 @@
-//! The memory every socket's queued and partly read messages hold: the relay-wide totals, each source's share of
-//! them, and what one socket charges (Go's `budget`, `source`, `reserve`, `try`, `release`, `tryRead`,
-//! `countRead`, `shareLocked`, `allocSize`; `outq.go:16-122`, `relayserver.go:463-485`).
-//!
-//! Every byte the relay holds for a socket's messages is charged before it is held and until it is let go, so the caps
-//! bound memory rather than payload sizes. Charges follow Go's allocator: a buffer of n bytes costs what Go's `make`
-//! would reserve for it ([`go_cap`]), so the same traffic trips the same limits in both relays.
+//! Charge per source and relay before allocation through release (`outq.go:16-122`, `relayserver.go:463-485`).
+//! [`go_cap`] matches Go allocation costs so both relays reject the same traffic.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -12,11 +7,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use super::BudgetConfig;
 
-/// What one socket may hold for the message it is reading without a charge: a ping, an ACK or a whole Noise message
-/// (64 KiB) always gets read, whoever fills the budgets (`readAllowance`).
+/// The uncharged allowance keeps pings, ACKs and 64 KiB Noise messages readable under load.
 pub const READ_ALLOWANCE: usize = (4 << 10) + FIRST_GROWTH;
-/// The read buffer after its first 4 KiB: room for a 96 KiB message and the byte that shows it ended, so such a
-/// message never needs the large-read pool (`firstGrowth`).
+/// Fit 96 KiB plus an end probe after the initial 4 KiB without charging the large-read pool.
 pub const FIRST_GROWTH: usize = 104 << 10;
 /// The read buffer a message starts in.
 pub const FIRST_READ_BUFFER: usize = 4 << 10;
@@ -102,8 +95,7 @@ impl Budget {
         Budget { pool, src }
     }
 
-    /// Charges n bytes of queue to the source's share and the total, or nothing and false (`try`). A full relay
-    /// ends nothing to make room: the caller's session ends.
+    /// Charge source and relay atomically. On failure only the caller's session ends.
     pub fn try_queue(&self, n: usize) -> bool {
         let n = to_i64(n);
         if !reserve(&self.src.held, n, self.pool.max_per_source) {
@@ -126,8 +118,7 @@ impl Budget {
         self.src.held.fetch_sub(n, Ordering::SeqCst);
     }
 
-    /// Charges n bytes of large reads, or nothing and false; one source holds at most an eighth of the pool
-    /// (`tryRead`).
+    /// Large-read reservations are all-or-nothing and capped at one eighth per source.
     pub fn try_read(&self, n: usize) -> bool {
         let n = to_i64(n);
         if !reserve(&self.src.reading, n, self.pool.max_reading / 8) {
@@ -188,8 +179,7 @@ impl Shares {
     }
 }
 
-/// What the allocator takes for an n-byte buffer, at most: up to 32 KiB a power of two (from 8), past it whole 8 KiB
-/// pages (`allocSize`). Go reserves by it before it allocates.
+/// Reserve powers of two from 8 through 32 KiB, then whole 8 KiB pages (`allocSize`).
 pub const fn alloc_size(n: usize) -> usize {
     if n <= 32 << 10 {
         let mut p = 8;
@@ -210,9 +200,8 @@ const GO_SIZE_CLASSES: [usize; 68] = [
     32768,
 ];
 
-/// The capacity Go gives a fresh n-byte buffer (Go's `own`: `append([]byte(nil), make([]byte, n)...)`, through
-/// `runtime.roundupsize` for pointer-free memory): the smallest size class that fits up to 32760 bytes, else whole
-/// 8 KiB pages; 0 for an empty buffer. What a queued item or a read buffer costs is this.
+/// Go's pointer-free `runtime.roundupsize` charges the smallest fitting class through 32760 bytes, then whole 8
+/// KiB pages. Empty buffers cost zero.
 pub fn go_cap(n: usize) -> usize {
     if n == 0 {
         return 0;

@@ -1,16 +1,7 @@
-//! Which `grok` program and `GROK_HOME` Media Studio runs, and its install and sign-in probe.
-//!
-//! Media Studio follows GOAT's Grok provider (`goat2_engine_acp::agents::grok_slots`): when the
-//! default `grok` instance's active slot (`<data_dir>/auth/grok-unified`, or
-//! `<data_dir>/auth/grok-legacy-sub` when "Use legacy Grok subscription" is on) holds a sign-in,
-//! every probe and generation pins `GROK_HOME` to that slot (with the provider's env hygiene and
-//! Private Inference variables). Otherwise it falls back to the CLI's own home (an inherited
-//! `GROK_HOME`, else `~/.grok`), so a terminal `grok login` keeps working.
-//!
-//! The probe runs `grok models`, the same non-interactive check the provider uses: it prints the
-//! login state and model slugs without starting an agent turn. `grok whoami` is not a `grok`
-//! subcommand; the CLI took it as a prompt, ran a turn and left a session in `~/.grok/sessions`
-//! (#6207), so it is never run.
+//! Pin probes and generation to the default provider's signed-in Grok slot,
+//! including legacy subscriptions and Private Inference settings. Otherwise use the CLI's own login.
+//! Probe with `grok models` because the CLI treats `whoami` as a prompt and starts a turn.
+//! Never read token contents or log account emails during the probe.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,17 +21,14 @@ use goat2_engine_api::process::{
 use crate::byos::grok_cli::{GROK_STRIPPED_ENV_PREFIXES, GROK_STRIPPED_ENV_VARS};
 use crate::byos::{ByosCliRunner, CliCommandSpec};
 
-/// The Grok provider instance whose sign-in Media Studio uses.
 pub const GROK_MEDIA_INSTANCE_ID: &str = "grok";
 /// Whole budget for the `grok models` probe, a recheck included (inside the 2.4s probe budget).
 const GROK_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
-/// A recheck is only worth starting with at least this much of the budget left.
 const GROK_RECHECK_MIN: Duration = Duration::from_millis(250);
 const GROK_DISABLE_AUTOUPDATER_ENV: &str = "GROK_DISABLE_AUTOUPDATER";
 /// The provider credentials a `grok` child may inherit (as the Grok provider's own launch).
 const GROK_ALLOWED_AUTH_ENV: &[&str] = &["XAI_API_KEY", "GROK_API_KEY"];
 
-/// Where the `grok` CLI keeps the account Media Studio runs with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrokHomeSource {
     /// GOAT's isolated slot home of the default Grok provider instance.
@@ -65,15 +53,12 @@ pub struct GrokCliLaunch {
 }
 
 impl GrokCliLaunch {
-    /// Resolve the launch for the default Grok instance under `data_dir`. `cli_home` overrides
-    /// the CLI's own home used without a signed-in slot (None: inherited `GROK_HOME`, else
-    /// `~/.grok`).
+    /// Without a signed-in slot, `cli_home` overrides the CLI's default home.
     pub fn resolve(data_dir: &Path, cli_home: Option<&Path>) -> Self {
         let config = persisted_slot_config(data_dir, GROK_MEDIA_INSTANCE_ID).unwrap_or_default();
         let store = GrokSlotStore::under_data_dir(data_dir);
         let status = store.slot_status(config.active_slot, GROK_MEDIA_INSTANCE_ID);
-        // The slot is handed to the CLI only as the provider would use it: a real, owner-only
-        // home (`ensure_slot_home`) whose `auth.json`, if any, is no symlink.
+        // Require a private slot home and reject symlinks at auth.json.
         let slot_usable = status.signed_in
             && !std::fs::symlink_metadata(&status.auth_path)
                 .is_ok_and(|meta| meta.file_type().is_symlink())
@@ -105,7 +90,6 @@ impl GrokCliLaunch {
                     && status.xai_signed_in,
             };
         }
-        // An explicit CLI home is the one the CLI runs with; otherwise the CLI picks its own.
         let mut env_set = BTreeMap::new();
         let mut env_remove = Vec::new();
         if let Some(home) = cli_home {
@@ -129,21 +113,17 @@ impl GrokCliLaunch {
         }
     }
 
-    /// The effective `GROK_HOME` for this launch: the pinned slot/CLI home, else inherited
-    /// `GROK_HOME`, else `~/.grok`.
+    /// Prefer the pinned home, then inherited `GROK_HOME`, then `~/.grok`.
     pub(crate) fn effective_grok_home(&self) -> Option<PathBuf> {
         self.grok_home.clone().or_else(cli_default_home)
     }
 
-    /// The `sessions` subdirectory under this launch's effective `GROK_HOME` where `grok` CLI
-    /// (>= 1.0.116) may save generated media outputs.
+    /// Grok may save media under the active home's `sessions` directory.
     pub(crate) fn sessions_dir(&self) -> Option<PathBuf> {
         self.effective_grok_home().map(|home| home.join("sessions"))
     }
 
-    /// A bounded, non-interactive `grok` invocation with this launch's program and environment
-    /// over the provider-wide proxy scrubbing. Like the Grok provider's launch, the child keeps no
-    /// inherited host identity, MCP credentials or other providers' keys (only xAI / Grok keys).
+    /// Strip proxy overrides, host identity, MCP credentials and other providers' keys.
     pub(crate) fn command(
         &self,
         args: Vec<String>,
@@ -194,7 +174,6 @@ impl GrokCliLaunch {
     }
 }
 
-/// The CLI's own home: a non-empty inherited `GROK_HOME`, else `~/.grok`.
 fn cli_default_home() -> Option<PathBuf> {
     std::env::var_os(GROK_HOME_ENV)
         .filter(|v| !v.is_empty())
@@ -208,12 +187,8 @@ fn auth_file_present(home: &Path) -> bool {
         .is_ok_and(|meta| meta.file_type().is_file() && meta.len() > 0)
 }
 
-/// Whether the `grok` CLI Media Studio would run is installed and signed in.
-///
-/// `grok models` decides when it answers; a "not logged in" answer is checked once more while
-/// the budget lasts, because an expired access token prints it and is then refreshed by that same
-/// process (as the provider's own probe does). Without an answer (timeout, failure, unknown
-/// output) the sign-in found on disk decides.
+/// A negative probe may refresh an expired token. Recheck once within budget
+/// if credentials exist. Honor legacy xAI sign-in and use disk state on inconclusive probes.
 pub async fn probe(runner: &dyn ByosCliRunner, launch: &GrokCliLaunch) -> MediaCliAuthState {
     if runner.which(&launch.program).is_none() {
         return MediaCliAuthState::NotInstalled;
@@ -237,7 +212,6 @@ pub async fn probe(runner: &dyn ByosCliRunner, launch: &GrokCliLaunch) -> MediaC
     }
 }
 
-/// Run `grok models` once: Some(login state) from a clean exit that states it, else None.
 async fn models_login_state(
     runner: &dyn ByosCliRunner,
     launch: &GrokCliLaunch,
@@ -260,10 +234,8 @@ fn is_safe_grok_model_slug(slug: &str) -> bool {
         && !slug.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// Discover a valid model slug from `grok models` instead of hardcoding `-m auto` (which `grok`
-/// 1.0.116+ rejects with `unknown model id`). Prefers `"auto"` only if the CLI explicitly lists
-/// it, else the `(default)` model, else the first listed model. Returns `None` if `grok models`
-/// fails or prints no models, in which case callers omit `-m` so `grok` uses its own default.
+/// Use `auto` only if listed, then prefer the marked default or first model.
+/// Omit `-m` if discovery fails so Grok chooses its default.
 pub(crate) async fn resolve_model(
     runner: &dyn ByosCliRunner,
     launch: &GrokCliLaunch,
@@ -293,9 +265,7 @@ pub(crate) async fn resolve_model(
     candidates.into_iter().next().map(|m| m.slug)
 }
 
-/// Extract the most actionable error snippet from CLI stderr/stdout after secret redaction.
-/// Prefers the last `Error:` / `Fatal:` line over leading `warning:` lines so truncation never
-/// hides the actual failure reason behind warnings.
+/// Prefer the last redacted error so leading warnings cannot crowd it out.
 pub(crate) fn extract_primary_error_snippet(raw: &str, max_chars: usize) -> String {
     let safe = goat2_secret_redaction::redact_text(raw);
     let lines: Vec<&str> = safe

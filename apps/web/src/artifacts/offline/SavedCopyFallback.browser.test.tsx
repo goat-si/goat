@@ -8,7 +8,7 @@ import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
 import { __resetHostedAuthStoreForTests, type HostedAuthSnapshot } from "../../hosted/hostedAuth.ts";
 import { setHostedHttpSource } from "../../hosted/hostedHttp.ts";
-import { EMPTY_ARTIFACTS_FEED } from "../../host/artifacts.ts";
+import { EMPTY_ARTIFACTS_FEED } from "@goat2/client";
 import { ArtifactViewer } from "../ArtifactViewer.tsx";
 import { OFFLINE_DATABASE } from "./offlineStore.ts";
 import { savedCopies } from "./offlineCopies.ts";

@@ -1,8 +1,5 @@
-//! Removing one Codex thread ([EngineFactory::remove_session]): a short-lived `codex app-server`
-//! answers `thread/read` and `thread/delete` (checked with 0.180.0). Codex deletes the rollout file
-//! and the rows, but the rows' pages stay in `thread_history_<n>.sqlite` (turns and items) and
-//! `state_<n>.sqlite` (the thread's first message as its preview) until they are vacuumed, so both
-//! databases are returned to the host.
+//! After `thread/delete`, return both SQLite databases for vacuuming. Deleted turns and previews can
+//! remain in their pages even after Codex removes the rollout and rows.
 
 use goat2_engine_api::{McpEndpoint, SessionRemoval, SessionRemoved};
 use serde_json::json;

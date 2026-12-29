@@ -42,10 +42,6 @@ export interface RoutineCreationCardProps {
   readonly onOpenThread?: (threadId: string) => void;
 }
 
-/**
- * Immediate timeline card shown inside a conversation right after an agent creates a routine.
- * Surfaces the schedule, next run, attribution, and quick actions without leaving the thread.
- */
 export function RoutineCreationCard({
   routine,
   onToggleEnabled,

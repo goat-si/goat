@@ -505,7 +505,6 @@ function retainPortWatch(
         });
     };
     read(false);
-    // C-3b: the host says its pull request data may have changed: read it again.
     const stopRefresh = watchPullRequestRefreshRevision(client, () => {
       if (active && port.isEnabled()) read(true);
     });
@@ -762,7 +761,6 @@ export const pullRequestEnvironment = {
   },
 };
 
-/** Records every pull request from a multi-PR `ThreadPullRequestStatus` into shared observations. */
 export function recordThreadPullRequestObservations(
   status: WireThreadPullRequestStatus,
   options?: {

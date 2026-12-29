@@ -1,15 +1,8 @@
-//! Spawning a child in its own process group at lower CPU priority, and ending the group.
-//!
-//! Unix: `process_group(0)` creates a group; the host lowers priority after spawn, and
-//! `kill(-pgid)` ends the group. Windows controls only the direct child.
-//!
-//! A `pre_exec` hook forces fork+exec instead of `posix_spawn`; on macOS a fork during a
-//! libSystem once-initializer can SIGKILL the child before exec. A bare program with a changed
-//! child PATH also forces fork, and on macOS so does a relative program with a cwd, so
-//! [resolve_program] hands std an absolute path, searching the child PATH for a bare name.
-//!
-//! Priority adjustment after spawn is not atomic. On Linux, threads or descendants created before
-//! the adjustment can retain the host priority; on macOS priority applies to the whole process.
+//! Unix children run in a separate process group. Windows controls only the direct child. Avoid
+//! pre_exec and use [resolve_program] with the child's PATH so std can use posix_spawn. On macOS,
+//! fork during libSystem initialization can kill the child before exec. Lower priority after spawn.
+//! Early Linux threads or descendants may retain host priority, whereas macOS updates the whole
+//! process.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -27,7 +20,6 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use crate::log_files::NewLogFiles;
 
-/// How to start a child.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Launch {
     pub program: PathBuf,
@@ -42,8 +34,8 @@ pub struct Launch {
     pub nice: i32,
     /// How long `shutdown` and `terminate_group` wait between steps.
     pub kill_grace: Duration,
-    /// Memory limit placement (PERF-P1-07): agent sessions ask for their own scope, processes of
-    /// a session for its scope; everything else stays where the host is (the default).
+    /// Agent sessions request their own memory scope. Session children can join it. Other processes
+    /// stay in the host scope.
     pub memory_limit: goat2_engine_api::agent_memory_limit::MemoryLimit,
     /// What the start is for, while a Vault fence is installed.
     pub fence: ProgramFence,
@@ -102,11 +94,8 @@ impl Launch {
         self
     }
 
-    /// What a failed spawn says after the program's name: a bare name that the PATH search
-    /// finds nowhere names the PATH that was searched (the provider's own PATH, this GOAT
-    /// server's PATH, or none). Any other error, including ENOENT from a program that was found
-    /// but could not run (a missing interpreter or loader, a folder gone after the check), is
-    /// said as is.
+    /// Identify the searched PATH only for a missing bare program. Preserve later errors, including
+    /// ENOENT from a missing interpreter or loader.
     pub fn spawn_error_detail(&self, error: &io::Error) -> String {
         let bare = self.program.components().count() == 1 && !self.program.is_absolute();
         let not_found_on_path = bare
@@ -238,7 +227,6 @@ fn resolve_program_with(
     goat2_engine_api::path_env::resolve_program(program, child_path, cwd)
 }
 
-/// How the child ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExitSummary {
     pub status: Option<ExitStatus>,
@@ -386,9 +374,7 @@ impl ChildProcess {
             .ok_or_else(|| io::Error::other("child exited before its pid was read"))?;
         #[cfg(unix)]
         let _ = goat2_engine_api::process::lower_spawned_priority(pid, launch.nice);
-        // PERF-P1-07: an agent session moves into its own memory-limited scope (Linux; nothing
-        // happens elsewhere or for a child that does not opt in). Placing runs in the background
-        // and never delays or fails the start.
+        // Assign opted-in Linux children asynchronously so placement cannot delay or fail startup.
         let memory_placement =
             goat2_engine_api::agent_memory_limit::place(pid, &launch.memory_limit);
         let stdin = child.stdin.take();
@@ -469,10 +455,8 @@ impl ChildProcess {
             .unwrap_or_default()
     }
 
-    /// Wait for the leader to exit on its own (a one-shot command such as `codex exec`); its
-    /// stderr reader is given a bounded moment to finish so [Self::stderr_tail] holds the last
-    /// lines. `None` if the exit status could not be read. The group is still ended by
-    /// [Self::terminate_group] or Drop.
+    /// Wait for natural exit and allow a bounded stderr drain. An unreadable status returns `None`.
+    /// [Self::terminate_group] or Drop still ends the group.
     pub async fn wait(&mut self) -> Option<ExitStatus> {
         if self.reaped.is_none() {
             self.reaped = self.child.wait().await.ok();
@@ -488,10 +472,8 @@ impl ChildProcess {
         self.reaped
     }
 
-    /// Ordinary stop: close stdin, then always signal the group (the leader exiting does not
-    /// prove its descendants did), TERM then KILL. One `kill_grace` deadline covers the whole
-    /// stop, as v1 forces a kill 5 s after asking the process to stop; TERM always gets at least
-    /// `TERM_MIN` before KILL.
+    /// Signal the group even if its leader exited. One kill_grace covers stdin closure through KILL,
+    /// with at least TERM_MIN after TERM.
     pub async fn shutdown(&mut self) -> ExitSummary {
         let deadline = tokio::time::Instant::now() + self.kill_grace;
         self.stdin.take();

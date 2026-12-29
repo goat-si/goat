@@ -92,28 +92,14 @@ fn read_bounded_history(
     id: &ThreadId,
     last: u64,
 ) -> Result<Vec<(LogLine, usize)>, StoreError> {
-    let mut before = last.saturating_add(1);
-    let mut rev_lines: Vec<(LogLine, usize)> = Vec::new();
-    loop {
-        let (lines, more, first) = store.read_page_sized(id, before, 512)?;
-        for (line, bytes) in lines.into_iter().rev() {
-            if line.seq <= last {
-                rev_lines.push((line, bytes));
-            }
-        }
-        match first {
-            Some(first)
-                if more
-                    && first < before
-                    && last.saturating_sub(first) <= BRANCH_REPLAY_SCAN_MAX_LINES =>
-            {
-                before = first;
-            }
-            _ => break,
-        }
-    }
-    rev_lines.reverse();
-    Ok(rev_lines)
+    // Single-snapshot bounded range read (decompresses each sealed `.jsonl.zst` segment at most
+    // once instead of paging backwards in 512-line chunks up to 128 times).
+    let floor = last.saturating_sub(BRANCH_REPLAY_SCAN_MAX_LINES);
+    let mut lines = store
+        .read_after_bounded_sized(id, floor, usize::MAX, usize::MAX)?
+        .unwrap_or_default();
+    lines.retain(|(line, _)| line.seq <= last);
+    Ok(lines)
 }
 
 fn pack_branched_replay(

@@ -1,8 +1,4 @@
-// GOAT 2 seam: Settings > Appearance screen.
-// Wires EN/KO i18n, Color mode, Built-in & imported color theme palettes, Editor/GOAT theme JSON
-// import, host-backed Agent theme changes toggle, High contrast, Diff colors, Reading width,
-// Typography, and Reduce motion.
-// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+// Register the lazy English strings before any Appearance module renders.
 import "./i18n/groups/settings.ts";
 import "./hooks/localFontsFallback";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
@@ -267,7 +263,6 @@ export function AppearanceSettingsScreen() {
     return connectAppearanceHost(hostClient);
   }, [hostClient]);
 
-  // Keep live DOM variables and selected palette tokens synchronized with appearance mode.
   useEffect(() => {
     if (!didInitFontsRef.current) {
       didInitFontsRef.current = true;

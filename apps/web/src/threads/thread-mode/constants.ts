@@ -1,7 +1,5 @@
-// Shared thread mode constants (split from ThreadMode.tsx).
 import type { ThreadCard, TurnItem } from "../../host/wire.ts";
 
-/** "Send to main thread" (owner, P3-T wp5b): the side composer's text goes to the main thread with this prefix. */
 export const FROM_SIDE_CHAT_PREFIX = "From side chat:";
 
 /** A fenced thread streams nothing (one object, so the timeline memo holds). */

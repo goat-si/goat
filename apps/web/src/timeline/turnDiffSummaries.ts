@@ -1,9 +1,4 @@
-// GOAT 2 seam (Wave 2C + Wave B-2): derives v1 TurnDiffSummary records from GOAT 2's projected turn items,
-// runs, and host TurnCheckpoint metadata so:
-// 1. MessagesTimeline's ChangedFilesCard appears under the final answer of turns that edited files, and clicking any file
-//    opens the right-panel Diff surface scrolled to that turn and file.
-// 2. deriveRevertTurnCountByUserMessageId maps every user message to its exact prior checkpoint turn (0 for turn 1,
-//    k for turn k+1), including completed turns that made no file edits (AssistantChangedFilesSection hides empty cards).
+// Keep turns without edits so rollback can map each user message to the preceding checkpoint.
 import {
   CheckpointRef,
   MessageId,
@@ -23,11 +18,7 @@ interface AggregatedFile {
   deletions?: number | undefined;
 }
 
-/**
- * GOAT 2 turn diff summary: preserves changed-file metadata for `ChangedFilesCard` even before
- * `vcs_diff` loads, while keeping `checkpointTurnCount` strictly `undefined` until the host
- * provides an authoritative `TurnCheckpoint` for that run (never falling back to `index + 1`).
- */
+/** Changed files can render before vcs_diff loads. Only the host can supply a checkpoint number. */
 export type Goat2TurnDiffSummary = Omit<TurnDiffSummary, "checkpointTurnCount"> & {
   readonly checkpointTurnCount: number | undefined;
 };
@@ -41,13 +32,7 @@ function statusForHostTurn(hostTurn: TurnCheckpoint | undefined): TurnDiffSummar
   return "ready";
 }
 
-/**
- * Adapts `Goat2TurnDiffSummary` entries for v1's `MessagesTimeline`:
- * - Resolved checkpoints keep their authoritative host `checkpointTurnCount` and `status`.
- * - Unresolved summaries (`checkpointTurnCount === undefined`) are kept when they have a final
- *   answer or changed files, marked `status: "stale"` and `checkpointTurnCount: -1`
- *   so v1's `deriveRevertTurnCountByUserMessageId` ignores them completely.
- */
+/** Use a stale -1 checkpoint to keep files and answers visible while excluding them from v1 rollback. */
 export function toTimelineTurnDiffSummaries(
   summaries: ReadonlyArray<Goat2TurnDiffSummary>,
 ): ReadonlyArray<TurnDiffSummary> {
@@ -69,12 +54,7 @@ export function toTimelineTurnDiffSummaries(
   return adapted;
 }
 
-/**
- * Aggregates completed `file_change` items and completed runs into `Goat2TurnDiffSummary` entries
- * aligned strictly with authoritative host `TurnCheckpoint.turn` values. When host checkpoints have
- * not loaded yet, `checkpointTurnCount` stays `undefined` and `status` stays `"stale"` so a tail
- * replay window on a `>10`-turn thread can never map Turn 41 to Turn 1.
- */
+/** A partial replay may start at turn 41, so never infer checkpoint numbers from array positions. */
 export function deriveTurnDiffSummaries(
   visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
   runs: ReadonlyArray<Goat2RunSummary>,

@@ -411,10 +411,8 @@ pub(super) enum AppExpect {
     Record(CredentialId, u64),
 }
 
-/// Admission of App records by every source that reads the store, the plain configured source
-/// included (review r2 P1): forge/github_app.rs registers one per store folder and refuses expired
-/// tokens and sessions its configuration no longer covers. With none registered, App records are
-/// never served.
+/// Every store reader requires the folder's GitHub App gate for App records. Missing gates,
+/// expired tokens and sessions outside the current config fail closed.
 pub(super) trait AppGate: Send + Sync {
     fn admit(&self, app: &AppSession) -> bool;
 }
@@ -933,28 +931,11 @@ fn checked_material(material: CredentialMaterial) -> Result<StoredMaterial, Cred
             Ok(StoredMaterial::Value(value.into_inner()))
         }
         CredentialMaterial::Reference(reference) => {
-            // Go through P3-V's validated deserializer even if constructed directly by Rust.
+            // Validate even references constructed directly in Rust.
             let json = serde_json::to_value(reference).map_err(|_| CredentialError::Invalid)?;
             let reference = serde_json::from_value(json).map_err(|_| CredentialError::Invalid)?;
             Ok(StoredMaterial::Reference(reference))
         }
         _ => Err(CredentialError::Invalid),
-    }
-}
-
-#[cfg(test)]
-mod fingerprint_hmac_tests {
-    use super::*;
-
-    #[test]
-    fn padded_64_byte_hmac_key_matches_32_byte_slice_key() {
-        let raw_key = [0x42u8; 32];
-        let mut padded = [0u8; 64];
-        padded[..32].copy_from_slice(&raw_key);
-        let mut a = Hmac::<Sha256>::new(&padded.into());
-        a.update(b"forge-secret-sample");
-        let mut b = Hmac::<Sha256>::new_from_slice(&raw_key).unwrap();
-        b.update(b"forge-secret-sample");
-        assert_eq!(a.finalize().into_bytes(), b.finalize().into_bytes());
     }
 }

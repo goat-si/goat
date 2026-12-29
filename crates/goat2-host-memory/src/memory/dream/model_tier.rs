@@ -1,15 +1,7 @@
-//! Model-unpinned 3-Tier Dreaming policy, explicit fail-closed egress consent store, provider
-//! pool resolution, and sandboxed read-only semantic consolidation proposal contract.
-//!
-//! - **Tier 0 (`Tier0Deterministic`)**: Zero-LLM deterministic compaction, deduplication,
-//!   prompt-budget-aligned demotion, and claim-level diff gating. Always completes offline and
-//!   with zero providers.
-//! - **Tier 1 (`Tier1AutoProvider`)**: Default `Auto` mode when at least one authenticated, ready,
-//!   tool-isolated provider has explicit persistent memory-egress consent. Prefers a lightweight
-//!   model on the active provider (or across the authorized pool). Agentic execution failures
-//!   leave the batch for retry.
-//! - **Tier 2 (`Tier2PinnedOverride`)**: Explicit user-pinned `(provider_instance_id, model_id)`
-//!   requiring the same auth, readiness, tool-isolation, and egress consent checks.
+//! Dreaming policy and memory egress controls. Tier 0 compacts and gates claims offline. Tier 1
+//! chooses an eligible model automatically and Tier 2 uses a pinned provider and model. Both
+//! require authorization, authentication, readiness and isolation. Agentic failures leave the
+//! batch for retry.
 
 use super::*;
 use goat2_host_kit::lightweight_model::{AutoChoice, pick_auto};
@@ -42,9 +34,7 @@ pub enum DreamModelPolicy {
 }
 
 impl DreamModelPolicy {
-    /// Converts the wire/settings [`goat2_contracts::MemoryDreamModelConfig`] into a
-    /// [`DreamModelPolicy`]. A `Pinned` config missing a non-empty provider/model degrades safely
-    /// to `Auto`.
+    /// A pin with a missing or blank provider or model falls back to `Auto`.
     pub fn from_contract(cfg: &goat2_contracts::MemoryDreamModelConfig) -> Self {
         match cfg.mode {
             goat2_contracts::MemoryDreamModelMode::Auto => Self::Auto,
@@ -137,13 +127,9 @@ impl DreamActiveProviderHint {
     }
 }
 
-/// Persistent memory-egress consent and model policy stored at
-/// `<memory_root>/.dream/model_policy.json`.
-///
-/// Connected (authenticated, ready, sandboxed) providers are authorized for Dreaming by default
-/// (opt-out model): `revoked_providers` is empty by default so picking any connected provider/model
-/// works in 1 click. A person can explicitly opt out specific providers (or all providers via `"*"`
-/// in `revoked_providers`, keeping only explicit `authorized_providers` grants).
+/// Egress policy in `<memory_root>/.dream/model_policy.json`. Connected, authenticated, ready
+/// and sandboxed providers are eligible by default. Revoke individual providers or use `"*"` to
+/// permit only explicit `authorized_providers` grants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DreamModelConsentConfig {
@@ -276,11 +262,8 @@ impl DreamModelConsentStore {
                 parsed.version
             )));
         }
-        // Migrate legacy v1 files safely:
-        // - v1 with explicit non-empty allowlist stays allowlist (`revoked_providers: {"*"}`) so
-        //   no person silently starts sending memory to previously unconsented providers.
-        // - v1 with empty allowlist (commonly written by `set_policy` when picking a model before
-        //   visiting Configure) upgrades to v2 default-ON for connected providers.
+        // Preserve a nonempty v1 allowlist with `"*"` to avoid broadening consent. An empty
+        // list (e.g. only a model was set) adopts the v2 connected-provider default.
         if parsed.version <= 1 {
             parsed.version = MODEL_POLICY_SCHEMA_VERSION;
             if !parsed.authorized_providers.is_empty() {
@@ -325,12 +308,9 @@ impl DreamModelConsentStore {
         Ok(cfg)
     }
 
-    /// Replaces the provider consent rules in `.dream/model_policy.json` atomically.
-    ///
-    /// Supports opt-out syntax from `HostSettings::memory_dream_authorized_providers`:
-    /// - `[]` -> default-ON for all connected, authenticated, ready providers (`revoked_providers` empty).
-    /// - entries with `"!<id>"` / `"!*"` -> explicit opt-out / wildcard allowlist rules (`"!<id>"` wins on conflict).
-    /// - legacy positive-only non-empty lists (no `"!"` entries) -> explicit allowlist (`revoked_providers: {"*"}`).
+    /// Atomically replace `.dream/model_policy.json` consent rules from
+    /// `HostSettings::memory_dream_authorized_providers`. Empty enables connected providers.
+    /// Positive-only lists and `!*` require explicit grants. `!<id>` overrides a grant.
     pub fn set_authorized_providers<I, S>(
         &self,
         providers: I,
@@ -465,24 +445,16 @@ pub(crate) fn provider_catalog_pending(r: &goat2_contracts::ServerProviderEntry)
             || r.probe.catalog_freshness == Some(goat2_contracts::CatalogFreshness::Cached))
 }
 
-/// Antigravity returns before its disposable catalog check ends. Wait on the
-/// existing publications without dropping pending Antigravity catalogs when another fast
-/// provider (e.g. `codex`) is already fresh.
+/// Wait for pending Antigravity catalogs even if another provider has fresh results.
 pub async fn await_memory_inventory(
     rx: watch::Receiver<Option<Vec<goat2_contracts::ServerProviderEntry>>>,
 ) {
     await_memory_inventory_for(rx, None).await;
 }
 
-/// Waits for provider catalog publications relevant to `pinned_instance_id` (or all pending
-/// providers when `None`):
-/// - When `pinned_instance_id` is `Some(pid)`: waits up to 20s until `pid` is `fresh_memory_probe`
-///   or no longer `provider_catalog_pending` (e.g. failed/unauthenticated/disabled), never
-///   short-circuiting early because another provider is already fresh.
-/// - When `pinned_instance_id` is `None`: waits until no enabled provider is
-///   `provider_catalog_pending`, dynamically capping remaining wait to 5s as soon as any other
-///   provider publishes `fresh_memory_probe` so a broken `Warning` provider never stalls Auto
-///   mode for 20s.
+/// Wait up to 20s for the pinned provider to become fresh or stop pending, regardless of other
+/// providers. Auto waits for all pending catalogs but caps the remaining wait at 5s once any
+/// provider is fresh.
 pub async fn await_memory_inventory_for(
     mut rx: watch::Receiver<Option<Vec<goat2_contracts::ServerProviderEntry>>>,
     pinned_instance_id: Option<&str>,
@@ -650,12 +622,8 @@ pub fn dream_candidates_with_metadata(
         .collect()
 }
 
-/// Resolves the Dreaming execution tier without hardcoding any vendor or forcing a pinned model.
-///
-/// Enforces fail-closed checks on every provider:
-/// - `authenticated && ready`
-/// - `supports_tool_disabled_isolation`
-/// - explicit persistent consent in `consent.authorized_providers`
+/// Select a tier. Only authenticated, ready providers with tool isolation and permission under
+/// the stored egress policy can receive memory.
 pub fn resolve_dream_model(
     policy: &DreamModelPolicy,
     consent: &DreamModelConsentConfig,
@@ -791,8 +759,7 @@ pub fn resolve_dream_model(
                 }
             }
 
-            // Otherwise rank every authorized provider's eligible models together; ties keep the
-            // pool order.
+            // Pool order breaks ties across authorized providers.
             let best = authorized
                 .iter()
                 .enumerate()
@@ -822,19 +789,10 @@ pub fn resolve_dream_model(
     }
 }
 
-/// Resolves the model/tier for true multi-turn **Agentic Dreaming**:
-///
-/// - `DeterministicOnly`: strictly Tier 0 (zero LLM/agent calls).
-/// - `Pinned { provider_instance_id, model_id }`: uses the person's explicit pick from the
-///   Memory tab model picker when the provider is authorized, authenticated, ready, and sandboxed.
-/// - `Auto` (default): resolves in strict priority order, by the Auto ranker background text
-///   generation shares (goat2-host-kit `lightweight_model`):
-///   1. `codex` / `gpt-6-luna`
-///   2. `claudeAgent` / `claude-haiku-5-5` (or `claude-haiku-5.5`)
-///   3. `antigravity` / `gemini-4-hydrogen` (or `antigravity-hydrogen`)
-///   4. The lowest-tier eligible chat model across authorized, ready/authenticated sandbox-capable
-///      providers (lowest input price -> lightweight keyword -> cost rank -> id)
-///   5. A Tier 0 resolution signals unavailability. Auto and Pinned fail without local writes.
+/// Resolve multi-turn Agentic Dreaming. Both pinned and automatic picks require authorization,
+/// authentication, readiness and sandbox support. Auto uses the shared `lightweight_model`
+/// ranking. Deterministic mode makes no agent calls. For Auto and Pinned, Tier 0 means
+/// unavailable and the run fails without local writes.
 pub fn resolve_agentic_dream_model(
     policy: &DreamModelPolicy,
     consent: &DreamModelConsentConfig,
@@ -920,9 +878,7 @@ fn auto_agentic(
         };
     }
 
-    // The shared Auto ranker (goat2-host-kit lightweight_model) over every eligible model:
-    // the chain (gpt-6-luna -> claude-haiku-5-5 -> gemini-4-hydrogen), then the lowest-tier
-    // model (lowest input price -> lightweight -> cost rank -> id); ties keep the pool order.
+    // The shared Auto ranker preserves pool order on ties.
     let pool: Vec<(&DreamProviderCandidate, &DreamModelDescriptor)> = authorized
         .iter()
         .flat_map(|cand| {
@@ -1283,8 +1239,7 @@ pub fn normalize_dream_semantic_json(raw: &serde_json::Value) -> Option<serde_js
     Some(serde_json::json!({ "files": normalized_files }))
 }
 
-/// Decodes a schema-validated JSON value from one-shot text generation into a
-/// [`DreamSemanticProposal`].
+/// Decode a schema-validated one-shot response.
 pub fn parse_dream_semantic_response(
     value: &serde_json::Value,
 ) -> Result<DreamSemanticProposal, DreamSemanticError> {

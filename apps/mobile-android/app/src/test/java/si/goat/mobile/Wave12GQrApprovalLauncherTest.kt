@@ -1,5 +1,7 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.rootViews
+import si.goat.mobile.testsupport.findComposeRoots
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -335,15 +337,7 @@ class Wave12GQrApprovalLauncherUiTest {
 
     private fun allWindowNodes(): List<SemanticsNode> {
         fun collect(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::collect)
-        fun findRoots(view: View): List<RootForTest> = buildList {
-            if (view is RootForTest) add(view)
-            if (view is ViewGroup) for (i in 0 until view.childCount) addAll(findRoots(view.getChildAt(i)))
-        }
-        val global = Class.forName("android.view.WindowManagerGlobal")
-        val instance = global.getMethod("getInstance").invoke(null)
-        @Suppress("UNCHECKED_CAST")
-        val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<View>
-        return views.flatMap(::findRoots).flatMap { collect(it.semanticsOwner.rootSemanticsNode) }
+        return rootViews().flatMap(::findComposeRoots).flatMap { collect(it.semanticsOwner.rootSemanticsNode) }
     }
 
     private fun allText(nodes: List<SemanticsNode>): List<String> =

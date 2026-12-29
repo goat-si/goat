@@ -212,7 +212,6 @@ function parsePollHosts(rec: Record<string, unknown>, targetNodeId: string): Rea
   return hosts;
 }
 
-// ---------- External Store State (Memory-Only, Zero React useEffect) ----------
 
 function makeInitialState(): HostedQrLoginSnapshot {
   return {

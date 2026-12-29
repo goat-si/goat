@@ -194,10 +194,7 @@ export function focusSpacePane(state: SpacesState, spaceId: string, paneId: stri
 
 export type OpenEntityOutcome = "focused_in_space" | "single";
 
-/**
- * A regular click on a sidebar item. Inside the active Space it focuses (and unzooms to) the pane that shows it;
- * anything else switches the stage to the single-pane view and keeps every Space listed as it was.
- */
+/** Clicking outside the active Space opens a single view without changing any saved layout. */
 export function openEntity(state: SpacesState, entity: MuxEntity, now: number): { readonly state: SpacesState; readonly outcome: OpenEntityOutcome } {
   const space = activeSpace(state);
   const paneId = space ? paneForEntity(space, entity) : null;
@@ -223,16 +220,13 @@ export interface DropResult {
 }
 
 export interface SplitDropRequest {
-  /** What the dragged item shows. */
   readonly entity: MuxEntity;
-  /** The pane id it was dragged from when it is a pane header of the active Space. */
   readonly sourcePaneId?: string | null;
   readonly zone: MuxDropZone;
   /** The pane under the pointer in the active Space; ignored in the single view. */
   readonly targetPaneId?: string | null;
   /** In the single view: what the stage shows now (it becomes the other half of the new Space). */
   readonly singleEntity?: MuxEntity | null;
-  /** Pane cap from the stage geometry (min(6, floor(W/320) * floor(H/200))). */
   readonly maxPanes: number;
   readonly now: number;
 }
@@ -243,12 +237,8 @@ function newSpaceId(state: SpacesState): readonly [string, SpacesState] {
   return ["space-" + n, { ...state, nextSpaceNumber: n + 1 }];
 }
 
-/**
- * A drop outside every composer. In a Space: an edge splits the target pane (or moves a pane of the same Space there),
- * the center replaces the target (or swaps two panes of the Space); an entity the Space already shows is focused, never
- * duplicated. In the single view an edge creates a Space of the open entity and the dropped one (refused at
- * MUX_MAX_SPACES with "space_cap" so the caller can offer to dissolve the oldest), the center opens the entity.
- */
+/** Focus an existing entity instead of duplicating it.
+ * At the Space limit, return space_cap so the caller can offer to dissolve the oldest Space. */
 export function dropOnStage(state: SpacesState, request: SplitDropRequest): DropResult {
   const space = activeSpace(state);
   const options = { maxPanes: Math.max(1, request.maxPanes) };
@@ -304,7 +294,6 @@ export function oldestSpace(state: SpacesState): MuxSpace | null {
   return oldest;
 }
 
-/** What Undo puts back: the dissolved Spaces at their places, and which one was on screen. */
 export interface SpacesUndo {
   readonly removed: ReadonlyArray<{ readonly index: number; readonly space: MuxSpace }>;
   readonly activeSpaceId: string | null;
@@ -361,10 +350,7 @@ export interface DetachResult {
   readonly dissolved: boolean;
 }
 
-/**
- * Closing a pane (Cmd+W or its ×) detaches it from the Space only: the thread or PTY keeps running. A Space left with
- * one pane dissolves into the single view of that pane.
- */
+/** Closing detaches the pane and leaves its thread or PTY running. A lone survivor becomes the single view. */
 export function detachPane(state: SpacesState, spaceId: string, paneId: string, now: number): DetachResult {
   const space = state.spaces.find((s) => s.id === spaceId);
   if (!space || !spacePanes(space).some((p) => p.id === paneId)) return { state, dissolvedTo: null, dissolved: false };

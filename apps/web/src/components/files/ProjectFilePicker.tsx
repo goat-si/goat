@@ -1,8 +1,6 @@
 import { localizeHostError } from "../../i18n/hostErrors";
 import { useWebT, webT } from "../../i18n/index";
 import { effectiveThreadCwd } from "../../host/threadCwd.ts";
-// Seam (G20) for v1 apps/web/src/components/files/ProjectFilePicker.tsx @916b5ccc1b2:
-// Live workspace file quick-picker (Cmd+P) backed by host workspace_search_entries.
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId, type ProjectEntry } from "@goat2/contracts";

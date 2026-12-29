@@ -12,11 +12,7 @@ export const DEFAULT_TOOLTIP_CONFIG: TooltipDefaults = {
   timeout: 400,
 };
 
-/**
- * Immutable default delay configuration for standalone tooltips outside any local
- * Base UI TooltipProvider delay group. Keeping this separate from Base UI's stateful
- * FloatingDelayGroup avoids coupling unrelated shell panes into a single root hover group.
- */
+/** Share only delay values across panes so hovering in one pane cannot shorten tooltip delays in another. */
 export const TooltipDefaultsContext = createContext<TooltipDefaults>(DEFAULT_TOOLTIP_CONFIG);
 
 export function ShellTooltipProvider({

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.ui
 
+import si.goat.mobile.designsystem.l10n.CopyTranslator
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
@@ -45,6 +46,9 @@ import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.components.GoatTabHeader
+import si.goat.mobile.features.adaptive.AdaptiveDetailLeadingButton
+import si.goat.mobile.features.adaptive.AdaptiveDetailLeadingKind
+import si.goat.mobile.features.adaptive.rememberAdaptiveDetailLeadingKind
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.l10n.appCopy
@@ -91,9 +95,14 @@ fun PullRequestCardHeader(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     titleAlignedStart: Boolean = false,
+    allowSidebarToggle: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val tr = appCopy()
+    val hasLeading = rememberAdaptiveDetailLeadingKind(
+        allowSidebarToggle = allowSidebarToggle,
+        hasBack = onBack != null,
+    ) != AdaptiveDetailLeadingKind.NONE
     if (titleAlignedStart) {
         val colors = GoatTheme.colors
         Box(
@@ -110,17 +119,15 @@ fun PullRequestCardHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (onBack != null) {
-                    GoatHeaderCircleButton(
-                        icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                        contentDescription = stringResource(R.string.action_back),
-                        onClick = onBack,
-                    )
-                }
+                AdaptiveDetailLeadingButton(
+                    onBack = onBack,
+                    allowSidebarToggle = allowSidebarToggle,
+                    backIcon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                )
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(start = if (onBack == null) 5.dp else 0.dp),
+                        .padding(start = if (!hasLeading) 5.dp else 0.dp),
                 ) {
                     Text(
                         text = tr.phrase(title),
@@ -148,13 +155,11 @@ fun PullRequestCardHeader(
     GoatTabHeader(
         modifier = modifier,
         leading = {
-            if (onBack != null) {
-                GoatHeaderCircleButton(
-                    icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                    contentDescription = stringResource(R.string.action_back),
-                    onClick = onBack,
-                )
-            }
+            AdaptiveDetailLeadingButton(
+                onBack = onBack,
+                allowSidebarToggle = allowSidebarToggle,
+                backIcon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+            )
         },
         trailing = { Row(verticalAlignment = Alignment.CenterVertically, content = actions) },
         center = { PullRequestHeaderTitle(title, subtitle, Alignment.CenterHorizontally) },
@@ -342,3 +347,9 @@ fun PullRequestStatePill(state: PullRequestState, isDraft: Boolean, modifier: Mo
             .padding(horizontal = 8.dp, vertical = 2.dp),
     )
 }
+
+/** Pull request copy uses the same sentence catalog as the rest of the app. */
+typealias PullRequestTranslator = CopyTranslator
+
+@Composable
+internal fun pullRequestTranslator(): PullRequestTranslator = appCopy()

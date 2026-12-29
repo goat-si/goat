@@ -198,6 +198,59 @@ final class Build18TerminalWorktreeCwdTests: XCTestCase {
         ]
     }
 
+    private static func terminal(
+        id: String,
+        threadID: String,
+        cwd: String,
+        worktreePath: String? = nil
+    ) -> [String: Any] {
+        var item: [String: Any] = [
+            "terminalId": id,
+            "threadId": threadID,
+            "cwd": cwd,
+            "title": "zsh",
+            "cols": 80,
+            "rows": 24,
+            "live": true,
+        ]
+        if let worktreePath {
+            item["worktreePath"] = worktreePath
+        }
+        return item
+    }
+
+    private static func stubTerminals(
+        _ bridge: FakeNativeClientBridge,
+        fallbackTerminalID: String,
+        threadID: @escaping @Sendable (String?) -> String,
+        fallbackCwd: String = "/Users/jun",
+        existing: (id: String, threadID: String, cwd: String, worktreePath: String?)? = nil
+    ) {
+        bridge.rpcResponder = { method, paramsJSON in
+            let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
+            switch method {
+            case "terminal_list":
+                guard let existing else { return (true, #"{"terminals":[]}"#, nil) }
+                let session = terminal(
+                    id: existing.id,
+                    threadID: existing.threadID,
+                    cwd: existing.cwd,
+                    worktreePath: existing.worktreePath
+                )
+                return (true, LiveGoatCoreClientProjections.encodeJSON(["terminals": [session]]), nil)
+            case "terminal_open":
+                let session = terminal(
+                    id: (params["terminalId"] as? String) ?? fallbackTerminalID,
+                    threadID: threadID(params["threadId"] as? String),
+                    cwd: (params["cwd"] as? String) ?? fallbackCwd
+                )
+                return (true, LiveGoatCoreClientProjections.encodeJSON(["terminal": session]), nil)
+            default:
+                return (true, "{}", nil)
+            }
+        }
+    }
+
     // MARK: - 1. Worktree Thread Resolves `cwd = worktreePath`, `worktreePath`, and `terminalId`
 
     func testWorktreeThreadOpenTerminalSendsCwdWorktreePathAndTerminalId() async throws {
@@ -210,27 +263,11 @@ final class Build18TerminalWorktreeCwdTests: XCTestCase {
             Self.worktreeCard(id: "thr-wt-direct"),
         ])
 
-        bridge.rpcResponder = { method, paramsJSON in
-            let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
-            switch method {
-            case "terminal_list":
-                return (true, #"{"terminals":[]}"#, nil)
-            case "terminal_open":
-                return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "terminal": [
-                        "terminalId": (params["terminalId"] as? String) ?? "t1",
-                        "threadId": (params["threadId"] as? String) ?? "thr-wt",
-                        "cwd": (params["cwd"] as? String) ?? "/Users/jun",
-                        "title": "zsh",
-                        "cols": 80,
-                        "rows": 24,
-                        "live": true,
-                    ],
-                ]), nil)
-            default:
-                return (true, "{}", nil)
-            }
-        }
+        Self.stubTerminals(
+            bridge,
+            fallbackTerminalID: "t1",
+            threadID: { $0 ?? "thr-wt" }
+        )
 
         // 1a. `openTerminal(threadID:terminalID:)`
         let snap = try await client.openTerminal(threadID: "env-1::thr-wt", terminalID: "term-1")
@@ -278,27 +315,11 @@ final class Build18TerminalWorktreeCwdTests: XCTestCase {
         await Self.emitProjectAndWait(client: client, bridge: bridge, envID: "env-1", socketID: sock, projectID: "proj-goat", title: "goat", workspaceRoot: "/Users/jun/Developer/goat")
         await Self.emitCardsChanged(client: client, bridge: bridge, envID: "env-1", socketID: sock, cards: [Self.localCheckoutCard(id: "thr-main")])
 
-        bridge.rpcResponder = { method, paramsJSON in
-            let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
-            switch method {
-            case "terminal_list":
-                return (true, #"{"terminals":[]}"#, nil)
-            case "terminal_open":
-                return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "terminal": [
-                        "terminalId": (params["terminalId"] as? String) ?? "t1",
-                        "threadId": "thr-main",
-                        "cwd": (params["cwd"] as? String) ?? "/Users/jun",
-                        "title": "zsh",
-                        "cols": 80,
-                        "rows": 24,
-                        "live": true,
-                    ],
-                ]), nil)
-            default:
-                return (true, "{}", nil)
-            }
-        }
+        Self.stubTerminals(
+            bridge,
+            fallbackTerminalID: "t1",
+            threadID: { _ in "thr-main" }
+        )
 
         let snap = try await client.openTerminal(threadID: "env-1::thr-main", terminalID: "term-1")
         XCTAssertEqual(snap.sessions.first?.cwd, "/Users/jun/Developer/goat")
@@ -319,40 +340,17 @@ final class Build18TerminalWorktreeCwdTests: XCTestCase {
         await Self.emitProjectAndWait(client: client, bridge: bridge, envID: "env-1", socketID: sock, projectID: "proj-goat", title: "goat", workspaceRoot: "/Users/jun/Developer/goat")
         await Self.emitCardsChanged(client: client, bridge: bridge, envID: "env-1", socketID: sock, cards: [Self.worktreeCard(id: "thr-wt")])
 
-        bridge.rpcResponder = { method, paramsJSON in
-            let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
-            switch method {
-            case "terminal_list":
-                return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "terminals": [
-                        [
-                            "terminalId": "t-running-1",
-                            "threadId": "thr-wt",
-                            "cwd": "/Users/jun/.goat2/worktrees/goat/b18-wt/apps/mobile-ios",
-                            "worktreePath": "/Users/jun/.goat2/worktrees/goat/b18-wt",
-                            "title": "zsh",
-                            "cols": 80,
-                            "rows": 24,
-                            "live": true,
-                        ],
-                    ],
-                ]), nil)
-            case "terminal_open":
-                return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "terminal": [
-                        "terminalId": (params["terminalId"] as? String) ?? "term-2",
-                        "threadId": "thr-wt",
-                        "cwd": (params["cwd"] as? String) ?? "/Users/jun",
-                        "title": "zsh",
-                        "cols": 80,
-                        "rows": 24,
-                        "live": true,
-                    ],
-                ]), nil)
-            default:
-                return (true, "{}", nil)
-            }
-        }
+        Self.stubTerminals(
+            bridge,
+            fallbackTerminalID: "term-2",
+            threadID: { _ in "thr-wt" },
+            existing: (
+                id: "t-running-1",
+                threadID: "thr-wt",
+                cwd: "/Users/jun/.goat2/worktrees/goat/b18-wt/apps/mobile-ios",
+                worktreePath: "/Users/jun/.goat2/worktrees/goat/b18-wt"
+            )
+        )
 
         // Opening `.new` route on a thread with an existing running terminal must re-attach without `terminal_open`.
         let vm = TerminalViewModel(
@@ -398,27 +396,11 @@ final class Build18TerminalWorktreeCwdTests: XCTestCase {
         )
         await Self.emitCardsChanged(client: client, bridge: bridge, envID: "env-1", socketID: sock, cards: [Self.worktreeCard(id: "thr-wt")])
 
-        bridge.rpcResponder = { method, paramsJSON in
-            let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
-            switch method {
-            case "terminal_list":
-                return (true, #"{"terminals":[]}"#, nil)
-            case "terminal_open":
-                return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "terminal": [
-                        "terminalId": (params["terminalId"] as? String) ?? "t-staged",
-                        "threadId": "thr-wt",
-                        "cwd": (params["cwd"] as? String) ?? "/Users/jun",
-                        "title": "zsh",
-                        "cols": 80,
-                        "rows": 24,
-                        "live": true,
-                    ],
-                ]), nil)
-            default:
-                return (true, "{}", nil)
-            }
-        }
+        Self.stubTerminals(
+            bridge,
+            fallbackTerminalID: "t-staged",
+            threadID: { _ in "thr-wt" }
+        )
 
         // 4a. Staged launch from NewTerminalSheet preserves explicit `cwd` while also sending `worktreePath` & `terminalId`.
         PendingTerminalLaunchStore.shared.stage(
@@ -487,27 +469,12 @@ final class Build18TerminalWorktreeCwdTests: XCTestCase {
             ),
         ])
 
-        bridge.rpcResponder = { method, paramsJSON in
-            let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
-            switch method {
-            case "terminal_list":
-                return (true, #"{"terminals":[]}"#, nil)
-            case "terminal_open":
-                return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "terminal": [
-                        "terminalId": (params["terminalId"] as? String) ?? "t-rem-1",
-                        "threadId": "thr-rem",
-                        "cwd": (params["cwd"] as? String) ?? "/srv",
-                        "title": "zsh",
-                        "cols": 80,
-                        "rows": 24,
-                        "live": true,
-                    ],
-                ]), nil)
-            default:
-                return (true, "{}", nil)
-            }
-        }
+        Self.stubTerminals(
+            bridge,
+            fallbackTerminalID: "t-rem-1",
+            threadID: { _ in "thr-rem" },
+            fallbackCwd: "/srv"
+        )
 
         _ = try await client.openTerminal(threadID: "goat2-remote:node-remote:thr-rem", terminalID: "term-1")
         let openCall = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "terminal_open" })
@@ -537,27 +504,11 @@ final class Build18TerminalWorktreeCwdTests: XCTestCase {
             client.frames.baselineOverflowedEnvs.insert("env-1")
         }
 
-        bridge.rpcResponder = { method, paramsJSON in
-            let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
-            switch method {
-            case "terminal_list":
-                return (true, #"{"terminals":[]}"#, nil)
-            case "terminal_open":
-                return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "terminal": [
-                        "terminalId": (params["terminalId"] as? String) ?? "term-1",
-                        "threadId": (params["threadId"] as? String) ?? "",
-                        "cwd": (params["cwd"] as? String) ?? "/Users/jun",
-                        "title": "zsh",
-                        "cols": 80,
-                        "rows": 24,
-                        "live": true,
-                    ],
-                ]), nil)
-            default:
-                return (true, "{}", nil)
-            }
-        }
+        Self.stubTerminals(
+            bridge,
+            fallbackTerminalID: "term-1",
+            threadID: { $0 ?? "" }
+        )
 
         let wtSnap = try await client.openTerminal(threadID: "env-1::thr-wt-overflow", terminalID: "term-1")
         XCTAssertEqual(wtSnap.sessions.first?.worktreePath, "/Users/jun/.goat2/worktrees/goat/b18-wt")
@@ -582,39 +533,17 @@ final class Build18TerminalWorktreeCwdTests: XCTestCase {
         await Self.emitProjectAndWait(client: client, bridge: bridge, envID: "env-1", socketID: sock, projectID: "proj-goat", title: "goat", workspaceRoot: "/Users/jun/Developer/goat")
         await Self.emitCardsChanged(client: client, bridge: bridge, envID: "env-1", socketID: sock, cards: [Self.worktreeCard(id: "thr-wt")])
 
-        bridge.rpcResponder = { method, paramsJSON in
-            let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
-            switch method {
-            case "terminal_list":
-                return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "terminals": [
-                        [
-                            "terminalId": "t-main-shell",
-                            "threadId": "thr-wt",
-                            "cwd": "/Users/jun/Developer/goat",
-                            "title": "zsh",
-                            "cols": 80,
-                            "rows": 24,
-                            "live": true,
-                        ],
-                    ],
-                ]), nil)
-            case "terminal_open":
-                return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "terminal": [
-                        "terminalId": (params["terminalId"] as? String) ?? "term-2",
-                        "threadId": "thr-wt",
-                        "cwd": (params["cwd"] as? String) ?? "/Users/jun",
-                        "title": "zsh",
-                        "cols": 80,
-                        "rows": 24,
-                        "live": true,
-                    ],
-                ]), nil)
-            default:
-                return (true, "{}", nil)
-            }
-        }
+        Self.stubTerminals(
+            bridge,
+            fallbackTerminalID: "term-2",
+            threadID: { _ in "thr-wt" },
+            existing: (
+                id: "t-main-shell",
+                threadID: "thr-wt",
+                cwd: "/Users/jun/Developer/goat",
+                worktreePath: nil
+            )
+        )
 
         // Opening a second shell while an active running shell is explicitly in the project checkout
         // keeps cwd paired with nil worktreePath (matching RN `terminalLaunchContext.ts:84`).
@@ -724,26 +653,11 @@ final class Build18TerminalWorktreeCwdTests: XCTestCase {
         let sock = try XCTUnwrap(socketsByEnv["env-1"])
         await Self.emitProjectAndWait(client: client, bridge: bridge, envID: "env-1", socketID: sock, projectID: "proj-goat", title: "goat", workspaceRoot: "/Users/jun/Developer/goat")
         await Self.emitCardsChanged(client: client, bridge: bridge, envID: "env-1", socketID: sock, cards: [Self.localCheckoutCard(id: "thr-staged-wt")])
-        bridge.rpcResponder = { method, paramsJSON in
-            let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
-            if method == "terminal_list" {
-                return (true, #"{"terminals":[]}"#, nil)
-            }
-            if method == "terminal_open" {
-                return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "terminal": [
-                        "terminalId": (params["terminalId"] as? String) ?? "term-1-explicit",
-                        "threadId": "thr-staged-wt",
-                        "cwd": (params["cwd"] as? String) ?? "/Users/jun",
-                        "title": "zsh",
-                        "cols": 80,
-                        "rows": 24,
-                        "live": true,
-                    ],
-                ]), nil)
-            }
-            return (true, "{}", nil)
-        }
+        Self.stubTerminals(
+            bridge,
+            fallbackTerminalID: "term-1-explicit",
+            threadID: { _ in "thr-staged-wt" }
+        )
         PendingTerminalLaunchStore.shared.stage(
             environmentId: "env-1",
             threadId: "thr-staged-wt",

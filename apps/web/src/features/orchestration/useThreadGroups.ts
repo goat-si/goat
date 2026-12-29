@@ -4,7 +4,6 @@ import { useSyncExternalStore } from "react";
 import type { ThreadGroup } from "@goat2/contracts-rs";
 import type { ThreadGroupsFeed } from "@goat2/client";
 
-/** The part of HostClient the feed needs. */
 export interface ThreadGroupsSource {
   readonly watchThreadGroups: (cb: (feed: ThreadGroupsFeed) => void) => () => void;
 }

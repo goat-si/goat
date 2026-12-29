@@ -1,5 +1,19 @@
 import SwiftUI
 
+/// Pure availability rule separating starting a new side chat (allowed on online remote threads when host supports it)
+/// from managing local side-chat archive/delete actions.
+enum ThreadSideChatAvailability {
+    static func canStart(
+        isMachineOffline: Bool,
+        canOperateThread: Bool,
+        isRemoteThread: Bool,
+        hasStartDestination: Bool
+    ) -> Bool {
+        _ = isRemoteThread
+        return !isMachineOffline && canOperateThread && hasStartDestination
+    }
+}
+
 /// The line: a tap opens the sheet, Stop is a second button.
 struct ThreadStatusLineView: View {
     static let height: CGFloat = 44
@@ -179,6 +193,16 @@ struct ThreadStatusLineMount: View {
             && !ThreadFloatingControlLogic.isRemoteMachineThread(HostScopedThreadID.rawThreadID(from: thread.threadId))
     }
 
+    private var canStartSideChat: Bool {
+        ThreadSideChatAvailability.canStart(
+            isMachineOffline: viewModel.isMachineOffline,
+            canOperateThread: floating.backgroundWork?.canOperateThread != false,
+            isRemoteThread: ThreadFloatingControlLogic.isRemoteMachineThread(thread.threadId)
+                || ThreadFloatingControlLogic.isRemoteMachineThread(HostScopedThreadID.rawThreadID(from: thread.threadId)),
+            hasStartDestination: destinations.newSideChat != nil
+        )
+    }
+
     private var canManageSideChats: Bool {
         canOperateThread
     }
@@ -206,7 +230,7 @@ struct ThreadStatusLineMount: View {
             ThreadSideChatsSheet(
                 chats: floating.sideChats,
                 onOpen: openSideChat,
-                onStart: canManageSideChats ? destinations.newSideChat : nil,
+                onStart: canStartSideChat ? destinations.newSideChat : nil,
                 canManage: canManageSideChats,
                 onArchive: { chat in
                     _ = try await viewModel.client.setThreadArchived(threadID: chat.id, isArchived: true)

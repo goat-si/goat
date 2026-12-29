@@ -6,18 +6,15 @@ use super::*;
 pub(super) type BootLaunch = (Option<DriverLaunch>, Option<DriverLaunch>);
 
 impl CuaAppEngine {
-    /// The engine for a host whose data dir is `data_dir`: resolves and re-verifies the helper
-    /// dynamically on every use (shared signed helper adoption -> managed atomic install ->
-    /// bundled fallback).
+    /// Resolve and reverify the helper on each use, preferring shared signed, then managed
+    /// atomic install, then bundled.
     pub async fn for_host(data_dir: &std::path::Path, desk: Arc<dyn ApprovalDesk>) -> Self {
         let (launch, probe) = Self::resolve_boot_launch(data_dir).await;
         Self::new_with_data_dir(Some(data_dir.to_path_buf()), launch, probe, desk)
     }
 
-    /// [CuaAppEngine::for_host] without waiting for the driver resolution and its signature checks
-    /// (P4-B: the host serves before computer use is ready). Every use resolves the driver anyway;
-    /// the boot resolution warms the process cache in the background and becomes the fallback
-    /// when it ends.
+    /// [CuaAppEngine::for_host] with background resolution and signature checks. Each call still
+    /// resolves the driver and can fall back to the warmed cache.
     pub fn for_host_deferred(data_dir: &std::path::Path, desk: Arc<dyn ApprovalDesk>) -> Self {
         let boot = Arc::new(std::sync::OnceLock::new());
         let engine = Self::with_boot(Some(data_dir.to_path_buf()), boot.clone(), desk);
@@ -63,9 +60,8 @@ impl CuaAppEngine {
         desk: Arc<dyn ApprovalDesk>,
     ) -> Self {
         let (launch, probe) = boot.get().cloned().unwrap_or_default();
-        // When running through a macOS helper (or resolving dynamically via `data_dir`), Input
-        // Monitoring belongs to the helper process, never the host process. Default fail-safe to
-        // `false` until the helper's grant probe confirms `input_monitoring == Some(true)`.
+        // On macOS the helper owns Input Monitoring. Assume no grant until its probe confirms
+        // it.
         let uses_helper = data_dir.is_some()
             || launch.as_ref().is_some_and(|l| l.helper.is_some())
             || probe.as_ref().is_some_and(|l| l.helper.is_some());
@@ -74,10 +70,8 @@ impl CuaAppEngine {
         } else {
             Self::host_escape_tap_available()
         };
-        // A configured helper decides at once. A host that resolves its driver per call (a data
-        // dir) runs through the helper on macOS whenever the app bundles one, so it starts in
-        // helper mode there (never claiming a tap before a channel reports one); readiness and
-        // each driver start correct it from the launch they resolve.
+        // Assume helper mode for dynamic macOS launches until readiness or startup resolves the
+        // driver. Only a live channel can confirm the tap.
         let helper_escape_tap = super::callbacks::HelperEscapeTap::new(
             launch.as_ref().is_some_and(|l| l.helper.is_some())
                 || probe.as_ref().is_some_and(|l| l.helper.is_some())
@@ -598,10 +592,8 @@ impl CuaAppEngine {
         }
     }
 
-    /// Deterministically drains held inputs, leases, and cursors when a turn ends (`stop`,
-    /// `interrupt`, or `subagent_stop`). Stale `turn_rank` values older than or equal to an
-    /// already-ended turn for `session_key` are ignored. If the embedded daemon fails to ack
-    /// cleanup within 1500ms, escalates to immediate process-group / Job Object kill.
+    /// Release held inputs, leases and cursors once per increasing session turn rank. Kill the
+    /// process group or Job Object if the daemon fails to acknowledge within 1500 ms.
     pub async fn on_turn_ended(&self, session_key: &str, turn_rank: u64, reason: TurnEndReason) {
         let session_key = session_key.trim();
         if session_key.is_empty() || turn_rank == 0 {
@@ -718,11 +710,9 @@ impl CuaAppEngine {
             || self.boot_probe().is_some_and(|l| l.helper.is_some())
     }
 
-    /// Whether the host process itself runs a native global panic-chord hook.
-    /// Bare Escape no longer stops Computer Use globally, and the host process does not install a
-    /// native panic-chord event tap on its own (only a chord-aware macOS helper reporting
-    /// `{"escapeTap": true, "panicChord": true}` does; otherwise the desktop shell owns the
-    /// non-conflicting panic shortcut).
+    /// The host has no global hook. Only a macOS helper reporting both `escapeTap` and
+    /// `panicChord` owns the chord. Otherwise the desktop shell handles it. Bare Esc is never
+    /// global.
     pub fn host_escape_tap_available() -> bool {
         false
     }
@@ -747,7 +737,7 @@ impl CuaAppEngine {
             .store(strict, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Current strict-input-guards policy applied onto bound windows before every input (`DF-411`).
+    /// Policy applied to bound windows before each input.
     pub fn strict_input_guards(&self) -> bool {
         if let Some(rx) = self
             .settings
@@ -811,14 +801,8 @@ impl CuaAppEngine {
             .map_or(ctx_deadline, |d| ctx_deadline.min(d))
     }
 
-    /// Updates whether the active helper/host has Input Monitoring for physical Esc emergency stop.
-    /// Transitioning `false -> true` flags a clean driver restart/rebind so the helper/driver
-    /// picks up the newly granted tap (`DF-705`).
-    ///
-    /// Through a helper this is a permission probe (the hello's or `check_permissions`'
-    /// `inputMonitoring`), which says nothing about a running tap, so it goes to
-    /// [Self::note_helper_input_monitoring] and never sets `escape_tap_available` true; only the
-    /// helper's overlay channel does ([Self::helper_escape_tap_reporter]).
+    /// A new grant arms a restart. Route probes to [Self::note_helper_input_monitoring]. Only
+    /// [Self::helper_escape_tap_reporter] confirms a live tap.
     pub fn update_escape_tap_available(&self, available: bool) {
         if self.helper_escape_tap.helper_mode() {
             self.note_helper_input_monitoring(available);

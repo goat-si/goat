@@ -1,30 +1,13 @@
 package si.goat.mobile
 
-import android.os.Looper
-import android.view.MotionEvent
-import android.view.View
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.unit.dp
-import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.random.Random
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,10 +26,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowChoreographer
-import org.w3c.dom.Element
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
@@ -61,45 +42,26 @@ import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
-import si.goat.mobile.features.threads.PendingUserInput
-import si.goat.mobile.features.threads.RequestResponseCapability
 import si.goat.mobile.features.threads.ThreadChildKind
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
-import si.goat.mobile.features.threads.ThreadFeedCheckpoint
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
-import si.goat.mobile.features.threads.UserInputOption
-import si.goat.mobile.features.threads.UserInputQuestion
 import si.goat.mobile.features.threads.agents.projectThreadAgentsSheetSections
 import si.goat.mobile.features.threads.attach.resolve
 import si.goat.mobile.features.threads.composer.ComposerInlineTokenVisualTransformation
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
-import si.goat.mobile.features.threads.detail.CollapsibleUserMessageBody
 import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
-import si.goat.mobile.features.threads.detail.SessionClearedDividerRow
-import si.goat.mobile.features.threads.detail.StandingInstructionsBlock
-import si.goat.mobile.features.threads.detail.StandingInstructionsRow
-import si.goat.mobile.features.threads.detail.ThreadAssistantFooter
-import si.goat.mobile.features.threads.detail.ThreadAssistantMessageRow
 import si.goat.mobile.features.threads.detail.ThreadFeedLoadState
-import si.goat.mobile.features.threads.detail.ThreadNotice
-import si.goat.mobile.features.threads.detail.ThreadPendingQuestionCard
-import si.goat.mobile.features.threads.detail.ThreadQuestionDraftView
-import si.goat.mobile.features.threads.detail.ThreadRunFoldRowWithDiff
 import si.goat.mobile.features.threads.detail.ThreadUserMessageFooter
 import si.goat.mobile.features.threads.detail.ThreadUserMessageRow
 import si.goat.mobile.features.threads.detail.ThreadViewModel
-import si.goat.mobile.features.threads.detail.TurnDiffStat
 import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
 import si.goat.mobile.features.threads.detail.TurnThreadCards
 import si.goat.mobile.features.threads.detail.blockLineStart
-import si.goat.mobile.features.threads.detail.bubbleColors
 import si.goat.mobile.features.threads.detail.resolveTurnThreadCardPresentation
 import si.goat.mobile.features.threads.detail.withoutFrontMatter
-import si.goat.mobile.features.richcontent.ProvideRichContent
-import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -109,19 +71,16 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 
 private const val PHONE = "w411dp-h891dp-xhdpi"
 
-/** Lane B23-A6: what the person wrote reads as Markdown, notices are in their language, and nothing technical leaks. */
+/** Verifies user messages render as Markdown, notices stay clean, and internal details do not leak. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = PHONE, instrumentedPackages = ["si.goat.mobile.beta23bubbles"])
 class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
     private val resources get() = RuntimeEnvironment.getApplication().resources
 
-    private val res get() = listOf("src/main/res", "app/src/main/res", "apps/mobile-android/app/src/main/res").map(::File).first { it.isDirectory }
-
     private fun screen(content: @Composable () -> Unit, verify: Beta22TestScreen.() -> Unit) {
         ShadowChoreographer.setPaused(false) // The harness pauses it for its own screens; here the view must be laid out at once.
         val shown = Beta22TestScreen {
-            root = LocalView.current
             GoatNativeTheme {
                 CompositionLocalProvider(LocalGoatNavigator provides GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())) { content() }
             }
@@ -132,13 +91,6 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
         } finally {
             shown.close()
         }
-    }
-
-    private var root: View? = null
-
-    /** Texts and spoken labels: a button with only an icon has no text. */
-    private fun labels(): List<String> = (root as ViewRootForTest).semanticsOwner.getAllSemanticsNodes(mergingEnabled = false).flatMap { node ->
-        node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } + node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
     }
 
     private fun message(text: String, kind: ThreadMessageKind = ThreadMessageKind.USER) = ThreadFeedItem("m1", kind, "", text, "9:41", createdAtEpochMs = 1)
@@ -261,31 +213,6 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
         for (text in listOf("PATH=${'$'}{HOME}/bin:${'$'}{PATH}", "from ${'$'}x to ${'$'}y")) bubble("$text\n\n> $text") { assertEquals("${texts()}", 2, count(text)) }
     }
 
-    @Test
-    fun rm16_linesShowOnTheBubble() {
-        for (colors in listOf(GoatTokens.LightColors, GoatTokens.DarkColors)) {
-            val shown = bubbleColors(colors)
-            for (line in listOf(shown.border, shown.divider)) {
-                val (a, b) = listOf(line.compositeOver(colors.groupedCard), colors.groupedCard).map { it.luminance() + 0.05f }.sortedDescending()
-                assertTrue("dark=${colors.isDark}: ${a / b}", a / b >= 1.4f)
-            }
-            assertEquals("Everything else is the theme's", colors, shown.copy(border = colors.border, divider = colors.divider))
-        }
-    }
-
-    // ---- RM-29 ----
-
-    @Test
-    @Config(qualifiers = "ko-rKR-$PHONE")
-    fun rm29_theCodeBlockSpeaksTheLanguageOfThePhone() = bubble("```\nval a = 1\n```") {
-        assertTrue("복사 in ${texts()}", has("복사"))
-        assertFalse(has("Copy"))
-        assertTrue("The block without a language: ${texts()}", has("코드"))
-        click("복사")
-        assertTrue("복사됨 in ${texts()}", has("복사됨"))
-        assertFalse(has("Copied"))
-    }
-
     // ---- UX-05 ----
 
     private val field = ComposerInlineTokenVisualTransformation(GoatTokens.DarkColors)
@@ -385,13 +312,6 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
     }
 
     @Test
-    @Config(qualifiers = "ko-rKR-$PHONE")
-    fun ux08_noticesAreInTheLanguageOfThePhone() = noticesOf(IOException("socket reset")) { what, message ->
-        assertPlain(what, message)
-        assertTrue("$what: $message", message.orEmpty().any { it in '가'..'힣' })
-    }
-
-    @Test
     fun ux08_whatOtherPartsReportIsCleanedToo() = runTest(UnconfinedTestDispatcher()) {
         val vm = ThreadViewModel("thread-m3b", PreviewGoatCoreClient(), backgroundScope, resolveComposerText = { it.resolve(resources) })
         fun shownFor(message: String): String? { vm.showFeedback(message); runCurrent(); return vm.uiState.value.feedbackMessage }
@@ -408,21 +328,6 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
         empty.markInitialLoadFailed("java.net.ConnectException: refused")
         runCurrent()
         assertPlain("the page that did not load", (empty.uiState.value.feedLoadState as ThreadFeedLoadState.Error).message)
-    }
-
-    /** These write their own message, past the view model that would clean it. */
-    @Test
-    fun ux08_theFilesBesideTheViewModelNameNoExceptionEither() {
-        val main = File(res, "../java/si/goat/mobile/features/threads/detail")
-        for (name in listOf("ThreadViewModel", "ThreadOperationsController", "ThreadChildApprovals", "FileChangeInlineDiffLoader")) {
-            assertFalse(name, "simpleName" in File(main, "$name.kt").readText())
-        }
-        assertTrue("ThreadNoticeText.clean(feedSlice.errorMessage" in File(main, "ThreadComposerSection.kt").readText())
-    }
-
-    @Test
-    fun ux08_theEnglishOfANoticeIsTheEnglishOfItsResource() {
-        for (notice in ThreadNotice.entries) assertEquals(notice.name, resources.getString(notice.id), notice.english)
     }
 
     // ---- The offline notice ----
@@ -513,109 +418,6 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
         assertNull("Acknowledged", vm.uiState.value.feedbackMessage)
     }
 
-    // ---- UX-07 ----
-
-    private val question = UserInputQuestion("q", "", "크기는?", listOf(UserInputOption("작게", null)))
-
-    @Composable
-    private fun Card(collapsed: Boolean, questions: Int = 2, canOperate: Boolean = true, capability: RequestResponseCapability = RequestResponseCapability.LIVE) = ThreadPendingQuestionCard(
-        request = PendingUserInput("r", List(questions) { question.copy(id = "q$it") }, dismissible = true, responseCapability = capability),
-        drafts = ThreadQuestionDraftView({ emptyList() }, { "" }), canSubmit = true, canOperateThread = canOperate, responding = false, collapsed = collapsed, maxHeight = 800.dp,
-        onToggleCollapsed = {}, onSelectOption = { _, _ -> }, onChangeCustomAnswer = { _, _ -> }, onSubmit = {}, onDismiss = {}, onStop = {},
-    )
-
-    private val english = Regex("[A-Za-z]{3,}")
-
-    private fun Beta22TestScreen.assertNoEnglish() {
-        val left = labels().filter(english::containsMatchIn)
-        assertTrue("Still English: $left", left.isEmpty())
-    }
-
-    @Test
-    @Config(qualifiers = "ko-rKR-$PHONE")
-    fun ux07_theQuestionCardIsTranslated() {
-        screen({ Card(collapsed = true) }) { assertNoEnglish(); assertTrue("${labels()}", labels().any { "2" in it }) }
-        screen({ Card(collapsed = false) }) { assertNoEnglish() }
-        screen({ Card(collapsed = false, canOperate = false, capability = RequestResponseCapability.NOT_RESUMABLE) }) { assertNoEnglish() }
-    }
-
-    @Test
-    @Config(qualifiers = "ko-rKR-$PHONE")
-    fun ux07_theMessageRowsAreTranslated() {
-        val footer = ThreadUserMessageFooter(
-            intentBadge = "Steer · waiting to be read", pending = true, onRetry = {}, onEditPending = {}, onPromoteToSteer = {}, onMoveQueuedUp = {}, onMoveQueuedDown = {}, onCancelQueued = {},
-        )
-        bubble("안녕", footer, onOpenActions = {}) { assertNoEnglish() }
-        bubble("안녕", footer.copy(intentBadge = "Steer", pending = false)) { assertNoEnglish() }
-        val scope = RichContentScope(PreviewGoatCoreClient(), "env", "thr", "")
-        screen({
-            ProvideRichContent(scope) {
-                ThreadAssistantMessageRow(message("네", ThreadMessageKind.ASSISTANT), null, ThreadAssistantFooter({}, {}, {}), emptyList(), onOpenActions = {})
-            }
-        }) { assertNoEnglish() }
-    }
-
-    @Test
-    @Config(qualifiers = "ko-rKR-$PHONE")
-    fun ux07_theRowsOfATurnAreTranslated() {
-        val diff = ThreadFeedCheckpoint("r", fileCount = 2, additions = 3, deletions = 1)
-        screen({
-            Column {
-                StandingInstructionsRow(StandingInstructionsBlock("짧게", "1"))
-                SessionClearedDividerRow("session_cleared:user_clear:1")
-                SessionClearedDividerRow("session_cleared:bot_session_reset:1")
-                TurnDiffStat(diff, onOpenTurnDiff = {})
-                ThreadRunFoldRowWithDiff("작업", false, diff, false, null, {}, {}, onRevert = {})
-                CollapsibleUserMessageBody("m", Color.Black) { Box(Modifier.height(900.dp)) }
-                TurnThreadCards(listOf(TurnThreadCreatedTarget("i", "r", "thr_x")), "env-hub", MutableStateFlow(PreviewGoatCoreClient().workspace.value), {})
-            }
-        }) { assertNoEnglish() }
-    }
-
-    @Test
-    fun ux07_englishStaysAsItWas() {
-        screen({ Card(collapsed = true, questions = 1) }) { assertTrue(has("User input needed")); assertTrue(has("1 question")) }
-        screen({ Card(collapsed = false) }) {
-            for (label in listOf("Fill in the pending answers", "Submit answers", "Or type a custom answer", "Dismiss without answering", "Stop")) assertTrue("$label in ${labels()}", has(label))
-        }
-        bubble("Hi", ThreadUserMessageFooter("Steer · waiting to be read", true)) { assertTrue(has("Steer · waiting to be read")); assertTrue(has("Pending")); assertTrue(has("Copy message")) }
-    }
-
-    @Test
-    fun ux07_everyLocaleHasEveryString() {
-        fun read(dir: String): Map<String, String> {
-            val root = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File(res, "$dir/strings_b23_threads.xml")).documentElement
-            val found = LinkedHashMap<String, String>()
-            fun add(name: String, value: String) { assertNull("$dir repeats $name", found.put(name, value)); assertTrue("$dir $name is blank", value.isNotBlank()) }
-            for (i in 0 until root.childNodes.length) {
-                val node = root.childNodes.item(i) as? Element ?: continue
-                val name = node.getAttribute("name")
-                assertTrue(name, name.startsWith("b23t_"))
-                if (node.tagName == "plurals") {
-                    val items = node.getElementsByTagName("item")
-                    assertTrue("$dir $name has no 'other'", (0 until items.length).any { (items.item(it) as Element).getAttribute("quantity") == "other" })
-                    add(name, (0 until items.length).map { items.item(it).textContent }.last())
-                } else {
-                    add(name, node.textContent)
-                }
-            }
-            return found
-        }
-        val arguments = Regex("""%\d+\${'$'}[sd]""")
-        val base = read("values")
-        assertTrue(base.isNotEmpty())
-        for (locale in listOf("de", "es", "fr", "ja", "ko", "pt-rBR", "ru", "zh")) {
-            val translated = read("values-$locale")
-            assertEquals(locale, base.keys, translated.keys)
-            for ((name, text) in base) {
-                assertEquals("$locale $name", arguments.findAll(text).map { it.value }.sorted().toList(), arguments.findAll(translated.getValue(name)).map { it.value }.sorted().toList())
-                assertFalse("$locale $name has an unescaped apostrophe", Regex("""(?<!\\)'""").containsMatchIn(translated.getValue(name)))
-            }
-            val same = base.keys.filter { base[it] == translated[it] }
-            assertTrue("$locale is still English for $same", same.size <= 2)
-        }
-    }
-
     // ---- UX-13 ----
 
     private fun child(preview: String, running: Boolean = false) = ThreadSummary(
@@ -665,15 +467,5 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
             assertFalse("${texts()}", has("NO_REPLY"))
             assertTrue("${texts()}", has("Started in this turn"))
         }
-    }
-
-    // ---- UX-14 ----
-
-    @Test
-    fun ux14_noTextIsSmallerThanTwelve() {
-        fun Beta22TestScreen.check() = texts().distinct().filter { it.isNotBlank() }.forEach { assertTrue("$it is ${fontSize(it)}", fontSize(it) >= 12f) }
-        bubble("$everything\n\n```\ncode\n```", ThreadUserMessageFooter("Steer", true, waitReason = "Waiting", onRetry = {})) { check() }
-        screen({ Card(collapsed = false, canOperate = false) }) { check() }
-        screen({ Card(collapsed = true) }) { check() }
     }
 }

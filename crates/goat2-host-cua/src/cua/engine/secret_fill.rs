@@ -1,16 +1,8 @@
-//! Host-only native desktop app secret and login fill (`AppMethod::FillSecret`,
-//! `AppMethod::FillLogin`) wired to `SecretRequests` (`use_app_secret` / `use_app_login`) and
-//! `cua-driver`'s host-only `type_secret` RPC (`GC-3`).
-//!
-//! Security invariants:
-//! - Secret plaintext never enters `AppError`, tracing logs, audit records, or cell replies.
-//! - Zero `AXValue` readback after typing.
-//! - Web areas inside browsers are refused fail-closed via `browser_surface::guard` before
-//!   resolving any `SecretRef` (web sign-ins must use `screen.tab()`).
-//! - Excluded apps (`manifest::is_excluded_application`) are refused before resolving any ref.
-//! - `SecretRef` is refunded strictly when the driver confirms nothing was sent before the first
-//!   keystroke (`dispatched == false` or unsupported/unknown tool on older drivers); any post-first
-//!   keystroke failure, timeout, or connection loss spends the ref (`Partial` / `Uncertain`).
+//! Host-only `FillSecret` and `FillLogin` use `SecretRequests` and the driver's `type_secret`
+//! RPC. Reject excluded apps and browser web areas before resolving refs. Web sign-ins use
+//! `screen.tab()`. Never read back `AXValue` or expose plaintext in errors, logs, audits or cell
+//! replies. Refund only on proof that typing never began, including unsupported tools on older
+//! drivers. Partial typing, timeout and connection loss spend the ref.
 
 use super::*;
 use crate::cua::desktop::shot_delivery::capture_point;
@@ -348,11 +340,8 @@ fn classify_type_secret_reply(envelope: &Value) -> StepOutcome {
         })
         .and_then(Value::as_str);
 
-    // Refund strictly on trusted structured pre-dispatch proof (never on free-form error text):
-    // 1. Driver explicitly reported `dispatched: false`.
-    // 2. Host refused before any wire send (`status == "not_started"` and `dispatched != true`).
-    // 3. Driver explicitly reported structured `effect == "refused"` with a known pre-type refusal
-    //    code and `dispatched != true`.
+    // Refund only on structured proof, never error text. Require `dispatched: false` or, absent
+    // positive dispatch, `not_started` or a known pre-type refusal with `effect: refused`.
     let refused_before_typing = dispatched == Some(false)
         || (status_str == Some("not_started") && dispatched != Some(true))
         || (dispatched != Some(true)

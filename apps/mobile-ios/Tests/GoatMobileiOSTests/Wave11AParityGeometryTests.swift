@@ -176,42 +176,17 @@ final class Wave11AParityGeometryTests: XCTestCase {
     func testMissingOrNonPositiveMediaUsesTheWholeContainer() {
         // liveViewCoords.ts:26-35. Missing, non-finite, or non-positive media is the whole container.
         let whole = RemoteBrowserRect(x: 0, y: 0, width: 30, height: 40)
-        XCTAssertEqual(
+        func contentRect(mediaWidth: Double?, mediaHeight: Double?) -> RemoteBrowserRect? {
             RemoteBrowserCoordinateMapper.contentRect(
-                containerWidth: 30, containerHeight: 40, mediaWidth: nil, mediaHeight: nil
-            ),
-            whole
-        )
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.contentRect(
-                containerWidth: 30, containerHeight: 40, mediaWidth: nil, mediaHeight: 10
-            ),
-            whole
-        )
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.contentRect(
-                containerWidth: 30, containerHeight: 40, mediaWidth: 0, mediaHeight: 10
-            ),
-            whole
-        )
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.contentRect(
-                containerWidth: 30, containerHeight: 40, mediaWidth: -2, mediaHeight: 10
-            ),
-            whole
-        )
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.contentRect(
-                containerWidth: 30, containerHeight: 40, mediaWidth: .nan, mediaHeight: 10
-            ),
-            whole
-        )
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.contentRect(
-                containerWidth: 30, containerHeight: 40, mediaWidth: .infinity, mediaHeight: 10
-            ),
-            whole
-        )
+                containerWidth: 30, containerHeight: 40, mediaWidth: mediaWidth, mediaHeight: mediaHeight
+            )
+        }
+        XCTAssertEqual(contentRect(mediaWidth: nil, mediaHeight: nil), whole)
+        XCTAssertEqual(contentRect(mediaWidth: nil, mediaHeight: 10), whole)
+        XCTAssertEqual(contentRect(mediaWidth: 0, mediaHeight: 10), whole)
+        XCTAssertEqual(contentRect(mediaWidth: -2, mediaHeight: 10), whole)
+        XCTAssertEqual(contentRect(mediaWidth: .nan, mediaHeight: 10), whole)
+        XCTAssertEqual(contentRect(mediaWidth: .infinity, mediaHeight: 10), whole)
     }
 
     func testNonFiniteOrNonPositiveContainerHasNoContentRect() {
@@ -232,26 +207,14 @@ final class Wave11AParityGeometryTests: XCTestCase {
     func testNormalizedPointClampsToTheFrame() {
         // liveViewCoords.ts:85-86. The shipped 200x100 viewport rect is (20, 0, 160, 100).
         let rect = RemoteBrowserRect(x: 20, y: 0, width: 160, height: 100)
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.normalizedPoint(locationX: -10, locationY: 500, in: rect),
-            RemoteBrowserNormalizedPoint(x: 0, y: 1)
-        )
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.normalizedPoint(locationX: 20, locationY: 0, in: rect),
-            RemoteBrowserNormalizedPoint(x: 0, y: 0)
-        )
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.normalizedPoint(locationX: 180, locationY: 100, in: rect),
-            RemoteBrowserNormalizedPoint(x: 1, y: 1)
-        )
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.normalizedPoint(locationX: 100, locationY: 50, in: rect),
-            RemoteBrowserNormalizedPoint(x: 0.5, y: 0.5)
-        )
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.normalizedPoint(locationX: 100, locationY: 25, in: rect),
-            RemoteBrowserNormalizedPoint(x: 0.5, y: 0.25)
-        )
+        func normalizedPoint(x: Double, y: Double) -> RemoteBrowserNormalizedPoint? {
+            RemoteBrowserCoordinateMapper.normalizedPoint(locationX: x, locationY: y, in: rect)
+        }
+        XCTAssertEqual(normalizedPoint(x: -10, y: 500), RemoteBrowserNormalizedPoint(x: 0, y: 1))
+        XCTAssertEqual(normalizedPoint(x: 20, y: 0), RemoteBrowserNormalizedPoint(x: 0, y: 0))
+        XCTAssertEqual(normalizedPoint(x: 180, y: 100), RemoteBrowserNormalizedPoint(x: 1, y: 1))
+        XCTAssertEqual(normalizedPoint(x: 100, y: 50), RemoteBrowserNormalizedPoint(x: 0.5, y: 0.5))
+        XCTAssertEqual(normalizedPoint(x: 100, y: 25), RemoteBrowserNormalizedPoint(x: 0.5, y: 0.25))
     }
 
     func testNormalizedPointRejectsADegenerateRectOrLocation() {
@@ -323,105 +286,52 @@ final class Wave11AParityGeometryTests: XCTestCase {
         XCTAssertNil(RemoteBrowserCoordinateMapper.viewportPoint(point, viewportWidth: .infinity, viewportHeight: 10))
     }
 
+    private func mapFrameTouch(frameWidth: Double?, frameHeight: Double?) -> RemoteBrowserViewportPoint? {
+        RemoteBrowserCoordinateMapper.mapTouch(
+            locationX: 200, locationY: 160,
+            containerWidth: 400, containerHeight: 400,
+            viewportWidth: 1000, viewportHeight: 500,
+            frameWidth: frameWidth, frameHeight: frameHeight
+        )
+    }
+
     func testMissingFrameUsesTheViewportAspect() {
         // liveViewCoords.ts:79-80. Both frame edges missing, so the media is the 1000x500 viewport.
         // That aspect letterboxes in the square. (200, 160) is 0.3 down the drawn frame.
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.mapTouch(
-                locationX: 200, locationY: 160,
-                containerWidth: 400, containerHeight: 400,
-                viewportWidth: 1000, viewportHeight: 500,
-                frameWidth: nil, frameHeight: nil
-            ),
-            RemoteBrowserViewportPoint(x: 500, y: 150)
-        )
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.mapTouch(
-                locationX: 200, locationY: 160,
-                containerWidth: 400, containerHeight: 400,
-                viewportWidth: 1000, viewportHeight: 500,
-                frameWidth: 0, frameHeight: 0
-            ),
-            RemoteBrowserViewportPoint(x: 500, y: 150)
-        )
+        XCTAssertEqual(mapFrameTouch(frameWidth: nil, frameHeight: nil), RemoteBrowserViewportPoint(x: 500, y: 150))
+        XCTAssertEqual(mapFrameTouch(frameWidth: 0, frameHeight: 0), RemoteBrowserViewportPoint(x: 500, y: 150))
     }
 
     func testEachMissingFrameEdgeFallsBackOnItsOwn() {
         // liveViewCoords.ts:79-80. Each edge falls back alone. It is not both-or-viewport.
         // Width 2000 and a missing height uses 2000x500, so (200, 160) lands on y = 50.
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.mapTouch(
-                locationX: 200, locationY: 160,
-                containerWidth: 400, containerHeight: 400,
-                viewportWidth: 1000, viewportHeight: 500,
-                frameWidth: 2000, frameHeight: nil
-            ),
-            RemoteBrowserViewportPoint(x: 500, y: 50)
-        )
+        XCTAssertEqual(mapFrameTouch(frameWidth: 2000, frameHeight: nil), RemoteBrowserViewportPoint(x: 500, y: 50))
         // A missing width and height 2000 uses 1000x2000 and pillarboxes. (200, 160) lands on y = 200.
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.mapTouch(
-                locationX: 200, locationY: 160,
-                containerWidth: 400, containerHeight: 400,
-                viewportWidth: 1000, viewportHeight: 500,
-                frameWidth: nil, frameHeight: 2000
-            ),
-            RemoteBrowserViewportPoint(x: 500, y: 200)
-        )
+        XCTAssertEqual(mapFrameTouch(frameWidth: nil, frameHeight: 2000), RemoteBrowserViewportPoint(x: 500, y: 200))
         // A non-positive width falls back too. Height 500 with viewport 1000x500 matches the missing-frame point.
-        XCTAssertEqual(
-            RemoteBrowserCoordinateMapper.mapTouch(
-                locationX: 200, locationY: 160,
-                containerWidth: 400, containerHeight: 400,
-                viewportWidth: 1000, viewportHeight: 500,
-                frameWidth: -5, frameHeight: 500
-            ),
-            RemoteBrowserViewportPoint(x: 500, y: 150)
-        )
+        XCTAssertEqual(mapFrameTouch(frameWidth: -5, frameHeight: 500), RemoteBrowserViewportPoint(x: 500, y: 150))
     }
 
     func testMapTouchRejectsANonFiniteLocationOrViewport() {
         // liveViewCoords.ts:71-77 and 81-83
-        XCTAssertNil(
+        func mapTouch(
+            x: Double = 10,
+            y: Double = 10,
+            containerWidth: Double = 100,
+            viewportWidth: Double = 100
+        ) -> RemoteBrowserViewportPoint? {
             RemoteBrowserCoordinateMapper.mapTouch(
-                locationX: .nan, locationY: 10,
-                containerWidth: 100, containerHeight: 100,
-                viewportWidth: 100, viewportHeight: 100,
+                locationX: x, locationY: y,
+                containerWidth: containerWidth, containerHeight: 100,
+                viewportWidth: viewportWidth, viewportHeight: 100,
                 frameWidth: nil, frameHeight: nil
             )
-        )
-        XCTAssertNil(
-            RemoteBrowserCoordinateMapper.mapTouch(
-                locationX: 10, locationY: .infinity,
-                containerWidth: 100, containerHeight: 100,
-                viewportWidth: 100, viewportHeight: 100,
-                frameWidth: nil, frameHeight: nil
-            )
-        )
-        XCTAssertNil(
-            RemoteBrowserCoordinateMapper.mapTouch(
-                locationX: 10, locationY: 10,
-                containerWidth: 100, containerHeight: 100,
-                viewportWidth: 0, viewportHeight: 100,
-                frameWidth: nil, frameHeight: nil
-            )
-        )
-        XCTAssertNil(
-            RemoteBrowserCoordinateMapper.mapTouch(
-                locationX: 10, locationY: 10,
-                containerWidth: 100, containerHeight: 100,
-                viewportWidth: .infinity, viewportHeight: 100,
-                frameWidth: nil, frameHeight: nil
-            )
-        )
-        XCTAssertNil(
-            RemoteBrowserCoordinateMapper.mapTouch(
-                locationX: 10, locationY: 10,
-                containerWidth: -1, containerHeight: 100,
-                viewportWidth: 100, viewportHeight: 100,
-                frameWidth: nil, frameHeight: nil
-            )
-        )
+        }
+        XCTAssertNil(mapTouch(x: .nan))
+        XCTAssertNil(mapTouch(y: .infinity))
+        XCTAssertNil(mapTouch(viewportWidth: 0))
+        XCTAssertNil(mapTouch(viewportWidth: .infinity))
+        XCTAssertNil(mapTouch(containerWidth: -1))
     }
 
     func testCursorOverlayFollowsTheShippedContainVectors() {

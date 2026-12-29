@@ -1,6 +1,3 @@
-// Bespoke monochrome SVG icon family for GOAT 2's three interactive agent surfaces:
-// Computer Use, Phone Use, and Browser Use (DESIGN.md ICON-SYSTEM-01 & FE-COLOR-RESTRAINT-01).
-// Pure `currentColor` strokes + subtle translucent screen fill adapt cleanly to Light and Dark.
 import type { SVGProps } from "react";
 
 export type SurfaceUseKind = "browser" | "computer" | "phone";
@@ -16,7 +13,6 @@ function sizeProps(size: number | string | undefined): {
   return size === undefined ? {} : { width: size, height: size };
 }
 
-/** Architectural studio display with sculpted stand and poised agent cursor (Computer Use). */
 export function ComputerUseIcon({
   size,
   className,
@@ -68,7 +64,6 @@ export function ComputerUseIcon({
   );
 }
 
-/** Frameless rounded smartphone with pill speaker, home bar, and touch-tap reticle (Phone Use). */
 export function PhoneUseIcon({
   size,
   className,
@@ -129,7 +124,6 @@ export function PhoneUseIcon({
   );
 }
 
-/** Rounded browser window with top chrome dots, address pill, and web globe reticle (Browser Use). */
 export function BrowserUseIcon({
   size,
   className,
@@ -206,7 +200,6 @@ export function BrowserUseIcon({
   );
 }
 
-/** Renders the matching bespoke surface icon for Browser, Computer, or Phone activity. */
 export function SurfaceUseIcon({
   surface,
   ...rest

@@ -117,7 +117,6 @@ export function AddMachinePenTab(props: AddMachinePenTabProps) {
   const joinNameInvalid = joinNameTrimmed !== "" && !isValidPenMachineName(joinNameTrimmed);
   const joinNameSlug = joinNameInvalid ? derivePenMachineSlug(joinNameTrimmed) : null;
 
-  // Dedicated 6-digit SAS verification view while an anonymous code join is active.
   if (props.codeJoin.kind === "verify" || props.codeJoin.kind === "waiting") {
     const waiting = props.codeJoin.kind === "waiting";
     return (
@@ -146,7 +145,6 @@ export function AddMachinePenTab(props: AddMachinePenTabProps) {
     );
   }
 
-  // Joined confirmation view (either invite join or SAS code join).
   if (props.joinSuccessMachines !== null || props.codeJoin.kind === "joined") {
     const total = props.joinSuccessMachines ?? (props.codeJoin.kind === "joined" ? props.codeJoin.machines ?? null : null);
     const dispatchTarget = props.dispatchTarget ?? null;

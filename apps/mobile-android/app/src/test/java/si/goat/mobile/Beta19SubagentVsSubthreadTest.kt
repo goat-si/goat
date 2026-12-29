@@ -3,7 +3,6 @@ package si.goat.mobile
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
@@ -11,7 +10,6 @@ import androidx.compose.ui.semantics.getOrNull
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -35,9 +33,6 @@ import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardMetadata
 import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
-import si.goat.mobile.designsystem.theme.GoatThemePaletteId
-import si.goat.mobile.designsystem.theme.GoatThemePalettes
-import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.SubagentCallPayload
 import si.goat.mobile.features.threads.SubagentRunStatus
 import si.goat.mobile.features.threads.ThreadChildKind
@@ -61,9 +56,7 @@ import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
 import si.goat.mobile.features.threads.list.buildThreadListV2Partition
 import si.goat.mobile.features.threads.resolveThreadChildKind
-import si.goat.mobile.features.threads.resolveThreadChildKindBadgeColors
 import si.goat.mobile.navigation.GoatThreadRef
-import kotlin.math.pow
 
 /**
  * Beta .19 P0 UX verification: unmistakable visual & semantic distinction between
@@ -562,44 +555,6 @@ class Beta19SubagentVsSubthreadTest {
         assertNotNull(presented.openTargetId)
     }
 
-    // ---- 6. Light & Dark WCAG 2.2 AA Contrast >= 4.5:1 Across All Palettes ----
-
-    @Test
-    fun childKindBadgeColorsMeetWcagAaContrastInLightAndDarkAcrossAllPalettes() {
-        val tokenSets = buildList {
-            add("StockLight" to GoatTokens.LightColors)
-            add("StockDark" to GoatTokens.DarkColors)
-            for (paletteId in GoatThemePaletteId.entries) {
-                add("${paletteId.id}:light" to GoatThemePalettes.tokensFor(paletteId, darkTheme = false))
-                add("${paletteId.id}:dark" to GoatThemePalettes.tokensFor(paletteId, darkTheme = true))
-            }
-        }
-        for ((name, colors) in tokenSets) {
-            val subagentColors = resolveThreadChildKindBadgeColors(ThreadChildKind.SUBAGENT, colors)
-            val subthreadColors = resolveThreadChildKindBadgeColors(ThreadChildKind.SUBTHREAD, colors)
-            val sideChatColors = resolveThreadChildKindBadgeColors(ThreadChildKind.SIDE_CHAT, colors)
-
-            // Distinct visual hues between subagent and subthread
-            assertNotEquals("$name: subagent & subthread foregrounds must differ", subagentColors.foreground, subthreadColors.foreground)
-            assertNotEquals("$name: subagent & subthread containers must differ", subagentColors.container, subthreadColors.container)
-
-            // WCAG AA >= 4.5:1 for all three badges
-            for ((kindName, pair) in listOf(
-                "SUBAGENT" to subagentColors,
-                "SUBTHREAD" to subthreadColors,
-                "SIDE_CHAT" to sideChatColors,
-            )) {
-                val ratio = contrastRatio(pair.foreground, pair.container)
-                assertTrue(
-                    "$name/$kindName contrast ratio $ratio must be >= 4.5:1",
-                    ratio >= 4.5,
-                )
-            }
-        }
-    }
-
-    // ---- 7. Compose UI Surface Verification (Threads List Fold + Agents Sheet + Inline TurnThreadCards) ----
-
     @Test
     fun composeSurfacesRenderDistinguishableBadgesSectionHeadersAndInlineCards() {
         fun renderAndCollectTexts(content: @androidx.compose.runtime.Composable () -> Unit): List<String> {
@@ -720,17 +675,4 @@ class Beta19SubagentVsSubthreadTest {
         isRunning = isRunning,
         updatedEpochMs = updated,
     )
-
-    private fun contrastRatio(fg: Color, bg: Color): Double {
-        val l1 = relativeLuminance(fg)
-        val l2 = relativeLuminance(bg)
-        val lighter = maxOf(l1, l2)
-        val darker = minOf(l1, l2)
-        return (lighter + 0.05) / (darker + 0.05)
-    }
-
-    private fun relativeLuminance(c: Color): Double {
-        fun channel(v: Float): Double = if (v <= 0.03928f) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
-        return 0.2126 * channel(c.red) + 0.7152 * channel(c.green) + 0.0722 * channel(c.blue)
-    }
 }

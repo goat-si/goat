@@ -1,7 +1,4 @@
-/**
- * Pure structured crash classifier mirroring `crates/goat2-host-diagnostics/src/crash_class.rs`.
- * Zero Node or Electron runtime imports so it stays safe and tiny in the desktop boot chunk.
- */
+// Keep classification and match order in sync with crates/goat2-host-diagnostics/src/crash_class.rs.
 
 export type DesktopCrashClass =
   | "process_oom"
@@ -51,11 +48,6 @@ export function crashCategoryOf(cls: DesktopCrashClass): DesktopCrashCategory {
   }
 }
 
-/**
- * Classifies an Electron `render-process-gone` / `child-process-gone` or child exit record.
- * Deliberately returns `null` for `"clean-exit"`, `"killed"`, and bare cancellation signals
- * (SIGKILL=9, SIGTERM=15, SIGINT=2, SIGHUP=1).
- */
 export function classifyProcessExit(input: ProcessExitSignalInput): DesktopCrashClass | null {
   const reason = typeof input.reason === "string" ? input.reason.trim().toLowerCase() : "";
   if (reason.length > 0) {
@@ -116,9 +108,6 @@ function parseCrashClassToken(token: string): DesktopCrashClass | null {
   }
 }
 
-/**
- * Classifies free-form diagnostic text using the same anchored precedence as Rust `crash_class.rs`.
- */
 export function classifyCrashText(text: string): DesktopCrashClass | null {
   const lower = text.toLowerCase();
   const classIdx = lower.indexOf("crashclass=");

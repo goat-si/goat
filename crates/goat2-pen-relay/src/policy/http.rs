@@ -1,6 +1,4 @@
-//! The HTTP answers the policy endpoints write, as Go's `net/http` writes them: `http.Error` (text, `nosniff`, a
-//! trailing newline), `json.NewEncoder(w).Encode` (a trailing newline, nothing at all when marshalling fails), and a
-//! request body read through `io.LimitReader(body, limit+1)`.
+//! Match Go's newline-terminated errors and JSON, `nosniff` errors and limit-plus-one body reads.
 
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -59,8 +57,7 @@ impl Reply {
         self.respond(status, full(body))
     }
 
-    /// The JSON answers: `Content-Type: application/json`, `Cache-Control: no-store`, then `Encode` of `body` (an
-    /// empty body where Go's marshal fails).
+    /// JSON responses disable caching and leave the body empty on encoding failure.
     pub fn json(mut self, status: u16, body: Option<Vec<u8>>) -> Response<Body> {
         self.set("content-type", b"application/json");
         self.set("cache-control", b"no-store");
@@ -111,8 +108,7 @@ pub enum ReadError {
     Failed,
 }
 
-/// `io.ReadAll(io.LimitReader(body, max+1))` and the size check after it: stops reading once more than `max` bytes
-/// came.
+/// Stop after the first byte beyond `max` as in Go's `LimitReader`.
 pub async fn read_capped<B>(mut body: B, max: usize) -> Result<Bytes, ReadError>
 where
     B: HttpBody<Data = Bytes> + Unpin,
@@ -135,8 +131,7 @@ pub fn header<'a>(headers: &'a HeaderMap, name: &str) -> &'a [u8] {
     headers.get(name).map_or(&b""[..], HeaderValue::as_bytes)
 }
 
-/// Go's `url.ParseQuery` refuses a query of more than this many `&`-separated fields (`defaultMaxParams`, the
-/// `urlmaxqueryparams` default for a Go 1.26 module), and `URL.Query` then answers an empty map.
+/// Go 1.26 returns an empty query map above `defaultMaxParams` fields, counting empty ones.
 pub const MAX_QUERY_FIELDS: usize = 10_000;
 
 /// `r.URL.Query().Get(key)`: the first value of `key`, as bytes (Go keeps invalid UTF-8), or empty.
@@ -148,8 +143,7 @@ pub fn query_get(query: Option<&str>, key: &str) -> Vec<u8> {
         .unwrap_or_default()
 }
 
-/// `url.ParseQuery`'s pairs, in order, as bytes: none when the query has more than [`MAX_QUERY_FIELDS`] fields (empty
-/// ones count); a field holding a `;`, or whose key or value does not unescape, is skipped.
+/// Preserve pair order and bytes. Skip semicolons and invalid escapes. Count empty fields toward the limit.
 pub fn query_pairs(query: Option<&str>) -> Vec<(Vec<u8>, Vec<u8>)> {
     let q = query.unwrap_or("");
     if q.matches('&').count() + 1 > MAX_QUERY_FIELDS {

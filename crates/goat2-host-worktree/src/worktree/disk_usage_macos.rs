@@ -14,7 +14,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use super::{Incomplete, Limits, Links, Usage, Walk, past};
+use super::{Incomplete, Limits, Links, Pacer, Usage, Walk, past};
 
 /// Bytes read per `getattrlistbulk` call.
 const BUFFER: usize = 64 * 1024;
@@ -43,6 +43,7 @@ pub(super) fn walk(root: &Path, device: u64, limits: &Limits) -> Option<Walk> {
         links: Links::default(),
         stack: vec![root.to_path_buf()],
         buffer: vec![0u8; BUFFER],
+        pacer: Pacer::new(),
     };
     while let Some(dir) = walker.stack.pop() {
         match walker.folder(&dir) {
@@ -76,6 +77,7 @@ struct Walker<'a> {
     links: Links,
     stack: Vec<PathBuf>,
     buffer: Vec<u8>,
+    pacer: Pacer,
 }
 
 impl Walker<'_> {
@@ -156,6 +158,8 @@ impl Walker<'_> {
         if self.usage.files.is_multiple_of(512) && past(self.root, self.limits.deadline) {
             return Err(Incomplete::OutOfTime);
         }
+        self.pacer
+            .tick(self.root, self.usage.files, self.limits.deadline);
         let (Some(device), Some(kind)) = (entry.device, entry.kind) else {
             return Err(Incomplete::Unreadable);
         };

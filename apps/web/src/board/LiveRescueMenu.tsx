@@ -1,7 +1,4 @@
-// Manage live work for one member (Cycle 06): Open thread, Stop and Force stop, after the same confirmation the
-// orchestration board asks (OrchestrationBoard.tsx stop). Stop is the ordinary stop_thread; Force stop is this host's
-// force_stop with the run id seen when the menu opened. If the member's run changed since, nothing is sent and the
-// person is asked to check again.
+// Pin Force stop to the run seen when the menu opened so confirmation cannot stop a replacement run.
 import { useId, useState, type KeyboardEvent } from "react";
 import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { toastManager } from "../components/ui/toast.tsx";

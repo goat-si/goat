@@ -1,4 +1,3 @@
-// The quiet "Pause 4h · Turn off · Settings" line at the foot of the briefing card.
 import type { ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { useProactiveControls } from "./proactiveClient.ts";

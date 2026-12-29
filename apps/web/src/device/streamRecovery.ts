@@ -1,4 +1,3 @@
-// Retry limits of the simulator and emulator stream client (stream.ts), and the ticket refresh limit its sessions share.
 
 /** Live video tries again after these waits while snapshots cover for it; the last one repeats. */
 export const LIVE_RETRY_DELAYS_MS = [15_000, 30_000, 60_000] as const;

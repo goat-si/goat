@@ -82,8 +82,7 @@ async fn metadata(
     Ok(LocalGitCommitList { commits, truncated })
 }
 
-/// Use the original checkpoint heads: a synthetic post-checkout turn-start would discard
-/// commits created before a branch switch in the same turn.
+/// Use original heads to retain commits made before a mid-turn branch switch.
 pub(super) async fn turn_commits(
     cwd: &Path,
     start_checkpoint: &str,
@@ -122,9 +121,7 @@ pub(super) async fn turn_commits(
     let Some(end) = end else {
         return Ok((None, empty()));
     };
-    // A turn may commit and then leave a branch, or reset to its original HEAD. The
-    // end commit's ancestry loses those commits and may include unrelated checkout history.
-    // When both captures pinned reflog positions, only read creations within that interval.
+    // Prefer pinned reflog intervals because resets and checkouts can hide or import ancestry.
     let moves = read_head_moves(cwd).await;
     let start_pos = start
         .as_deref()
@@ -174,8 +171,7 @@ impl CheckpointService {
             let Some(start_turn) = entry.start else {
                 return Ok(empty());
             };
-            // The index follows the thread across workspace changes. Only refs in the
-            // current worktree's repository can authorize a cached turn list.
+            // Only refs in this workspace's repository authorize cached lists across workspace changes.
             let start_ref = checkpoint_ref(thread.as_str(), start_turn);
             let end_ref = checkpoint_ref(thread.as_str(), entry.turn);
             let (start, current_end) = tokio::try_join!(

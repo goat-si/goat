@@ -1,17 +1,8 @@
-//! One-time idempotent existing-user store cleanup migration (`cleanupMigrationVersion: 0 -> 1`).
-//!
-//! Users who ran pre-20261212.2 Tier 0 Dreaming may have polluted memory stores (`USER.md` with
-//! `"2."` / assistant status snippets, `playbooks/할-수-있.md`, duplicate `<!-- fact:--------- -->`
-//! bullets in `projects/*.md`, or permanent rules misfiled in `tasks/open.md`) while their
-//! `.dream/cursor.json` already shows `completedSessionsSinceDream == 0`.
-//!
-//! This module provides:
-//! 1. Detection of legacy pollution and one-time trigger gating (`cleanupMigrationVersion < 1`).
-//! 2. Safe deterministic pre-cleanup (re-keying broken dash-only `fact:---` markers + collapsing
-//!    ONLY exact duplicate bullets + removing provably broken dream-owned `USER.md` fragments)
-//!    that runs for every user including offline/Tier 0.
-//! 3. Strict predicates (`is_obviously_broken_dream_fragment`) shared with the Claim Gate so
-//!    cleanup/relocation passes without ever weakening protection of genuine user facts.
+//! One-time cleanup (`cleanupMigrationVersion` 0 → 1) for pre-20261212.2 Tier 0 stores,
+//! including those with no sessions since the last run. Detect stray USER.md fragments, broken
+//! keys, duplicates and misfiled rules. Offline cleanup rekeys dash-only facts, collapses exact
+//! duplicates and removes only provably broken dream-owned fragments. Share that predicate with
+//! the claim gate to protect genuine user facts during relocation.
 
 use super::*;
 

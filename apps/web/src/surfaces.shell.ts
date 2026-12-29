@@ -1,9 +1,5 @@
-// The shell seam (P14-5 entry diet, devlog 2026-12-13-p14-5-web-entry-bundle-diet): the part of the surfaces barrel
-// that modules in the entry closure use (main.tsx, the app root, the workspace frame, its top bar and rail, the
-// shortcut dispatcher, the shell coordinators and notifications). Each export is defined here once; surfaces.ts
-// re-exports it by name, so a deferred surface, the V1 location and every lazy object stay one object for both. Entry
-// modules import this file, never surfaces.ts (entryIsolation.ts), so the conversation surfaces only the route chunks
-// draw (timeline, composer, markdown) leave the entry; surfaces.shell.test.ts proves both hand out the same objects.
+// Entry modules import this file to keep timeline, composer and markdown in route chunks.
+// surfaces.ts re-exports these objects so both paths share lazy components and location state.
 import { lazy } from "react";
 import type * as Api from "./surfaces.types.ts";
 export type { RailMoreDestinationEntry } from "./surfaces.types.ts";
@@ -129,9 +125,7 @@ export const openExternalUrl: typeof Api.openExternalUrl = async (url) => {
   }
 };
 
-// P4-C entry split: surfaces the first frame does not need load as their own chunks (deferredSurface.ts), each inside
-// its own Suspense; preloadDeferredSurfaces fetches them once the page is idle after the first frame.
-// The right panel mounts in every thread view: a chunk that failed to load shows in the panel, never in the thread.
+// The right panel mounts in every thread. Keep chunk failures inside the panel.
 const ThreadRightPanel = deferredSurface(() => import("./rightPanel/V1ThreadRightPanel.tsx").then((m) => m.V1ThreadRightPanel), { failed: RightPanelLoadFailed });
 const FleetScreen = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetScreen), { pending: FleetScreenPending, reloadGuard: "fleet-screen" });
 const FleetSidebar = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetSidebar), { reloadGuard: "fleet-sidebar" });
@@ -143,22 +137,13 @@ const StorageScreen = deferredSurface(() => import("./StorageSettingsScreen").th
 const DiskUsageSection = deferredSurface(() => import("./DiskUsageSection").then((m) => m.V1DiskUsageSection), { reloadGuard: "disk-usage" });
 const WorktreeTableSection = deferredSurface(() => import("./WorktreeTableSection").then((m) => m.V1WorktreeTableSection), { reloadGuard: "worktree-table" });
 const WorktreeSettingsSection = deferredSurface(() => import("./WorktreeSettingsSection").then((m) => m.V1WorktreeSettingsSection), { reloadGuard: "worktree-settings" });
-// P14-4a: the keyboard shortcuts dialog is mounted closed in every workspace, so its own chunk (deferredDialog.ts); closing
-// goes through its owner or its store, as the dialog's own close does.
+// Every workspace mounts the shortcuts dialog closed, so defer its contents.
 const ShortcutsDialog = deferredDialog<KeyboardShortcutsDialogProps>(
   () => import("./KeyboardShortcutsDialog.tsx").then((m) => m.KeyboardShortcutsDialog),
   (props) => props.open,
   (props) => (props.onOpenChange ? props.onOpenChange(false) : closeShortcutsHelpFn()),
 );
-// Perf-R6: the open command palette's body (components/CommandPalette.tsx) joins the idle preload so Cmd+K finds it loaded.
-// P14-4a: so do the dialogs every workspace mounts closed, so a first open finds them loaded.
-// P14-4b: and the terminal drawer and panel (terminal/deferredThreadTerminals.tsx), so a first Cmd+J finds them loaded.
-// P15-10: and the feature slot host. P14-5: and the project script editor a thread's details card mounts closed.
-// Entry headroom (devlog 2026-12-19-bot-sprint-web-entry-bundle-headroom): and the model chip's picker panel,
-// the bar of a thread at its limit, the card of a secret request, and the panel of the sidebar's organize popover.
-// Entry headroom (devlog 2026-12-27-mem-sweep-w3-web-desktop): and what only the host, a paste or an attachment brings up.
-// Workspace mounts the rail menu only while open. Preload after the first
-// frame, with the same retry and dismiss behavior as other shell dialogs.
+// Mount the rail menu only while open. Idle preload keeps first use fast without delaying startup.
 const MorePopover = deferredDialog<RailMorePopoverProps>(
   () => import("./sidebar/RailMorePopover.tsx").then(m => m.RailMorePopover),
   () => true,

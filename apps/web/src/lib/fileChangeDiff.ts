@@ -13,10 +13,7 @@ export {
 } from "@goat2/client/work-log";
 
 
-/**
- * The one-file section of a multi-file git patch, for copying. Each section's header goes
- * through the parser, so a name git quoted and escaped (non-ASCII, tabs, quotes) still matches.
- */
+/** Parse each patch header so quoted and escaped Git paths still match. */
 export function extractFilePatch(patch: string, file: FileDiffMetadata): string {
   const path = resolveFileDiffPath(file);
   for (const section of patch.split(/^(?=diff --git )/m)) {

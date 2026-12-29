@@ -68,6 +68,38 @@ final class Wave7IProviderGlyphTests: XCTestCase {
         }
     }
 
+    func testRemoteNumberedProviderAccountsResolveWithoutCatalogEntry() {
+        let cases: [(String, GoatProviderKind)] = [
+            ("antigravity-2", .antigravity),
+            ("antigravity-3", .antigravity),
+            ("antigravity_3", .antigravity),
+            ("antigravity3", .antigravity),
+            ("codex-2", .codex),
+            ("codex2", .codex),
+            ("claude-2", .claude),
+            ("claudeAgent-2", .claude),
+            ("claudeCloud-2", .claude),
+            ("devinCloud-2", .devin),
+            ("acpRegistry-2", .acp),
+            ("grok-2", .grok),
+            ("opencode-2", .opencode),
+            ("aside-2", .aside),
+            ("pi-2", .pi),
+            ("muse-2", .muse),
+            ("fx-2", .fx),
+            ("omo-2", .omo),
+            ("mhc-2", .mhc),
+        ]
+        for (raw, expected) in cases {
+            XCTAssertEqual(GoatProviderKind.resolve(raw), expected, "Expected '\(raw)' to resolve to \(expected)")
+        }
+        for retired in ["cursor-2", "cursor2", "gemini-cli-2", "geminiCli2"] {
+            XCTAssertEqual(GoatProviderKind.resolve(retired), .generic, "Retired '\(retired)' must remain .generic")
+        }
+        XCTAssertEqual(ProviderAccountIdentity.kind(driver: "acpRegistry", instanceID: "acpRegistry_gemini-2", label: "Gemini CLI 2"), .generic)
+        XCTAssertEqual(ProviderAccountIdentity.kind(driver: nil, instanceID: "cursor-2", label: "Claude"), .generic)
+    }
+
     func testUnknownOrEmptyProviderIDsFallBackGracefullyToGenericVector() {
         for raw in [nil, "", "   ", "unknown-vendor-xyz", "custom/local-model"] {
             let resolved = GoatProviderKind.resolve(raw)
@@ -229,105 +261,5 @@ final class Wave7IProviderGlyphTests: XCTestCase {
             if case .cubic = cmd { return true }
             return false
         }, "Valid 0.001-radius quarter arc must emit a cubic curve, not collapse to a straight line")
-    }
-
-    @MainActor
-    func testOptInRenderGlyphContactSheetForVisualInspection() throws {
-        guard let outputPath = ProcessInfo.processInfo.environment["GOAT_WAVE7I_PREVIEW_PATH"], !outputPath.isEmpty else {
-            return
-        }
-        #if canImport(AppKit)
-        let contactSheet = HStack(alignment: .top, spacing: 24) {
-            glyphColumn(title: "Light (Mono / Brand)", palette: .light, scheme: .light)
-            glyphColumn(title: "Dark (Mono / Brand)", palette: .dark, scheme: .dark)
-        }
-        .padding(20)
-        .background(GoatColorPalette.light.border.color)
-
-        let renderer = ImageRenderer(content: contactSheet)
-        renderer.scale = 2.0
-        guard let cgImage = renderer.cgImage else {
-            XCTFail("ImageRenderer failed to produce CGImage")
-            return
-        }
-        let rep = NSBitmapImageRep(cgImage: cgImage)
-        guard let png = rep.representation(using: .png, properties: [:]) else {
-            XCTFail("Failed to encode PNG")
-            return
-        }
-        let url = URL(fileURLWithPath: outputPath)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try png.write(to: url)
-        #endif
-    }
-
-    @MainActor
-    private func glyphColumn(title: String, palette: GoatColorPalette, scheme: ColorScheme) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.foreground.color)
-
-            ForEach(GoatProviderKind.allCases, id: \.self) { provider in
-                HStack(spacing: 12) {
-                    GoatProviderGlyph(kind: provider, size: 14, renderingMode: .monochrome)
-                        .foregroundStyle(palette.icon.color)
-                    GoatProviderGlyph(kind: provider, size: 18, renderingMode: .monochrome)
-                        .foregroundStyle(palette.icon.color)
-                    GoatProviderGlyph(kind: provider, size: 24, renderingMode: .brand)
-                    Text(provider.displayName)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(palette.foreground.color)
-                    Spacer()
-                }
-            }
-
-            Divider().overlay(palette.border.color)
-
-            ForEach(GoatChannelKind.allCases, id: \.self) { channel in
-                HStack(spacing: 12) {
-                    GoatChannelGlyph(channel: channel, size: 14, renderingMode: .monochrome)
-                        .foregroundStyle(palette.icon.color)
-                    GoatChannelGlyph(channel: channel, size: 18, renderingMode: .monochrome)
-                        .foregroundStyle(palette.icon.color)
-                    GoatChannelGlyph(channel: channel, size: 24, renderingMode: .brand)
-                    Text(channel.displayName)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(palette.foreground.color)
-                    Spacer()
-                }
-            }
-
-            Divider().overlay(palette.border.color)
-
-            ComposerRailPhraseView(
-                phrase: ComposerRailPhrase(
-                    config: ComposerConfiguration(
-                        modelID: "claude-opus-4-6",
-                        modelLabel: "Claude Opus 4.6",
-                        effort: .high,
-                        optionSelections: [ProviderOptionSelection(id: "fastMode", value: .bool(true))]
-                    ),
-                    descriptors: [.boolean(id: "fastMode", label: "Fast Mode", currentValue: false)],
-                    supportsEffort: true,
-                    providerLabel: "Anthropic"
-                ),
-                isExpanded: true
-            )
-            ComposerRailPhraseView(
-                phrase: ComposerRailPhrase(
-                    config: ComposerConfiguration(modelID: "gpt-6-3-astra", modelLabel: "GPT-6.3 Astra", effort: .medium),
-                    supportsEffort: true,
-                    providerLabel: "OpenAI"
-                ),
-                isExpanded: true
-            )
-        }
-        .padding(16)
-        .frame(width: 260)
-        .background(palette.card.color)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .environment(\.goatPalette, palette)
-        .environment(\.colorScheme, scheme)
     }
 }

@@ -383,9 +383,17 @@ impl Store {
 
     /// Flush and release the store.
     pub fn close(self) -> Result<()> {
+        self.cleanly_closed
+            .store(true, std::sync::atomic::Ordering::Release);
         let flushed = self.flush();
         if self.read_only.is_none() {
-            let _ = lock(&self.shared).index.maintain();
+            let shared = lock(&self.shared);
+            let _ = shared.index.maintain();
+            if flushed.is_ok() && index::os_boot_id().is_some() {
+                let _ = shared
+                    .index
+                    .set_meta_durable(index::META_UNCLEAN_BOOT_ID, "");
+            }
         }
         flushed
     }

@@ -40,19 +40,6 @@ fn started_with(t: &T, id: &ThreadId, input: &InputId) -> bool {
         .any(|e| matches!(e, LogEvent::RunStarted(r) if r.input_ids.contains(input)))
 }
 
-async fn stop(t: &T, id: &ThreadId, key: &str) {
-    t.host
-        .command(ClientFrame::StopThread {
-            machine: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            thread_id: id.clone(),
-            expected_run_id: None,
-        })
-        .await
-        .unwrap();
-}
-
 #[tokio::test]
 async fn an_idle_send_is_admitted_to_start_and_a_send_in_the_start_window_waits_behind_it() {
     // A cold engine: the process start is the window in which the UI used to show "Queued".
@@ -91,8 +78,7 @@ async fn an_idle_send_is_admitted_to_start_and_a_send_in_the_start_window_waits_
 #[tokio::test]
 async fn a_send_after_a_finished_run_is_admitted_to_start() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "after", Some("first")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("after", "first", "running").await;
     t.fake.finish_turn(&id, "done");
     eventually("finished", || count(&t, &id, "run.finished") == 1).await;
     let next = send(&t, &id, "after-2", "next", InputMode::Steer)
@@ -107,8 +93,7 @@ async fn a_send_after_a_finished_run_is_admitted_to_start() {
 #[tokio::test]
 async fn a_send_behind_a_running_turn_stays_queued() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "busy", Some("first")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("busy", "first", "running").await;
     let queued = send(&t, &id, "busy-1", "later", InputMode::Followup)
         .await
         .input_id
@@ -137,8 +122,7 @@ async fn a_send_behind_a_running_turn_stays_queued() {
 #[tokio::test]
 async fn a_send_right_after_stop_waits_for_the_ack_and_starts_a_fresh_run() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "stop", Some("first")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("stop", "first", "running").await;
     t.fake.hold_interrupts(true);
     stop(&t, &id, "stop-1").await;
     // The engine has not acknowledged the Stop: the turn is still running there.
@@ -223,8 +207,7 @@ async fn a_collect_send_is_not_admitted_to_start() {
 #[tokio::test]
 async fn a_second_interrupt_before_the_stop_is_answered_waits_behind_the_first() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "int", Some("first")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("int", "first", "running").await;
     t.fake.hold_interrupts(true);
     let a = send(&t, &id, "int-1", "stop and do a", InputMode::Interrupt)
         .await
@@ -268,17 +251,13 @@ async fn a_reorder_that_puts_another_input_first_withdraws_the_start() {
         .unwrap();
     assert!(accepted(&t, &id, &a).starts_run);
     assert!(!accepted(&t, &id, &b).starts_run);
-    t.host
-        .command(ClientFrame::ReorderQueued {
-            machine: None,
-            req_id: "r-reorder".into(),
-            client_request_id: "reorder-3".into(),
-            thread_id: id.clone(),
-            input_ids: vec![b.clone(), a.clone()],
-            expected_queue_revision: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(reorder_frame(
+        id.clone(),
+        "r-reorder",
+        "reorder-3",
+        vec![b.clone(), a.clone()],
+    ))
+    .await;
     eventually("a no longer heads the next run", || withdrawn(&t, &id, &a)).await;
     assert!(starting(&t, &id).is_empty());
     eventually("b started", || started_with(&t, &id, &b)).await;
@@ -304,17 +283,13 @@ async fn a_reorder_of_a_persons_coalesced_followups_keeps_both_in_the_starting_r
         .unwrap();
     assert!(accepted(&t, &id, &a).starts_run);
     assert!(!accepted(&t, &id, &b).starts_run);
-    t.host
-        .command(ClientFrame::ReorderQueued {
-            machine: None,
-            req_id: "r-reorder-co".into(),
-            client_request_id: "reorder-co-3".into(),
-            thread_id: id.clone(),
-            input_ids: vec![b.clone(), a.clone()],
-            expected_queue_revision: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(reorder_frame(
+        id.clone(),
+        "r-reorder-co",
+        "reorder-co-3",
+        vec![b.clone(), a.clone()],
+    ))
+    .await;
     eventually("both started together", || started_with(&t, &id, &b)).await;
     assert!(!withdrawn(&t, &id, &a), "a still rides in the next run");
     let run = events(&t, &id)
@@ -358,8 +333,7 @@ async fn an_idle_send_that_must_wait_for_a_run_slot_is_queued() {
 #[tokio::test]
 async fn a_collect_window_that_holds_the_next_run_withdraws_the_start() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "collect-stop", Some("first")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("collect-stop", "first", "running").await;
     t.fake.hold_interrupts(true);
     stop(&t, &id, "collect-stop-1").await;
     let a = send(&t, &id, "collect-stop-2", "a", InputMode::Steer)
@@ -386,10 +360,8 @@ async fn a_fenced_thread_writes_no_withdrawal() {
     let id = start_user_thread(&t, "fence-sq", None).await;
     *fail_type.lock().unwrap() = Some("run.started");
     let input = t
-        .host
-        .command(send_frame(&id, "fence-sq-1", InputMode::Followup))
+        .command_ok(send_frame(&id, "fence-sq-1", InputMode::Followup))
         .await
-        .unwrap()
         .input_id
         .unwrap();
     assert!(accepted(&t, &id, &input).starts_run);
@@ -428,17 +400,13 @@ async fn reordering_the_waiting_rows_keeps_the_starting_input_first() {
         .input_id
         .unwrap();
     assert!(accepted(&t, &id, &a).starts_run);
-    t.host
-        .command(ClientFrame::ReorderQueued {
-            machine: None,
-            req_id: "r-rows".into(),
-            client_request_id: "rows-4".into(),
-            thread_id: id.clone(),
-            input_ids: vec![c.clone(), b.clone()],
-            expected_queue_revision: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(reorder_frame(
+        id.clone(),
+        "r-rows",
+        "rows-4",
+        vec![c.clone(), b.clone()],
+    ))
+    .await;
     let order: Vec<InputId> = t
         .host
         .store()

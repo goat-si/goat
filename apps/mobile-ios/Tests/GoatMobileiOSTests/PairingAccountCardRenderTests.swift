@@ -1,4 +1,3 @@
-import ImageIO
 import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
@@ -18,7 +17,7 @@ final class PairingAccountCardRenderTests: XCTestCase {
             ("signed-in", PreviewCloudAccountClient.sample), ("signed-in-phone-only", phoneOnly),
         ]
         for (state, snapshot) in states {
-            for (palette, scheme, suffix) in [(GoatColorPalette.light, ColorScheme.light, "light"), (GoatColorPalette.dark, ColorScheme.dark, "dark")] {
+            for (palette, scheme, suffix) in PairingRender.themes {
                 let model = PairingViewModel(
                     client: GoatCorePairingClient(PreviewGoatCoreClient()), identity: .preview, route: AddEnvironmentRoute(),
                     services: PairingServices(
@@ -33,23 +32,7 @@ final class PairingAccountCardRenderTests: XCTestCase {
                 await card.refresh()
                 XCTAssertEqual(card.account.supportsAppleSignIn, state == "signed-out-apple")
                 model.accountCard = card
-                let view = AddEnvironmentContent(viewModel: model, onOpenSettings: {})
-                    .padding(16)
-                    .frame(width: 393, alignment: .topLeading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .background(palette.screen.color)
-                    .environment(\.goatPalette, palette)
-                    .environment(\.colorScheme, scheme)
-                let renderer = ImageRenderer(content: view)
-                renderer.scale = 3
-                let image = try XCTUnwrap(renderer.cgImage, "\(state)-\(suffix)")
-                XCTAssertGreaterThan(image.height, 300)
-                if let dir = ProcessInfo.processInfo.environment["PAIRING_EVIDENCE_DIR"] {
-                    let url = URL(fileURLWithPath: dir).appendingPathComponent("headless-pairing-account-card-\(state)-\(suffix).png")
-                    let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
-                    CGImageDestinationAddImage(destination, image, nil)
-                    XCTAssertTrue(CGImageDestinationFinalize(destination))
-                }
+                try PairingRender.page(model, palette: palette, scheme: scheme, name: "headless-pairing-account-card-\(state)-\(suffix)")
             }
         }
     }

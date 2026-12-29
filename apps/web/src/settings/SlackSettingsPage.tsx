@@ -304,7 +304,6 @@ export function SlackSettingsPage({
     await persistSettings(draft, buildCredentialsPatch(creds), t("settings.slack.save.saved"), t("settings.slack.save.failed"), true);
   };
 
-  // Step 2's Connect: both tokens (typed or stored), Slack turned on, with the access and channel policy shown below.
   const handleSetupConnect = async () => {
     const next = { ...draft, enabled: true };
     const validationError = validateSlackSettingsDraft(next, creds, addingNewByob ? null : config);

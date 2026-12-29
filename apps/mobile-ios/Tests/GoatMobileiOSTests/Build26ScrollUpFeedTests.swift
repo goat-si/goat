@@ -7,7 +7,7 @@ import XCTest
 /// The real feed in a window: what the reader's scrolling loads (Build 26 I12). Needs a simulator.
 @MainActor
 final class Build26ScrollUpFeedTests: XCTestCase {
-    private struct Screen: View {
+    struct Screen: View {
         @Bindable var viewModel: ThreadDetailViewModel
         @State private var row: String?
         var body: some View {
@@ -21,10 +21,7 @@ final class Build26ScrollUpFeedTests: XCTestCase {
 
     private func show(_ log: PagedLog) async throws -> ThreadDetailViewModel {
         let host = try await SlowNetHost()
-        host.bridge.inner.rpcStructuredResponder = { log.answer($0, $1) }
-        let vm = host.screen()
-        await vm.load()
-        await vm.waitForLiveRefreshIdle()
+        let vm = await host.loadedScreen(log: log)
         try await show(vm)
         return vm
     }
@@ -54,10 +51,7 @@ final class Build26ScrollUpFeedTests: XCTestCase {
     }
 
     private var scrollView: UIScrollView? {
-        func all(_ view: UIView) -> [UIScrollView] { ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
-        return window.rootViewController.map { all($0.view) }?
-            .filter { !($0 is UITextView) && $0.bounds.width > 300 && $0.bounds.height > 200 }
-            .max { $0.contentSize.height < $1.contentSize.height }
+        Build30StreamingFeedTests.feedScrollView(in: window.rootViewController?.view)
     }
 
     /// One scroll of the reader. UIKit has no screen to advance the animation here, so the test moves the offset.
@@ -117,9 +111,7 @@ final class Build26ScrollUpFeedTests: XCTestCase {
         let host = try await SlowNetHost()
         host.client.threadOpens.timing.pageTimeout = .seconds(20)
         host.bridge.setLog(Self.conversation(900))
-        let vm = host.screen()
-        await vm.load()
-        await vm.waitForLiveRefreshIdle()
+        let vm = await host.loadedScreen()
         try await show(vm)
         host.bridge.holdsOlderPages = true
         try await scrollToTop()

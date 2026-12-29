@@ -20,10 +20,7 @@ interface LayoutMetrics {
   readonly cssVisualViewport?: { pageX: number; pageY: number; offsetX?: number; offsetY?: number; scale: number };
 }
 
-/**
- * Whether the document begins left of or above the place where its scroll offset is 0, as a wide page does that reads
- * from right to left. Chrome moves its elements while it takes a full-page picture, so masks cannot be placed there.
- */
+// On pages extending left or above the origin, Chrome shifts content during full-page capture and misaligns masks.
 export function startsBeforeOrigin(raw: unknown): boolean {
   const { cssLayoutViewport: layout, cssVisualViewport: visual } = (raw ?? {}) as LayoutMetrics;
   // The layout viewport is reported in whole pixels, so less than one is only rounding.
@@ -54,7 +51,6 @@ export function screenshotClip(raw: unknown, viewport: EmulatedViewport | undefi
 
 const VIEWPORT_TIMEOUT_MS = 1_000;
 
-/** The viewport of the page in device and in CSS pixels, scrollbars included, or null when the page does not say in time. */
 async function pageViewport(
   debuggee: Pick<Electron.Debugger, "sendCommand">,
   timers: Pick<PreviewPort, "setTimeout" | "clearTimeout">,
@@ -85,11 +81,7 @@ async function pageViewport(
   return Promise.race([read().catch(() => null), expired]).finally(() => timers.clearTimeout(timer));
 }
 
-/**
- * Whether a picture of the guest's surface shows another area than the page's viewport. An emulated viewport is painted
- * from the surface's top left: a larger surface leaves blank strips beside it and a smaller one cuts it. Undefined when
- * the page does not say its size: masks cannot be placed on that picture.
- */
+// Emulation can clip or pad the picture. Without viewport dimensions we cannot safely place masks.
 export async function surfaceMissesViewport(
   debuggee: Pick<Electron.Debugger, "sendCommand">,
   timers: Pick<PreviewPort, "setTimeout" | "clearTimeout">,
@@ -106,10 +98,7 @@ export async function surfaceMissesViewport(
   return !shows(size) && !shows(encodedSize());
 }
 
-/**
- * The CSS size of the area a surface picture shows. The layout viewport leaves out scrollbars that the picture shows, so
- * it stands in only when the page does not answer and no mask is placed by it.
- */
+// Layout dimensions omit scrollbars visible in the picture, so use them only for unmasked captures.
 export async function surfaceCssSize(
   debuggee: Pick<Electron.Debugger, "sendCommand">,
   timers: Pick<PreviewPort, "setTimeout" | "clearTimeout">,

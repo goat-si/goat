@@ -4,14 +4,8 @@ import type { HostTransportPort } from "./ports.ts";
 
 export type ElevatedMachineInterest = "focus" | "visible";
 
-/** The level a machine's held interest folds to; a hold above summary is always focus or visible. */
 export type FoldedMachineInterest = ElevatedMachineInterest | "summary";
 
-/**
- * Folds the levels held on one machine to the level the host should see: `"focus"` over `"visible"` over
- * `"summary"`. A hidden client (backgrounded document or app) holds nothing above summary. The coordinator and the
- * phone's socket governor both decide a machine's level with this rule.
- */
 export function foldMachineInterest(
   levels: Iterable<ElevatedMachineInterest>,
   options?: { readonly hidden?: boolean },
@@ -26,7 +20,6 @@ export function foldMachineInterest(
 }
 
 export interface MachineInterestHoldOptions {
-  /** Also send `open_machine` so the host dials/reuses the link and fetches status (see {@link OpenMachineOnce}). */
   readonly open?: boolean;
 }
 
@@ -35,28 +28,18 @@ export interface MachineInterestSink {
   readonly setMachineInterest: (machine: MachineRef, level: MachineInterest) => void;
 }
 
-/**
- * How often a held machine gets `open_machine` on one connection.
- *
- * - `"per-elevation"` (Web/Desktop): once per elevated session. Dropping to summary (last hold released, or the
- *   document hidden) ends the session, so the next elevation opens the machine again.
- * - `"per-connection"` (phone): once per WebSocket connection. Dropping to summary keeps the machine opened, so
- *   coming back from the background or re-selecting it restores its level without a second `open_machine`.
- */
+// "per-elevation" re-opens after demoting to summary; "per-connection" sends open_machine at most once per WS connection.
 export type OpenMachineOnce = "per-elevation" | "per-connection";
 
 export interface MachineInterestCoordinatorOptions {
   readonly initialHidden?: boolean;
-  /** Defaults to `"per-elevation"`. */
   readonly openMachineOnce?: OpenMachineOnce;
 }
 
-/** The frames a machine-interest sink sends; the platform transport adds request ids. */
 export type MachineInterestFrame =
   | { readonly type: "open_machine"; readonly machine: MachineRef }
   | { readonly type: "set_machine_interest"; readonly machine: MachineRef; readonly level: MachineInterest };
 
-/** A sink that sends each coordinator decision as its `open_machine` / `set_machine_interest` frame. */
 export function machineInterestSinkFromTransport(
   transport: HostTransportPort<MachineInterestFrame>,
 ): MachineInterestSink {
@@ -75,9 +58,7 @@ interface MachineHold {
 interface MachineEntry {
   machine: MachineRef;
   readonly holds: Set<MachineHold>;
-  /** Last elevated level sent on the current open WebSocket connection, or null when at "summary". */
   sentLevel: ElevatedMachineInterest | null;
-  /** Whether `open_machine` was already sent on the current connection (for this elevated session when per-elevation). */
   opened: boolean;
 }
 
@@ -98,15 +79,6 @@ function wantsOpen(entry: MachineEntry, hidden: boolean): boolean {
   return false;
 }
 
-/**
- * Ref-counted / folded per-machine UI interest coordinator for Pen 2 remote links.
- *
- * - Keeps unselected machines at `"summary"` (never bulk-subscribing 100 machines).
- * - Folds overlapping UI holds (`"focus"` > `"visible"` > `"summary"`) per `machine.nodeId`.
- * - Deduplicates `open_machine` and `set_machine_interest` frames per WebSocket connection.
- * - Demotes only currently elevated machines to `"summary"` when the document becomes hidden,
- *   and restores only currently held machines when visible again or after a WebSocket reconnect.
- */
 export class MachineInterestCoordinator {
   private readonly sink: MachineInterestSink;
   private readonly entries = new Map<string, MachineEntry>();

@@ -654,6 +654,128 @@ fn antigravity_limits_keep_only_the_gemini_windows() {
 }
 
 #[test]
+fn aside_limits_suppress_builtin_subscription_windows() {
+    let now_ms = parse_rfc3339_epoch_ms("2026-12-29T12:00:00Z").expect("now");
+    let project = |row: serde_json::Value| {
+        project_usage_environment_ledger(
+            "env-1",
+            "Mac",
+            &json!({ "limits": [row] }).to_string(),
+            "2026-12-29",
+            "2026-12-29",
+            now_ms,
+            None,
+        )
+        .expect("ledger")
+        .limits
+    };
+
+    for driver in [
+        "aside",
+        " Aside ",
+        "aside_acp",
+        "aside-acp",
+        "aside-2",
+        "aside_2",
+        "aside:2",
+    ] {
+        let accounts = project(json!({
+            "accountKey": "aside-claude",
+            "provider": "anthropic",
+            "driver": driver,
+            "status": "ready",
+            "windows": [
+                {
+                    "id": "weekly",
+                    "label": "Free · Weekly",
+                    "kind": "weekly",
+                    "usedPercent": 100.0,
+                    "exhausted": true,
+                    "resetsAt": "2027-01-01T00:00:00Z"
+                }
+            ]
+        }));
+        assert_eq!(accounts.len(), 1, "{driver}");
+        assert!(accounts[0].windows.is_empty(), "{driver}");
+        assert_eq!(accounts[0].status, UsageLimitStatus::Ready, "{driver}");
+    }
+
+    // Numbered Aside accounts identified via providerInstanceId (without driver) and explicit
+    // blocked/exhausted/limited status must never stay Blocked.
+    for (instance_id, raw_status) in [
+        ("aside-2", "blocked"),
+        ("aside-3", "exhausted"),
+        ("aside_2", "limited"),
+        ("aside:2", "blocked"),
+        (" Aside-4 ", "blocked"),
+    ] {
+        let accounts = project(json!({
+            "accountKey": instance_id,
+            "provider": "anthropic",
+            "providerInstanceId": instance_id,
+            "status": raw_status,
+            "windows": [
+                {
+                    "id": "weekly",
+                    "label": "Free · Weekly",
+                    "kind": "weekly",
+                    "usedPercent": 100.0,
+                    "exhausted": true
+                }
+            ]
+        }));
+        assert_eq!(accounts.len(), 1, "{instance_id}/{raw_status}");
+        assert!(accounts[0].windows.is_empty(), "{instance_id}/{raw_status}");
+        assert_eq!(
+            accounts[0].status,
+            UsageLimitStatus::Ready,
+            "{instance_id}/{raw_status}"
+        );
+    }
+
+    // Non-quota account statuses (paused, reauth) remain preserved for Aside rows.
+    for (raw_status, expected) in [
+        ("paused", UsageLimitStatus::Paused),
+        ("reauth", UsageLimitStatus::Reauth),
+    ] {
+        let accounts = project(json!({
+            "accountKey": "aside-2",
+            "provider": "anthropic",
+            "driver": "aside",
+            "status": raw_status,
+            "windows": [
+                { "id": "weekly", "label": "Free · Weekly", "kind": "weekly", "usedPercent": 100.0 }
+            ]
+        }));
+        assert_eq!(accounts.len(), 1, "{raw_status}");
+        assert!(accounts[0].windows.is_empty(), "{raw_status}");
+        assert_eq!(accounts[0].status, expected, "{raw_status}");
+    }
+
+    // Native Claude/Anthropic rows remain untouched, even if providerInstanceId looks like Aside
+    // when an explicit non-Aside driver is present.
+    let claude = project(json!({
+        "accountKey": "claude-native",
+        "provider": "anthropic",
+        "driver": "claudeAgent",
+        "providerInstanceId": "aside-2",
+        "status": "ready",
+        "windows": [
+            {
+                "id": "weekly",
+                "label": "Weekly",
+                "kind": "weekly",
+                "usedPercent": 100.0,
+                "exhausted": true
+            }
+        ]
+    }));
+    assert_eq!(claude.len(), 1);
+    assert_eq!(claude[0].windows.len(), 1);
+    assert_eq!(claude[0].status, UsageLimitStatus::Blocked);
+}
+
+#[test]
 fn widget_reset_dates_use_the_offset_in_force_on_each_date() {
     // New York moves from UTC-5 to UTC-4 at 2027-03-14T07:00:00Z.
     let dst_start_ms = 1_805_007_600_000;

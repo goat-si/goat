@@ -8,7 +8,6 @@ import { DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS } from "../palette/search.ts";
 const NONE: ArchivedThreadsState = {
   supported: false, loading: false, failed: false, remaining: 0, omittedCount: 0, loaded: new Set(),
 };
-/** A search that waits for the person to stop typing. */
 const TYPING: ArchivedThreadsState = { ...NONE, supported: true, loading: true };
 
 /** One query's pages, read while a list shows them. A typed query starts once typing pauses, so one word is one read. */

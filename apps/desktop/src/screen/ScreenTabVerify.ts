@@ -1,5 +1,3 @@
-// Verification, condition checking (S2-05), target resolution, and fail-closed post-action verification (S2-19)
-// for ScreenRelay / ScreenTabOps.
 import type {
   ActionProbeResult,
   AgentTabRef,
@@ -226,7 +224,6 @@ export function parseActiveElementProbe(raw: unknown): BrowserActionActiveElemen
   return Object.keys(out).length > 0 ? out : null;
 }
 
-/** Bounded post-action settle wait; never sleeps past POST_ACTION_SETTLE_MS or the cell deadline. */
 export async function waitForPostActionSettle(options?: {
   readonly settleMs?: number;
   readonly deadline?: number;
@@ -387,7 +384,6 @@ export async function resolveTargetNode(
 
 export { recordScreenshotScale, toCssPoint, toLayoutCssPoint } from "./ScreenTabShotScale.ts";
 
-/** Linear-time wildcard matcher (`*` and `?`) with zero regex backtracking. */
 export function globMatches(pattern: string, value: string): boolean {
   let p = 0;
   let v = 0;
@@ -577,10 +573,6 @@ function sameStringList(a: ReadonlyArray<string> | undefined, b: ReadonlyArray<s
   return true;
 }
 
-/**
- * Classifies post-action browser verification strictly from observable pre/post snapshots.
- * Returns "confirmed" ONLY when a concrete observable change occurred; never fabricates confirmation.
- */
 export function classifyBrowserActionOutcome(
   op: string,
   before: BrowserActionSnapshot | null,
@@ -752,10 +744,7 @@ type ExtendedActionProbe = (
   options?: Parameters<NonNullable<AutomationPort["actionProbe"]>>[1],
 ) => Promise<(ActionProbeResult & { readonly activeElement?: unknown }) | AutomationRefusal>;
 
-/**
- * Best-effort lightweight snapshot for S2-19 / BD-213 verification; never throws, never fails a dispatched action,
- * and NEVER calls port.observe() (avoids admitting page text into DeliverySession on every action).
- */
+// Avoid port.observe() here because it would admit page text to DeliverySession on every action.
 export async function captureActionSnapshot(
   port: AutomationPort,
   tabRef: AgentTabRef,
@@ -867,7 +856,6 @@ export async function captureActionSnapshot(
   }
 }
 
-/** Captures a post-action verification snapshot after the bounded 50ms settle grace window. */
 export function capturePostActionSnapshot(
   port: AutomationPort,
   tabRef: AgentTabRef,
@@ -897,14 +885,12 @@ export function attachVerification(outcome: ScreenTabOutcome, verification: Brow
   };
 }
 
-/** Returns true when the tab already had an open JS dialog before an input action runs. */
 export async function hasPendingDialogBefore(port: AutomationPort, tabRef: AgentTabRef): Promise<boolean> {
   if (typeof port.pendingDialog !== "function") return false;
   const dialogBefore = await port.pendingDialog(tabRef);
   return dialogBefore !== null && !isRefusal(dialogBefore);
 }
 
-/** Attaches a redacted pendingDialog onto a successful input outcome, confirming dialog_opened when newly opened. */
 export async function checkPendingDialogOutcome(
   port: AutomationPort,
   tabRef: AgentTabRef,
@@ -922,7 +908,6 @@ export async function checkPendingDialogOutcome(
   return hadDialogBefore ? withDialog : attachVerification(withDialog, { verdict: "confirmed", evidence: ["observed:dialog_opened"] });
 }
 
-/** Finalizes an input op outcome with pending-dialog detection or post-action verification. */
 export async function finalizeDialogGuardedInputOutcome(input: {
   readonly port: AutomationPort;
   readonly tabRef: AgentTabRef;

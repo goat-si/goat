@@ -4,11 +4,6 @@ export interface BackgroundThrottlingWebContentsLike {
   getBackgroundThrottling?(): boolean;
 }
 
-/**
- * Why a web contents must keep running at full speed while it is hidden or covered: a frame capture or recording of the
- * built-in browser, open thread popout windows (the main window keeps the host stream, notifications and the dock-back
- * target live behind them), a live phone view, or a computer-use stage.
- */
 export type BackgroundThrottleReason = "frame-capture" | "thread-popouts" | "phone-live-view" | "cua-stage";
 
 const heldReasons = new WeakMap<BackgroundThrottlingWebContentsLike, Set<BackgroundThrottleReason>>();
@@ -21,12 +16,8 @@ function contentsDestroyed(contents: BackgroundThrottlingWebContentsLike): boole
   }
 }
 
-/**
- * The single writer of a web contents' background throttling. Each reason holds throttling off on its own; the contents
- * is throttled again only once no reason holds it, so ending a screencast never throttles a window that open popouts or
- * a live phone view still need. Destroyed contents are left alone. A hold whose unthrottle call throws is rolled back
- * and the error rethrown; a release drops its reason before the call, so a failed restore can be retried as is.
- */
+// Each reason keeps throttling off independently. Roll back a failed hold, but drop
+// a released reason before restoring throttling so a failed restore can be retried.
 export function holdBackgroundThrottlingOff(
   contents: BackgroundThrottlingWebContentsLike,
   reason: BackgroundThrottleReason,
@@ -67,11 +58,7 @@ export function backgroundThrottlingHoldReasons(
   return [...(heldReasons.get(contents) ?? [])];
 }
 
-/**
- * Drops a reason without touching the flag, for a hold whose contents another owner keeps awake now (a browser tab
- * that must stay awake after its capture ended: preview/TabLife.ts owns that flag). The next hold or release by any
- * reason then starts from the reasons that are really left.
- */
+// Forget the hold without touching the flag when TabLife takes over keeping a tab awake.
 export function forgetBackgroundThrottlingHold(contents: BackgroundThrottlingWebContentsLike, reason: BackgroundThrottleReason): void {
   const reasons = heldReasons.get(contents);
   if (reasons === undefined) return;
@@ -99,32 +86,15 @@ export interface BackgroundThrottlingControllerOptions {
 }
 
 export interface BackgroundThrottlingController {
-  /**
-   * Registers a window to be managed by this controller.
-   * When no unthrottle holds are active, ensures background throttling stays enabled.
-   * When holds are active, disables background throttling for the attached window.
-   */
   attachWindow(window: BackgroundThrottlingWindowLike, options?: BackgroundThrottlingAttachOptions): void;
-  /** Stops tracking a window (automatically invoked if the window emits "closed"). */
   detachWindow(window: BackgroundThrottlingWindowLike): void;
-  /**
-   * Acquires an unthrottle hold (disabling background throttling on attached windows)
-   * until the returned idempotent release callback is called.
-   * Throws and rolls back if disabling background throttling fails synchronously.
-   */
+  // The release callback is idempotent. A synchronous failure rolls back earlier windows.
   acquire(reason: string): () => void;
-  /**
-   * Synchronizes a window's background throttling flag to match current active holds
-   * (e.g., on window reveal so revealing never overrides an active capture/recording hold).
-   */
+  // Revealing a window must respect active holds.
   reconcile(window: BackgroundThrottlingWindowLike): void;
-  /** Releases all active holds and restores background throttling on attached windows. */
   releaseAll(): void;
-  /** True while at least one unthrottle hold is active. */
   isUnthrottled(): boolean;
-  /** Count of currently active unthrottle holds. */
   activeHoldCount(): number;
-  /** Snapshot of active hold reasons (diagnostic/test helper). */
   activeHoldReasons(): readonly string[];
 }
 
@@ -161,12 +131,7 @@ function applyThrottling(
   }
 }
 
-/**
- * Coordinates Electron BrowserWindow `backgroundThrottling` so windows stay throttled by default
- * and only disable throttling while an explicit frame capture / recording hold is active.
- * Its holds count as one reason (holdBackgroundThrottlingOff) on each window: releasing the last of them throttles a
- * window again only when no other reason (thread popouts, a live phone view) still holds it.
- */
+// All holds in a controller count as one reason per window. Other reasons can keep it awake.
 export function createBackgroundThrottlingController(
   options: BackgroundThrottlingControllerOptions = {},
 ): BackgroundThrottlingController {
@@ -246,7 +211,6 @@ export function createBackgroundThrottlingController(
     const held = holds.size > 0;
     const reasons = backgroundThrottlingHoldReasons(window.webContents);
     const inSync = reasons.includes(reason) === held;
-    // Another reason (thread popouts, a live phone view) keeps the window unthrottled after this controller lets go.
     const desiredAllowed = !held && reasons.every((other) => other === reason);
     const current =
       typeof window.webContents.getBackgroundThrottling === "function"

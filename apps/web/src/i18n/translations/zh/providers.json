@@ -59,7 +59,7 @@
   "providers.aside.host": "主机",
   "providers.aside.profile": "配置文件",
   "providers.aside.shareThread": "共享当前 GOAT 线程",
-  "providers.aside.shareThreadHint": "Aside 回合运行期间，其 goat2 MCP 服务器会以该 GOAT 线程的身份运行。使用同一浏览器或完全访问 GOAT 令牌的其他程序也可以这样做。",
+  "providers.aside.shareThreadHint": "Aside 回合运行期间，其 goat2 MCP 服务器会以该 GOAT 线程的身份运行。每个回合都有自己的 ID，因此其他对话和程序无法以该线程的身份运行。",
   "providers.aside.summaryToken": "API 令牌",
   "providers.aside.usesCliOrToken": "使用你的 Aside CLI 登录（aside login）或下方详情中的 Remote Control API 令牌。",
   "providers.badge.added": "已添加",

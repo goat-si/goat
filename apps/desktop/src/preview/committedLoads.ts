@@ -10,5 +10,4 @@ export function watchCommittedLoads(wc: Electron.WebContents): void {
   wc.on("did-navigate", () => void committed.add(wc));
 }
 
-/** The mark a failed load carries when its document had arrived. */
 export const committedMark = (wc: Electron.WebContents): { readonly committed?: true } => (committed.has(wc) ? { committed: true } : {});

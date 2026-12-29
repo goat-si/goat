@@ -1,14 +1,6 @@
-//! One repair of a damaged Codex database that keeps the damaged files.
-//!
-//! Codex repairs its own local databases at startup: it moves a damaged one to `db-backups/` and
-//! rebuilds it from the saved conversations. When that move fails it exits before it answers
-//! `initialize`, and every thread of the instance is stuck (seen with 0.180.0 and 0.181.0-alpha.18,
-//! docs/design/devlog/2026-12-24-codex-claude-grok-launch-hardening.md). GOAT then moves the files
-//! to `goat-db-backups/` beside them and starts Codex once more.
-//!
-//! Several Codex processes share one home, so nothing is moved unless the database is one of this
-//! launch's own, no process has it open, and nothing wrote to it since the failed start. Nothing is
-//! deleted or overwritten. Each database is repaired at most once while this host runs.
+//! If Codex cannot back up a damaged database before initialization, move it to the adjacent
+//! `goat-db-backups/` and retry once per database per host lifetime. Only move this launch's
+//! databases when closed and unchanged since the failed start. Never delete or overwrite files.
 
 use std::collections::HashMap;
 use std::ffi::OsString;

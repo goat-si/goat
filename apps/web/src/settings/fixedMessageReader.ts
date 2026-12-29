@@ -1,6 +1,4 @@
-// The fixed English messages of modules that load with the entry (scopedHostSettings.ts, keybindingsStore.ts,
-// remoteMcpClient.ts, media-gen/api.ts, ...) and of the theme importers. Those modules keep English, because no lazy
-// catalog group loads with the entry, and the lazy screens translate it where they show it, as i18n/hostErrors.ts does.
+// Entry modules cannot load lazy catalog groups, so translate their fixed English messages at display time.
 import "../i18n/groups/providerSetup.ts";
 import { englishWebText, webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";

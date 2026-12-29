@@ -1,19 +1,6 @@
-//! Provider probe: what the host shows about Codex without a session (install, version, sign-in,
-//! models). Ported from GOAT v1 (origin/dev 916b5ccc) `apps/server/src/provider/`:
-//! - `CodexProvider.ts:486-620` (`probeCodexAppServerProvider`): a short-lived app-server,
-//!   `initialize` (version from the user agent), `account/read`, then `model/list` (all pages; for
-//!   a ChatGPT login after Codex refreshed its catalog, `requestCodexChatGptModels`) and
-//!   `config/read` within the probe deadline;
-//! - `CodexProvider.ts:622-668` (`probeCodexCliVersion`): `codex --version` when the app-server
-//!   cannot be used;
-//! - `CodexProvider.ts:730-1000` (`checkCodexProviderStatus`): status, auth and messages;
-//! - `CodexProvider.ts:143-276` (`mapCodexModelCapabilities`, `parseCodexModelListResponse`),
-//!   `codexModelDefaults.ts`, `CodexModelOptionDefaults.ts`, `CodexProviderAccount.ts`,
-//!   `packages/shared/src/model.ts:387-393`, `packages/contracts/src/model.ts:129-134`.
-//!
-//! Usage limits are read via `account/rateLimits/read` during discovery for native-OpenAI ChatGPT
-//! accounts and returned alongside the probe result in [ProbeOutcome].
-//! Not carried: the OpenCodex route and custom models (host settings).
+//! Probe installation, sign-in and all model pages with a short-lived app-server
+//! (CodexProvider.ts:486-620, 730-1000). Fall back to `codex --version` if unavailable. Include
+//! native OpenAI ChatGPT limits in [ProbeOutcome].
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -53,7 +40,6 @@ pub async fn probe(options: &CodexEngineOptions) -> ProviderProbeResult {
     probe_with(options, PROBE_TIMEOUT).await
 }
 
-/// v1 CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER.
 const FORCE_KILL_AFTER: Duration = Duration::from_secs(2);
 
 /// [probe] with an explicit budget (tests).
@@ -192,10 +178,8 @@ fn without_credentials(mut result: ProviderProbeResult) -> ProviderProbeResult {
     result
 }
 
-/// Owner decision: credentials Codex refused on a turn show on the provider. An API key is
-/// "Key rejected" (enter a new key); a ChatGPT sign-in is "Sign-in rejected" (sign in again);
-/// an unknown credential (a route away from OpenAI) is "Credentials rejected". A probe that
-/// already reports an error keeps its own, more direct diagnosis.
+/// Surface turn-level credential refusals by credential type unless the probe has a more specific
+/// error.
 pub(crate) fn mark_rejected(result: &mut ProviderProbeResult) {
     if result.status == ServerProviderState::Error
         || (result.auth.status != ServerProviderAuthStatus::Authenticated
@@ -223,10 +207,8 @@ pub(crate) fn mark_rejected(result: &mut ProviderProbeResult) {
     result.message = Some(message.into());
 }
 
-/// A probe result with no trace of the instance's private home (never shown): every text,
-/// including the catalog's names and option labels, is redacted. A model whose id names the
-/// home cannot be redacted (the id is what a turn sends back to Codex), so it is left out and
-/// the result says so.
+/// Redact the private home throughout the catalog. Omit and report affected model IDs because
+/// redacting them would change the value sent to Codex.
 fn without_private_home(mut result: ProviderProbeResult, redact: &Redactor) -> ProviderProbeResult {
     let before = result.models.len();
     result

@@ -80,10 +80,7 @@ function remarkGithubEmoji() {
 const NO_PLUGINS: PluggableList = [];
 const markdownPlugins = new Map<string, PluggableList>();
 
-/**
- * One plugin list per repository, so every comment of a pull request shares one markdown
- * renderer and its parse cache instead of parsing again on each render.
- */
+/** Share one renderer and parse cache across comments in the same repository. */
 export function pullRequestMarkdownPlugins(
   changeRequest: { readonly provider: string; readonly url: string } | null,
 ): PluggableList {

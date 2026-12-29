@@ -82,8 +82,8 @@ public struct PRInlineReviewDiffContent: View {
             annotationBand(annotation)
         case .hunkHeader(let header):
             hunkHeader(header)
-        case .line(let path, let index, let line):
-            lineBlock(path: path, index: index, line: line)
+        case .line(let path, let index, let line, let highlights):
+            lineBlock(path: path, index: index, line: line, highlights: highlights)
         }
     }
 
@@ -191,10 +191,10 @@ public struct PRInlineReviewDiffContent: View {
             .background(palette.diffHunkSurface.color)
     }
 
-    private func lineBlock(path: String, index: Int, line: DiffLineItem) -> some View {
+    private func lineBlock(path: String, index: Int, line: DiffLineItem, highlights: [Range<Int>]) -> some View {
         let selected = viewModel.selectedLine == ReviewSelectedLine(path: path, lineIndex: index)
         return VStack(spacing: 0) {
-            wrappedLineBody(line, selected: selected)
+            wrappedLineBody(line, selected: selected, highlights: highlights)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     if let onTapLineOverride {
@@ -216,23 +216,23 @@ public struct PRInlineReviewDiffContent: View {
     }
 
     @ViewBuilder
-    private func wrappedLineBody(_ line: DiffLineItem, selected: Bool) -> some View {
+    private func wrappedLineBody(_ line: DiffLineItem, selected: Bool, highlights: [Range<Int>]) -> some View {
         if wordWrap {
-            lineBody(line, selected: selected)
+            lineBody(line, selected: selected, highlights: highlights)
         } else {
             ScrollView(.horizontal, showsIndicators: false) {
-                lineBody(line, selected: selected)
+                lineBody(line, selected: selected, highlights: highlights)
                     .fixedSize(horizontal: true, vertical: false)
             }
             .background(lineBackground(line.kind))
         }
     }
 
-    private func lineBody(_ line: DiffLineItem, selected: Bool) -> some View {
+    private func lineBody(_ line: DiffLineItem, selected: Bool, highlights: [Range<Int>]) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             gutter(line.oldLine)
             gutter(line.newLine)
-            Text("\(marker(line.kind))\(line.content)")
+            Text(attributedDiffLine(line, highlights: highlights))
                 .font(GoatTokens.Typography.mono)
                 .foregroundStyle(lineForeground(line.kind))
                 .fixedSize(horizontal: !wordWrap, vertical: false)
@@ -252,6 +252,25 @@ public struct PRInlineReviewDiffContent: View {
                     .frame(maxHeight: .infinity)
             }
         }
+    }
+
+    private func attributedDiffLine(_ line: DiffLineItem, highlights: [Range<Int>]) -> AttributedString {
+        let prefix = marker(line.kind)
+        let full = prefix + line.content
+        var attributed = AttributedString(full)
+        guard !highlights.isEmpty, line.kind == .addition || line.kind == .deletion else { return attributed }
+        let accent = (line.kind == .addition ? palette.diffAddForeground.color : palette.diffRemoveForeground.color).opacity(0.22)
+        let prefixCount = prefix.count
+        let totalCount = full.count
+        for range in highlights {
+            let startOffset = prefixCount + range.lowerBound
+            let endOffset = min(prefixCount + range.upperBound, totalCount)
+            guard startOffset >= prefixCount, endOffset > startOffset else { continue }
+            let lower = attributed.index(attributed.startIndex, offsetByCharacters: startOffset)
+            let upper = attributed.index(attributed.startIndex, offsetByCharacters: endOffset)
+            attributed[lower..<upper].backgroundColor = accent
+        }
+        return attributed
     }
 
     private func gutter(_ number: Int?) -> some View {

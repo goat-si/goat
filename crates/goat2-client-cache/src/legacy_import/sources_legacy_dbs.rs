@@ -42,16 +42,11 @@ pub(super) fn stage_hot_shell_db(
     }
     verify_table_columns(conn, "hot_shell_kv", &["key", "value", "updated_at"])?;
 
-    // If `conversations.sqlite` already holds RN #6443's authoritative migration completion
-    // sentinel (`goat2:legacy-hot-shell-migrated:v1`), `goat-hot-shell.db` is superseded even if
-    // its best-effort `goat2:legacy-migrated-to-rust:v1` marker was never stamped.
+    // The conversations sentinel is authoritative even if the old store missed its marker.
     if superseded_by_conversations_sentinel {
         return Ok(());
     }
 
-    // Honor RN #6443's `goat2:legacy-migrated-to-rust:v1` marker: when present and non-empty,
-    // `goat-hot-shell.db` has already been migrated into `conversations.sqlite` and its stale
-    // rows must never be resurrected.
     let migrated_marker: Option<String> = conn
         .prepare("SELECT value FROM hot_shell_kv WHERE key = ?1 LIMIT 1")?
         .query_row([LEGACY_DB_MIGRATED_MARKER_KEY], |row| row.get(0))

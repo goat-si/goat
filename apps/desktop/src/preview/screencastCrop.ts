@@ -1,8 +1,3 @@
-// Cutting an automation screenshot to a region of the page, and saying where the cut lies.
-//
-// The picture is resized after the cut, so the origin is reported in the delivered picture's pixels: the size the whole
-// capture would have at that scale, and the cut's first pixel in it. The host maps a pixel of the cut back with them.
-
 export interface CapturedImage {
   toPNG(): Uint8Array;
   isEmpty?(): boolean;
@@ -41,11 +36,9 @@ export interface CroppedCapture {
   readonly image: CapturedImage;
   readonly cssWidth: number;
   readonly cssHeight: number;
-  /** The cut's place once the delivered picture's size is known. */
   readonly source: (delivered: { readonly width: number; readonly height: number }) => CaptureSource | undefined;
 }
 
-/** The viewport the capture shows when the page is pinch zoomed. */
 export function zoomedViewport(viewport: CaptureViewport | undefined): CaptureViewport | undefined {
   return viewport && viewport.scale > 0 && viewport.scale !== 1 && viewport.width > 0 && viewport.height > 0 ? viewport : undefined;
 }
@@ -71,7 +64,6 @@ export function cropToRegion(
   };
   const start = (at: number, scale: number, limit: number | undefined) =>
     Math.min(Math.max(0, Math.round(at * scale)), limit === undefined ? Number.POSITIVE_INFINITY : Math.max(0, limit - 1));
-  // A region that starts left of or above the picture loses the part outside it.
   const length = (at: number, size: number, scale: number, from: number, limit: number | undefined) =>
     Math.max(1, Math.min(Math.round((size + Math.min(0, at)) * scale), limit === undefined ? Number.POSITIVE_INFINITY : limit - from));
   const x = start(left, scaleX, bounds.width);

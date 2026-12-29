@@ -1,13 +1,4 @@
-//! PRD Part 4 desktop CUA reliability & safety wiring on [CuaAppEngine]:
-//! - `--compact` / `--read-only` MCP mode flags
-//! - `libproc` `PidOwnership` host-process capture guard
-//! - Stage Manager / `<1280pt` display layout guard (advisory default, opt-in strict refusal)
-//! - Host-side `snapshot --since` delta store (post-privacy, scrubbed, scoped, purged on lifecycle events)
-//! - Ephemeral final window screenshots (RAM-only, single-use, never cached for `cached_zoom`)
-//! - Silent `AXValue` readback detection on `set_value`
-//! - Bounded 1-shot stale-element recovery on pre-dispatch `NotSent` stale refusals
-//! - Helper RPC coordination for `SCRecordingOutput` native recording, structured AX text read,
-//!   and menubar AX shortcut cache refresh.
+//! Desktop admission, private snapshots, AX readback and bounded input recovery.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -46,9 +37,7 @@ pub(super) struct PreWriteAxSnapshot {
     pub(super) requested_value: String,
 }
 
-/// Outcome of a post-write `set_value` AXValue readback check.
 pub(super) enum ReadbackCheckOutcome {
-    /// Keep/use the updated `DispatchResult`.
     Continue(DispatchResult),
     /// Proven silent drop on unchanged window: downgrade to Tier 2 `NotSent` refusal.
     SilentDropRefusal(AppReply),
@@ -142,9 +131,8 @@ impl CuaAppEngine {
         Ok(())
     }
 
-    /// Records a scrubbed full-window baseline in `inner.snapshot_deltas` (post-privacy admission &
-    /// post-`scrub_secure_elements_in_tree`) and computes a `snapshotDelta` payload whenever the
-    /// caller requested `since` / `sinceSnapshotId`.
+    /// Store the full window only after privacy checks and secure-element scrubbing. Return
+    /// `snapshotDelta` for `since` or `sinceSnapshotId`.
     pub(super) fn apply_snapshot_delta_after_observe(
         inner: &mut Inner,
         thread: &ThreadId,
@@ -228,9 +216,8 @@ impl CuaAppEngine {
         }
     }
 
-    /// Captures a single-use, in-memory-only ephemeral final window screenshot through the full
-    /// `observe(..., capture=true)` privacy + pixel-redaction pipeline, never populating
-    /// `observations.index`, `bound.screenshots`, `bound.latest_screenshot`, or `cached_zoom`.
+    /// Capture a single-use frame in RAM through observe's privacy and pixel redaction checks.
+    /// Keep it out of observation, screenshot and zoom caches.
     pub async fn capture_ephemeral_final_screenshot(
         &self,
         ctx: &AppCallCtx,
@@ -620,16 +607,9 @@ impl CuaAppEngine {
         Ok((forwarded, ptr.window_point))
     }
 
-    /// Sends an input and performs at most ONE deterministic recovery on a pre-dispatch `NotSent`
-    /// `PassThroughRefusal`:
-    /// - Under an active `bringToFront()` foreground lease (`active_foreground_lease` +
-    ///   `foreground_granted`, never with `send: true`), escalates a pre-dispatch
-    ///   `background_unavailable` refusal ONCE to `delivery_mode: "foreground"` for methods that
-    ///   accept `delivery_mode` on this OS.
-    /// - On a pre-dispatch stale-element refusal, performs at most ONE deterministic stale-element
-    ///   recovery, re-running full input guards on the recovered element before dispatching the
-    ///   single retry (and allowing at most one foreground escalation if that retry hits
-    ///   `background_unavailable`).
+    /// Retry only pre-dispatch `NotSent` refusals. Resolve a stale element once and repeat all
+    /// input guards. Either the original or recovered call may escalate `background_unavailable`
+    /// once under the foreground lease rules below.
     #[allow(
         clippy::too_many_arguments,
         clippy::type_complexity,
@@ -817,18 +797,9 @@ impl CuaAppEngine {
     }
 }
 
-/// Returns `true` when a pre-dispatch `PassThroughRefusal` for `background_unavailable` may be
-/// retried ONCE with `delivery_mode: "foreground"` under an active `bringToFront()` foreground
-/// lease.
-///
-/// Strictly requires:
-/// - Active window foreground lease AND current foreground authorization (`foreground_granted`).
-/// - Caller did NOT set `send: true`.
-/// - `tool` accepts `delivery_mode` (`supports_foreground_delivery_mode`).
-/// - The initial request was NOT already sent with `delivery_mode: "foreground"`.
-/// - The refusal is strictly pre-dispatch (`Effect::NotSent`, `nothingSent == true`,
-///   `effectStarted == false`, `possibleCommit != true`) with raw/refusal code
-///   `background_unavailable`.
+/// Escalate `background_unavailable` once under a current, authorized foreground lease. Require
+/// supported delivery, no `send: true`, no prior foreground attempt and explicit proof of
+/// non-dispatch (`NotSent`, `nothingSent`, `effectStarted: false`, no possible commit).
 pub(crate) fn should_escalate_background_unavailable_to_foreground(
     tool: &str,
     forwarded: &Map<String, Value>,
