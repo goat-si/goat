@@ -21,9 +21,9 @@ import {
 import { availabilityText, collectOpenCodexPools } from "./usageLimitsOpenCodex.ts";
 
 /** Usage › Limits as people read it: per provider, accounts grouped by where GOAT learned of them. */
-export type LimitRowStatus = "ready" | "blocked" | "unknown" | "paused" | "reauth";
+type LimitRowStatus = "ready" | "blocked" | "unknown" | "paused" | "reauth";
 
-export interface LimitBoardRow {
+interface LimitBoardRow {
   readonly key: string;
   readonly driver: ServerProvider["driver"];
   readonly name: string | null;
@@ -40,7 +40,7 @@ export interface LimitBoardRow {
   readonly active: boolean;
 }
 
-export interface LimitBoardGroup {
+interface LimitBoardGroup {
   readonly key: string;
   readonly kind: LimitOrigin["kind"];
   readonly title: string;
@@ -56,7 +56,7 @@ export interface LimitBoardGroup {
   readonly rows: readonly LimitBoardRow[];
 }
 
-export interface LimitBoardSection {
+interface LimitBoardSection {
   readonly driver: ServerProvider["driver"];
   readonly verdict: { readonly tone: "ready" | "blocked" | "unknown"; readonly text: string };
   readonly groups: readonly LimitBoardGroup[];

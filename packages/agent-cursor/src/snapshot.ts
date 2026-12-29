@@ -20,7 +20,7 @@ export function pointToPixels(point: AgentCursorPoint, size: TargetSize): Pt | n
 export const snapshotSeed = (s: AgentCursorSnapshot): string =>
   `${s.identity.environmentId}|${s.identity.runId}|${s.identity.turnId}|${s.identity.targetId}|${s.identity.generation}|${s.identity.sequence}`;
 
-export interface SnapshotMoveOptions {
+interface SnapshotMoveOptions {
   /** Where the hotspot is drawn now, in this surface's pixels. */
   readonly from: Pt;
   readonly fromHeading?: number;

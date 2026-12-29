@@ -15,12 +15,12 @@ interface XY {
   readonly y: number;
 }
 
-export interface PhaseLook {
+interface PhaseLook {
   readonly visible: boolean;
   readonly opacity: number;
 }
 
-export interface CursorSpec {
+interface CursorSpec {
   readonly theme: string;
   readonly arrow: {
     /** The outline from the tip (0, 0), x right and y down, in CSS px. */
