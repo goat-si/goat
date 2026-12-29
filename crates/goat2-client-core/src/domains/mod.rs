@@ -22,6 +22,7 @@ pub mod notes;
 pub mod project_sections;
 pub mod prs;
 pub mod settings_suite;
+pub mod side_chats;
 pub mod terminal;
 pub mod thread_groups;
 pub mod usage_queue;

@@ -58,6 +58,11 @@ pub(super) struct Translator {
     /// The turn already showed text or finished a tool.
     progress: bool,
     failure: Option<String>,
+    thinking: goat2_engine_api::EmptyThinkingGuard,
+    /// The model sent nothing but empty thinking: the turn fails however the engine ends it.
+    looping: bool,
+    /// The engine has yet to be told to stop for that.
+    thinking_stop: bool,
     finished: bool,
     retry: Option<(ProviderRetry, String)>,
     /// Runs that go on after the call that started them, with that call and its turn.
@@ -333,6 +338,9 @@ impl Translator {
             interrupted: false,
             progress: false,
             failure: None,
+            thinking: Default::default(),
+            looping: false,
+            thinking_stop: false,
             finished: false,
             retry: None,
             async_tools: HashMap::new(),
@@ -388,6 +396,9 @@ impl Translator {
         self.interrupted = false;
         self.progress = false;
         self.failure = None;
+        self.thinking = Default::default();
+        self.looping = false;
+        self.thinking_stop = false;
         self.finished = false;
         self.retry = None;
         self.last_live = None;
@@ -452,6 +463,14 @@ impl Translator {
     }
     pub(super) fn interrupt(&mut self) {
         self.interrupted = true;
+    }
+    /// The turn ends for its loop of empty thinking, whatever the engine still does in it.
+    pub(super) fn is_looping(&self) -> bool {
+        self.looping
+    }
+    /// True once when the engine has to be told to stop its loop of empty thinking.
+    pub(super) fn take_thinking_stop(&mut self) -> bool {
+        std::mem::take(&mut self.thinking_stop)
     }
     pub(super) fn cancel_interrupt(&mut self) {
         self.interrupted = false;
@@ -587,6 +606,8 @@ mod mhc_permission_tests;
 #[cfg(test)]
 mod no_raw_text_tests;
 mod omo_work;
+#[cfg(test)]
+mod provider_stop_tests;
 mod redact;
 mod requests;
 #[cfg(test)]

@@ -6,13 +6,12 @@ use goat2_contracts::human_approval::ActionOffer;
 use goat2_contracts::limits::{NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS};
 use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{
-    ApprovalDecision, ApprovalOption, ControlPlanReview, ItemId, LogEvent, ProviderRequestKind,
-    RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome, RequestResolved, RunId,
-    ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
+    ApprovalDecision, ApprovalOption, CONTROL_APPROVAL_PREFIX, ControlPlanReview, ItemId, LogEvent,
+    ProviderRequestKind, RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome,
+    RequestResolved, RunId, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use goat2_host_mcp::human_approval_lease::OFFER_TTL_MS;
 use goat2_host_ports::grants::person_runs;
-use goat2_host_ports::mcp::control_plane::APPROVAL_PREFIX;
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -70,7 +69,7 @@ pub(super) async fn person_started(host: &Host, caller: &Caller) -> Result<bool,
 /// The ids of the cards for one plan in one run: the first, then one more for each time it was asked again.
 fn base_id(thread: &ThreadId, run: &RunId, plan_hash: &str) -> String {
     let id = crate::util::stable_id(&[thread.as_str(), RUN, run.as_str(), plan_hash]);
-    format!("{APPROVAL_PREFIX}{id}")
+    format!("{CONTROL_APPROVAL_PREFIX}{id}")
 }
 
 /// Opens the card in the caller's thread. The run fence is held until it is in the log, so the run cannot end in between
@@ -203,6 +202,12 @@ fn opened(
 fn expires_at(offer: &ActionOffer) -> Option<String> {
     let at = chrono::DateTime::from_timestamp_millis(offer.expires_at_ms)?;
     Some(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
+/// Whether the card still waits for the person.
+pub(super) fn is_open(host: &Host, thread: &ThreadId, id: &str) -> bool {
+    let fold = host.store().fold(thread);
+    fold.is_some_and(|fold| (fold.open_requests.iter()).any(|open| open.request_id.as_str() == id))
 }
 
 /// The answer a code cell gets while the card is open.

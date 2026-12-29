@@ -316,7 +316,7 @@ extension LiveGoatCoreClientBotSettingsStore {
             return map.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         }
         guard let rawMachines = dictionaryArray(snapshotObj["machines"]) ?? dictionaryArray(snapshotObj["nodes"]) ?? dictionaryArray(snapshotObj["peers"]) else { return nil }
-        return rawMachines.compactMap { parseFleetMachineRow($0, homeID: homeID) }
+        return ThreadBoardViewModel.deduplicateLatest(rawMachines.compactMap { parseFleetMachineRow($0, homeID: homeID) })
     }
 }
 

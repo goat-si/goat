@@ -904,13 +904,9 @@ impl Shared {
                             TurnItemStatus::Failed,
                         )
                     } else if let Some(message) = unfinished_stop_message(stop) {
-                        turn.projector.notice(message.to_owned(), true, &mut out);
-                        (
-                            TurnOutcome::Failed {
-                                reason: message.to_owned(),
-                            },
-                            TurnItemStatus::Failed,
-                        )
+                        turn.projector.unfinished_stop(stop, message, &mut out);
+                        let reason = message.to_owned();
+                        (TurnOutcome::Failed { reason }, TurnItemStatus::Failed)
                     } else {
                         let (outcome, status, limit) =
                             answer_limit::done_outcome(self.flavor.as_ref(), turn);

@@ -830,10 +830,7 @@ impl Actor {
                 }
                 Msg::Resolve(resolution, reply) => {
                     let result = if crate::bot::escalation::is_request(&resolution.request_id) {
-                        Err(Refusal::new(
-                            Reason::NotAllowed,
-                            "this approval requires a person in the local app",
-                        ))
+                        Err(Refusal::local_person_only())
                     } else {
                         self.resolve(resolution).await
                     };
@@ -856,10 +853,7 @@ impl Actor {
                 }
                 Msg::ResolveWithCeiling(resolution, ceiling, reply) => {
                     let result = if crate::bot::escalation::is_request(&resolution.request_id) {
-                        Err(Refusal::new(
-                            Reason::NotAllowed,
-                            "this approval requires a person in the local app",
-                        ))
+                        Err(Refusal::local_person_only())
                     } else {
                         match self.host.inner.store.card(&self.id) {
                             None => Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),

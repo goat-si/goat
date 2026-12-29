@@ -6,8 +6,19 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::ThreadId;
 use crate::human_approval::{ApprovalDisplayField, ApprovalRiskClass};
+use crate::{RequestId, ThreadId};
+
+/// Ids of the cards that ask a person about a control plan. The first part is a grant request's prefix: the end of the
+/// run closes them.
+pub const CONTROL_APPROVAL_PREFIX: &str = "grant_control_";
+
+/// Whether this request asks a person about a control plan. The click itself is the person's approval, so only the
+/// machine's own app and a phone its owner trusts may answer it. Typed words, a messenger's buttons and other machines
+/// may not.
+pub fn is_control_approval(id: &RequestId) -> bool {
+    id.as_str().starts_with(CONTROL_APPROVAL_PREFIX)
+}
 
 /// A task lease that is still in force.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

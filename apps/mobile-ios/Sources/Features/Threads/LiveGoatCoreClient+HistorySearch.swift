@@ -468,7 +468,7 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
                 let machineName = hit.hostName?.trimmedNonEmpty ?? live?.machineName ?? machineDisplayName(for: hitMachineID)
                 let listStatus = Self.threadListStatus(from: hit.statusRaw, fallback: live?.status ?? .ready)
                 let updatedAt = hit.updatedAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) } ?? live?.updatedAt
-                let effectiveMs = hit.updatedAtMs ?? Int64((updatedAt?.timeIntervalSince1970 ?? 0) * 1000.0)
+                let effectiveMs = hit.updatedAtMs ?? Int64(saturating: (updatedAt?.timeIntervalSince1970 ?? 0) * 1000.0)
                 if !isDirect && !pairedEnvIDs.contains(hitMachineID) {
                     seedFederatedHitLifecycle(transportEnvID: batch.transportEnvID, hitHost: hitMachineID, hostName: machineName, rawThreadID: hit.rawThreadId, status: listStatus, isQueued: hit.statusRaw == "waiting", updatedAtMs: effectiveMs)
                 }

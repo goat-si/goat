@@ -331,23 +331,6 @@ fn a_busy_host_that_keeps_restarting_still_converges() {
     assert_eq!(fs::read_dir(full.path(TEMP)).unwrap().count(), 0);
 }
 
-#[test]
-fn memory_pressure_holds_every_pass_and_is_reported() {
-    let home = Home::new();
-    home.put(&format!("{TEMP}/old"), "x");
-    let gate = Gate {
-        blocked: true,
-        disk_low: true,
-        ..Gate::default()
-    };
-    for _ in 0..=4 * MAX_HELD {
-        assert!(home.start().run_due(&gate, days(9), &|| false).is_empty());
-    }
-    assert!(home.path(&format!("{TEMP}/old")).exists());
-    let warning = home.start().report()["agent_temp"].warning.clone().unwrap();
-    assert!(warning.contains("held back 17 passes"), "{warning}");
-}
-
 /// Work that never gets done is a warning, also after a restart, and stops being one once it is done.
 #[test]
 fn no_progress_becomes_a_warning() {
@@ -1638,4 +1621,216 @@ fn restored_thread_during_scan_fails_closed_across_disjoint_families() {
         home.path(&format!("{PROFILE}/conversations/{UNRELATED}.db"))
             .exists()
     );
+}
+
+/// A conversation an agent had for a thread is named only inside that thread's one. It stays as long as
+/// that names it, but after a week its tool output goes like the thread's own.
+#[test]
+fn a_named_agents_conversation_gives_back_its_tool_output_after_a_week() {
+    let home = Home::new();
+    home.conversation(LIVE, CHILD);
+    home.conversation(CHILD, "db");
+    let brain = format!("{PROFILE}/brain/{CHILD}");
+    let output = format!("{brain}/.system_generated/steps/1/output.txt");
+    let tasks = format!("{brain}/.system_generated/tasks/task-7.log");
+    let kept = [
+        format!("{PROFILE}/conversations/{CHILD}.db"),
+        format!("{brain}/notes.md"),
+        format!("{brain}/.user_uploaded/u.png"),
+        format!("{brain}/.system_generated/messages/m.json"),
+        format!("{brain}/.system_generated/logs/transcript.jsonl"),
+    ];
+    for rel in &kept[2..] {
+        home.put(rel, "keep");
+    }
+    // Enough for the automatic look for names.
+    home.put(&output, vec![1u8; REFERENCE_SCAN_MIN_BYTES as usize + 1024]);
+    home.put(&tasks, "log");
+    let area = Area::AgentConversations;
+    let stays = |why: &str, ctx: &Context, now: SystemTime| {
+        let report = run(&home.start(), area, ctx, now);
+        assert!(home.path(&output).exists(), "{why}: {report:?}");
+        assert!(home.path(&tasks).exists(), "{why}: {report:?}");
+    };
+    let old = thread(LIVE, false, SystemTime::UNIX_EPOCH);
+    stays("used this week", &old, days(5));
+    // A low disk looks at conversations after a day, but the week for their parts stays.
+    let low = Pass {
+        disk_low: true,
+        asked: false,
+    };
+    let early = Duration::from_secs(60);
+    let reclaimer = home.start_with(small);
+    let report = reclaimer.pass(area, &old, low, early, days(5), &|| false);
+    assert_eq!(report.skipped.get("still_named"), Some(&1), "{report:?}");
+    assert!(home.path(&output).exists(), "{report:?}");
+    let open = home.path(&kept[0]);
+    home.hold_open(&open);
+    stays("its database is open", &old, days(8));
+    lock(&home.open).as_mut().unwrap().clear();
+    // A person who asked approved conversations nothing names, no parts of others.
+    let asked = Pass {
+        asked: true,
+        ..Pass::default()
+    };
+    let budget = Duration::from_secs(60);
+    let report = home
+        .start()
+        .pass(area, &old, asked, budget, days(10), &|| false);
+    assert_eq!(report.removed, 0, "{report:?}");
+    assert!(home.path(&output).exists());
+
+    let report = run(&home.start(), area, &old, days(12));
+    assert_eq!(report.removed, 2, "{report:?}");
+    assert!(report.bytes_reclaimed >= REFERENCE_SCAN_MIN_BYTES);
+    assert_eq!(report.skipped.get("still_named"), Some(&1), "{report:?}");
+    assert!(!home.path(&output).exists() && !home.path(&tasks).exists());
+    for rel in &kept {
+        assert!(home.path(rel).exists(), "{rel}");
+    }
+    assert!(!report.over_high_mark, "{report:?}");
+}
+
+/// Memory, heat or a stalling host put a pass off for some hours, and on a low disk for less than one.
+/// Without an end a machine that is always short of memory would fill its disk.
+#[test]
+fn a_blocked_host_still_cleans_up_in_the_end_and_sooner_on_a_low_disk() {
+    for (disk_low, most) in [(false, 24), (true, MAX_HELD)] {
+        let home = Home::new();
+        home.put(&format!("{TEMP}/old"), "x");
+        let gate = Gate {
+            blocked: true,
+            disk_low,
+            ..Gate::default()
+        };
+        let mut held = 0;
+        while home.path(&format!("{TEMP}/old")).exists() {
+            home.start().run_due(&gate, days(9), &|| false);
+            held += 1;
+            assert!(held <= most + 1, "disk low {disk_low}: still held");
+            if held == 4 * MAX_HELD + 1 {
+                let warning = home.start().report()["agent_temp"].warning.clone().unwrap();
+                assert!(warning.contains("held back 17 passes"), "{warning}");
+            }
+        }
+        assert_eq!(held, most + 1, "disk low {disk_low}");
+    }
+}
+
+#[test]
+fn a_low_disk_counts_beside_any_other_pressure() {
+    use goat2_host_kit::pressure::{Level, Reason, Signal};
+    let gate = |signals: &[(Signal, Level)]| {
+        let reasons: Vec<Reason> = signals
+            .iter()
+            .map(|(signal, level)| Reason {
+                signal: *signal,
+                level: *level,
+                message: String::new(),
+            })
+            .collect();
+        let gate = Gate::of(Context::default(), &reasons);
+        (gate.busy, gate.blocked, gate.disk_low)
+    };
+    let full = (Signal::Disk, Level::Critical);
+    assert_eq!(gate(&[]), (false, false, false));
+    assert_eq!(gate(&[(Signal::Memory, Level::Ok)]), (false, false, false));
+    assert_eq!(
+        gate(&[(Signal::Memory, Level::Elevated), full]),
+        (false, true, true)
+    );
+    assert_eq!(
+        gate(&[full, (Signal::Cpu, Level::Elevated)]),
+        (true, false, true)
+    );
+}
+
+/// The look for names runs once a day and a pass has two minutes to delete. What it did not reach goes in
+/// the next passes, not a day later each time.
+#[test]
+fn tool_output_a_pass_did_not_reach_goes_in_the_next_one() {
+    let home = Home::new();
+    home.conversation(LIVE, CHILD);
+    home.conversation(CHILD, "db");
+    let output = home.put(
+        &format!("{PROFILE}/brain/{CHILD}/.system_generated/steps/1/output.txt"),
+        vec![1u8; REFERENCE_SCAN_MIN_BYTES as usize + 1024],
+    );
+    let area = Area::AgentConversations;
+    let old = thread(LIVE, false, SystemTime::UNIX_EPOCH);
+    let reclaimer = home.start();
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = asked.clone();
+    reclaimer.set_context(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        Some(thread(LIVE, false, SystemTime::UNIX_EPOCH))
+    });
+    let at = days(9);
+    let late = reclaimer.pass(area, &old, Pass::default(), Duration::ZERO, at, &|| false);
+    assert_eq!(late.skipped.get("out_of_time"), Some(&1), "{late:?}");
+    // Once for the look for names. Reading every thread again for each entry past the limit takes long.
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(output.exists());
+    let next = run(&reclaimer, area, &old, at + Duration::from_secs(600));
+    assert_eq!(next.removed, 1, "{next:?}");
+    assert!(!output.exists());
+    assert!(
+        home.path(&format!("{PROFILE}/conversations/{CHILD}.db"))
+            .exists()
+    );
+}
+
+/// The conversation came back to a thread while the pass ran: then that thread's use counts.
+#[test]
+fn a_named_conversation_a_thread_took_up_meanwhile_keeps_its_tool_output() {
+    for (active, updated) in [(true, SystemTime::UNIX_EPOCH), (false, days(8))] {
+        let home = Home::new();
+        home.conversation(LIVE, CHILD);
+        home.conversation(CHILD, "db");
+        let output = home.put(
+            &format!("{PROFILE}/brain/{CHILD}/.system_generated/steps/1/output.txt"),
+            vec![1u8; REFERENCE_SCAN_MIN_BYTES as usize + 1024],
+        );
+        let reclaimer = home.start();
+        let looks = AtomicU64::new(0);
+        reclaimer.set_context(move || {
+            let mut now = thread(LIVE, false, SystemTime::UNIX_EPOCH);
+            if looks.fetch_add(1, Ordering::SeqCst) > 0 {
+                now.conversations
+                    .insert(CHILD.to_owned(), ThreadUse { active, updated });
+            }
+            Some(now)
+        });
+        let old = thread(LIVE, false, SystemTime::UNIX_EPOCH);
+        let report = run(&reclaimer, Area::AgentConversations, &old, days(9));
+        assert_eq!(report.removed, 0, "{report:?}");
+        assert!(output.exists(), "{report:?}");
+    }
+}
+
+/// The look for names a person's request made counts as the one of the day, so what it found must stay
+/// known: the automatic passes until the next look need it.
+#[test]
+fn the_look_a_person_asked_for_also_serves_the_automatic_passes() {
+    let home = Home::new();
+    home.conversation(LIVE, CHILD);
+    home.conversation(CHILD, "db");
+    let output = home.put(
+        &format!("{PROFILE}/brain/{CHILD}/.system_generated/steps/1/output.txt"),
+        "big",
+    );
+    let area = Area::AgentConversations;
+    let old = thread(LIVE, false, SystemTime::UNIX_EPOCH);
+    let reclaimer = home.start();
+    let asked = Pass {
+        asked: true,
+        ..Pass::default()
+    };
+    let budget = Duration::from_secs(60);
+    let report = reclaimer.pass(area, &old, asked, budget, days(9), &|| false);
+    assert_eq!(report.removed, 0, "{report:?}");
+    assert!(output.exists());
+    let next = run(&reclaimer, area, &old, days(9) + Duration::from_secs(600));
+    assert_eq!(next.removed, 1, "{next:?}");
+    assert!(!output.exists());
 }

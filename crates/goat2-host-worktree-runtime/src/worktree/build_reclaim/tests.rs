@@ -8,15 +8,15 @@ use std::time::Duration;
 
 use goat2_host_core::diagnostics::reclaim::{Holder, holders};
 
-use super::plan::{Item, MIN_IDLE, Planner, Policy, Why};
+use super::plan::{Item, MIN_IDLE, MIN_IDLE_RELEASE, MIN_IDLE_UNSEEN, Planner, Policy, Why};
 use super::producers::{ASIDE_PREFIX, Output, Tool, find, newest_change};
 use super::remove::{Kept, Removal, Removed, survey};
 
-const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# made by cargo\n";
-const MIB: usize = 1024 * 1024;
+pub(super) const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# made by cargo\n";
+pub(super) const MIB: usize = 1024 * 1024;
 const GB: u64 = 1_000_000_000;
 
-fn put(path: &Path, bytes: usize) {
+pub(super) fn put(path: &Path, bytes: usize) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let file = fs::File::create(path).unwrap();
     std::io::Write::write_all(&mut &file, &vec![7u8; bytes]).unwrap();
@@ -24,9 +24,9 @@ fn put(path: &Path, bytes: usize) {
     file.sync_all().unwrap();
 }
 
-struct Tree {
-    _dir: tempfile::TempDir,
-    root: PathBuf,
+pub(super) struct Tree {
+    pub(super) _dir: tempfile::TempDir,
+    pub(super) root: PathBuf,
 }
 
 /// A worktree with source and what a debug and a release build leave.
@@ -54,12 +54,19 @@ fn tree() -> Tree {
     Tree { _dir: dir, root }
 }
 
-fn manifests(names: &[&str]) -> Vec<String> {
+pub(super) fn manifests(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
 
-fn only(root: &Path) -> Output {
+/// The debug outputs of the project; its release has a rule of its own (layout_tests).
+fn debug_of(root: &Path) -> Vec<Output> {
     let mut found = find(root, &manifests(&["Cargo.toml"]));
+    found.retain(|output| output.tool != Tool::CargoRelease);
+    found
+}
+
+fn only(root: &Path) -> Output {
+    let mut found = debug_of(root);
     assert_eq!(found.len(), 1, "{found:?}");
     found.remove(0)
 }
@@ -68,7 +75,7 @@ fn nobody() -> Option<Vec<Holder>> {
     Some(Vec::new())
 }
 
-fn remove_with(
+pub(super) fn remove_with(
     root: &Path,
     output: &Output,
     holders: &dyn Fn() -> Option<Vec<Holder>>,
@@ -95,11 +102,11 @@ fn choose(items: &[Item], policy: &Policy) -> Vec<(usize, Why)> {
     std::iter::from_fn(|| planner.next()).collect()
 }
 
-fn remove(root: &Path, output: &Output) -> Result<u64, Kept> {
+pub(super) fn remove(root: &Path, output: &Output) -> Result<u64, Kept> {
     remove_with(root, output, &nobody, &|| false)
 }
 
-fn asides(output: &Output) -> usize {
+pub(super) fn asides(output: &Output) -> usize {
     fs::read_dir(&output.folder)
         .unwrap()
         .flatten()
@@ -191,7 +198,7 @@ fn only_the_debug_parts_go_and_the_bytes_are_exact() {
         assert!(t.root.join(stays).exists(), "{stays}");
     }
     // Nothing is left to find, so a second pass frees nothing.
-    assert!(find(&t.root, &manifests(&["Cargo.toml"])).is_empty());
+    assert!(debug_of(&t.root).is_empty());
 }
 
 #[test]
@@ -205,7 +212,7 @@ fn a_folder_no_tool_marked_is_never_found() {
     assert!(find(&t.root, &manifests(&["Cargo.toml"])).is_empty());
     fs::write(&tag, TAG).unwrap();
     fs::remove_file(t.root.join("target/debug/.cargo-lock")).unwrap();
-    assert!(find(&t.root, &manifests(&["Cargo.toml"])).is_empty());
+    assert!(debug_of(&t.root).is_empty());
 }
 
 #[cfg(unix)]
@@ -421,7 +428,7 @@ fn a_stop_half_way_says_what_it_freed_and_the_rest_is_due_at_once() {
     remove(&t.root, &output).unwrap();
     assert_eq!(asides(&output), 0);
     assert!(t.root.join("target/debug/mine.txt").exists());
-    assert!(find(&t.root, &manifests(&["Cargo.toml"])).is_empty());
+    assert!(debug_of(&t.root).is_empty());
 }
 
 #[test]
@@ -504,15 +511,15 @@ fn a_survey_that_runs_out_of_time_is_no_number() {
         fs::write(t.root.join("target/debug/deps").join(format!("f{n}")), "x").unwrap();
     }
     let now = std::time::Instant::now();
-    assert!(survey(&t.root.join("target/debug/deps"), Some(now)).is_err());
-    assert!(survey(&t.root.join("target/debug/deps"), None).is_ok());
+    assert!(survey(&t.root.join("target/debug/deps"), Tool::Cargo, Some(now)).is_err());
+    assert!(survey(&t.root.join("target/debug/deps"), Tool::Cargo, None).is_ok());
 }
 
 fn item(hours: u64, gb: u64) -> Item {
     Item {
         idle: Duration::from_secs(hours * 3600),
         bytes: Some(gb * GB),
-        seen: true,
+        floor: MIN_IDLE,
         disk_low: false,
     }
 }
@@ -557,7 +564,7 @@ fn age_budget_and_a_low_disk_choose_the_oldest_first() {
 #[test]
 fn unseen_builds_wait_a_day_and_unknown_sizes_only_age() {
     let mut swift = item(23, 90);
-    swift.seen = false;
+    swift.floor = MIN_IDLE_UNSEEN;
     swift.disk_low = true;
     assert_eq!(choose(&[swift], &policy(Some(1))), []);
     // Also when the set time is shorter than a day.
@@ -571,6 +578,27 @@ fn unseen_builds_wait_a_day_and_unknown_sizes_only_age() {
     assert_eq!(choose(&[unknown], &policy(Some(1))), []);
     unknown.idle = Duration::from_secs(25 * 3600);
     assert_eq!(choose(&[unknown], &policy(Some(1))), [(0, Why::Idle)]);
+}
+
+#[test]
+fn a_release_waits_three_days_whatever_the_sizes() {
+    let mut release = low(item(71, 90));
+    release.floor = MIN_IDLE_RELEASE;
+    assert_eq!(choose(&[release], &policy(Some(1))), []);
+    release.idle = Duration::from_secs(72 * 3600);
+    assert_eq!(choose(&[release], &policy(Some(1))), [(0, Why::Idle)]);
+}
+
+#[test]
+fn pressure_puts_a_look_off_for_an_hour_and_never_on_a_low_disk() {
+    let mut held = 0;
+    let looks: Vec<bool> = (0..8)
+        .map(|_| super::waits(&mut held, true, false))
+        .collect();
+    assert_eq!(looks, [true, true, true, true, true, true, false, true]);
+    assert!(!super::waits(&mut held, true, true));
+    assert!(!super::waits(&mut held, false, false));
+    assert_eq!(held, 0);
 }
 
 #[test]

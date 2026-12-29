@@ -319,16 +319,19 @@ impl Shared {
     /// With a gate (P0-01.8: the prompt carries the session's preamble or recalled memory) the
     /// prompt is written only under a permit of it, and this waits for the writer's verdict: a
     /// refused prompt is never written ([PromptNotSent::Refused]) and its answer is never awaited.
-    /// `replay_id` is the message's [AcpFlavor::prompt_replay_id].
     pub(super) async fn send_prompt(
         self: &Arc<Self>,
         turn_id: String,
         prompt_seq: u64,
         blocks: Vec<ContentBlock>,
-        gate: Option<Arc<dyn SendGate>>,
-        run_id: Option<goat2_contracts::RunId>,
-        replay_id: Option<String>,
+        delivery: PromptDelivery,
     ) -> Result<(), PromptNotSent> {
+        let PromptDelivery {
+            gate,
+            run_id,
+            replay_id,
+            again,
+        } = delivery;
         let failed = |e: &dyn std::fmt::Display| PromptNotSent::Failed(e.to_string());
         let conn = self.conn().map_err(|e| failed(&e))?.clone();
         self.flavor.prompt_sent(&self.session_id());
@@ -348,7 +351,8 @@ impl Shared {
         {
             turn.register_prompt_rpc_id(rpc_id.clone(), prompt_seq);
         }
-        let before_write = run_id.map(|run_id| {
+        // A stop between the failed answer and this write must win too.
+        let before_write = (run_id.is_some() || again).then(|| {
             let shared = Arc::downgrade(self);
             let turn_id = turn_id.clone();
             Box::new(move || {
@@ -366,16 +370,18 @@ impl Shared {
                 {
                     return false;
                 }
-                emit(
-                    &shared,
-                    EngineEvent::TurnStarted {
-                        run_id,
-                        turn: goat2_contracts::EngineTurnRef {
-                            driver: shared.flavor.engine_driver(),
-                            id: turn_id,
+                if let Some(run_id) = run_id {
+                    emit(
+                        &shared,
+                        EngineEvent::TurnStarted {
+                            run_id,
+                            turn: goat2_contracts::EngineTurnRef {
+                                driver: shared.flavor.engine_driver(),
+                                id: turn_id,
+                            },
                         },
-                    },
-                );
+                    );
+                }
                 true
             }) as Box<dyn FnOnce() -> bool + Send>
         });
@@ -487,6 +493,9 @@ impl Shared {
                         }
                     }
                 }
+                Err(error)
+                    if shared_resend::is_catch_all(&error.message, error.data.as_ref())
+                        && shared.resend_prompt(task_turn_id.clone(), prompt_seq).await => {}
                 Err(error) => {
                     let prompt_error = PromptError {
                         code: error.code.into(),

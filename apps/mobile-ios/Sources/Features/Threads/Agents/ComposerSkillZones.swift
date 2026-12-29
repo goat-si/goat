@@ -115,5 +115,5 @@ final class ComposerMentionPicks: @unchecked Sendable {
         }
     }
 
-    private static func milliseconds(_ date: Date) -> Int64 { Int64(date.timeIntervalSince1970 * 1_000) }
+    private static func milliseconds(_ date: Date) -> Int64 { Int64(saturating: date.timeIntervalSince1970 * 1_000) }
 }

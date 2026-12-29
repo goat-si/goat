@@ -39,7 +39,7 @@ enum ComposerPickerL10n {
         GoatL10n.sourceText("\(provider) source: \(source)", ko: "\(provider) 소스: \(source)", locale: locale)
     }
     static func percentLeft(_ percent: Int, _ locale: Locale? = nil) -> String {
-        GoatL10n.sourceText("\(percent)% left", ko: "\(percent)% 남음", locale: locale)
+        GoatL10n.sourceText("\("\(percent)%") left", ko: "\(percent)% 남음", locale: locale)
     }
 
     static func toggleHidden(_ model: String, isHidden: Bool, _ locale: Locale? = nil) -> String {

@@ -52,7 +52,8 @@ pub(super) struct Finished {
     pub saved: bool,
 }
 
-/// Sends the steps batch by batch and stops at the first one that fails. stop is asked before each batch.
+/// Sends the steps batch by batch and stops at the first one that fails. The caller holds no lock of the thread: a step
+/// takes the command lock, and Stop takes the two the other way round. stop is asked before each batch.
 pub(super) async fn run_steps(
     host: &Host,
     approvals: &Approvals,
@@ -62,6 +63,7 @@ pub(super) async fn run_steps(
     stop: impl Fn() -> Option<SurfaceError>,
 ) -> Finished {
     let store = receipts::store(host);
+    let _running = approvals.mark_running(&receipt.run_id);
     // Every attempt is its own set of commands, so the host never answers one with the failure of another.
     let attempt = receipt.approval_id.clone().unwrap_or_default();
     let mut error: Option<SurfaceError> = None;

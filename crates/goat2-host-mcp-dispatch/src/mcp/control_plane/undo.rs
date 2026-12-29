@@ -149,11 +149,9 @@ pub(super) fn for_person(
         return setting(step, before);
     }
     let now = settings.and_then(|now| private_value(now, &step.control));
-    let Some(kept) = kept else {
-        let on = step.after.as_bool().ok_or("not_kept")?;
-        still(&step.after, now)?;
-        return setting(step, json!(!on));
-    };
+    // Kept in memory only. Without it nobody knows whether the run changed the value at all, so the other position of a
+    // switch would be a guess, and that guess can widen access.
+    let kept = kept.ok_or("not_kept")?;
     still(&kept.left, now)?;
     if kept.before == kept.left {
         return Err("not_applied");

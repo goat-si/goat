@@ -143,7 +143,9 @@ struct LiveToolOutputBuffer: Equatable, Sendable {
 
     /// Returns whether the kept text changed.
     mutating func apply(offset: UInt64, text incoming: String, replace: Bool) -> Bool {
-        let incomingEnd = offset + UInt64(incoming.utf16.count)
+        let (incomingEnd, isPastTheEnd) = offset.addingReportingOverflow(UInt64(incoming.utf16.count))
+        // No output is that long, so the offset is wrong and says nothing about where the text belongs.
+        guard !isPastTheEnd else { return false }
         if replace || length == 0 || offset > endOffset {
             // A gap means chunks were missed. The tail is what the row shows, so it restarts from the newest chunk.
             guard replace || !incoming.isEmpty else { return false }
@@ -479,8 +481,8 @@ extension UniFFINativeClientBridge {
         return NativeActivityItemRecord(
             id: item.key.itemId, environmentID: item.key.environmentId, threadID: item.key.itemId,
             title: item.title, summary: reason ?? item.title, bucket: bucket, reason: reason,
-            unread: item.isUnread, snoozedUntilMs: item.snooze.map { Int64($0.snoozedUntilMs) },
-            updatedAtMs: Int64(item.lastActivityAtMs)
+            unread: item.isUnread, snoozedUntilMs: item.snooze.map { Int64(clamping: $0.snoozedUntilMs) },
+            updatedAtMs: Int64(clamping: item.lastActivityAtMs)
         )
     }
 

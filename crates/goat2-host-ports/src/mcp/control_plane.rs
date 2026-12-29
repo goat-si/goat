@@ -3,7 +3,7 @@
 //! the host (goat2-host-mcp-dispatch, mcp/control_plane.rs) decodes the same arguments. What may change, and how risky
 //! that is, comes from [goat2_contracts::CONTROL_REGISTRY].
 
-use goat2_contracts::{ActionPlan, ControlScope, RequestId, is_valid_sha256_hex};
+use goat2_contracts::{ActionPlan, ControlScope, is_valid_sha256_hex};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,16 +17,6 @@ pub const PATHS: &[&str] = &[
     "control.status",
     "control.undo",
 ];
-
-/// Ids of the cards that ask a person about a control plan. The first part is a grant request's prefix: the end of the
-/// run closes them.
-pub const APPROVAL_PREFIX: &str = "grant_control_";
-
-/// Whether this request asks a person about a control plan. The click itself is the person's approval, so only the
-/// machine's own app and a phone its owner trusts may answer it. Typed words and other machines may not.
-pub fn is_control_approval(id: &RequestId) -> bool {
-    id.as_str().starts_with(APPROVAL_PREFIX)
-}
 
 pub const MAX_FIND_LIMIT: u32 = 100;
 pub const MAX_STATUS_LIMIT: u32 = 50;

@@ -674,6 +674,19 @@ pub(super) async fn pump(
                         }
                         let _ = tx.send(event);
                     }
+                    if state.translator.take_thinking_stop()
+                        && let Some(turn) = state.turn.clone()
+                    {
+                        // The turn stays open until the queue is cleared too.
+                        state.abort_pending = true;
+                        state.idle_probe = None;
+                        thinking_stop::stop_thinking_loop(
+                            turn,
+                            shared.clone(),
+                            client.clone(),
+                            tx.clone(),
+                        );
+                    }
                 }
             }
         }

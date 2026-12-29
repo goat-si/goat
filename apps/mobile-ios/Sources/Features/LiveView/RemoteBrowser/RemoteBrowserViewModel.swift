@@ -477,10 +477,10 @@ public final class RemoteBrowserViewModel {
                 _ = liveViewStore.ingestFrameTelemetry(
                     sessionID: sid,
                     seq: UInt64(max(0, next.seq)),
-                    frameWidth: UInt32(max(0, next.width)),
-                    frameHeight: UInt32(max(0, next.height)),
-                    viewportWidth: UInt32(max(0, next.viewportWidth ?? next.width)),
-                    viewportHeight: UInt32(max(0, next.viewportHeight ?? next.height)),
+                    frameWidth: UInt32(clamping: next.width),
+                    frameHeight: UInt32(clamping: next.height),
+                    viewportWidth: UInt32(clamping: next.viewportWidth ?? next.width),
+                    viewportHeight: UInt32(clamping: next.viewportHeight ?? next.height),
                     capturedAtMs: UInt64(max(0, next.capturedAtMs ?? 0)),
                     ageMs: 0
                 )

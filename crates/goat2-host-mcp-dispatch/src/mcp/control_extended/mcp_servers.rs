@@ -183,10 +183,24 @@ pub(super) fn mcp_server_status_json(
     let mut present_secret_count = 0usize;
     let mut missing_secret_keys: Vec<String> = Vec::new();
 
+    let now_ms = host.secret_now_ms();
+    let mcp_store = host.mcp_state().mcp_servers().as_ref().ok();
     for (key, slot) in slots {
         let store_key = secret_store_key(name, kind, key);
-        let present =
+        let mut present =
             slot.has_value && secret_names.is_some_and(|names| names.contains(&store_key));
+        if present && slot.source == goat2_contracts::McpSecretSource::SecretRef {
+            present = mcp_store.is_some_and(|store| {
+                store.bound_resolver().is_some_and(|resolver| {
+                    matches!(
+                        store.read_secret(name, kind, key),
+                        Ok(Some(crate::mcp_servers::StoredMcpSecret::SecretRef {
+                            secret_ref
+                        })) if resolver.is_secret_ref_available(&secret_ref, now_ms)
+                    )
+                })
+            });
+        }
         if present {
             present_secret_count += 1;
         } else {

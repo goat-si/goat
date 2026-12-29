@@ -52,6 +52,24 @@
             "reference"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bind an opaque host `secretRef` resolved strictly at child spawn time.",
+          "properties": {
+            "kind": {
+              "const": "secret_ref",
+              "type": "string"
+            },
+            "secretRef": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "secretRef"
+          ],
+          "type": "object"
         }
       ]
     },

@@ -118,6 +118,7 @@ pub(super) fn active_turn(protocol_version: u64, prompt: &str) -> ActiveTurn {
         prompt_seq: 1,
         interrupted: false,
         settled_tx,
+        resend: Default::default(),
         work_accepted: false,
         prompt_settled: None,
         finalize_generation: 0,

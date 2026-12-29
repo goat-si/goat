@@ -1,13 +1,23 @@
-//! What the gate writes to the owner's remote-calls.jsonl, and how many refusals it records there.
+//! Audit log entries, refusal rate-limiting, and MCP surface error mapping for [HumanApprovalGate].
 
-use goat2_contracts::human_approval::{ActionOffer, ApprovalRequester, LEASE_ACTION};
+use goat2_contracts::human_approval::{
+    ActionApproval, ActionOffer, ApprovalRequester, HumanApprovalDecision, LEASE_ACTION,
+};
 use goat2_host_kit::remote_audit::{
     RemoteAuditInput, RemoteAuditLogger, RemoteAuditOutcome, RemoteAuditSurface,
 };
+use goat2_host_ports::human_approval::HumanApprovalError as Refusal;
+use serde_json::json;
 
-use super::{
-    Approved, HumanApprovalGate, MAX_RECORDED_REFUSALS, Refusal, STRANGER_REFUSAL_INTERVAL_MS,
-};
+use crate::api::{ErrorCode, SurfaceError, SurfaceResult};
+
+use super::{Approved, HumanApprovalGate};
+
+/// Refusals recorded for one offer or lease, so repeated bad answers cannot push older records out of the log.
+pub(super) const MAX_RECORDED_REFUSALS: u8 = 8;
+/// Refusals of a caller the offer or lease was not made for, or of something this gate did not make, share one record
+/// per minute.
+pub(super) const STRANGER_REFUSAL_INTERVAL_MS: i64 = 60 * 1000;
 
 /// One line of the audit log. It has no place for arguments, displayed text or the agent's reason.
 pub(super) struct Entry<'a> {
@@ -87,6 +97,28 @@ impl<'a> Entry<'a> {
 }
 
 impl HumanApprovalGate {
+    pub(super) fn record_answer(
+        &self,
+        offer: &ActionOffer,
+        approval: &ActionApproval,
+    ) -> Result<(), Refusal> {
+        let approved = approval.decision == HumanApprovalDecision::Approve;
+        Entry {
+            event: if approved { "approve" } else { "reject" },
+            action: &offer.action,
+            reference: &offer.offer_id,
+            caller: format!("key:{}", approval.approver_key_id),
+            role: approval.uv_method.as_str(),
+            thread_id: Some(offer.requester.thread_id.as_str()),
+        }
+        .write(&self.audit, RemoteAuditOutcome::Ok, None)?;
+        if approved {
+            Ok(())
+        } else {
+            Err(Refusal::Rejected)
+        }
+    }
+
     pub(super) fn record_offer_refusal(
         &self,
         offer: &ActionOffer,
@@ -180,4 +212,17 @@ fn take_record(refusals: Option<&mut u8>) -> bool {
         }
         _ => false,
     }
+}
+
+/// The answer an agent gets for a refusal.
+pub fn human_approval_error_to_surface(refusal: Refusal) -> SurfaceResult {
+    let code = match refusal {
+        Refusal::Format(_) => ErrorCode::InvalidRequest,
+        Refusal::TooManyOpenOffers => ErrorCode::ResourceExhausted,
+        Refusal::AuditUnavailable => ErrorCode::Internal,
+        _ => ErrorCode::PermissionDenied,
+    };
+    SurfaceError::new(code, refusal.code(), refusal.to_string(), false)
+        .with_details(json!({ "code": refusal.code() }))
+        .into()
 }

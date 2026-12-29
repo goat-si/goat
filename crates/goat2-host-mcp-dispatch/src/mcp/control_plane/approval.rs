@@ -3,12 +3,12 @@
 //! [Approvals] is one per data folder. For a plan above R0 it signs an offer, opens the card in the asking thread and
 //! waits in a task of its own, so the click applies the plan also when the agent's call is gone. The click is an
 //! accepted request in the thread's log. Only a person can answer one: the machine's own app, or a phone its owner
-//! trusts ([goat2_host_ports::mcp::control_plane::is_control_approval]). Then the in-app key signs the answer, and
+//! trusts ([goat2_contracts::is_control_approval]). Then the in-app key signs the answer, and
 //! [HumanApprovalGate] checks binding, expiry and single use before anything is sent.
 //!
 //! The run fence is held only while this checks that the asking run is live. No step and no remote call waits under it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -28,7 +28,7 @@ use goat2_host_mcp::human_approval_lease::{
 };
 use goat2_host_ports::human_approval::{
     ActionDescription, ActionRequest, ApprovalPolicy, ApproverKey, ApproverKeys,
-    HumanApprovalError, SystemApprovalClock,
+    HumanApprovalError, LOCAL_APP_DEVICE, SystemApprovalClock,
 };
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -71,7 +71,7 @@ impl InAppKey {
         let entry = ApproverKey {
             public_key: signer.public_key(),
             uv_method: Some(UvMethod::InAppConfirmation),
-            device_id: "in_app".to_owned(),
+            device_id: LOCAL_APP_DEVICE.to_owned(),
             enrollment: 0,
         };
         Self { signer, entry }
@@ -108,12 +108,15 @@ enum Progress {
     Preparing,
     /// The card is open.
     Waiting(Box<Handoff>),
+    /// The person approved, and the plan is being sent.
+    Running,
     /// The receipt is saved, or nothing ran.
     Done(Result<(), SurfaceError>),
 }
 
 struct Flight {
     plan_hash: String,
+    asked_hash: String,
     progress: watch::Receiver<Progress>,
 }
 
@@ -123,6 +126,8 @@ pub(super) struct Approvals {
     described: Arc<Described>,
     /// Plans that are being asked about or sent, by run id. A repeated call joins the one that is there.
     flights: Mutex<HashMap<String, Flight>>,
+    /// Runs whose steps are being sent. Until they end, their receipts say that the outcome is unknown.
+    running: Mutex<HashSet<String>>,
     kept: Mutex<BTreeMap<(String, String), Kept>>,
     /// One Undo at a time.
     pub undo: tokio::sync::Mutex<()>,
@@ -147,6 +152,7 @@ pub(super) fn service(host: &Host) -> Arc<Approvals> {
             person,
             described,
             flights: Mutex::default(),
+            running: Mutex::default(),
             kept: Mutex::default(),
             undo: tokio::sync::Mutex::default(),
         })
@@ -265,7 +271,32 @@ struct Lease {
     terms: LeaseTerms,
 }
 
+/// Marks a run as being sent for as long as it lives.
+pub(super) struct Running<'a> {
+    approvals: &'a Approvals,
+    run_id: String,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        lock(&self.approvals.running).remove(&self.run_id);
+    }
+}
+
 impl Approvals {
+    pub fn mark_running(&self, run_id: &str) -> Running<'_> {
+        lock(&self.running).insert(run_id.to_owned());
+        Running {
+            approvals: self,
+            run_id: run_id.to_owned(),
+        }
+    }
+
+    /// Whether the steps of this run are being sent now, so its receipt is not the last word.
+    pub fn is_running(&self, run_id: &str) -> bool {
+        lock(&self.running).contains(run_id)
+    }
+
     pub fn keep(&self, run_id: &str, step: &str, kept: Kept) {
         let mut all = lock(&self.kept);
         // As many as the receipts there can be, each with the most steps, is far more than anybody makes in one start.
@@ -305,6 +336,7 @@ impl Approvals {
             run_id.to_owned(),
             Flight {
                 plan_hash,
+                asked_hash: asked_hash.clone(),
                 progress: progress.clone(),
             },
         );
@@ -327,7 +359,12 @@ impl Approvals {
                 SurfaceResult::Error { error } => error,
                 _ => receipts_unavailable(),
             });
-            ask.progress.send_replace(Progress::Done(done));
+            let Ask {
+                landing, progress, ..
+            } = ask;
+            // First off the table: whoever sees the end then reads the receipt as final.
+            drop(landing);
+            progress.send_replace(Progress::Done(done));
         });
         Ok(progress)
     }
@@ -497,7 +534,10 @@ impl Ask {
         requester: &ApprovalRequester,
         look: &Look,
     ) -> Result<Option<(Vec<StartedExecution>, String)>, Refused> {
-        let Some(grants) = grants(&self.resolved) else {
+        // The lease names what the person allowed. A routine step beside it has its own rule, the settings.write approval
+        // of its machine, which nobody asked for here. So the person sees the whole plan.
+        let routine = (self.resolved.risks.iter()).any(|c| c.risk == ControlRiskClass::R0Routine);
+        let Some(grants) = grants(&self.resolved).filter(|_| !routine) else {
             return Ok(None);
         };
         let approvals = self.approvals();
@@ -617,6 +657,7 @@ impl Ask {
             Answer::Resolved(_) => return Err(ended()),
             Answer::Expired => return Err(refused(HumanApprovalError::OfferExpired)),
         };
+        self.progress.send_replace(Progress::Running);
         if decision == HumanApprovalDecision::Reject {
             // Uses the offer up and records the answer. It never starts anything.
             let _ = self.approve(&offer, plan, decision).await;
@@ -693,14 +734,7 @@ impl Ask {
                 let revoked = human_approval_error_to_surface(HumanApprovalError::LeaseRevoked);
                 return revoked.error().cloned();
             }
-            (!self.host.caller_live(&self.caller)).then(|| {
-                SurfaceError::new(
-                    ErrorCode::FailedPrecondition,
-                    "no_active_run",
-                    "the calling run has ended, so the rest of the plan did not run",
-                    false,
-                )
-            })
+            run_ended(&self.host, &self.caller)
         };
         let Finished {
             receipt,
@@ -756,8 +790,25 @@ fn ended() -> Refused {
     ))
 }
 
-/// Whether run_id already ran this plan. One that may have landed is never sent again.
-async fn already_ran(host: &Host, resolved: &Resolved, run_id: &str) -> Result<bool, Refused> {
+/// Why the rest of a plan does not run once the run that asked for it is over.
+pub(super) fn run_ended(host: &Host, caller: &Caller) -> Option<SurfaceError> {
+    (!host.caller_live(caller)).then(|| {
+        SurfaceError::new(
+            ErrorCode::FailedPrecondition,
+            "no_active_run",
+            "the calling run has ended, so the rest of the plan did not run",
+            false,
+        )
+    })
+}
+
+/// Whether run_id already ran this plan. One that may have landed is never sent again, and its id is never given to
+/// another plan.
+pub(super) async fn already_ran(
+    host: &Host,
+    resolved: &Resolved,
+    run_id: &str,
+) -> Result<bool, Refused> {
     let Some(receipt) = receipts::find(host, run_id).await? else {
         return Ok(false);
     };
@@ -765,6 +816,26 @@ async fn already_ran(host: &Host, resolved: &Resolved, run_id: &str) -> Result<b
         return Err(other_plan());
     }
     Ok(receipt.is_settled())
+}
+
+/// Waits for the flight of run_id when there is one for the same arguments. True means it ended and its receipt is there.
+/// A flight comes before any receipt: while it runs, the file already names it.
+pub(super) async fn join(
+    host: &Host,
+    caller: &Caller,
+    run_id: &str,
+    asked_hash: &str,
+) -> Result<bool, Refused> {
+    let progress = {
+        let approvals = service(host);
+        let flights = lock(&approvals.flights);
+        let flight = flights.get(run_id).filter(|f| f.asked_hash == asked_hash);
+        flight.map(|flight| flight.progress.clone())
+    };
+    match progress {
+        Some(progress) => follow(host, caller, progress).await.map(|()| true),
+        None => Ok(false),
+    }
 }
 
 /// Gets a plan above R0 decided and sent, once for each run id. Ok means its receipt is there.
@@ -775,21 +846,34 @@ pub(super) async fn ensure(
     asked_hash: String,
     run_id: &str,
 ) -> Result<(), Refused> {
-    if already_ran(host, resolved, run_id).await? {
-        return Ok(());
-    }
     let cell = crate::mcp::code_run::current_active_code_cell();
-    let in_cell = cell.is_some();
-    let mut progress = service(host).flight(host, caller, resolved, asked_hash, run_id, cell)?;
+    let progress = service(host).flight(host, caller, resolved, asked_hash, run_id, cell)?;
+    follow(host, caller, progress).await
+}
+
+async fn follow(
+    host: &Host,
+    caller: &Caller,
+    mut progress: watch::Receiver<Progress>,
+) -> Result<(), Refused> {
+    let in_cell = crate::mcp::code_run::current_active_code_cell().is_some();
     // The run's slot is lent to other threads while the person decides.
     let mut parked = None;
     loop {
         let now = progress.borrow_and_update().clone();
         match now {
             Progress::Done(done) => return done.map_err(|error| Box::new(error.into())),
-            // A cell ends here and goes on with the same call once the person answered.
-            Progress::Waiting(handoff) if in_cell => return Err(request::needs_human(*handoff)),
-            Progress::Waiting(_) if parked.is_none() => parked = host.park_caller(caller),
+            // A cell ends here and goes on with the same call once the person answered. That call may come before the
+            // answer was read here, and then it waits for the end like any other.
+            Progress::Waiting(handoff)
+                if in_cell && request::is_open(host, &caller.thread_id, &handoff.handoff_id) =>
+            {
+                return Err(request::needs_human(*handoff));
+            }
+            Progress::Waiting(_) if !in_cell && parked.is_none() => {
+                parked = host.park_caller(caller);
+            }
+            Progress::Running => parked = None,
             Progress::Waiting(_) | Progress::Preparing => {}
         }
         if progress.changed().await.is_err() {

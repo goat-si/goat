@@ -1,6 +1,7 @@
 package si.goat.mobile.core.rpc
 
 import si.goat.mobile.features.inbox.InboxQuestionAnswer
+import si.goat.mobile.core.transport.LiveSideChats
 import si.goat.mobile.features.threads.PendingUserInput
 import si.goat.mobile.features.threads.UserInputQuestion
 import si.goat.mobile.features.threads.detail.REQUEST_NOT_FOUND_REASON
@@ -57,6 +58,8 @@ internal class LiveGoatCoreClientActions(
     private val onAttachmentBoundToLogicalEnv: ((logicalEnvId: String, transportEnvId: String, rawThreadId: String, attachmentId: String) -> Unit)? = null,
     private val answerAttachmentError: () -> String = { "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread." },
 ) {
+    val sideChats = LiveSideChats(runtime)
+
     init {
         runtime.outboxSync.attachmentUploader = uploader
         runtime.outboxSync.onAttachmentBoundToLogicalEnv = onAttachmentBoundToLogicalEnv
@@ -387,6 +390,7 @@ internal class LiveGoatCoreClientActions(
                     obj.optString("threadId", "").ifBlank { obj.optJSONObject("thread")?.optString("id", "").orEmpty() }
                 }.getOrDefault("")
                 val envId = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }
+                if (createdId.isNotEmpty()) sideChats.opened(HostScopedThreadId(envId, scoped.threadId), createdId)
                 CoreActionResult.Accepted to createdId.takeIf { it.isNotEmpty() }?.let { HostScopedThreadId.format(envId, it) }
             }
         }

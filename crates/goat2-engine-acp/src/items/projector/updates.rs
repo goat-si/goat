@@ -207,6 +207,23 @@ impl TurnProjector {
         self.notice_preserving_segments(message, warning, out);
     }
 
+    /// The row for a stop reason with an [unfinished_stop_message]: an error for a content policy stop, a
+    /// warning for a limit.
+    pub fn unfinished_stop(&mut self, stop: &str, message: &str, out: &mut Vec<EngineEvent>) {
+        if !goat2_engine_api::is_policy_refusal(stop) {
+            return self.notice(message.to_owned(), true, out);
+        }
+        self.close_segments(out);
+        let failure = goat2_engine_api::policy_refusal_failure(message.to_owned());
+        let id = self.new_item_id("failure");
+        let body = TurnItemBody::Error {
+            failure,
+            retry: None,
+        };
+        let item = self.item(id, None, TurnItemStatus::Failed, None, None, body);
+        out.push(self.completed(item));
+    }
+
     /// In-turn information does not decide the phase of the still-open reply.
     pub(crate) fn notice_preserving_segments(
         &mut self,
@@ -828,6 +845,10 @@ pub fn unfinished_stop_message(stop_reason: &str) -> Option<&'static str> {
     match stop_reason {
         "refusal" => Some(
             "The agent refused this request. The agent's next turn won't include this message or its reply.",
+        ),
+        // Agents hand on their provider's own word for the same thing.
+        reason if goat2_engine_api::is_policy_refusal(reason) => Some(
+            "The agent stopped: the provider's content policy refused this request. Rephrase it or choose another model.",
         ),
         "max_tokens" => Some("The agent stopped because its reply reached the output token limit."),
         "max_turn_requests" => {

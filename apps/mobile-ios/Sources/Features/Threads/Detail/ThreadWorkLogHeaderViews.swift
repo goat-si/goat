@@ -717,7 +717,7 @@ struct ThreadWorkGroupDetailList<Content: View>: View {
         .onScrollGeometryChange(for: ThreadWorkGroupScrollSnapshot.self) { @Sendable geometry in
             let offset = geometry.contentOffset.y
             return ThreadWorkGroupScrollSnapshot(
-                roundedOffset: Int(offset.rounded()),
+                roundedOffset: Int(saturating: offset.rounded()),
                 fade: ThreadWorkGroupEdgeFade.from(
                     offset: offset,
                     contentHeight: geometry.contentSize.height,

@@ -970,6 +970,7 @@ impl Providers {
 
 mod retired;
 
+pub mod aside_config;
 pub mod policy;
 pub use policy::{
     ERR_MODEL_PROVIDER_NOT_ALLOWED, ModelProviderPolicy, ModelProviderPolicyViolation,

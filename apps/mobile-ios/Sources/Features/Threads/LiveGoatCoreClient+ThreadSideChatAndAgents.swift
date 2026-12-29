@@ -20,7 +20,10 @@ extension LiveGoatCoreClient {
     public func startSideChat(threadID: String, prompt: String) async throws -> ThreadSummary {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         let envID = target.transportEnvironmentID
-        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        // The side chat lives beside its main thread, on the machine that owns both.
+        let rawThreadID = target.wireThreadID
+        let parentID = target.cacheScopedID
+        let ownerID = HostScopedThreadID.environmentID(from: parentID) ?? target.logicalEnvironmentID
         var payload: [String: Any] = ["threadId": target.wireThreadID]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -39,11 +42,12 @@ extension LiveGoatCoreClient {
             ?? ((sideChatObj["thread"] as? [String: Any])?["threadId"] as? String)
             ?? (root["threadId"] as? String)
             ?? UUID().uuidString
-        let scopedID = HostScopedThreadID.format(environmentID: envID, threadID: childRawID)
-        if let existing = frames.liveThreads(environmentID: envID).first(where: { $0.id == scopedID }) {
+        let scopedID = HostScopedThreadID.format(environmentID: ownerID, threadID: childRawID)
+        if let existing = frames.liveThreads().first(where: { $0.id == scopedID }) {
+            lastSideChats.opened(existing, of: parentID)
             return existing
         }
-        let machineName = lock.withLock { pairedMachines[envID]?.displayName } ?? frames.hostLabel(for: envID) ?? envID
+        let machineName = target.remoteMachineName ?? lock.withLock { pairedMachines[envID]?.displayName } ?? frames.hostLabel(for: envID) ?? envID
         let parentMeta = frames.threadCardMetadata(
             environmentID: envID,
             rawThreadID: rawThreadID,
@@ -52,7 +56,7 @@ extension LiveGoatCoreClient {
         let projectTitle = parentMeta?.projectID.flatMap { pid in
             frames.catalog.liveProjects(environmentID: envID).first(where: { $0.id == pid })?.title
         } ?? ""
-        return ThreadSummary(
+        let started = ThreadSummary(
             id: scopedID,
             title: (sideChatObj["title"] as? String) ?? (root["title"] as? String) ?? (trimmedPrompt.isEmpty ? GoatL10n.sourceText("Side chat") : String(trimmedPrompt.prefix(60))),
             projectName: projectTitle,
@@ -62,11 +66,13 @@ extension LiveGoatCoreClient {
             unreadCount: 0,
             isPinned: false,
             isArchived: false,
-            machineID: envID,
+            machineID: ownerID,
             projectID: parentMeta?.projectID ?? "",
             updatedAt: Date(),
             sideChatOfThreadID: rawThreadID
         )
+        lastSideChats.opened(started, of: parentID)
+        return started
     }
 
     // MARK: - Kept Item Output (`get_turn_item`)

@@ -1,5 +1,5 @@
 //! Which idle build output goes now, from numbers alone: past its time, over the size budget, or
-//! while the disk is low; oldest first, and never within [MIN_IDLE].
+//! while the disk is low; oldest first, and never within its floor ([MIN_IDLE] or longer).
 
 use std::time::Duration;
 
@@ -8,6 +8,8 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 pub const MIN_IDLE: Duration = HOUR.saturating_mul(2);
 /// Output of a tool whose running builds cannot be seen never goes sooner.
 pub const MIN_IDLE_UNSEEN: Duration = HOUR.saturating_mul(24);
+/// Nor output of a release build, which takes long to make again.
+pub const MIN_IDLE_RELEASE: Duration = HOUR.saturating_mul(72);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
@@ -21,8 +23,8 @@ pub struct Item {
     pub idle: Duration,
     /// None: not measured. It counts nothing towards the budget.
     pub bytes: Option<u64>,
-    /// The tool's locks tell whether a build runs.
-    pub seen: bool,
+    /// It never goes sooner than this, whatever the sizes.
+    pub floor: Duration,
     /// The volume it is on is low.
     pub disk_low: bool,
 }
@@ -63,10 +65,6 @@ impl Planner {
         }
     }
 
-    fn floor(item: &Item) -> Duration {
-        if item.seen { MIN_IDLE } else { MIN_IDLE_UNSEEN }
-    }
-
     /// The item handed out last stayed: from here on only what is over the whole limit goes, not
     /// what is over four fifths of it.
     pub fn refused(&mut self) {
@@ -82,11 +80,11 @@ impl Planner {
             .enumerate()
             .filter_map(|(at, item)| item.map(|item| (at, item)))
             // Output that may not go yet counts nothing towards the limit either.
-            .filter(|(_, item)| item.idle >= Self::floor(item))
+            .filter(|(_, item)| item.idle >= item.floor)
             .collect();
         waiting.sort_by(|(a, x), (b, y)| y.idle.cmp(&x.idle).then(a.cmp(b)));
         let after = self.policy.after;
-        let is_old = |item: &Item| item.idle >= after.max(Self::floor(item));
+        let is_old = |item: &Item| item.idle >= after.max(item.floor);
         if let Some(budget) = self.policy.budget {
             let held = waiting
                 .iter()

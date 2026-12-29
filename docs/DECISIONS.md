@@ -297,11 +297,14 @@ Newest at the bottom.
   target machine signs the offer, the person answers with one click in GOAT, and the target verifies both. A request whose
   origin is unknown counts as an agent's. `control.run` is that path. Everywhere else the refusals of 2026-12-09
   (`setting_person_only_enable` among them) stay in force.
-- **One click in GOAT approves a change to GOAT; biometrics are retired for good** (owner, 2026-12-29; devlog
+- **Biometric hardware key-store binding (`biometry_current_set`) is permanently retired** (owner, 2026-12-29).
+  Face ID / Touch ID biometric key-store binding is NOT required for phone remote approvals (R2–R4). Explicit in-app
+  confirmation on the unlocked paired device (`UvMethod::InAppConfirmation`) is sufficient user presence.
+- **One click in GOAT approves a change to GOAT** (owner, 2026-12-29; devlog
   [2026-12-29-ucp-p1-live-approval-wireup](design/devlog/2026-12-29-ucp-p1-live-approval-wireup.md)). `in_app_confirmation`
-  is the only user presence of `human_approval/1`: a click in the app of the machine itself, or on a paired phone its owner
-  trusts. Face ID, fingerprints and a system password are never asked for. `biometry_current_set` and
-  `android_auth_per_use` are deleted. Typed words and other machines do not answer such a card.
+  is the user presence of `human_approval/1`: a click in the app of the machine itself, or on a paired phone its owner
+  trusts. Face ID, fingerprints and a system password are never asked for. Typed words, a messenger's buttons and other
+  machines do not answer such a card.
   - A person may allow a change for one hour in the same run. That covers R1 with any value and R2 as exactly the change
     shown. It never covers R3, a change that widens access, `remoteLiveAccess` or `computerUseEnabled`.
   - R4 trust actions are in no plan and in no lease. The Vault fence is in no plan either: GOAT takes it only from the

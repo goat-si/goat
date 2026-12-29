@@ -376,7 +376,8 @@ internal struct BotAvatarRetryGovernor: Equatable, Sendable {
         if let lastAttemptAt {
             let elapsed = now.timeIntervalSince(lastAttemptAt)
             if elapsed < cooldown {
-                return .scheduleAfter(max(0.05, cooldown - elapsed))
+                // Never longer than the whole wait: a clock that was set back would ask for hours.
+                return .scheduleAfter(min(cooldown, max(0.05, cooldown - elapsed)))
             }
         }
         retryCount += 1
@@ -538,7 +539,7 @@ public struct BotFaceAvatarView: View {
                     let keyForTask = imageCacheKey
                     trailingRetryTask = Task { @MainActor in
                         defer { trailingRetryTask = nil }
-                        try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+                        try? await Task.sleep(for: .seconds(delaySeconds))
                         guard !Task.isCancelled,
                               !isLoadingImage,
                               loadedKey != keyForTask,

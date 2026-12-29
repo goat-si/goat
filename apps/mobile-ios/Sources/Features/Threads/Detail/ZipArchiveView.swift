@@ -35,6 +35,8 @@ struct ZipArchiveError: LocalizedError, Equatable {
     static let zip64 = ZipArchiveError("Unsupported ZIP64 directory.")
     static let tooManyEntries = ZipArchiveError("This archive contains more than 2,048 entries.")
     static let expands = ZipArchiveError("The expanded archive exceeds the preview size or compression ratio limit.")
+    static let damagedEntry = ZipArchiveError("This file is damaged inside the ZIP.")
+    static let unknownMethod = ZipArchiveError("This file uses a compression method that cannot be opened here.")
     static let collision = ZipArchiveError("Archive contains duplicate or colliding entry paths.")
 }
 
@@ -45,9 +47,9 @@ struct ZipArchiveEntry: Identifiable, Sendable, Equatable {
     let sizeBytes: Int
     let compressedBytes: Int
     let isEncrypted: Bool
-    fileprivate let method: Int
-    fileprivate let crc: UInt32
-    fileprivate let headerOffset: Int
+    let method: Int
+    let crc: UInt32
+    let headerOffset: Int
 
     var id: String { path }
     var mimeType: String { DraftAttachmentMediaMIME.resolvedMimeType(rawMimeType: "", fileName: name) }
@@ -173,22 +175,24 @@ struct ZipArchive: Sendable {
 
     /// Expands one entry into memory. The output never grows past the size the checked directory declared.
     func contents(of entry: ZipArchiveEntry) throws -> Data {
+        let packed = try packedBytes(of: entry)
+        let output: Data
+        switch entry.method {
+        case 0: output = Data(packed)
+        case 8: output = try Self.inflate(packed, size: entry.sizeBytes)
+        default: throw ZipArchiveError.unknownMethod
+        }
+        guard output.count == entry.sizeBytes, Self.crc32(output) == entry.crc else { throw ZipArchiveError.damagedEntry }
+        return output
+    }
+
+    func packedBytes(of entry: ZipArchiveEntry) throws -> Data {
         guard !entry.isEncrypted else { throw ZipArchiveError("This file is password protected.") }
         let header = entry.headerOffset
         guard header >= 0, header + 30 <= data.count, Self.u32(data, header) == 0x0403_4b50 else { throw ZipArchiveError.damaged }
         let start = header + 30 + Self.u16(data, header + 26) + Self.u16(data, header + 28)
         guard start <= data.count, entry.compressedBytes <= data.count - start else { throw ZipArchiveError.damaged }
-        let packed = data[start..<(start + entry.compressedBytes)]
-        let output: Data
-        switch entry.method {
-        case 0: output = Data(packed)
-        case 8: output = try Self.inflate(packed, size: entry.sizeBytes)
-        default: throw ZipArchiveError("This file uses a compression method that cannot be opened here.")
-        }
-        guard output.count == entry.sizeBytes, Self.crc32(output) == entry.crc else {
-            throw ZipArchiveError("This file is damaged inside the ZIP.")
-        }
-        return output
+        return data[start..<(start + entry.compressedBytes)]
     }
 
     private static func inflate(_ packed: Data, size: Int) throws -> Data {
@@ -201,7 +205,7 @@ struct ZipArchive: Sendable {
                 return compression_decode_buffer(to, size + 1, from, source.count, nil, COMPRESSION_ZLIB)
             }
         }
-        guard written == size else { throw ZipArchiveError("This file is damaged inside the ZIP.") }
+        guard written == size else { throw ZipArchiveError.damagedEntry }
         return output.prefix(size)
     }
 
@@ -209,10 +213,11 @@ struct ZipArchive: Sendable {
         (0..<8).reduce(UInt32(index)) { value, _ in value & 1 == 1 ? 0xedb8_8320 ^ (value >> 1) : value >> 1 }
     }
 
-    static func crc32(_ data: Data) -> UInt32 {
+    /// `previous` is the checksum of the bytes before these.
+    static func crc32(_ data: Data, after previous: UInt32 = 0) -> UInt32 {
         let table = crcTable
         return ~data.withUnsafeBytes { bytes in
-            bytes.reduce(UInt32.max) { table[Int(($0 ^ UInt32($1)) & 0xff)] ^ ($0 >> 8) }
+            bytes.reduce(~previous) { table[Int(($0 ^ UInt32($1)) & 0xff)] ^ ($0 >> 8) }
         }
     }
 }
@@ -433,8 +438,7 @@ struct ZipArchiveView: View {
     private func save() {
         Task { @MainActor in
             do {
-                let data = try await source.read(), name = name
-                savedFile = try await Task.detached { try SentAttachmentFile(data: data, name: name) }.value
+                savedFile = try await source.staged(name: name)
             } catch {
                 alert = UserVisibleAlert(title: AttachmentViewerL10n.pick("Could not save file", "파일을 저장할 수 없음"), message: error.localizedDescription)
             }
@@ -564,7 +568,7 @@ struct ZipArchiveView: View {
                 AttachmentDocumentViewer(
                     name: entry.name, mimeType: entry.mimeType,
                     subtitle: "\(folder) · \(AttachmentViewerL10n.size(entry.sizeBytes))",
-                    source: .deferred { try archive.contents(of: entry) }, sizeBytes: entry.sizeBytes,
+                    source: .zipEntry(archive, entry), sizeBytes: entry.sizeBytes,
                     previewByteLimit: ZipArchiveLimits.entryPreviewBytes,
                     actions: AttachmentDocumentActions(addToChat: actions.addToChat)
                 )

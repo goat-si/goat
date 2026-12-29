@@ -281,7 +281,7 @@ final class LiveProviderAccountsStore: @unchecked Sendable {
             let environment = SettingsProviderEnvironment(id: environmentID, label: label,
                 canManageProviders: canManageOnPhone, canMutateProviderInstance: canManageOnPhone && hostAllowsProviderInstances,
                 canRefreshProviders: true, canRemoveAuthMethod: false, supportsProviderInstancePreconditions: false,
-                providerInstances: Dictionary(uniqueKeysWithValues: frame.providers.map { ($0.instanceId, $0.instance) }),
+                providerInstances: Dictionary(frame.providers.map { ($0.instanceId, $0.instance) }, uniquingKeysWith: { _, latest in latest }),
                 providers: zip(frame.providers, accentAccounts).map { entry, account in
                     entry.account(canManageOnPhone: canManageOnPhone, accent: colors[entry.instanceId], hostAccent: account.hostAccent,
                                   configuredKeys: (listed[entry.instanceId]?["config"] as? [String]) ?? [])

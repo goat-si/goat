@@ -2,10 +2,12 @@
 
 pub mod catalog;
 pub mod cli;
+mod cli_discovery;
 mod cli_stderr;
 mod commands;
 pub mod config;
 pub mod errors;
+pub mod ext;
 mod jsonc;
 mod local_media;
 pub mod local_models;

@@ -30,6 +30,7 @@ mod keyring_macos;
 #[cfg(windows)]
 mod keyring_windows;
 mod keyring_wrapped;
+pub mod mcp_env_ref;
 pub mod mcp_oauth_sealed;
 pub mod mcp_oauth_store;
 /// Plaintext to sealed records, and one master key to the next.

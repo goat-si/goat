@@ -19,7 +19,7 @@ extension ThreadListPartition {
     /// The order of Settled. The rule is in the core, which the web's own cases check.
     static func ordered(_ threads: [ThreadSummary], by sort: ThreadListSort) -> [ThreadSummary] {
         guard threads.count > 1 else { return threads }
-        func ms(_ date: Date?) -> Int64? { date.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) } }
+        func ms(_ date: Date?) -> Int64? { date.map { Int64(saturating: ($0.timeIntervalSince1970 * 1000).rounded()) } }
         let places = orderThreads(
             threads: threads.map {
                 FfiOrderedThread(id: HostScopedThreadID.rawThreadID(from: $0.id), createdMs: ms($0.createdAt), updatedMs: ms($0.cardUpdatedAt ?? $0.updatedAt))

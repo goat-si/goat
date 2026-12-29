@@ -87,6 +87,19 @@ pub(super) fn private_value(settings: &HostSettings, key: &str) -> Option<Value>
     if let Some(value) = json!(settings).get(key) {
         return Some(value.clone());
     }
+    // Left out at a default that is not empty.
+    match key {
+        "artifactStorageLimitGiB" => return Some(json!(settings.artifact_storage_limit_gib)),
+        "projectServerIdleMinutes" => return Some(json!(settings.project_server_idle_minutes)),
+        "projectServerMaxPerProject" => {
+            return Some(json!(settings.project_server_max_per_project));
+        }
+        "projectServerMaxGlobal" => return Some(json!(settings.project_server_max_global)),
+        "projectServerMemoryCapMiB" => {
+            return Some(json!(settings.project_server_memory_cap_mib));
+        }
+        _ => {}
+    }
     let empty = [json!(null), json!(true), json!(false), json!([]), json!({})];
     empty.into_iter().find(|value| {
         serde_json::from_value::<HostSettings>(json!({ key: value }))
@@ -220,5 +233,24 @@ pub(super) fn review(host: &Host, resolved: &Resolved, look: &Look) -> ControlPl
         steps: steps.collect(),
         plan: resolved.plan.clone(),
         skipped: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goat2_contracts::{CONTROL_REGISTRY, ControlWrite};
+
+    /// An approval and an Undo compare this value, so a setting without one could change unseen.
+    #[test]
+    fn every_setting_of_a_plan_has_a_value_to_compare_at_its_default() {
+        let settings = HostSettings::default();
+        let missing: Vec<&str> = (CONTROL_REGISTRY.iter())
+            .filter(|control| control.write == ControlWrite::UpdateSettings)
+            .map(|control| control.id)
+            .filter(|key| private_value(&settings, key).is_none())
+            .collect();
+        // Nobody has decided these yet. There is no value to go back to, and the first one is seen as a change.
+        assert_eq!(missing, ["worktreeCleanup", "lanConnections", "directMode"]);
     }
 }

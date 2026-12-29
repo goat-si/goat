@@ -609,3 +609,165 @@ async fn a_plan_never_touches_the_vault_fence() {
     assert_eq!(host.settings_store().get(), before);
     host.shutdown().await;
 }
+
+/// Slack resolves a card straight in the thread, with the name of who clicked. That click is not made in GOAT.
+#[tokio::test]
+async fn a_messenger_button_never_approves_a_plan() {
+    use crate::core::actor::{Msg, Resolution};
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let steps = [set("a", "goatBotAlerts", json!("off"))];
+    let before = host.settings_store().get();
+    let (task, id) = asks(&host, &caller, run_args(&steps, "slack"), 1).await;
+    for outcome in [RequestOutcome::Accept, RequestOutcome::AcceptForSession] {
+        let resolution = Resolution {
+            request_id: id.as_str().into(),
+            outcome,
+            option_id: None,
+            text: None,
+            answers: None,
+            answered_by: Some("Slack user <@U1>".into()),
+        };
+        let answer =
+            crate::core::commands::ask(&host, &caller.thread_id, |tx| Msg::Resolve(resolution, tx));
+        assert!(answer.await.is_err());
+    }
+    assert!(!task.is_finished());
+    assert_eq!(host.settings_store().get(), before);
+    click(&host, &caller, &id, RequestOutcome::Accept).await;
+    ok_val(answered(task).await);
+    host.shutdown().await;
+}
+
+/// Stop takes the command lock and then the thread's, so a step that waits for the command lock may not hold the other.
+#[tokio::test]
+async fn a_run_that_waits_for_a_command_holds_no_lock_of_its_thread_and_has_no_outcome_yet() {
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let args = run_args(&[set("a", "promptSuggestions", json!(false))], "slow");
+    let held = host.command_lock().lock("test").await;
+    let task = {
+        let (host, caller, args) = (host.clone(), caller.clone(), args.clone());
+        tokio::spawn(async move { run(&host, &caller, args).await })
+    };
+    let receipts = host.options().data_dir.join("control-runs.json");
+    let sending = async {
+        while !receipts.exists() {
+            // discipline-allow: test-fixed-sleep bounded poll (20 s below) until the step is being sent
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let limit = Duration::from_secs(20);
+    tokio::time::timeout(limit, sending).await.unwrap();
+    assert!(!task.is_finished());
+    let fence = host.fence_lock(&caller.thread_id);
+    assert!(fence.try_lock().is_ok(), "the step holds the thread");
+
+    let (_, reason, _) = err_parts(run(&host, &caller, args.clone()).await);
+    assert_eq!(reason, "still_running");
+    let page = host.mcp().control_approvals().await.unwrap();
+    assert!(page.receipts.is_empty(), "{page:?}");
+    let runs = ok_val(call(&host, &caller, "control.status", json!({})).await);
+    let run_id = runs["runs"][0]["runId"].as_str().unwrap().to_owned();
+    let undo = host.mcp().undo_control_run(run_id).await.unwrap_err();
+    assert_eq!(undo.reason, "still_running");
+
+    drop(held);
+    let out = ok_val(answered(task).await);
+    assert_eq!(out["state"], "applied", "{out}");
+    let again = ok_val(run(&host, &caller, args).await);
+    assert_eq!(again, out);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn every_call_of_one_run_gets_its_final_receipt() {
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    for n in 0..8_u32 {
+        let steps = [
+            set("a", "projectServerIdleMinutes", json!(40 + n)),
+            set("b", "promptSuggestions", json!(n % 2 == 1)),
+        ];
+        let args = run_args(&steps, &format!("many{n}"));
+        let (first, id) = asks(&host, &caller, args.clone(), n as usize + 1).await;
+        let more = |args: Value| {
+            let (host, caller) = (host.clone(), caller.clone());
+            tokio::spawn(async move { run(&host, &caller, args).await })
+        };
+        let second = more(args.clone());
+        click(&host, &caller, &id, RequestOutcome::Accept).await;
+        let third = more(args.clone());
+        let out = ok_val(answered(first).await);
+        assert_eq!(out["state"], "applied", "{out}");
+        assert_eq!(ok_val(answered(second).await), out);
+        assert_eq!(ok_val(answered(third).await), out);
+    }
+    assert_eq!(opened_grant_requests(&host, &caller.thread_id).len(), 8);
+    host.shutdown().await;
+}
+
+/// The lease is for the change the person allowed. A routine step beside it is not part of it.
+#[tokio::test]
+async fn a_lease_does_not_carry_a_routine_step_along() {
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
+    let idle = |minutes: u32| set("a", "projectServerIdleMinutes", json!(minutes));
+    let (task, id) = asks(&host, &caller, run_args(&[idle(11)], "one"), 1).await;
+    click(&host, &caller, &id, RequestOutcome::AcceptForSession).await;
+    ok_val(answered(task).await);
+    ok_val(run(&host, &caller, run_args(&[idle(12)], "two")).await);
+    let mixed = [idle(13), set("b", "promptSuggestions", json!(false))];
+    let (task, id) = asks(&host, &caller, run_args(&mixed, "three"), 2).await;
+    assert!(host.settings_store().get().prompt_suggestions);
+    click(&host, &caller, &id, RequestOutcome::Decline).await;
+    answered(task).await;
+    assert_eq!(host.settings_store().get().project_server_idle_minutes, 12);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_id_of_an_approved_run_is_never_given_to_another_plan() {
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let approved = [set("a", "goatBotAlerts", json!("off"))];
+    let (task, id) = asks(&host, &caller, run_args(&approved, "same"), 1).await;
+    click(&host, &caller, &id, RequestOutcome::Accept).await;
+    let out = ok_val(answered(task).await);
+    let routine = [set("a", "promptSuggestions", json!(false))];
+    let (_, reason, _) = err_parts(run(&host, &caller, run_args(&routine, "same")).await);
+    assert_eq!(reason, "idempotency_mismatch");
+    assert!(host.settings_store().get().prompt_suggestions);
+    let page = host.mcp().control_approvals().await.unwrap();
+    assert_eq!(page.receipts.len(), 1);
+    assert_eq!(page.receipts[0].receipt_id, out["receiptId"]);
+    assert_eq!(page.receipts[0].undo, Some(ControlUndoState::Available));
+    host.shutdown().await;
+}
+
+/// What a person's setting was before is kept in memory. Once that is gone, nobody guesses it.
+#[tokio::test]
+async fn an_undo_needs_the_value_that_was_there_before() {
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    // From a default that the settings file leaves out.
+    let steps = [
+        set("a", "projectServerIdleMinutes", json!(45)),
+        set("b", "finalConfirm", json!(true)),
+    ];
+    let (task, id) = asks(&host, &caller, run_args(&steps, "kept"), 1).await;
+    click(&host, &caller, &id, RequestOutcome::Accept).await;
+    let receipt = ok_val(answered(task).await)["receiptId"].clone();
+    let receipt = receipt.as_str().unwrap();
+
+    // Another start knows the receipt and not the values. Here the receipt gets an id nothing was kept for.
+    let file = host.options().data_dir.join("control-runs.json");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, saved.replace(receipt, "ctl_restarted")).unwrap();
+    let page = host.mcp().control_approvals().await.unwrap();
+    assert_eq!(page.receipts[0].undo, None);
+    let refused = host.mcp().undo_control_run("ctl_restarted".into()).await;
+    assert_eq!(refused.unwrap_err().reason, "nothing_to_undo");
+    assert!(host.settings_store().get().final_confirm);
+
+    std::fs::write(&file, saved).unwrap();
+    host.mcp().undo_control_run(receipt.into()).await.unwrap();
+    let now = host.settings_store().get();
+    assert_eq!(now.project_server_idle_minutes, 30);
+    assert!(!now.final_confirm);
+    host.shutdown().await;
+}

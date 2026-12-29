@@ -522,7 +522,7 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.rpcFailure(message: "Invalid briefing item key.")
         }
         let untilDate = Self.snoozeUntilDate(duration: duration, now: Date())
-        let untilMs = Int64((untilDate.timeIntervalSince1970 * 1000.0).rounded())
+        let untilMs = Int64(saturating: (untilDate.timeIntervalSince1970 * 1000.0).rounded())
         _ = try await callProactiveRPC(
             environmentID: envID,
             action: [

@@ -2,9 +2,15 @@
 //! answers. The types that travel are goat2-contracts human_approval.
 
 use goat2_contracts::human_approval::{
-    ApprovalDisplayField, ApprovalFormatError, ApprovalRequester, ApprovalRiskClass, UvMethod,
+    ApprovalDisplayField, ApprovalFormatError, ApprovalRequester, ApprovalRiskClass,
+    MAX_APPROVAL_ID_CHARS, UvMethod, check_identifier,
 };
 use serde_json::Value;
+
+/// The device id of the key for a person's click in the app of the machine that made the offer. The host makes that key
+/// itself, keeps it in memory and signs only after it read the click in the thread's log (goat2-host-mcp-dispatch
+/// mcp/control_plane/approval.rs). No enrolment may use this id.
+pub const LOCAL_APP_DEVICE: &str = "local_app";
 
 /// One enrolled approval key. Two reads are the same enrolment only when every field is equal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,10 +19,18 @@ pub struct ApproverKey {
     /// How the key store releases this key, as recorded when it was enrolled. None when that was never proven, and such
     /// a key approves nothing. The method a device claims in its answer never fills this in.
     pub uv_method: Option<UvMethod>,
-    /// Node id or phone id of the device that holds the key.
+    /// Node id or phone id of the device that holds the key, or [LOCAL_APP_DEVICE]. Must be a non-empty valid identifier.
     pub device_id: String,
     /// Changes when the device is paired again.
     pub enrollment: u64,
+}
+
+impl ApproverKey {
+    /// True only when `device_id` is a non-empty, trimmed, control-free approval identifier.
+    pub fn has_valid_device_id(&self) -> bool {
+        !self.device_id.trim().is_empty()
+            && check_identifier("deviceId", &self.device_id, MAX_APPROVAL_ID_CHARS).is_ok()
+    }
 }
 
 /// The people's devices that may approve on this machine. Lists owner devices only, and drops a device as soon as it is

@@ -60,15 +60,14 @@ pub fn card_message(request: &RequestOpened, text: &str, buttons: &[Value]) -> (
             { "type": "actions", "block_id": "goat_request", "elements": buttons },
         ])
     };
-    let lead = if request.kind == RequestKind::Approval {
-        "Approval needed:"
-    } else if is_goat_only_fallback_kind(&request.kind)
-        || (request.kind == RequestKind::Question && buttons.is_empty())
-    {
-        "Needs you in GOAT:"
-    } else {
-        "Question:"
-    };
+    let lead =
+        if is_goat_only(request) || (request.kind == RequestKind::Question && buttons.is_empty()) {
+            "Needs you in GOAT:"
+        } else if request.kind == RequestKind::Approval {
+            "Approval needed:"
+        } else {
+            "Question:"
+        };
     let fallback = if request.kind == RequestKind::Secret {
         "Needs you in GOAT: Open GOAT to enter the requested secret securely.".to_owned()
     } else {
@@ -221,13 +220,13 @@ pub fn question_fallback_text(
     format!("*Needs you in GOAT*\n{body}\nOpen GOAT to answer and continue.")
 }
 
-/// Whether a request kind is posted to Slack as a safe button-less "Needs you in GOAT" notice
-/// rather than interactive Slack buttons (secrets/credentials/handoffs/sign-ins must stay in GOAT).
-pub fn is_goat_only_fallback_kind(kind: &RequestKind) -> bool {
+/// Whether a request is posted to Slack as a safe button-less "Needs you in GOAT" notice
+/// rather than interactive Slack buttons (secrets/credentials/handoffs/sign-ins and changes to GOAT itself must stay in GOAT).
+pub fn is_goat_only(request: &RequestOpened) -> bool {
     matches!(
-        kind,
+        request.kind,
         RequestKind::Secret | RequestKind::Handoff | RequestKind::Signin | RequestKind::Resend
-    )
+    ) || goat2_contracts::is_control_approval(&request.request_id)
 }
 
 /// Whether the approval request allows a session-scoped grant (`AcceptForSession`). Fails closed
@@ -268,6 +267,11 @@ pub fn card_of<I: Borrow<TurnItem>>(
     let summary = escape(request.summary.trim());
     let mut asked = None;
     let (text, buttons): (String, Vec<Option<Value>>) = match &request.kind {
+        // The click is the person's signature on a change to GOAT, so it is made in GOAT. The plan stays there too.
+        RequestKind::Approval if is_goat_only(request) => (
+            format!("*Needs you in GOAT*\n{summary}\nOpen GOAT to see the changes and to approve them."),
+            Vec::new(),
+        ),
         RequestKind::Approval => {
             let mut btns = vec![button(
                 ACTION_APPROVE,
@@ -372,10 +376,7 @@ pub fn card_of<I: Borrow<TurnItem>>(
         _ => return None,
     };
     let buttons: Vec<Value> = buttons.into_iter().flatten().take(MAX_BUTTONS).collect();
-    if buttons.is_empty()
-        && !is_goat_only_fallback_kind(&request.kind)
-        && request.kind != RequestKind::Question
-    {
+    if buttons.is_empty() && !is_goat_only(request) && request.kind != RequestKind::Question {
         return None;
     }
     Some((text, buttons, asked))
@@ -421,6 +422,9 @@ pub fn resolution_of(
     value: &Value,
     user: &str,
 ) -> Option<(ClickResolution, String)> {
+    if is_goat_only(request) {
+        return None;
+    }
     match &request.kind {
         RequestKind::Approval if action_id == ACTION_APPROVE => Some((
             resolution(request, RequestOutcome::Accept, user),
@@ -517,7 +521,7 @@ mod tests {
             ("signin", RequestKind::Signin),
             ("resend", RequestKind::Resend),
         ] {
-            assert!(is_goat_only_fallback_kind(&kind));
+            assert!(is_goat_only(&make_req(kind_str, "Sensitive")), "{kind:?}");
             assert!(
                 resolution_of(
                     &make_req(kind_str, "Sensitive"),
@@ -529,6 +533,21 @@ mod tests {
                 .is_none(),
                 "fallback kinds must never accept Slack approve clicks"
             );
+        }
+
+        // A change to GOAT itself is approved in GOAT: no button here, no plan here, and no click counts.
+        let mut control = make_req("approval", "Let this agent make 1 change to GOAT?");
+        control.request_id = goat2_contracts::RequestId::new("grant_control_1");
+        let (text, buttons, _) = card_of(&control, None, |_| None::<TurnItem>).unwrap();
+        assert!(
+            buttons.is_empty() && text.contains("Needs you in GOAT"),
+            "{text}"
+        );
+        assert!(!text.contains("ctx details"), "{text}");
+        let (_, fallback) = card_message(&control, &text, &buttons);
+        assert!(fallback.starts_with("Needs you in GOAT:"), "{fallback}");
+        for action in [ACTION_APPROVE, ACTION_APPROVE_SESSION, ACTION_DENY] {
+            assert!(resolution_of(&control, None, action, &json!({}), "U1").is_none());
         }
 
         let suppressed_item = TurnItem {

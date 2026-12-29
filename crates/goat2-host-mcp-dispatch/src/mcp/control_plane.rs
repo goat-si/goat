@@ -29,7 +29,6 @@ use goat2_host_ports::mcp::control_plane::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::sync::OwnedMutexGuard;
 
 use self::execute::{Finished, new_receipt, run_steps};
 use self::receipts::{Receipt, ReceiptStep, StepState};
@@ -181,14 +180,14 @@ fn run_id(caller: &Caller, request: &str) -> String {
     format!("ctl_{id}")
 }
 
-/// The receipt of an approved run that already ended, for the same arguments. It is looked up before the plan is
-/// resolved: a run that deleted a thread or an account left nothing its own names would still find.
+/// The receipt of a run that ended, for the same arguments. It is looked up before the plan is resolved: a run that
+/// deleted a thread or an account left nothing its own names would still find.
 async fn finished_run(
     host: &Host,
-    caller: &Caller,
+    run_id: &str,
     args: &ControlRunArgs,
 ) -> Result<Option<Receipt>, Refused> {
-    let receipt = receipts::find(host, &run_id(caller, &args.client_request_id)).await?;
+    let receipt = receipts::find(host, run_id).await?;
     let asked = args.plan.plan_hash_hex();
     Ok(receipt.filter(|receipt| {
         let expected = args.plan_hash.as_ref();
@@ -208,39 +207,52 @@ pub(crate) async fn precheck_run(
 ) -> Result<(), SurfaceResult> {
     let checked = async {
         let args: ControlRunArgs = decode(args.clone())?;
-        if finished_run(host, caller, &args).await?.is_some() {
+        let run_id = run_id(caller, &args.client_request_id);
+        let asked = args.plan.plan_hash_hex();
+        if approval::join(host, caller, &run_id, &asked).await? {
+            return Ok(());
+        }
+        if approval::service(host).is_running(&run_id) {
+            return Err(still_running());
+        }
+        if finished_run(host, &run_id, &args).await?.is_some() {
             return Ok(());
         }
         let resolved = Resolved::new(host, &args.plan)?;
         resolved.check_hash(args.plan_hash.as_deref())?;
         resolved.check_caller(caller)?;
         if resolved.needs_human() {
-            let run_id = run_id(caller, &args.client_request_id);
-            return approval::ensure(host, caller, &resolved, args.plan.plan_hash_hex(), &run_id)
-                .await;
+            return approval::ensure(host, caller, &resolved, asked, &run_id).await;
+        }
+        if approval::already_ran(host, &resolved, &run_id).await? {
+            return Ok(());
         }
         fleet::refuse_blocked(fleet::check(host, &resolved).await.as_ref())?;
-        authorize(host, caller, &resolved).await.map(drop)
+        authorize(host, caller, &resolved).await
     };
     Box::pin(checked).await.map_err(|refused| *refused)
 }
 
-/// Checks settings.write for every machine of the plan, one after the other: they share the lock of the calling thread.
-/// The last guard stays with the caller, so its run cannot end while the steps are sent.
-async fn authorize(
-    host: &Host,
-    caller: &Caller,
-    resolved: &Resolved,
-) -> Result<Option<OwnedMutexGuard<()>>, Refused> {
-    let mut guard = None;
+/// Checks settings.write for every machine of the plan, one after the other. The lock of the calling thread is let go
+/// after each check, because the steps that follow wait for commands and for other machines.
+async fn authorize(host: &Host, caller: &Caller, resolved: &Resolved) -> Result<(), Refused> {
     for machine in resolved.targets() {
-        drop(guard.take());
         let target = machine.map(remote_settings::gate_target);
-        let checked =
-            crate::control::gate::fence_and_authorize_write(host, caller, RUN, target.as_deref());
-        guard = Some(checked.await.map_err(Box::new)?);
+        crate::control::gate::fence_and_authorize_write(host, caller, RUN, target.as_deref())
+            .await
+            .map(drop)
+            .map_err(Box::new)?;
     }
-    Ok(guard)
+    Ok(())
+}
+
+fn still_running() -> Refused {
+    Box::new(SurfaceResult::err(
+        ErrorCode::Conflict,
+        "still_running",
+        "This run is still sending its steps. Look at it with control.status in a moment.",
+        true,
+    ))
 }
 
 fn approval_ended() -> Refused {
@@ -254,36 +266,38 @@ fn approval_ended() -> Refused {
 
 async fn run(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult, Refused> {
     let args: ControlRunArgs = decode(args)?;
-    if let Some(receipt) = finished_run(host, caller, &args).await? {
+    let run_id = run_id(caller, &args.client_request_id);
+    if let Some(receipt) = finished_run(host, &run_id, &args).await? {
         return Ok(answer(host, &receipt, None, true));
     }
     let resolved = Resolved::new(host, &args.plan)?;
     resolved.check_hash(args.plan_hash.as_deref())?;
-    let run_id = run_id(caller, &args.client_request_id);
-    if resolved.needs_human() {
-        // The plan ran when the person approved it ([precheck_run]). This hands out its receipt.
+    if approval::already_ran(host, &resolved, &run_id).await? {
         let receipt = receipts::find(host, &run_id).await?;
-        let receipt = receipt.filter(|receipt| {
-            receipt.is_settled() && receipt.plan_hash == resolved.plan.plan_hash_hex()
-        });
         return receipt
             .map(|receipt| answer(host, &receipt, None, true))
             .ok_or_else(approval_ended);
     }
-    let _guard = match authorize(host, caller, &resolved).await {
-        Ok(guard) => guard,
+    if resolved.needs_human() {
+        // Such a plan runs when the person approves it ([precheck_run]), and this one has no receipt.
+        return Err(approval_ended());
+    }
+    match authorize(host, caller, &resolved).await {
+        Ok(()) => {}
         // The key is reserved by now, and a kept needs_human would be replayed after the person approved.
         Err(refused) if refused.is_needs_human() => return Err(approval_ended()),
         Err(refused) => return Err(refused),
-    };
+    }
     let approvals = approval::service(host);
-    let receipt = new_receipt(&resolved, run_id, caller.thread_id.to_string());
+    let mut receipt = new_receipt(&resolved, run_id, caller.thread_id.to_string());
+    receipt.asked_hash = Some(args.plan.plan_hash_hex());
     let order = resolved.plan.batches();
+    let stop = || approval::run_ended(host, caller);
     let Finished {
         receipt,
         error,
         saved,
-    } = run_steps(host, &approvals, &resolved, &order, receipt, || None).await;
+    } = run_steps(host, &approvals, &resolved, &order, receipt, stop).await;
     match error {
         Some(error) if !receipt.did_something() => Err(Box::new(error.into())),
         error => Ok(answer(host, &receipt, error.as_ref(), saved)),

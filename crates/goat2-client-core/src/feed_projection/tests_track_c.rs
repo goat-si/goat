@@ -359,10 +359,21 @@ fn todo_list_item_preserves_steps_and_snapshot_projection_persists_across_reload
         None,
     )
     .expect("line_done");
-    assert!(project_latest_todo_list(&[line_done.clone()], Some("run-1"), false, false).is_none());
+    assert!(
+        project_latest_todo_list(
+            std::slice::from_ref(&line_done),
+            Some("run-1"),
+            false,
+            false
+        )
+        .is_none()
+    );
     assert!(project_latest_todo_list(&[line_done], Some("run-1"), true, false).is_some());
 
     // Newer run hides stale prior-run unfinished list unless keeps_list_across_runs is true (claudeAgent).
-    assert!(project_latest_todo_list(&[line1.clone()], Some("run-2"), false, false).is_none());
+    assert!(
+        project_latest_todo_list(std::slice::from_ref(&line1), Some("run-2"), false, false)
+            .is_none()
+    );
     assert!(project_latest_todo_list(&[line1], Some("run-2"), false, true).is_some());
 }

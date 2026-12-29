@@ -80,7 +80,7 @@ public enum UsageFormatting {
 
     /// `usageFormat.ts:65-67`.
     public static func formatCount(_ value: Double) -> String {
-        let rounded = Int(value.rounded())
+        let rounded = Int(saturating: value.rounded())
         let formatter = NumberFormatter()
         formatter.locale = Locale(identifier: "en_US")
         formatter.numberStyle = .decimal
@@ -113,9 +113,9 @@ public enum UsageFormatting {
         let day: Double = 86_400_000
         let hour: Double = 3_600_000
         let minute: Double = 60_000
-        let days = Int((remaining / day).rounded(.down))
-        let hours = Int((remaining.truncatingRemainder(dividingBy: day) / hour).rounded(.down))
-        let minutes = Int((remaining.truncatingRemainder(dividingBy: hour) / minute).rounded(.down))
+        let days = Int(saturating: (remaining / day).rounded(.down))
+        let hours = Int(saturating: (remaining.truncatingRemainder(dividingBy: day) / hour).rounded(.down))
+        let minutes = Int(saturating: (remaining.truncatingRemainder(dividingBy: hour) / minute).rounded(.down))
         if days > 0 { return GoatL10n.sourceText("\(days)d \(hours)h", locale: locale) }
         if hours > 0 { return GoatL10n.sourceText("\(hours)h \(minutes)m", locale: locale) }
         return GoatL10n.sourceText("\(minutes)m", locale: locale)
@@ -124,7 +124,7 @@ public enum UsageFormatting {
     /// `usageLimits.ts:629-631`.
     public static func percentLeft(usedPercent: Double) -> Int {
         let clamped = min(100, max(0, usedPercent))
-        return Int((100 - clamped).rounded())
+        return Int(saturating: (100 - clamped).rounded())
     }
 
     /// `UsageQuotaRow.tsx:39`.
@@ -158,7 +158,7 @@ public enum UsageFormatting {
         return inner["compactLabel"] as? String
         #else
         guard let date = RFC3339FastParser.parseDate(iso) else { return nil }
-        let deltaSec = max(0, (nowMs - Int64(date.timeIntervalSince1970 * 1000)) / 1000)
+        let deltaSec = Int64(saturating: max(0, Double(nowMs) / 1000 - date.timeIntervalSince1970))
         if deltaSec < 60 { return "now" }
         if deltaSec < 3600 { return "\(deltaSec / 60)m" }
         if deltaSec < 86_400 { return "\(deltaSec / 3600)h" }

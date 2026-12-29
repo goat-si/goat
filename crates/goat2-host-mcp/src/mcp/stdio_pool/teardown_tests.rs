@@ -67,6 +67,8 @@ answer
                 "ALIVE".to_owned(),
                 self.dir.path().join("alive").display().to_string(),
             )]),
+            env_secret_refs: BTreeMap::new(),
+            secret_spawn_context: None,
             trust_partition: TrustPartition::new("user", "workspace", "strict"),
             inherit_minimal_env: true,
         }

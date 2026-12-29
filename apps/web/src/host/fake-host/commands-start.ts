@@ -483,7 +483,13 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         const existing = this.settings.mcpServers[frame.name];
         const stageSecrets = (
           kind: "env" | "header",
-          entries: Record<string, { kind: "keep" } | { kind: "value"; value: string } | { kind: "reference"; reference: { provider: string; reference: string } }>,
+          entries: Record<
+            string,
+            | { kind: "keep" }
+            | { kind: "value"; value: string }
+            | { kind: "reference"; reference: { provider: string; reference: string } }
+            | { kind: "secret_ref"; secretRef: string }
+          >,
           existingSlots: Record<string, McpSecretSlot> | undefined,
         ): Record<string, McpSecretSlot> | string => {
           const slots: Record<string, McpSecretSlot> = {};
@@ -500,6 +506,10 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
             } else if (v.kind === "value") {
               this.mcpSecrets.set(storeKey, v.value);
               slots[k] = { hasValue: true, source: "stored" };
+            } else if (v.kind === "secret_ref") {
+              if (!v.secretRef.trim()) return `secretRef for '${k}' must not be empty.`;
+              this.mcpSecrets.set(storeKey, v.secretRef.trim());
+              slots[k] = { hasValue: true, source: "secret_ref" };
             } else {
               this.mcpSecrets.set(storeKey, JSON.stringify(v.reference));
               slots[k] = { hasValue: true, source: "reference", referenceProvider: v.reference.provider };

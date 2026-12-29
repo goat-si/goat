@@ -183,7 +183,7 @@ public struct NativeHotShellSnapshot: Codable, Sendable, Equatable {
                     isPinned: t.isPinned,
                     isOwnedAgent: t.isOwnedAgent,
                     unreadCount: max(0, t.unreadCount),
-                    updatedAtMs: Int64((t.updatedAt?.timeIntervalSince1970 ?? 0) * 1000.0),
+                    updatedAtMs: Int64(saturating: (t.updatedAt?.timeIntervalSince1970 ?? 0) * 1000.0),
                     preview: t.previewText.isEmpty ? nil : String(t.previewText.prefix(200)),
                     childCounts: t.childCounts == .zero ? nil : t.childCounts,
                     launchOrigin: t.launchOrigin,

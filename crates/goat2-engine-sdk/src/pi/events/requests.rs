@@ -84,13 +84,13 @@ impl Translator {
     }
     pub(super) fn error(&mut self, turn: &str, id: &str, message: String) -> EngineEvent {
         use crate::inline_image::SizeError;
-        let schema = super::super::failure::code_of(&message);
+        let typed = super::super::failure::code_of(&message);
         let code = if message == SizeError::Exhausted.to_string() {
             Some("compression_exhausted".to_owned())
         } else if message == SizeError::Payload.to_string() {
             Some("payload_too_large".to_owned())
         } else {
-            schema.map(str::to_owned)
+            typed.map(|(code, _)| code.to_owned())
         };
         self.emit(
             turn,
@@ -101,7 +101,7 @@ impl Translator {
                 failure: ProviderFailure {
                     class: super::super::failure::class_of(&message).0,
                     message,
-                    retryable: code.as_ref().map(|_| schema.is_some()),
+                    retryable: code.as_ref().map(|_| typed.is_some_and(|(_, again)| again)),
                     code,
                     reset_at: None,
                     log: None,

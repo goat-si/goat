@@ -141,6 +141,53 @@ impl SecretIntake {
         self.members().as_ref().is_none_or(|all| all.contains(node))
     }
 
+    /// Strict trust check for a kept value's persisted `(source_device, source_node)` (closes the
+    /// over-25h lost-ledger gap): fails closed unless the relevant list has been compared since
+    /// boot AND still contains the source.
+    pub fn is_source_trusted(&self, device: &str, node: Option<&str>) -> bool {
+        if device.trim().is_empty() {
+            return false;
+        }
+        match node {
+            Some(node_id) => {
+                self.compared.nodes.load(Ordering::SeqCst)
+                    && self
+                        .members()
+                        .as_ref()
+                        .is_some_and(|all| all.contains(node_id))
+            }
+            None => {
+                self.compared.phones.load(Ordering::SeqCst)
+                    && hold(&self.compared.listed)
+                        .as_ref()
+                        .is_some_and(|all| all.contains(device))
+            }
+        }
+    }
+
+    /// True only when the relevant trust list has been compared since boot AND explicitly no
+    /// longer contains this source (safe to delete kept values and unblock their scope).
+    pub fn is_source_confirmed_revoked(&self, device: &str, node: Option<&str>) -> bool {
+        if device.trim().is_empty() {
+            return true;
+        }
+        match node {
+            Some(node_id) => {
+                self.compared.nodes.load(Ordering::SeqCst)
+                    && self
+                        .members()
+                        .as_ref()
+                        .is_some_and(|all| !all.contains(node_id))
+            }
+            None => {
+                self.compared.phones.load(Ordering::SeqCst)
+                    && hold(&self.compared.listed)
+                        .as_ref()
+                        .is_some_and(|all| !all.contains(device))
+            }
+        }
+    }
+
     fn members(&self) -> HeldList<'_> {
         hold(&self.compared.members)
     }

@@ -24,7 +24,7 @@ use super::receipts::{self, Receipt, ReceiptStep, StepState};
 use super::request::unavailable;
 use super::resolve::{Resolved, this_machine};
 use super::review::{Look, review, snapshots};
-use super::{Refused, machines_of, receipts_unavailable, run_not_found, undo};
+use super::{Refused, machines_of, receipts_unavailable, run_not_found, still_running, undo};
 use crate::api::{ErrorCode, SurfaceError, SurfaceResult};
 use crate::core::Host;
 use crate::surface::McpSurface;
@@ -108,7 +108,9 @@ async fn snapshot(host: &Host) -> Result<ControlApprovalsSnapshot, Refused> {
         .collect();
     let receipts = receipts::all(host).await?;
     let undone = undone(&receipts);
-    let receipts = (receipts.iter().filter(|receipt| receipt.is_settled()))
+    let receipts = (receipts.iter())
+        // A run that is still being sent has no outcome yet.
+        .filter(|receipt| receipt.is_settled() && !approvals.is_running(&receipt.run_id))
         .take(RECEIPTS_SHOWN)
         .map(|receipt| receipt_view(host, &approvals, receipt, undone.contains(&receipt.run_id)))
         .collect();
@@ -218,6 +220,9 @@ fn status(receipt: &Receipt) -> ControlReceiptStatus {
 async fn take_back(host: &Host, run_id: &str) -> Result<(), Refused> {
     let approvals = service(host);
     let _one = approvals.undo.lock().await;
+    if approvals.is_running(run_id) {
+        return Err(still_running());
+    }
     let all = receipts::all(host).await?;
     let receipt =
         (all.iter().find(|receipt| receipt.run_id == run_id)).ok_or_else(run_not_found)?;

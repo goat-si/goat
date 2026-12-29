@@ -98,7 +98,7 @@ impl Inner {
             && empty.answered
             && !(empty.acted || empty.other_stop || empty.stop_asked)
             && !(turn.interrupted || turn.steered || turn.saw_text)
-            && !(turn.auth_failure || turn.billing_failure || turn.usage_limit)
+            && !(turn.auth_failure || turn.billing_failure || turn.usage_limit || turn.refused)
             && turn.tools.is_empty();
         let Some(prompt) = turn.prompt_uuid.clone().filter(|_| eligible) else {
             return false;

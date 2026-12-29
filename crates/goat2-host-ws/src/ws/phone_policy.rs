@@ -42,7 +42,7 @@ pub(in crate::ws) fn needs_owner_trust(frame: &ClientFrame) -> bool {
     match frame {
         ClientFrame::SendChatApproval { .. } => true,
         ClientFrame::ResolveRequest { request_id, .. } => {
-            goat2_host_ports::mcp::control_plane::is_control_approval(request_id)
+            goat2_contracts::is_control_approval(request_id)
         }
         _ => false,
     }

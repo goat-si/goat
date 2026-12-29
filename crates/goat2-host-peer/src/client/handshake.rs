@@ -292,6 +292,10 @@ pub async fn open_peer_rpc(
             .any(|c| c == MESH_CAP_UI_DELETE_ARCHIVE),
         supports_ui_secret_answers,
         supports_ui_secret_envelopes,
+        supports_ui_secret_envelopes_v2: has(crate::peer::MESH_CAP_UI_SECRET_ENVELOPES_V2),
+        supports_ui_provider_secret_envelope: has(
+            crate::peer::MESH_CAP_UI_PROVIDER_SECRET_ENVELOPE,
+        ),
         supports_ui_remote_skills: hello
             .hello
             .capabilities

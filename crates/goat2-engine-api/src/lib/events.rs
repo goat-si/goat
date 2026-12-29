@@ -445,6 +445,8 @@ pub enum RefusalReason {
     Permission,
     /// A usage or rate limit that waiting a few seconds does not lift.
     Quota,
+    /// The provider's content policy ([crate::is_policy_refusal]).
+    Policy,
 }
 
 /// A started engine process for one thread.

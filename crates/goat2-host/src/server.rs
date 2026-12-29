@@ -602,6 +602,17 @@ async fn start_inner(
         }),
     ));
     host.set_secret_intake(intake.clone());
+    // Install one shared McpEnvBoundSink on McpServerStore so remote/local v2 MCP env secretRef
+    // delivery and spawn-time resolution share the same live revocation-checked sink.
+    if let Ok(mcp_store) = host.mcp_state().mcp_servers() {
+        let sink = Arc::new(
+            goat2_host_mesh::secret_intake::mcp_env_sink::McpEnvBoundSink::new(
+                intake.clone(),
+                Arc::clone(mcp_store.secret_store()),
+            ),
+        );
+        let _ = mcp_store.set_bound_resolver(sink);
+    }
     goat2_host_mesh::machine_check::serve(&phones, crate::pen_service::pen_node(&data_dir).dir);
     intake.watch_phones(&phones);
     // Fresh real hosts form an automatic solo. A failed identity lookup must never

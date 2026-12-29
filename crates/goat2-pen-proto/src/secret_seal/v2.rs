@@ -428,6 +428,19 @@ impl PreparedEnvelope {
     }
 }
 
+/// Device or host: seal plaintext for a verified offer and sign the envelope in one step.
+pub fn seal(
+    offer: &VerifiedOffer,
+    device_id: &str,
+    device_sign_pub: &[u8; 32],
+    plain: &[u8],
+    sign: impl FnOnce(&[u8]) -> Result<[u8; 64], SealError>,
+) -> Result<Envelope, SealError> {
+    let prepared = prepare(offer, device_id, device_sign_pub, plain)?;
+    let signature = sign(prepared.bytes_to_sign())?;
+    prepared.finish(signature)
+}
+
 /// Device: encrypt plain for the offer. The signing key can stay in the device's keychain.
 pub fn prepare(
     offer: &VerifiedOffer,

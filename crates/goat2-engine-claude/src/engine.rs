@@ -90,6 +90,7 @@ mod results;
 mod scheduled_tasks;
 mod session_controls;
 mod subagent_trace;
+mod thinking_stop;
 mod ui_request;
 #[cfg(test)]
 mod ui_request_tests;
@@ -251,6 +252,9 @@ struct Turn {
     /// Repeated identical tool calls of this turn (a stuck loop): one warning notice per streak.
     call_guard: goat2_engine_api::IdenticalCallTracker,
     empty: empty_reply::EmptyReply,
+    thinking: thinking_stop::ThinkingWatch,
+    /// The content policy ended the newest model message.
+    refused: bool,
 }
 
 /// Whether this CLI reports `command_lifecycle` for prompts (2.1.332 does, right after reading
@@ -310,6 +314,8 @@ impl Turn {
             started_reported: false,
             call_guard: goat2_engine_api::IdenticalCallTracker::default(),
             empty: Default::default(),
+            thinking: Default::default(),
+            refused: false,
         }
     }
 }

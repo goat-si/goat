@@ -395,7 +395,7 @@ fn cards_only_the_host_recognises_need_a_tap() {
 /// The click is the person's signature on a change to GOAT itself. A typed "yes" is none.
 #[test]
 fn a_control_plan_is_never_answered_with_words() {
-    let id = format!("{}abc", crate::mcp::control_plane::APPROVAL_PREFIX);
+    let id = format!("{}abc", goat2_contracts::CONTROL_APPROVAL_PREFIX);
     let owner = ChatApprovalCaller::LocalOwnerApp;
     let mut card = approval(&id, "Let this agent make 1 change to GOAT?");
     let why = ineligible_reason(&card, owner, |_| false);

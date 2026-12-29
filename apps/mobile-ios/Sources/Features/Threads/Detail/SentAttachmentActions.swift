@@ -24,7 +24,12 @@ final class SentAttachmentFile: Identifiable, Sendable {
     let url: URL
     private let folder: URL
 
-    init(data: Data, name: String) throws {
+    convenience init(data: Data, name: String) throws {
+        try self.init(name: name) { try data.write(to: $0, options: [.atomic]) }
+    }
+
+    /// `write` puts the contents at the URL it gets.
+    init(name: String, write: (URL) throws -> Void) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let leaf = (name as NSString).lastPathComponent
         guard !leaf.isEmpty, leaf != ".", leaf != "..", !leaf.contains("/"), !leaf.contains("\\"),
@@ -32,7 +37,7 @@ final class SentAttachmentFile: Identifiable, Sendable {
         folder = directory
         url = directory.appendingPathComponent(leaf)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        do { try data.write(to: url, options: [.atomic]) }
+        do { try write(url) }
         catch {
             try? FileManager.default.removeItem(at: directory)
             throw error

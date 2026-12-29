@@ -704,9 +704,15 @@ impl Inner {
             }
             Inbound::KeepAlive => {}
             Inbound::Message(message) => {
+                let mut end = false;
                 if let Ok(mut state) = self.state.lock() {
                     self.on_message(&mut state, &message);
                     self.watch_workflow_reports(&mut state);
+                    end = self.stop_empty_thinking(&mut state);
+                }
+                if end {
+                    let inner = Arc::clone(self);
+                    tokio::spawn(async move { inner.end_process(generation).await });
                 }
             }
         }

@@ -9,6 +9,7 @@
 
 pub mod account_http;
 pub mod agent_approvals_http;
+pub mod aside_http;
 pub mod bot_api_http;
 pub mod bot_api_ws;
 pub mod bot_avatar_http;
@@ -98,6 +99,12 @@ pub fn auth_routing_router(
         auth.2.clone(),
     ))
     .merge(chrome_bridge_http::router(
+        host.0.clone(),
+        auth.0.clone(),
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
+    .merge(aside_http::router(
         host.0.clone(),
         auth.0.clone(),
         auth.1.clone(),

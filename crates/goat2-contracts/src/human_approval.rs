@@ -236,9 +236,15 @@ pub enum HumanApprovalDecision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UvMethod {
-    /// GOAT releases the key only for a person's own click on the request, in the app of the machine itself or on a
-    /// paired phone its owner trusts.
+    /// Explicit in-app confirmation on the unlocked paired device (owner decision 2026-12-29:
+    /// sufficient user presence for R1–R4 remote approvals; Face ID / Touch ID hardware binding
+    /// is permanently retired).
     InAppConfirmation,
+    /// Legacy wire variant (owner decision 2026-12-29 permanently retired mandatory biometric
+    /// hardware binding; kept for wire compatibility with existing test vectors).
+    BiometryCurrentSet,
+    /// Legacy Android key-store auth-per-use variant (kept for wire compatibility).
+    AndroidAuthPerUse,
     /// The key signs without asking. It proves which device answered, and says nothing about a person.
     DeviceKey,
 }
@@ -246,7 +252,7 @@ pub enum UvMethod {
 impl UvMethod {
     pub fn proves_user_presence(self) -> bool {
         match self {
-            Self::InAppConfirmation => true,
+            Self::InAppConfirmation | Self::BiometryCurrentSet | Self::AndroidAuthPerUse => true,
             Self::DeviceKey => false,
         }
     }
@@ -254,6 +260,8 @@ impl UvMethod {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::InAppConfirmation => "in_app_confirmation",
+            Self::BiometryCurrentSet => "biometry_current_set",
+            Self::AndroidAuthPerUse => "android_auth_per_use",
             Self::DeviceKey => "device_key",
         }
     }

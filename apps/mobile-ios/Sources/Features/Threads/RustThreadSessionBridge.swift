@@ -392,7 +392,7 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
     }
 
     private func upsertInboxItemLocked(_ item: InboxDecisionItem, environmentID: String, nowMs: UInt64) {
-        let activityMs = item.createdAt.map { UInt64(max(0, ($0.timeIntervalSince1970 * 1000.0).rounded())) } ?? nowMs
+        let activityMs = item.createdAt.map { UInt64(saturating: ($0.timeIntervalSince1970 * 1000.0).rounded()) } ?? nowMs
         let rawThreadID = HostScopedThreadID.rawThreadID(from: item.threadID)
         let hasPlan = actionableProposedPlanKeys.contains(
             SessionKey(environmentID: environmentID, threadID: rawThreadID)
