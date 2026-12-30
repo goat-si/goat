@@ -1,13 +1,3 @@
-//! Single canonical routed RPC envelope builder (`R-19A`).
-//!
-//! Structurally eliminates dropped `machine` refs on iOS and Android by combining:
-//! 1. Strict ID-space validation (`HostEnvironmentId` vs 26-char Pen transport node IDs).
-//! 2. Exhaustive `ClientFrame` remote-routing classification (`remote_gates`): fails closed on
-//!    local-only, screen-relay, refused (`rewind_branch`/`switch_branch`), or unknown remote RPCs.
-//! 3. Optional `HostStatus` capability gate enforcement (`remote_command_capability_block`).
-//! 4. Automatic `machine: { "nodeId", "name" }` injection for remote peers (`target_node_id !=
-//!    transport_env_id`) and required-machine frames, plus redundant self-`machine` stripping on
-//!    local `OptionalMachineRef` frames.
 //! 5. Exact wire header synthesis (`reqId` + `clientRequestId`, `reqId`-only, `subId`-only, or
 //!    bare) matching `goat2-contracts::ClientFrame` closed schemas.
 
@@ -34,8 +24,6 @@ fn is_unparsed_remote_id(id: &str) -> bool {
     js_trim(id).starts_with(REMOTE_MACHINE_ID_PREFIX) || parse_remote_thread_id(id).is_some()
 }
 
-/// Validated, serialized Host WS routed RPC envelope ready to transmit over `transport_env_id`.
-///
 /// `Debug` redacts `payload_json` so application payloads never leak into logs.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,8 +51,6 @@ impl fmt::Debug for RoutedRpcEnvelope {
     }
 }
 
-/// Fail-closed error surface for [`build_routed_rpc_envelope`] and
-/// [`build_routed_rpc_envelope_with_gates`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RoutedRpcError {
     #[error("invalid identifier `{field}`: {reason}")]
@@ -169,15 +155,7 @@ fn validate_id_field(field: &str, value: &str) -> Result<(), RoutedRpcError> {
     })
 }
 
-/// Build the single canonical routed Host WS RPC envelope.
-///
 /// Validates ID spaces, `remote_gates` machine-routing rules, reserved envelope keys, and wire
-/// header shape; auto-injects `machine: { "nodeId", "name" }` when `target_node_id !=
-/// transport_env_id` (or when required by the `ClientFrame` schema); and fails closed on
-/// local-only, refused, or unknown remote attempts.
-///
-/// For connected hosts where `HostStatus` `remote*` capability flags are known, prefer
-/// [`build_routed_rpc_envelope_with_gates`] so outdated hosts are also refused before sending.
 pub fn build_routed_rpc_envelope(
     method: &str,
     params_json: &str,
@@ -198,8 +176,6 @@ pub fn build_routed_rpc_envelope(
     )
 }
 
-/// Build a canonical routed Host WS RPC envelope with optional human-readable `target_machine_name`
-/// and connected-host `RemoteCommandGateFlags` enforcement.
 #[allow(clippy::too_many_arguments)] // -- canonical routed envelope builder keeps explicit target/transport/gate wire inputs
 pub fn build_routed_rpc_envelope_with_gates(
     method: &str,
@@ -274,7 +250,6 @@ pub fn build_routed_rpc_envelope_with_gates(
             }
         }
     }
-    // mark_read_many names its threads in entries.
     let entries = obj.get("entries").and_then(Value::as_array);
     if entries.into_iter().flatten().any(|entry| {
         let id = entry.get("threadId").and_then(Value::as_str);
@@ -298,11 +273,8 @@ pub fn build_routed_rpc_envelope_with_gates(
     let is_remote = target_env.as_str() != transport_env.as_str();
     let support = classify_client_frame_machine_support(method);
 
-    // Inspect any caller-supplied `machine` field before routing so conflicting targets or
-    // non-object/null machine values fail closed instead of being silently overwritten.
     let existing_machine = if let Some(raw_machine) = obj.get("machine") {
         if matches!(support, Some(ClientFrameMachineSupport::ScreenRelayMachine)) && !is_remote {
-            // `desktop_screen_attach` carries `ScreenRelayMachine`, not `MachineRef`, on local calls.
             None
         } else {
             let parsed = parse_existing_machine(raw_machine)?;
@@ -327,7 +299,6 @@ pub fn build_routed_rpc_envelope_with_gates(
         }
     };
 
-    // The branching frames are routable only through a host known to forward them.
     let branching_open = gate_flags.is_some_and(|flags| flags.remote_conversation_branching);
     let injected_machine = if is_remote {
         match support {
@@ -392,7 +363,6 @@ pub fn build_routed_rpc_envelope_with_gates(
                 Some(machine_ref)
             }
             Some(ClientFrameMachineSupport::OptionalMachineRef) => {
-                // Canonical local calls omit redundant self-`machine` so local-only phone guards
                 // that reject `machine: Some(...)` never trip on self-addressed frames.
                 obj.remove("machine");
                 None

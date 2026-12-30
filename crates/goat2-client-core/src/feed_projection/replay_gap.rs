@@ -1,10 +1,6 @@
 // Parity-Pair: packages/goat2-client/src/hostStore.ts
 //! Stateful latest-first `replayGap` & bounded `history_backfill` coordinator (`#6886`).
-//!
-//! Tracks per-`(environment_id, thread_id)` omitted sequence gaps delivered on over-budget
 //! `HostFrame::ThreadCaughtUp`, issues bounded `ClientFrame::HistoryBackfill` requests without
-//! blanking or reloading the thread from seq 0, correlates in-flight `reqId`s, and reconciles
-//! gap advancement with both `history_backfill` and legacy `read_page` responses.
 
 use std::collections::BTreeMap;
 
@@ -22,14 +18,12 @@ use super::pagination::{
 
 /// Default line limit for one `history_backfill` slice when caller passes `0`.
 pub const DEFAULT_HISTORY_BACKFILL_LIMIT: u32 = 100;
-/// Maximum simultaneously tracked thread backfill states (matches `MAX_OPEN_THREAD_SESSIONS`).
 pub const MAX_TRACKED_BACKFILL_SESSIONS: usize = 128;
 /// Maximum `reqId` byte length matching `goat2_contracts::client_frame_id`.
 const MAX_REQ_ID_BYTES: usize = 256;
 /// Safe integer ceiling matching `goat2_contracts::serde_util::safe_u64`.
 const MAX_SAFE_U64: u64 = (1u64 << 53) - 1;
 
-/// Typed errors for latest-first replay-gap backfill operations.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ReplayBackfillError {
     #[error("invalid backfill input `{field}`: {reason}")]
@@ -61,7 +55,6 @@ struct HeldBackfillSession {
     touch_seq: u64,
 }
 
-/// Snapshot of one thread's latest-first `replayGap` / backfill state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadBackfillState {
@@ -75,7 +68,6 @@ pub struct ThreadBackfillState {
     pub has_older: bool,
 }
 
-/// Outbound `ClientFrame::HistoryBackfill` command emitted by [`ThreadReplayBackfillStore`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryBackfillCommand {
@@ -89,11 +81,9 @@ pub struct HistoryBackfillCommand {
     pub wire_json: String,
 }
 
-/// Outcome of applying an inbound `HostFrame::HistoryBackfill` JSON frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryBackfillApplyOutcome {
-    /// `true` iff the frame matched the active in-flight `req_id` and updated state.
     pub applied: bool,
     pub thread_id: String,
     pub req_id: String,
@@ -104,13 +94,10 @@ pub struct HistoryBackfillApplyOutcome {
     pub has_older: bool,
 }
 
-/// Returns `true` when `subscribe_thread` should send `"allowReplayGap": true`
-/// (cursor resumes only; fresh opens with `after: null` omit it, matching RN `threadMethod.ts`).
 pub fn should_offer_allow_replay_gap(has_after_cursor: bool) -> bool {
     has_after_cursor
 }
 
-/// Builds a canonical `ClientFrame::HistoryBackfill` JSON payload.
 pub fn build_history_backfill_wire_json(
     req_id: &str,
     thread_id: &str,
@@ -213,8 +200,6 @@ impl ThreadReplayBackfillStore {
         }
     }
 
-    /// Applies a `HostFrame::ThreadCaughtUp` JSON payload, preserving existing thread state
-    /// without blanking/reloading from seq 0 and merging any same-epoch `replayGap`.
     pub fn apply_thread_caught_up_json(
         &mut self,
         environment_id: &str,
@@ -235,8 +220,6 @@ impl ThreadReplayBackfillStore {
         self.ensure_capacity_for(&key);
         let touch = self.next_touch();
 
-        // Fail-closed: only adopt a replayGap whose epoch matches this ThreadCaughtUp's cursor epoch
-        // when the cursor epoch is present.
         let incoming_gap = projected.replay_gap.as_ref().filter(|g| {
             projected.cursor_epoch.is_empty() || g.cursor_epoch == projected.cursor_epoch
         });
@@ -267,7 +250,6 @@ impl ThreadReplayBackfillStore {
             entry.inherited_has_more = false;
             entry.has_older = false;
         }
-        // Every `ThreadCaughtUp` starts a fresh subscription generation (matching RN
         // `threadMethod.ts`), so any pre-resubscribe in-flight backfill request must be
         // invalidated and never allowed to shrink or erase a newly merged gap.
         entry.in_flight_req_id = None;
@@ -285,7 +267,6 @@ impl ThreadReplayBackfillStore {
         Ok(Self::snapshot_of(&key, entry))
     }
 
-    /// Returns the currently tracked backfill state for `(environment_id, thread_id)`.
     pub fn state(&self, environment_id: &str, thread_id: &str) -> Option<ThreadBackfillState> {
         let key = BackfillSessionKey {
             environment_id: environment_id.to_owned(),
@@ -379,9 +360,6 @@ impl ThreadReplayBackfillStore {
         })
     }
 
-    /// Applies an inbound `HostFrame::HistoryBackfill` JSON frame.
-    /// Responses whose `reqId` does not match the active in-flight request are safely ignored
-    /// (`applied: false`, matching `packages/goat2-client/src/hostStore.ts`).
     pub fn apply_history_backfill_json(
         &mut self,
         environment_id: &str,
@@ -446,8 +424,6 @@ impl ThreadReplayBackfillStore {
         })
     }
 
-    /// Marks an in-flight `history_backfill` request failed (e.g. `HostFrame::Error`), clearing
-    /// `in_flight_req_id` while preserving the active `replayGap` for retry or `read_page` fallback.
     pub fn fail_history_backfill(
         &mut self,
         environment_id: &str,
@@ -473,8 +449,6 @@ impl ThreadReplayBackfillStore {
         true
     }
 
-    /// Reconciles an applied legacy `read_page` response against an active `replayGap`
-    /// (mirrors `packages/goat2-client/src/hostStore.ts:758-767` & `threadProjection.ts:878-881`).
     pub fn reconcile_page_read(
         &mut self,
         environment_id: &str,
@@ -509,8 +483,6 @@ impl ThreadReplayBackfillStore {
         Some(Self::snapshot_of(&key, entry))
     }
 
-    /// Drops an unbackfilled `replayGap` once local line-window eviction advances past `gap.to_seq`
-    /// (mirrors `packages/client-runtime/src/goat2/threadProjection.ts:735-737, 935-937`).
     pub fn note_window_evicted(
         &mut self,
         environment_id: &str,
@@ -535,7 +507,6 @@ impl ThreadReplayBackfillStore {
         Some(Self::snapshot_of(&key, entry))
     }
 
-    /// Removes all tracked backfill state for `(environment_id, thread_id)` (on `thread_reset` or close).
     pub fn clear_session(&mut self, environment_id: &str, thread_id: &str) -> bool {
         let key = BackfillSessionKey {
             environment_id: environment_id.to_owned(),

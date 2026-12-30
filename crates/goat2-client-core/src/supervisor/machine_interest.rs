@@ -1,23 +1,15 @@
 // Parity-Pair: packages/goat2-client/src/machineInterest.ts
-//! One-hop mobile machine-interest folding (`fold_machine_interest`) and active-socket target
-//! selection under `MAX_ACTIVE_MOBILE_SOCKETS = 2`.
-//!
-//! Unifies RN `packages/goat2-client/src/machineInterest.ts` (`Focus > Visible > Summary`,
-//! hidden -> `Summary`) with `apps/mobile/src/connection/one-hop-demand.ts` and
-//! `mobile-socket-governor.ts` (Socket #1 persistent Home/Standby Hub + <= 1 ephemeral Direct peer
-//! or failback probe, with deterministic idle, switch-grace, and background release deadlines).
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::catalog::MAX_HOST_IDENT_BYTES;
 use super::events::{SocketEvictionReason, SocketRole};
 use super::hub_failover::HubFailoverState;
 use super::types::{
     DIRECT_SOCKET_BACKGROUND_CLOSE_MS, DIRECT_SOCKET_LAN_IDLE_CLOSE_MS,
-    DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS, DIRECT_SOCKET_SWITCH_GRACE_MS, MAX_CATALOG_HOSTS, RouteKind,
-    SupervisorError,
+    DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS, DIRECT_SOCKET_SWITCH_GRACE_MS, MAX_CATALOG_HOSTS,
+    MAX_HOST_IDENT_BYTES, RouteKind, SupervisorError, normalize_optional_host_id,
 };
 
 /// Wire-level machine interest priority (`Focus > Visible > Summary`).
@@ -32,8 +24,6 @@ pub enum MachineInterestLevel {
     Focus,
 }
 
-/// Pure level-folding rule matching RN `packages/goat2-client/src/machineInterest.ts`:
-/// `Focus > Visible > Summary`, and a hidden client holds nothing above `Summary`.
 pub fn fold_machine_interest_levels(
     levels: &[MachineInterestLevel],
     hidden: bool,
@@ -53,7 +43,6 @@ pub fn fold_machine_interest_levels(
     folded
 }
 
-/// High-level mobile tab driving one-hop demand (`apps/mobile/src/connection/one-hop-demand.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MobileInterestTab {
@@ -64,47 +53,30 @@ pub enum MobileInterestTab {
     Library,
 }
 
-/// Why a host appears in [`FoldedMachineInterestPlan::active_targets`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SocketTargetReason {
-    /// Preferred Home Hub serving Socket #1.
     HomeHub,
-    /// Standby Hub serving Socket #1 while preferred Hub is unreachable.
     FailoverStandby,
-    /// Ephemeral Direct peer (Socket #2) actively demanded by thread/bot/library/focus surface.
     FocusedPeer,
-    /// Ephemeral Direct peer kept warm through idle or switch-grace window before release.
     LingeringPeer,
-    /// Preferred Hub probed on the free Socket #2 slot while a standby serves Socket #1.
     FailbackProbe,
 }
 
-/// Complete UI interest snapshot fed into `ConnectionSupervisor::fold_machine_interest`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineInterestInput {
-    /// Active top-level mobile tab (`Bots`, `Threads`, `Inbox`, `Library`).
     pub tab: MobileInterestTab,
-    /// True when Settings sheet/screen overlays the current tab (Settings over Threads is not Threads).
     pub settings_open: bool,
-    /// Machine bound to the currently pushed screen (thread, bot, terminal, review, notes, files).
     pub route_environment_id: Option<String>,
-    /// Explicit user-selected peer focus (e.g. machine picker, opened thread, pairing).
     pub explicit_peer_id: Option<String>,
-    /// Persisted Threads-tab focused machine used when returning to the Threads tab.
     pub persisted_focused_environment_id: Option<String>,
-    /// Machines currently visible in roster/thread/library cards (folded to `Visible` when not focused).
     pub visible_environment_ids: Vec<String>,
-    /// True when the client is hidden/backgrounded (also combined with supervisor lifecycle/visibility).
     pub hidden: bool,
-    /// Hybrid-cap mode: only explicit peer picks open Socket #2 (no tab/route implicit peers).
     pub explicit_peers_only: bool,
-    /// True to immediately release any lingering/explicit direct peer (`requestPeer(null)` semantics).
     pub clear_direct_peer: bool,
 }
 
-/// One desired active socket in the folded `MAX_ACTIVE_MOBILE_SOCKETS = 2` target set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SocketTarget {
@@ -115,7 +87,6 @@ pub struct SocketTarget {
     pub release_reason: Option<SocketEvictionReason>,
 }
 
-/// Per-machine folded interest level emitted for `set_machine_interest` / `open_machine` RPC sync.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FoldedMachineInterest {
@@ -124,7 +95,6 @@ pub struct FoldedMachineInterest {
     pub open_machine: bool,
 }
 
-/// Deterministic folded socket-target and interest plan returned by `fold_machine_interest`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FoldedMachineInterestPlan {
@@ -145,27 +115,21 @@ pub struct FoldedMachineInterestPlan {
 struct DirectDeadline {
     deadline_ms: u64,
     reason: SocketEvictionReason,
-    /// True when this peer is still lingering after surface leave or focus switch (expires to None).
     lingering: bool,
 }
 
-/// Stateful one-hop demand & interest folder embedded inside [`super::ConnectionSupervisor`].
 #[derive(Debug, Default)]
 pub(crate) struct MachineInterestFolder {
     active_direct_peer: Option<String>,
     direct_deadline: Option<DirectDeadline>,
     surface_driven_before: bool,
     was_hidden: bool,
-    /// Peer explicitly evicted by the governor or steady-state/explicit/background expiry;
-    /// suppressed until a new pick, route change, or foreground/visibility resume.
     released_peer: Option<String>,
-    /// Peers expired during `tick(now_ms)` awaiting delivery in the next `fold_machine_interest`.
     pending_evictions: Vec<String>,
     last_route_id: Option<String>,
     last_explicit_peer_id: Option<String>,
 }
 
-/// Normalized validated form of [`MachineInterestInput`].
 pub(crate) struct NormalizedInterestInput {
     pub(crate) tab: MobileInterestTab,
     pub(crate) settings_open: bool,
@@ -187,9 +151,10 @@ pub(crate) fn normalize_interest_input(
             reason: format!("exceeds maximum catalog size of {MAX_CATALOG_HOSTS}"),
         });
     }
-    let route_environment_id = clean_opt_id(input.route_environment_id, "route_environment_id")?;
-    let explicit_peer_id = clean_opt_id(input.explicit_peer_id, "explicit_peer_id")?;
-    let persisted_focused_environment_id = clean_opt_id(
+    let route_environment_id =
+        normalize_optional_host_id(input.route_environment_id, "route_environment_id")?;
+    let explicit_peer_id = normalize_optional_host_id(input.explicit_peer_id, "explicit_peer_id")?;
+    let persisted_focused_environment_id = normalize_optional_host_id(
         input.persisted_focused_environment_id,
         "persisted_focused_environment_id",
     )?;
@@ -223,7 +188,6 @@ pub(crate) fn normalize_interest_input(
     })
 }
 
-/// Context provided by [`super::ConnectionSupervisor`] during a fold pass.
 pub(crate) struct FoldContext<'a> {
     pub(crate) max_active_sockets: u32,
     pub(crate) home_hub_id: Option<&'a str>,
@@ -233,7 +197,6 @@ pub(crate) struct FoldContext<'a> {
     pub(crate) route_kind_for: &'a dyn Fn(&str) -> RouteKind,
 }
 
-/// Output of the peer-selection phase (before combining with failback probe & catalog interest list).
 pub(crate) struct PeerFoldDecision {
     pub(crate) direct_peer_id: Option<String>,
     pub(crate) direct_reason: Option<SocketTargetReason>,
@@ -263,7 +226,6 @@ impl MachineInterestFolder {
         self.pending_evictions.retain(|id| id != environment_id);
     }
 
-    /// When [`Self::tick`] lets the direct peer go.
     pub(crate) fn next_deadline_ms(&self) -> Option<u64> {
         self.direct_deadline.as_ref().map(|d| d.deadline_ms)
     }
@@ -287,7 +249,6 @@ impl MachineInterestFolder {
         }
     }
 
-    /// Expire any due direct-peer deadline during `ConnectionSupervisor::tick(now_ms)`.
     pub(crate) fn tick(&mut self, now_ms: u64) -> Option<(String, SocketEvictionReason)> {
         let deadline = self.direct_deadline.as_ref()?;
         if now_ms < deadline.deadline_ms {
@@ -317,13 +278,11 @@ impl MachineInterestFolder {
         let mut evicted = std::mem::take(&mut self.pending_evictions);
         let prev_active = self.active_direct_peer.clone();
 
-        // Leaving hidden/background state clears governor/background peer suppression (P1-4).
         if self.was_hidden && !ctx.effective_hidden {
             self.released_peer = None;
         }
         self.was_hidden = ctx.effective_hidden;
 
-        // New route or new explicit peer clears any prior governor-eviction suppression.
         let route_changed = input.route_environment_id != self.last_route_id;
         if route_changed {
             self.released_peer = None;
@@ -337,7 +296,6 @@ impl MachineInterestFolder {
             self.last_explicit_peer_id = input.explicit_peer_id.clone();
         }
 
-        // Prune active direct peer if it is no longer eligible or was promoted to Home Hub.
         if let Some(active) = &self.active_direct_peer
             && (!(ctx.is_eligible)(active) || ctx.home_hub_id == Some(active.as_str()))
         {
@@ -350,7 +308,6 @@ impl MachineInterestFolder {
             }
         }
 
-        // Expire any elapsed deadline BEFORE computing next state.
         // Never suppress a brand-new route/explicit pick arriving on this exact fold call.
         if let Some(deadline) = self.direct_deadline.clone()
             && ctx.now_ms >= deadline.deadline_ms
@@ -371,7 +328,6 @@ impl MachineInterestFolder {
             evicted.push(expired);
         }
 
-        // Compute logical focused host (may be Home Hub or a remote peer) for interest levels.
         let surface_driven = !input.explicit_peers_only
             && (input.route_environment_id.is_some()
                 || (input.tab == MobileInterestTab::Threads && !input.settings_open));
@@ -398,7 +354,6 @@ impl MachineInterestFolder {
             .filter(|id| (ctx.is_eligible)(id))
             .map(str::to_owned);
 
-        // Hard socket cap == 1: no Direct peer slot exists.
         if ctx.max_active_sockets <= 1 {
             if let Some(old) = self.active_direct_peer.take() {
                 self.direct_deadline = None;
@@ -415,7 +370,6 @@ impl MachineInterestFolder {
             };
         }
 
-        // Explicit immediate release (`requestPeer(null)`).
         if input.clear_direct_peer {
             if let Some(old) = self.active_direct_peer.take() {
                 self.direct_deadline = None;
@@ -432,7 +386,6 @@ impl MachineInterestFolder {
             };
         }
 
-        // Hidden / backgrounded: arm (or preserve) 30 s background close deadline on any active direct peer.
         if ctx.effective_hidden {
             self.surface_driven_before = surface_driven;
             if let Some(active) = self.active_direct_peer.clone() {
@@ -473,7 +426,6 @@ impl MachineInterestFolder {
             };
         }
 
-        // Remote peer demanded by current surface/explicit focus (excluding Home Hub & suppressed peer).
         let wanted_remote = eligible_focus
             .as_deref()
             .filter(|id| ctx.home_hub_id != Some(*id))
@@ -492,13 +444,10 @@ impl MachineInterestFolder {
                 {
                     evicted.push(old.clone());
                 }
-                // If a previously tick-expired peer is now freshly re-selected, do not report it as evicted.
                 evicted.retain(|id| id != &next_peer);
                 self.active_direct_peer = Some(next_peer.clone());
                 let idle_ms = idle_close_ms((ctx.route_kind_for)(&next_peer));
                 if surface_driven || input.explicit_peers_only {
-                    // Active peer on its surface (or explicit-only mode): preserve steady-state idle window
-                    // unless we just switched onto this peer or returned from a lingering state.
                     let preserve_idle = !switched
                         && self.direct_deadline.as_ref().is_some_and(|d| {
                             d.reason == SocketEvictionReason::Idle && !d.lingering
@@ -511,7 +460,6 @@ impl MachineInterestFolder {
                         });
                     }
                 } else {
-                    // Explicit pick on a non-peer tab (Bots / Inbox / Library): idles out after idle_ms.
                     let preserve_idle = !switched
                         && self
                             .direct_deadline
@@ -537,8 +485,6 @@ impl MachineInterestFolder {
                 }
             }
             (Some(current_peer), None) => {
-                // No remote peer currently wanted: check whether focus switched to Home (15s switch-grace),
-                // explicit-only mode requests immediate release, or we left a peer-driven surface (60s/300s idle).
                 if focus_is_home {
                     let preserve_grace = self
                         .direct_deadline
@@ -559,7 +505,6 @@ impl MachineInterestFolder {
                         });
                     }
                 } else if input.explicit_peers_only {
-                    // Explicit-only mode with explicit_peer_id == None releases immediately (P2-1).
                     self.active_direct_peer = None;
                     self.direct_deadline = None;
                     evicted.push(current_peer);
@@ -573,7 +518,6 @@ impl MachineInterestFolder {
                         focused_environment_id: eligible_focus,
                     };
                 } else {
-                    // Preserve any existing non-Background lingering deadline (e.g. a tighter 15s SwitchGrace
                     // or already-armed Idle) so leaving to Bots/Inbox/Library never extends a tighter timer (P2-1).
                     let preserve_existing = self.direct_deadline.as_ref().is_some_and(|d| {
                         d.lingering && d.reason != SocketEvictionReason::Background
@@ -621,23 +565,6 @@ pub(crate) fn idle_close_ms(route_kind: RouteKind) -> u64 {
     } else {
         DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS
     }
-}
-
-fn clean_opt_id(raw: Option<String>, field: &str) -> Result<Option<String>, SupervisorError> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed.len() > MAX_HOST_IDENT_BYTES {
-        return Err(SupervisorError::InvalidInput {
-            field: field.into(),
-            reason: format!("exceeds {MAX_HOST_IDENT_BYTES} byte limit"),
-        });
-    }
-    Ok(Some(trimmed.to_owned()))
 }
 
 fn dedup_preserving_order(ids: Vec<String>) -> Vec<String> {

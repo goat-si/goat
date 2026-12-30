@@ -1,15 +1,7 @@
-//! Shared multi-source provider grouping and filtering rules.
-//!
-//! Keeps Native iOS and Native Android 1:1 with Web's `ProviderSourceSwitcher.tsx`
-//! and `ModelPickerPanel.tsx`.
-//! Pure, deterministic, sync-only, zero `.unwrap()`/`.expect()` in production paths.
-
 use super::trim_non_empty;
 
-/// Maximum number of provider sources processed per provider entry.
 pub const MAX_PROVIDER_SOURCES: usize = 64;
 
-/// Connected upstream model source advertised by a multi-source provider (e.g., Aside).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderModelSourceRecord {
     pub id: String,
@@ -19,14 +11,12 @@ pub struct ProviderModelSourceRecord {
     pub available: bool,
 }
 
-/// Minimal model descriptor needed to match and filter models by upstream provider source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderSourceModelRef {
     pub id: String,
     pub sub_provider: Option<String>,
 }
 
-/// Combined active-source resolution and visible model filtering outcome for a provider tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderSourceSelection {
     pub active_source: Option<ProviderModelSourceRecord>,
@@ -34,7 +24,6 @@ pub struct ProviderSourceSelection {
 }
 
 /// Normalize and bound a wire `providerSources` list, dropping empty ids/labels and deduplicating
-/// by case-insensitive id while preserving host order.
 pub fn normalize_provider_sources(
     sources: &[ProviderModelSourceRecord],
 ) -> Vec<ProviderModelSourceRecord> {
@@ -68,9 +57,6 @@ pub fn normalize_provider_sources(
     out
 }
 
-/// Whether a catalog model belongs to a connected provider source (by `subProvider` or `id` prefix).
-///
-/// Mirrors `modelMatchesProviderSource` in `apps/web/src/providers/ProviderSourceSwitcher.tsx`.
 pub fn model_matches_provider_source(
     model: &ProviderSourceModelRef,
     source: &ProviderModelSourceRecord,
@@ -94,9 +80,6 @@ pub fn model_matches_provider_source(
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// Find the connected provider source owning `model`, or `None` if none match.
-///
-/// Mirrors `sourceForModel` in `apps/web/src/providers/ProviderSourceSwitcher.tsx`.
 pub fn source_for_model(
     sources: &[ProviderModelSourceRecord],
     model: &ProviderSourceModelRef,
@@ -110,11 +93,6 @@ pub fn source_for_model(
         .cloned()
 }
 
-/// Resolve the active provider source for a multi-source provider tab:
-/// explicit available pick -> selected model's available source (or slug prefix) -> first available
-/// -> first source (when all sources are unavailable).
-///
-/// Mirrors `resolveActiveProviderSource` in `apps/web/src/providers/ProviderSourceSwitcher.tsx`.
 pub fn resolve_active_provider_source(
     sources: &[ProviderModelSourceRecord],
     models: &[ProviderSourceModelRef],
@@ -162,10 +140,6 @@ pub fn resolve_active_provider_source(
         .cloned()
 }
 
-/// Filter a provider's model list by the resolved active source, falling back to all models only
-/// when no model carries source metadata and the active source is available.
-///
-/// Mirrors `ModelPickerPanel.tsx:197-205`.
 pub fn filter_models_for_provider_source(
     sources: &[ProviderModelSourceRecord],
     models: &[ProviderSourceModelRef],
@@ -205,9 +179,6 @@ pub fn filter_models_for_provider_source(
     }
 }
 
-/// Map known upstream source ids/labels to official GOAT 2 brand driver identifiers.
-///
-/// Mirrors `providerSourceBrandDriver` in `apps/web/src/providers/ProviderSourceSwitcher.tsx`.
 pub fn provider_source_brand_driver(source_id: &str, source_label: &str) -> Option<&'static str> {
     for raw in [source_id, source_label] {
         let token = raw.trim().to_ascii_lowercase();

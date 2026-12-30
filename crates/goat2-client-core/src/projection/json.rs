@@ -1,5 +1,4 @@
 //! JSON in the feed contract's shape (camelCase field names, optional fields left out), so the native view's
-//! `applyRowBatch(json)` takes a batch unchanged. Dependency-free: the crate stays plain data and pure functions.
 
 use super::row::{FeedRow, MAX_SAFE_INTEGER, MessageAction, RowBatch, RowBody, RowOp, TextLane};
 
@@ -43,7 +42,6 @@ impl FeedRow {
     }
 }
 
-/// Appends `text` as a JSON string literal.
 pub(crate) fn write_str(out: &mut String, text: &str) {
     out.push('"');
     for c in text.chars() {

@@ -1,12 +1,4 @@
-//! Pure deterministic Host WS RPC multiplexer (`M1-B`).
-//!
-//! Guarantees:
 //! - Native GOAT 2 `ClientFrame`/`HostFrame` wire compatibility (and explicit `JsonRpc2` mode).
-//! - Monotonic correlation IDs (`rpc-1`, `rpc-2`, ...) separate from caller `clientRequestId` idempotency.
-//! - Strict 1:1 `(environment_id, socket_id, attachment_epoch)` fencing with cross-environment
-//!   `socket_id` reverse uniqueness (prevents both duplicate-socket cross-env aliasing and A->B->A reuse).
-//! - Injectable-clock per-request deadlines, explicit cancellation, close-code `4401` revocation latch,
-//!   and scoped stream subscription cleanup on `unsubscribe`, `remove_scope`, and socket teardown.
 
 use crate::contracts::{CoreContractError, RpcRequestSpec};
 use crate::rpc::codec::{
@@ -53,7 +45,6 @@ pub(crate) struct DesiredSubscription {
     pub(crate) last_subscription_id: String,
 }
 
-/// Deterministic, I/O-free Host WS RPC session multiplexer.
 #[derive(Debug)]
 pub struct RpcMultiplexer {
     pub(crate) config: RpcSessionConfig,
@@ -75,7 +66,6 @@ impl Default for RpcMultiplexer {
 }
 
 impl RpcMultiplexer {
-    /// Construct a multiplexer with validated configuration bounds.
     pub fn new(config: RpcSessionConfig) -> Result<Self, RpcError> {
         config.validate()?;
         Ok(Self {
@@ -112,8 +102,6 @@ impl RpcMultiplexer {
         self.config
     }
 
-    /// Attach `socket_id` as the sole active socket for `environment_id`, issuing a fresh monotonic
-    /// `attachment_epoch` that fences every subsequent request, subscription, ingress frame, and close.
     pub fn attach_socket(
         &mut self,
         environment_id: &str,
@@ -185,19 +173,15 @@ impl RpcMultiplexer {
         })
     }
 
-    /// Clear a prior `4401` revocation latch after explicit re-authentication or re-pairing.
     pub fn clear_revocation(&mut self, environment_id: &str) -> Result<bool, RpcError> {
         validate_identifier("environment_id", environment_id)?;
         Ok(self.revoked_environments.remove(environment_id))
     }
 
-    /// Check whether `environment_id` is currently latched as revoked (`4401`).
     pub fn is_revoked(&self, environment_id: &str) -> bool {
         self.revoked_environments.contains(environment_id)
     }
 
-    /// Allocate a monotonic correlation ID (`reqId`), register its deadline at `now_ms`, and encode
-    /// the outbound frame while keeping `client_request_id` (idempotency) separate from correlation.
     pub fn begin_request(
         &mut self,
         spec: &RpcRequestSpec,
@@ -284,7 +268,6 @@ impl RpcMultiplexer {
         })
     }
 
-    /// Cancel an in-flight request by `request_id`.
     pub fn cancel_request(&mut self, request_id: &str) -> Option<RpcFailedRequest> {
         let entry = self.pending.remove(request_id)?;
         Some(RpcFailedRequest {
@@ -299,7 +282,6 @@ impl RpcMultiplexer {
         })
     }
 
-    /// Fail all pending requests whose deadline has been reached (`now_ms >= deadline_ms`).
     pub fn expire_deadlines(&mut self, now_ms: u64) -> Vec<RpcFailedRequest> {
         let expired_ids: Vec<String> = self
             .pending
@@ -326,7 +308,6 @@ impl RpcMultiplexer {
         failed
     }
 
-    /// Register a stream subscription on the active attachment and emit its outbound subscribe frame.
     pub fn subscribe(
         &mut self,
         scope_id: &str,
@@ -405,11 +386,6 @@ impl RpcMultiplexer {
         })
     }
 
-    /// Replay retained desired stream subscriptions for `environment_id` onto the currently active
-    /// `(socket_id, attachment_epoch)` attachment using each subscription's latest cursor.
-    ///
-    /// Already-active subscriptions on this exact `(environment_id, socket_id, attachment_epoch)`
-    /// are skipped so repeated calls are idempotent.
     pub fn replay_subscriptions_for_environment(
         &mut self,
         environment_id: &str,
@@ -522,7 +498,6 @@ impl RpcMultiplexer {
         }
     }
 
-    /// Unsubscribe one subscription by ID, returning an outbound unsubscribe frame if its attachment is active.
     pub fn unsubscribe(
         &mut self,
         subscription_id: &str,
@@ -552,7 +527,6 @@ impl RpcMultiplexer {
         }))
     }
 
-    /// Remove every subscription belonging to `scope_id` and return outbound unsubscribe frames for active sockets.
     pub fn remove_scope(&mut self, scope_id: &str) -> Result<Vec<RpcOutboundFrame>, RpcError> {
         validate_identifier("scope_id", scope_id)?;
         self.desired_subscriptions
@@ -581,12 +555,10 @@ impl RpcMultiplexer {
         Ok(frames)
     }
 
-    /// Active subscriptions currently owned by `scope_id`.
     pub fn subscriptions_for_scope(&self, scope_id: &str) -> Vec<ActiveSubscription> {
         self.subscriptions.list_for_scope(scope_id)
     }
 
-    /// Deterministic snapshot of attached sockets, counts, and revoked environments.
     pub fn snapshot(&self) -> RpcSessionSnapshot {
         RpcSessionSnapshot {
             attached_sockets: self

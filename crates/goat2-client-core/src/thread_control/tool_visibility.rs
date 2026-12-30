@@ -1,7 +1,3 @@
-//! Which activity rows a thread shows under Settings > Threads > Tool calls. The rule of
-//! workEntryHiddenByToolCallVisibility (packages/client-runtime/src/work-log/presentation.ts) and
-//! zenKeepsActivity (apps/mobile/src/lib/threadActivity.toolCallVisibility.ts).
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -11,16 +7,13 @@ use super::{
     MAX_FOLD_EVENTS_PER_BATCH, MAX_THREAD_CONTROL_FOLD_JSON_BYTES, ThreadControlError, parse_json,
 };
 
-/// The person's choice. A value a newer client saved reads as Show all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ToolCallVisibility {
     #[default]
     ShowAll,
-    /// Hides finished calls that worked.
     HideSuccessful,
     HideAll,
-    /// Shows answers, and only the activity that explains them.
     Zen,
 }
 
@@ -44,26 +37,17 @@ impl ToolCallVisibility {
     }
 }
 
-/// What decided a [ToolVisibilityDecision].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolVisibilityReason {
-    /// Show all is on.
     ShowAll,
-    /// The setting does not cover this kind of row.
     NotAToolCall,
-    /// An approval or a question waits for the person. An app that docks open requests above the
-    /// composer can leave this row out of the feed.
     OpenRequest,
     AnsweredQuestion,
-    /// Hide successful keeps this call because it failed.
     FailedCall,
-    /// Hide successful keeps this call because it has not finished, or was stopped.
     UnfinishedCall,
     SuccessfulCall,
-    /// Hide all is on.
     AnyCall,
-    /// Zen keeps the row because it explains the turn.
     ZenKept,
     ZenHidden,
 }
@@ -73,23 +57,16 @@ pub enum ToolVisibilityReason {
 pub struct ToolVisibilityDecision {
     pub visible: bool,
     pub reason: ToolVisibilityReason,
-    /// The row reads as a failure, also when the provider reported the call as completed.
     pub indicates_failure: bool,
 }
 
-/// The facts of one activity row, for an app that already parsed its item.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ToolVisibilityItem {
-    /// Turn item type such as command_execution.
     pub item_type: String,
-    /// Turn item status such as completed.
     pub status: String,
     pub indicates_failure: bool,
-    /// A question the person answered.
     pub has_answer: bool,
-    /// Severity of a system_notice.
     pub severity: Option<String>,
-    /// A computer use cell that is running, which shows live.
     pub is_running_screen_cell: bool,
 }
 
@@ -157,7 +134,6 @@ fn decide(
     }
 }
 
-/// Whether a row shows. Assistant replies in Zen are chosen by the feed, not by this rule.
 pub fn tool_visibility(
     item: &ToolVisibilityItem,
     visibility: ToolCallVisibility,
@@ -215,8 +191,6 @@ fn read_item(item: &Map<String, Value>) -> ToolVisibilityItem {
     }
 }
 
-/// [tool_visibility] for a turn item as the host sent it. A question counts as answered when the
-/// item carries questionAnswer.
 pub fn tool_visibility_json(
     item_json: &str,
     visibility: ToolCallVisibility,
@@ -226,8 +200,6 @@ pub fn tool_visibility_json(
     Ok(tool_visibility(&read_item(&item), visibility))
 }
 
-/// [tool_visibility_json] for a JSON array of items, one decision per entry in the same order. An
-/// entry that is not an object shows, so nothing disappears unexplained.
 pub fn tool_visibilities_json(
     items_json: &str,
     visibility: ToolCallVisibility,

@@ -1,10 +1,7 @@
-//! Canonical 6-palette Light/Dark WCAG 2.2 AA Recessed Precision token registry.
-
 use serde::{Deserialize, Serialize};
 
 use super::hex_nibble;
 
-/// Canonical 6 built-in Recessed Precision mobile theme identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MobileThemePaletteId {
@@ -61,7 +58,6 @@ struct PaletteVariantSpec {
     goat_bot_message_border: &'static str,
 }
 
-/// Full opaque WCAG 2.2 AA Recessed Precision color token set for one mobile theme appearance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MobileThemePaletteTokens {
@@ -116,7 +112,6 @@ pub struct MobileThemePaletteTokens {
     pub terminal_muted: String,
 }
 
-/// Normalizes a raw or legacy mobile theme identifier to one of the 6 canonical palette IDs.
 pub fn normalize_mobile_theme_id(raw_id: &str) -> MobileThemePaletteId {
     let trimmed = raw_id.trim();
     if trimmed.is_empty() {
@@ -261,7 +256,6 @@ fn palette_variant_spec(id: MobileThemePaletteId, is_dark: bool) -> PaletteVaria
     }
 }
 
-/// Resolves the canonical WCAG 2.2 AA Recessed Precision palette for a typed palette ID.
 pub fn mobile_theme_palette_tokens(
     id: MobileThemePaletteId,
     is_dark: bool,
@@ -374,12 +368,10 @@ pub fn mobile_theme_palette_tokens(
     }
 }
 
-/// Resolves the canonical WCAG 2.2 AA Recessed Precision palette for `(theme_id, is_dark)`.
 pub fn resolve_mobile_theme_palette(theme_id: &str, is_dark: bool) -> MobileThemePaletteTokens {
     mobile_theme_palette_tokens(normalize_mobile_theme_id(theme_id), is_dark)
 }
 
-/// Returns all 12 canonical mobile theme palettes (6 themes x Light/Dark).
 pub fn all_mobile_theme_palettes() -> Vec<MobileThemePaletteTokens> {
     let mut out = Vec::with_capacity(MobileThemePaletteId::ALL.len() * 2);
     for id in MobileThemePaletteId::ALL {
@@ -410,7 +402,6 @@ fn srgb_channel_to_linear(channel: u8) -> f64 {
     }
 }
 
-/// Computes the WCAG 2.2 relative luminance (0.0..=1.0) of an opaque `#RRGGBB` color.
 pub fn relative_luminance_hex(hex: &str) -> Option<f64> {
     let (r, g, b) = parse_rgb_hex(hex)?;
     Some(
@@ -420,7 +411,6 @@ pub fn relative_luminance_hex(hex: &str) -> Option<f64> {
     )
 }
 
-/// Computes the WCAG 2.2 relative luminance contrast ratio between two opaque `#RRGGBB` colors.
 pub fn wcag_contrast_ratio(foreground_hex: &str, background_hex: &str) -> Option<f64> {
     let l1 = relative_luminance_hex(foreground_hex)?;
     let l2 = relative_luminance_hex(background_hex)?;

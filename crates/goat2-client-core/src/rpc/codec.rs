@@ -1,7 +1,5 @@
 //! Strict bounded wire codec facade dispatching between GOAT 2 `HostWs` and explicit `JsonRpc2` (`M1-B`).
-//!
 //! All parsing enforces byte caps BEFORE deserializing JSON and never echoes untrusted payload
-//! bytes into error messages or `Debug` output.
 
 use crate::contracts::RpcResponseEnvelope;
 use crate::rpc::types::{
@@ -14,7 +12,6 @@ use std::fmt;
 /// Wire frame type emitted on GOAT 2 host WS when unsubscribing a stream.
 pub const HOST_WS_UNSUBSCRIBE_TYPE: &str = "unsubscribe";
 
-/// Non-terminal correlated progress frame type emitted during `git_run_action`.
 pub const HOST_WS_GIT_ACTION_PROGRESS_TYPE: &str = "git_action_progress";
 
 /// JSON-RPC 2.0 wire methods used only when [`RpcWireProtocol::JsonRpc2`] is explicitly enabled.
@@ -22,31 +19,28 @@ pub const STREAM_SUBSCRIBE_METHOD: &str = "stream.subscribe";
 pub const STREAM_UNSUBSCRIBE_METHOD: &str = "stream.unsubscribe";
 pub const STREAM_EVENT_METHOD: &str = "stream.event";
 
-/// Decoded, validated host ingress frame before correlation/subscription routing.
-///
 /// `Debug` redacts payload/result/error bodies so application payloads never leak into logs.
 #[derive(Clone, PartialEq, Eq)]
 pub enum DecodedIngressFrame {
-    /// Terminal command/read reply (`command_result`, `error` with `reqId`, or typed read reply).
     Response {
         frame_type: Option<String>,
         envelope: RpcResponseEnvelope,
     },
-    /// Non-terminal correlated progress event (e.g. `git_action_progress`); does NOT settle request.
     Progress {
         request_id: String,
         frame_type: String,
         payload_json: String,
     },
-    /// Typed stream event carrying `subId` and full unmodified JSON payload.
     StreamEvent {
         subscription_id: String,
         frame_type: String,
         cursor: Option<String>,
         payload_json: String,
     },
-    /// Unscoped host notification.
-    Notification { method: String, params_json: String },
+    Notification {
+        method: String,
+        params_json: String,
+    },
 }
 
 impl fmt::Debug for DecodedIngressFrame {
@@ -93,7 +87,6 @@ impl fmt::Debug for DecodedIngressFrame {
     }
 }
 
-/// Expected typed non-`command_result` terminal HostFrame `type` for HostWs read methods.
 pub fn expected_host_ws_reply_type(method: &str) -> Option<&'static str> {
     match method {
         "read_page" => Some("page"),
@@ -139,7 +132,6 @@ pub fn validate_identifier(field: &str, value: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// Validate an optional stream cursor (opaque string or serialized JSON cursor object).
 pub fn validate_cursor(cursor: Option<&str>) -> Result<(), RpcError> {
     if let Some(value) = cursor {
         if value.is_empty() {
@@ -189,6 +181,18 @@ pub(crate) fn safe_json_error_reason(error: &serde_json::Error) -> &'static str 
     }
 }
 
+fn encode_frame(
+    frame: Value,
+    max_bytes: usize,
+    error_reason: &'static str,
+) -> Result<String, RpcError> {
+    let encoded = serde_json::to_string(&frame).map_err(|_| RpcError::MalformedFrame {
+        reason: error_reason.into(),
+    })?;
+    check_size(encoded.len(), max_bytes)?;
+    Ok(encoded)
+}
+
 /// Encode an outbound request frame in either GOAT 2 `HostWs` or explicit `JsonRpc2` wire format.
 pub fn encode_request_frame(
     protocol: RpcWireProtocol,
@@ -218,11 +222,7 @@ pub fn encode_request_frame(
         RpcWireProtocol::JsonRpc2 => jsonrpc2::build_request_value(request_id, method, params)?,
     };
 
-    let encoded = serde_json::to_string(&frame).map_err(|_| RpcError::MalformedFrame {
-        reason: "failed to serialize RPC request frame".into(),
-    })?;
-    check_size(encoded.len(), max_bytes)?;
-    Ok(encoded)
+    encode_frame(frame, max_bytes, "failed to serialize RPC request frame")
 }
 
 /// Encode an outbound subscription frame in either GOAT 2 `HostWs` or explicit `JsonRpc2` wire format.
@@ -247,14 +247,9 @@ pub fn encode_subscribe_frame(
         }
     };
 
-    let encoded = serde_json::to_string(&frame).map_err(|_| RpcError::MalformedFrame {
-        reason: "failed to serialize subscribe frame".into(),
-    })?;
-    check_size(encoded.len(), max_bytes)?;
-    Ok(encoded)
+    encode_frame(frame, max_bytes, "failed to serialize subscribe frame")
 }
 
-/// Encode an outbound subscription teardown frame.
 pub fn encode_unsubscribe_frame(
     protocol: RpcWireProtocol,
     subscription_id: &str,
@@ -267,14 +262,9 @@ pub fn encode_unsubscribe_frame(
         RpcWireProtocol::JsonRpc2 => jsonrpc2::build_unsubscribe_value(subscription_id),
     };
 
-    let encoded = serde_json::to_string(&frame).map_err(|_| RpcError::MalformedFrame {
-        reason: "failed to serialize unsubscribe frame".into(),
-    })?;
-    check_size(encoded.len(), max_bytes)?;
-    Ok(encoded)
+    encode_frame(frame, max_bytes, "failed to serialize unsubscribe frame")
 }
 
-/// Strictly decode one raw UTF-8 inbound frame under `max_bytes` according to `protocol`.
 pub fn decode_ingress_frame(
     protocol: RpcWireProtocol,
     raw_json: &str,
@@ -300,7 +290,6 @@ pub fn decode_ingress_frame(
     }
 }
 
-/// Extract a JSON-RPC 2.0 string cursor (`stream.event` only).
 pub(crate) fn extract_optional_cursor(value: Option<&Value>) -> Result<Option<String>, RpcError> {
     match value {
         None | Some(Value::Null) => Ok(None),

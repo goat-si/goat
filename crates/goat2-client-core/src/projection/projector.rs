@@ -1,12 +1,3 @@
-//! [RowProjector]: core streaming state, child-card and follow indexes and the caller's structural row list, projected
-//! into revisioned [RowBatch]es for the native thread feed. One projector per [StreamScope]: a thread and a GOAT Bot
-//! conversation share every line of it.
-//!
-//! The caller owns the structure: [RowProjector::set_entries] takes the ordered rows it wants (its own keys, bodies and
-//! committed text), plus child-card and followed-thread entries the projector fills from [CardIndexes]. A row opts into
-//! live text with a [LiveBinding] (the streamed item it shows); core [Change]s then reach that row as lane ops without
-//! another structural pass. See the module docs of [crate::projection] for the rules.
-
 mod reconcile;
 mod streams;
 mod types;
@@ -27,22 +18,18 @@ use crate::scope::StreamScope;
 use goat2_client_markdown::{MarkdownStream, PatchBatch};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-/// The projector. See the module docs.
 #[derive(Debug)]
 pub struct RowProjector {
     scope: StreamScope,
     options: ProjectorOptions,
     segments: Vec<Segment>,
     listed: HashMap<String, Listed>,
-    /// Item -> rows that bind it, in list order.
     bindings: HashMap<ItemRef, Vec<String>>,
-    /// Row ids of child cards placed one by one (left out of child sections).
     placed_cards: HashSet<String>,
     streams: BTreeMap<StreamKey, Stream>,
     streams_by_item: HashMap<ItemRef, Vec<StreamKey>>,
     next_seq: u64,
     tick: u64,
-    /// What the native feed holds once every queued op is applied.
     order: Vec<String>,
     shown: HashMap<String, Shown>,
     queue: OpQueue,
@@ -54,10 +41,7 @@ pub struct RowProjector {
     change_revision: Option<u64>,
     inert: bool,
     markdown: HashMap<String, MarkdownStream>,
-    /// Shown lanes that hold exactly a stream's text, by the stream's `seq` (the append fast path needs it).
     mirrors: HashMap<(String, TextLaneName), u64>,
-    /// Tool rows shown finished for the stream with this `seq` under this binding: they stay finished after the stream
-    /// is forgotten, while the row keeps the binding.
     finished_latch: HashMap<String, (u64, Option<LiveBinding>)>,
     counts: OpCounts,
     order_diffs: u64,
@@ -96,10 +80,7 @@ impl RowProjector {
         }
     }
 
-    /// A projector that takes over a native feed view an earlier projector drove (a reopened scope, a rebuilt
     /// facade): it starts with an empty `resetWindow` from `native_revision` (the revision the view holds) and never
-    /// hands out a revision at or below `issued_floor` (the earlier projector's [Self::issued_revision]), so a batch of
-    /// the earlier projector still on its way is refused as a gap instead of applying to these rows.
     pub fn for_view(
         scope: StreamScope,
         options: ProjectorOptions,
@@ -114,8 +95,6 @@ impl RowProjector {
         projector
     }
 
-    /// The highest batch revision handed out so far: keep it with the native view and pass it to [Self::for_view] when
-    /// another projector takes the view over.
     pub fn issued_revision(&self) -> u64 {
         self.queue.issued()
     }
@@ -124,12 +103,10 @@ impl RowProjector {
         &self.scope
     }
 
-    /// True after `ScopeRemoved`: the projector takes no more input.
     pub fn is_inert(&self) -> bool {
         self.inert
     }
 
-    /// The rows the native feed holds once every queued op is applied, in order.
     pub fn rows(&self) -> Vec<FeedRow> {
         self.order
             .iter()
@@ -137,8 +114,6 @@ impl RowProjector {
             .collect()
     }
 
-    /// The rows the inputs ask for, worked out from scratch (no queue, no incremental state). Once every input call
-    /// has returned it equals [Self::rows]; tests and diagnostics compare the two.
     pub fn wanted_rows(&self) -> Vec<FeedRow> {
         self.desired_order()
             .iter()
@@ -146,12 +121,10 @@ impl RowProjector {
             .collect()
     }
 
-    /// One row as the native feed will hold it.
     pub fn row(&self, id: &str) -> Option<FeedRow> {
         self.shown.get(id).map(|shown| shown.to_row(id))
     }
 
-    /// The revision of the last drained batch.
     pub fn revision(&self) -> u64 {
         self.queue.revision()
     }
@@ -167,26 +140,19 @@ impl RowProjector {
         }
     }
 
-    /// The row's incremental Markdown (assistant and reasoning rows, with [ProjectorOptions::markdown]), following
-    /// its shown `text` lane.
     pub fn markdown(&self, id: &str) -> Option<&MarkdownStream> {
         self.markdown.get(id)
     }
 
-    /// The row's Markdown block patches since the last call.
     pub fn drain_markdown(&mut self, id: &str) -> Option<PatchBatch> {
         self.markdown.get_mut(id).map(MarkdownStream::drain)
     }
 
-    /// Take the queued ops that fit `byte_budget` as the next batch (`None` when nothing is queued). The first op always
-    /// goes, a too-large `insert` or `resetWindow` is split by rows from the tail, and the ops of a move (a `remove`
-    /// and what follows it in the same pass) always go together.
     pub fn drain(&mut self, byte_budget: u64) -> Option<RowBatch> {
         self.queue.drain(byte_budget)
     }
 
     /// Bounded, lossless drain: validates `byte_budget` and the planned batch against `limits`
-    /// before popping from the queue or advancing `issued_revision`.
     pub fn try_drain_bounded(
         &mut self,
         byte_budget: u64,
@@ -195,8 +161,6 @@ impl RowProjector {
         self.queue.try_drain_bounded(byte_budget, limits)
     }
 
-    /// After the native feed refused a batch: forget the queue (and every batch drained after the refused one) and send
-    /// the whole window as one `resetWindow` from `native_revision`, the revision the refusal reported.
     pub fn reset_window(&mut self, native_revision: u64) {
         self.queue.restart(native_revision);
         self.group += 1;
@@ -204,11 +168,6 @@ impl RowProjector {
         self.emit(RowOp::ResetWindow { rows });
     }
 
-    // ----- structural list -----
-
-    /// Set the structural list. Rows are diffed by id against what is shown: rows gone or moved are removed, new or
-    /// moved rows inserted, changed fields updated, changed lanes appended or replaced; an unchanged list makes no op.
-    /// On error nothing changes.
     pub fn set_entries(
         &mut self,
         entries: Vec<FeedEntry>,
@@ -262,7 +221,6 @@ impl RowProjector {
                         id: row.id,
                         reason: row.reason,
                     })?;
-                    // A row without committed text (None: not known yet, say a row that adopts a reply before its
                     // text) never replaces streamed text; committed text, even empty, is newer than the stream.
                     let committed_tick = match self.listed.get(&id) {
                         Some(old) if old.text == row.text && old.output == row.output => {
@@ -371,7 +329,6 @@ impl RowProjector {
                 }
             }
         }
-        // Commit.
         for (id, row) in &listed {
             let bound = row.live.is_some();
             if bound || self.listed.get(id) != Some(row) {
@@ -402,8 +359,6 @@ impl RowProjector {
         Ok(())
     }
 
-    /// The child rows of `parent` (cards placed one by one left out), recording their [Listed]; reuses a held row whose
-    /// card instance and Steer title are unchanged.
     fn child_rows(
         &self,
         indexes: &CardIndexes,
@@ -472,7 +427,6 @@ impl RowProjector {
         let mut rows = Vec::new();
         for row in indexes.followed_threads(bot_id) {
             let id = follow_row_id(bot_id, &row.environment_id, &row.thread_id, &row.task_id);
-            // The host's list is kept whole; a repeated (thread, task) row shows once, at its first place.
             if listed.contains_key(&id) {
                 continue;
             }
@@ -497,10 +451,6 @@ impl RowProjector {
         rows
     }
 
-    /// Re-read the child lists and bots `told` names that this projector shows (P12-7 notifications), and every card
-    /// placed one by one ([FeedEntry::ChildCard]: a card outside any child list changes without telling a list, so call
-    /// this after every index change, even one that told nothing). Only rows whose card instance changed are rebuilt,
-    /// and only rows whose fields changed are updated.
     pub fn apply_index_notifications(&mut self, indexes: &CardIndexes, told: &IndexNotifications) {
         if self.inert {
             return;
@@ -581,9 +531,6 @@ impl RowProjector {
         self.flush();
     }
 
-    /// Re-read every child section, placed card and followed-thread section from `indexes`. Call it after replacing
-    /// the indexes (a reconnect or an account switch: a fresh [CardIndexes] tells no list about the cards it no longer
-    /// holds).
     pub fn refresh_cards(&mut self, indexes: &CardIndexes) {
         let mut every = IndexNotifications::default();
         for segment in &self.segments {
@@ -596,7 +543,6 @@ impl RowProjector {
         self.apply_index_notifications(indexes, &every);
     }
 
-    /// Take rebuilt rows into [Self::listed], marking the ones whose fields changed.
     fn absorb(&mut self, rows: HashMap<String, Listed>) {
         for (id, row) in rows {
             if self.listed.get(&id) != Some(&row) {

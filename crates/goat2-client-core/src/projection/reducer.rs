@@ -1,17 +1,3 @@
-//! Production Single Source of Truth (SSOT) feed row reducer (`FeedReducer`).
-//!
-//! Owns every feed state transition, validation rule, UTF-16 offset/surrogate-pair arithmetic,
-//! deterministic `RowBatchDiff`, and precomputed `FeedViewCommands` (including O(N log N)
-//! overlapping-reset LIS edit scripts) so Swift and Kotlin native views are pure dumb views.
-//!
-//! Complexity:
-//! - Streaming `appendText` / `replaceText` / `updateItem` (non-structural batches): O(touched)
-//!   with O(1) cached UTF-16 length lookup and zero full-window copying; emits incremental
-//!   `TextLaneDelta::Append` on pure suffix appends (`drop == 0`).
-//! - Structural catch-up batches (`insert` / `remove`): O(rows + ops) via a lazy index-arena
-//!   doubly-linked list materialized only on the first non-empty structural op.
-//! - Atomic rollback: any rejection leaves `FeedReducer` completely untouched.
-
 mod batch_work;
 mod commit;
 
@@ -62,16 +48,12 @@ impl HeldRow {
     }
 }
 
-/// How a single row's lane was touched in the current batch, for minimal `TextLaneDelta` emission.
 #[derive(Clone, Debug)]
 enum LaneTouch {
-    /// Every op on this lane in this batch was a pure suffix append (`drop == 0`).
     Appended { text: String, base: u64 },
-    /// At least one `replaceText` or front-trimmed `appendText` (`drop > 0`) touched this lane.
     Replaced,
 }
 
-/// Index-arena doubly-linked list for O(ops + rows) structural batches without pointer chasing.
 struct LinkedRows {
     nodes: Vec<LinkNode>,
     by_id: HashMap<String, usize>,
@@ -179,7 +161,6 @@ impl LinkedRows {
     }
 }
 
-/// The feed's authoritative state: ordered rows, byte-exact id positions, and monotonic revision.
 #[derive(Clone, Debug, Default)]
 pub struct FeedReducer {
     revision: u64,
@@ -222,14 +203,10 @@ impl FeedReducer {
         self.positions.clear();
     }
 
-    /// Applies one typed `RowBatch` atomically.
     pub fn apply_batch(&mut self, batch: RowBatch) -> FeedApplyOutcome {
         self.apply_batch_input(RowBatchInput::from(batch))
     }
 
-    /// Applies one structured ingress batch atomically, preserving exact first-error precedence:
-    /// header validity -> `from_revision` match (`RevisionGap`) -> `revision > from_revision` ->
-    /// sequential op evaluation `0..ops.len()`.
     pub fn apply_batch_input(&mut self, batch: RowBatchInput) -> FeedApplyOutcome {
         let refuse =
             |rev: u64, reason: RowBatchRejection, op_index: i32| FeedApplyOutcome::Rejected {
@@ -270,15 +247,12 @@ impl FeedReducer {
     }
 }
 
-/// Zero-copy staged pure-suffix append for an uncloned row on the `Overlay` fast path.
 struct StagedAppend {
     base: u64,
     units: u64,
     suffix: String,
 }
 
-/// Owned backing extracted from `BatchWork` so the immutable borrow on `FeedReducer`
-/// ends before `FeedReducer` is mutated in `OwnedBatchCommit::apply`.
 enum OwnedBacking {
     Overlay {
         overrides: HashMap<usize, HeldRow>,
@@ -300,19 +274,14 @@ struct OwnedBatchCommit {
     text_touches: HashMap<(String, TextLaneName), LaneTouch>,
 }
 
-/// Transactional working state for a single batch. Mutates `FeedReducer` only on `commit`.
 enum WorkingBacking<'a> {
-    /// Non-structural fast path: reads base `FeedReducer` rows, stores only touched overrides and
-    /// zero-copy pure-suffix staged appends (committed in place without cloning the existing prefix).
     Overlay {
         base_rows: &'a [HeldRow],
         base_positions: &'a HashMap<String, usize>,
         overrides: HashMap<usize, HeldRow>,
         staged_appends: HashMap<(usize, TextLaneName), StagedAppend>,
     },
-    /// Structural path: lazy index-arena doubly-linked list.
     Linked(LinkedRows),
-    /// Post-`resetWindow` flat buffer (becomes `Linked` again if followed by `insert`/`remove`).
     ResetFlat {
         rows: Vec<HeldRow>,
         positions: HashMap<String, usize>,

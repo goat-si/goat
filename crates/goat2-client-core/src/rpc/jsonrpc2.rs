@@ -1,5 +1,4 @@
 //! Explicit JSON-RPC 2.0 wire encoder and ingress decoder (`M1-B`).
-//!
 //! Used ONLY when [`crate::rpc::RpcWireProtocol::JsonRpc2`] is explicitly configured for external
 //! JSON-RPC 2.0 endpoints; GOAT 2 host WebSocket sessions use `RpcWireProtocol::HostWs`.
 
@@ -11,7 +10,6 @@ use crate::rpc::codec::{
 use crate::rpc::types::{JSONRPC_VERSION, RpcError};
 use serde_json::{Map, Value};
 
-/// Build a JSON-RPC 2.0 request object (`jsonrpc`, `id`, `method`, `params`).
 pub(crate) fn build_request_value(
     request_id: &str,
     method: &str,
@@ -31,7 +29,6 @@ pub(crate) fn build_request_value(
     Ok(Value::Object(obj))
 }
 
-/// Build a JSON-RPC 2.0 `stream.subscribe` notification frame.
 pub(crate) fn build_subscribe_value(
     subscription_id: &str,
     topic: &str,
@@ -53,7 +50,6 @@ pub(crate) fn build_subscribe_value(
     Value::Object(obj)
 }
 
-/// Build a JSON-RPC 2.0 `stream.unsubscribe` notification frame.
 pub(crate) fn build_unsubscribe_value(subscription_id: &str) -> Value {
     let mut params = Map::with_capacity(1);
     params.insert("subId".into(), Value::String(subscription_id.to_owned()));
@@ -67,7 +63,6 @@ pub(crate) fn build_unsubscribe_value(subscription_id: &str) -> Value {
     Value::Object(obj)
 }
 
-/// Strictly decode one JSON-RPC 2.0 response, `stream.event`, or notification object.
 pub(crate) fn decode_frame(obj: &Map<String, Value>) -> Result<DecodedIngressFrame, RpcError> {
     if obj.get("jsonrpc").and_then(Value::as_str) != Some(JSONRPC_VERSION) {
         return Err(RpcError::MalformedFrame {

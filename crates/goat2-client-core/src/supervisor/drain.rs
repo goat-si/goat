@@ -9,9 +9,7 @@ use super::types::{
     CatalogHostEntry, MAX_QUEUED_SUPERVISOR_EVENTS, SUPERVISOR_EVENT_OVERHEAD_BYTES,
 };
 
-/// Conservative per-hint serialized framing overhead (JSON/UniFFI record metadata + timestamps).
 const DIRECT_HINT_SERIALIZED_OVERHEAD_BYTES: usize = 96;
-/// Conservative fixed framing overhead for a `CatalogHostEntry` record.
 const CATALOG_HOST_SERIALIZED_OVERHEAD_BYTES: usize = 256;
 
 #[derive(Debug)]
@@ -21,8 +19,6 @@ struct QueuedEvent {
 }
 
 /// Bounded FIFO event ring buffer supporting `64 KiB` pull-drain batching.
-///
-/// When capacity is exceeded, queued deltas collapse into a single [`SupervisorEvent::FullResyncRequired`]
 /// marker so consumers never apply a gapped delta stream.
 #[derive(Debug)]
 pub struct EventDrainQueue {
@@ -71,9 +67,6 @@ impl EventDrainQueue {
         self.overflow_resyncs
     }
 
-    /// Push one supervisor event, incrementing the monotonic revision.
-    ///
-    /// If the queue is already full, existing queued events are collapsed into a
     /// [`SupervisorEvent::FullResyncRequired`] signal so memory stays strictly bounded.
     pub fn push(&mut self, event: SupervisorEvent) -> u64 {
         self.revision = self.revision.saturating_add(1);
@@ -100,9 +93,6 @@ impl EventDrainQueue {
         rev
     }
 
-    /// Drain queued events up to `max_bytes` (defaults `0` to [`DEFAULT_DRAIN_BATCH_BYTES`]).
-    ///
-    /// Always delivers at least one event when the queue is non-empty so callers make forward progress.
     pub fn drain(&mut self, max_bytes: u64) -> SupervisorEventBatch {
         let budget = if max_bytes == 0 {
             DEFAULT_DRAIN_BATCH_BYTES
@@ -158,7 +148,6 @@ impl EventDrainQueue {
     }
 }
 
-/// Conservative deterministic byte cost estimate for pull-drain budget enforcement.
 pub fn event_byte_cost(event: &SupervisorEvent) -> u64 {
     let payload: usize = match event {
         SupervisorEvent::CatalogHostUpserted { host } => catalog_entry_bytes(host),

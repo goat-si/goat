@@ -1,15 +1,9 @@
-//! Capability-driven approval option normalization and filtering shared across mobile clients.
-//!
-//! Matches Web's `apps/web/src/dock/requests.ts`:
-//! - Known approval decisions: `accept`, `acceptForSession`, `acceptAlways`, `decline`, `cancel`.
-//! - Single-call approvals (`codeCellApproval`) strip both `acceptForSession` and `acceptAlways`.
 //! - `acceptAlways` is offered ONLY when explicitly named by host/engine options (never synthesized).
 
 use super::requests::ProjectedApprovalOption;
 use crate::indexes::js_trim;
 
 /// Canonicalizes a wire approval decision token into GOAT's camelCase contract representation.
-/// Returns `None` for unrecognized decision values.
 pub fn normalize_approval_decision(raw: &str) -> Option<&'static str> {
     match js_trim(raw) {
         "accept" => Some("accept"),
@@ -21,12 +15,6 @@ pub fn normalize_approval_decision(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// Projects host-provided approval options for a native thread approval card.
-///
-/// - Normalizes snake_case aliases (`accept_always`, `accept_for_session`) to camelCase.
-/// - Drops unknown decisions and preserves first-seen ordering without duplicates.
-/// - Strips `acceptForSession` and `acceptAlways` when `single_call_only` is `true`
-///   (e.g., `codeCellApproval`).
 /// - Never synthesizes `acceptAlways` when the host omitted options.
 pub fn project_thread_approval_options(
     raw_options: &[ProjectedApprovalOption],
@@ -62,7 +50,6 @@ pub fn project_thread_approval_options(
     out
 }
 
-/// Returns `true` iff `acceptAlways` is explicitly available for this approval request.
 pub fn supports_accept_always(
     raw_options: &[ProjectedApprovalOption],
     single_call_only: bool,

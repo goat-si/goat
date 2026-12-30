@@ -1,5 +1,3 @@
-//! Normalized host & machine catalog with atomic snapshot diffing and direct-hint persistence.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
@@ -11,23 +9,16 @@ use super::types::{
     RoutePreference, SupervisorError,
 };
 
-/// Schema version for persisted non-secret direct address hints.
 pub const DIRECT_HINTS_SCHEMA_VERSION: u32 = 1;
 
-/// Maximum serialized JSON payload accepted by [`HostCatalog::import_direct_hints_json`].
-/// Sized so a worst-case 256-host x 16-max-hostname catalog export always round-trips cleanly.
 pub const MAX_DIRECT_HINTS_JSON_BYTES: usize = 2 * 1024 * 1024;
 
-/// Maximum UTF-8 byte length of a normalized `environment_id` or `display_name`.
-pub const MAX_HOST_IDENT_BYTES: usize = 128;
+pub use super::types::MAX_HOST_IDENT_BYTES;
 
-/// Maximum UTF-8 byte length of `server_version`.
 pub const MAX_SERVER_VERSION_BYTES: usize = 64;
 
-/// Maximum RFC 1123 hostname / IP address length in bytes.
 pub const MAX_DIRECT_ADDRESS_BYTES: usize = 253;
 
-/// Input payload for upserting or reconciling a catalog host entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogHostInput {
@@ -45,7 +36,6 @@ pub struct CatalogHostInput {
     pub last_seen_ms: Option<u64>,
 }
 
-/// Non-secret direct address persistence record per environment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedHostDirectHints {
@@ -54,7 +44,6 @@ pub struct PersistedHostDirectHints {
     pub direct_addresses: Vec<DirectAddressHint>,
 }
 
-/// Versioned non-secret payload for persisting direct hints across app restarts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectHintsPersistencePayload {
@@ -62,7 +51,6 @@ pub struct DirectHintsPersistencePayload {
     pub hosts: Vec<PersistedHostDirectHints>,
 }
 
-/// Normalized, revisioned host/machine catalog.
 #[derive(Debug, Default)]
 pub struct HostCatalog {
     hosts: BTreeMap<String, CatalogHostEntry>,
@@ -107,7 +95,6 @@ impl HostCatalog {
             .map(CatalogHostEntry::to_summary)
     }
 
-    /// Reconcile the full authoritative host snapshot atomically, returning only real changes.
     pub fn apply_snapshot(
         &mut self,
         inputs: Vec<CatalogHostInput>,
@@ -178,7 +165,6 @@ impl HostCatalog {
         })
     }
 
-    /// Insert or update a single host entry. Returns `Ok(Some(entry))` only when state changed.
     pub fn upsert_host(
         &mut self,
         input: CatalogHostInput,
@@ -202,7 +188,6 @@ impl HostCatalog {
         Ok(Some(candidate))
     }
 
-    /// Remove a host from the catalog. Returns `true` when it existed and incremented revision.
     pub fn remove_host(&mut self, environment_id: &str) -> bool {
         if self.hosts.remove(environment_id).is_some() {
             self.revision = self.revision.saturating_add(1);
@@ -212,7 +197,6 @@ impl HostCatalog {
         }
     }
 
-    /// Update a host's direct address hints and optional route preference.
     pub fn update_direct_addresses(
         &mut self,
         environment_id: &str,
@@ -242,7 +226,6 @@ impl HostCatalog {
         Ok(Some(entry.clone()))
     }
 
-    /// Update observed peer reachability and drain state for a known host.
     pub fn update_host_health(
         &mut self,
         environment_id: &str,
@@ -279,7 +262,6 @@ impl HostCatalog {
         Ok(Some(entry.clone()))
     }
 
-    /// Export non-secret direct address hints & route preferences as canonical JSON.
     pub fn export_direct_hints_json(&self) -> Result<String, SupervisorError> {
         let payload = DirectHintsPersistencePayload {
             schema_version: DIRECT_HINTS_SCHEMA_VERSION,
@@ -311,10 +293,6 @@ impl HostCatalog {
         Ok(encoded)
     }
 
-    /// Atomically validate and import persisted direct address hints into existing catalog entries.
-    ///
-    /// Two-phase commit: every host record in the payload is validated before any state is mutated.
-    /// Unknown hosts in the persisted payload are validated and then ignored without modifying state.
     pub fn import_direct_hints_json(
         &mut self,
         raw_json: &str,
@@ -347,7 +325,6 @@ impl HostCatalog {
             });
         }
 
-        // Phase 1: validate every record before mutating a single catalog entry.
         let mut staged: BTreeMap<String, (RoutePreference, Vec<DirectAddressHint>)> =
             BTreeMap::new();
         for item in payload.hosts {
@@ -364,7 +341,6 @@ impl HostCatalog {
             }
         }
 
-        // Phase 2: commit only entries that actually changed, bumping revision once atomically.
         let mut to_apply = Vec::new();
         for (env_id, (pref, addrs)) in staged {
             if let Some(existing) = self.hosts.get(&env_id)
@@ -391,10 +367,6 @@ impl HostCatalog {
         Ok(changed)
     }
 
-    /// Plans idempotent remote peer subscription frames (`subscribe_providers`,
-    /// `subscribe_settings`, `subscribe_artifacts`, `subscribe_memory`, `subscribe_projects`
-    /// with `{ machine }`) and stale `unsubscribe` frames for every eligible remote peer currently
-    /// held in this catalog.
     pub fn plan_remote_peer_subscriptions(
         &self,
         transport_environment_id: &str,
@@ -411,8 +383,6 @@ impl HostCatalog {
         )
     }
 
-    /// Plans remote peer subscriptions for an explicit [`RemoteSubscriptionTransportMode`]
-    /// (`HubRelayed` vs `PairedPhoneOneHop`).
     pub fn plan_remote_peer_subscriptions_for_transport(
         &self,
         transport_environment_id: &str,
@@ -546,7 +516,6 @@ fn normalize_direct_addresses(
     Ok(out)
 }
 
-/// Strict allowlist validator accepting only a bare IPv4/IPv6 literal or RFC 1123 hostname.
 fn normalize_direct_host_or_ip(raw: &str) -> Result<String, SupervisorError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_DIRECT_ADDRESS_BYTES {

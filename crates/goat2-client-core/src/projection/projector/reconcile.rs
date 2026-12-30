@@ -1,5 +1,3 @@
-//! Structural reconciliation, keyed order diffing, op emission, and incremental Markdown sync for [super::RowProjector].
-
 use super::RowProjector;
 use super::types::{Segment, Shown, Stream, StreamKey, lane_op, longest_increasing};
 use crate::cursor::Utf16Text;
@@ -9,8 +7,6 @@ use crate::scope::StreamLane;
 use std::collections::{HashMap, HashSet};
 
 impl RowProjector {
-    // ----- reconcile -----
-
     fn desired_body(&self, id: &str) -> Option<(RowBody, Option<(TextLaneName, &Stream)>)> {
         if let Some(listed) = self.listed.get(id) {
             let mut body = listed.body.clone();
@@ -48,7 +44,6 @@ impl RowProjector {
         ))
     }
 
-    /// The kind a wanted row has (listed rows by their body, unlisted replies are assistant rows).
     fn desired_kind(&self, id: &str) -> FeedRowKind {
         self.listed
             .get(id)
@@ -140,8 +135,6 @@ impl RowProjector {
         order
     }
 
-    /// Bring what is shown to what is wanted: a keyed diff of the order when the structure may have changed, then the
-    /// fields and lanes of every row marked for a fresh look.
     pub(super) fn flush(&mut self) {
         if self.structure {
             self.structure = false;
@@ -189,7 +182,6 @@ impl RowProjector {
         self.record_mirrors(id);
     }
 
-    /// Note which stream each lane of a just-synced row mirrors.
     fn record_mirrors(&mut self, id: &str) {
         let showing = self
             .showing_stream(id)
@@ -229,7 +221,6 @@ impl RowProjector {
             .enumerate()
             .map(|(i, id)| (id.as_str(), i))
             .collect();
-        // Rows in both lists with the same kind can stay; of those, the longest run already in order does.
         let mut kept: Vec<(usize, usize)> = Vec::new();
         for (new_i, id) in next.iter().enumerate() {
             if let Some(&old_i) = old_at.get(id.as_str()) {
@@ -302,9 +293,6 @@ impl RowProjector {
         debug_assert_eq!(self.order, next);
     }
 
-    // ----- ops -----
-
-    /// Queue an op and apply it to what the native feed will hold.
     pub(super) fn emit(&mut self, op: RowOp) {
         match &op {
             RowOp::Insert { after_id, rows } => {
@@ -352,7 +340,6 @@ impl RowProjector {
                     }
                 }
                 if *lane == TextLaneName::Text {
-                    // A pure append from base 0 feeds Markdown just the new text (no whole-text compare per token).
                     match (pure_append_from, self.markdown.get_mut(id.as_str())) {
                         (Some(before), Some(md)) if md.source().len() == before => md.push(text),
                         _ => self.follow_markdown(id),
@@ -408,7 +395,6 @@ impl RowProjector {
         self.follow_markdown(&row.id);
     }
 
-    /// Keep the row's Markdown equal to its shown `text` lane: a pure append is pushed, anything else replaces it.
     fn follow_markdown(&mut self, id: &str) {
         if !self.options.markdown {
             return;

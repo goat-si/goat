@@ -1,12 +1,3 @@
-//! Attempts cut off by a steer: the "Superseded attempt · Cut off by a steer" row of
-//! apps/web/src/components/chat/MessagesTimeline.tsx, folded by deriveSupersededAttemptFolds
-//! (apps/web/src/timeline/messages-timeline/turnFolds.ts).
-//!
-//! In a GOAT 2 log a run is one attempt. A message sent with mode "interrupt" while a run works
-//! stops that run and starts the next one with the message, so the stopped run is the attempt that
-//! was cut off. A plain steer (mode "steer") joins the running turn, which goes on: it cuts nothing
-//! off. A run a person stopped, or that finished or failed by itself, was not cut off either.
-
 use std::collections::{HashMap, HashSet};
 
 use goat2_contracts::is_substantive_assistant_reply_text;
@@ -17,24 +8,16 @@ use super::is_placeholder_reply;
 
 type Line = Map<String, Value>;
 
-/// One attempt that a steer cut off, as a collapsed row that hides the attempt's work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedSteerCutAttempt {
-    /// "attempt:<runId>", the same id the web timeline gives the run's attempt.
     pub attempt_id: String,
     pub run_id: String,
-    /// The message that cut the attempt off.
     pub steer_input_id: String,
-    /// The run that took over; None while it has not started or is not in these lines.
     pub superseded_by_run_id: Option<String>,
-    /// The row stands in front of this item, the first hidden one.
     pub anchor_item_id: String,
-    /// Items the collapsed row hides, in log order. The attempt's other items stay visible.
     pub hidden_item_ids: Vec<String>,
-    /// When the first hidden item started (or finished, when its start is unknown).
     pub created_at: Option<String>,
-    /// When the attempt was cut off.
     pub cut_at: Option<String>,
 }
 
@@ -54,7 +37,6 @@ fn ids(value: Option<&Value>) -> impl Iterator<Item = &str> {
 struct Attempt<'a> {
     run_id: &'a str,
     items: Vec<(&'a Line, Option<&'a str>)>,
-    /// The first interrupting message accepted while the run worked.
     interrupted_by: Option<&'a str>,
     cut_at: Option<&'a str>,
     cut: bool,
@@ -65,7 +47,6 @@ struct AttemptFold<'a> {
     attempts: Vec<Attempt<'a>>,
     by_run: HashMap<&'a str, usize>,
     active: Option<&'a str>,
-    /// The run each message started.
     started: HashMap<&'a str, &'a str>,
 }
 
@@ -122,8 +103,6 @@ impl<'a> AttemptFold<'a> {
                 if self.active == Some(run_id) {
                     self.active = None;
                 }
-                // The host names who stopped a run only for a real stop. An interrupting message
-                // redirects the run, so its line names no one.
                 let redirected = text(line, "outcome") == Some("interrupted")
                     && text(line, "stoppedBy").is_none();
                 let attempt = self.attempt(run_id);
@@ -142,7 +121,6 @@ impl<'a> AttemptFold<'a> {
     }
 }
 
-/// A reply worth reading by itself. An attempt that holds one is not folded.
 fn is_retained_reply(item: &Line) -> bool {
     if text(item, "type") != Some("assistant_message") {
         return false;
@@ -158,7 +136,6 @@ fn is_retained_reply(item: &Line) -> bool {
     }
 }
 
-/// A message the agent showed to the person with goat_message_show, by itself or through goat_call.
 fn shows_message(item: &Line) -> bool {
     let tool = text(item, "toolName").unwrap_or_default();
     let path = item
@@ -172,7 +149,6 @@ fn shows_message(item: &Line) -> bool {
 }
 
 /// Items the row never hides: what a person wrote, cards that are still useful or answerable, and
-/// host notices.
 fn stays_visible(item: &Line) -> bool {
     match text(item, "type").unwrap_or_default() {
         "user_message" | "handoff" | "thread_created" | "system_notice" => true,
@@ -195,17 +171,12 @@ fn stays_visible(item: &Line) -> bool {
     }
 }
 
-/// Lists the attempts a steer cut off, oldest first, from a thread's own log lines in any order.
-///
-/// An attempt whose start is not in the lines still counts when a checkpoint names it as the active
-/// run. A run with an error item keeps its own failure presentation and is left out, as on the web.
 pub fn project_steer_cut_attempts(lines: &[&Line]) -> Vec<ProjectedSteerCutAttempt> {
     let mut ordered: Vec<(u64, usize, &Line)> = Vec::with_capacity(lines.len());
     let mut seen = HashSet::new();
     let mut last_seq = 0;
     for (index, line) in lines.iter().enumerate() {
         let seq = line.get("seq").and_then(Value::as_u64);
-        // Overlapping pages repeat lines.
         if seq.is_some_and(|seq| !seen.insert(seq)) {
             continue;
         }

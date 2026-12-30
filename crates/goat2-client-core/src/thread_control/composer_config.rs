@@ -1,6 +1,3 @@
-//! Composer config compared by [super::ModelSwitchGuard]: the model selection plus the runtime and
-//! interaction mode, read from every shape the host and the apps already hold.
-
 use goat2_contracts::ModelSelection;
 use serde_json::{Map, Value};
 
@@ -10,11 +7,9 @@ use super::{MAX_MODEL_SWITCH_JSON_BYTES, ThreadControlError, check_json_size, tr
 const MODEL_SELECTION_KEY: &str = "modelSelection";
 const RUNTIME_MODE_KEY: &str = "runtimeMode";
 const INTERACTION_MODE_KEY: &str = "interactionMode";
-/// Every EngineConfig has it, and no other shape does.
 const ENGINE_CONFIG_KEY: &str = "cwd";
 const DEFAULT_INTERACTION_MODE: &str = "default";
 
-/// Runtime and interaction mode. None was not reported or not chosen, and matches any mode.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Modes {
     pub(crate) runtime: Option<String>,
@@ -22,7 +17,6 @@ pub(crate) struct Modes {
 }
 
 impl Modes {
-    /// These modes, with the missing ones taken from other.
     pub(crate) fn or(self, other: &Self) -> Self {
         Self {
             runtime: self.runtime.or_else(|| other.runtime.clone()),
@@ -44,7 +38,6 @@ impl Modes {
     }
 }
 
-/// What one switch request or one host snapshot names. The rest stays as it is on the host.
 #[derive(Debug, Clone)]
 pub(crate) struct ConfigPatch {
     pub(crate) selection: Option<ModelSelection>,
@@ -52,10 +45,6 @@ pub(crate) struct ConfigPatch {
 }
 
 impl ConfigPatch {
-    /// Reads one of these shapes:
-    /// - a ModelSelection, optionally with runtimeMode and interactionMode beside its fields
-    /// - ThreadCard.engine or change_thread params: modelSelection, runtimeMode, interactionMode
-    /// - only modes, as in a thread.changed line
     pub(crate) fn parse(raw: &str, field: &str) -> Result<Self, ThreadControlError> {
         check_json_size(raw, MAX_MODEL_SWITCH_JSON_BYTES)?;
         let invalid_json = |err: serde_json::Error| ThreadControlError::InvalidJson {
@@ -67,7 +56,6 @@ impl ConfigPatch {
             .as_object()
             .map(|obj| Modes {
                 runtime: read_mode(obj, RUNTIME_MODE_KEY, normalize_runtime_mode),
-                // A card leaves the interaction mode out until it is first changed.
                 interaction: read_mode(obj, INTERACTION_MODE_KEY, normalize_interaction_mode)
                     .or_else(|| {
                         obj.contains_key(ENGINE_CONFIG_KEY)
@@ -105,7 +93,6 @@ impl ConfigPatch {
         })
     }
 
-    /// This patch, with the parts it does not name taken from other.
     pub(crate) fn or(self, other: &Self) -> Self {
         Self {
             selection: self.selection.or_else(|| other.selection.clone()),
@@ -113,7 +100,6 @@ impl ConfigPatch {
         }
     }
 
-    /// Full config on the known selection. Modes that are not named stay None.
     pub(crate) fn on(
         self,
         known: Option<&ModelSelection>,
@@ -151,7 +137,6 @@ impl ComposerConfig {
             && self.modes.matches(&other.modes)
     }
 
-    /// True when self reports everything target asks for.
     pub(crate) fn satisfies(&self, target: &Self) -> bool {
         model_selections_match(&self.selection, &target.selection)
             && self
@@ -161,15 +146,11 @@ impl ComposerConfig {
                 .all(|(own, wanted)| wanted.is_none() || own == wanted)
     }
 
-    /// True when this card shows target although previous, the config known before it, did not.
     pub(crate) fn newly_shows(&self, target: &Self, previous: &Self) -> bool {
         self.matches(target)
             && (!self.matches(previous) || (self.satisfies(target) && !previous.satisfies(target)))
     }
 
-    /// True while self is a card the host published halfway through the switch from baseline to
-    /// target: the modes are written before the model or provider
-    /// (LiveGoatCoreClientComposerConfig.swift matchesPendingWrite).
     pub(crate) fn is_partial_commit(&self, baseline: &Self, target: &Self) -> bool {
         let target_changes_model = target.selection.model != baseline.selection.model
             || target.selection.instance_id != baseline.selection.instance_id;
@@ -206,7 +187,6 @@ fn read_mode(obj: &Map<String, Value>, key: &str, normalize: fn(&str) -> String)
 }
 
 /// Wire value of a runtime mode given as its wire value or as a picker label
-/// (ComposerRuntimeMode in ComposerOptionSelection.kt). Unknown modes of newer hosts stay as sent.
 fn normalize_runtime_mode(raw: &str) -> String {
     let wire = match raw.to_lowercase().replace([' ', '_'], "-").as_str() {
         "full-access" | "전체-권한" => "full-access",
@@ -218,7 +198,6 @@ fn normalize_runtime_mode(raw: &str) -> String {
     wire.to_owned()
 }
 
-/// The phones label the default interaction mode Code.
 fn normalize_interaction_mode(raw: &str) -> String {
     let wire = match raw.to_lowercase().as_str() {
         "default" | "code" => DEFAULT_INTERACTION_MODE,

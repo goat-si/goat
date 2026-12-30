@@ -1,14 +1,8 @@
 // Parity-Pair: packages/goat2-client/src/remoteCommandGates.ts
 // Parity-Pair: packages/goat2-client/src/remoteSettingsFeeds.ts
 // Parity-Pair: packages/goat2-client/src/remoteStorageCleanup.ts
-//! Remote command capability gates and exhaustive `ClientFrame` remote-routing taxonomy (`R-19A`).
-//!
-//! 1:1 Rust port of `packages/goat2-client/src/remoteCommandGates.ts`: decides which commands
-//! naming another machine the connected host forwards based on `host_status` `remote*` capability
-//! flags, and produces the refusal before sending commands an older host would silently execute
 //! on itself. Also classifies every `goat2-contracts` `ClientFrame` variant by `machine` field
 //! support and wire header shape so [`crate::rpc::envelope::build_routed_rpc_envelope`] fails
-//! closed on local-only remote attempts.
 
 use crate::indexes::js_trim;
 use crate::routing::{HostEnvironmentId, MAX_MACHINE_NAME_UTF16, RoutingError, WireMachineRef};
@@ -27,9 +21,6 @@ pub use crate::rpc::remote_gates_tables::{
     REMOTE_ROUTINE_COMMAND_TYPES, REMOTE_SETTINGS_COMMAND_TYPES, REMOTE_SKILLS_MCP_COMMAND_TYPES,
 };
 
-/// The `host_status` flags that the remote command gates inspect; `None` means no status yet.
-///
-/// 1:1 with `RemoteCommandGateFlags` in `packages/goat2-client/src/remoteCommandGates.ts`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteCommandGateFlags {
@@ -65,16 +56,13 @@ pub struct RemoteCommandGateFlags {
     pub remote_routines: bool,
     #[serde(default)]
     pub remote_skills_mcp: bool,
-    /// Rewind, branch switch and checkpoint restore of a thread on another machine.
     #[serde(default)]
     pub remote_conversation_branching: bool,
-    /// The host answers patch_provider_accounts; None before a status, Some(false) from an older host.
     #[serde(default)]
     pub multi_account_settings_supported: Option<bool>,
 }
 
 impl RemoteCommandGateFlags {
-    /// No remote capabilities known/advertised yet (fail-closed baseline).
     pub const fn none() -> Self {
         Self {
             remote_panels: false,
@@ -98,7 +86,6 @@ impl RemoteCommandGateFlags {
         }
     }
 
-    /// All remote command gates advertised as supported.
     pub const fn all_supported() -> Self {
         Self {
             remote_panels: true,
@@ -123,10 +110,6 @@ impl RemoteCommandGateFlags {
     }
 
     /// Extract remote command gate flags from a `HostFrame::HostStatus` wire JSON object.
-    ///
-    /// Missing or non-boolean fields default to `false` (or `Some(false)` for tri-state
-    /// `remoteStorage` / `remoteProviderFlows` once a `host_status` object has arrived, matching
-    /// `hostStatus.remoteStorage === true` / `remoteProviderFlows === true`).
     pub fn from_host_status_object(status: &Map<String, Value>) -> Self {
         let flag = |key: &str| status.get(key).and_then(Value::as_bool) == Some(true);
         Self {
@@ -151,11 +134,6 @@ impl RemoteCommandGateFlags {
         }
     }
 
-    /// Parse a raw `HostFrame::HostStatus` JSON string into [`RemoteCommandGateFlags`].
-    ///
-    /// Enforces `MAX_RPC_FRAME_BYTES` before deserializing and requires `"type": "host_status"` so
-    /// unrelated frames (e.g. `error` or `thread_card`) cannot silently flip tri-state flags from
-    /// `None` (no status yet) to `Some(false)`.
     pub fn from_host_status_json(raw_json: &str) -> Result<Self, &'static str> {
         if raw_json.len() > MAX_RPC_FRAME_BYTES {
             return Err("host_status JSON exceeds frame size limit");
@@ -172,7 +150,6 @@ impl RemoteCommandGateFlags {
     }
 }
 
-/// Fail-closed validation error returned by [`check_remote_command_gate_json`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RemoteGateCheckError {
     #[error(transparent)]
@@ -200,9 +177,7 @@ fn sanitize_gate_machine(machine: &WireMachineRef) -> Result<WireMachineRef, Rou
     })
 }
 
-/// Validate `params_json` (size cap, JSON object, string-or-null `threadId`) and `machine`
 /// (host environment ID space, never Pen node ID; clean display name), then evaluate
-/// [`remote_command_capability_block_for_params`].
 pub fn check_remote_command_gate_json(
     method: &str,
     params_json: &str,
@@ -239,7 +214,6 @@ pub fn check_remote_command_gate_json(
     ))
 }
 
-/// Which remote gate refused a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteGateCategory {
@@ -247,14 +221,10 @@ pub enum RemoteGateCategory {
     Settings,
     ProviderFlows,
     Storage,
-    /// Rewind, branch switch and checkpoint restore.
     Branching,
 }
 
-/// Refusal emitted by the remote command gates before a frame leaves the client.
-///
 /// Wire fields (`code`, `reason`, `message`, `retryable`) match `CommandError` in
-/// `packages/goat2-client/src/remoteCommandGates.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteCommandBlock {
@@ -269,30 +239,19 @@ pub struct RemoteCommandBlock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientFrameMachineSupport {
-    /// Carries `machine: Option<MachineRef>` and supports remote peer forwarding.
     OptionalMachineRef,
-    /// Carries required `machine: MachineRef` (e.g. `open_machine`, `set_machine_interest`).
     RequiredMachineRef,
-    /// Schema has `machine: Option<MachineRef>`, but only a host that advertises
-    /// `remoteConversationBranching` forwards it.
     MachineScopedButRefused,
-    /// Schema has a non-`MachineRef` screen relay descriptor (`desktop_screen_attach`).
     ScreenRelayMachine,
-    /// Schema has no `machine` field — strictly local to the connected host.
     LocalOnly,
 }
 
-/// Canonical Host WS outer envelope header shape for a `ClientFrame` variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientFrameWireHeaderKind {
-    /// Command frame carrying `reqId` and required `clientRequestId`.
     Command,
-    /// Request/read frame carrying `reqId` without `clientRequestId`.
     RequestNoClientRequestId,
-    /// Stream subscription frame carrying `subId` (neither `reqId` nor `clientRequestId`).
     Subscription,
-    /// Bare frame carrying only `type` (neither `reqId` nor `subId`).
     Bare,
 }
 
@@ -343,7 +302,6 @@ pub fn classify_client_frame_machine_support(method: &str) -> Option<ClientFrame
         Some(ClientFrameMachineSupport::LocalOnly)
     } else if method == "set_thread_project" {
         // #7315: the tables follow the contract, which gets this frame with the host's side. Until then a phone may
-        // already talk to a newer host.
         Some(ClientFrameMachineSupport::OptionalMachineRef)
     } else {
         None
@@ -365,14 +323,10 @@ pub fn classify_client_frame_wire_header(method: &str) -> Option<ClientFrameWire
     }
 }
 
-/// `true` for the frames gated on `host_status.remoteConversationBranching` (rewind, branch switch,
-/// checkpoint restore and redo).
 pub fn is_remote_branching_command(method: &str) -> bool {
     contains_sorted(CLIENT_FRAME_MACHINE_SCOPED_REFUSED, method)
 }
 
-/// [method_supports_remote_machine] for a host with these flags: also `true` for the branching frames
-/// once the host advertises them.
 pub fn method_supports_remote_machine_with_gates(
     method: &str,
     flags: &RemoteCommandGateFlags,
@@ -381,8 +335,6 @@ pub fn method_supports_remote_machine_with_gates(
         || (flags.remote_conversation_branching && is_remote_branching_command(method))
 }
 
-/// Returns `true` iff `method` is a known `ClientFrame` that supports remote `MachineRef` routing on
-/// every host. The branching frames need the host's flags: [method_supports_remote_machine_with_gates].
 pub fn method_supports_remote_machine(method: &str) -> bool {
     matches!(
         classify_client_frame_machine_support(method),
@@ -393,8 +345,6 @@ pub fn method_supports_remote_machine(method: &str) -> bool {
     )
 }
 
-/// Display label for a remote machine matching `remoteMachineLabel` in TS:
-/// `machine.name.trim() || machine.nodeId`.
 pub fn remote_machine_label(machine: &WireMachineRef) -> &str {
     let trimmed = js_trim(&machine.name);
     if trimmed.is_empty() {
@@ -404,9 +354,6 @@ pub fn remote_machine_label(machine: &WireMachineRef) -> &str {
     }
 }
 
-/// Refusal when the connected host does not support remote Files, terminal and Git panels.
-///
-/// 1:1 with `remotePanelsOutdatedError` in `packages/goat2-client/src/remoteCommandGates.ts`.
 pub fn remote_panels_outdated_error(machine: &WireMachineRef) -> RemoteCommandBlock {
     let label = remote_machine_label(machine);
     RemoteCommandBlock {
@@ -420,9 +367,6 @@ pub fn remote_panels_outdated_error(machine: &WireMachineRef) -> RemoteCommandBl
     }
 }
 
-/// Refusal when the connected host does not forward a Settings command for another machine.
-///
-/// 1:1 with `remoteSettingsOutdatedError` in `packages/goat2-client/src/remoteSettingsFeeds.ts`.
 pub fn remote_settings_outdated_error(machine: &WireMachineRef) -> RemoteCommandBlock {
     let label = remote_machine_label(machine);
     RemoteCommandBlock {
@@ -436,9 +380,6 @@ pub fn remote_settings_outdated_error(machine: &WireMachineRef) -> RemoteCommand
     }
 }
 
-/// Refusal when the connected host does not forward provider sign-in / ACP registry flows.
-///
-/// 1:1 with `providers.port.hostOutdated` (`apps/web/src/i18n/translations/en/providers.json`).
 pub fn remote_provider_flows_outdated_error(machine: &WireMachineRef) -> RemoteCommandBlock {
     let label = remote_machine_label(machine);
     RemoteCommandBlock {
@@ -452,9 +393,6 @@ pub fn remote_provider_flows_outdated_error(machine: &WireMachineRef) -> RemoteC
     }
 }
 
-/// Refusal when the connected host does not forward Storage cleanup frames for another machine.
-///
-/// 1:1 with `remoteStorageOutdatedError` in `packages/goat2-client/src/remoteStorageCleanup.ts`.
 pub fn remote_storage_outdated_error(machine: &WireMachineRef) -> RemoteCommandBlock {
     let label = remote_machine_label(machine);
     RemoteCommandBlock {
@@ -466,7 +404,6 @@ pub fn remote_storage_outdated_error(machine: &WireMachineRef) -> RemoteCommandB
     }
 }
 
-/// Refusal when the connected host does not forward rewind, branch switch and checkpoint restore.
 pub fn remote_branching_outdated_error(machine: &WireMachineRef) -> RemoteCommandBlock {
     let label = remote_machine_label(machine);
     RemoteCommandBlock {
@@ -480,8 +417,6 @@ pub fn remote_branching_outdated_error(machine: &WireMachineRef) -> RemoteComman
     }
 }
 
-/// Returns `true` iff `params` carries a truthy non-empty `threadId` string (matching JS
-/// `Boolean(body.threadId)`).
 pub fn params_has_thread_id(params: &Map<String, Value>) -> bool {
     params
         .get("threadId")
@@ -489,9 +424,6 @@ pub fn params_has_thread_id(params: &Map<String, Value>) -> bool {
         .is_some_and(|s| !s.is_empty())
 }
 
-/// Panel capability gate (Files, terminal, Git, pull requests) for another machine.
-///
-/// 1:1 with `remotePanelCapabilityBlock` in `packages/goat2-client/src/remoteCommandGates.ts`.
 pub fn remote_panel_capability_block(
     method: &str,
     has_thread_id: bool,
@@ -512,9 +444,6 @@ pub fn remote_panel_capability_block(
     Some(remote_panels_outdated_error(machine))
 }
 
-/// Settings capability gate for another machine (each Settings page has its own `remote*` flag).
-///
-/// 1:1 with `remoteSettingsCapabilityBlock` in `packages/goat2-client/src/remoteCommandGates.ts`.
 pub fn remote_settings_capability_block(
     method: &str,
     has_thread_id: bool,
@@ -596,10 +525,6 @@ pub fn remote_settings_capability_block(
     Some(remote_settings_outdated_error(target))
 }
 
-/// Combined remote command capability gate, panels first (the exact order clients check before
-/// sending).
-///
-/// 1:1 with `remoteCommandCapabilityBlock` in `packages/goat2-client/src/remoteCommandGates.ts`.
 pub fn remote_command_capability_block(
     method: &str,
     has_thread_id: bool,
@@ -613,7 +538,6 @@ pub fn remote_command_capability_block(
         .or_else(|| remote_settings_capability_block(method, has_thread_id, machine, flags))
 }
 
-/// Convenience wrapper reading `threadId` directly from a JSON params object.
 pub fn remote_command_capability_block_for_params(
     method: &str,
     params: &Map<String, Value>,

@@ -1,6 +1,4 @@
 //! The row model of the native thread feed contract (`apps/mobile/modules/goat-thread-feed/src/contract.ts`): 15 row
-//! kinds, their text lanes, the revisioned ops and batches, and [FeedRow::validate], a port of `validateRow` in
-//! `reducer.ts`, so the projector refuses a row the native feed would reject instead of sending it.
 
 use std::fmt;
 
@@ -65,7 +63,6 @@ impl FeedRowKind {
         }
     }
 
-    /// The lanes the kind may hold (`TEXT_LANES_BY_KIND`).
     pub fn lanes(self) -> &'static [TextLaneName] {
         match self {
             Self::User | Self::Assistant | Self::Reasoning | Self::Status => &[TextLaneName::Text],
@@ -74,23 +71,18 @@ impl FeedRowKind {
         }
     }
 
-    /// True when the kind may hold `lane`.
     pub fn has_lane(self, lane: TextLaneName) -> bool {
         self.lanes().contains(&lane)
     }
 
-    /// Kinds drawn by the shared WebView pool (`WEBVIEW_ROW_KINDS`).
     pub fn is_webview(self) -> bool {
         matches!(self, Self::HtmlRender | Self::McpApp)
     }
 }
 
-/// A row's text lane name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TextLaneName {
-    /// The row's own text (user, assistant, reasoning, status).
     Text,
-    /// A tool's command output.
     Output,
 }
 
@@ -103,7 +95,6 @@ impl TextLaneName {
     }
 }
 
-/// A held lane: `base` is the stream offset (UTF-16 units) of the first held unit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TextLane {
     pub base: u64,
@@ -345,7 +336,6 @@ impl RowBody {
         }
     }
 
-    /// Why the native feed would reject these fields (`validateRow`), if it would.
     pub fn invalid_reason(&self) -> Option<InvalidRowReason> {
         match self {
             Self::User { actions, .. } | Self::Assistant { actions, .. } => {
@@ -396,7 +386,6 @@ impl RowBody {
     }
 }
 
-/// One row as the native feed holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FeedRow {
     pub id: String,
@@ -417,14 +406,11 @@ impl FeedRow {
         }
     }
 
-    /// Projector-safe validation: rejects a lane whose end (`base + utf16_len(value)`) would pass
     /// [MAX_SAFE_INTEGER], so a subsequent `appendText` offset can never overflow safe JS integers.
     pub fn validate(&self) -> Result<(), InvalidRow> {
         self.validate_with(true)
     }
 
-    /// Feed-ingress validation (`validateRow` in `reducer.ts`): validates `lane.base <= MAX_SAFE_INTEGER`
-    /// and checked `u64` lane end without rejecting a non-empty lane starting at [MAX_SAFE_INTEGER].
     pub fn validate_for_ingress(&self) -> Result<(), InvalidRow> {
         self.validate_with(false)
     }
@@ -462,29 +448,22 @@ impl FeedRow {
     }
 }
 
-/// `Number.MAX_SAFE_INTEGER`: the largest count the feed accepts (`isCount`).
 pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
-/// A row the native feed would refuse, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvalidRow {
     pub id: String,
     pub reason: InvalidRowReason,
 }
 
-/// Why the native feed would refuse a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InvalidRowReason {
     EmptyId,
-    /// A message action with an empty id.
     EmptyActionId,
-    /// A text or output lane on a kind that has none.
     LaneNotOnKind,
-    /// A lane offset or a count past [MAX_SAFE_INTEGER].
     UnsafeInteger,
     NoDecisions,
     RepeatedDecision,
-    /// An approval needs one localized label per decision.
     LabelPerDecision,
     NotHttpUrl,
     ZeroHeight,
@@ -512,8 +491,6 @@ impl fmt::Display for InvalidRow {
     }
 }
 
-/// `isHttpUrl` in `reducer.ts`: http(s), a non-empty authority without user info, no control characters or
-/// whitespace. Kept to the same plain string rules as the TS, Swift and Kotlin feeds.
 pub fn is_http_url(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     let rest = if lower.starts_with("https://") {
@@ -523,7 +500,6 @@ pub fn is_http_url(value: &str) -> bool {
     } else {
         return false;
     };
-    // JavaScript checks UTF-16 units: no unit <= 0x20 and no 0x7f; every non-ASCII unit passes.
     if value
         .chars()
         .any(|c| (c as u32) <= 0x20 || c as u32 == 0x7f)
@@ -535,15 +511,12 @@ pub fn is_http_url(value: &str) -> bool {
     !authority.is_empty() && !authority.contains('@')
 }
 
-/// One revisioned change to the native feed's rows (`RowOp`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowOp {
-    /// `after_id: None` inserts at the top of the window.
     Insert {
         after_id: Option<String>,
         rows: Vec<FeedRow>,
     },
-    /// `TextAppended`: `offset` is the held end; append `text`, then drop front units up to `base`.
     AppendText {
         id: String,
         lane: TextLaneName,
@@ -551,7 +524,6 @@ pub enum RowOp {
         text: String,
         base: u64,
     },
-    /// `TextReplaced`: the lane becomes `{ base, value: text }`.
     ReplaceText {
         id: String,
         lane: TextLaneName,
@@ -584,15 +556,12 @@ impl RowOp {
         }
     }
 
-    /// True for the two text lane ops.
     pub fn is_text(&self) -> bool {
         matches!(self, Self::AppendText { .. } | Self::ReplaceText { .. })
     }
 }
 
 /// Ops drained at once. `from_revision`: the revision the native feed must hold (0 before the first batch);
-/// `revision`: above `from_revision` and above every revision handed out before (`from_revision + 1` unless a
-/// `reset_window` went back to an older native revision); `has_more`: ops are still queued.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowBatch {
     pub from_revision: u64,
@@ -610,7 +579,6 @@ pub enum RowOpInput {
     Invalid,
 }
 
-/// A structured ingress batch carrying header validity alongside positional ops.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowBatchInput {
     pub header_valid: bool,
@@ -632,7 +600,6 @@ impl From<RowBatch> for RowBatchInput {
     }
 }
 
-/// Why a row batch was refused (`RowBatchRejection`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowBatchRejection {
     RevisionGap,
@@ -654,7 +621,6 @@ impl RowBatchRejection {
     }
 }
 
-/// Deterministic list diff computed by the Rust SSOT (`RowBatchDiff`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowBatchDiff {
     pub reset: bool,
@@ -662,18 +628,15 @@ pub struct RowBatchDiff {
     pub removed: Vec<String>,
     pub reloaded: Vec<String>,
     pub updated: Vec<String>,
-    /// `id:lane` keys whose text changed in place, in new row order.
     pub text: Vec<String>,
 }
 
-/// A row id paired with its 0-based position in the feed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowPosition {
     pub id: String,
     pub position: u32,
 }
 
-/// A single lane update target for in-place cell updates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextLaneUpdate {
     pub id: String,
@@ -681,10 +644,6 @@ pub struct TextLaneUpdate {
     pub position: u32,
 }
 
-/// Incremental text-lane delta transferred to native dumb views.
-///
-/// Pure suffix appends (`drop == 0`) transfer only the newly appended bytes across FFI; front trims (`drop > 0`)
-/// and `replaceText` transfer the exact post-trim string so native views perform zero UTF-16 slicing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextLaneDelta {
     Append {
@@ -703,55 +662,37 @@ pub enum TextLaneDelta {
     },
 }
 
-/// Precomputed native view commands so Swift and Kotlin views apply updates without any diffing or sorting.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FeedViewCommands {
     pub reset: bool,
     pub structural: bool,
-    /// On reset: old row IDs removed or whose kind changed (native views forget caches/WebViews/stableIds).
     pub reset_forgotten_ids: Vec<String>,
-    /// On reset: kept IDs whose `FeedRowKind` changed (iOS reloads their cells).
     pub reset_kind_changed_ids: Vec<String>,
-    /// On reset: number of surviving same-kind rows (0 enables O(1) disjoint range replace on Android).
     pub reset_kept_same_kind_count: u32,
-    /// On overlapping reset: old positions not in the surviving same-kind LIS, strictly descending.
     pub reset_removed_positions_desc: Vec<u32>,
-    /// On overlapping reset: new positions not in the surviving same-kind LIS, strictly ascending.
     pub reset_inserted_positions_asc: Vec<RowPosition>,
     /// On overlapping reset: new positions of surviving LIS rows that must rebind, strictly ascending.
     pub reset_rebound_positions_asc: Vec<u32>,
-    /// Non-reset structural: old positions of `removed ∪ reloaded`, strictly descending.
     pub removed_positions_desc: Vec<u32>,
-    /// Non-reset structural: new positions of `inserted ∪ reloaded`, strictly ascending.
     pub inserted_positions_asc: Vec<RowPosition>,
-    /// Non-reset: ascending new positions of `updated` rows.
     pub updated_positions: Vec<RowPosition>,
-    /// Non-reset: ascending `(position, lane)` updates for `diff.text`.
     pub text_updates: Vec<TextLaneUpdate>,
-    /// True when a structural or reset batch shifted the previous first row to position > 0.
     pub prepended: bool,
-    /// True when any visible row or lane changed and a pinned feed should follow the tail.
     pub changes_content_size: bool,
 }
 
-/// Compact delta returned by `FeedReducer` on an accepted batch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FeedAppliedBatch {
     pub from_revision: u64,
     pub revision: u64,
     pub diff: RowBatchDiff,
     pub commands: FeedViewCommands,
-    /// Populated only when `diff.reset == true`: all rows in final order.
     pub reset_rows: Vec<FeedRow>,
-    /// Populated only when `!diff.reset && commands.structural`: all row IDs in final order.
     pub ordered_ids: Vec<String>,
-    /// Populated only when `!diff.reset`: full rows for `inserted ∪ reloaded ∪ updated`.
     pub changed_rows: Vec<FeedRow>,
-    /// Populated only for `commands.text_updates` (in-place lane changes on untouched rows).
     pub text_deltas: Vec<TextLaneDelta>,
 }
 
-/// Outcome of applying one batch to `FeedReducer`.
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // discipline-allow: suppression-reason UniFFI/FFI records avoid Box; returned once per batch
 pub enum FeedApplyOutcome {

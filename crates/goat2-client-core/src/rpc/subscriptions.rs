@@ -1,11 +1,8 @@
-//! Deterministic stream subscription registry with `(environment_id, socket_id, attachment_epoch)` fencing (`M1-B`).
-
 use crate::contracts::CoreContractError;
 use crate::rpc::codec::{validate_cursor, validate_identifier};
 use crate::rpc::types::{RpcError, StreamTopic};
 use std::collections::BTreeMap;
 
-/// Active stream subscription owned by a logical UI/session scope on a specific socket attachment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveSubscription {
     pub subscription_id: String,
@@ -16,7 +13,6 @@ pub struct ActiveSubscription {
     pub topic: StreamTopic,
 }
 
-/// Pure, deterministic registry tracking active host WebSocket stream subscriptions.
 #[derive(Debug, Default)]
 pub struct SubscriptionRegistry {
     next_seq: u64,
@@ -36,7 +32,6 @@ impl SubscriptionRegistry {
         self.entries.is_empty()
     }
 
-    /// Register a new subscription fenced to `(environment_id, socket_id, attachment_epoch)`.
     pub fn register(
         &mut self,
         socket_id: &str,
@@ -78,12 +73,10 @@ impl SubscriptionRegistry {
         Ok(entry)
     }
 
-    /// Remove a single subscription by ID, returning the removed record if it existed.
     pub fn remove(&mut self, subscription_id: &str) -> Option<ActiveSubscription> {
         self.entries.remove(subscription_id)
     }
 
-    /// Remove every subscription owned by `scope_id`, returning them in deterministic ID order.
     pub fn remove_scope(&mut self, scope_id: &str) -> Vec<ActiveSubscription> {
         let ids: Vec<String> = self
             .entries
@@ -100,7 +93,6 @@ impl SubscriptionRegistry {
         removed
     }
 
-    /// Remove every subscription fenced to `(environment_id, socket_id, attachment_epoch)`.
     pub fn remove_socket(
         &mut self,
         environment_id: &str,
@@ -126,7 +118,6 @@ impl SubscriptionRegistry {
         removed
     }
 
-    /// Look up a subscription only if fenced to `(environment_id, socket_id, attachment_epoch)`.
     pub fn match_and_update_cursor(
         &mut self,
         environment_id: &str,
@@ -148,7 +139,6 @@ impl SubscriptionRegistry {
         Some(sub.clone())
     }
 
-    /// Check whether `subscription_id` is currently active on the exact `(environment_id, socket_id, attachment_epoch)`.
     pub fn is_active_on(
         &self,
         subscription_id: &str,
@@ -163,7 +153,6 @@ impl SubscriptionRegistry {
         })
     }
 
-    /// Snapshot all active subscriptions owned by `scope_id` in deterministic order.
     pub fn list_for_scope(&self, scope_id: &str) -> Vec<ActiveSubscription> {
         self.entries
             .values()

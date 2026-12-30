@@ -1,11 +1,8 @@
-//! Parallel direct-vs-relay route racing, sticky winner hysteresis, fast failover, and 1:1 `socket_id` fencing.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::events::RouteCandidate;
 use super::types::{DIRECT_HEAD_START_MS, RouteKind, RoutePreference};
 
-/// Planned leg in a parallel direct-vs-relay route race.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedRaceLeg {
     pub socket_id: String,
@@ -14,23 +11,23 @@ pub struct PlannedRaceLeg {
     pub is_race: bool,
 }
 
-/// Outcome of resolving a connected socket inside [`RouteRaceEngine`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RaceWinOutcome {
     /// Socket was stale (not fenced in); caller must drop the event.
     StaleDropped,
-    /// Socket was already the active incumbent; confirmation is idempotent and leaves racers intact.
-    AlreadyActive { candidate: RouteCandidate },
+    AlreadyActive {
+        candidate: RouteCandidate,
+    },
     /// Socket won and became the active route; losers must be closed.
     Promoted {
         candidate: RouteCandidate,
         loser_socket_ids: Vec<String>,
     },
-    /// Socket authenticated but sticky hysteresis kept the incumbent winner; close the newcomer.
-    KeptIncumbent { rejected_socket_id: String },
+    KeptIncumbent {
+        rejected_socket_id: String,
+    },
 }
 
-/// Sticky route winner metadata for hysteresis decisions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StickyWinner {
     pub route_id: String,
@@ -71,18 +68,14 @@ impl ActiveSocketFence {
 #[derive(Debug, Default)]
 struct HostRouteState {
     fence: ActiveSocketFence,
-    /// The active socket is under a check after a wake or a path change: nothing protects it.
     suspect: bool,
     sticky: Option<StickyWinner>,
     cooldowns: BTreeMap<String, u64>,
     refused_routes: BTreeSet<String>,
-    /// Persistent route pool (merged across connect & catalog sync) preserved for fast failover.
     route_pool: BTreeMap<String, RouteCandidate>,
-    /// Whether the route pool currently reflects catalog-derived candidates only.
     catalog_derived: bool,
 }
 
-/// Parallel direct vs Pen relay route racing engine with sticky winner hysteresis and `socket_id` fencing.
 #[derive(Debug)]
 pub struct RouteRaceEngine {
     hosts: BTreeMap<String, HostRouteState>,
@@ -130,7 +123,6 @@ impl RouteRaceEngine {
             .and_then(|host| host.fence.active_socket_id.as_deref())
     }
 
-    /// When the routes of a host that are on cooldown may be dialed again.
     pub(crate) fn cooldown_ends(&self, environment_id: &str) -> impl Iterator<Item = u64> + '_ {
         self.hosts
             .get(environment_id)
@@ -150,8 +142,6 @@ impl RouteRaceEngine {
             .and_then(|host| host.sticky.as_ref())
     }
 
-    /// Merge caller-supplied candidates into the host's route pool (preserving existing failover routes
-    /// when a direct-only upgrade probe runs while connected).
     pub fn register_candidates(
         &mut self,
         environment_id: &str,
@@ -170,7 +160,6 @@ impl RouteRaceEngine {
         }
     }
 
-    /// Synchronize catalog-derived direct/relay routes so deleted direct IPs are purged immediately.
     pub fn sync_catalog_candidates(
         &mut self,
         environment_id: &str,
@@ -183,7 +172,6 @@ impl RouteRaceEngine {
             .iter()
             .map(|c| c.route_id.clone())
             .collect();
-        // Remove obsolete catalog-derived `direct:*` / `relay:*` routes that disappeared from the catalog.
         host.route_pool.retain(|id, _| {
             if host.catalog_derived || id.starts_with("direct:") || id.starts_with("relay:") {
                 keep_ids.contains(id)
@@ -196,8 +184,6 @@ impl RouteRaceEngine {
         }
     }
 
-    /// Remove and return any pending racing sockets whose routes were deleted from `route_pool`
-    /// or are no longer permitted by `preference`.
     pub fn prune_disallowed_racing_sockets(
         &mut self,
         environment_id: &str,
@@ -222,7 +208,6 @@ impl RouteRaceEngine {
         pruned
     }
 
-    /// Return the candidate associated with a currently fenced-in socket (active or racing).
     pub fn candidate_for_socket(
         &self,
         environment_id: &str,
@@ -235,7 +220,6 @@ impl RouteRaceEngine {
         host.fence.racing_sockets.get(socket_id)
     }
 
-    /// Whether a candidate is still in the host's route pool and permitted by `preference`.
     pub fn is_candidate_allowed(
         &self,
         environment_id: &str,
@@ -277,10 +261,6 @@ impl RouteRaceEngine {
         }
     }
 
-    /// Build a parallel route race plan (best direct path + best relay path) and fence their socket IDs.
-    ///
-    /// When `probe_candidates` is non-empty while an active socket already exists, only those probe
-    /// candidates are raced (while preserving the full `route_pool` for future fast failover!).
     pub fn plan_race(
         &mut self,
         environment_id: &str,
@@ -308,7 +288,6 @@ impl RouteRaceEngine {
             } else if !allow_extra_racer {
                 chosen.truncate(1);
             }
-            // Preserve eligible in-flight sockets when no replacement candidate is permitted!
             if chosen.is_empty() {
                 return (Vec::new(), Vec::new());
             }
@@ -345,7 +324,6 @@ impl RouteRaceEngine {
         (planned, replaced_racers)
     }
 
-    /// Resolve a socket that completed authentication/handshake.
     pub fn resolve_socket_connected(
         &mut self,
         environment_id: &str,
@@ -415,7 +393,6 @@ impl RouteRaceEngine {
         }
     }
 
-    /// Remove a closed/failed socket from the fence.
     pub fn on_socket_terminated(
         &mut self,
         environment_id: &str,
@@ -441,7 +418,6 @@ impl RouteRaceEngine {
         None
     }
 
-    /// Select an immediate fast-failover route after the active socket dropped.
     pub fn plan_fast_failover(
         &mut self,
         environment_id: &str,
@@ -477,8 +453,6 @@ impl RouteRaceEngine {
         }
     }
 
-    /// The dial that may replace the active socket: the relay route if there is one, because its dial races the direct
-    /// addresses too, else the best direct route. The current route counts as well: a new socket on it can work.
     pub(crate) fn plan_replacement(
         &mut self,
         environment_id: &str,
@@ -508,14 +482,12 @@ impl RouteRaceEngine {
         })
     }
 
-    /// Takes one dial out of the race without a cooldown for its route.
     pub(crate) fn withdraw_racing_socket(&mut self, environment_id: &str, socket_id: &str) -> bool {
         self.hosts
             .get_mut(environment_id)
             .is_some_and(|host| host.fence.racing_sockets.remove(socket_id).is_some())
     }
 
-    /// Hosts with a dial on its way.
     pub(crate) fn racing_hosts(&self) -> BTreeSet<String> {
         self.hosts
             .iter()
@@ -524,7 +496,6 @@ impl RouteRaceEngine {
             .collect()
     }
 
-    /// Close all sockets fenced for `environment_id` and clear sticky winner.
     pub fn clear_sockets(&mut self, environment_id: &str) -> Vec<String> {
         let Some(host) = self.hosts.get_mut(environment_id) else {
             return Vec::new();

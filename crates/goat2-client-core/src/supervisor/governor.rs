@@ -1,5 +1,3 @@
-//! Per-host connection governor state machine, active socket cap enforcement, and circuit breaker.
-
 use std::collections::BTreeMap;
 
 use crate::contracts::{AppLifecyclePhase, ClientSurface};
@@ -24,21 +22,15 @@ pub(crate) struct HostGovernorEntry {
     pub(crate) last_error: String,
     pub(crate) backoff: BackoffController,
     pub(crate) last_keepalive_sent_at_ms: Option<u64>,
-    /// The question this socket has not answered yet.
     pub(crate) probe: Option<LinkProbe>,
-    /// Sockets in a row that ended in silence.
     pub(crate) silent_sockets: u32,
     pub(crate) rtt: RttEstimator,
-    /// Start of a dial from before the last path change, too young to be replaced at once.
     pub(crate) old_path_dial_ms: Option<u64>,
-    /// Since when the host is wanted and has no socket that works.
     pub(crate) outage_since_ms: Option<u64>,
-    /// Since when nothing special happens on the connected socket.
     pub(crate) settled_at_ms: u64,
     pub(crate) syncing_since_ms: Option<u64>,
 }
 
-/// Parameters for reserving active/racer slots before emitting dial commands.
 pub(crate) struct DialReservation<'a> {
     pub(crate) environment_id: &'a str,
     pub(crate) primary_socket_id: &'a str,
@@ -48,14 +40,12 @@ pub(crate) struct DialReservation<'a> {
     pub(crate) now_ms: u64,
 }
 
-/// Output effects collected from a single governor transition.
 #[derive(Debug, Default)]
 pub(crate) struct GovernorEffects {
     pub(crate) commands: Vec<SupervisorCommand>,
     pub(crate) events: Vec<SupervisorEvent>,
 }
 
-/// Pure connection governor managing per-host lifecycles, socket caps, OPT-4 & OPT-8 policies.
 #[derive(Debug)]
 pub struct ConnectionGovernor {
     pub(crate) config: SupervisorConfig,
@@ -152,8 +142,6 @@ impl ConnectionGovernor {
         self.slots.focused_host_id()
     }
 
-    /// Centralized dial & promotion eligibility gate enforcing OPT-4, offline, revocation,
-    /// 4430 over-cap floor, and circuit-breaker deadlines across every path.
     pub(crate) fn is_dial_permitted(&self, environment_id: &str, now_ms: u64) -> bool {
         if self.is_background_restricted() || self.connectivity == NetworkConnectivity::Offline {
             return false;
@@ -243,7 +231,6 @@ impl ConnectionGovernor {
         if is_bg {
             self.background_redials_suppressed =
                 self.background_redials_suppressed.saturating_add(1);
-            // Preserve an active live socket rather than overwriting Connected with Suspended.
             if !matches!(entry.state, GovernorHostState::Connected { .. }) {
                 let suspended = GovernorHostState::Suspended {
                     resume_desired: true,
@@ -265,14 +252,12 @@ impl ConnectionGovernor {
             return false;
         }
 
-        // Enforce active 4430 over-cap or circuit cooldown even on explicit connect requests.
         if let Some(until) = entry.circuit_open_until_ms
             && until > now_ms
         {
             return false;
         }
         if let Some(until) = entry.backoff.over_cap_until_ms(now_ms) {
-            // Preserve live incumbent Connected state when rejecting an additional upgrade dial under 4430.
             if !matches!(
                 entry.state,
                 GovernorHostState::Connected { .. } | GovernorHostState::Backoff { .. }
@@ -590,7 +575,6 @@ impl ConnectionGovernor {
             return;
         }
         if let Some(entry) = self.hosts.get_mut(&slot.environment_id) {
-            // Only Background eviction preserves resume demand; replaced/idle/switch-grace
             // evictees must NOT resurrect on resume and displace active peers.
             if !matches!(reason, SocketEvictionReason::Background) {
                 entry.desired = false;
@@ -608,7 +592,6 @@ impl ConnectionGovernor {
 }
 
 /// Bounded exponential escalation (1x -> 2x -> 4x) with deterministic 0..25% jitter
-/// for repeated `CircuitOpen` trips on persistently unreachable hosts.
 fn compute_circuit_cooldown_ms(
     base_ms: u64,
     consecutive_failures: u32,

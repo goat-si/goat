@@ -1,6 +1,5 @@
 // Parity-Pair: packages/goat2-client/src/usageLimitRecovery.ts
 //! Usage limit recovery card projection.
-//!
 //! Follows `packages/goat2-client/src/usageLimitRecovery.ts`, with the ChatGPT plan guidance of
 //! `apps/mobile/src/features/threads/UsageLimitRecoveryCard.tsx`.
 
@@ -12,7 +11,6 @@ use std::collections::HashMap;
 pub const USAGE_LIMIT_UNKNOWN_RESET_CONTEXT: &str =
     "The provider did not say when this limit resets; GOAT checks again at the time shown.";
 /// ChatGPT plan limit codes: `CHATGPT_USAGE_LIMIT_CODE` (`packages/shared/src/usageLimits.ts`) and the
-/// Android name for it.
 const CHATGPT_LIMIT_CODES: [&str; 2] = [
     "subscription_sharing_usage_limit_exceeded",
     "chatgpt_usage_limit",
@@ -28,9 +26,7 @@ const DEFAULT_SUMMARY: &str = "The provider reached a usage limit.";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedUsageLimitRecovery {
-    /// The open request to dismiss; `None` when the host has nothing left to close.
     pub request_id: Option<String>,
-    /// The run to retry.
     pub run_id: Option<String>,
     pub summary: String,
     pub reset_at: Option<String>,
@@ -38,10 +34,7 @@ pub struct ProjectedUsageLimitRecovery {
     pub error_code: Option<String>,
     pub is_chatgpt_limit: bool,
     pub is_workspace_limit: bool,
-    /// A reset time is known, so resuming then can be offered. The client compares it with its clock.
     pub can_schedule: bool,
-    /// Only the ChatGPT plan guidance applies: the host has nothing to recover, so offer no retry or
-    /// dismiss.
     pub guidance_only: bool,
 }
 
@@ -118,14 +111,10 @@ fn run_error(item: &Entry) -> RunError {
 
 #[derive(Default)]
 struct LimitFold {
-    /// Still open, oldest first.
     open: Vec<OpenedLimit>,
-    /// Every request seen, oldest first; a checkpoint does not clear it.
     seen: Vec<OpenedLimit>,
-    /// How a closed request ended, and at which line.
     closed: HashMap<String, (usize, String)>,
     active_run: Option<String>,
-    /// The latest `run.finished` when it failed and no run started after it.
     failed_run: Option<(usize, String)>,
     last_error: HashMap<String, RunError>,
 }
@@ -169,7 +158,6 @@ impl LimitFold {
                 }
             }
             "checkpoint" => {
-                // The fold is the host's own list of open requests at this line.
                 let requests = entry
                     .get("fold")
                     .and_then(Value::as_object)
@@ -224,7 +212,6 @@ impl LimitFold {
     }
 }
 
-/// Fills in what follows from the code and the reset time.
 fn recovery(mut card: ProjectedUsageLimitRecovery) -> ProjectedUsageLimitRecovery {
     let code = card.error_code.as_deref().unwrap_or_default();
     card.is_workspace_limit = CHATGPT_WORKSPACE_LIMIT_CODES.contains(&code);
@@ -234,15 +221,10 @@ fn recovery(mut card: ProjectedUsageLimitRecovery) -> ProjectedUsageLimitRecover
 }
 
 /// Projects the usage limit card from a thread's own log lines, in any order.
-///
 /// 1. An open `usage_limit` request; one with a reset time first, then the highest generation, then the
-///    newest.
 /// 2. After a failed latest run, that run's newest limit request if the host withdrew it once the run had
-///    failed (a provider switch).
 /// 3. After a failed latest run whose last error is a ChatGPT plan limit, the guidance alone.
-///
 /// The lines must include the thread's newest ones: an older history page cannot know that a limit was
-/// resolved later.
 pub fn project_usage_limit_recovery(lines: &[&Entry]) -> Option<ProjectedUsageLimitRecovery> {
     let mut ordered: Vec<(u64, &Entry)> = lines
         .iter()
@@ -258,7 +240,6 @@ pub fn project_usage_limit_recovery(lines: &[&Entry]) -> Option<ProjectedUsageLi
         fold.apply(at, entry);
     }
 
-    // `max_by_key` keeps the last of equal keys: the newest request.
     if let Some(active) = fold
         .open
         .iter()

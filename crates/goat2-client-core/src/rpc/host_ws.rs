@@ -9,7 +9,6 @@ use crate::rpc::types::RpcError;
 use serde_json::{Map, Value};
 use std::fmt;
 
-/// Build a native GOAT 2 `ClientFrame` command/read object (`type`, `reqId`, optional `clientRequestId`).
 pub(crate) fn build_request_value(
     request_id: &str,
     client_request_id: Option<&str>,
@@ -41,8 +40,6 @@ pub(crate) fn build_request_value(
     Ok(Value::Object(obj))
 }
 
-/// Build a native GOAT 2 `ClientFrame::Subscribe*` object with typed `after` cursors for
-/// `subscribe_cards`, `subscribe_thread`, and `subscribe_terminal`.
 pub(crate) fn build_subscribe_value(
     subscription_id: &str,
     topic: &str,
@@ -120,7 +117,6 @@ fn parse_structured_cursor_object(raw: &str) -> Result<Value, RpcError> {
     Ok(parsed)
 }
 
-/// Build a native GOAT 2 `ClientFrame::Unsubscribe` object.
 pub(crate) fn build_unsubscribe_value(subscription_id: &str) -> Value {
     let mut obj = Map::with_capacity(2);
     obj.insert(
@@ -131,7 +127,6 @@ pub(crate) fn build_unsubscribe_value(subscription_id: &str) -> Value {
     Value::Object(obj)
 }
 
-/// Strictly decode one native GOAT 2 `HostFrame` object, preserving full payloads and structured cursors.
 pub(crate) fn decode_frame(
     raw_json: &str,
     obj: &Map<String, Value>,
@@ -340,9 +335,6 @@ fn decode_error_frame(
     })
 }
 
-/// Structured host rejection details extracted from a [`RpcErrorPayload`] produced by
-/// `HostFrame::CommandResult { ok: false, error }` or `HostFrame::Error`.
-///
 /// `Debug` redacts all untrusted host strings so sensitive payloads never leak into logs.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HostErrorDetails {
@@ -361,8 +353,6 @@ impl fmt::Debug for HostErrorDetails {
     }
 }
 
-/// Extract structured `error_code`, `error_reason`, and `error_message` from an [`RpcErrorPayload`]
-/// without leaking or losing host `CommandError` fields.
 pub fn extract_host_error_details(payload: &RpcErrorPayload) -> HostErrorDetails {
     let mut error_code = None;
     let mut error_reason = None;

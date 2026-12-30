@@ -1,11 +1,3 @@
-//! Connection catalog, 1-hop socket governor, lifecycle coordination, and route racing (`M1-A`).
-//!
-//! Disjoint lane ownership: `M1-A` owns `crates/goat2-client-core/src/supervisor/**` and
-//! `crates/goat2-client-ffi/src/supervisor_ffi.rs`.
-//!
-//! Pure deterministic state machines with zero I/O, zero wall-clock calls, and zero FFI/platform
-//! dependencies, directly reusable across Web/WASM, iOS, and Android.
-
 pub mod backoff;
 pub mod catalog;
 pub mod coordinator;

@@ -8,50 +8,38 @@ use thiserror::Error;
 /// JSON-RPC protocol version emitted and validated when `RpcWireProtocol::JsonRpc2` is selected.
 pub const JSONRPC_VERSION: &str = "2.0";
 
-/// Default host RPC request timeout in milliseconds.
 pub const DEFAULT_RPC_TIMEOUT_MS: u64 = 30_000;
 
-/// Upper bound on any single host RPC request timeout in milliseconds.
 pub const MAX_RPC_TIMEOUT_MS: u64 = 300_000;
 
-/// WebSocket close code emitted by the host when client credentials are revoked.
 pub const WS_CLOSE_REVOKED: u16 = 4401;
 
 /// Default maximum inbound/outbound frame size in bytes (8 MiB, matching host wire cap).
 pub const MAX_RPC_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
-/// Default maximum number of concurrent in-flight requests tracked by one multiplexer.
 pub const DEFAULT_MAX_PENDING_REQUESTS: usize = 1024;
 
-/// Default fair per-environment cap on concurrent in-flight requests (12.5% of global cap so a
-/// busy Pool Hub can burst ~80-100 RPCs without starving the remaining hosts in a 21-host fleet).
 pub const DEFAULT_MAX_PENDING_PER_ENV: usize = 128;
 
 fn default_max_pending_per_env() -> usize {
     DEFAULT_MAX_PENDING_PER_ENV
 }
 
-/// Default maximum number of active stream subscriptions tracked by one multiplexer.
 pub const DEFAULT_MAX_ACTIVE_SUBSCRIPTIONS: usize = 512;
 
-/// Maximum UTF-8 byte length for logical identifiers (`environment_id`, `socket_id`, `method`, `scope_id`, `topic`).
 pub const MAX_RPC_IDENTIFIER_BYTES: usize = 256;
 
-/// Maximum UTF-8 byte length for a stream cursor (opaque string or canonical JSON cursor object).
 pub const MAX_RPC_CURSOR_BYTES: usize = 64 * 1024;
 
 /// Wire protocol spoken by a multiplexer instance.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RpcWireProtocol {
-    /// Native GOAT 2 host WebSocket protocol (`type`-tagged `ClientFrame` / `HostFrame`).
     #[default]
     HostWs,
-    /// Explicit JSON-RPC 2.0 mode for external JSON-RPC endpoints.
     JsonRpc2,
 }
 
-/// Logical stream subscription topic routed over a host WebSocket session.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamTopic {
@@ -60,8 +48,6 @@ pub struct StreamTopic {
     pub cursor: Option<String>,
 }
 
-/// Typed error surface for `M1-B` host RPC operations.
-///
 /// Both `Display` and `Debug` redact untrusted host error messages and `data_json` so sensitive
 /// payloads never leak into diagnostic logs.
 #[derive(Clone, PartialEq, Eq, Error)]
@@ -210,7 +196,6 @@ impl RpcSessionConfig {
 }
 
 /// Serialized wire frame produced by the multiplexer for transmission over a fenced socket.
-///
 /// `Debug` redacts `payload_json` so application payloads never leak into logs.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -238,13 +223,10 @@ impl fmt::Debug for RpcOutboundFrame {
     }
 }
 
-/// Outcome of feeding one raw host WebSocket frame into [`crate::rpc::RpcMultiplexer`].
-///
 /// `Debug` redacts payload/result/error bodies so application payloads never leak into logs.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RpcInboundEvent {
-    /// Terminal settled response matching an in-flight request on the active socket attachment.
     Response {
         environment_id: String,
         socket_id: String,
@@ -252,7 +234,6 @@ pub enum RpcInboundEvent {
         method: String,
         envelope: RpcResponseEnvelope,
     },
-    /// Non-terminal correlated progress event (e.g. `git_action_progress`); pending request remains active.
     RequestProgress {
         environment_id: String,
         socket_id: String,
@@ -262,7 +243,6 @@ pub enum RpcInboundEvent {
         frame_type: String,
         payload_json: String,
     },
-    /// Typed stream event routed to an active, socket-fenced subscription.
     SubscriptionEvent {
         environment_id: String,
         socket_id: String,
@@ -273,7 +253,6 @@ pub enum RpcInboundEvent {
         topic: StreamTopic,
         payload_json: String,
     },
-    /// Unsolicited host frame/notification on the active socket.
     HostNotification {
         environment_id: String,
         socket_id: String,
@@ -281,13 +260,11 @@ pub enum RpcInboundEvent {
         method: String,
         params_json: String,
     },
-    /// Frame belonged to a detached, superseded, or epoch-mismatched socket and was dropped.
     IgnoredStaleSocket {
         environment_id: String,
         socket_id: String,
         attachment_epoch: u64,
     },
-    /// Frame referenced an unknown, already-settled, or unsubscribed correlation/subscription ID.
     IgnoredUnknownId {
         environment_id: String,
         socket_id: String,
@@ -393,7 +370,6 @@ impl fmt::Debug for RpcInboundEvent {
     }
 }
 
-/// Record describing an in-flight request that failed locally (timeout, cancellation, teardown, or revocation).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpcFailedRequest {
     pub request_id: String,
@@ -404,7 +380,6 @@ pub struct RpcFailedRequest {
     pub error: RpcError,
 }
 
-/// Summary of state cleaned up when a socket detaches or closes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpcCloseReport {
     pub environment_id: String,
@@ -416,7 +391,6 @@ pub struct RpcCloseReport {
     pub removed_subscription_ids: Vec<String>,
 }
 
-/// Outcome of attaching a socket to an environment, issuing a fresh monotonic `attachment_epoch`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpcAttachOutcome {
     pub environment_id: String,
@@ -425,7 +399,6 @@ pub struct RpcAttachOutcome {
     pub previous_socket: Option<RpcCloseReport>,
 }
 
-/// Deterministic point-in-time snapshot of multiplexer attachments and resource counts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcSessionSnapshot {
@@ -435,7 +408,6 @@ pub struct RpcSessionSnapshot {
     pub revoked_environments: Vec<String>,
 }
 
-/// One active `environment_id -> (socket_id, attachment_epoch)` 1:1 fence binding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcAttachedSocket {

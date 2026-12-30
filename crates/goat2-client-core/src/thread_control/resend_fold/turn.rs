@@ -1,5 +1,3 @@
-//! The running turn's controls, computed from the projector's fold and its turn signals.
-
 use std::collections::HashSet;
 
 use super::ThreadControlFoldProjector;
@@ -8,8 +6,6 @@ use crate::thread_control::turn_signals::FoldFacts;
 use crate::thread_control::turn_state::{LocalTurnInput, TurnControlState};
 
 impl ThreadControlFoldProjector {
-    /// Stop, steering, follow-up mode, provider wait, compaction and starting label for this
-    /// device. Ask again when an event arrives, and at RunStopState::recheck_at_ms.
     pub fn turn_control(&self, local: &LocalTurnInput) -> TurnControlState {
         self.turn_state(&self.split_queue().0, local)
     }
@@ -28,8 +24,6 @@ impl ThreadControlFoldProjector {
         self.turn.state(&fold, local)
     }
 
-    /// The queue without the active run's inputs: messages a person sees waiting, and messages
-    /// whose run is starting.
     pub(super) fn split_queue(&self) -> (Vec<ProjectedQueuedInput>, Vec<ProjectedQueuedInput>) {
         let ids = |list: &'_ [String]| list.iter().cloned().collect::<HashSet<String>>();
         let (active, starting) = (

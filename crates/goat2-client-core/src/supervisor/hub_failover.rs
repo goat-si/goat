@@ -1,38 +1,23 @@
-//! Deterministic cross-host Hub (Socket #1) failover and failback state machine.
-//!
-//! 1:1 Rust port of RN `apps/mobile/src/connection/hubFailover.ts`:
-//! - Pure and clock-free: callers pass `now_ms` and query `next_deadline_ms(now_ms)`.
-//! - Only one machine is ever the active hub (`active_hub_id`), so cascading across standbys
-//!   dials one at a time after `HUB_FAILOVER_GRACE_MS` (10 s).
-//! - Exponential retry backoff (`10 s ..= 300 s`) per consecutive failure prevents dial loops
-//!   when every paired machine is down.
-//! - Zero failover while the phone itself is offline (`HubHealth::Paused`).
-//! - Clean failback once the preferred hub stays healthy for `HUB_FAILBACK_STABLE_MS` (15 s).
 //! - Single-slot failback probing (`60 s ..= 600 s`) yields whenever Socket #2 is serving a
-//!   user-demanded direct peer without counting a miss.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::catalog::MAX_HOST_IDENT_BYTES;
 use super::events::{GovernorHostState, NetworkConnectivity};
-use super::types::{MAX_CATALOG_HOSTS, SupervisorError};
+use super::types::{
+    MAX_CATALOG_HOSTS, MAX_HOST_IDENT_BYTES, SupervisorError, normalize_optional_host_id,
+};
 
 /// The active hub must stay unreachable this long before the next standby is tried (10 s).
 pub const HUB_FAILOVER_GRACE_MS: u64 = 10_000;
 /// The preferred hub must stay healthy this long before the phone moves back to it (15 s).
 pub const HUB_FAILBACK_STABLE_MS: u64 = 15_000;
-/// A machine that failed is skipped for this long, doubling per consecutive failure (10 s).
 pub const HUB_FAILOVER_RETRY_BASE_MS: u64 = 10_000;
-/// Ceiling for standby retry backoff (300 s).
 pub const HUB_FAILOVER_RETRY_MAX_MS: u64 = 300_000;
-/// While a standby serves, the preferred hub is probed after this long, doubling per miss (60 s).
 pub const HUB_FAILBACK_PROBE_BASE_MS: u64 = 60_000;
-/// Ceiling for failback probe backoff (600 s).
 pub const HUB_FAILBACK_PROBE_MAX_MS: u64 = 600_000;
 
-/// Timing configuration for [`HubFailoverMachine`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubFailoverConfig {
@@ -87,32 +72,23 @@ impl HubFailoverConfig {
     }
 }
 
-/// Candidate machine eligible to serve as Hub (Socket #1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubCandidate {
     pub environment_id: String,
-    /// True for a machine the phone reaches by itself (Pen or direct route), not behind a relay/hub.
     pub desktop_class: bool,
-    /// False for a hub-proxy machine that cannot stand in for a down hub; only used if preferred.
     pub standby: bool,
 }
 
-/// Normalized health report for one candidate host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HubHealth {
-    /// Connected socket.
     Healthy,
-    /// Desired and not connected (connecting / backoff / circuit open / failed).
     Down,
-    /// Phone itself is offline or background-suspended: no machine is at fault, no grace runs.
     Paused,
-    /// Nothing is dialing this machine: no news either way.
     Idle,
 }
 
-/// Reason why the phone failed over away from the previous active hub.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HubFailoverReason {
@@ -120,21 +96,14 @@ pub enum HubFailoverReason {
     StandbyUnreachable,
 }
 
-/// Snapshot of the cross-host Hub failover state machine.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubFailoverState {
-    /// Preferred hub when it is still an eligible candidate.
     pub preferred_hub_id: Option<String>,
-    /// Machine currently serving as Hub (Socket #1).
     pub active_hub_id: Option<String>,
-    /// True when a standby is standing in for `preferred_hub_id`.
     pub failed_over: bool,
-    /// Reason for failover (`Some` iff `failed_over` is true).
     pub failover_reason: Option<HubFailoverReason>,
-    /// All other eligible standby candidates in exact failover priority order.
     pub standby_candidates: Vec<String>,
-    /// Preferred hub dialed on the free peer slot (Socket #2) to check recovery; at most one.
     pub failback_probe_id: Option<String>,
 }
 
@@ -144,8 +113,6 @@ struct FailbackProbe {
     started_at_ms: u64,
 }
 
-/// Maps per-host governor state + connectivity to [`HubHealth`].
-/// Only a live `Connected` socket is `Healthy`; offline/suspended pauses failover grace.
 pub fn hub_health_from_governor(
     state: &GovernorHostState,
     desired: bool,
@@ -162,10 +129,6 @@ pub fn hub_health_from_governor(
     }
 }
 
-/// Order hub candidates deterministically:
-/// preferred hub first (even if `standby == false`), then `desktop_class` machines before
-/// non-desktop machines, each group ordered by `last_healthy_at_ms` descending (most recent
-/// first), then catalog order.
 pub fn order_hub_candidates(
     preferred_hub_id: Option<&str>,
     candidates: &[HubCandidate],
@@ -211,7 +174,6 @@ pub fn order_hub_candidates(
     ordered
 }
 
-/// Pure, clock-free cross-host Hub failover state machine.
 #[derive(Debug)]
 pub struct HubFailoverMachine {
     config: HubFailoverConfig,
@@ -286,7 +248,6 @@ impl HubFailoverMachine {
         &self.snapshot
     }
 
-    /// Machines whose health failover watches: the active hub and (when failed over) the preferred hub.
     pub fn watched_entry_ids(&self) -> Vec<String> {
         let mut ids = Vec::with_capacity(2);
         if let Some(active) = &self.snapshot.active_hub_id {
@@ -301,15 +262,13 @@ impl HubFailoverMachine {
         ids
     }
 
-    /// Update preferred hub and candidate fleet. Returns `true` when published [`HubFailoverState`] changed.
-    /// A new preferred hub restarts selection from it while preserving `healthy_since` / `last_healthy_at`.
     pub fn set_candidates(
         &mut self,
         preferred_hub_id: Option<String>,
         candidates: Vec<HubCandidate>,
         now_ms: u64,
     ) -> Result<bool, SupervisorError> {
-        let clean_preferred = normalize_optional_id(preferred_hub_id, "preferred_hub_id")?;
+        let clean_preferred = normalize_optional_host_id(preferred_hub_id, "preferred_hub_id")?;
         let clean_candidates = normalize_candidates(candidates)?;
         self.prune_absent(&clean_candidates);
         self.candidates = clean_candidates;
@@ -329,7 +288,6 @@ impl HubFailoverMachine {
         Ok(self.publish())
     }
 
-    /// Report connection health for one host. Returns `true` when [`HubFailoverState`] changed.
     pub fn report_health(&mut self, environment_id: &str, health: HubHealth, now_ms: u64) -> bool {
         let trimmed = environment_id.trim();
         if trimmed.is_empty() || trimmed.len() > MAX_HOST_IDENT_BYTES {
@@ -391,13 +349,11 @@ impl HubFailoverMachine {
         self.publish()
     }
 
-    /// Advance grace, retry backoff, failback cool-down, and probe timers to `now_ms`.
     pub fn tick(&mut self, now_ms: u64) -> bool {
         self.evaluate(now_ms);
         self.publish()
     }
 
-    /// Network came back: clear per-host failure backoffs and probe misses so every machine gets a fresh chance.
     pub fn reset_failures(&mut self, now_ms: u64) -> bool {
         self.failed_until.clear();
         self.consecutive_failures = 0;
@@ -408,15 +364,12 @@ impl HubFailoverMachine {
         self.publish()
     }
 
-    /// Set whether Socket #2 (the peer slot) is free for a failback probe.
-    /// While `false`, no probe runs and no miss is counted; an overdue probe starts immediately once free.
     pub fn set_probe_allowed(&mut self, allowed: bool, now_ms: u64) -> bool {
         self.probe_allowed = allowed;
         self.evaluate(now_ms);
         self.publish()
     }
 
-    /// Next timestamp strictly after `now_ms` when `tick` can change state, or `None` while settled.
     pub fn next_deadline_ms(&self, now_ms: u64) -> Option<u64> {
         self.deadlines_ms()
             .into_iter()
@@ -424,7 +377,6 @@ impl HubFailoverMachine {
             .min()
     }
 
-    /// Every such time, those that are over included.
     pub(crate) fn deadlines_ms(&self) -> Vec<u64> {
         let mut deadlines = Vec::with_capacity(4);
         if !self.phone_offline
@@ -575,7 +527,6 @@ impl HubFailoverMachine {
             }
         }
 
-        // Active hub stayed unreachable past grace: move to the next standby, one at a time.
         if !self.phone_offline
             && let Some(active) = self.active_id.clone()
             && let Some(&since) = self.down_since.get(&active)
@@ -643,7 +594,6 @@ impl HubFailoverMachine {
         };
 
         if !self.probe_allowed {
-            // Cut short by a user peer: not a miss, and due immediately once the slot frees.
             if self.probe.is_some() {
                 self.probe = None;
                 self.next_probe_at = Some(now_ms);
@@ -716,26 +666,6 @@ impl HubFailoverMachine {
 fn exp_backoff(base_ms: u64, max_ms: u64, exponent: u32) -> u64 {
     let shift = exponent.min(63);
     base_ms.saturating_mul(1u64 << shift).min(max_ms)
-}
-
-fn normalize_optional_id(
-    raw: Option<String>,
-    field: &str,
-) -> Result<Option<String>, SupervisorError> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed.len() > MAX_HOST_IDENT_BYTES {
-        return Err(SupervisorError::InvalidInput {
-            field: field.into(),
-            reason: format!("exceeds {MAX_HOST_IDENT_BYTES} byte limit"),
-        });
-    }
-    Ok(Some(trimmed.to_owned()))
 }
 
 fn normalize_candidates(

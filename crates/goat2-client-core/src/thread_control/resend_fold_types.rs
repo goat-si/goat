@@ -1,15 +1,11 @@
-//! Shared snapshot DTOs and JSON field parsers for R-20B (`resend_fold`).
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::trim_non_empty;
 use super::turn_state::TurnControlState;
 
-/// Item id prefix of a runless engine session request (`crates/goat2-host-core/src/core/actor/support.rs`).
 pub const SESSION_REQUEST_ITEM_PREFIX: &str = "engine-session:";
 
-/// One queued, starting, steering, steered, or held input entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedQueuedInput {
@@ -23,7 +19,6 @@ pub struct ProjectedQueuedInput {
     pub has_model_override: bool,
 }
 
-/// One open unconfirmed resend item combining `openRequests(kind == "resend")` and `heldInputs`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedResendItem {
@@ -35,7 +30,6 @@ pub struct ProjectedResendItem {
     pub held_input_texts: Vec<String>,
 }
 
-/// One open request in the thread's fold (run-bound or runless).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedOpenRequest {
@@ -56,7 +50,6 @@ pub struct ProjectedOpenRequest {
     pub blocks_composer_input: bool,
 }
 
-/// Canonical `ThreadCard.startHold.reason` classification.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartHoldReasonKind {
@@ -65,7 +58,6 @@ pub enum StartHoldReasonKind {
     Other { raw: String },
 }
 
-/// Projected `ThreadCard.startHold` state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedStartHold {
@@ -78,7 +70,6 @@ pub struct ProjectedStartHold {
     pub description: String,
 }
 
-/// Primary reason a cross-provider model switch is blocked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SwitchBlockerKind {
@@ -111,7 +102,6 @@ pub struct SwitchBlockerState {
     pub message: Option<String>,
 }
 
-/// Full structured snapshot produced by `ThreadControlFoldProjector`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadControlFoldSnapshot {
@@ -131,8 +121,6 @@ pub struct ThreadControlFoldSnapshot {
     pub all_open_requests: Vec<ProjectedOpenRequest>,
     pub start_hold: Option<ProjectedStartHold>,
     pub switch_blocker: SwitchBlockerState,
-    /// The running turn as a device sees it that knows nothing of its own. Use
-    /// ThreadControlFoldProjector::turn_control to add the clock, setting and rights.
     pub turn: TurnControlState,
 }
 

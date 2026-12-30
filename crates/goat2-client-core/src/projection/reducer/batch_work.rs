@@ -1,5 +1,3 @@
-//! Transactional batch staging (BatchWork) for [super::FeedReducer].
-
 use super::{
     HeldRow, LaneTouch, LinkedRows, OwnedBacking, OwnedBatchCommit, StagedAppend, WorkingBacking,
     apply_staged_to_row,
@@ -155,7 +153,6 @@ impl<'a> BatchWork<'a> {
                 if offset > MAX_SAFE_INTEGER || base > MAX_SAFE_INTEGER {
                     return Err(RowBatchRejection::Invalid);
                 }
-                // Zero-copy fast path on Overlay: stage pure suffix appends without cloning the held prefix.
                 if let WorkingBacking::Overlay {
                     base_rows,
                     base_positions,
@@ -258,7 +255,6 @@ impl<'a> BatchWork<'a> {
                     return Err(RowBatchRejection::Invalid);
                 }
                 if drop == 0 {
-                    // Pure suffix append: mutate in place without re-slicing or cloning the prefix.
                     match lane {
                         TextLaneName::Text => {
                             let target = held

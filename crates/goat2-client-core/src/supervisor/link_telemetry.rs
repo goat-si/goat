@@ -1,5 +1,3 @@
-//! Link health, what an app that dials on its own reports, and when `tick` is due next.
-
 use super::coordinator::ConnectionSupervisor;
 use super::events::{GovernorHostState, NetworkConnectivity};
 use super::governor::HostGovernorEntry;
@@ -9,12 +7,9 @@ use super::types::{
     PEN_OVER_CAP_CLOSE_CODE, PeerReachability, RouteKind, STALE_DIAL_AGE_MS, SupervisorError,
 };
 
-/// A host whose sockets the app dials without this supervisor.
 #[derive(Debug, Default)]
 pub(crate) struct ObservedLink {
-    /// The socket whose reports count, with whether it is open.
     current: Option<(String, bool)>,
-    /// A newer dial beside an open socket.
     next: Option<String>,
     route_kind: Option<RouteKind>,
     rtt: RttEstimator,
@@ -39,7 +34,6 @@ impl ObservedLink {
                 self.outage_since_ms.get_or_insert(now_ms);
             }
             LinkObservation::Connected { route_kind, rtt_ms } => {
-                // An older socket that connects late: a newer one was named since.
                 let known = is_current || self.next.as_deref() == Some(socket_id);
                 if !known && self.current.is_some() {
                     return;
@@ -85,7 +79,6 @@ impl ObservedLink {
         }
     }
 
-    /// Time in the background is no time a person waited.
     pub(crate) fn restart_outage(&mut self, now_ms: u64) {
         if let Some(since) = &mut self.outage_since_ms {
             *since = now_ms;
@@ -93,7 +86,6 @@ impl ObservedLink {
     }
 }
 
-/// Where a host's health comes from, before the phase is known to last.
 struct Reading<'a> {
     phase: LinkPhase,
     since_ms: u64,
@@ -104,7 +96,6 @@ struct Reading<'a> {
 }
 
 impl ConnectionSupervisor {
-    /// Tell the supervisor that the app catches up on what it missed, or that it is done.
     pub fn set_host_syncing(
         &mut self,
         environment_id: &str,
@@ -126,9 +117,6 @@ impl ConnectionSupervisor {
         Ok(())
     }
 
-    /// What the app saw on a socket this supervisor did not dial. Starts nothing. A host that is registered (wanted by
-    /// `request_connect`, or with a socket of this supervisor) ignores it. A close with 4430 sets the floor of the data cap,
-    /// also for an older socket.
     pub fn report_link_observation(
         &mut self,
         environment_id: &str,
@@ -204,7 +192,6 @@ impl ConnectionSupervisor {
         ))
     }
 
-    /// Every host of the catalog.
     pub fn all_link_health(&self, now_ms: u64) -> Vec<LinkHealth> {
         self.catalog
             .entries()
@@ -213,9 +200,7 @@ impl ConnectionSupervisor {
             .collect()
     }
 
-    /// When `tick` has something to do next, `now_ms` when it already has. A deadline that a `tick` saw without being able to
     /// act on it is left out until something changes, so a timer on this value never spins. Read it again after every
-    /// call that changes the supervisor.
     pub fn next_deadline_ms(&self, now_ms: u64) -> Option<u64> {
         let mut due = self.host_deadlines();
         due.extend(self.governor.slots.direct_timer.map(|t| t.deadline_ms));
@@ -247,7 +232,6 @@ impl ConnectionSupervisor {
                     last_activity_at_ms,
                     ..
                 } => match &entry.probe {
-                    // It ran out and no other dial is left to wait for.
                     Some(LinkProbe {
                         expired_at_ms: Some(at),
                         holds_to_limit: false,
@@ -281,7 +265,6 @@ impl ConnectionSupervisor {
                     };
                     let retry = retry.max(floor);
                     due.push(retry);
-                    // At that time no route may be allowed. The end of each cooldown is another chance.
                     due.extend(self.router.cooldown_ends(id).map(|at| at.max(retry)));
                 }
             }
@@ -315,7 +298,6 @@ impl ConnectionSupervisor {
             .over_cap_until_ms(now_ms)
     }
 
-    /// The health of a host with a socket, or a dial, of its own.
     fn own_link_health(&self, environment_id: &str, now_ms: u64) -> Option<LinkHealth> {
         let reading = if self.is_registered(environment_id) {
             let entry = self.governor.hosts.get(environment_id)?;
@@ -408,7 +390,6 @@ impl ConnectionSupervisor {
             }
             return Some(reading);
         }
-        // Stopped, or nothing reported yet: the host has no link of its own.
         let since_ms = link.outage_since_ms?;
         reading.phase = LinkPhase::Reconnecting;
         reading.since_ms = since_ms;

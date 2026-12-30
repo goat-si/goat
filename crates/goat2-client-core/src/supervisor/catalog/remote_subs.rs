@@ -1,10 +1,3 @@
-//! Remote fleet peer subscription planner (`Wave 19-R / R-19B`).
-//!
-//! Computes idempotent, capability- and transport-policy-gated outbound frames for
-//! `subscribe_providers`, `subscribe_settings`, `subscribe_artifacts`, `subscribe_memory`, and
-//! `subscribe_projects`, plus canonical `unsubscribe` reconciliation for stale or duplicate
-//! active subscriptions. Pure Rust, deterministic, zero I/O or clocks.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -16,10 +9,8 @@ use crate::routing::{HostEnvironmentId, RoutingError};
 use super::super::types::{MAX_CATALOG_HOSTS, PeerReachability, SupervisorError};
 use super::MAX_DIRECT_HINTS_JSON_BYTES;
 
-/// Maximum number of active remote subscriptions accepted by [`plan_remote_peer_subscriptions`].
 pub const MAX_ACTIVE_REMOTE_SUBSCRIPTIONS: usize = MAX_CATALOG_HOSTS * 16;
 
-/// Remote feed subscription topics routed to a Pen-linked peer via `{ machine }`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteSubscriptionTopic {
@@ -31,7 +22,6 @@ pub enum RemoteSubscriptionTopic {
 }
 
 impl RemoteSubscriptionTopic {
-    /// All five remote peer subscription topics in deterministic canonical order.
     pub const ALL: [Self; 5] = [
         Self::Providers,
         Self::Settings,
@@ -62,24 +52,14 @@ impl RemoteSubscriptionTopic {
     }
 }
 
-/// Transport policy governing whether the connected WebSocket accepts `{ machine }` peer-forwarded
-/// subscriptions (`phone_policy.rs` 1-hop rule vs desktop/Hub-relayed sessions).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteSubscriptionTransportMode {
-    /// Local UI / desktop / relay-enabled Hub session: `{ machine }` peer subscriptions are
-    /// accepted when the Hub advertises the matching `host_status` capability.
     #[default]
     HubRelayed,
-    /// Paired phone session obeying `phone_policy.rs` 1-hop rules: `{ machine }` on
-    /// `subscribe_{providers,settings,artifacts,memory,projects}` is `LocalUiOnly`, so the planner
-    /// refuses `{ machine }` frames (`PhoneOneHopRequired`) and unsubscribes stale ones; phones
-    /// subscribe directly on each peer's 1-hop socket via [`plan_direct_peer_subscriptions`].
     PairedPhoneOneHop,
 }
 
-/// Host capability flags parsed from `HostFrame::HostStatus` governing whether the connected Hub
-/// accepts `{ machine }` on each remote subscription frame without rejecting as `bad_frame`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteSubscriptionCapabilities {
@@ -143,7 +123,6 @@ impl RemoteSubscriptionCapabilities {
     }
 }
 
-/// One discovered fleet peer evaluated by [`plan_remote_peer_subscriptions`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteFleetPeerInput {
@@ -155,7 +134,6 @@ pub struct RemoteFleetPeerInput {
     pub is_hub: bool,
 }
 
-/// Already-open remote peer subscription held by the client transport.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveRemoteSubscription {
@@ -164,7 +142,6 @@ pub struct ActiveRemoteSubscription {
     pub sub_id: String,
 }
 
-/// Canonical outbound remote subscription `ClientFrame` ready to transmit over the WebSocket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlannedRemoteSubscriptionFrame {
@@ -176,7 +153,6 @@ pub struct PlannedRemoteSubscriptionFrame {
     pub wire_json: String,
 }
 
-/// Canonical outbound `unsubscribe` `ClientFrame` for a stale or duplicate remote subscription.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlannedRemoteUnsubscribeFrame {
@@ -186,7 +162,6 @@ pub struct PlannedRemoteUnsubscribeFrame {
     pub wire_json: String,
 }
 
-/// Reason a peer or `(peer, topic)` pair was omitted from planned subscriptions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteSubscriptionSkipReason {
@@ -200,7 +175,6 @@ pub enum RemoteSubscriptionSkipReason {
     InvalidDisplayName,
 }
 
-/// Diagnostic skip record returned alongside planned frames.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkippedRemoteSubscription {
@@ -209,7 +183,6 @@ pub struct SkippedRemoteSubscription {
     pub reason: RemoteSubscriptionSkipReason,
 }
 
-/// Deterministic reconciliation plan for remote fleet peer subscriptions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteSubscriptionPlan {
@@ -218,8 +191,6 @@ pub struct RemoteSubscriptionPlan {
     pub skipped: Vec<SkippedRemoteSubscription>,
 }
 
-/// Plans remote peer subscriptions for `HubRelayed` transports (see
-/// [`plan_remote_peer_subscriptions_for_transport`] for explicit phone 1-hop gating).
 pub fn plan_remote_peer_subscriptions(
     transport_environment_id: &str,
     peers: &[RemoteFleetPeerInput],
@@ -237,9 +208,6 @@ pub fn plan_remote_peer_subscriptions(
     )
 }
 
-/// Computes an idempotent, capability- and transport-policy-gated plan of canonical `{ machine }`
-/// subscription frames (`subscribe_{providers,settings,artifacts,memory,projects}`) and stale or
-/// duplicate `unsubscribe` frames for discovered remote fleet peers.
 pub fn plan_remote_peer_subscriptions_for_transport(
     transport_environment_id: &str,
     peers: &[RemoteFleetPeerInput],
@@ -415,8 +383,6 @@ pub fn plan_remote_peer_subscriptions_for_transport(
     Ok(plan)
 }
 
-/// Plans direct 1-hop subscription frames (WITHOUT `{ machine }`) for a paired phone connected
-/// directly to `peer_node_id`, satisfying `phone_policy.rs` (`orchestration:read` / `memory:read`).
 pub fn plan_direct_peer_subscriptions(
     peer_node_id: &str,
     display_name: &str,

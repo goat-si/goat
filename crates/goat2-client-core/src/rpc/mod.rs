@@ -1,8 +1,3 @@
-//! Host WebSocket RPC session, stream subscriptions, and epoch-fenced sockets (`M1-B`).
-//!
-//! Disjoint lane ownership: `M1-B` owns `crates/goat2-client-core/src/rpc/**` and
-//! `crates/goat2-client-ffi/src/rpc_ffi.rs` (+ `rpc_ffi/**`).
-
 pub mod codec;
 pub mod envelope;
 mod host_ws;

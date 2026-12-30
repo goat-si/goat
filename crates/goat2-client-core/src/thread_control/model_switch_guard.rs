@@ -1,6 +1,3 @@
-//! R-20A: Deterministic pending-switch write-fence state machine preventing stale `card_updated`
-//! and `checkpoint` snapshots from snapping the UI back to an older model.
-
 use std::collections::BTreeMap;
 
 use goat2_contracts::ModelSelection;
@@ -10,14 +7,10 @@ use super::composer_config::{ComposerConfig, ConfigPatch};
 use super::model_switch::ModelSwitchKind;
 use super::{MAX_GUARDED_THREADS, ThreadControlError, trim_non_empty};
 
-/// Default timeout before an `InFlight` switch guard expires and yields to incoming host snapshots.
 pub const DEFAULT_IN_FLIGHT_TIMEOUT_MS: i64 = 60_000;
-/// Default timeout before an `AwaitingEcho` switch guard expires and yields to incoming host snapshots.
 pub const DEFAULT_ECHO_TIMEOUT_MS: i64 = 15_000;
-/// Replaced switch targets remembered per thread (LivePendingComposerConfigStore.swift).
 pub const MAX_REMEMBERED_SWITCH_TARGETS: usize = 8;
 
-/// Lifecycle phase of a pending model switch in [`ModelSwitchGuard`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PendingSwitchPhase {
@@ -25,7 +18,6 @@ pub enum PendingSwitchPhase {
     AwaitingEcho,
 }
 
-/// Snapshot of a pending switch for one thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingModelSwitch {
@@ -43,7 +35,6 @@ pub struct PendingModelSwitch {
     pub min_confirm_seq: Option<u64>,
 }
 
-/// Configuration timeouts for [`ModelSwitchGuard`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelSwitchGuardConfig {
     pub in_flight_timeout_ms: i64,
@@ -59,7 +50,6 @@ impl Default for ModelSwitchGuardConfig {
     }
 }
 
-/// Outcome of [`ModelSwitchGuard::confirm_switch`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SwitchConfirmOutcome {
@@ -76,7 +66,6 @@ pub struct SwitchConfirmResult {
     pub pending: Option<PendingModelSwitch>,
 }
 
-/// Outcome of [`ModelSwitchGuard::fail_switch`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SwitchFailOutcome {
@@ -93,7 +82,6 @@ pub struct SwitchFailResult {
     pub pending: Option<PendingModelSwitch>,
 }
 
-/// Action decided by [`ModelSwitchGuard::reconcile_snapshot`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelSwitchReconcileAction {
@@ -104,7 +92,6 @@ pub enum ModelSwitchReconcileAction {
     HoldPendingInFlight,
     SupersededByExternalSnapshot,
     ExpiredAdoptSnapshot,
-    /// The snapshot carries the target of a switch that the pending one replaced.
     HoldPendingSupersededTarget,
 }
 
@@ -120,7 +107,6 @@ pub struct ModelSwitchReconcileResult {
 }
 
 /// Model selection and modes the composer should show for a thread. A mode the host never
-/// reported is None.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectiveComposerConfig {
@@ -135,23 +121,16 @@ struct PendingEntry {
     request_id: String,
     phase: PendingSwitchPhase,
     switch_kind: ModelSwitchKind,
-    /// Only what this request changes. Anything else comes from [ThreadSwitchSlot::target_at].
     chosen: ConfigPatch,
-    /// Selection known when the switch began, for a request that only chose modes.
     known_selection: ModelSelection,
     baseline: Option<ComposerConfig>,
-    /// Another client's config, and its seq, seen before the confirm. The same card again does not
-    /// show whether that change came before or after this one.
     in_flight_host: Option<(ComposerConfig, Option<u64>)>,
-    /// Half of a commit (of this or an earlier request) that a card showed on the way here.
     half_commit: Option<ComposerConfig>,
     started_at_ms: i64,
     confirmed_at_ms: Option<i64>,
     min_confirm_seq: Option<u64>,
-    /// Newest host seq known to be from before the write landed.
     stale_through_seq: Option<u64>,
     failed: bool,
-    /// The host published this target, or a later one.
     passed: bool,
 }
 
@@ -168,19 +147,16 @@ impl PendingEntry {
         }
     }
 
-    /// True while the host can still publish this switch.
     fn can_land(&self) -> bool {
         !self.failed && !self.passed
     }
 
-    /// True when host still shows the state from before this switch, or half of its commit.
     fn is_pre_commit(&self, target: &ComposerConfig, host: &ComposerConfig) -> bool {
         self.baseline
             .as_ref()
             .is_some_and(|before| host.matches(before) || host.is_partial_commit(before, target))
     }
 
-    /// Config this request leads to when the host refused every earlier one.
     fn target_on(&self, host: &ComposerConfig) -> ComposerConfig {
         ComposerConfig {
             selection: self
@@ -192,7 +168,6 @@ impl PendingEntry {
         }
     }
 
-    /// True when a host config with this seq can already include the write.
     fn is_after_write(&self, seq: Option<u64>) -> bool {
         seq.is_some_and(|seq| self.stale_through_seq.is_none_or(|stale| seq > stale))
     }
@@ -206,7 +181,6 @@ struct ThreadSwitchSlot {
     latest_host_snapshot: Option<ComposerConfig>,
     latest_host_seq: Option<u64>,
     pending: Option<PendingEntry>,
-    /// Switches that a later one replaced before the host echoed them, oldest first.
     replaced: Vec<PendingEntry>,
 }
 
@@ -238,7 +212,6 @@ impl ThreadSwitchSlot {
         }))
     }
 
-    /// Newest config the host reported.
     fn host_config(&self) -> Option<&ComposerConfig> {
         self.latest_host_snapshot
             .as_ref()
@@ -246,9 +219,6 @@ impl ThreadSwitchSlot {
             .or_else(|| self.pending.as_ref().and_then(|p| p.baseline.as_ref()))
     }
 
-    /// Config a request leads to. index is its place in replaced, or the length of replaced for the
-    /// pending one. What the request did not choose comes from the earlier requests that count, and
-    /// then from the host, so nothing is carried over from a refused request.
     fn target_at(
         &self,
         index: usize,
@@ -275,7 +245,6 @@ impl ThreadSwitchSlot {
         })
     }
 
-    /// Targets the host can still publish, in commit order. The pending one is last.
     fn targets_ahead(&self) -> Vec<(usize, ComposerConfig)> {
         (0..=self.replaced.len())
             .filter(|index| self.replaced.get(*index).is_none_or(PendingEntry::can_land))
@@ -288,8 +257,6 @@ impl ThreadSwitchSlot {
         self.target_at(self.replaced.len(), PendingEntry::can_land)
     }
 
-    /// True when host is a state from before the request at index landed: its baseline, an earlier
-    /// target, or half of a commit. Anything else is a change by another client.
     fn is_on_the_way_to(&self, index: usize, host: &ComposerConfig) -> bool {
         let Some(baseline) = self
             .replaced
@@ -310,7 +277,6 @@ impl ThreadSwitchSlot {
             || shows_half_commit(host, baseline, &targets)
     }
 
-    /// Config the composer should show. Modes nobody chose come from the host.
     fn effective_config(&self) -> Option<ComposerConfig> {
         self.pending_target()
             .or_else(|| self.confirmed.clone())
@@ -324,7 +290,6 @@ impl ThreadSwitchSlot {
             .transpose()
     }
 
-    /// Ends the pending switch, if any, with config as the settled state.
     fn settle(&mut self, config: ComposerConfig, seq: Option<u64>) {
         self.pending = None;
         self.replaced.clear();
@@ -332,13 +297,6 @@ impl ThreadSwitchSlot {
         self.confirmed_seq = self.confirmed_seq.max(seq);
     }
 
-    /// Follows the host through the requests, which it commits in order. Returns true when the card
-    /// proves that it reached the pending one.
-    ///
-    /// The seq cannot tell which request a card shows, because every log line raises it. So a card
-    /// counts for the next request when it shows that target. It counts for a later one (the host
-    /// may skip cards) only when the config changed since previous. In A -> B -> A, another card of
-    /// A therefore proves nothing until B was published or refused.
     fn follow_host(
         &mut self,
         reported: &ComposerConfig,
@@ -361,10 +319,8 @@ impl ThreadSwitchSlot {
                             reported.newly_shows(&replaced.target_on(previous), previous)
                         })
                 })
-                // Half of an earlier commit can look like a later target.
                 .filter(|found| !shows_half_commit(snapshot, previous, &ahead[..*found]))
         } else {
-            // No earlier config to compare with: only the next request can be told apart.
             ahead
                 .first()
                 .filter(|(_, target)| reported.matches(target))
@@ -373,7 +329,6 @@ impl ThreadSwitchSlot {
         let Some(first) = first else {
             return false;
         };
-        // Requests in a row for the same config cannot be told apart, and need not be.
         let reached = ahead
             .iter()
             .skip(first + 1)
@@ -410,8 +365,6 @@ impl ThreadSwitchSlot {
     }
 }
 
-/// True when card can be the first half of one of the commits in targets. The host may have skipped
-/// cards, so that commit can start from previous or from any earlier target.
 fn shows_half_commit(
     card: &ComposerConfig,
     previous: &ComposerConfig,
@@ -431,12 +384,6 @@ fn required<'a>(value: &'a str, field: &str) -> Result<&'a str, ThreadControlErr
     })
 }
 
-/// Deterministic pending-switch write-fence state machine preventing stale card_updated and
-/// checkpoint snapshots from snapping the UI back to an older model or mode.
-///
-/// Every *_selection_json argument takes a ModelSelection, optionally with runtimeMode and
-/// interactionMode, or the ThreadCard.engine shape. A snapshot may also carry only modes. A mode
-/// that is left out is not compared.
 #[derive(Debug, Clone)]
 pub struct ModelSwitchGuard {
     config: ModelSwitchGuardConfig,
@@ -475,8 +422,6 @@ impl ModelSwitchGuard {
         Ok(self.slots.entry(key.to_owned()).or_default())
     }
 
-    /// Starts a guarded switch for thread_key. A switch that is still pending is remembered (up to
-    /// [MAX_REMEMBERED_SWITCH_TARGETS]), so its late cards cannot replace the new target.
     pub fn begin_switch(
         &mut self,
         thread_key: &str,
@@ -517,7 +462,6 @@ impl ModelSwitchGuard {
         let slot = self.ensure_slot(key)?;
         slot.next_generation = slot.next_generation.saturating_add(1);
         let previous = slot.pending.take();
-        // Preserve authoritative host baseline across rapid consecutive switches A -> B -> C.
         let baseline = slot
             .latest_host_snapshot
             .clone()
@@ -575,8 +519,6 @@ impl ModelSwitchGuard {
             })
     }
 
-    /// Confirms the RPC succeeded for request_id. For a replaced switch the outcome is
-    /// StaleRequestIgnored, and the guard notes that it can still land.
     pub fn confirm_switch(
         &mut self,
         thread_key: &str,
@@ -609,7 +551,6 @@ impl ModelSwitchGuard {
         };
         let target = index.and_then(|index| slot.target_at(index, PendingEntry::can_land));
 
-        // The host already shows the target, and no earlier switch can still change that.
         let echoed = host.clone().filter(|host| {
             is_current
                 && !slot.replaced.iter().any(PendingEntry::can_land)
@@ -656,9 +597,6 @@ impl ModelSwitchGuard {
         })
     }
 
-    /// Fails the switch for request_id. The newest switch rolls back to the freshest host config,
-    /// or to the switch it replaced when that one has not failed and the host has not moved on
-    /// (pending is then that earlier switch).
     pub fn fail_switch(
         &mut self,
         thread_key: &str,
@@ -725,8 +663,6 @@ impl ModelSwitchGuard {
         })
     }
 
-    /// Reconciles an incoming host card_updated / checkpoint snapshot against the pending
-    /// switch guard, preventing stale snapshots from snapping the UI back to an older config.
     pub fn reconcile_snapshot(
         &mut self,
         thread_key: &str,
@@ -789,8 +725,6 @@ impl ModelSwitchGuard {
             );
         }
 
-        // 2. Snapshot shows that the host reached the pending switch. A snapshot without a seq has no
-        // place in the order once others have one, so it counts only for a lone switch.
         let has_order = is_latest || !slot.replaced.iter().any(PendingEntry::can_land);
         if has_order && slot.follow_host(&reported, &snapshot, known.as_ref()) {
             let mut echoed = reported;
@@ -817,7 +751,6 @@ impl ModelSwitchGuard {
             );
         }
 
-        // 4. Snapshot still carries the state from before the switch, or its first half.
         let target = slot.pending_target();
         let is_half_commit = pending
             .half_commit
@@ -845,7 +778,6 @@ impl ModelSwitchGuard {
             );
         }
 
-        // 5. Snapshot carries the target of a switch that this one replaced.
         let shows_replaced = (0..slot.replaced.len()).any(|index| {
             slot.target_at(index, PendingEntry::can_land)
                 .is_some_and(|target| reported.matches(&target))
@@ -858,7 +790,6 @@ impl ModelSwitchGuard {
             );
         }
 
-        // 6. Unknown config. With no baseline, a snapshot from before the write becomes it.
         let in_flight = pending.phase == PendingSwitchPhase::InFlight;
         let predates_write = snapshot_seq.is_some() && !pending.is_after_write(snapshot_seq);
         if pending.baseline.is_none()
@@ -889,11 +820,6 @@ impl ModelSwitchGuard {
         )
     }
 
-    /// Ends a switch whose timeout passed without a further snapshot, so a held external change
-    /// cannot stay hidden. Returns None while nothing has expired.
-    ///
-    /// The newest host config wins. The one exception is a confirmed switch after which the host
-    /// reported nothing newer: its target stays.
     pub fn expire_switch(
         &mut self,
         thread_key: &str,
@@ -928,7 +854,6 @@ impl ModelSwitchGuard {
             (_, Some(host)) | (Some(host), None) => host,
             (None, None) => return Ok(None),
         };
-        // Later switches start from, and fail back to, the config that was settled here.
         slot.latest_host_snapshot = Some(settled.clone());
         slot.settle(settled, host_seq);
         slot.reconcile_result(key, ModelSwitchReconcileAction::ExpiredAdoptSnapshot, false)
@@ -955,7 +880,6 @@ impl ModelSwitchGuard {
         }
     }
 
-    /// Model selection and modes the composer should show.
     pub fn effective_config(
         &self,
         thread_key: &str,

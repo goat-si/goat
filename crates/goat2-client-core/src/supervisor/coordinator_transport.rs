@@ -1,6 +1,3 @@
-//! Transport, parallel route racing, fast failover, catalog reconciliation, centralized socket
-//! cancellation, and 1:1 `socket_id` fencing methods on [`ConnectionSupervisor`].
-
 use std::collections::BTreeSet;
 
 use super::coordinator::{
@@ -15,7 +12,6 @@ use super::route_race::{PlannedRaceLeg, RaceWinOutcome};
 use super::types::{CatalogHostEntry, PEN_OVER_CAP_CLOSE_CODE, RoutePreference, SupervisorError};
 
 impl ConnectionSupervisor {
-    /// Request connection to `environment_id` using supplied or catalog-derived route candidates.
     pub fn request_connect(
         &mut self,
         environment_id: &str,
@@ -71,7 +67,6 @@ impl ConnectionSupervisor {
         Ok(ids)
     }
 
-    /// Explicitly disconnect `environment_id` and cancel/close all fenced sockets.
     pub fn request_disconnect(&mut self, environment_id: &str) -> Result<(), SupervisorError> {
         self.ticked_at_ms = None;
         if self.catalog.get(environment_id).is_none() {
@@ -94,7 +89,6 @@ impl ConnectionSupervisor {
         Ok(())
     }
 
-    /// Mark a host revoked, canceling/closing all sockets and forbidding future automatic redials.
     pub fn revoke_host(&mut self, environment_id: &str) -> Result<(), SupervisorError> {
         self.ticked_at_ms = None;
         if self.catalog.get(environment_id).is_none() {
@@ -117,7 +111,6 @@ impl ConnectionSupervisor {
         Ok(())
     }
 
-    /// Report that `socket_id` authenticated and became ready; resolves race winners and hysteresis.
     pub fn on_socket_connected(
         &mut self,
         environment_id: &str,
@@ -140,7 +133,6 @@ impl ConnectionSupervisor {
                 })
         });
 
-        // Recognize an already-active incumbent before new-dial gating (4430 / background / offline)
         // so duplicate connected notifications stay idempotent and never tear down a live session.
         if host_enabled && route_allowed && self.router.is_active_socket(environment_id, socket_id)
         {
@@ -153,7 +145,6 @@ impl ConnectionSupervisor {
             return SocketEventDisposition::Applied;
         }
 
-        // Reject promotion if host was disabled, route disallowed, or governor forbids dialing.
         if !host_enabled
             || !route_allowed
             || !self.governor.is_dial_permitted(environment_id, now_ms)
@@ -169,7 +160,6 @@ impl ConnectionSupervisor {
                     socket_id,
                     SocketEvictionReason::Replaced,
                 );
-                // If this was the last pending socket for the host, transition out of Connecting.
                 if self.router.active_socket_id(environment_id).is_none()
                     && !self.router.has_racing_sockets(environment_id)
                 {
@@ -212,10 +202,7 @@ impl ConnectionSupervisor {
                 );
                 SocketEventDisposition::Applied
             }
-            RaceWinOutcome::AlreadyActive { .. } => {
-                // Idempotent confirmation for an already-active incumbent; leave active racers untouched.
-                SocketEventDisposition::Applied
-            }
+            RaceWinOutcome::AlreadyActive { .. } => SocketEventDisposition::Applied,
             RaceWinOutcome::Promoted {
                 candidate,
                 loser_socket_ids,
@@ -253,7 +240,6 @@ impl ConnectionSupervisor {
         }
     }
 
-    /// Record inbound/outbound activity on `socket_id` (OPT-4 keepalive piggyback + idle reset).
     pub fn on_socket_activity(
         &mut self,
         environment_id: &str,
@@ -272,7 +258,6 @@ impl ConnectionSupervisor {
         SocketEventDisposition::Applied
     }
 
-    /// Report that `socket_id` closed or failed with optional WebSocket close code.
     pub fn on_socket_closed(
         &mut self,
         environment_id: &str,
@@ -293,7 +278,6 @@ impl ConnectionSupervisor {
             return SocketEventDisposition::StaleDropped;
         };
 
-        // Always record a 4430 over-cap floor BEFORE any early return for a racing leg.
         if close_code == Some(PEN_OVER_CAP_CLOSE_CODE) {
             self.governor.record_over_cap(environment_id, now_ms);
         }
@@ -311,8 +295,6 @@ impl ConnectionSupervisor {
         } else if suspect && self.hand_over_to_racer(environment_id, socket_id, now_ms) {
             return SocketEventDisposition::Applied;
         } else {
-            // Active socket dropped: cancel & unfence any in-flight upgrade/resume racer BEFORE
-            // allocating a fast-failover leg or entering Backoff/CircuitOpen.
             for extra in self.router.clear_racing_sockets(environment_id) {
                 self.release_governor_socket(environment_id, &extra);
                 self.cancel_or_close_socket(environment_id, &extra, SocketEvictionReason::Replaced);
@@ -362,11 +344,8 @@ impl ConnectionSupervisor {
         SocketEventDisposition::Applied
     }
 
-    /// Advance deterministic timers for direct idle/background close, OPT-4 quiet keepalives,
-    /// backoff retries, and circuit breaker half-open probes.
     pub fn tick(&mut self, now_ms: u64) {
         self.observe_time(now_ms);
-        // First, because what this tick changes can be due at once (a retry without jitter) and clears the mark again.
         self.ticked_at_ms = Some(now_ms);
         let mut effects = GovernorEffects::default();
         let racing = self.router.racing_hosts();
@@ -378,7 +357,6 @@ impl ConnectionSupervisor {
         self.tick_hub_failover_and_interest(now_ms);
     }
 
-    /// Walk ranked eligible hosts and launch races only into currently free slots, so an
     /// unroutable host (e.g. `DirectOnly` with no hints) never starves later routable hosts.
     pub(crate) fn schedule_ranked_eligible_hosts(&mut self, ranked: Vec<String>, now_ms: u64) {
         for env_id in ranked {
@@ -395,7 +373,6 @@ impl ConnectionSupervisor {
         }
     }
 
-    /// Reconcile a catalog change against active router candidates, pending races, and governor demand.
     pub(crate) fn reconcile_catalog_host(&mut self, host: &CatalogHostEntry) {
         if !host.enabled {
             let mut effects = GovernorEffects::default();
@@ -424,7 +401,6 @@ impl ConnectionSupervisor {
                 SocketEvictionReason::Replaced,
             );
         }
-        // If pruning removed the last pending leg while Connecting, reschedule eligible routes cleanly.
         if self.router.active_socket_id(&host.environment_id).is_none()
             && !self.router.has_racing_sockets(&host.environment_id)
             && matches!(
@@ -446,7 +422,6 @@ impl ConnectionSupervisor {
         }
     }
 
-    /// Cancel queued delayed dials and invalidate pending router racers on background/offline restriction.
     pub(crate) fn cancel_pending_dials_for_restriction(&mut self, effects: &mut GovernorEffects) {
         let host_ids: Vec<String> = self
             .catalog
@@ -550,8 +525,6 @@ impl ConnectionSupervisor {
         }
     }
 
-    /// Centralized socket cancellation: purges any un-dispatched `DialSocket` from `self.commands`
-    /// without emitting a phantom `CloseSocket`, or emits one deduplicated `CloseSocket` if already dispatched.
     pub(crate) fn cancel_or_close_socket(
         &mut self,
         environment_id: &str,

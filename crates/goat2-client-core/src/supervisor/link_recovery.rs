@@ -1,6 +1,3 @@
-//! Return to the foreground and change of the network path: ask every connected socket whether it still answers, drop
-//! what belongs to the old path and dial what waits, in the same call.
-
 use crate::contracts::AppLifecyclePhase;
 
 use super::coordinator::ConnectionSupervisor;
@@ -18,7 +15,6 @@ use super::types::{
 };
 
 impl HostGovernorEntry {
-    /// How long an answer may take: three round trips, doubled for each socket in a row that ended in silence.
     pub(crate) fn answer_time_ms(&self) -> u64 {
         let base = self
             .rtt
@@ -42,7 +38,6 @@ impl ConnectionGovernor {
         self.foreground_keepalive && self.is_in_front()
     }
 
-    /// Silence before a ping. A shorter configured interval wins.
     pub(crate) fn keepalive_interval_ms(&self) -> u64 {
         let configured = self.config.keepalive_interval_ms;
         if self.is_keepalive_quick() {
@@ -56,7 +51,6 @@ impl ConnectionGovernor {
         !self.is_background_restricted() && self.connectivity != NetworkConnectivity::Offline
     }
 
-    /// Whether the host's socket is under a check after a wake or a path change.
     pub(crate) fn is_suspect(&self, environment_id: &str) -> bool {
         self.hosts
             .get(environment_id)
@@ -76,7 +70,6 @@ impl ConnectionGovernor {
         }
     }
 
-    /// Puts every connected socket under a recovery probe. Returns how many are.
     fn begin_recovery(
         &mut self,
         path_changed: bool,
@@ -95,7 +88,6 @@ impl ConnectionGovernor {
                 continue;
             }
             probed += 1;
-            // A probe whose time is over by now belongs to a phone that slept: it asks again.
             let running = entry
                 .probe
                 .take()
@@ -103,7 +95,6 @@ impl ConnectionGovernor {
             if let Some(mut probe) = running.clone().filter(LinkProbe::is_recovery) {
                 if path_changed {
                     probe.on_path_changed(now_ms);
-                    // The answer to the question of the old path proves nothing about this one.
                     if probe.asked_at_ms < now_ms {
                         probe.asked_at_ms = now_ms;
                         effects.commands.push(SupervisorCommand::ProbeSocket {
@@ -120,7 +111,6 @@ impl ConnectionGovernor {
             if path_changed {
                 probe.on_path_changed(now_ms);
             }
-            // A ping that just left still counts after a wake, not after a path change.
             let resend_after_ms = if path_changed {
                 0
             } else {
@@ -138,7 +128,6 @@ impl ConnectionGovernor {
         probed
     }
 
-    /// Closes a socket that did not answer and schedules the next dial.
     pub(crate) fn close_silent_socket(
         &mut self,
         environment_id: &str,
@@ -165,7 +154,6 @@ impl ConnectionGovernor {
         self.on_transport_failure(environment_id, None, "timeout".into(), now_ms, effects);
     }
 
-    /// Whether `environment_id` still dials the socket it started at `started_at_ms`.
     fn dial_started_at(&self, environment_id: &str) -> Option<u64> {
         match self.hosts.get(environment_id)?.state {
             GovernorHostState::Connecting { started_at_ms, .. } => Some(started_at_ms),
@@ -187,32 +175,24 @@ impl ConnectionGovernor {
 }
 
 impl ConnectionSupervisor {
-    /// While the app is active and visible: a ping after [`KEEPALIVE_FOREGROUND_INTERVAL_MS`] of silence, and a wait
-    /// that follows the link. Off by default.
     pub fn set_foreground_keepalive_enabled(&mut self, enabled: bool, now_ms: u64) {
         self.observe_time(now_ms);
         self.ticked_at_ms = None;
         self.governor.foreground_keepalive = enabled;
     }
 
-    /// Queue a second dial beside a socket that does not answer after a wake or a path change. Only for an app that
-    /// dials every `DialSocket` and can hold two sockets of one host. Off by default.
     pub fn set_parallel_replacement_enabled(&mut self, enabled: bool, now_ms: u64) {
         self.observe_time(now_ms);
         self.ticked_at_ms = None;
         self.governor.parallel_replacement = enabled;
     }
 
-    /// The app came to the front. Sets the lifecycle to Active, asks every connected socket for an answer and dials what
-    /// waits, whatever its backoff or circuit says. The relay's data cap (4430) still holds.
     pub fn on_foreground_wake(&mut self, now_ms: u64) -> LinkRecoveryReport {
         let dialing = self.governor.dialing_hosts();
         self.set_lifecycle_phase(AppLifecyclePhase::Active, now_ms);
         self.recover(false, dialing, now_ms)
     }
 
-    /// A usable network path exists and is another one than before. As a wake, and dials of the old path are replaced. In
-    /// the background it only resets what holds back the next dial.
     pub fn on_network_path_change(&mut self, now_ms: u64) -> LinkRecoveryReport {
         let dialing = self.governor.dialing_hosts();
         self.governor.forget_silence();
@@ -253,13 +233,10 @@ impl ConnectionSupervisor {
         report
     }
 
-    /// Replaces a dial that began on the old path, or marks a young one for `tick`: a burst of path changes then restarts
-    /// it once per [`STALE_DIAL_AGE_MS`]. True when it was replaced now.
     fn leave_old_path(&mut self, environment_id: &str, now_ms: u64) -> bool {
         let Some(started_at_ms) = self.governor.dial_started_at(environment_id) else {
             return false;
         };
-        // Checked before the old dial is cancelled: with the data cap reached no other dial could start.
         if started_at_ms >= now_ms || !self.governor.is_dial_permitted(environment_id, now_ms) {
             return false;
         }
@@ -274,7 +251,6 @@ impl ConnectionSupervisor {
         false
     }
 
-    /// Replaces the dials [`Self::leave_old_path`] marked, once they are old enough and still the same.
     pub(crate) fn replace_marked_dials(&mut self, now_ms: u64) {
         let due: Vec<(String, u64)> = self
             .governor
@@ -293,7 +269,6 @@ impl ConnectionSupervisor {
         }
     }
 
-    /// A replacement that was dialed on the old path makes room for one on the new path.
     fn withdraw_old_replacements(&mut self, now_ms: u64) {
         let old: Vec<String> = self
             .governor
@@ -320,7 +295,6 @@ impl ConnectionSupervisor {
         }
     }
 
-    /// Queues the dials that are due beside sockets that do not answer.
     pub(crate) fn start_replacements(&mut self, now_ms: u64) {
         if !self.governor.parallel_replacement || !self.governor.can_send() {
             return;
@@ -377,8 +351,6 @@ impl ConnectionSupervisor {
         }
     }
 
-    /// A dial beside a suspect socket failed. The socket keeps the rest of its time; when that is over it closes now, unless
-    /// no other dial could do better at the moment (a node without a free slot, the data cap).
     pub(crate) fn on_racer_failed(
         &mut self,
         environment_id: &str,
@@ -420,8 +392,6 @@ impl ConnectionSupervisor {
         self.absorb_effects(effects);
     }
 
-    /// The suspect socket closed first (a node closes a phone's oldest session with 4409 when the new one takes the last
-    /// slot): the dial that is on its way carries on as the host's only one.
     pub(crate) fn hand_over_to_racer(
         &mut self,
         environment_id: &str,
@@ -470,8 +440,6 @@ impl ConnectionSupervisor {
         true
     }
 
-    /// The last byte on `socket_id` came `idle_ms` ago, and whether much that was sent is still unanswered. Call it before
-    /// `tick` at a deadline: a socket closes early only when no byte came either.
     pub fn on_inbound_progress(
         &mut self,
         environment_id: &str,
@@ -497,7 +465,6 @@ impl ConnectionSupervisor {
                 let was_over = probe.has_run_out(now_ms);
                 probe.on_progress(last_byte_ms, uplink_busy, now_ms);
                 if !was_over && probe.has_run_out(now_ms) {
-                    // A tick at this deadline did not know it yet.
                     self.ticked_at_ms = None;
                 }
             }
@@ -505,8 +472,6 @@ impl ConnectionSupervisor {
         SocketEventDisposition::Applied
     }
 
-    /// The host answered on `socket_id` (`client_pong`, or the answer to a question of the app). The only thing that ends a
-    /// probe after a wake or a path change.
     pub fn on_keepalive_pong(
         &mut self,
         environment_id: &str,

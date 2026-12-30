@@ -1,19 +1,5 @@
-//! Canonical Rust thread-control logic for Wave 20-R (R-20A + R-20B):
-//! - **R-20A (`model_switch`, `model_switch_guard`)**: `optionDescriptors` sanitizer,
 //!   cross-provider option mapper, `providerInstanceId` preservation (never downgrading to
-//!   `"default"`), same-provider vs cross-provider switch classification, and deterministic
-//!   pending-switch snap-back guard (`ModelSwitchGuard`).
-//! - **R-20B (`resend_fold`, `resend_fold_types`)**: Canonical projector over `checkpoint.fold`
-//!   (`heldInputs`, `openRequests`, `queuedInputs`, `steeredInputs`, `pendingSteers`,
-//!   `startingInputIds`, `startHold`) and live log events producing structured snapshots of
-//!   visible queued inputs, open unconfirmed resend holds, open runless requests, start holds,
 //!   and host-parity switch-blocker state.
-//! - **Wave 22-R R1 (`turn_state`, `turn_signals`, `provider_wait`, `compaction`)**: Stop and Force
-//!   stop, steering, follow-up mode, the wait for a model, compaction and the starting label.
-//! - **Wave 22-R R1 (`tool_visibility`, `tool_failure`)**: which activity rows the person's
-//!   tool-call setting shows.
-//!
-//! Pure, deterministic, sync-only, zero `.unwrap()`/`.expect()` in production paths.
 
 mod compaction;
 mod composer_config;
@@ -47,18 +33,12 @@ mod tests_visibility;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
-/// Maximum JSON payload accepted for model-switch option/descriptor helpers (512 KiB).
 pub const MAX_MODEL_SWITCH_JSON_BYTES: usize = 512 * 1024;
-/// Maximum JSON payload accepted for checkpoint fold / event batch projection (2 MiB).
 pub const MAX_THREAD_CONTROL_FOLD_JSON_BYTES: usize = 2 * 1024 * 1024;
-/// Maximum number of options or descriptors processed in a single model-switch plan.
 pub const MAX_MODEL_SWITCH_ITEMS: usize = 128;
-/// Maximum number of log events processed in one fold projection batch.
 pub const MAX_FOLD_EVENTS_PER_BATCH: usize = 10_000;
-/// Maximum number of tracked threads in a single `ModelSwitchGuard`.
 pub const MAX_GUARDED_THREADS: usize = 2_048;
 
-/// Canonical error surface for `thread_control` pure-logic operations.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ThreadControlError {
     #[error("payload exceeded maximum allowed byte size ({max_bytes} bytes)")]

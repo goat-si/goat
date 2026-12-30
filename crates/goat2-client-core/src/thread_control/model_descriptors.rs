@@ -1,6 +1,3 @@
-//! Option descriptors of the target model: parsing of every catalog shape and matching of requested
-//! values against the choices a descriptor offers.
-
 use goat2_contracts::PERSISTENCE_MODE_OPTION;
 use serde_json::{Map, Value};
 
@@ -18,7 +15,6 @@ pub(super) const REASONING_EFFORT_OPTION_ID: &str = "reasoningEffort";
 pub(super) const PERSISTENT_VALUE: &str = "persistent";
 const DESCRIPTORS_FIELD: &str = "option_descriptors_json";
 
-/// Canonical reasoning/effort/thinking option IDs across Codex, Claude, Gemini, Cursor, Pi, ACP.
 const REASONING_OPTION_IDS: &[&str] = &[
     "reasoningEffort",
     "effort",
@@ -38,7 +34,6 @@ pub(super) enum ParsedDescriptorKind {
         options: Vec<ParsedChoice>,
         prompt_injected_values: Vec<String>,
         role_is_reasoning: bool,
-        /// The descriptor lists no choices at all, so any value is passed on.
         free_form: bool,
     },
     Boolean {
@@ -57,7 +52,6 @@ pub(super) struct ParsedChoice {
 pub(super) struct ParsedDescriptor {
     pub(super) id: String,
     pub(super) kind: ParsedDescriptorKind,
-    /// A separate persistenceMode descriptor replaces the legacy "persistent" effort choice.
     hides_persistent_choice: bool,
 }
 
@@ -107,8 +101,6 @@ impl ParsedDescriptor {
         }
     }
 
-    /// The choice id for a requested value: by id, then by label, then (for reasoning) by effort
-    /// tier. Case does not matter.
     pub(super) fn match_choice(&self, raw_value: &str, allow_tier_alias: bool) -> Option<String> {
         if matches!(
             self.kind,
@@ -136,8 +128,6 @@ impl ParsedDescriptor {
             .or_else(|| by(&|c| c.label.to_lowercase() == raw_value.to_lowercase()))
             .or_else(|| {
                 let tier = classify_effort_tier(raw_value).filter(|_| allow_tier_alias)?;
-                // Low falls back to Minimal (LiveGoatCoreClientComposerConfig.swift
-                // matchEffortChoice).
                 by_tier(tier).or_else(|| {
                     (tier == EffortTier::Low)
                         .then(|| by_tier(EffortTier::Minimal))
@@ -146,7 +136,6 @@ impl ParsedDescriptor {
             })
     }
 
-    /// The flag a text value means for this boolean descriptor.
     pub(super) fn match_flag(&self, raw_value: &str) -> Option<bool> {
         match raw_value.to_ascii_lowercase().as_str() {
             "true" | "on" => return Some(true),
@@ -167,13 +156,9 @@ impl ParsedDescriptor {
     }
 }
 
-/// What the caller knows about the options of the target model.
 pub(super) enum DescriptorsInput {
-    /// Nothing is known.
     Omitted,
-    /// The model lists its options.
     Declared(Vec<ParsedDescriptor>),
-    /// A catalog model without option descriptors: only its reasoning flag is known.
     ReasoningFlag(bool),
 }
 
@@ -229,13 +214,6 @@ pub(super) fn is_speed_option_id(id: &str) -> bool {
     id.eq_ignore_ascii_case(SERVICE_TIER_OPTION_ID) || id.eq_ignore_ascii_case(SPEED_OPTION_ID)
 }
 
-/// Reads the options of the target model from either
-/// - a JSON array of option descriptors, or
-/// - a catalog model object: capabilities.optionDescriptors, optionDescriptors or options, with
-///   supportsReasoning or supportsReasoningEffort for models that list no descriptors.
-///
-/// An empty list in a model object counts as not listed when the reasoning flag is true, because
-/// ComposerModelOption.optionDescriptors (Swift) cannot tell the two apart.
 pub(super) fn parse_option_descriptors(
     option_descriptors_json: Option<&str>,
 ) -> Result<DescriptorsInput, ThreadControlError> {
@@ -373,7 +351,6 @@ fn parse_descriptor(obj: &Map<String, Value>) -> Option<ParsedDescriptor> {
     })
 }
 
-/// A choice is an object with id, value or label, or just its id as a string.
 fn parse_choice(choice: &Value) -> Option<ParsedChoice> {
     if let Some(id) = choice.as_str().and_then(trim_non_empty) {
         return Some(ParsedChoice {
