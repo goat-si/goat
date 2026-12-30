@@ -37,14 +37,11 @@ import {
   secretRequestDrafts,
   useSecretRequestDraft,
 } from "../../dock/secretRequestDraftStore.ts";
-import {
-  useSecretRequestActions,
-  type SecretRequestTarget,
-  type SecretSendError,
-} from "../../dock/useSecretRequestActions.ts";
+import { useSecretRequestActions, type SecretRequestTarget, type SecretSendError } from "../../dock/useSecretRequestActions.ts";
 import { useLocalMachineName } from "../../fleet/fleetSnapshot.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { PROTECTED_HOSTS } from "../../lib/protectedHosts.ts";
 import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
 import { cn } from "../../lib/utils";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
@@ -303,9 +300,9 @@ function SecretRequestCardContent({
   const saves = offersSave && saveOn;
   const suggested = suggestedVaultChoice({
     origin: item.siteOrigin,
-    choices,
-    vaultSkip,
+    choices, vaultSkip,
     inputLocked: actions.inputLocked,
+    protectedHosts: PROTECTED_HOSTS,
   });
 
   const buildAnswer = (): SecretRequestAnswer | null => {

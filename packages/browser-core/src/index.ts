@@ -2,7 +2,9 @@ export {
   FIXED_PASSWORD_MASK,
   PASSWORD_VALUE_MASK,
   maskPasswordBullets,
+  omitEditableDerivedAxNames,
   redactAxTreePasswords,
+  type AxNameNode,
 } from "./passwordAxMask.ts";
 export * from "./shared/authDiagnostics.ts";
 export * from "./shared/browserPolicy.ts";

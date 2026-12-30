@@ -24,8 +24,6 @@ pub(crate) use self::snapshot::closed_shadow_observe_elements;
 #[cfg(test)]
 use self::nodes::quad_rect;
 #[cfg(test)]
-use self::origin::SENSITIVE_HOST_SUFFIXES;
-#[cfg(test)]
 use self::snapshot::parse_closed_shadow_snapshot;
 
 use super::tab::{OpError, TabHandle};

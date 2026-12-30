@@ -190,7 +190,7 @@ test("B6 Lit / nested open + closed Shadow DOM with <slot>: buildObservationDraf
   };
   const layout = {
     nodeIndex, text: nodeIndex.map((i) => nodeValue[i]!),
-    styles: nodeIndex.map(() => ["visible", "block", "1", "0", "normal", "none", "auto"].map(s)),
+    styles: nodeIndex.map(() => ["visible", "none", "1", "0", "normal", "none", "auto"].map(s)),
     bounds: [
       [0, 0, 400, 200], [10, 10, 200, 30], [10, 10, 200, 30], [10, 50, 250, 24],
       [10, 50, 250, 24], [10, 90, 200, 40], [10, 90, 120, 36], [10, 90, 120, 36],

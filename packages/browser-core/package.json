@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./passwordAxMask": "./src/passwordAxMask.ts",
     "./shared/authDiagnostics": "./src/shared/authDiagnostics.ts",
     "./shared/browserPolicy": "./src/shared/browserPolicy.ts",
     "./shared/cdpPayloadScrub": "./src/shared/cdpPayloadScrub.ts",

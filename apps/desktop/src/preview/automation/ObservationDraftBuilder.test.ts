@@ -23,6 +23,7 @@ function snapshot(documents: Array<{ url: string; frameId: string; nodes: Spec[]
   const strings: string[] = [];
   const index = new Map<string, number>();
   const s = (value: string) => {
+    if (value === "") return -1; // as Chromium does
     const at = index.get(value);
     if (at !== undefined) return at;
     strings.push(value);
@@ -113,6 +114,55 @@ test("hidden sensitive fields, CSS text-security, and sensitive textareas feed s
   ]);
   const { sensitiveValues } = build(snap);
   assert.deepEqual([...sensitiveValues].sort(), ["8642", "Hid3PassWd", "masked editable text", "secret paragraph", "tok-AbC123"]);
+});
+
+test("masks page text drawn as dots, and every name built from it or from a field elsewhere on the page", () => {
+  const dots = { security: "disc" };
+  const snap = snapshot([
+    { url: "https://a.example/", frameId: "F0", nodes: [
+      { type: 9, parent: -1 },
+      { type: 1, name: "P", parent: 0, style: dots },
+      { type: 3, parent: 1, text: "rec0very words", style: dots },
+      { type: 1, name: "BUTTON", parent: 0, attrs: { title: "77" } },
+      { type: 1, name: "SPAN", parent: 3, style: dots },
+      { type: 3, parent: 4, text: "77", style: dots },
+      { type: 1, name: "SPAN", parent: 0, attrs: { id: "code" } },
+      { type: 1, name: "INPUT", parent: 6, value: "42" },
+      { type: 1, name: "A", parent: 0, attrs: { href: "/x", "aria-labelledby": "code" } },
+      { type: 1, name: "A", parent: 0, attrs: { href: "/dots", title: "words" } },
+      { type: 1, name: "DIV", parent: 0, attrs: { contenteditable: "true" } },
+      { type: 3, parent: 0, text: "plain" },
+      { type: 1, name: "INPUT", parent: 0, value: "991 7", attrs: { "aria-labelledby": "gone" } },
+      { type: 1, name: "INPUT", parent: 0, value: "1987-06-05", attrs: { type: "date" }, laidOut: false },
+      { type: 1, name: "A", parent: 0, attrs: { href: "/born", "aria-label": "Birthday" } },
+      { type: 3, parent: 0, text: "x".repeat(300), style: dots },
+      { type: 1, name: "DIV", parent: 0, attrs: { contenteditable: "" }, laidOut: false },
+      { type: 1, name: "P", parent: 16, laidOut: false },
+      { type: 1, name: "A", parent: 0, attrs: { href: "/note" } },
+    ] },
+  ]);
+  const related = (value: string, backendDOMNodeId: number) => ({ value, sources: [{ type: "relatedElement", value: { value }, attributeValue: { relatedNodes: [{ backendDOMNodeId }] } }] });
+  const ax: AxNode[] = [
+    { nodeId: "4", backendDOMNodeId: 4, role: { value: "button" }, name: { value: "Show 77" } },
+    { nodeId: "7", backendDOMNodeId: 7, role: { value: "generic" }, childIds: ["8"] },
+    { nodeId: "8", backendDOMNodeId: 8, role: { value: "textbox" } },
+    { nodeId: "9", backendDOMNodeId: 9, role: { value: "link" }, name: related("Code 42", 7) },
+    { nodeId: "3", backendDOMNodeId: 3, role: { value: "StaticText" } },
+    { nodeId: "10", backendDOMNodeId: 10, role: { value: "link" }, name: related("words", 3) },
+    { nodeId: "11", backendDOMNodeId: 11, role: { value: "generic" }, properties: [{ name: "editable", value: { value: "richtext" } }] },
+    { nodeId: "13", backendDOMNodeId: 13, role: { value: "textbox" }, name: related("인증번호", 99) },
+    { nodeId: "14", backendDOMNodeId: 14, ignored: true, role: { value: "none" } },
+    { nodeId: "15", backendDOMNodeId: 15, role: { value: "link" }, name: related("06 / 05 / 1987", 14) },
+    // Chromium leaves the hidden editor itself out.
+    { nodeId: "18", backendDOMNodeId: 18, ignored: true, role: { value: "none" } },
+    { nodeId: "19", backendDOMNodeId: 19, role: { value: "link" }, name: related("Wv", 18) },
+  ].map((node) => ({ ...node, frameId: "F0" }));
+  const { draft, sensitiveValues } = build(snap, ax);
+  assert.deepEqual(draft.elements.filter((e) => e.role === "text").map((e) => e.text), ["\u2022".repeat(8), "\u2022".repeat(8), "plain", "\u2022".repeat(8)]);
+  assert.deepEqual(draft.elements.filter((e) => e.role !== "text").map((e) => [e.role, e.name]), [["button", undefined], ["textbox", undefined], ["link", undefined], ["link", undefined], ["textbox", undefined], ["textbox", undefined], ["link", "Birthday"], ["link", undefined]]);
+  // A field known by its label alone stays a secret one after that label is dropped. Long dotted text is masked, not remembered.
+  assert.equal(draft.elements.find((e) => e.backendNodeId === 13)?.sensitive, true);
+  assert.deepEqual([...sensitiveValues].sort(), ["77", "991 7", "rec0very words", "rec0very words77"]);
 });
 
 test("bounded name checks: 50k typed inputs and 50k named links build within budget without leaking", () => {

@@ -7,30 +7,24 @@ import {
   checkAgentEgressUrl,
   checkAgentEgressUrlWithDns,
 } from "./egressGuard.ts";
+import ranges from "../../../../../packages/secret-redaction/test/networkRangeCases.json" with { type: "json" };
 import { runtimeTabIdFor } from "./AutomationPorts.ts";
 import { createPreviewManager } from "../Manager.ts";
 import { makeListenedWebContents, makeTestPort } from "../../test-fixtures/previewTestkit.ts";
 
+const literal = (ip: string) => "http://" + (ip.includes(":") ? "[" + ip + "]" : ip) + "/";
+
 describe("FA-P0-1 / W9 / B4: Desktop Electron agent egress guard", () => {
   it("blocks cloud IMDS, RFC1918, link-local, CGNAT, ULA, IPv4-mapped IPv6, DNS rebinding (incl. loopback), and DNS errors", async () => {
     for (const blocked of [
-      "http://169.254.169.254/latest/meta-data/",
-      "http://169.254.170.2/v2/credentials",
-      "http://100.100.100.200/latest/meta-data/",
-      "http://192.0.0.192/opc/v2/instance/",
-      "http://10.0.0.1/admin",
-      "http://172.16.0.5/",
-      "http://192.168.1.1/",
-      "http://0.0.0.0:8080/",
-      "http://[fd00:ec2::254]/latest/meta-data/",
-      "http://[fe80::1]/",
-      "http://[::ffff:169.254.169.254]/",
-      "http://[::ffff:10.0.0.1]/",
+      ...ranges.blocked.map(literal),
       "http://metadata.google.internal/computeMetadata/v1/",
       "http://metadata.goog/",
     ]) {
       assert.equal(checkAgentEgressUrl(blocked).allowed, false, blocked);
     }
+    for (const ip of ranges.loopback) assert.equal(checkAgentEgressUrl(literal(ip), { allowLoopback: false }).allowed, false, ip);
+    for (const ip of ranges.public) assert.equal(checkAgentEgressUrl(literal(ip)).allowed, true, ip);
     assert.equal(checkAgentEgressUrl("http://127.0.0.1:5173/", { allowLoopback: false }).allowed, false);
     assert.equal(checkAgentEgressUrl("https://example.com/").allowed, true);
 

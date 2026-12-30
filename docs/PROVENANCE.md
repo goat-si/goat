@@ -4932,7 +4932,7 @@ The per-repository fetch queue, bounded backoff and transaction barrier test are
 
 ## Nabitab and Ovis license notices (2026-12-30)
 
-The notices are registered before any browser code is taken. At this entry GOAT 2 holds no Nabitab code. Earlier
+The notices were registered before any browser code was taken. GOAT 2 holds no Nabitab code. Earlier
 work already credits Ovis for the relay operating notes named in `NOTICE` and for the snap-fold behavior of the terminals
 drawer (`apps/web/src/mux/sidebarSplit.ts`). A change that adapts a file from either project adds a row with the
 GOAT 2 path, the source path and line range at a pinned commit, and the treatment.
@@ -4941,6 +4941,7 @@ GOAT 2 path, the source path and line range at a pinned commit, and the treatmen
 |---|---|---|
 | `LICENSES/Nabitab-MIT.txt` | `teach97/nabitab` `LICENSE` @ `67b85ad3690ddbc07bd04927ae76b8bbb02d0030` (MIT, Copyright (c) 2026 teach97) | Verbatim. |
 | `LICENSES/Ovis-MIT.txt` | `ovis-sh/ovis` `LICENSE` @ `3ccf1d8310ef8005286d1c41d138c43735a6e228` (MIT, Copyright (c) 2026 devswha) | Verbatim. `devswha/ovis` redirects to this repository. |
+| `packages/browser-core/src/passwordAxMask.ts` (`omitEditableDerivedAxNames`) | `ovis-sh/ovis` `packages/browser/accessibility.ts:33-95,110-116` @ `226a2ccb1abe3e11c9922e8d69b250bed4b64422` (#8844, MIT) | Adapted. The backward trace through children and label references, the dropped name for a label that is not in the tree, the comparison of a field's name with the text around it, and generic editors shown as textboxes. GOAT compares every name read from a label or from contents that way, takes a caller's own withheld nodes, counts image names, keeps names from an SVG title, has a size limit, and makes only the outermost editor a textbox. |
 
 Only Nabitab's own MIT code may be used. Its `THIRD_PARTY_NOTICES.md` and file headers put these parts under other
 licenses, and they are strictly excluded from GOAT 2, whether copied, ported or adapted. Lines are at the commit above.

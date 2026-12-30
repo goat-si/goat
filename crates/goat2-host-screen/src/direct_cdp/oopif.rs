@@ -17,6 +17,7 @@ use super::pierce::is_sensitive_origin;
 use super::redact::{has_sensitive_host_label, is_sensitive_subframe_url};
 use super::tab::{FrameScope, OpError, TabHandle};
 use futures_util::future::join_all;
+use goat2_secret_redaction::sensitive_surfaces;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -47,31 +48,6 @@ const TREE_BUDGET: Duration = Duration::from_secs(1);
 mod logs;
 pub(crate) use logs::{ChildContexts, LogSource, log_source, sweep_after_child_log, sweep_secrets};
 
-/// Path parts that mark a sign-in, consent, payment or CAPTCHA page on an ordinary host.
-const SENSITIVE_PATH_PARTS: &[&str] = &[
-    "3ds",
-    "3dsecure",
-    "authorize",
-    "captcha",
-    "checkout",
-    "consent",
-    "hcaptcha",
-    "log-in",
-    "login",
-    "oauth",
-    "oauth2",
-    "oidc",
-    "pay",
-    "payment",
-    "payments",
-    "recaptcha",
-    "saml",
-    "sign-in",
-    "signin",
-    "sso",
-    "turnstile",
-];
-
 /// Whether a child frame at `url` stays closed to agents.
 pub(crate) fn is_fenced_frame_url(url: &str, blocked_hosts: &[String]) -> bool {
     if is_sensitive_origin(url, blocked_hosts) || is_sensitive_subframe_url(url) {
@@ -87,7 +63,10 @@ pub(crate) fn is_fenced_frame_url(url: &str, blocked_hosts: &[String]) -> bool {
     }
     let sensitive_path = parsed.path().split('/').any(|part| {
         let stem = part.split('.').next().unwrap_or_default();
-        SENSITIVE_PATH_PARTS.contains(&stem.to_ascii_lowercase().as_str())
+        sensitive_surfaces()
+            .path_parts
+            .iter()
+            .any(|listed| stem.eq_ignore_ascii_case(listed))
     });
     let has = |wanted: &str| parsed.query_pairs().any(|(key, _)| key == wanted);
     sensitive_path || (has("client_id") && has("response_type"))

@@ -1,15 +1,8 @@
 // Fail-closed classification for pages and fields where agent actions require a person.
 
+import { SENSITIVE_CARD_PART_PATTERN, SENSITIVE_FIELD_LABEL_PATTERN, SENSITIVE_NAME_PART_PATTERN } from "@goat2/secret-redaction";
 import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
 import { BridgeOperationError, isRecord, type CommandEffect } from "./protocol.ts";
-
-/** Copy of the pattern in packages/secret-redaction/src/sensitiveLabels.ts; a test compares the two. */
-export const SENSITIVE_FIELD_LABEL_PATTERN =
-  /(?:비밀\s*번호|인증\s*번호|주민\s*(?:등록\s*)?번호|카드\s*번호|계좌\s*번호|보안\s*카드|보안\s*문자|보안\s*코드|간편\s*비밀\s*번호|결제\s*비밀\s*번호|유효\s*기간|생년\s*월일|암호|패스워드|패스코드|密码|验证码|身份证|银行卡|パスワード|暗証番号|パスコード|\b(?:pass(?:word|wd|phrase|code)?|one[-_ ]?time[-_ ]?(?:pass)?code|cvv|cvc|otp|totp|2fa|mfa|ssn|pin[-_ ]?code|verification[-_ ]?code|api[-_ ]?key|credit[-_ ]?card|card[-_ ]?num)\b)/i;
-const SECRET_HINT_PATTERN =
-  /(?:passw(?:or)?d|passwd|passcode|secret|token|otp|totp|2fa|mfa|verification[-_ ]?code|security[-_ ]?code|api[-_ ]?key|private[-_ ]?key|패스\s*코드|비번)/i;
-const CARD_HINT_PATTERN =
-  /(?:cvv|cvc|csc|card[-_ ]?num|credit[-_ ]?card|card[-_ ]?number|카드\s*번호|유효\s*기간)/i;
 
 export type SensitivePageKind = "payment" | "oauth_consent";
 export type SensitiveTargetKind =
@@ -89,8 +82,8 @@ export function buildSensitiveSurfaceProbeExpression(
     const typing = ${JSON.stringify(typing)};
     const activation = ${JSON.stringify(activation)};
     const labelHint = ${SENSITIVE_FIELD_LABEL_PATTERN};
-    const secretHint = ${SECRET_HINT_PATTERN};
-    const cardHint = ${CARD_HINT_PATTERN};
+    const secretHint = ${SENSITIVE_NAME_PART_PATTERN};
+    const cardHint = ${SENSITIVE_CARD_PART_PATTERN};
     const holdsNoText = ["button", "checkbox", "color", "image", "radio", "range", "reset", "submit"];
     const attr = (el, name) => typeof el.getAttribute === "function" ? (el.getAttribute(name) || "") : "";
     const drawnAsDots = (el) => {

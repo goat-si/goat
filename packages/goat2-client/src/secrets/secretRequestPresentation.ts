@@ -184,77 +184,6 @@ export function canSaveSecretToVault(kind: string | undefined): boolean {
   return kind === undefined || kind === "secret";
 }
 
-/** Mirrors IDENTITY_PROVIDER_HOSTS in crates/goat2-host-secrets/src/blocked_hosts.rs (a test compares them). */
-export const IDENTITY_PROVIDER_HOSTS: ReadonlyArray<string> = [
-  "accounts.google.com",
-  "myaccount.google.com",
-  "signin.google.com",
-  "accounts.youtube.com",
-  "appleid.apple.com",
-  "idmsa.apple.com",
-  "account.apple.com",
-  "login.microsoft.com",
-  "login.microsoftonline.com",
-  "login.live.com",
-  "account.live.com",
-  "login.windows.net",
-  "account.microsoft.com",
-  "okta.com",
-  "oktapreview.com",
-  "okta-emea.com",
-  "auth0.com",
-  "onelogin.com",
-  "duosecurity.com",
-  "pingone.com",
-  "pingidentity.com",
-  "signin.aws.amazon.com",
-  "awsapps.com",
-  "github.com",
-  "www.github.com",
-  "gitlab.com",
-  "www.gitlab.com",
-  "facebook.com",
-  "www.facebook.com",
-  "m.facebook.com",
-  "id.atlassian.com",
-  "auth.atlassian.com",
-  "login.salesforce.com",
-  "accounts.shopify.com",
-  "login.yahoo.com",
-  "id.twitch.tv",
-  "accounts.firefox.com",
-  "auth.openai.com",
-  "auth.anthropic.com",
-];
-
-/** Mirrors PAYMENT_CHECKOUT_HOSTS in the same file. */
-export const PAYMENT_HOSTS: ReadonlyArray<string> = [
-  "stripe.com",
-  "paypal.com",
-  "adyen.com",
-  "squareup.com",
-  "braintreegateway.com",
-  "tosspayments.com",
-  "kakaopay.com",
-  "pay.naver.com",
-  "applepay.cdn-apple.com",
-  "pay.google.com",
-  "pay.amazon.com",
-  "checkout.shopify.com",
-  "klarna.com",
-  "affirm.com",
-  "afterpay.com",
-  "worldpay.com",
-  "checkout.com",
-  "razorpay.com",
-  "mollie.com",
-  "paddle.com",
-  "authorize.net",
-  "alipay.com",
-  "pay.weixin.qq.com",
-];
-
-const PROTECTED_HOSTS = [...IDENTITY_PROVIDER_HOSTS, ...PAYMENT_HOSTS];
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /** The canonical origin the card shows, or null when the text is not an http(s) address. */
@@ -303,6 +232,8 @@ export function suggestedVaultChoice(input: {
   readonly choices: ReadonlyArray<SecretVaultChoice>;
   readonly vaultSkip: VaultSkipReason | null;
   readonly inputLocked: boolean;
+  /** Sign-in providers and payment hosts. Each covers its subdomains. */
+  readonly protectedHosts: ReadonlyArray<string>;
 }): SecretVaultChoice | null {
   const origin = canonicalSecretOrigin(input.origin);
   const only = input.choices.length === 1 ? input.choices[0] : undefined;
@@ -310,7 +241,7 @@ export function suggestedVaultChoice(input: {
   if (canonicalSecretOrigin(only.origin) !== origin) return null;
   const url = new URL(origin);
   if (url.protocol !== "https:" && !LOOPBACK_HOSTS.has(url.hostname)) return null;
-  const blocked = PROTECTED_HOSTS.some(
+  const blocked = input.protectedHosts.some(
     (host) => url.hostname === host || url.hostname.endsWith("." + host),
   );
   return blocked ? null : only;

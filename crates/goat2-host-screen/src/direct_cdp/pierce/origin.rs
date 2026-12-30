@@ -1,61 +1,6 @@
 //! Sensitive-origin host fencing shared with the desktop's `sensitiveOriginHosts.ts`.
 
-/// The same hosts as the desktop's sensitiveOriginHosts.ts (a test compares them).
-pub(super) const SENSITIVE_HOST_SUFFIXES: &[&str] = &[
-    "accounts.google.com",
-    "login.microsoftonline.com",
-    "login.live.com",
-    "appleid.apple.com",
-    "idmsa.apple.com",
-    "auth0.com",
-    "okta.com",
-    "oktapreview.com",
-    "onelogin.com",
-    "duo.com",
-    "duosecurity.com",
-    "nid.naver.com",
-    "accounts.kakao.com",
-    "kauth.kakao.com",
-    "stripe.com",
-    "stripe.network",
-    "paypal.com",
-    "braintreegateway.com",
-    "adyen.com",
-    "checkout.com",
-    "square.com",
-    "squareup.com",
-    "cardinalcommerce.com",
-    "pay.google.com",
-    "tosspayments.com",
-    "inicis.com",
-    "kginicis.com",
-    "nicepay.co.kr",
-    "kcp.co.kr",
-    "danal.co.kr",
-    "kakaopay.com",
-    "pay.kakao.com",
-    "pay.naver.com",
-    "payco.com",
-    "iamport.kr",
-    "portone.io",
-    "1password.com",
-    "bitwarden.com",
-    "lastpass.com",
-    "dashlane.com",
-    "keepersecurity.com",
-    "nordpass.com",
-    "roboform.com",
-    "enpass.io",
-    "recaptcha.net",
-    "hcaptcha.com",
-    "challenges.cloudflare.com",
-    "arkoselabs.com",
-    "funcaptcha.com",
-    "niceid.co.kr",
-    "kmcert.com",
-    "sci.co.kr",
-    "passauth.co.kr",
-];
+use goat2_secret_redaction::sensitive_surfaces;
 
 pub(crate) fn is_sensitive_origin(url_str: &str, blocked_hosts: &[String]) -> bool {
     let Ok(parsed) = url::Url::parse(url_str) else {
@@ -83,7 +28,8 @@ pub(crate) fn is_sensitive_origin(url_str: &str, blocked_hosts: &[String]) -> bo
     if super::super::redact::has_sensitive_host_label(host) {
         return true;
     }
-    SENSITIVE_HOST_SUFFIXES
+    sensitive_surfaces()
+        .host_suffixes
         .iter()
-        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
+        .any(|suffix| host == suffix || host.ends_with(&format!(".{suffix}")))
 }

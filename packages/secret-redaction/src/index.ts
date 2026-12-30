@@ -275,6 +275,6 @@ export const REDACTION_REPLACEMENT = REPLACEMENT;
 
 export { checkBlockedEvaluateExpression, type EvaluateGuardVerdict } from "./evaluateGuard.ts";
 export * from "./pageWitness.ts";
-export { SENSITIVE_FIELD_LABEL_PATTERN } from "./sensitiveLabels.ts";
+export { SENSITIVE_CARD_PART_PATTERN, SENSITIVE_FIELD_LABEL_PATTERN, SENSITIVE_NAME_PART_PATTERN } from "./sensitiveLabels.ts";
 export { SENSITIVE_FIELD_PAGE_SOURCE } from "./pageFieldCheck.ts";
-export { default as sensitiveSurfaces } from "../sensitive-surfaces.json" with { type: "json" };
+export { networkRanges, sensitiveSurfaces } from "./surfaces.ts";

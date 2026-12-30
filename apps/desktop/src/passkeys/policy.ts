@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { sensitiveSurfaces } from "@goat2/secret-redaction";
 import { isVendoredPublicSuffix } from "./publicSuffixList.generated.ts";
 import { PasskeyBridgeError } from "./types.ts";
 
@@ -10,82 +11,20 @@ export interface BlockedHostRule {
   readonly category: BlockedHostCategory;
 }
 
-function idpRule(host: string, includeSubdomains: boolean): BlockedHostRule {
-  return { host, includeSubdomains, category: "identity_provider" };
-}
+const exactHosts: ReadonlySet<string> = new Set(sensitiveSurfaces.credentialOnlyHosts);
 
-function paymentRule(host: string): BlockedHostRule {
-  return { host, includeSubdomains: true, category: "payment_checkout" };
-}
+// Passkeys always block the listed hosts, the ones that stay open for browsing included.
+export const IDENTITY_PROVIDER_HOSTS: readonly BlockedHostRule[] = sensitiveSurfaces.identityHosts.map((host) => ({
+  host,
+  includeSubdomains: !exactHosts.has(host),
+  category: "identity_provider",
+}));
 
-// Both lists mirror crates/goat2-host-secrets/src/blocked_hosts.rs. Passkeys always block listed hosts.
-export const IDENTITY_PROVIDER_HOSTS: readonly BlockedHostRule[] = [
-  idpRule("accounts.google.com", true),
-  idpRule("myaccount.google.com", true),
-  idpRule("signin.google.com", true),
-  idpRule("accounts.youtube.com", true),
-  idpRule("appleid.apple.com", true),
-  idpRule("idmsa.apple.com", true),
-  idpRule("account.apple.com", true),
-  idpRule("login.microsoft.com", true),
-  idpRule("login.microsoftonline.com", true),
-  idpRule("login.live.com", true),
-  idpRule("account.live.com", true),
-  idpRule("login.windows.net", true),
-  idpRule("account.microsoft.com", true),
-  idpRule("okta.com", true),
-  idpRule("oktapreview.com", true),
-  idpRule("okta-emea.com", true),
-  idpRule("auth0.com", true),
-  idpRule("onelogin.com", true),
-  idpRule("duosecurity.com", true),
-  idpRule("pingone.com", true),
-  idpRule("pingidentity.com", true),
-  idpRule("signin.aws.amazon.com", true),
-  idpRule("awsapps.com", true),
-  idpRule("github.com", false),
-  idpRule("www.github.com", false),
-  idpRule("gitlab.com", false),
-  idpRule("www.gitlab.com", false),
-  idpRule("facebook.com", false),
-  idpRule("www.facebook.com", false),
-  idpRule("m.facebook.com", false),
-  idpRule("id.atlassian.com", true),
-  idpRule("auth.atlassian.com", true),
-  idpRule("login.salesforce.com", true),
-  idpRule("accounts.shopify.com", true),
-  idpRule("login.yahoo.com", true),
-  idpRule("id.twitch.tv", true),
-  idpRule("accounts.firefox.com", true),
-  idpRule("auth.openai.com", true),
-  idpRule("auth.anthropic.com", true),
-];
-
-export const PAYMENT_CHECKOUT_HOSTS: readonly BlockedHostRule[] = [
-  paymentRule("stripe.com"),
-  paymentRule("paypal.com"),
-  paymentRule("adyen.com"),
-  paymentRule("squareup.com"),
-  paymentRule("braintreegateway.com"),
-  paymentRule("tosspayments.com"),
-  paymentRule("kakaopay.com"),
-  paymentRule("pay.naver.com"),
-  paymentRule("applepay.cdn-apple.com"),
-  paymentRule("pay.google.com"),
-  paymentRule("pay.amazon.com"),
-  paymentRule("checkout.shopify.com"),
-  paymentRule("klarna.com"),
-  paymentRule("affirm.com"),
-  paymentRule("afterpay.com"),
-  paymentRule("worldpay.com"),
-  paymentRule("checkout.com"),
-  paymentRule("razorpay.com"),
-  paymentRule("mollie.com"),
-  paymentRule("paddle.com"),
-  paymentRule("authorize.net"),
-  paymentRule("alipay.com"),
-  paymentRule("pay.weixin.qq.com"),
-];
+export const PAYMENT_CHECKOUT_HOSTS: readonly BlockedHostRule[] = sensitiveSurfaces.paymentHosts.map((host) => ({
+  host,
+  includeSubdomains: true,
+  category: "payment_checkout",
+}));
 
 const ALL_BLOCKED_RULES: readonly BlockedHostRule[] = [
   ...PAYMENT_CHECKOUT_HOSTS,

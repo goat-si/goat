@@ -1,7 +1,7 @@
 // Lane P3-B slice 2a: puts @goat2/secret-redaction (packages/secret-redaction, lane P3-V) into
 // dist/node_modules/@goat2/secret-redaction so dist/preview/CaptureRedaction.js resolves it from dist, in dev
 // (electron .) and in the packaged app (scripts/build-dev-app.sh copies dist). tsconfig.redaction.json compiles
-// src/index.ts and copies rules.json; this script adds a package.json whose exports point at the compiled file.
+// src/index.ts and copies the JSON files it reads; this script adds a package.json whose exports point at the compiled file.
 // src/preview/secretRedactionDist.test.ts checks the copied rules.json still equals the package's.
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -26,7 +26,12 @@ writeFileSync(
       version: source.version,
       private: true,
       type: "module",
-      exports: { ".": "./src/index.js", "./rules.json": "./rules.json" },
+      exports: {
+        ".": "./src/index.js",
+        "./network-ranges.json": "./network-ranges.json",
+        "./rules.json": "./rules.json",
+        "./sensitive-surfaces.json": "./sensitive-surfaces.json",
+      },
     },
     null,
     2,

@@ -13,7 +13,9 @@
       "types": "./src/textSpans.ts",
       "import": "./src/textSpans.ts"
     },
+    "./network-ranges.json": "./network-ranges.json",
     "./rules.json": "./rules.json",
+    "./sensitive-surfaces.json": "./sensitive-surfaces.json",
     "./fixtures.json": "./fixtures.json"
   },
   "scripts": {

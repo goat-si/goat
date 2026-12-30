@@ -8,7 +8,9 @@ use super::*;
 use crate::direct_cdp::DirectCdpTabPort;
 use crate::screen::relay::TabSend;
 use goat2_contracts::screen_relay::ScreenTabOutcome;
-use goat2_host_secrets::blocked_hosts::{BlockedHostRule, HostMatchScope, all_rules};
+use goat2_host_secrets::blocked_hosts::{
+    BlockedHostCategory, BlockedHostRule, HostMatchScope, all_rules,
+};
 use std::sync::Arc;
 
 /// One list of packages/secret-redaction: Desktop fences from the same lists and runs the same cases.
@@ -36,17 +38,22 @@ fn sign_in_payment_consent_and_captcha_frames_are_fenced() {
         &["blocked.test".to_owned()]
     ));
 
-    let surfaces = include_str!("../../../../packages/secret-redaction/sensitive-surfaces.json");
-    assert_eq!(shared(surfaces, "pathParts"), SENSITIVE_PATH_PARTS);
-    let always = |rule: &&BlockedHostRule| rule.scope == HostMatchScope::AllActions;
-    let blocked: Vec<&str> = all_rules().filter(always).map(|rule| rule.host).collect();
-    assert_eq!(shared(surfaces, "blockedHosts"), blocked);
-    for label in shared(surfaces, "hostLabels") {
-        assert!(
-            has_sensitive_host_label(&format!("{label}.example")),
-            "{label}"
-        );
-    }
+    let hosts = |wanted: &dyn Fn(&BlockedHostRule) -> bool| -> Vec<&str> {
+        let rules = all_rules().filter(|rule| wanted(rule));
+        rules.map(|rule| rule.host).collect()
+    };
+    let listed = |key| shared(goat2_secret_redaction::SENSITIVE_SURFACES_JSON, key);
+    let of = |category| hosts(&|rule| rule.category == category);
+    assert_eq!(
+        listed("paymentHosts"),
+        of(BlockedHostCategory::PaymentCheckout)
+    );
+    assert_eq!(
+        listed("identityHosts"),
+        of(BlockedHostCategory::IdentityProvider)
+    );
+    let scoped = hosts(&|rule| rule.scope != HostMatchScope::AllActions);
+    assert_eq!(listed("credentialOnlyHosts"), scoped);
 }
 
 fn map_of(frames: &[(&str, Option<&str>, &str, bool)]) -> FrameMap {

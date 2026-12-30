@@ -1,6 +1,7 @@
 // Network egress guard for Electron desktop agent tabs and popups.
 import * as NodeDnsPromises from "node:dns/promises";
 import * as NodeNet from "node:net";
+import { networkRanges } from "@goat2/secret-redaction";
 import { isLocalPreviewUrl } from "../LocalPreviewProtocol.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { refusal, type AutomationRefusal } from "./AutomationPort.ts";
@@ -28,36 +29,17 @@ const MAX_AGENT_ORIGINS = 512;
 const WORKER_LINGER_MS = 5 * 60_000;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
-const BLOCKED_NON_LOOPBACK_IPV4 = new NodeNet.BlockList();
-for (const [network, prefix] of [
-  ["0.0.0.0", 8],
-  ["10.0.0.0", 8],
-  ["100.64.0.0", 10], // CGNAT + cloud metadata (100.100.100.200)
-  ["169.254.0.0", 16], // Link-local + IMDS (169.254.169.254, 169.254.170.2)
-  ["172.16.0.0", 12],
-  ["192.0.0.0", 24], // RFC 6890 (includes legacy IMDS 192.0.0.192)
-  ["192.168.0.0", 16],
-  ["198.18.0.0", 15],
-  ["224.0.0.0", 3], // Multicast + reserved + broadcast
-] as const) {
-  BLOCKED_NON_LOOPBACK_IPV4.addSubnet(network, prefix, "ipv4");
+function blockListOf(family: "ipv4" | "ipv6"): NodeNet.BlockList {
+  const list = new NodeNet.BlockList();
+  const { metadata, nonPublic } = networkRanges[family];
+  for (const range of [...metadata, ...nonPublic]) {
+    const [network = "", prefix] = range.split("/");
+    list.addSubnet(network, Number(prefix), family);
+  }
+  return list;
 }
-
-const BLOCKED_NON_LOOPBACK_IPV6 = new NodeNet.BlockList();
-for (const [network, prefix] of [
-  ["::ffff:0:0:0", 96],
-  ["64:ff9b:1::", 48],
-  ["2001::", 32],
-  ["fc00::", 7], // ULA (includes IPv6 IMDS fd00:ec2::254)
-  ["fe80::", 10], // Link-local
-  ["fec0::", 10],
-  ["ff00::", 8],
-] as const) {
-  BLOCKED_NON_LOOPBACK_IPV6.addSubnet(network, prefix, "ipv6");
-}
-
-const IPV4_COMPAT_OR_UNSPECIFIED_V6 = new NodeNet.BlockList();
-IPV4_COMPAT_OR_UNSPECIFIED_V6.addSubnet("::", 96, "ipv6");
+const BLOCKED_NON_LOOPBACK_IPV4 = blockListOf("ipv4");
+const BLOCKED_NON_LOOPBACK_IPV6 = blockListOf("ipv6");
 
 const NAT64_V6 = new NodeNet.BlockList();
 NAT64_V6.addSubnet("64:ff9b::", 96, "ipv6");
@@ -106,13 +88,8 @@ export function classifyIpAddress(raw: string): EgressAddressClass {
       groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 &&
       groups[4] === 0 && groups[5] === 0 && groups[6] === 0 && groups[7] === 1;
     if (isLoopback) return "loopback";
-    const isUnspecified = groups.every((g) => g === 0);
-    if (isUnspecified) return "blocked";
     if (IPV4_MAPPED_V6.check(bare, "ipv6")) {
       return classifyIpAddress(embeddedIpv4FromGroups(groups[6] ?? 0, groups[7] ?? 0));
-    }
-    if (IPV4_COMPAT_OR_UNSPECIFIED_V6.check(bare, "ipv6")) {
-      return "blocked";
     }
     if (NAT64_V6.check(bare, "ipv6")) {
       return classifyIpAddress(embeddedIpv4FromGroups(groups[6] ?? 0, groups[7] ?? 0)) === "public"

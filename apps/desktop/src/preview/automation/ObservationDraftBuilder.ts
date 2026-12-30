@@ -1,9 +1,10 @@
 // Builds an ObservationDraft from Chromium DOMSnapshot, Accessibility, and Page.getFrameTree outputs
 // without executing page script. Enforces field-value exclusion, closed-shadow fencing, and name sanitization.
-import { maskPasswordBullets } from "@goat2/browser-core";
+import { maskPasswordBullets, PASSWORD_VALUE_MASK, type AxNameNode } from "@goat2/browser-core";
 import type { FieldAttributes } from "@goat2/secret-redaction";
 import { isSensitiveOopifOrigin, isSensitiveOrigin } from "../sensitiveOriginHosts.ts";
 import { type FieldState, type ObservationDraft, type ObservedElement, type ObservedFrame, type Rect, type ScrollOffset } from "./Observation.ts";
+import { authoredName, fieldLabelOf, isDrawnAsDots, maskObservationSources } from "./ObservationDraftAxMask.ts";
 import { isOutsideViewport, collectElementStates, computeOccludedNodes } from "./ObservationElementMeta.ts";
 import { finiteOr0 } from "./snapshotGeometry.ts";
 
@@ -57,13 +58,9 @@ export const SNAPSHOT_STYLES = [
 
 export const MAX_DRAFT_ELEMENTS = 16_384;
 
-export interface AxNode {
+export interface AxNode extends AxNameNode {
   readonly frameId?: string;
-  readonly backendDOMNodeId?: number;
   readonly ignored?: boolean;
-  readonly role?: { readonly value?: unknown };
-  readonly name?: { readonly value?: unknown };
-  readonly properties?: ReadonlyArray<{ readonly name?: string; readonly value?: { readonly value?: unknown } }>;
 }
 
 export interface FrameTreeNode {
@@ -75,7 +72,7 @@ const NOT_INTERESTING_ROLES: ReadonlySet<string> = new Set(["generic", "none", "
 const LABEL_NAMED_ROLES: ReadonlySet<string> = new Set(["textbox", "searchbox", "combobox", "listbox", "checkbox", "radio", "slider", "spinbutton", "switch"]);
 const SKIPPED_TAGS: ReadonlySet<string> = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD", "TITLE", "META", "LINK"]);
 const BUTTON_INPUTS: ReadonlySet<string> = new Set(["submit", "button", "reset", "image"]);
-const NOT_TYPED_INPUTS: ReadonlySet<string> = new Set(["checkbox", "radio", "submit", "button", "reset", "image", "hidden", "file", "color", "range"]);
+export const NOT_TYPED_INPUTS: ReadonlySet<string> = new Set(["checkbox", "radio", "submit", "button", "reset", "image", "hidden", "file", "color", "range"]);
 const PLACEHOLDER_KINDS: ReadonlySet<FieldState["kind"]> = new Set(["text", "email", "number", "tel", "url", "search", "textarea"]);
 const INPUT_KINDS: Readonly<Record<string, FieldState["kind"]>> = {
   text: "text", password: "password", email: "email", number: "number", tel: "tel", url: "url", search: "search",
@@ -97,8 +94,6 @@ const MAX_TYPED_VALUES = 512;
 const MAX_TYPED_CHARS = 65_536;
 const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-/** Collapses Chromium password mask glyph runs to a fixed bullet count so accessible names cannot leak password length. */
-export const maskPasswordGlyphRuns = (name: string): string => maskPasswordBullets(name);
 
 const originOf = (url: string): string | null => {
   try {
@@ -173,17 +168,7 @@ export function buildObservationDraft(input: {
   const { snapshot } = input;
   const budget = input.maxDraftElements ?? MAX_DRAFT_ELEMENTS;
   const str = (index: number | undefined): string => (index === undefined || index < 0 ? "" : (snapshot.strings[index] ?? ""));
-  const axByFrameAndBackend = new Map<string, AxNode>();
-  const axByBackend = new Map<number, AxNode>();
-  for (const node of input.ax) {
-    if (typeof node.backendDOMNodeId === "number" && !node.ignored) {
-      if (typeof node.frameId === "string" && node.frameId.length > 0) {
-        axByFrameAndBackend.set(`${node.frameId}\u0000${node.backendDOMNodeId}`, node);
-      } else {
-        axByBackend.set(node.backendDOMNodeId, node);
-      }
-    }
-  }
+  const masked = maskObservationSources(snapshot, input.ax);
 
   const top = snapshot.documents[0];
   const topFrameId = top ? str(top.frameId) : "";
@@ -302,6 +287,7 @@ export function buildObservationDraft(input: {
       ...(documentIndex !== 0 && effectiveOrigin !== null && effectiveOrigin !== topOrigin ? { origin: effectiveOrigin } : {}),
     });
     const nodes = doc.nodes;
+    const dotted = masked.securedText(documentIndex);
     const count = nodes.nodeType?.length ?? 0;
     const parentOf = (node: number) => nodes.parentIndex?.[node] ?? -1;
     const layoutOf = new Map<number, number>();
@@ -442,6 +428,7 @@ export function buildObservationDraft(input: {
         fieldOf[node] = node;
       }
     }
+    for (const value of dotted.values) if (isMaskableSensitiveValue(value)) sensitiveValues.push(value);
     // Collect values and sensitivity for all fields (including hidden) so password echoes stay masked.
     const valueOf = new Map<number, string>();
     const selectedOf = new Map<number, string[]>();
@@ -477,10 +464,8 @@ export function buildObservationDraft(input: {
         }
       selectedOf.set(node, selected);
       if (tag === "INPUT" && NOT_TYPED_INPUTS.has(inputType)) continue;
-      const textSecurity = styleOf(node, "-webkit-text-security");
       const fieldBackendId = nodes.backendNodeId?.[node] ?? -1;
-      const fieldAx = axByFrameAndBackend.get(`${frameId}\u0000${fieldBackendId}`) ?? axByBackend.get(fieldBackendId);
-      const fieldAxName = typeof fieldAx?.name?.value === "string" ? fieldAx.name.value : null;
+      const fieldAx = masked.axOf(frameId, fieldBackendId);
       const sensitive =
         input.isSensitiveField({
           type: a["type"] ?? null,
@@ -490,9 +475,9 @@ export function buildObservationDraft(input: {
           ariaLabel: a["aria-label"] ?? null,
           placeholder: a["placeholder"] ?? null,
           title: a["title"] ?? null,
-          label: fieldAxName,
+          label: fieldLabelOf(fieldAx),
         }) ||
-        (textSecurity !== "" && textSecurity !== "none");
+        isDrawnAsDots(styleOf(node, "-webkit-text-security"));
       if (sensitive) {
         sensitiveField[node] = 1;
         if (isMaskableSensitiveValue(value)) sensitiveValues.push(value);
@@ -508,16 +493,15 @@ export function buildObservationDraft(input: {
     // Pass 2 (bottom-up): elements whose subtree holds a field or closed shadow content.
     const unsafe = new Uint8Array(count);
     for (let node = count - 1; node >= 0; node--) {
-      if (isField[node] || closed[node]) unsafe[node] = 1;
+      if (isField[node] || closed[node] || dotted.nodes.has(node)) unsafe[node] = 1;
       const parent = parentOf(node);
       if (parent >= 0 && unsafe[node]) unsafe[parent] = 1;
     }
     const safeName = (node: number, role: string, axName: string): string => {
       const a = attrs(node);
-      const fromAttrs = a["aria-label"] ?? a["title"] ?? a["alt"] ?? "";
       const useAx = !typedTooMany && !(unsafe[node] && !(isField[node] && LABEL_NAMED_ROLES.has(role)));
-      const name = useAx ? axName : fromAttrs;
-      return typedMatcher && typedMatcher.test(collapse(name)) ? "" : maskPasswordGlyphRuns(name);
+      const name = useAx ? axName : authoredName((attribute) => a[attribute], dotted.nodes.size > 0);
+      return typedMatcher && typedMatcher.test(collapse(name)) ? "" : maskPasswordBullets(name);
     };
 
     const reportedClosedHosts = new Set<number>();
@@ -551,7 +535,7 @@ export function buildObservationDraft(input: {
       if (type === 3) {
         // Text of a field (textarea text, editable content, option labels) is never a text run.
         if (fieldOf[node] !== -1) continue;
-        const text = layoutText(node);
+        const text = dotted.nodes.has(node) ? PASSWORD_VALUE_MASK : layoutText(node);
         if (!layoutOf.has(node) || text.trim() === "" || styleOf(parent, "visibility") === "hidden" || namedByParent(node, text)) continue;
         const bounds = boundsOf(node);
         push({ frameId, backendNodeId, parentBackendNodeId, role: "text", text, ...(isOutsideViewport(bounds, docViewport) ? { states: ["offscreen"] } : {}), ...(bounds ? { bounds } : {}) });
@@ -563,7 +547,7 @@ export function buildObservationDraft(input: {
       const tag = tagOf(node);
       const a = attrs(node);
       const inputType = (a["type"] ?? "text").toLowerCase();
-      const ax = axByFrameAndBackend.get(`${frameId}\u0000${backendNodeId}`) ?? axByBackend.get(backendNodeId);
+      const ax = masked.axOf(frameId, backendNodeId);
       const role = typeof ax?.role?.value === "string" ? ax.role.value : "generic";
       const axName = typeof ax?.name?.value === "string" ? ax.name.value : "";
       if (visible && isField[node]) {
@@ -581,7 +565,7 @@ export function buildObservationDraft(input: {
         const hint = collapse(a["placeholder"] ?? "");
         const placeholder =
           !filled && !sensitive && !typedTooMany && PLACEHOLDER_KINDS.has(kind) && hint !== "" && hint !== collapse(name) && !(typedMatcher && typedMatcher.test(hint))
-            ? maskPasswordGlyphRuns(hint)
+            ? maskPasswordBullets(hint)
             : "";
         const required = a["required"] !== undefined || a["aria-required"] === "true";
         const field: FieldState = {
@@ -664,6 +648,6 @@ export function buildObservationDraft(input: {
       elements,
       ...(omittedCap > 0 ? { omittedCap } : {}),
     },
-    sensitiveValues,
+    sensitiveValues: [...new Set(sensitiveValues)],
   };
 }

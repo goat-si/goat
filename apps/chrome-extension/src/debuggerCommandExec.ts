@@ -1,7 +1,7 @@
 // Per-tab CDP command execution pipeline and driven-tab withheld URL state transitions
 // extracted from DebuggerManager to keep each module focused and <= 550 lines.
 
-import { redactAxTreePasswords } from "./axPasswordMask.ts";
+import { redactAxTreePasswords } from "@goat2/browser-core/passwordAxMask";
 import {
   activateTabWithoutFocusSteal,
   assertActivationTargetMatchesTab,

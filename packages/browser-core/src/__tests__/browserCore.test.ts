@@ -6,6 +6,7 @@ import {
   FIXED_PASSWORD_MASK,
   PASSWORD_VALUE_MASK,
   maskPasswordBullets,
+  omitEditableDerivedAxNames,
   redactAxTreePasswords,
 } from "../index.ts";
 
@@ -163,5 +164,61 @@ describe("@goat2/browser-core", () => {
     const mutable = { nodes: [{ value: { value: "\u2022\u2022" }, properties: [] }] };
     expect(redactAxTreePasswords(mutable)).toBe(mutable);
     expect(mutable.nodes[0]?.value?.value).toBe(FIXED_PASSWORD_MASK);
+  });
+});
+
+describe("omitEditableDerivedAxNames", () => {
+  const node = (id: number, role: string, childIds: readonly number[] = [], extra: object = {}) =>
+    ({ nodeId: String(id), backendDOMNodeId: id, role: { value: role }, childIds: childIds.map(String), ...extra });
+  const named = (value: string, source: object) => ({ name: { value, sources: [{ value: { value }, ...source }] } });
+  const labelledBy = (value: string, ...ids: number[]) =>
+    named(value, { type: "relatedElement", attributeValue: { relatedNodes: ids.map((backendDOMNodeId) => ({ backendDOMNodeId })) } });
+  const text = (id: number, value: string) => node(id, "StaticText", [], { name: { value } });
+  const result = (...args: Parameters<typeof omitEditableDerivedAxNames>) =>
+    Object.fromEntries(omitEditableDerivedAxNames(...args).map((each) => [each.backendDOMNodeId, [each.role?.value, each.name?.value ?? ""]]));
+
+  it("drops names built from a field in another part of the tree, and keeps the others", () => {
+    const seen = result([
+      node(1, "generic", [2]),
+      node(2, "textbox", [], { value: { value: "secret" } }),
+      node(3, "button", [], labelledBy("Code secret", 1)),
+      node(4, "group", [], labelledBy("Code secret", 3)),
+      node(5, "button", [2], named("Send secret", { type: "contents" })),
+      node(6, "button", [], labelledBy("secret", 99)),
+      node(7, "button", [], labelledBy("secret")),
+      node(8, "generic", [9]),
+      text(9, "Go"),
+      node(10, "button", [], labelledBy("Go", 8)),
+      node(11, "button", [2], named("Save", { type: "attribute" })),
+      node(12, "link", [], labelledBy("dots", 13)),
+      text(13, "dots"),
+      node(14, "button", [15, 9], named("Close Go", { type: "contents" })),
+      node(15, "image", [], named("Close", { type: "relatedElement", nativeSource: "title" })),
+      node(16, "button", [], labelledBy("inner", 17)),
+      node(17, "textbox", [18]), node(18, "none", [19], { ignored: true }), text(19, "inner"),
+      node(20, "button", [], labelledBy("inner", 18)),
+      node(21, "none", [22], { ignored: true }), node(22, "none", [], { ignored: true }), node(23, "button", [], labelledBy("hidden", 22)),
+    ], (each) => each.backendDOMNodeId === 13 || each.backendDOMNodeId === 21);
+    for (const id of [3, 4, 5, 6, 7, 12, 16, 20, 23]) expect(seen[id]?.[1], String(id)).toBe("");
+    expect([10, 11, 14, 15].map((id) => seen[id]?.[1])).toEqual(["Go", "Save", "Close Go", "Close"]);
+  });
+
+  it("keeps the name from a label that holds fields only when the text around them is all the name holds", () => {
+    const wrapped = (value: string, more = false) => result([
+      node(1, "LabelText", more ? [2, 3, 4] : [2, 3]),
+      text(2, "Email"),
+      node(3, "textbox", [], named(value, { type: "relatedElement", nativeSource: "labelwrapped", nativeSourceValue: { relatedNodes: [{ backendDOMNodeId: 1 }] } })),
+      node(4, "textbox"),
+    ])[3];
+    expect([wrapped("Email"), wrapped("Email secret"), wrapped("Email", true), wrapped("Email secret", true)].map((each) => each?.[1])).toEqual(["Email", "", "Email", ""]);
+  });
+
+  it("calls the outermost rich editor a textbox", () => {
+    const editable = (value: unknown) => ({ properties: [{ name: "editable", value: { value } }] });
+    const seen = result([
+      node(1, "generic", [2], editable("richtext")), node(2, "generic", [3], { ignored: true }), node(3, "generic", [], editable("richtext")),
+      node(4, "generic", [], editable(true)), node(5, "heading", [], editable("richtext")), node(6, "generic"),
+    ]);
+    expect([1, 2, 3, 4, 5, 6].map((id) => seen[id]?.[0])).toEqual(["textbox", "generic", "generic", "textbox", "heading", "generic"]);
   });
 });

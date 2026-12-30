@@ -247,14 +247,8 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
     assert!(fenced.admitted_backend_ids.is_empty());
 }
 
-/// The desktop fences the hosts of this file: one added there must be added here.
 #[test]
-fn the_fenced_hosts_are_the_desktops() {
-    let surfaces: Value = serde_json::from_str(include_str!(
-        "../../../../packages/secret-redaction/sensitive-surfaces.json"
-    ))
-    .unwrap();
-    assert_eq!(surfaces["hostSuffixes"], json!(SENSITIVE_HOST_SUFFIXES));
+fn listed_hosts_and_their_subdomains_are_fenced() {
     for host in ["js.stripe.network", "api.checkout.com", "pay.kakao.com"] {
         assert!(
             is_sensitive_origin(&format!("https://{host}/"), &[]),
