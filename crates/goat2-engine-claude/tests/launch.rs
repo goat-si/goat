@@ -32,6 +32,15 @@ fn args(launch: &goat2_engine_claude::process::Launch) -> Vec<String> {
         .collect()
 }
 
+fn env_values(launch: &goat2_engine_claude::process::Launch, key: &str) -> Vec<String> {
+    launch
+        .env_set
+        .iter()
+        .filter(|(k, _)| k == key)
+        .map(|(_, v)| v.to_string_lossy().into_owned())
+        .collect()
+}
+
 fn model(options: Option<Vec<ProviderOptionSelection>>) -> CompiledModel {
     model_of("claude-opus-5-5", options)
 }
@@ -237,6 +246,8 @@ fn launch_arguments_never_widen_the_threads_mode() {
     let model = model(None);
     let identity = SessionIdentity::New("s".into());
     let skip = "--dangerously-skip-permissions";
+    let allow_skip = "--allow-dangerously-skip-permissions";
+    let mode = "--permission-mode";
     for (words, asked, expected) in [
         (vec![skip], P::Default, P::Default),
         (vec![skip], P::AcceptEdits, P::AcceptEdits),
@@ -248,35 +259,15 @@ fn launch_arguments_never_widen_the_threads_mode() {
             P::Auto,
             P::Auto,
         ),
-        (
-            vec!["--permission-mode", "auto"],
-            P::AcceptEdits,
-            P::AcceptEdits,
-        ),
-        (
-            vec!["--permission-mode", "acceptEdits"],
-            P::Default,
-            P::Default,
-        ),
-        (vec!["--permission-mode", "default"], P::Plan, P::Plan),
-        (vec!["--permission-mode", "default"], P::Auto, P::Default),
-        (vec!["--permission-mode", "dontAsk"], P::Default, P::DontAsk),
-        (
-            vec!["--permission-mode", "plan"],
-            P::BypassPermissions,
-            P::Plan,
-        ),
-        (
-            vec!["--allow-dangerously-skip-permissions"],
-            P::Auto,
-            P::Auto,
-        ),
+        (vec![mode, "auto"], P::AcceptEdits, P::AcceptEdits),
+        (vec![mode, "acceptEdits"], P::Default, P::Default),
+        (vec![mode, "default"], P::Plan, P::Plan),
+        (vec![mode, "default"], P::Auto, P::Default),
+        (vec![mode, "dontAsk"], P::Default, P::DontAsk),
+        (vec![mode, "plan"], P::BypassPermissions, P::Plan),
+        (vec![allow_skip], P::Auto, P::Auto),
         // The flag takes no value, so the short flag after it stays.
-        (
-            vec!["--allow-dangerously-skip-permissions", "-d"],
-            P::Auto,
-            P::Auto,
-        ),
+        (vec![allow_skip, "-d"], P::Auto, P::Auto),
     ] {
         let options = LaunchOptions {
             launch_args: words.iter().map(|w| (*w).to_owned()).collect(),
@@ -879,12 +870,7 @@ fn fresh_and_resumed_launches_keep_mcp_nonblocking_unless_overridden() {
             argv.windows(2)
                 .any(|w| w == ["--allowedTools", "mcp__goat__goat_describe"])
         );
-        let nonblocking: Vec<_> = launch
-            .env_set
-            .iter()
-            .filter(|(k, _)| k == "MCP_CONNECTION_NONBLOCKING")
-            .map(|(_, v)| v.to_string_lossy().into_owned())
-            .collect();
+        let nonblocking = env_values(&launch, "MCP_CONNECTION_NONBLOCKING");
         if std::env::var_os("MCP_CONNECTION_NONBLOCKING").is_none() {
             assert_eq!(nonblocking, vec!["true".to_string()], "{identity:?}");
         }
@@ -899,12 +885,7 @@ fn fresh_and_resumed_launches_keep_mcp_nonblocking_unless_overridden() {
             ..LaunchOptions::default()
         };
         let (overridden, _, _) = build_launch(&opts, &request("/tmp", &model, &identity)).unwrap();
-        let vals: Vec<_> = overridden
-            .env_set
-            .iter()
-            .filter(|(k, _)| k == "MCP_CONNECTION_NONBLOCKING")
-            .map(|(_, v)| v.to_string_lossy().into_owned())
-            .collect();
+        let vals = env_values(&overridden, "MCP_CONNECTION_NONBLOCKING");
         assert_eq!(vals, vec!["0".to_string()], "override for {identity:?}");
     }
 }
@@ -913,14 +894,8 @@ fn fresh_and_resumed_launches_keep_mcp_nonblocking_unless_overridden() {
 fn restore_config_default_preserves_explicit_values() {
     const KEY: &str = "CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP";
     let model = model(None);
-    let request = LaunchRequest {
-        cwd: "",
-        model: &model,
-        permission_mode: PermissionMode::Default,
-        identity: &SessionIdentity::New("restore".into()),
-        mcp_url: None,
-        subagents: SubagentPolicy::Default,
-    };
+    let identity = SessionIdentity::New("restore".into());
+    let request = request("", &model, &identity);
     for value in [Some("0"), Some(""), None] {
         let mut options = LaunchOptions::default();
         if let Some(value) = value {
@@ -954,22 +929,9 @@ fn long_cache(effort: Option<&str>, env: &[(&str, &str)], settings: Option<&str>
     }
     let mut model = model(None);
     model.effort = effort.map(str::to_owned);
-    let (launch, _, _) = build_launch(
-        &options,
-        &LaunchRequest {
-            cwd: &config,
-            model: &model,
-            permission_mode: PermissionMode::Default,
-            identity: &SessionIdentity::New("s".into()),
-            mcp_url: None,
-            subagents: SubagentPolicy::Default,
-        },
-    )
-    .unwrap();
-    let set = launch.env_set.iter();
-    set.filter(|(k, _)| k == "ENABLE_PROMPT_CACHING_1H")
-        .map(|(_, v)| v.to_string_lossy().into_owned())
-        .collect()
+    let identity = SessionIdentity::New("s".into());
+    let (launch, _, _) = build_launch(&options, &request(&config, &model, &identity)).unwrap();
+    env_values(&launch, "ENABLE_PROMPT_CACHING_1H")
 }
 
 #[test]
