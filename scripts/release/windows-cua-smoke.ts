@@ -62,12 +62,9 @@ try {
     check = (await socket.command({ type: "computer_use_permissions" }))["computerUsePermissions"] as typeof check;
   } while (String(check["nextStep"]).includes("still checking"));
   assert.equal(check["state"], "ready", "permission check: " + String(check["nextStep"]));
-  if (process.arch === "arm64") console.log("::warning::win-arm64: no engine session was started, because screen cells do not run on this runner. Only the permission check started the driver, so a pass does not show that computer use works on arm64.");
-  else {
-    const repl = spawnSync(join(bin, "goat2.exe"), ["repl", "await screen.list_apps({})"], { env, encoding: "utf8", timeout: 90_000 });
-    assert.equal(repl.status, 0, "engine session: " + repl.stdout + repl.stderr);
-    assert.notEqual(drivers(), "", "the engine session runs no driver of this install");
-  }
+  const repl = spawnSync(join(bin, "goat2.exe"), ["repl", "await screen.list_apps({})"], { env, encoding: "utf8", timeout: 90_000 });
+  assert.equal(repl.status, 0, "engine session: " + repl.stdout + repl.stderr);
+  assert.notEqual(drivers(), "", "the engine session runs no driver of this install");
 } finally {
   host.stdin?.end();
   await Promise.race([stopped, sleep(60_000).then(() => host.kill())]);

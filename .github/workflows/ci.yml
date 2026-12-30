@@ -434,13 +434,16 @@ jobs:
           echo "+ cargo test --locked --no-fail-fast --lib ${args[*]}"
           cargo test --locked --no-fail-fast --lib "${args[@]}"
 
-      # Only the driver's start and job handling: other tests of goat2-host-cua use Unix fixtures. The crates above are
-      # selected again so their builds are reused: alone, goat2-host-cua needs other features and rebuilds 15 of them.
+      # Only the driver's start and job handling, and the desktop call that overflowed the 2 MiB test stack: other tests of
+      # goat2-host-cua use Unix fixtures. The crates above are selected again so their builds are reused: alone,
+      # goat2-host-cua needs other features and rebuilds 15 of them.
       - name: Run the Windows computer use driver tests
         run: |
           read -r -a crates <<< "$WINDOWS_TEST_CRATES"
-          cargo test --locked --lib "${crates[@]/#/-p}" -p goat2-host-cua -- cua::driver::tests::windows_ --color never | tee "$RUNNER_TEMP/cua.log"
-          grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/cua.log"
+          tests=(cua::driver::tests::windows_
+            cua::engine::tests::full_access_run_gate::an_unattended_full_access_run_takes_the_foreground_but_a_secret_there_asks)
+          cargo test --locked --lib "${crates[@]/#/-p}" -p goat2-host-cua -- "${tests[@]}" --color never | tee "$RUNNER_TEMP/cua.log"
+          for test in "${tests[@]}"; do grep -q "^test $test.* ok" "$RUNNER_TEMP/cua.log"; done
 
   # Native Windows tests for the Rust Pen host port (coordinator item C-2 in
   # docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md): every test target of the goat2-pen-* crates
