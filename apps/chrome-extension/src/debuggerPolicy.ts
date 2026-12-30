@@ -104,6 +104,22 @@ export interface AttachedTabRuntime {
   pinned: boolean;
   mainFrameId: string | null;
   hostEnabledNetwork: boolean;
+  /** When the agent last went through this tab's history (monotonic), so the page it asked for is told from the person's. */
+  wentThroughHistoryAt: number | null;
+}
+
+export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
+  return {
+    tabId,
+    childSessions: new Map(),
+    isolatedWorlds: new Map(),
+    pendingDialogs: [],
+    idleTimer: null,
+    pinned: false,
+    mainFrameId: null,
+    hostEnabledNetwork: false,
+    wentThroughHistoryAt: null,
+  };
 }
 
 // Debugger.* can pause the page and rewrite its scripts; the host never uses it.

@@ -12,7 +12,7 @@ pub(super) const RICH_EDITORS: &str = ".ProseMirror,.monaco-editor,.cm-editor,.a
 
 /// Read-only isolated-world classifier distinguishing rich editors, textareas, and standard inputs. The editor
 /// list is the one of js/set_value_by_id.js.
-const ACTIVE_INPUT_KIND_FN: &str = "(function() { var e = document.activeElement; for (var d = 0; e && d < 32; d += 1) { var inner = null; try { inner = e.shadowRoot ? e.shadowRoot.activeElement : e.contentDocument ? e.contentDocument.activeElement : null; } catch (_) { inner = null; } if (!inner) break; e = inner; } if (!e || e.nodeType !== 1) return 'input'; if (e.isContentEditable) return 'rich'; if (typeof e.closest === 'function' && e.closest('.ProseMirror,.monaco-editor,.cm-editor,.ace_editor,.CodeMirror,[data-lexical-editor],[data-slate-editor],.DraftEditor-root,.ql-editor')) return 'rich'; return (e.tagName || '').toUpperCase() === 'TEXTAREA' ? 'textarea' : 'input'; })";
+pub(crate) const ACTIVE_INPUT_KIND_FN: &str = "(function() { var e = document.activeElement; for (var d = 0; e && d < 32; d += 1) { var inner = null; try { inner = e.shadowRoot ? e.shadowRoot.activeElement : e.contentDocument ? e.contentDocument.activeElement : null; } catch (_) { inner = null; } if (!inner) break; e = inner; } if (!e || e.nodeType !== 1) return 'input'; if (e.isContentEditable) return 'rich'; if (typeof e.closest === 'function' && e.closest('.ProseMirror,.monaco-editor,.cm-editor,.ace_editor,.CodeMirror,[data-lexical-editor],[data-slate-editor],.DraftEditor-root,.ql-editor')) return 'rich'; return (e.tagName || '').toUpperCase() === 'TEXTAREA' ? 'textarea' : 'input'; })";
 
 pub(super) fn parse_modifiers(raw: Option<&Value>) -> Option<Vec<String>> {
     let Some(raw) = raw else {

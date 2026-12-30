@@ -392,7 +392,7 @@ impl CdpTransport for RecordingTransport {
                 .get("functionDeclaration")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if fn_decl == super::ops::WATCH_START_FN {
+            if [super::ops::WATCH_START_FN, super::script_effect::STILL_FN].contains(&fn_decl) {
                 return Ok(json!({ "result": { "type": "boolean", "value": true } }));
             }
             if fn_decl == super::ops::WATCH_STOP_FN {

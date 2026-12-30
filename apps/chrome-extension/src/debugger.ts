@@ -20,6 +20,7 @@ import {
   REATTACH_BACKOFF_MS,
   REATTACH_DEADLINE_MS,
   isForeignExtensionConflictError,
+  newAttachedTabRuntime,
   type AttachedTabRuntime,
   type DebuggerChromeApi,
   type DebuggerManagerCallbacks,
@@ -42,6 +43,7 @@ import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
 import {
   BridgeOperationError,
   toErrorMessage,
+  type CommandEffect,
   type DetachReason,
 } from "./protocol.ts";
 import type { UrlGuard } from "./urlGuard.ts";
@@ -261,6 +263,7 @@ export class DebuggerManager {
     params?: Record<string, unknown>,
     sessionId?: string,
     effectiveBudgetMs?: number,
+    effect?: CommandEffect,
   ): Promise<Record<string, unknown>> {
     return this.enqueueTabOp(tabId, () =>
       executeSendCommandLocked(
@@ -270,6 +273,7 @@ export class DebuggerManager {
         params,
         sessionId,
         effectiveBudgetMs,
+        effect,
       ),
     );
   }
@@ -328,16 +332,7 @@ export class DebuggerManager {
       });
     }
 
-    const runtime: AttachedTabRuntime = {
-      tabId,
-      childSessions: new Map(),
-      isolatedWorlds: new Map(),
-      pendingDialogs: [],
-      idleTimer: null,
-      pinned: false,
-      mainFrameId: null,
-      hostEnabledNetwork: false,
-    };
+    const runtime = newAttachedTabRuntime(tabId);
     const epoch = this.bumpTabEpoch(tabId);
     this.attachedTabs.set(tabId, runtime);
     this.tabStates.set(tabId, "attached");
@@ -424,6 +419,7 @@ export class DebuggerManager {
 
   private commandContext(): CommandExecContext {
     return {
+      clock: this.clock,
       api: this.api,
       urlGuard: this.urlGuard,
       humanYield: this.humanYield,

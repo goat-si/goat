@@ -99,7 +99,7 @@ function makeDebuggerHarness(options: {
 }
 
 describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation)", () => {
-  it("blocks dangerous Target.* commands, Page.navigateToHistoryEntry, mismatched Target.getTargetInfo, and unregistered sessionId", async () => {
+  it("blocks dangerous Target.* commands, mismatched Target.getTargetInfo, and unregistered sessionId", async () => {
     const h = makeDebuggerHarness({
       targets: [
         { id: "tgt-10", type: "page", attached: true, tabId: 10, extensionId: OWN_EXT_ID, title: "App", url: "https://app.example.com/" },
@@ -119,7 +119,6 @@ describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation
       ["Target.createBrowserContext", {}],
       ["Target.disposeBrowserContext", { browserContextId: "bc1" }],
       ["Target.closeTarget", { targetId: "tgt-ext" }],
-      ["Page.navigateToHistoryEntry", { entryId: 1 }],
       ["Target.getTargetInfo", { targetId: "tgt-ext" }],
     ] as const) {
       await expect(h.dbg.sendCommand(10, method, { ...params }), method).rejects.toMatchObject({
@@ -136,6 +135,31 @@ describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation
 
     // Matching Target.getTargetInfo succeeds
     await expect(h.dbg.sendCommand(10, "Target.getTargetInfo", { targetId: "tgt-10" })).resolves.toEqual({});
+  });
+
+  it("goes to a history entry only when the tab's own history holds it and it is a page GOAT may open", async () => {
+    const entries = ["https://app.example.com/a", "chrome://settings/", `chrome-extension://${FOREIGN_EXT_ID}/a.html`, "http://169.254.169.254/", "about:srcdoc"].map((url, id) => ({ id, url }));
+    const h = makeDebuggerHarness({
+      sendCommandImpl: async (_target, method) =>
+        method === "Page.getNavigationHistory" ? { currentIndex: 0, entries } : method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { frameTree: { frame: { id: "main" } } },
+    });
+    await h.dbg.attachTab(10);
+    const went = () => h.sent.filter(({ method }) => method === "Page.navigateToHistoryEntry").map(({ params }) => params?.["entryId"]);
+    for (const entryId of [1, 2, 3, 4, 99, "0", undefined]) {
+      await expect(h.dbg.sendCommand(10, "Page.navigateToHistoryEntry", { entryId }), String(entryId)).rejects.toMatchObject({ code: "restricted_url", nothingSent: true });
+    }
+    expect(went()).toEqual([]);
+    await h.dbg.sendCommand(10, "Page.navigateToHistoryEntry", { entryId: 0 });
+    expect(went()).toEqual([0]);
+
+    // The page the agent asked for needs no second look; one that comes back later was the person's doing.
+    const restored = () => h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { type: "BackForwardCacheRestore", frame: { id: "main", url: "https://app.example.com/a" } });
+    restored();
+    expect(h.humanYield.isMustLookAgain(10)).toBe(false);
+    await h.dbg.sendCommand(10, "Page.navigateToHistoryEntry", { entryId: 0 });
+    await h.clock.advanceAsync(6_000);
+    restored();
+    expect(h.humanYield.isMustLookAgain(10)).toBe(true);
   });
 });
 

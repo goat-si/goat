@@ -103,6 +103,7 @@ mod review_r5_tests;
 mod review_r7_tests;
 #[cfg(test)]
 mod review_r9_tests;
+pub(crate) mod script_effect;
 pub(crate) mod scripts;
 #[cfg(test)]
 mod security_fetch_webauthn_tests;

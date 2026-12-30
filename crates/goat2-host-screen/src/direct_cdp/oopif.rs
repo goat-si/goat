@@ -303,7 +303,7 @@ impl FrameMap {
 /// Where an `<iframe>` element shows its document, measured in the walk that covers the element.
 /// `this` is the element; same-origin frames around it are followed up to that walk's viewport.
 /// Null when it is gone, hidden, or scaled unevenly (its content cannot be placed then).
-const FRAME_BOX_FN: &str = "function () { \
+pub(crate) const FRAME_BOX_FN: &str = "function () { \
 var reg = globalThis.__goat2_isolated_reg__; \
 var id = reg && reg.elToId instanceof WeakMap ? reg.elToId.get(this) : undefined; \
 if (id === undefined || !this.isConnected) return null; \
@@ -595,7 +595,7 @@ fn withhold_fenced_subframes(raw: &mut Value, blocked_hosts: &[String]) {
 
 /// The addresses of the document an element is in and of the same-origin frames around it, innermost
 /// first; null when the element is gone.
-const ELEMENT_ADDRESSES_FN: &str = "(function (id) { \
+pub(crate) const ELEMENT_ADDRESSES_FN: &str = "(function (id) { \
 var reg = globalThis.__goat2_isolated_reg__; \
 var ref = reg && reg.idToEl instanceof Map ? reg.idToEl.get(id) : null; \
 var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; \

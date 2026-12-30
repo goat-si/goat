@@ -18,11 +18,14 @@ import {
 } from "./debuggerSessions.ts";
 import {
   checkCdpExtensionOriginBarrier,
+  historyEntryUrl,
   classifyWithheldTabUrl,
 } from "./extensionOriginBarrier.ts";
-import { expectedInputEchoes, type HumanYieldManager } from "./humanYield.ts";
-import { BridgeOperationError, toErrorMessage } from "./protocol.ts";
+import { passHitTestThroughOverlay } from "./controlBar.ts";
+import type { HumanYieldManager } from "./humanYield.ts";
+import { BridgeOperationError, toErrorMessage, type CommandEffect } from "./protocol.ts";
 import { assertSensitiveSurfaceAllowed } from "./sensitiveSurface.ts";
+import type { ClockAdapter } from "./nativePort.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import {
   isCredentialForwardingCdpCommand,
@@ -30,6 +33,7 @@ import {
 } from "./vaultPermissionGate.ts";
 
 export interface CommandExecContext {
+  readonly clock: ClockAdapter;
   readonly api: DebuggerChromeApi;
   readonly urlGuard: UrlGuard;
   readonly humanYield: HumanYieldManager;
@@ -201,41 +205,8 @@ export async function handleTabUrlChangedLocked(
   }
 }
 
-export async function executeSendCommandLocked(
-  ctx: CommandExecContext,
-  tabId: number,
-  method: string,
-  params?: Record<string, unknown>,
-  sessionId?: string,
-  effectiveBudgetMs?: number,
-): Promise<Record<string, unknown>> {
-  if (isForbiddenCdpMethod(method, params)) {
-    throw new BridgeOperationError({
-      code: "restricted_cdp_method",
-      message: `CDP method "${method}" is blocked by extension firewall.`,
-      nothingSent: true,
-    });
-  }
-
-  const barrier = checkCdpExtensionOriginBarrier(method, params);
-  if (!barrier.allowed) {
-    throw new BridgeOperationError({
-      code: barrier.code,
-      message: barrier.message,
-      nothingSent: true,
-    });
-  }
-
-  if (ctx.userCanceledTabs.has(tabId)) {
-    throw new BridgeOperationError({
-      code: "user_in_control",
-      message: `Tab ${tabId} was cancelled by the user. Explicit re-consent is required before resuming.`,
-      nothingSent: true,
-    });
-  }
-
-  ctx.humanYield.assertCommandAllowed(tabId, method, params);
-
+/** Waits for a reattach under way, and refuses with nothing sent when it ended without the tab. */
+async function waitForReattach(ctx: CommandExecContext, tabId: number): Promise<void> {
   const waiter = ctx.reattachWaiters.get(tabId);
   if (waiter !== undefined) {
     const recovered = await waiter.promise;
@@ -268,8 +239,75 @@ export async function executeSendCommandLocked(
         nothingSent: true,
       });
     }
-    ctx.humanYield.assertCommandAllowed(tabId, method, params);
   }
+}
+
+/** History leads only to a page GOAT may open: the entry is looked up, never taken from the caller. */
+async function assertHistoryEntryAllowed(
+  ctx: CommandExecContext,
+  runtime: AttachedTabRuntime,
+  sessionId: string | undefined,
+  entryId: unknown,
+  allowFileScheme: boolean,
+): Promise<void> {
+  const target = { tabId: runtime.tabId };
+  const history = await ctx.api.sendCommand(target, "Page.getNavigationHistory").catch(() => undefined);
+  const url = sessionId ? null : historyEntryUrl(history, entryId);
+  if (url === null || !ctx.urlGuard.checkUrl(url, { allowFileScheme, allowAboutBlank: true }).allowed) {
+    throw new BridgeOperationError({
+      code: "restricted_url",
+      message: "This history entry is not a page GOAT may open in this tab.",
+      nothingSent: true,
+    });
+  }
+  runtime.wentThroughHistoryAt = ctx.clock.monoNow();
+}
+
+/** The command as it goes to Chrome: a hit test runs with the control bar out of the way. */
+function commandParams(params: Record<string, unknown> | undefined, effect: CommandEffect): Record<string, unknown> | undefined {
+  const source = params?.["functionDeclaration"];
+  if (effect !== "hit_test" || typeof source !== "string") return params;
+  return { ...params, functionDeclaration: passHitTestThroughOverlay(source) };
+}
+
+export async function executeSendCommandLocked(
+  ctx: CommandExecContext,
+  tabId: number,
+  method: string,
+  params?: Record<string, unknown>,
+  sessionId?: string,
+  effectiveBudgetMs?: number,
+  effect: CommandEffect = "act",
+): Promise<Record<string, unknown>> {
+  if (isForbiddenCdpMethod(method, params)) {
+    throw new BridgeOperationError({
+      code: "restricted_cdp_method",
+      message: `CDP method "${method}" is blocked by extension firewall.`,
+      nothingSent: true,
+    });
+  }
+
+  const barrier = checkCdpExtensionOriginBarrier(method, params);
+  if (!barrier.allowed) {
+    throw new BridgeOperationError({
+      code: barrier.code,
+      message: barrier.message,
+      nothingSent: true,
+    });
+  }
+
+  if (ctx.userCanceledTabs.has(tabId)) {
+    throw new BridgeOperationError({
+      code: "user_in_control",
+      message: `Tab ${tabId} was cancelled by the user. Explicit re-consent is required before resuming.`,
+      nothingSent: true,
+    });
+  }
+
+  ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
+
+  await waitForReattach(ctx, tabId);
+  ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
 
   const state = ctx.getTabState(tabId);
   if (state === "withheld") {
@@ -342,7 +380,7 @@ export async function executeSendCommandLocked(
       nothingSent: true,
     });
   }
-  ctx.humanYield.assertCommandAllowed(tabId, method, params);
+  ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
   if (!tab) {
     ctx.setTabState(tabId, "closed");
     throw new BridgeOperationError({
@@ -392,6 +430,10 @@ export async function executeSendCommandLocked(
         });
       }
     }
+  }
+
+  if (method === "Page.navigateToHistoryEntry") {
+    await assertHistoryEntryAllowed(ctx, runtime, sessionId, params?.["entryId"], allowFileScheme);
   }
 
   if (isCredentialForwardingCdpCommand(method, params)) {
@@ -447,11 +489,12 @@ export async function executeSendCommandLocked(
     target.sessionId === undefined
       ? runtime.mainFrameId
       : (runtime.childSessions.get(target.sessionId)?.targetId ?? null),
+    effect,
   );
 
   const isInputMethod = method.startsWith("Input.");
   if (isInputMethod) {
-    await ctx.humanYield.setAgentInputWindow(tabId, true, expectedInputEchoes(method, params));
+    await ctx.humanYield.openAgentInputWindow(tabId, method, params);
   }
 
   try {
@@ -459,11 +502,13 @@ export async function executeSendCommandLocked(
       runtime.hostEnabledNetwork = false;
       return {};
     }
-    const result = await ctx.api.sendCommand(target, method, params);
+    const result = await ctx.api.sendCommand(target, method, commandParams(params, effect));
     if (method === "Network.enable") {
       runtime.hostEnabledNetwork = true;
     }
-    ctx.humanYield.recordObservationCompleted(tabId, method);
+    if (!sessionId && result?.["exceptionDetails"] === undefined) {
+      ctx.humanYield.recordObservationCompleted(tabId, method, effect);
+    }
     return method.startsWith("Accessibility.") ? redactAxTreePasswords(result ?? {}) : (result ?? {});
   } catch (err) {
     if (
@@ -479,7 +524,7 @@ export async function executeSendCommandLocked(
     throw mapCdpCommandError(method, err);
   } finally {
     if (isInputMethod) {
-      await ctx.humanYield.setAgentInputWindow(tabId, false);
+      await ctx.humanYield.closeAgentInputWindow(tabId);
     }
   }
 }

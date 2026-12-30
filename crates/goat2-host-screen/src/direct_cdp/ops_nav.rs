@@ -9,7 +9,7 @@ use super::tab::{Controller, LoadWait, OpError, TabEntry, TabHandle};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
-const TITLE_FN: &str = "(function () { return String(document.title || ''); })";
+pub(crate) const TITLE_FN: &str = "(function () { return String(document.title || ''); })";
 /// Time kept back before the op deadline so a navigation's answer (and a stop) still fits in it.
 const NAV_REPLY_RESERVE: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -283,6 +283,19 @@ pub(crate) async fn open_navigate(handle: &TabHandle, url: &str) -> Value {
     })
 }
 
+/// Whether the person's settings and grants let the agent send this tab to the URL.
+fn destination_allowed(handle: &TabHandle, url: &str) -> Result<(), Value> {
+    if (handle.browser.policy)().refusal(url).is_some() {
+        return Err(refused("blocked_host"));
+    }
+    let Some(thread) = handle.with_tab(|t| t.thread_key.clone()) else {
+        return Ok(());
+    };
+    let session = handle.browser.grant_session_for(&thread);
+    let granted = handle.browser.origin_grants.check_origin(session, url);
+    granted.map_err(|err| refused(err.wire_code()))
+}
+
 /// navigate.
 pub(crate) async fn navigate(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     let Some(url) = request.get("url").and_then(Value::as_str) else {
@@ -291,14 +304,8 @@ pub(crate) async fn navigate(handle: &TabHandle, request: &Map<String, Value>) -
     if !super::egress::is_allowed_navigation_url(url, handle.browser.egress) {
         return refused("params_not_allowed");
     }
-    if (handle.browser.policy)().refusal(url).is_some() {
-        return refused("blocked_host");
-    }
-    if let Some(thread) = handle.with_tab(|t| t.thread_key.clone()) {
-        let session = handle.browser.grant_session_for(&thread);
-        if let Err(err) = handle.browser.origin_grants.check_origin(session, url) {
-            return refused(err.wire_code());
-        }
+    if let Err(refusal) = destination_allowed(handle, url) {
+        return refusal;
     }
     let seq = match before_leaving(handle) {
         Ok(seq) => seq,
@@ -311,7 +318,7 @@ pub(crate) async fn navigate(handle: &TabHandle, request: &Map<String, Value>) -
     }
 }
 
-async fn history_state(handle: &TabHandle) -> Option<(i64, Vec<i64>)> {
+async fn history_state(handle: &TabHandle) -> Option<(i64, Vec<(i64, String)>)> {
     let history = handle
         .cdp("Page.getNavigationHistory", json!({}))
         .await
@@ -321,7 +328,7 @@ async fn history_state(handle: &TabHandle) -> Option<(i64, Vec<i64>)> {
         .get("entries")?
         .as_array()?
         .iter()
-        .filter_map(|e| e.get("id").and_then(Value::as_i64))
+        .filter_map(|e| Some((e["id"].as_i64()?, e["url"].as_str()?.to_owned())))
         .collect();
     Some((index, ids))
 }
@@ -368,9 +375,15 @@ pub(crate) async fn history(handle: &TabHandle, request: &Map<String, Value>) ->
     let Some((index, ids)) = history_state(handle).await else {
         return refused("unavailable");
     };
-    let Some(&entry) = usize::try_from(index + step).ok().and_then(|i| ids.get(i)) else {
+    let Some((entry, url)) = usize::try_from(index + step).ok().and_then(|i| ids.get(i)) else {
         return refused("no_history_entry");
     };
+    // A person's tab may hold pages navigate would refuse. The extension checks the address itself.
+    if handle.external_tab_id.is_some()
+        && let Err(refusal) = destination_allowed(handle, url)
+    {
+        return refusal;
+    }
     let Some(before) = handle.with_tab(|t| (t.url.clone(), t.loader_id.clone())) else {
         return refused("tab_closed");
     };

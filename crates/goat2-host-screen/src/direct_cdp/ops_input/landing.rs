@@ -21,7 +21,7 @@ const FOCUS_SETTLE: Duration = Duration::from_millis(100);
 
 /// Whether the keyboard goes to a text field or to the editor around it. True for anything else: a canvas or a
 /// custom control may keep its focus elsewhere.
-const HOLDS_FOCUS_FN: &str = r#"(function(args, node) {
+pub(crate) const HOLDS_FOCUS_FN: &str = r#"(function(args, node) {
   var ref = node ? null : globalThis.__goat2_isolated_reg__.idToEl.get(args.backendNodeId);
   var el = node || (ref instanceof WeakRef ? ref.deref() : ref);
   if (el && el.nodeType === 3) el = el.parentElement;

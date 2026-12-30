@@ -324,6 +324,24 @@ export async function startFixtureServers(): Promise<FixtureServers> {
       return;
     }
 
+    if (pathname === "/attached") {
+      // A field that moves until it is stilled, a control under the control bar, and one in the page.
+      sendHtml(
+        res,
+        `<!doctype html><meta charset="utf-8"><title>Sign in</title>
+<style>@keyframes slide { to { transform: translateX(300px); } } body { margin: 0; background: #00ff00; } body > * { position: absolute; width: 200px; height: 40px; }</style>
+<h1 style="top:0;left:20px">Sign in</h1>
+<input id="email" name="email" style="top:100px;left:20px"><label for="email" style="top:100px;left:20px">Email</label>
+<input id="secret" type="password" aria-label="Password" value="S3cr3tPass!" style="top:160px;left:20px;background:#ff0000;border:0;animation:slide 1s linear infinite alternate">
+<input id="code" type="number" aria-label="Security code" value="482913" style="top:220px;left:20px">
+<div id="box" role="textbox" tabindex="0" aria-label="Verification code" style="top:340px;left:20px;background:#fff">730164</div>
+<div id="note" role="textbox" tabindex="0" aria-label="Note" style="top:400px;left:20px;background:#fff">Shared note</div>
+<button id="next" style="top:280px;left:20px" onclick="document.title = 'next ' + (window.pressed = (window.pressed || 0) + 1)">Continue</button>
+<button id="corner" style="position:fixed;top:14px;right:20px" onclick="document.title = 'corner'">Corner</button>`,
+      );
+      return;
+    }
+
     if (pathname === "/yield-test") {
       sendHtml(
         res,

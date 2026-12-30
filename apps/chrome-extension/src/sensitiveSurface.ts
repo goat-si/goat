@@ -1,7 +1,7 @@
 // Fail-closed classification for pages and fields where agent actions require a person.
 
-import { ISOLATED_WORLD_NAME } from "./humanYield.ts";
-import { BridgeOperationError, isRecord } from "./protocol.ts";
+import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
+import { BridgeOperationError, isRecord, type CommandEffect } from "./protocol.ts";
 
 /** Copy of the pattern in packages/secret-redaction/src/sensitiveLabels.ts; a test compares the two. */
 export const SENSITIVE_FIELD_LABEL_PATTERN =
@@ -40,8 +40,13 @@ export function classifySensitivePageUrl(rawUrl: string | undefined): SensitiveP
   }
 }
 
-export function isSensitiveSurfaceMutation(method: string, params?: Record<string, unknown>): boolean {
+export function isSensitiveSurfaceMutation(
+  method: string,
+  params?: Record<string, unknown>,
+  effect: CommandEffect = "act",
+): boolean {
   if (method.startsWith("Input.")) return true;
+  if (effect !== "act") return false;
   if (method === "Runtime.evaluate") return params?.["readOnly"] !== true;
   return new Set([
     "DOM.focus",
@@ -180,7 +185,8 @@ export function buildSensitiveSurfaceProbeExpression(
     const seen = new Set();
     const kindAtPoint = (root, x, y, depth, onTop) => {
       seen.add(root);
-      const stack = root.elementsFromPoint(x, y);
+      // Input passes through GOAT's own control bar, so what lies under it is judged.
+      const stack = root.elementsFromPoint(x, y).filter((el) => el !== globalThis.__goat2OverlayHost);
       const hit = stack[0];
       if (onTop && isFrame(hit)) {
         const inner = depth < 8 ? frameDocument(hit) : null;
@@ -270,8 +276,9 @@ export async function assertSensitiveSurfaceAllowed(
   method: string,
   params?: Record<string, unknown>,
   frameId: string | null = null,
+  effect: CommandEffect = "act",
 ): Promise<void> {
-  if (!isSensitiveSurfaceMutation(method, params)) return;
+  if (!isSensitiveSurfaceMutation(method, params, effect)) return;
   const pageKind = classifySensitivePageUrl(tabUrl);
   if (pageKind !== null) throw sensitiveSurfaceRefusal(pageKind);
   let probeRaw: Record<string, unknown> | undefined;

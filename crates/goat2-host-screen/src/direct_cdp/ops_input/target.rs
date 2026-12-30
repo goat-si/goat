@@ -159,7 +159,7 @@ pub(crate) fn matches_role_name(
 
 /// The addresses of the same-origin frames an element is in, innermost first and without the page itself; null
 /// when the element is gone.
-const FRAMES_OF_ELEMENT_FN: &str = "(function(id) { var reg = globalThis.__goat2_isolated_reg__; var ref = reg && reg.idToEl instanceof Map ? reg.idToEl.get(id) : null; var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; var win = el && el.isConnected && el.ownerDocument ? el.ownerDocument.defaultView : null; var out = []; for (var d = 0; win && d < 16; d += 1) { if (win === window) return out; out.push(String(win.location.href)); var host = win.frameElement; win = host ? host.ownerDocument.defaultView : null; } return null; })";
+pub(crate) const FRAMES_OF_ELEMENT_FN: &str = "(function(id) { var reg = globalThis.__goat2_isolated_reg__; var ref = reg && reg.idToEl instanceof Map ? reg.idToEl.get(id) : null; var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; var win = el && el.isConnected && el.ownerDocument ? el.ownerDocument.defaultView : null; var out = []; for (var d = 0; win && d < 16; d += 1) { if (win === window) return out; out.push(String(win.location.href)); var host = win.frameElement; win = host ? host.ownerDocument.defaultView : null; } return null; })";
 
 /// Whether an element a selector found is in no frame an observation withholds (redact_observe.rs): a selector
 /// reaches into same-origin frames, and must not reach further than what the agent may see.

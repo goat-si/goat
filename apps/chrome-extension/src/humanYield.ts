@@ -1,5 +1,4 @@
-// Isolated-world <html> Shadow DOM control bar (pure CSSOM + WAAPI, CSP & Trusted Types safe),
-// stealth awaitPromise trusted input watcher, user_in_control yield, and mustLookAgain fence.
+// Stealth awaitPromise trusted input watcher, user_in_control yield, and mustLookAgain fence.
 
 import {
   BridgeOperationError,
@@ -7,19 +6,24 @@ import {
   isRecord,
   type HumanResumeFrame,
   type HumanYieldFrame,
+  type CommandEffect,
   type HumanYieldReason,
 } from "./protocol.ts";
+import {
+  OVERLAY_RESTORE_SCRIPT,
+  buildOverlayInstallScript,
+  buildOverlayPassScript,
+  buildOverlayRemoveScript,
+  buildOverlayVisibilityScript,
+  pointerTarget,
+} from "./controlBar.ts";
 import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
 
-export const OVERLAY_AUTO_FADE_MS = 120_000;
-export const OVERLAY_HOST_ID = "__goat2_bridge_control_bar__";
-export const ISOLATED_WORLD_NAME = "goat2-isolated";
 
 const OBSERVATION_CDP_METHODS = new Set([
   "Accessibility.getFullAXTree",
   "Accessibility.getPartialAXTree",
   "Accessibility.getRootAXNode",
-  "DOMSnapshot.captureSnapshot",
   "Page.captureScreenshot",
 ]);
 
@@ -31,6 +35,7 @@ const MUTATION_CDP_METHODS = new Set([
   "DOM.setNodeValue",
   "Page.navigate",
   "Page.reload",
+  "Page.navigateToHistoryEntry",
   "Page.handleJavaScriptDialog",
   "Runtime.callFunctionOn",
   "Runtime.evaluate",
@@ -40,8 +45,12 @@ export function isObservationCdpMethod(method: string): boolean {
   return OBSERVATION_CDP_METHODS.has(method);
 }
 
-export function isMutationCdpMethod(method: string, params?: Record<string, unknown>): boolean {
-  if (OBSERVATION_CDP_METHODS.has(method)) return false;
+export function isMutationCdpMethod(
+  method: string,
+  params?: Record<string, unknown>,
+  effect: CommandEffect = "act",
+): boolean {
+  if (OBSERVATION_CDP_METHODS.has(method) || effect === "read" || effect === "observe") return false;
   for (const prefix of MUTATION_CDP_PREFIXES) {
     if (method.startsWith(prefix)) return true;
   }
@@ -50,152 +59,6 @@ export function isMutationCdpMethod(method: string, params?: Record<string, unkn
     return false;
   }
   return true;
-}
-
-/**
- * Pure CSSOM + WAAPI isolated-world expression that mounts a neutral monochrome control pill on
- * `document.documentElement` (`<html>`, never `<body>`) with zero `innerHTML` and zero `<style>`
- * text injection so strict CSP and Trusted Types pages remain intact.
- */
-export function buildOverlayInstallScript(autoFadeMs: number = OVERLAY_AUTO_FADE_MS): string {
-  const hostIdJson = JSON.stringify(OVERLAY_HOST_ID);
-  const fadeMs = Math.max(1_000, Math.floor(autoFadeMs));
-  return `(() => {
-    const HOST_ID = ${hostIdJson};
-    const rootEl = document.documentElement;
-    if (!rootEl) return { mounted: false };
-
-    const existingHost = document.getElementById(HOST_ID);
-    if (existingHost) {
-      // Always recreate in a fresh isolated world so the closed-shadow Take over button
-      // binds to the current world's __goat2ResolveYield callback.
-      existingHost.remove();
-    }
-
-    const host = document.createElement("div");
-    host.id = HOST_ID;
-    host.setAttribute("data-goat2-overlay", "true");
-    host.style.position = "fixed";
-    host.style.top = "12px";
-    host.style.right = "12px";
-    host.style.zIndex = "2147483647";
-    host.style.pointerEvents = "auto";
-    host.style.display = "block";
-    const shadow = host.attachShadow({ mode: "closed" });
-
-    const bar = document.createElement("div");
-    bar.setAttribute("role", "status");
-    bar.setAttribute("aria-live", "polite");
-    bar.style.display = "flex";
-    bar.style.alignItems = "center";
-    bar.style.gap = "8px";
-    bar.style.padding = "6px 10px";
-    bar.style.borderRadius = "10px";
-    bar.style.border = "1px solid rgba(255, 255, 255, 0.14)";
-    bar.style.backgroundColor = "#0F0F10";
-    bar.style.color = "#F3F3F4";
-    bar.style.fontFamily = "-apple-system, BlinkMacSystemFont, system-ui, sans-serif";
-    bar.style.fontSize = "12px";
-    bar.style.fontWeight = "500";
-    bar.style.lineHeight = "16px";
-    bar.style.boxShadow = "0 4px 16px rgba(0, 0, 0, 0.32)";
-
-    const dot = document.createElement("span");
-    dot.style.width = "7px";
-    dot.style.height = "7px";
-    dot.style.borderRadius = "9999px";
-    dot.style.backgroundColor = "#3B9EFF";
-    dot.style.flexShrink = "0";
-
-    const label = document.createElement("span");
-    label.textContent = "GOAT is controlling this tab";
-
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.textContent = "Take over";
-    btn.setAttribute("data-goat2-action", "take-over");
-    btn.style.appearance = "none";
-    btn.style.border = "1px solid rgba(255, 255, 255, 0.2)";
-    btn.style.backgroundColor = "#1C1C1F";
-    btn.style.color = "#F3F3F4";
-    btn.style.borderRadius = "6px";
-    btn.style.padding = "3px 8px";
-    btn.style.fontSize = "12px";
-    btn.style.fontWeight = "500";
-    btn.style.cursor = "pointer";
-
-    btn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const fn = globalThis.__goat2ResolveYield;
-      if (typeof fn === "function") fn("take_over_button");
-    });
-
-    if (typeof CSSStyleSheet === "function" && "adoptedStyleSheets" in shadow) {
-      try {
-        const sheet = new CSSStyleSheet();
-        sheet.replaceSync(":host { all: initial; } button:focus-visible { outline: 2px solid #3B9EFF; outline-offset: 1px; }");
-        shadow.adoptedStyleSheets = [sheet];
-      } catch {
-        // Inline CSSOM styles above already style the control bar cleanly.
-      }
-    }
-
-    bar.appendChild(dot);
-    bar.appendChild(label);
-    bar.appendChild(btn);
-    shadow.appendChild(bar);
-    rootEl.appendChild(host);
-    globalThis.__goat2OverlayHost = host;
-
-    host.style.display = "block";
-    host.style.opacity = "1";
-    if (typeof host.animate === "function") {
-      try {
-        host.animate([{ opacity: 0.01 }, { opacity: 1 }], { duration: 120, fill: "forwards" });
-      } catch {
-        // Ignore WAAPI failure on unusual documents.
-      }
-    }
-
-    if (globalThis.__goat2FadeTimer) {
-      clearTimeout(globalThis.__goat2FadeTimer);
-    }
-    globalThis.__goat2FadeTimer = setTimeout(() => {
-      const el = document.getElementById(HOST_ID);
-      if (el && typeof el.animate === "function") {
-        try {
-          el.animate([{ opacity: 1 }, { opacity: 0.22 }], { duration: 300, fill: "forwards" });
-        } catch {
-          el.style.opacity = "0.22";
-        }
-      }
-    }, ${fadeMs});
-
-    return { mounted: true };
-  })()`;
-}
-
-export function buildOverlayVisibilityScript(hidden: boolean): string {
-  const hostIdJson = JSON.stringify(OVERLAY_HOST_ID);
-  const displayValue = hidden ? "none" : "block";
-  return `(() => {
-    const el = document.getElementById(${hostIdJson});
-    if (el) { el.style.display = ${JSON.stringify(displayValue)}; }
-    return { hidden: ${hidden ? "true" : "false"} };
-  })()`;
-}
-
-export function buildOverlayRemoveScript(): string {
-  const hostIdJson = JSON.stringify(OVERLAY_HOST_ID);
-  return `(() => {
-    if (globalThis.__goat2FadeTimer) {
-      clearTimeout(globalThis.__goat2FadeTimer);
-      globalThis.__goat2FadeTimer = 0;
-    }
-    const el = document.getElementById(${hostIdJson});
-    if (el) el.remove();
-    return { removed: true };
-  })()`;
 }
 
 /** How long after an agent command its own presses may still arrive. */
@@ -276,6 +139,8 @@ export function buildAgentInputWindowScript(
  */
 export function buildTrustedInputWatcherScript(): string {
   return `new Promise((resolve) => {
+    // The page outlives a detach, and so do its listeners: one from before would use up the agent's own presses.
+    globalThis.__goat2StopWatching?.();
     let settled = false;
     const finish = (reason) => {
       if (settled) return;
@@ -312,6 +177,7 @@ export function buildTrustedInputWatcherScript(): string {
       finish("trusted_click");
     };
     globalThis.__goat2ResolveYield = finish;
+    globalThis.__goat2StopWatching = () => finish(null);
     window.addEventListener("pointerdown", onTrusted, true);
     window.addEventListener("keydown", onTrusted, true);
   })`;
@@ -391,7 +257,12 @@ export class HumanYieldManager {
   /**
    * Enforce fail-closed human control fences before any CDP command runs on a tab.
    */
-  assertCommandAllowed(tabId: number, method: string, params?: Record<string, unknown>): void {
+  assertCommandAllowed(
+    tabId: number,
+    method: string,
+    params?: Record<string, unknown>,
+    effect: CommandEffect = "act",
+  ): void {
     const pause = this.pausedTabs.get(tabId);
     if (pause !== undefined) {
       throw new BridgeOperationError({
@@ -401,7 +272,7 @@ export class HumanYieldManager {
       });
     }
 
-    if (this.mustLookAgainTabs.has(tabId) && isMutationCdpMethod(method, params)) {
+    if (this.mustLookAgainTabs.has(tabId) && isMutationCdpMethod(method, params, effect)) {
       throw new BridgeOperationError({
         code: "stale_generation",
         message:
@@ -414,8 +285,8 @@ export class HumanYieldManager {
   /**
    * Clear `mustLookAgain` once a fresh observation or screenshot completes.
    */
-  recordObservationCompleted(tabId: number, method: string): void {
-    if (isObservationCdpMethod(method)) {
+  recordObservationCompleted(tabId: number, method: string, effect: CommandEffect = "act"): void {
+    if (isObservationCdpMethod(method) || effect === "observe") {
       if (this.mustLookAgainTabs.delete(tabId)) {
         this.callbacks.onMustLookAgainChanged?.(this.getMustLookAgainTabIds());
       }
@@ -526,17 +397,19 @@ export class HumanYieldManager {
     await this.callbacks.sendIsolatedEval(tabId, buildOverlayRemoveScript(), false).catch(() => {});
   }
 
-  async setAgentInputWindow(
-    tabId: number,
-    active: boolean,
-    echoes: readonly ExpectedInputEcho[] | null = null,
-  ): Promise<void> {
-    if (!this.callbacks.sendIsolatedEval || !this.activeWatcherTabs.has(tabId)) {
-      return;
-    }
-    await this.callbacks
-      .sendIsolatedEval(tabId, buildAgentInputWindowScript(active, echoes), false)
-      .catch(() => {});
+  /** Opens the window in which the agent's own input arrives, with the control bar out of a pointer command's way. */
+  async openAgentInputWindow(tabId: number, method: string, params?: Record<string, unknown>): Promise<void> {
+    const pass = buildOverlayPassScript(pointerTarget(method, params));
+    await this.evalInputWindow(tabId, pass + buildAgentInputWindowScript(true, expectedInputEchoes(method, params)));
+  }
+
+  async closeAgentInputWindow(tabId: number): Promise<void> {
+    await this.evalInputWindow(tabId, OVERLAY_RESTORE_SCRIPT + buildAgentInputWindowScript(false));
+  }
+
+  private async evalInputWindow(tabId: number, script: string): Promise<void> {
+    if (!this.activeWatcherTabs.has(tabId) && !this.activeOverlayTabs.has(tabId)) return;
+    await this.callbacks.sendIsolatedEval?.(tabId, script, false).catch(() => {});
   }
 
   private startTrustedInputWatcher(tabId: number): void {
@@ -547,12 +420,9 @@ export class HumanYieldManager {
     void this.callbacks
       .sendIsolatedEval(tabId, buildTrustedInputWatcherScript(), true)
       .then((res) => {
-        if (!this.activeWatcherTabs.has(tabId)) return;
-        this.activeWatcherTabs.delete(tabId);
         const reason = extractYieldReason(res);
-        if (reason !== null) {
-          void this.triggerYield(tabId, reason);
-        }
+        if (reason === null || !this.activeWatcherTabs.delete(tabId)) return;
+        void this.triggerYield(tabId, reason);
       })
       .catch(() => {
         this.activeWatcherTabs.delete(tabId);

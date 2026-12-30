@@ -41,6 +41,7 @@ use crate::direct_cdp::lifecycle::{
 };
 use crate::direct_cdp::port::{DirectCdpConfig, DirectCdpTabPort};
 use crate::direct_cdp::presence_lease::PRESENCE_LEASE_CONFLICT_CODE;
+use crate::direct_cdp::script_effect::looking;
 use crate::direct_cdp::transport::{
     CdpTarget, CdpTransport, NativeMessagingCdpTransport, TransportDetachReason, TransportEvent,
 };
@@ -199,7 +200,7 @@ impl ChromeExtensionEngine {
         };
         InstallEnv::from_system(dir.clone(), None)
             .map(|env| {
-                installer::status(&env, BridgeChannel::Stable)
+                installer::status(&env, BridgeChannel::for_data_dir(dir))
                     .browsers
                     .iter()
                     .any(|b| b.installed)
@@ -692,10 +693,18 @@ impl ExternalTabEngine for ChromeExtensionEngine {
                         refused_reason(ScreenTabRefusalReason::Disconnected)
                     };
                 }
-                let sent = runtime
+                let looks = matches!(
+                    request,
+                    ScreenTabRequest::Observe { .. } | ScreenTabRequest::ReadPage { .. }
+                );
+                let send = runtime
                     .port
-                    .send(thread_key, request, deadline, upload_roots)
-                    .await;
+                    .send(thread_key, request, deadline, upload_roots);
+                let sent = if looks {
+                    looking(send).await
+                } else {
+                    send.await
+                };
                 if is_close
                     && matches!(sent, TabSend::Answered(ScreenTabOutcome::Ok { .. }))
                     && let Ok(mut guard) = self.tab_profiles.lock()

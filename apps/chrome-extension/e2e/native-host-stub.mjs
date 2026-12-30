@@ -1,13 +1,8 @@
 #!/usr/bin/env node
-// Local Chrome Native Messaging stdio host stub for @goat2/chrome-extension E2E & CWS review.
-//
-// Protocol: Chrome Native Messaging 4-byte little-endian uint32 length prefix + UTF-8 JSON.
-// - When GOAT2_E2E_CTRL_PORT is set, relays framed JSON messages to/from the local loopback
-//   E2E controller over 127.0.0.1 NDJSON TCP.
-// - When run standalone (for manual CWS reviewer testing), performs the 4-step mutual
-//   HMAC-SHA256 handshake locally and replies to heartbeats so the extension popup shows ON.
+// Local Chrome Native Messaging stdio host for @goat2/chrome-extension CWS review, over Chrome's 4-byte length prefix
+// and UTF-8 JSON. It pairs with the extension and answers heartbeats, so the popup shows ON. The E2E suites run the
+// real host instead (bridge-harness.ts).
 import * as crypto from "node:crypto";
-import * as net from "node:net";
 
 const MAX_STDIO_FRAME_BYTES = 8 * 1024 * 1024;
 const PROTOCOL_VERSION = 1;
@@ -139,65 +134,4 @@ function runStandaloneReviewerMode() {
   );
 }
 
-function runControllerBridgeMode(port, token) {
-  const socket = net.createConnection({ host: "127.0.0.1", port });
-  socket.setNoDelay(true);
-
-  const pendingToCtrl = [];
-  let connected = false;
-
-  socket.on("connect", () => {
-    connected = true;
-    socket.write(`${JSON.stringify({ kind: "hello", token })}\n`);
-    while (pendingToCtrl.length > 0) {
-      const line = pendingToCtrl.shift();
-      if (line !== undefined) {
-        socket.write(`${line}\n`);
-      }
-    }
-  });
-
-  let ctrlBuffer = "";
-  socket.on("data", (chunk) => {
-    ctrlBuffer += chunk.toString("utf8");
-    let idx = ctrlBuffer.indexOf("\n");
-    while (idx !== -1) {
-      const line = ctrlBuffer.slice(0, idx);
-      ctrlBuffer = ctrlBuffer.slice(idx + 1);
-      if (line.length > 0) {
-        writeNativeMessage(line);
-      }
-      idx = ctrlBuffer.indexOf("\n");
-    }
-  });
-
-  const shutdown = () => {
-    try {
-      socket.destroy();
-    } catch {
-      // Ignore socket close error.
-    }
-    process.exit(0);
-  };
-
-  socket.on("close", shutdown);
-  socket.on("error", shutdown);
-
-  startNativeReader((raw) => {
-    if (connected) {
-      socket.write(`${raw}\n`);
-    } else {
-      pendingToCtrl.push(raw);
-    }
-  }, shutdown);
-}
-
-const ctrlPortRaw = process.env["GOAT2_E2E_CTRL_PORT"];
-const ctrlToken = process.env["GOAT2_E2E_CTRL_TOKEN"] ?? "";
-const ctrlPort = ctrlPortRaw ? Number.parseInt(ctrlPortRaw, 10) : 0;
-
-if (Number.isInteger(ctrlPort) && ctrlPort > 0) {
-  runControllerBridgeMode(ctrlPort, ctrlToken);
-} else {
-  runStandaloneReviewerMode();
-}
+runStandaloneReviewerMode();
