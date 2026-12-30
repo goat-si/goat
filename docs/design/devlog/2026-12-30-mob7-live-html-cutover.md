@@ -39,6 +39,7 @@ Made by the lane.
 - `rich_build_live_html_document_json` keeps its shape and gets the surfaces `stream-shell` and `host-render` and the option `title`. The new export
   `rich_build_live_html_script_json(fragment, options)` returns the scripts the apps run: `lockdown`, `isolated-bridge`, `early-errors`,
   `theme`, `visibility`, `patch` (iOS) and `shell-patch` (Android). `isolatedBridgeScript` leaves the document answer.
+- The minified chart runtime is in `assets/generated/`. It is the text of `vizChartRuntime.ts` with labels of 12 px.
 - JavaScript and CSS live as files in `live_html/assets/`. Each script is a function that Rust calls with JSON literals. No text is replaced in it.
 - The apps keep their own way of patching. iOS runs a script in its isolated content world. Android has a page runtime behind its bridge.
 - Stays native because Rust has no part in it: WebView settings, message parsing with the secret, touch checks, height steps, crash recovery,
@@ -54,3 +55,21 @@ Made by the lane.
    script in `LiveVisualTheme.kt`, and `assets/live_visual/chart_runtime.js`.
 4. Tests: security checks move to Rust or to the lists of tests that run with the core. Tests of deleted text are deleted once Rust covers them.
 5. Checks on mac-studio (iOS) and lidge (Android), review, screenshots, pull request.
+
+## Review
+- Plan audit by gemini-4-hydrogen at high effort: GO-WITH-FIXES. Its four P0 findings named parts of the Swift and Kotlin copies that Rust lacked:
+  the newer chart runtime, height, reveal and error reports of the isolated bridge, `window.goat`, and removing the Chart.js tag. All are in the
+  port. Also taken: raw text elements, `javascript:` addresses, captured built-ins in the Android bridge, no nonce in inline documents.
+- Not taken: `isolatedBridgeScript` in the document answer, because the app needs that script before a document exists. Frames in the MCP mode of
+  `LiveHtmlWebView`: no caller uses that mode, and `ThreadMcpAppDocument` shows MCP apps without these scripts.
+
+## Verification
+The counts of the final commit are in the pull request.
+
+- iOS on mac-studio without the core as in `native-ios.yml`, with the core only `rust-list-tests.txt`, and the whole package with the core compared
+  with the base.
+- iOS in a real WebKit view with the core (a test that is not committed): streaming without scripts, nodes kept by the final patch, scripts run
+  once, chart, tabs, theme change, lockdown, no handler or secret in the page world, a frame made by a script removed, prompt and link.
+- Android on lidge without the library, and with it only `rustListTestPatterns`.
+- NOT RUN: `Build26NewTaskListInboxTests.testALinkIn...` (3 tests). They hang on this Mac, on the base too.
+- NOT RUN: a paired simulator or emulator.

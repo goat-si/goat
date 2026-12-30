@@ -12,7 +12,7 @@ use super::{
 /// The network lockdown and frame guard the host and the web put in front of author code.
 pub(super) const LOCKDOWN: &str =
     include_str!("../../../goat2-host-assets/src/assets/sandbox_lockdown.js");
-pub(super) const CHART_RUNTIME: &str = include_str!("assets/chart_runtime.min.js");
+pub(super) const CHART_RUNTIME: &str = include_str!("assets/generated/chart_runtime.min.js");
 
 const SVG_STAGE_OPEN: &str = r#"<div class="goat-svg-stage">"#;
 
