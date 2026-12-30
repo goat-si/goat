@@ -5,7 +5,6 @@
 //! program to stop a turn, and only a program that ends by itself after an interrupt counts as stopped.
 
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -17,8 +16,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdout};
 use tokio::sync::{mpsc, watch};
 
-use super::cli::{self, Scratch};
 use crate::cloud::record::SessionWriter;
+use crate::drivers::shared::cli::{self, Scratch};
+use crate::drivers::shared::reservation::{ReservationTable, Reserved, SessionKey, session_key};
 use crate::drivers::{DriverError, Said, SessionUpdate};
 
 /// A longer line is not an event GOAT reads.
@@ -32,65 +32,27 @@ const LEAVE: Duration = Duration::from_secs(10);
 /// How long output is read on after its program is gone. A helper can hold it open.
 const DRAIN: Duration = Duration::from_secs(1);
 
-/// An account and one of its sessions.
-type Key = (String, String);
+/// One table per process, as the programs are this process's. Lock order when both are acquired is
+/// always `RESERVED` -> `TURNS`, and neither lock is ever held across an await.
+static TURNS: LazyLock<Mutex<HashMap<SessionKey, Arc<Turn>>>> = LazyLock::new(Mutex::default);
+static RESERVED: LazyLock<ReservationTable<Arc<Turn>>> = LazyLock::new(ReservationTable::default);
 
-#[derive(Default)]
-struct Table {
-    turns: HashMap<Key, Arc<Turn>>,
-    /// Sessions with a message on its way, and its program once that was started.
-    reserved: HashMap<Key, Option<Arc<Turn>>>,
+fn turns() -> MutexGuard<'static, HashMap<SessionKey, Arc<Turn>>> {
+    TURNS.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-/// One table per process, as the programs are this process's. Its lock is never held across an await.
-static TABLE: LazyLock<Mutex<Table>> = LazyLock::new(Mutex::default);
-
-fn table() -> MutexGuard<'static, Table> {
-    TABLE.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn key(account: &str, session: &str) -> Key {
-    (account.to_owned(), session.to_owned())
-}
-
-/// A session that gets one message at a time. Free again when dropped.
-pub(in crate::drivers) struct Reserved(Key);
 
 /// None while another message to the session is on its way or its turn runs.
-pub(in crate::drivers) fn reserve(account: &str, session: &str) -> Option<Reserved> {
-    let key = key(account, session);
-    let mut table = table();
-    let runs = (table.turns.get(&key)).is_some_and(|turn| turn.now().end.is_none());
-    if runs {
-        return None;
-    }
-    match table.reserved.entry(key.clone()) {
-        Entry::Occupied(_) => None,
-        Entry::Vacant(free) => {
-            free.insert(None);
-            Some(Reserved(key))
-        }
-    }
+pub(super) fn reserve(account: &str, session: &str) -> Option<Reserved<Arc<Turn>>> {
+    RESERVED.try_reserve_when(account, session, |key| {
+        turns()
+            .get(key)
+            .is_some_and(|turn| turn.now().end.is_none())
+    })
 }
 
 /// Whether a message to the session is on its way.
-pub(in crate::drivers) fn is_reserved(account: &str, session: &str) -> bool {
-    table().reserved.contains_key(&key(account, session))
-}
-
-impl Reserved {
-    /// Lets a stop find the message's program before its turn began.
-    fn begins(&self, turn: &Arc<Turn>) {
-        if let Some(pending) = table().reserved.get_mut(&self.0) {
-            *pending = Some(Arc::clone(turn));
-        }
-    }
-}
-
-impl Drop for Reserved {
-    fn drop(&mut self) {
-        table().reserved.remove(&self.0);
-    }
+pub(super) fn is_reserved(account: &str, session: &str) -> bool {
+    RESERVED.is_reserved(account, session)
 }
 
 /// How a turn ended.
@@ -149,23 +111,23 @@ impl Turn {
 
 /// The session's newest turn, also when its program was only just started.
 pub(super) fn turn(account: &str, session: &str) -> Option<Arc<Turn>> {
-    let (table, key) = (table(), key(account, session));
-    let pending = table.reserved.get(&key).and_then(Option::as_ref);
-    pending.or_else(|| table.turns.get(&key)).cloned()
+    RESERVED
+        .pending(account, session)
+        .or_else(|| turns().get(&session_key(account, session)).cloned())
 }
 
 /// As in a host that started again.
 #[cfg(all(test, unix))]
 pub(super) fn forget(account: &str, session: &str) {
-    table().turns.remove(&key(account, session));
+    turns().remove(&session_key(account, session));
 }
 
-fn remember(key: Key, turn: Arc<Turn>) {
-    let mut table = table();
-    if table.turns.len() >= MAX_TURNS {
-        table.turns.retain(|_, turn| turn.now().end.is_none());
+fn remember(key: SessionKey, turn: Arc<Turn>) {
+    let mut turns = turns();
+    if turns.len() >= MAX_TURNS {
+        turns.retain(|_, turn| turn.now().end.is_none());
     }
-    table.turns.insert(key, turn);
+    turns.insert(key, turn);
 }
 
 /// Interrupts the turn unless its caller got the answer.
@@ -188,7 +150,7 @@ pub(super) struct Start {
     pub folder: Scratch,
     pub account: String,
     /// Held until the turn of a message is known. None for a new session.
-    pub reserved: Option<Reserved>,
+    pub reserved: Option<Reserved<Arc<Turn>>>,
     /// Where the turn is written down, so its answer is kept when nobody asks for it before the host ends.
     pub record: Option<SessionWriter>,
     /// The session runs without a saved environment.
@@ -233,7 +195,7 @@ pub(super) async fn start(start: Start) -> Result<String, DriverError> {
         interrupt: interrupt.clone(),
     });
     if let Some(reserved) = &reserved {
-        reserved.begins(&turn);
+        reserved.attach(Arc::clone(&turn));
     }
     let mut caller = Caller(Some(interrupt));
     let written = (record.clone(), Arc::clone(&turn), account.clone());
@@ -323,7 +285,7 @@ struct Program {
     say: watch::Sender<Seen>,
     turn: Arc<Turn>,
     account: String,
-    reserved: Option<Reserved>,
+    reserved: Option<Reserved<Arc<Turn>>>,
     record: Option<SessionWriter>,
     /// What the agent said and did since it was last written down.
     heard: Vec<Said>,
@@ -439,7 +401,7 @@ impl Program {
             "thread.started" => {
                 // In the table first, so whoever learns the id finds the turn.
                 if let (None, Some(session)) = (&self.reserved, &event.thread_id) {
-                    remember(key(&self.account, session), Arc::clone(&self.turn));
+                    remember(session_key(&self.account, session), Arc::clone(&self.turn));
                 }
                 self.say.send_modify(|seen| seen.session = event.thread_id);
             }
@@ -470,7 +432,7 @@ impl Program {
     /// Makes a message's turn the one of its session, so the turn before it answers nothing any more.
     fn replace_last(&self) {
         if let Some(reserved) = &self.reserved {
-            remember(reserved.0.clone(), Arc::clone(&self.turn));
+            remember(reserved.key().clone(), Arc::clone(&self.turn));
         }
     }
 

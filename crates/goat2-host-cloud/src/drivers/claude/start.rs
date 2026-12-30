@@ -15,7 +15,7 @@ use super::terminal::Terminal;
 use crate::cloud::repos::Repository;
 use crate::cloud::urls::session_id_of;
 use crate::drivers::DriverError;
-use crate::drivers::codex::cli;
+use crate::drivers::shared::cli;
 
 /// How long a start waits for another one of the same account.
 const BUSY: Duration = Duration::from_secs(2);

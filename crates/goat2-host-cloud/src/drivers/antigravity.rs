@@ -18,8 +18,9 @@ use reqwest::{Method, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::codex::access::{Tools, default_branch_only, may_cost, only_linux};
-use super::codex::{follow, model_of, not_offered, not_reported};
+use super::shared::access::{Tools, default_branch_only, may_cost, only_linux};
+use super::shared::input::{model_of, not_offered, not_reported};
+use super::shared::reservation::ReservationTable;
 use super::{
     CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, ProbedRepo, Said, SessionUpdate,
 };
@@ -141,6 +142,8 @@ impl Position {
     }
 }
 
+static RESERVED: LazyLock<ReservationTable> = LazyLock::new(ReservationTable::default);
+
 /// Sessions whose last message had no clear answer: it may run, and sending it again would pay twice.
 static UNSURE: LazyLock<Mutex<HashSet<(String, String)>>> = LazyLock::new(Mutex::default);
 
@@ -152,7 +155,7 @@ fn unsure() -> MutexGuard<'static, HashSet<(String, String)>> {
 fn is_unsure(account: &str, known: &SessionRow, position: &Position) -> bool {
     let session = known.state.session_id.as_deref().unwrap_or_default();
     position.unsure
-        || (!follow::is_reserved(account, session)
+        || (!RESERVED.is_reserved(account, session)
             && unsure().contains(&(account.to_owned(), session.to_owned())))
 }
 
@@ -356,7 +359,7 @@ async fn send(
     }
     let session = known.state.session_id.as_deref().unwrap_or_default();
     let mut position = Position::of(known)?;
-    let _reserved = follow::reserve(&call.account_id, session).ok_or_else(|| {
+    let _reserved = RESERVED.reserve(&call.account_id, session).ok_or_else(|| {
         DriverError::Refused("Another step of this session is on its way.".into())
     })?;
     let marked = unsure().contains(&(call.account_id.clone(), session.to_owned()));
@@ -411,7 +414,7 @@ async fn stop(
     let position = Position::of(known)?;
     let session = known.state.session_id.as_deref().unwrap_or_default();
     // Held until the answer, so no message starts meanwhile. The interaction of one on its way is not known yet.
-    let _reserved = follow::reserve(&call.account_id, session).ok_or_else(|| {
+    let _reserved = RESERVED.reserve(&call.account_id, session).ok_or_else(|| {
         DriverError::Unconfirmed(
             "A message to this session is just being sent. The session can be stopped again."
                 .into(),

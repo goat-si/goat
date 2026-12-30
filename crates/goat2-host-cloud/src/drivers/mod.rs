@@ -6,6 +6,7 @@ mod claude;
 mod codex;
 mod devin;
 mod grok;
+mod shared;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};

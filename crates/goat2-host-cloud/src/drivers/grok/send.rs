@@ -25,9 +25,9 @@ use super::program::{Program, forget_foreign, is_agent, known_refusal, quiet_git
 use crate::cloud::record::SessionRecord;
 use crate::cloud::repos::Repository;
 use crate::cloud::urls;
-use crate::drivers::codex::access::{only_linux, only_one};
-use crate::drivers::codex::cli::{self, Group, RunError, Scratch};
-use crate::drivers::codex::model_of;
+use crate::drivers::shared::access::{only_linux, only_one};
+use crate::drivers::shared::cli::{self, Group, RunError, Scratch};
+use crate::drivers::shared::input::model_of;
 use crate::drivers::{DriverCall, DriverError, SessionUpdate};
 
 /// One argument may hold 128 KiB on Linux, and a whole command line 32 Ki characters on Windows.

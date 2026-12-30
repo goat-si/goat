@@ -9,8 +9,9 @@ use async_trait::async_trait;
 use goat2_contracts::{CloudAgentResult, CloudAgentSessionState, CloudAgentTimelineEntry};
 use goat2_host_ports::cloud::{CloudCall, CloudRuntimePort};
 
-use super::super::KnownModels;
-use super::testkit::{Kit, NEEDS_SIGN_IN, PUBLIC, SLOW, eventually, input, repo, row};
+use super::super::shared::testkit::{
+    Kit, NEEDS_SIGN_IN, PUBLIC, SLOW, eventually, input, repo, row,
+};
 use super::*;
 use crate::cloud::CloudRuntimeDispatch;
 
@@ -116,12 +117,8 @@ impl Lab {
 
 #[test]
 fn nothing_of_an_enclosing_session_reaches_a_program() {
-    let mut command = cli::command(
-        std::path::Path::new("/bin/true"),
-        &[],
-        std::path::Path::new("/"),
-    );
-    cli::forget(&mut command, |name| name == "PATH");
+    let mut command = shared_cli::command("/bin/true".as_ref(), &[], "/".as_ref());
+    shared_cli::forget(&mut command, |name| name == "PATH");
     let removed = |name: &str| command.get_envs().any(|set| set == (name.as_ref(), None));
     for name in [
         "OPENAI_API_KEY",
@@ -237,7 +234,7 @@ async fn a_model_and_an_effort_are_passed_on_as_one_argument_each() {
 
 /// The contract turns blank text and control characters down already. The driver does not rely on it.
 #[test]
-fn only_a_whole_level_counts_as_an_effort() {
+fn only_whole_words_count_as_an_effort_or_a_model() {
     let mut start = input("codexCloud", &json!({}));
     let mut read = |effort: Option<&str>| {
         start.effort = effort.map(str::to_owned);
@@ -259,6 +256,8 @@ fn only_a_whole_level_counts_as_an_effort() {
             "{effort:?}"
         );
     }
+    start.model = Some("a\0b".into());
+    assert!(matches!(model_of(&start), Err(DriverError::Refused(_))));
 }
 
 #[tokio::test]

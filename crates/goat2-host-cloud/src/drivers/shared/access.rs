@@ -1,4 +1,4 @@
-//! What the Codex, Claude and Antigravity drivers check before they act: whether the account may cost money on this
+//! What cloud drivers check before they act: whether the account may cost money on this
 //! machine, and what is known about a repository.
 
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ pub(in crate::drivers) fn may_cost(
     ))
 }
 
-/// Refuses what none of the three providers takes.
+/// Refuses what none of the Linux-only providers takes.
 pub(in crate::drivers) fn only_linux(input: &CloudAgentSpawnRequest) -> Result<(), DriverError> {
     match input.operating_system.as_deref() {
         None | Some("linux") => Ok(()),
@@ -287,7 +287,7 @@ impl Tools {
     }
 }
 
-/// Refuses a start on anything but the repository's default branch, because no provider here is known to take another one.
+/// Refuses a start on anything but the repository's default branch, for providers whose cloud starts from the default branch only.
 pub(in crate::drivers) fn default_branch_only(facts: &Facts) -> Result<(), DriverError> {
     let why = match facts.branch {
         Branch::Default => return Ok(()),

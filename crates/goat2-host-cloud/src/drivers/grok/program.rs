@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::api::KEY;
 use crate::cloud::sessions::SessionRow;
 use crate::cloud::urls;
-use crate::drivers::codex::cli::{self, Output, RunError, Scratch};
+use crate::drivers::shared::cli::{self, Output, RunError, Scratch};
 use crate::drivers::{DriverCall, DriverError, Said, SessionUpdate, variable};
 
 /// More of a transcript than this is not read.

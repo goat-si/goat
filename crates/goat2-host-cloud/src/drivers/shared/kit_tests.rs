@@ -1,4 +1,4 @@
-//! What the tests of the Codex, Claude and Antigravity drivers share: real provider accounts in a scratch data folder, and
+//! What the tests of the cloud drivers share: real provider accounts in a scratch data folder, and
 //! programs that are shell scripts. No test here can reach a provider or a program of this machine.
 
 use std::collections::BTreeMap;

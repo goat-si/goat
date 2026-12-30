@@ -35,7 +35,7 @@ use self::api::{Api, Https, KEY};
 use self::program::Program;
 use self::state::{Seen, repository};
 use self::stream::Story;
-use super::codex::access::Tools;
+use super::shared::access::Tools;
 use super::{
     CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, KnownModels, ProbedRepo,
     SessionUpdate, variable,

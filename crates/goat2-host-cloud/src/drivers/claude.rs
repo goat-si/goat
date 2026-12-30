@@ -24,9 +24,9 @@ use goat2_engine_claude::probe::manifest_models;
 use goat2_host_engines::providers::cloud_accounts::{CloudAccountRule, cloud_model};
 use serde::Deserialize;
 
-use super::codex::access::{Tools, default_branch_only, may_cost, only_linux, only_one};
-use super::codex::cli::{self, RunError, Scratch};
-use super::codex::{effort_of, model_of, not_offered, not_reported, with_levels};
+use super::shared::access::{Tools, default_branch_only, may_cost, only_linux, only_one};
+use super::shared::cli::{self, RunError, Scratch};
+use super::shared::input::{effort_of, model_of, not_offered, not_reported, with_levels};
 use super::{
     CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, KnownModels, ProbedRepo,
     SessionUpdate,

@@ -14,7 +14,7 @@ use goat2_host_ports::cloud::{CloudCall, CloudRuntimePort};
 use super::*;
 use crate::cloud::CloudRuntimeDispatch;
 use crate::drivers::KnownModels;
-use crate::drivers::codex::testkit::{Kit, SLOW, eventually, script};
+use crate::drivers::shared::testkit::{Kit, SLOW, eventually, script};
 
 const ID: &str = "bc-11111111-2222-4333-8444-555555555555";
 const KEYED: &str = "crsr_0123456789abcdef0123456789abcdef";

@@ -8,7 +8,7 @@ use goat2_host_ports::cloud::{CloudCall, CloudRuntimePort};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use super::super::codex::testkit::{Kit, NEEDS_SIGN_IN, PUBLIC, eventually, input, repo, row};
+use super::super::shared::testkit::{Kit, NEEDS_SIGN_IN, PUBLIC, eventually, input, repo, row};
 use super::*;
 use crate::cloud::CloudRuntimeDispatch;
 
@@ -291,7 +291,7 @@ async fn a_stop_while_a_message_is_on_its_way_claims_nothing() {
     let kit = kit("crossing");
     let server = Server::new(vec![]).await;
     let call = call(&kit, "crossing", CloudWakePolicy::ReadOnlyCached);
-    let _message = follow::reserve("crossing", "v1_first").unwrap();
+    let _message = RESERVED.reserve("crossing", "v1_first").unwrap();
     let stop = serde_json::from_value(json!({ "kind": "stop" })).unwrap();
     let stopped = control_with(&server, &call, &known("crossing", Some("env_1")), &stop).await;
     assert!(

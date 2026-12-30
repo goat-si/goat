@@ -2,12 +2,8 @@
 //! --cloud sends a message. GOAT follows the program ([follow]) and asks the provider nothing else, so reading a session costs
 //! and wakes nothing.
 
-pub(super) mod access;
 pub(super) mod cli;
-pub(super) mod follow;
-#[cfg(all(test, unix))]
-#[path = "codex/kit_tests.rs"]
-pub(super) mod testkit;
+mod follow;
 
 use std::time::Duration;
 
@@ -20,9 +16,10 @@ use goat2_contracts::{
 use goat2_engine_api::ProviderTarget;
 use goat2_host_engines::providers::cloud_accounts::CloudAccountRule;
 
-use self::access::{Tools, default_branch_only, may_cost, only_linux, only_one};
-use self::cli::Scratch;
 use self::follow::{End, Seen, Start};
+use super::shared::access::{Tools, default_branch_only, may_cost, only_linux, only_one};
+use super::shared::cli::{self as shared_cli, Scratch};
+use super::shared::input::{effort_of, model_of, not_offered, not_reported, with_levels};
 use super::{
     CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, KnownModels, ProbedRepo, Said,
     SessionUpdate,
@@ -62,63 +59,6 @@ const UNSURE: &str = "It is not known whether the last message arrived. Codex ma
 const ANSWER: Duration = Duration::from_secs(2);
 
 pub struct CodexCloud;
-
-/// The state of a session its provider does not report to GOAT. Idle, and without an active run.
-pub(super) fn not_reported(message: &str) -> SessionUpdate {
-    SessionUpdate {
-        lifecycle: Some(CloudAgentLifecycle::Unknown("not_reported".into())),
-        message: Some(message.to_owned()),
-        is_note: true,
-        ..SessionUpdate::default()
-    }
-}
-
-/// A model name that is passed on as one argument.
-pub(super) fn model_of(input: &CloudAgentSpawnRequest) -> Result<Option<String>, DriverError> {
-    let Some(model) = input.model.as_deref().map(str::trim) else {
-        return Ok(None);
-    };
-    if model.is_empty() || model.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(DriverError::Refused(
-            "This is not a model name, so nothing was started.".into(),
-        ));
-    }
-    Ok(Some(model.to_owned()))
-}
-
-/// An effort level that is passed on as one argument: one of the levels the program takes.
-pub(super) fn effort_of(
-    input: &CloudAgentSpawnRequest,
-    levels: &[&str],
-) -> Result<Option<String>, DriverError> {
-    let Some(effort) = input.effort.as_deref().map(str::trim) else {
-        return Ok(None);
-    };
-    if levels.contains(&effort) {
-        return Ok(Some(effort.to_owned()));
-    }
-    Err(DriverError::Refused(format!(
-        "This is not an effort level the program takes ({}), so nothing was started.",
-        levels.join(", ")
-    )))
-}
-
-/// The models with only the effort levels the program's option takes.
-pub(super) fn with_levels(
-    mut models: Vec<CloudAgentModel>,
-    levels: &[&str],
-) -> Vec<CloudAgentModel> {
-    for model in &mut models {
-        model
-            .efforts
-            .retain(|effort| levels.contains(&effort.as_str()));
-    }
-    models
-}
-
-pub(super) fn not_offered() -> DriverError {
-    DriverError::Refused("The provider does not offer this step.".into())
-}
 
 /// The saved environment a start names. None: it runs without one.
 fn environment(input: &CloudAgentSpawnRequest) -> Result<Option<&str>, DriverError> {
@@ -194,9 +134,9 @@ pub(super) async fn spawn_with(
     args.push("-".into());
     let facts = tools.look(repo).await?;
     default_branch_only(&facts)?;
-    let folder = Scratch::new().map_err(|_| cli::not_prepared())?;
-    cli::write_repository(folder.path(), repo, facts.default_branch.as_deref())
-        .map_err(|_| cli::not_prepared())?;
+    let folder = Scratch::new().map_err(|_| shared_cli::not_prepared())?;
+    shared_cli::write_repository(folder.path(), repo, facts.default_branch.as_deref())
+        .map_err(|_| shared_cli::not_prepared())?;
     call.may_send()?;
     let read_only = environment.is_none();
     let session = follow::start(Start {
@@ -236,7 +176,7 @@ async fn send(
         id,
         "-",
     ];
-    let folder = Scratch::new().map_err(|_| cli::not_prepared())?;
+    let folder = Scratch::new().map_err(|_| shared_cli::not_prepared())?;
     call.may_send()?;
     let sent = follow::start(Start {
         command: cli::codex(&call.target, &args.map(str::to_owned), folder.path())?,

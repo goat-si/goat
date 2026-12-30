@@ -15,7 +15,7 @@ use goat2_engine_api::spawn_guard::create_locked;
 use tokio::process::Child;
 use tokio::sync::mpsc;
 
-use crate::drivers::codex::cli::{self, Group};
+use crate::drivers::shared::cli::{self, Group};
 
 /// Wide, so an address is not broken into two lines.
 const COLUMNS: u16 = 1000;

@@ -4,7 +4,7 @@ use goat2_contracts::{
 use serde_json::{Value, json};
 
 use super::super::KnownModels;
-use super::super::codex::testkit::{Kit, PUBLIC, SLOW, input, repo, row};
+use super::super::shared::testkit::{Kit, PUBLIC, SLOW, input, repo, row};
 use super::*;
 
 const ID: &str = "session_01HJKLMNOPQRSTUVWXYZ";
