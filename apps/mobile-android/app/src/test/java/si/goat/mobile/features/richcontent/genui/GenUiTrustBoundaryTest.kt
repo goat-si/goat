@@ -334,4 +334,28 @@ class GenUiTrustBoundaryTest {
             }
         }
     }
+
+    @Test
+    fun rejectsIdentifiersThatRepeatInOneList() {
+        fun code(root: String) = (parseGenUiCard("""{"version":1,"cardId":"c","root":$root}""") as? GenUiParseResult.Failure)?.code
+        fun line(id: String) = """{"type":"divider","id":"$id"}"""
+        fun stack(id: String, vararg children: String) = """{"type":"stack","id":"$id","children":[${children.joinToString()}]}"""
+        fun tab(id: String, vararg children: String) = """{"id":"$id","label":"L","children":[${children.joinToString()}]}"""
+        fun tabs(vararg tabs: String) = """{"type":"tabs","id":"n","tabs":[${tabs.joinToString()}]}"""
+        fun table(vararg keys: String) = """{"type":"table","id":"n","columns":[${keys.joinToString { """{"key":"$it","label":"L"}""" }}],"rows":[]}"""
+        fun choice(type: String, vararg values: String) =
+            """{"type":"$type","id":"n","label":"L","stateKey":"s","options":[${values.joinToString { """{"value":"$it","label":"L"}""" }}]}"""
+        val expected = listOf(
+            stack("r", line("a"), line("a")) to "duplicate_node_id",
+            tabs(tab("x", line("a"), line("a"))) to "duplicate_node_id",
+            stack("r", stack("p", line("a")), stack("q", line("a"))) to null,
+            tabs(tab("x"), tab("x")) to "duplicate_tab_id",
+            tabs(tab("x", line("a")), tab("X", line("a"))) to null,
+            table("k", "k") to "duplicate_column_key",
+            choice("select", "v", "v") to "duplicate_option_value",
+            choice("radio_group", "v", "v") to "duplicate_option_value",
+            choice("select", "v", "V", " v") to null,
+        )
+        assertEquals(expected.map { it.second }, expected.map { code(it.first) })
+    }
 }

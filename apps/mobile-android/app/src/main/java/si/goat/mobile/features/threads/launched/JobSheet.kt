@@ -122,8 +122,8 @@ internal fun ColumnScope.JobSheetContent(
 
 private fun LazyListScope.threads(threads: List<LaunchedThread>, section: String, title: Int, hostCount: Int, rows: ThreadsScreenRowScope) {
     if (threads.isEmpty()) return
-    item(key = section) { GoatListSectionHeader(stringResource(title)) }
-    items(threads, key = { section + it.thread.id }) { SheetThreadRow(it.sheetRow(hostCount), rows) }
+    item(key = "section:$section") { GoatListSectionHeader(stringResource(title)) }
+    items(threads, key = { "thread:$section:${it.thread.id}" }) { SheetThreadRow(it.sheetRow(hostCount), rows) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

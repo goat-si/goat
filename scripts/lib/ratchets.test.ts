@@ -620,6 +620,26 @@ test('android-prod-reflection flags java.lang.reflect and Class.forName in si/go
   assert.deepEqual(lines('apps/mobile-android/app/src/main/java/other/pkg/Bridge.kt', sample), []);
 });
 
+test('android-lazy-unprefixed-dynamic-key flags keys without fixed text beside fixed keys and in scope extensions', () => {
+  const found = (source: string) =>
+    analyzeNativeMobileSource(`apps/mobile-android/app/src/main/java/si/goat/mobile/A.kt`, source)
+      .filter(f => f.ratchet === 'android-lazy-unprefixed-dynamic-key').map(f => [f.line, f.detail]);
+  const list = (...rows: string[]) => ['LazyColumn(', '  state = list, // item(key = it.id)', ') {', '  item(key = "footer") { Text(key = it.id) }', ...rows, '}'].join('\n');
+
+  assert.deepEqual(found(list('  items(labels, key = { it.name }) { Row(it) }')), [[5, 'it.name']]);
+  assert.deepEqual(found(list('  itemsIndexed(', '    items = labels,', '    key = { _, item -> item.name },', '  ) { _, _ -> }')), [[5, 'item.name']]);
+  for (const key of ['"${it.thread}:${it.sha}"', 'section + it.id', 'it.env + ":" + it.job', 'stream.id ?: TAIL_KEY']) {
+    assert.deepEqual(found(list(`  items(rows, contentType = { f(1, 2) }, key = { ${key} }) { }`)), [[5, key]], key);
+  }
+  for (const key of ['"label:${it.name}"', 'it.key', 'it.stableKey', 'keys[index]', 'reviewerKey(it.kind, it.id)', 'it.first']) {
+    assert.deepEqual(found(list(`  items(rows, key = { ${key} }) { }`)), [], key);
+  }
+  assert.deepEqual(found(list('  item(key = FOOTER_KEY) { }', '  item(key = env) { }')), [[6, 'env']]);
+  assert.deepEqual(found('LazyRow { items(rows, key = { it.id }) { } }'), [], 'no fixed key to meet');
+  assert.deepEqual(found('private fun LazyListScope.rows() {\n  items(rows, key = { it.id }) { }\n}'), [[2, 'it.id']]);
+  assert.deepEqual(found('LazyColumn {\n  item(key = "a") {\n    LazyRow { item(key = "b") { }; items(x, key = { it.id }) { } }\n  }\n}'), [[3, 'it.id']]);
+});
+
 const config: RatchetConfig = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, 'scripts/ratchets.json'), 'utf8'));
 
 test('native mobile and test metrics are registered with matching descriptions and numeric limits', () => {

@@ -1,10 +1,15 @@
+// discipline-allow: test-bloat-ratio Lifetime and lost-state regressions of services whose production files are in overlay/.
 package si.goat.mobile.features.liveview
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import androidx.lifecycle.ViewModelStore
+import java.lang.ref.WeakReference
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -12,10 +17,13 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,18 +34,23 @@ import si.goat.mobile.Beta22TestScreen
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.DEVICE_ROUTE_MISSING
+import si.goat.mobile.core.rpc.GoatCoreClientWrapper
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewDestination
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewKey
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewSource
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewViewModel
+import si.goat.mobile.features.liveview.overlay.BrowserFloatHiddenCards
+import si.goat.mobile.features.liveview.overlay.LiveBrowserTabs
+import si.goat.mobile.features.liveview.overlay.RecentByKey
 import si.goat.mobile.features.liveview.overlay.LiveDevicePreviewSource
 import si.goat.mobile.features.liveview.overlay.LiveWave11FThreadServices
 import si.goat.mobile.features.liveview.overlay.Wave11FBrowserFloatCard
 import si.goat.mobile.features.liveview.overlay.Wave11FBrowserFloatCardModel
 import si.goat.mobile.features.liveview.overlay.parseDevicePreviews
 import si.goat.mobile.features.liveview.overlay.resolve
+import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
 import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_FINISHED_REASON
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
@@ -53,6 +66,8 @@ import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserUiState
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
 import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.WorkspaceTabViewModelsHolder
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.preview.liveview.PreviewDevicePreviewSource
@@ -425,5 +440,82 @@ class Beta26LiveViewTest {
         vm.setLiveAccess(RemoteBrowserLiveAccess.VIEW)
         vm.onTabs(tabs("one"), ownersReady = true)
         assertFalse(vm.uiState.value.canCloseTab)
+    }
+
+    /** Holds its listeners as the live client does. */
+    private class BoardHost : GoatCoreClient by PreviewGoatCoreClient(), GoatCoreClientWrapper, LiveViewHostRpc {
+        override val wrappedCoreClient: GoatCoreClient? = null
+        override val liveViewDispatcher = Dispatchers.Unconfined
+        val boards = mutableListOf<(JSONObject) -> Unit>()
+        val frames = mutableListOf<(String, JSONObject) -> Unit>()
+        var answersWhen = CompletableDeferred(Unit)
+
+        override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?): CoreValueResult<String> {
+            withContext(NonCancellable) { answersWhen.await() }
+            return CoreValueResult.Success("""{"boardAction":{"result":{"boards":[{"summary":{"boardId":"b","epoch":"e","highWater":1}}]}}}""")
+        }
+        override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
+        override fun registerBoardUpdateListener(listener: (JSONObject) -> Unit) = AutoCloseable { boards.remove(listener) }.also { boards += listener }
+        override fun registerBrowserTabOwnerListener(listener: (String, JSONObject) -> Unit) = AutoCloseable { frames.remove(listener) }.also { frames += listener }
+        override fun registerComputerUseStateListener(listener: (String, JSONObject) -> Unit) = registerBrowserTabOwnerListener(listener)
+    }
+
+    private fun usedClient() = WeakReference(BoardHost().also { assertNotNull(wave11fServicesFor(it).thread!!.board("a", "t").value) })
+
+    @Test
+    fun aClientNobodyUsesIsCollectedWithItsServices() {
+        val client = usedClient()
+        for (attempt in 1..50) if (client.get() != null) { System.gc(); System.runFinalization() }
+        assertNull(client.get())
+    }
+
+    @Test
+    fun theLastWindowEndsBoardWorkAndTheNextStillKnowsTabsAndStop() {
+        val host = BoardHost()
+        val threads = wave11fServicesFor(host).thread as LiveWave11FThreadServices
+        fun window() = ViewModelStore().apply { put("w", WorkspaceTabViewModelsHolder().also { it.navigator(GoatNavigationState(), host, false) }) }
+        val windows = listOf(window(), window())
+        assertNotNull(threads.board("a", "t").value)
+        host.frames.toList().forEach { it("a", owner("one")); it("a", JSONObject().put("emergencyStopped", true)) }
+        windows[0].clear()
+        assertEquals("the other window still shows boards", 1, host.boards.size)
+        windows[1].clear()
+        assertEquals(0, host.boards.size)
+
+        val next = window()
+        assertSame(threads, wave11fServicesFor(host).thread)
+        assertEquals(listOf("one"), threads.browserTabs("a", "t").value.map { it.tabId })
+        assertEquals(true, threads.emergencyStopped("a").value)
+        host.answersWhen = CompletableDeferred()
+        val closed = threads.board("a", "t")
+        next.clear()
+        val wanted = threads.board("a", "t")
+        host.answersWhen.complete(Unit)
+        assertNull("a lookup of a closed window shows nothing", closed.value)
+        assertNotNull(wanted.value)
+        assertEquals(1, host.boards.size)
+    }
+
+    @Test
+    fun whatIsKeptOfThreadsTabsAndHiddenCardsHasALimit() {
+        val kept = RecentByKey<Any>(1)
+        val shown = kept.getOrPut("shown", ::Any)
+        kept.getOrPut("newer", ::Any)
+        assertEquals("a frame still finds what a screen shows", setOf("shown", "newer"), kept.entries().map { it.first }.toSet())
+        assertSame(shown, kept.getOrPut("shown", ::Any))
+
+        val tabs = LiveBrowserTabs().apply { opened("open", null) }
+        repeat(300) { tabs.opened("t$it", null); tabs.closed("t$it") }
+        assertEquals(256, tabs.state.value.named.size)
+        assertTrue("an open tab is never forgotten", "open" in tabs.state.value.named)
+        tabs.accept(owner("t299"))
+        assertEquals(listOf("open"), tabs.state.value.open.map { it.tabId })
+
+        BrowserFloatHiddenCards.resetForTest()
+        repeat(300) { BrowserFloatHiddenCards.hide("a::t", "t$it") }
+        val hidden = BrowserFloatHiddenCards.keys.value
+        BrowserFloatHiddenCards.resetForTest()
+        assertEquals(256, hidden.size)
+        assertTrue(BrowserFloatHiddenCards.isHidden(hidden, "a::t", "t299"))
     }
 }

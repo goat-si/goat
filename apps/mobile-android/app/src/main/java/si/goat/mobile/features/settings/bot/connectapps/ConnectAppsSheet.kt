@@ -227,7 +227,7 @@ private fun ConnectAppsNarrowing(state: ConnectAppsUiState, onPickComputer: () -
                 onClick = { onTopic(null) }, role = Role.RadioButton,
             )
         }
-        items(state.view.topics, key = { it.wire }) { topic ->
+        items(state.view.topics, key = { "topic:${it.wire}" }) { topic ->
             ConnectPill(stringResource(topic.labelRes), selected = state.filter.topic == topic, onClick = { onTopic(topic) }, role = Role.RadioButton)
         }
     }

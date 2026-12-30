@@ -89,7 +89,7 @@ internal fun ConnectAppsList(
                             style = GoatType.SectionTitle, color = GoatTheme.colors.foregroundMuted,
                         )
                     }
-                    items(section.apps, key = { "${section.kind}-${it.id}" }, contentType = { "app" }) { app ->
+                    items(section.apps, key = { "app-${section.kind}-${it.id}" }, contentType = { "app" }) { app ->
                         val opens = app.channelPlatform == null || channelsOpen
                         ConnectAppRow(app, state.busyAppId != null, onOpen = if (opens) ({ onApp(app) }) else null, onAction = if (opens) ({ onAction(app) }) else null)
                     }

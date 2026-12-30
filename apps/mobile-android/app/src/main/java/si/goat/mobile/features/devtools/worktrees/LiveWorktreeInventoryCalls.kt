@@ -216,8 +216,8 @@ internal class LiveWorktreeInventoryCalls private constructor(
             }
         }
         return WorktreeInventory(
-            worktrees = worktrees,
-            snapshots = snapshots,
+            worktrees = worktrees.distinctBy { it.path },
+            snapshots = snapshots.distinct(),
             truncated = payload.optBoolean("truncated", false),
         )
     }

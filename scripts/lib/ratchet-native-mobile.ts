@@ -3,6 +3,7 @@
 //   - android-kotlin-file-lines-over-800: non-glyph Kotlin files >= 800 lines under apps/mobile-android/app/src/main/java/si/goat/mobile/
 //   - android-prod-java-util-base64: java.util.Base64 references in apps/mobile-android/app/src/main/ (API 24-25 crash guard)
 //   - android-prod-reflection: java.lang.reflect / Class.forName usage in apps/mobile-android/app/src/main/java/si/goat/mobile/ (R8 shrink-only guard)
+//   - android-lazy-unprefixed-dynamic-key: lazy list keys that start with a host value beside fixed keys (duplicate keys crash Compose)
 //
 // Zero third-party runtime imports so scripts/check-native-mobile-ratchets.ts can run in native-ios.yml / native-android.yml
 // without pnpm install or node_modules.
@@ -16,6 +17,7 @@ export const NATIVE_MOBILE_RATCHET_IDS = [
   "android-kotlin-file-lines-over-800",
   "android-prod-java-util-base64",
   "android-prod-reflection",
+  "android-lazy-unprefixed-dynamic-key",
 ] as const;
 
 export type NativeMobileRatchetId = (typeof NATIVE_MOBILE_RATCHET_IDS)[number];
@@ -31,6 +33,8 @@ export const NATIVE_MOBILE_DESCRIPTIONS: Readonly<Record<NativeMobileRatchetId, 
     "java.util.Base64 occurrences in apps/mobile-android/app/src/main/ Kotlin/Java code (comments and strings excluded; prevents API 24-25 NoClassDefFoundError without desugaring; scripts/lib/ratchet-native-mobile.ts)",
   "android-prod-reflection":
     "java.lang.reflect and Class.forName occurrences in apps/mobile-android/app/src/main/java/si/goat/mobile/ Kotlin/Java code (comments and strings excluded; shrink-only R8 safety ceiling; scripts/lib/ratchet-native-mobile.ts)",
+  "android-lazy-unprefixed-dynamic-key":
+    "Keyed item/items/itemsIndexed/stickyHeader calls in apps/mobile-android/app/src/main/java/si/goat/mobile/ whose key does not start with fixed text, in a lazy list that also has a fixed key or in a LazyListScope extension (Compose ends the app when two keys meet; keys prepared elsewhere are not seen; scripts/lib/ratchet-native-mobile.ts)",
 };
 
 export const IOS_GLYPH_EXCLUDED_FILES: ReadonlySet<string> = new Set([
@@ -314,12 +318,82 @@ function pushPatternFindings(
   }
 }
 
+const LAZY_CONTAINER_RE =
+  /\bLazy(?:Column|Row|(?:Vertical|Horizontal)(?:Staggered)?Grid)\b|\bLazy(?:List|Grid|StaggeredGrid)Scope\s*\.\s*\w+/gu;
+const LAZY_ITEM_CALL_RE = /\b(?:item|items|itemsIndexed|stickyHeader)\s*\(/gu;
+const FIXED_KEY_RE = /^(?:"[^"$]*"|[A-Z][A-Z0-9_]*)$/u;
+const PREFIXED_KEY_RE = /^"[^"$]/u;
+// The value was made as a key elsewhere: row.key, row.stableKey, keys[index], keyOf(row), or the first of a (key, row) pair.
+const PREPARED_KEY_RE = /(?:^|\.)(?:key|first|\w+Key)$|^\w*[kK]eys\[\w+\]$|Key\([^()]*\)$/u;
+
+/** The index of the bracket that closes the one at `open` in masked code. */
+function closingBracket(masked: string, open: number): number {
+  let depth = 0;
+  for (let index = open; index < masked.length; index++) {
+    if ("({[".includes(masked[index] ?? "")) depth++;
+    else if (")}]".includes(masked[index] ?? "") && --depth === 0) return index;
+  }
+  return masked.length;
+}
+
+/** The source of the `key` argument of the call whose bracket opens at `open`, without the lambda around it. */
+function lazyKeyExpression(text: string, masked: string, open: number): string | null {
+  const close = closingBracket(masked, open);
+  let start = -1;
+  for (let index = open + 1; index < close; index++) {
+    if ("({[".includes(masked[index] ?? "")) index = closingBracket(masked, index);
+    else if (masked[index] === "," && start >= 0) return unwrapKeyLambda(text.slice(start, index));
+    else if (start < 0 && /^key\s*=(?!=)/u.test(masked.slice(index, index + 40)) && !/\w/u.test(masked[index - 1] ?? "")) {
+      start = masked.indexOf("=", index) + 1;
+      index = start - 1;
+    }
+  }
+  return start < 0 ? null : unwrapKeyLambda(text.slice(start, close));
+}
+
+function unwrapKeyLambda(source: string): string {
+  const key = source.trim();
+  return key.startsWith("{") ? key.slice(1, -1).replace(/^\s*[\w\s,():]+->/u, "").trim() : key;
+}
+
+/** Keys that start with a value of the host although fixed keys stand in the same lazy list. */
+function pushUnprefixedLazyKeyFindings(findings: RatchetFinding[], file: string, text: string, masked: string): void {
+  const reported = new Set<number>();
+  for (const container of masked.matchAll(LAZY_CONTAINER_RE)) {
+    let open = container.index + container[0].length;
+    while (/\s/u.test(masked[open] ?? "")) open++;
+    if (masked[open] === "(") {
+      open = closingBracket(masked, open) + 1;
+      while (/\s/u.test(masked[open] ?? "")) open++;
+    }
+    if (masked[open] !== "{") continue;
+    const body = masked.slice(open, closingBracket(masked, open));
+    const keys = [...body.matchAll(LAZY_ITEM_CALL_RE)].flatMap(call => {
+      const at = open + call.index;
+      const key = lazyKeyExpression(text, masked, at + call[0].length - 1);
+      return key === null ? [] : [{ at, key }];
+    });
+    // An extension adds rows to a list it does not see, so its keys always need the prefix.
+    if (!container[0].includes("Scope") && !keys.some(({ key }) => FIXED_KEY_RE.test(key))) continue;
+    for (const { at, key } of keys) {
+      if (FIXED_KEY_RE.test(key) || PREFIXED_KEY_RE.test(key) || PREPARED_KEY_RE.test(key) || reported.has(at)) continue;
+      reported.add(at);
+      findings.push({
+        ratchet: "android-lazy-unprefixed-dynamic-key",
+        file,
+        line: masked.slice(0, at).split("\n").length,
+        detail: key.replace(/\s+/gu, " "),
+      });
+    }
+  }
+}
+
 export function isNativeMobileScannedFile(filePath: string): boolean {
   const file = normalizePath(filePath);
   return IOS_SOURCES_SWIFT.test(file) || ANDROID_MAIN_JVM.test(file);
 }
 
-/** Analyze a single iOS Swift or Android Kotlin/Java source file against all four native mobile ratchets. */
+/** Analyze a single iOS Swift or Android Kotlin/Java source file against the native mobile ratchets. */
 export function analyzeNativeMobileSource(filePath: string, text: string): RatchetFinding[] {
   const file = normalizePath(filePath);
   const findings: RatchetFinding[] = [];
@@ -361,6 +435,7 @@ export function analyzeNativeMobileSource(filePath: string, text: string): Ratch
     if (checkReflection) {
       pushPatternFindings(findings, "android-prod-reflection", file, masked, ANDROID_REFLECTION_RE);
     }
+    if (ANDROID_MOBILE_KOTLIN.test(file)) pushUnprefixedLazyKeyFindings(findings, file, text, masked);
   }
 
   return findings;
@@ -402,6 +477,7 @@ export function measureNativeMobileRatchets(
     "android-kotlin-file-lines-over-800": [],
     "android-prod-java-util-base64": [],
     "android-prod-reflection": [],
+    "android-lazy-unprefixed-dynamic-key": [],
   };
   for (const file of files) {
     const text = NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8");
