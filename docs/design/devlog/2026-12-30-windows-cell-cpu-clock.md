@@ -20,8 +20,10 @@ cores are shared.
 | 16 | 8 | 12, and 0 in a second run |
 | 32 | 193 | 33, and 10 in a second run |
 
-An endless loop still ends: at the slice, after at most 203 ms with 32 busy threads, then at the wall deadline of the cell,
-which the same interrupt handler checks, and last by the host, which kills the process when the deadline and its margin have
-passed. The last two do not use the thread clock.
+An endless loop still ends: at the slice, then at the wall deadline of the cell, which the same interrupt handler checks,
+and last by the host, which kills the process when the deadline and its margin have passed. The last two do not use the
+thread clock. With 32 busy threads, 20 endless loops ended at the slice after 82 to 203 ms. That is a measurement, and a
+busier machine can take longer. If the thread clock ever went backwards, the slice would not end on time and the loop would
+run until the wall deadline of the cell.
 
 NOT RUN: the desktop run that showed the error, repeated with this change.
