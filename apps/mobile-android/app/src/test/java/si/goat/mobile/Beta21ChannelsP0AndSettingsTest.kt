@@ -660,7 +660,7 @@ class Beta21ChannelsP0AndSettingsTest {
         var screen = Color.Unspecified
         val ui = render {
             ComputerThemedApp(client, AppPreferences(), darkTheme = true) {
-                remember { compositions += 1 }
+                remember { ++compositions }
                 screen = GoatTheme.colors.screen
             }
         }
