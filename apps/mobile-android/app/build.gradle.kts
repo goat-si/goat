@@ -1097,6 +1097,7 @@ val rustListTestPatterns = listOf(
     "si.goat.mobile.Beta23ThreadBubblesErrorsL10nTest.ux13_theCardUnderAReplySaysStartedInstead",
     "si.goat.mobile.Beta23ThreadsTopCollapseParityTest",
     "si.goat.mobile.Beta24ThreadListInboxTest",
+    "si.goat.mobile.Beta25A4SurfacesTest.aFailedSaveSaysWhyAndCanBeRepeated",
     "si.goat.mobile.Beta25NewTaskTest.ct35_pastedAppAndThreadLinksAreSentAsRecords",
     "si.goat.mobile.Beta25ThreadDetailTest.aMentionInsertedForATitleWithBackticksOrBracketsComesBackWhole",
     "si.goat.mobile.Beta26SmallParityTest",
