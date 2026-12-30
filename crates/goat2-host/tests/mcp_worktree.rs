@@ -1,6 +1,9 @@
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 use goat2_contracts::{
-    EngineConfig, FollowUpMode, ItemId, LogEvent, ParentRef, ProjectId, ProjectText, RunId,
-    ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadWorkspace,
+    EngineConfig, ItemId, LogEvent, ParentRef, ProjectId, ProjectText, RunId, ThreadChanged,
+    ThreadCreated, ThreadId, ThreadKind, ThreadWorkspace,
 };
 use goat2_host::{
     api::{
@@ -98,27 +101,15 @@ fn worker(
     engine: EngineConfig,
 ) -> ThreadCreated {
     ThreadCreated {
-        capability_ceiling: None,
         kind: ThreadKind::Worker,
-        title: title.into(),
         project_id: project.map(ProjectId::new),
-        bot_id: None,
         parent: parent.map(|p| ParentRef {
             thread_id: ThreadId::from(p),
             by_item_id: ItemId::new("spawn"),
             wake_policy: Default::default(),
         }),
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
         engine,
-        follow_up_mode: FollowUpMode::Steer,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..thread_created::thread_created(title)
     }
 }
 

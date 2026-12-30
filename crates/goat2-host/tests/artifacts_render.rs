@@ -5,6 +5,9 @@
 //! refused). `/api/assets/` keeps its own CORS. Every test of this binary turns the switch on
 //! explicitly, so an inherited `GOAT2_ARTIFACTS_STORE=0` cannot turn the suite off.
 
+#[path = "support/fake_config.rs"]
+mod fake_config;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
@@ -14,7 +17,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{ArtifactCapabilities, ArtifactKind};
-use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_host::config::HostConfig;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
@@ -30,18 +33,9 @@ const UI_TOKEN: &str = "ui-render-token";
 
 fn cfg(dir: &Path) -> HostConfig {
     HostConfig {
-        data_dir: dir.to_path_buf(),
-        port: 0,
         ui_token: Some(UI_TOKEN.into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
         owner_id: Some("install-artifacts-render".into()),
+        ..fake_config::fake_config(dir)
     }
 }
 

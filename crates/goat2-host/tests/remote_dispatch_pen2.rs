@@ -6,6 +6,16 @@
 //! over in-memory duplex streams, exercising the entire Pen 2 peer RPC transport, scope
 //! authorization, `<remote_reports>` prompt-injection framing, and completion wakes.
 
+#[path = "support/remote_pair.rs"]
+pub mod remote_pair;
+use remote_pair::{ReplyPeer, accept_peer, scripted_stream};
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
@@ -168,6 +178,20 @@ impl PeerDialer for LoopbackMeshDialer {
             expect_device: Some(peer_node_id),
         })
     }
+}
+
+async fn with_older_peer(
+    capabilities: &'static [&'static str],
+) -> (PeerNodeHarness, Arc<std::sync::atomic::AtomicUsize>) {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    a.host.set_peer_dialer(Arc::new(ReplyPeer::Count {
+        peer: "peer-b",
+        capabilities,
+        frames: frames.clone(),
+        closed: None,
+    }));
+    (a, frames)
 }
 
 async fn make_peer(node_id: &str, members: &[&str], script: FakeScript) -> PeerNodeHarness {
@@ -431,31 +455,10 @@ async fn create_active_thread(
     runtime_mode: RuntimeMode,
 ) -> (ThreadId, Caller) {
     let tid = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: format!("req-{key}"),
-            client_request_id: key.to_owned(),
-            kind: ThreadKind::User,
-            title: Some(title.to_owned()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(runtime_mode),
-            cwd: Some("/tmp".into()),
-            text: Some("boot".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(start_thread::start_thread(key, serde_json::json!({
+            "reqId": format!("req-{key}"), "title": title, "text": "boot",
+            "runtimeMode": runtime_mode, "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-terra"}
+        })))
         .await
         .unwrap()
         .thread_id
@@ -560,48 +563,13 @@ async fn person_controls_remote_thread_through_bound_peer() {
 
 #[tokio::test]
 async fn lost_reply_to_person_control_reports_unknown_outcome() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL};
-    use tokio_tungstenite::tungstenite::Message;
-    struct DropReply;
-    #[async_trait]
-    impl PeerDialer for DropReply {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
-                // The peer might have applied the command, but no reply reaches the sender.
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
     let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(DropReply));
+    a.host
+        .set_peer_dialer(Arc::new(ReplyPeer::DropAfterRequest(&[
+            MESH_CAP_REMOTE_DISPATCH,
+            MESH_CAP_UI_THREAD_CONTROL,
+        ])));
     let stop = serde_json::from_value(serde_json::json!({"type":"stop_thread", "reqId":"r", "clientRequestId":"same-key", "threadId":"t", "machine":{"nodeId":"peer-b", "name":"peer-b"}})).unwrap();
     let error = a.host.command(stop).await.unwrap_err();
     assert_eq!(
@@ -671,54 +639,9 @@ async fn person_marks_remote_thread_read_on_its_machine() {
 
 #[tokio::test]
 async fn remote_mark_read_to_an_older_peer_is_refused_before_sending() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL};
-    use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for OlderPeer {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                // Controls threads, but predates remote read marks.
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
-    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let (a, frames) =
+        with_older_peer(&[MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL]).await;
     let read: ClientFrame = serde_json::from_value(serde_json::json!({"type":"mark_read", "reqId":"r", "clientRequestId":"older-read", "threadId":"t", "machine":{"nodeId":"peer-b", "name":"peer-b"}, "seq": 3})).unwrap();
     let error = a.host.command(read).await.unwrap_err();
     assert_eq!(error.reason, "remote_outdated");
@@ -2520,7 +2443,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
 
 #[tokio::test]
 async fn restore_watchers_backfills_legacy_local_and_remote_launched_by_even_without_wake() {
-    use goat2_contracts::{EngineConfig, FollowUpMode, ThreadCreated};
+    use goat2_contracts::{EngineConfig, ThreadCreated};
     use goat2_host::store::ThreadStore;
 
     let dir = tempfile::tempdir().unwrap();
@@ -2532,19 +2455,7 @@ async fn restore_watchers_backfills_legacy_local_and_remote_launched_by_even_wit
     let remote_task_id = ThreadId::new("thr_legacy_remote_task");
 
     let mk_created = |kind: ThreadKind, title: &str| ThreadCreated {
-        capability_ceiling: None,
         kind,
-        title: title.to_owned(),
-        project_id: None,
-        bot_id: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
-        parent: None,
-        launched_by: None,
         engine: EngineConfig {
             additional_workspace_roots: None,
             interaction_mode: None,
@@ -2557,9 +2468,7 @@ async fn restore_watchers_backfills_legacy_local_and_remote_launched_by_even_wit
             runtime_mode: RuntimeMode::Auto,
             cwd: "/tmp".into(),
         },
-        follow_up_mode: FollowUpMode::Steer,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..thread_created::thread_created(title)
     };
 
     // Seed legacy store cards with launched_by: None and remote-dispatch/state.json with
@@ -4494,20 +4403,13 @@ async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller 
         })
         .expect("bot session thread")
         .id;
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: format!("req-send-{key}"),
-        client_request_id: format!("cid-send-{key}"),
-        thread_id: tid.clone(),
-        text: "boot".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
+    host.command(send_input::send_input(
+        &tid,
+        &format!("req-send-{key}"),
+        &format!("cid-send-{key}"),
+        "boot",
+        InputMode::Followup,
+    ))
     .await
     .unwrap();
     wait_for_active_caller(host, fake, &tid).await
@@ -5560,54 +5462,10 @@ async fn agent_stops_and_interrupts_its_remote_thread_without_queueing_input() {
 /// An older peer (no remote stop capability) is told to update before anything is sent.
 #[tokio::test]
 async fn remote_stop_to_an_older_peer_is_refused_before_sending() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::api::{ThreadInterruptArgs, ThreadStopArgs};
     use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL};
-    use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for OlderPeer {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
-    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let (a, frames) =
+        with_older_peer(&[MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL]).await;
     let (_, coord) = a
         .active_thread("old-coord", "Coordinator", RuntimeMode::Auto)
         .await;
@@ -5692,49 +5550,14 @@ async fn remote_interrupt_enforces_the_carried_ceiling_on_the_owning_machine() {
 /// a retry that could stop a later run.
 #[tokio::test]
 async fn lost_reply_to_a_remote_stop_is_an_unknown_outcome_not_a_retry() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::api::ThreadStopArgs;
     use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_STOP};
-    use tokio_tungstenite::tungstenite::Message;
-    struct DropReply;
-    #[async_trait]
-    impl PeerDialer for DropReply {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_REMOTE_STOP.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
-                // The peer may have stopped the run, but its answer never arrives.
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
     let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(DropReply));
+    a.host
+        .set_peer_dialer(Arc::new(ReplyPeer::DropAfterRequest(&[
+            MESH_CAP_REMOTE_DISPATCH,
+            MESH_CAP_REMOTE_STOP,
+        ])));
     let (_, coord) = a
         .active_thread("lost-coord", "Coordinator", RuntimeMode::Auto)
         .await;
@@ -5883,56 +5706,15 @@ async fn remote_delete_needs_an_owner_trusted_peer_policy() {
 /// an owner with the plain command capability would take the frame and keep running Default.
 #[tokio::test]
 async fn remote_plan_change_to_an_owner_without_plan_enforcement_is_refused_before_sending() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_COMMANDS, MESH_CAP_UI_THREAD_CONTROL,
     };
-    use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for OlderPeer {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                            MESH_CAP_UI_THREAD_COMMANDS.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
-    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let (a, frames) = with_older_peer(&[
+        MESH_CAP_REMOTE_DISPATCH,
+        MESH_CAP_UI_THREAD_CONTROL,
+        MESH_CAP_UI_THREAD_COMMANDS,
+    ])
+    .await;
     let machine = serde_json::json!({"nodeId":"peer-b", "name":"Studio"});
     for frame in [
         serde_json::json!({"type":"change_thread", "reqId":"r", "clientRequestId":"old-plan", "threadId":"t", "interactionMode":"plan", "machine": machine}),
@@ -5963,56 +5745,15 @@ async fn remote_plan_change_to_an_owner_without_plan_enforcement_is_refused_befo
 /// A machine without remote delete/archive is told to update before anything is sent.
 #[tokio::test]
 async fn remote_delete_to_an_older_peer_is_refused_before_sending() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_THREAD_CONTROL,
     };
-    use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for OlderPeer {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                            MESH_CAP_UI_MARK_READ.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
-    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let (a, frames) = with_older_peer(&[
+        MESH_CAP_REMOTE_DISPATCH,
+        MESH_CAP_UI_THREAD_CONTROL,
+        MESH_CAP_UI_MARK_READ,
+    ])
+    .await;
     let machine = serde_json::json!({"nodeId":"peer-b", "name":"Studio"});
     for frame in [
         serde_json::json!({"type":"delete_thread", "reqId":"r", "clientRequestId":"old-del", "threadId":"t", "machine": machine}),
@@ -6558,20 +6299,13 @@ async fn an_older_peer_is_stopped_again_until_its_queue_is_quiet() {
     let bot_caller = create_bot_thread(&a.host, &a.fake, "bot-o").await;
     let (tid, run) = remote_launch_running(&a, &b, &bot_caller, "tools-old").await;
     b.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "r-o".into(),
-            client_request_id: "queued-old".into(),
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-            thread_id: tid.clone(),
-            text: "and then this".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-        })
+        .command(send_input::send_input(
+            &tid,
+            "r-o",
+            "queued-old",
+            "and then this",
+            InputMode::Followup,
+        ))
         .await
         .unwrap();
     narrow_bot_tools(&a.host, &bot_caller.thread_id, "narrow-o").await;
@@ -7135,60 +6869,18 @@ async fn an_answer_from_another_machine_to_a_question_without_questions_arrives_
 /// decisions are listed as unavailable: refused here, nothing sent.
 #[tokio::test]
 async fn decisions_on_an_older_peer_are_refused_before_sending() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::bot::decisions::{DecisionListArgs, DecisionReadArgs};
     use goat2_host::ws::peer::{
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_STOP, MESH_CAP_UI_THREAD_COMMANDS,
         MESH_CAP_UI_THREAD_CONTROL,
     };
-    use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for OlderPeer {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                // Controls and stops threads, but predates typed and remote decision answers.
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_REMOTE_STOP.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                            MESH_CAP_UI_THREAD_COMMANDS.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
-    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let (a, frames) = with_older_peer(&[
+        MESH_CAP_REMOTE_DISPATCH,
+        MESH_CAP_REMOTE_STOP,
+        MESH_CAP_UI_THREAD_CONTROL,
+        MESH_CAP_UI_THREAD_COMMANDS,
+    ])
+    .await;
     // The person's typed answer to a decision of a thread on that machine.
     let typed: ClientFrame = serde_json::from_value(serde_json::json!({
         "type": "resolve_request", "reqId": "r", "clientRequestId": "older-typed", "threadId": "t",
@@ -7629,7 +7321,7 @@ async fn set_project_with_host_moves_the_thread_on_the_owning_machine() {
 #[tokio::test]
 async fn organize_on_an_older_peer_is_refused_before_sending() {
     use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
+
     use goat2_host::ws::peer::{
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP,
     };
@@ -7642,7 +7334,6 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
             let frames = self.0.clone();
             let knows_organize = self.1;
             tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
                 let mut capabilities = vec![
                     MESH_CAP_REMOTE_DISPATCH.into(),
                     MESH_CAP_REMOTE_SEND_MODE.into(),
@@ -7651,21 +7342,7 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
                 if knows_organize {
                     capabilities.push(goat2_host::ws::peer::MESH_CAP_REMOTE_ORGANIZE.into());
                 }
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities,
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
+                let mut ws = accept_peer(server, "peer-b", "peer-b", "test", capabilities).await;
                 while let Some(Ok(message)) = ws.next().await {
                     if let Message::Text(frame) = message {
                         frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -7685,12 +7362,7 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
                     }
                 }
             });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
+            Ok(scripted_stream(client, "peer-b"))
         }
     }
     let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -7829,7 +7501,7 @@ async fn organize_with_host_never_archives_a_side_chat_above_the_caller() {
 #[tokio::test]
 async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_wire() {
     use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
+
     use goat2_host::ws::peer::{
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP,
     };
@@ -7959,26 +7631,18 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
             let (client, server) = tokio::io::duplex(1 << 16);
             let captured = self.0.clone();
             tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_REMOTE_SEND_MODE.into(),
-                            MESH_CAP_REMOTE_STOP.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
+                let mut ws = accept_peer(
+                    server,
+                    "peer-b",
+                    "peer-b",
+                    "test",
+                    vec![
+                        MESH_CAP_REMOTE_DISPATCH.into(),
+                        MESH_CAP_REMOTE_SEND_MODE.into(),
+                        MESH_CAP_REMOTE_STOP.into(),
+                    ],
+                )
+                .await;
                 while let Some(Ok(Message::Text(text))) = ws.next().await {
                     if let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
                         && frame["body"]["op"] == "send_thread"
@@ -8002,12 +7666,7 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
                     }
                 }
             });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
+            Ok(scripted_stream(client, "peer-b"))
         }
     }
 

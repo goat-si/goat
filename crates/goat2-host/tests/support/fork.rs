@@ -1,8 +1,11 @@
 //! Source history and assertions shared by the WS and MCP fork tests.
+#[path = "thread_created.rs"]
+mod thread_created;
+
 use goat2_contracts::{
-    EngineConfig, EngineDriver, EngineRef, EngineTurnRef, FollowUpMode, LogEvent,
-    NativeRefStrength, ProviderCapabilities, RunAccepted, RunFinished, RunId, RunOutcome,
-    RunStarted, ThreadCard, ThreadCreated, ThreadId, ThreadKind, TurnItemBody,
+    EngineConfig, EngineDriver, EngineRef, EngineTurnRef, LogEvent, NativeRefStrength,
+    ProviderCapabilities, RunAccepted, RunFinished, RunId, RunOutcome, RunStarted, ThreadCard,
+    ThreadCreated, ThreadId, TurnItemBody,
 };
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
@@ -88,23 +91,8 @@ pub(super) fn source_thread() -> ThreadCreated {
 
 pub(super) fn user_thread(title: &str, engine: EngineConfig) -> ThreadCreated {
     ThreadCreated {
-        capability_ceiling: None,
-        kind: ThreadKind::User,
-        title: title.into(),
-        project_id: None,
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
         engine,
-        follow_up_mode: FollowUpMode::Steer,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..thread_created::thread_created(title)
     }
 }
 

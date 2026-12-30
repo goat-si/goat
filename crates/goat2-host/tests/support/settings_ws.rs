@@ -2,15 +2,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_host::config::{EngineChoice, HostConfig};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use serde_json::Value;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
+
+#[path = "fake_config.rs"]
+mod fake_config;
+pub use fake_config::fake_config;
 
 pub type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-pub async fn next_frame(ws: &mut Ws) -> Value {
+pub async fn next_text(ws: &mut Ws) -> Utf8Bytes {
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(30), ws.next())
             .await
@@ -18,9 +21,13 @@ pub async fn next_frame(ws: &mut Ws) -> Value {
             .expect("open")
             .expect("ok");
         if let Message::Text(text) = msg {
-            return serde_json::from_str(&text).unwrap();
+            return text;
         }
     }
+}
+
+pub async fn next_frame(ws: &mut Ws) -> Value {
+    serde_json::from_str(&next_text(ws).await).unwrap()
 }
 
 pub async fn until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
@@ -32,27 +39,15 @@ pub async fn until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
     }
 }
 
-pub async fn send(ws: &mut Ws, frame: Value) {
-    ws.send(Message::text(frame.to_string())).await.unwrap();
+pub async fn send(ws: &mut Ws, frame: impl std::borrow::Borrow<Value>) {
+    ws.send(Message::text(frame.borrow().to_string()))
+        .await
+        .unwrap();
 }
 
 pub async fn start(dir: &std::path::Path) -> goat2_host::server::Running {
-    let cfg = HostConfig {
-        data_dir: dir.to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
     goat2_host::server::start_with_engine(
-        cfg,
+        fake_config(dir),
         Some(Arc::new(FakeEngine::new(FakeScript::default()))),
     )
     .await

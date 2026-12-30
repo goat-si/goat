@@ -1,5 +1,8 @@
 //! Host WebSocket integration tests for UI subscriptions, peer routing and paired phones.
 
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
@@ -10,8 +13,8 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    CardCursor, EngineConfig, FollowUpMode, ItemId, LogEvent, MachineRef, ThreadChanged,
-    ThreadCreated, ThreadId, ThreadKind, TurnItem,
+    CardCursor, EngineConfig, ItemId, LogEvent, MachineRef, ThreadChanged, ThreadCreated, ThreadId,
+    TurnItem,
 };
 use goat2_mesh::remote::RemoteCards;
 use serde_json::{Value, json};
@@ -332,27 +335,12 @@ impl WsHost for Fake {
 
 fn created() -> ThreadCreated {
     ThreadCreated {
-        capability_ceiling: None,
-        kind: ThreadKind::User,
-        title: "test".into(),
-        project_id: None,
-        bot_id: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
-        parent: None,
-        launched_by: None,
         engine: EngineConfig::new(
             test_selection(),
             goat2_contracts::RuntimeMode::FullAccess,
             "/tmp".into(),
         ),
-        follow_up_mode: FollowUpMode::Steer,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..thread_created::thread_created("test")
     }
 }
 
