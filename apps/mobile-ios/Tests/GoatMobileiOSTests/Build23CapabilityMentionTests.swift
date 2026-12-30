@@ -13,7 +13,8 @@ final class Build23CapabilityMentionTests: XCTestCase {
 
     // MARK: - Sent message
 
-    func testOnlyARecognizedBlockAtTheEndIsRemoved() {
+    func testOnlyARecognizedBlockAtTheEndIsRemoved() throws {
+        try requireSharedCore()
         let browser = "<context kind=\"capability\" id=\"capability_browser\">\ncapability: browser\n</context>"
         func block(_ entries: String) -> String { "<goat_context version=\"1\">\n\(entries)\n</goat_context>" }
         let marker = "[Capability: Browser; ref=capability_browser]"
