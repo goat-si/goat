@@ -1061,7 +1061,8 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.features.threads.detail.ThreadSideChatsLineTest",
     "si.goat.mobile.features.threads.detail.ThreadSideChatsScreenTest",
 )
-// Tests that make the Threads list. Its rules are only in Rust, so in a build without the library (src/uniffiStub) they fail.
+// Tests that make the Threads list or send composer references. Those rules are only in Rust, so in a build without the library
+// (src/uniffiStub) a list test fails and a reference test skips.
 // This is the only place that says which these are: without the library the unit test tasks leave them out, and
 // testPreviewDebugRustListUnitTest runs exactly these with it, so each of them runs in one of the two. A test that needs the list and is
 // missing here fails in the run without the library and says what it needs. A name that matches no test any more fails the run with it.
@@ -1076,18 +1077,31 @@ val rustListTestPatterns = listOf(
     "si.goat.mobile.Beta17GateScriptNestedSubthreadsTest",
     "si.goat.mobile.Beta17SilentWireCardsDiagTest",
     "si.goat.mobile.Beta18iOSParityBoardLiveQaNestedTest.nestedSubthreadsCrossMachineOmittedEnvFoldsDepth3AndSubtractsPinnedUnfolded",
+    "si.goat.mobile.Beta19ComposerTriggersW5ATest.bareAtShowsCapabilitiesAndCategoriesWithoutFetchingAppsAndShowsUnavailableReason",
+    "si.goat.mobile.Beta19ComposerTriggersW5ATest.sendInputAndCreateSideChatEmitContextRecordsAndGoatContextEnvelope",
+    "si.goat.mobile.Beta19NewTaskBotMenusW5BTest.w5p09_capabilityExpansionPlacesPrBeforeGoatContextAndPrunesDeletedStagedRecords",
     "si.goat.mobile.Beta19SubagentVsSubthreadTest",
     "si.goat.mobile.Beta20LiveQaWorkingTokensTest",
     "si.goat.mobile.Beta20SubagentRnParityTest",
     "si.goat.mobile.Beta21InboxDecisionsSearchUndoTest",
+    "si.goat.mobile.Beta21NewTaskScreensTest.p155_aSavedQueuedDraftKeepsItsModelAccountAndMentions",
     "si.goat.mobile.Beta21ThreadListAndDecisionsTest",
     "si.goat.mobile.Beta22LiveVoiceParityTest",
     "si.goat.mobile.Beta22ThreadListGroupsPacerTest",
     "si.goat.mobile.Beta22ThreadListStatusAndErrorsTest",
     "si.goat.mobile.Beta23ThreadsTopCollapseParityTest",
     "si.goat.mobile.Beta24ThreadListInboxTest",
+    "si.goat.mobile.Beta25NewTaskTest.ct35_pastedAppAndThreadLinksAreSentAsRecords",
+    "si.goat.mobile.Beta25ThreadDetailTest.aMentionInsertedForATitleWithBackticksOrBracketsComesBackWhole",
     "si.goat.mobile.Beta26SmallParityTest",
     "si.goat.mobile.Beta27BotRecipientSendTest",
+    "si.goat.mobile.Beta27BotTargetTest.aPickAtTheStartIsTheRecipientAndAnywhereElseAReference",
+    "si.goat.mobile.Beta27BotTargetTest.aThreadMessageThatNamesABotCarriesTheBot",
+    "si.goat.mobile.ComposerMentionTargetsTest.aLinkWithoutAComputerNeverTakesTheComputerOfAPickedThread",
+    "si.goat.mobile.ComposerMentionTargetsTest.aMessageToAnotherBotCarriesItsRecipientAndItsThreads",
+    "si.goat.mobile.ComposerMentionTargetsTest.aWindowIsSentWithItsAppAndItsId",
+    "si.goat.mobile.ComposerMentionTargetsTest.anOpenTabOfTheAgentIsOfferedAndSentWithItsAddress",
+    "si.goat.mobile.ComposerMentionTargetsTest.onlyTheLinkOfATabSendsItAndTwoTabsStayApart",
     "si.goat.mobile.LiveTF3AndroidMediaLiveFoldTest",
     "si.goat.mobile.MarkAllReadRenderTest",
     "si.goat.mobile.OfflineHostWorkingSpinnerRegressionTest",

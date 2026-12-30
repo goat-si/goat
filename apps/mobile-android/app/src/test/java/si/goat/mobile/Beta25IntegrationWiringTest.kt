@@ -198,7 +198,7 @@ class Beta25IntegrationWiringTest {
             ui.typeAtCaret(" with $key")
             assertTrue("The key is taken out: " + ui.texts(), ui.texts().none { key in it })
             ui.click(ComposerCopy.saveLabel())
-            assertTrue("A refused edit stays in the field: " + ui.texts(), saved.isEmpty() && ui.texts().any { it.startsWith("Look at this with") })
+            assertTrue("A refused edit stays in the field: " + ui.fieldText(), saved.isEmpty() && ui.fieldText().startsWith("Look at this with"))
             isRefused = false
             ui.click(ComposerCopy.saveLabel())
             val text = saved.single()
