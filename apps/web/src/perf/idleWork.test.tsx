@@ -158,7 +158,7 @@ const READERS: ReadonlyArray<readonly [string, (client: HostClient) => ReactNode
 ];
 
 describe("while a thread streams", () => {
-  it.each(READERS)("%s walks no cards", async (_name, node, walks) => {
+  it.each(READERS.map(([name, node, walks]) => ({ name, node, walks })))("$name walks no cards", async ({ node, walks }) => {
     const { client, stream, sendCard } = await streamingClient();
     const counter = countWalks(client);
     await mount(client, node(client));
