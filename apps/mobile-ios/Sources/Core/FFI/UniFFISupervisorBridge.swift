@@ -332,9 +332,13 @@ public struct NativeSupervisorHostSpec: Sendable, Equatable {
     }
 }
 
+public protocol NativeNetworkPathBridge: AnyObject, Sendable {
+    func syncSupervisorNetworkPathChanged(nowMs: UInt64)
+}
+
 /// Complete R-17D `SupervisorHandle` seam implemented by `UniFFINativeClientBridge` when
 /// `GoatClientCore` is linked and by test doubles in SwiftPM tests.
-public protocol NativeSupervisorBridgeProtocol: AnyObject, Sendable {
+public protocol NativeSupervisorBridgeProtocol: NativeNetworkPathBridge {
     func syncSupervisorCatalog(_ hosts: [NativeSupervisorHostSpec]) throws
     func configureHubFailover(_ config: NativeHubFailoverConfig) throws
     func setPreferredHub(_ preferredHubID: String?, nowMs: UInt64) throws -> NativeHubFailoverState
@@ -349,7 +353,6 @@ public protocol NativeSupervisorBridgeProtocol: AnyObject, Sendable {
     func foldMachineInterest(_ input: NativeMachineInterestInput, nowMs: UInt64) throws -> NativeFoldedMachineInterestPlan
     func foldInterestLevels(_ levels: [NativeMachineInterestLevel], hidden: Bool) throws -> NativeMachineInterestLevel
     func syncSupervisorLifecyclePhase(_ phase: NativeSupervisorLifecyclePhase, nowMs: UInt64)
-    func syncSupervisorNetworkPathChanged(nowMs: UInt64)
     func syncSupervisorBackgroundQuiesce(nowMs: UInt64)
     func syncSupervisorRevokeHost(_ environmentID: String)
 }

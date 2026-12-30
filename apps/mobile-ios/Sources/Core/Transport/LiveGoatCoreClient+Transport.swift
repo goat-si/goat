@@ -233,7 +233,13 @@ extension LiveGoatCoreClient {
         var wasRevoked = false
         let (resolvedSocket, cancelledWatchdog): (String?, DispatchWorkItem?) = lock.withLock {
             let candidate = socketID.isEmpty ? (socketIDByEnv[environmentID] ?? pendingSocketIDByEnv[environmentID]) : socketID
-            guard let candidate, !candidate.isEmpty else { connectionStatusByEnv[environmentID] = .online; return (nil, disarmForegroundReconnectWatchdogLocked()) }
+            guard let candidate, !candidate.isEmpty else { return (nil, nil) }
+            // A managed ID includes its generation. Only a previously live socket can return during transient backoff.
+            if candidate.hasPrefix("pen-\(environmentID)-") {
+                let returning = candidate == interruptedSocketIDByEnv[environmentID] && reconnectTokenByEnv[environmentID] != nil
+                guard candidate == pendingSocketIDByEnv[environmentID] || candidate == socketIDByEnv[environmentID] || returning else { return (nil, nil) }
+            }
+            interruptedSocketIDByEnv.removeValue(forKey: environmentID)
             if pendingSocketIDByEnv[environmentID] == candidate { pendingSocketIDByEnv.removeValue(forKey: environmentID) }
             let previous = socketIDByEnv[environmentID]
             socketIDByEnv[environmentID] = candidate
@@ -401,6 +407,7 @@ extension LiveGoatCoreClient {
             let pendingMatch = (pendingSocketIDByEnv[envID] == socketID)
             if pendingMatch { pendingSocketIDByEnv.removeValue(forKey: envID) }
             if activeMatch {
+                interruptedSocketIDByEnv[envID] = closeCode == 1006 && wasGoverned ? socketID : nil
                 socketIDByEnv.removeValue(forKey: envID)
                 subscribedThreadsByEnv.removeValue(forKey: envID)
                 lastDrainedSocketIDByEnv.removeValue(forKey: envID)

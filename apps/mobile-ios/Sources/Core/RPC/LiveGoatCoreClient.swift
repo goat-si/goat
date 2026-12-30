@@ -76,6 +76,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     /// The thread as its screen asked for it. How it is reached can change while the screen is open.
     var focusedThread: FocusedThreadRequest?
     let surfaceLock = NSLock()
+    var interruptedSocketIDByEnv: [String: String] = [:]
     var socketGenerationByEnv: [String: UInt64] = [:], connectionStatusByEnv: [String: MachineConnectionStatus] = [:]
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
     var inFlightRemoteProviderHydrationTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]

@@ -744,6 +744,7 @@ extension LiveGoatCoreClient {
             reconnectWorkItemByEnv.removeValue(forKey: machine.environmentID)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: machine.environmentID)
             let prev = pendingSocketIDByEnv[machine.environmentID]
+            interruptedSocketIDByEnv.removeValue(forKey: machine.environmentID)
             pendingSocketIDByEnv[machine.environmentID] = req.socketID
             connectionStatusByEnv[machine.environmentID] = .connecting
             subscribedThreadsByEnv.removeValue(forKey: machine.environmentID)

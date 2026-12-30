@@ -49,7 +49,10 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
     static let defaultForegroundWatchdogIntervalSeconds: TimeInterval = LiveFastRecovery.watchdogInterval
     static let defaultPendingDialTimeoutSeconds: TimeInterval = LiveFastRecovery.pendingDialTimeout
 
-    struct ActiveProbe { let subID: String, socketID: String, startedNs: UInt64, timeoutItem: DispatchWorkItem }
+    struct ActiveProbe {
+        let subID: String, socketID: String, deadline: DispatchTime, timeoutItem: DispatchWorkItem
+        var resetPathOnFailure: Bool
+    }
 
     private let lock = NSLock()
     private var isBackgrounded = false
@@ -181,7 +184,7 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
         }
     }
 
-    func markEnteredBackground(now: Date = Date()) -> (probes: [ActiveProbe], watchdog: DispatchWorkItem?, failover: DispatchWorkItem?) {
+    func markEnteredBackground(now: Date) -> (probes: [ActiveProbe], watchdog: DispatchWorkItem?, failover: DispatchWorkItem?) {
         lock.withLock {
             isBackgrounded = true; ignoreStaleHiddenPresence = false
             slowDialEnvs = []
@@ -212,13 +215,21 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
     }
 
     func nextProbeSubID(environmentID: String) -> String { lock.withLock { probeSequence &+= 1; return "probe-fg-\(environmentID)-\(probeSequence)" } }
-    func installProbe(environmentID: String, probe: ActiveProbe) -> ActiveProbe? {
-        lock.withLock { let prev = activeProbesByEnv[environmentID]; activeProbesByEnv[environmentID] = probe; return prev }
-    }
-    func takeProbe(environmentID: String, subID: String) -> ActiveProbe? {
+    func installProbe(environmentID: String, probe: ActiveProbe) -> Bool {
         lock.withLock {
-            guard let cur = activeProbesByEnv[environmentID], cur.subID == subID else { return nil }
-            activeProbesByEnv.removeValue(forKey: environmentID); return cur
+            if activeProbesByEnv[environmentID]?.socketID == probe.socketID {
+                if probe.resetPathOnFailure { activeProbesByEnv[environmentID]?.resetPathOnFailure = true }
+                return false
+            }
+            activeProbesByEnv.updateValue(probe, forKey: environmentID)?.timeoutItem.cancel()
+            return true
+        }
+    }
+    func takeProbe(environmentID: String, socketID: String, subID: String?, reply: Bool = false) -> ActiveProbe? {
+        lock.withLock {
+            guard let cur = activeProbesByEnv[environmentID], cur.socketID == socketID,
+                  subID == nil || subID == cur.subID, !reply || DispatchTime.now() < cur.deadline else { return nil }
+            return activeProbesByEnv.removeValue(forKey: environmentID)
         }
     }
     func cancelAllProbes() -> [ActiveProbe] { lock.withLock { let all = Array(activeProbesByEnv.values); activeProbesByEnv.removeAll(); return all } }
@@ -434,12 +445,14 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         return true
     }
 
-    public func handleSceneDidEnterBackground() {
+    public func handleSceneDidEnterBackground() { handleSceneDidEnterBackground(at: Date()) }
+
+    func handleSceneDidEnterBackground(at now: Date) {
         LiveLoopbackAssetServer.shared.suspend()
-        let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
+        let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000.0))
         let state = roamingState
         let (cancelled, pendingTimers) = lock.withLock { () -> ((probes: [LiveReconnectRoamingState.ActiveProbe], watchdog: DispatchWorkItem?, failover: DispatchWorkItem?), [DispatchWorkItem]) in
-            let res = state.markEnteredBackground()
+            let res = state.markEnteredBackground(now: now)
             let items = Array(reconnectWorkItemByEnv.values)
             reconnectWorkItemByEnv.removeAll(); reconnectTokenByEnv.removeAll()
             return (res, items)
@@ -448,7 +461,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         cancelled.failover?.cancel()
         connectionRecovery.disarmHeartbeat()
         connectionRecovery.forgetProbeClosures()
-        cancelProbeEntries(cancelled.probes)
+        cancelled.probes.forEach { $0.timeoutItem.cancel() }
         pendingTimers.forEach { $0.cancel() }
         if let sup = bridge as? any NativeSupervisorBridgeProtocol {
             sup.syncSupervisorLifecyclePhase(.background, nowMs: nowMs)
@@ -476,7 +489,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             if resume.hadPendingDirectUpgrade { self.recycleRelaySocketsForDirectRace() }
             self.retryOfflineMachinesOnReconnectQueue(reason: "foreground")
             if resume.wasBackgrounded || resume.hadPendingRoamingRecovery {
-                let reason = (resume.backgroundDuration.map { $0 < LiveReconnectRoamingState.shortBackgroundProbeThresholdSeconds } ?? true)
+                let reason = (resume.backgroundDuration.map { $0 < LiveReconnectRoamingState.shortBackgroundProbeThresholdSeconds } ?? false)
                     ? "foreground-short" : "foreground"
                 self.probeConnectedSocketsOnReconnectQueue(reason: reason)
             }
@@ -505,10 +518,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             self.cancelAllPendingDialsForFreshRace(reason: "network-changed")
             if isExpensive == false { self.recycleRelaySocketsForDirectRace() }
             self.retryOfflineMachinesOnReconnectQueue(reason: "network-changed")
-            // A socket opened over the old network can look connected and be dead. A probe that is already on its way decides sooner.
-            self.probeConnectedSocketsOnReconnectQueue(reason: "network-changed") { envID, socketID in
-                self.roamingState.isProbing(environmentID: envID, socketID: socketID)
-            }
+            self.probeConnectedSocketsOnReconnectQueue(reason: "network-changed")
             self.scheduleFailoverDeadlineTimerIfNeeded()
             self.armForegroundReconnectWatchdogIfNeeded()
         }
@@ -561,51 +571,39 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             let subID = roamingState.nextProbeSubID(environmentID: envID)
             let timeoutItem = DispatchWorkItem { [weak self] in self?.handleForegroundProbeTimeout(environmentID: envID, socketID: socketID, subID: subID) }
             let probe = LiveReconnectRoamingState.ActiveProbe(
-                subID: subID, socketID: socketID, startedNs: DispatchTime.now().uptimeNanoseconds, timeoutItem: timeoutItem
+                subID: subID, socketID: socketID, deadline: .now() + timeout, timeoutItem: timeoutItem,
+                resetPathOnFailure: reason == "foreground" || reason == Self.manualRefreshReason
             )
-            if let prev = roamingState.installProbe(environmentID: envID, probe: probe) {
-                cancelProbeEntries([prev])
-            }
-            LiveSubscriptionHub.shared.register(
-                client: self, environmentID: envID, subID: subID,
-                acceptedFrameTypes: ["host_status", "phone_hello", "cards_changed", "card_changed", "cards_caught_up", "inbox", "fleet", "fleet_delta"]
-            ) { [weak self] _, _, _, _ in self?.handleForegroundProbeSatisfied(environmentID: envID, socketID: socketID, subID: subID) }
+            guard roamingState.installProbe(environmentID: envID, probe: probe) else { continue }
+            reconnectQueue.asyncAfter(deadline: probe.deadline, execute: timeoutItem)
             do {
                 try bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(["type": "subscribe_host_status", "subId": subID]))
-                reconnectQueue.asyncAfter(deadline: .now() + timeout, execute: timeoutItem)
             } catch {
-                if let taken = roamingState.takeProbe(environmentID: envID, subID: subID) { cancelProbeEntries([taken]) }
-                else { timeoutItem.cancel(); _ = LiveSubscriptionHub.shared.unregister(subID: subID) }
-                if teardownLiveSocketForReconnect(environmentID: envID, socketID: socketID, reason: "zombie-probe-send-failed") {
-                    redialAfterDeadSocket(reason: "zombie-probe-send-failed")
-                }
+                handleForegroundProbeTimeout(environmentID: envID, socketID: socketID, subID: subID, sendFailed: true)
             }
         }
     }
 
-    private func handleForegroundProbeSatisfied(environmentID: String, socketID: String, subID: String) {
-        guard let taken = roamingState.takeProbe(environmentID: environmentID, subID: subID) else { return }
-        taken.timeoutItem.cancel()
-        _ = LiveSubscriptionHub.shared.unregister(subID: subID)
+    func handleProbeHostStatus(environmentID: String, socketID: String, subID: String?) {
+        guard let probe = roamingState.takeProbe(environmentID: environmentID, socketID: socketID, subID: subID, reply: true) else { return }
+        probe.timeoutItem.cancel()
         signalRecoveryProgress()
         guard lock.withLock({ socketIDByEnv[environmentID] == socketID }) else { return }
-        try? bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(["type": "unsubscribe", "subId": subID]))
+        try? bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(["type": "unsubscribe", "subId": probe.subID]))
     }
 
-    private func handleForegroundProbeTimeout(environmentID: String, socketID: String, subID: String) {
-        guard let taken = roamingState.takeProbe(environmentID: environmentID, subID: subID) else { return }
+    func handleForegroundProbeTimeout(environmentID: String, socketID: String, subID: String, sendFailed: Bool = false) {
+        guard let probe = roamingState.takeProbe(environmentID: environmentID, socketID: socketID, subID: subID) else { return }
         defer { signalRecoveryProgress() }
-        taken.timeoutItem.cancel()
-        _ = LiveSubscriptionHub.shared.unregister(subID: subID)
-        // Any frame since the probe proves the host is there, even when its answer waits behind a long replay.
-        if connectionRecovery.heard(environmentID: environmentID, socketID: socketID, sinceNs: taken.startedNs) {
-            try? bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(["type": "unsubscribe", "subId": subID]))
-            return
-        }
+        probe.timeoutItem.cancel()
+        let reason = sendFailed ? "zombie-probe-send-failed" : "zombie-probe-timeout"
         guard !isEffectivelyBackgrounded(),
-              teardownLiveSocketForReconnect(environmentID: environmentID, socketID: socketID, reason: "zombie-probe-timeout") else { return }
-        connectionRecovery.noteProbeClosure(environmentID: environmentID)
-        redialAfterDeadSocket(reason: "zombie-probe-timeout")
+              teardownLiveSocketForReconnect(environmentID: environmentID, socketID: socketID, reason: reason) else { return }
+        if probe.resetPathOnFailure {
+            (bridge as? any NativeNetworkPathBridge)?.syncSupervisorNetworkPathChanged(nowMs: UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
+        }
+        if !sendFailed { connectionRecovery.noteProbeClosure(environmentID: environmentID) }
+        redialAfterDeadSocket(reason: reason)
     }
 
     @discardableResult
@@ -624,10 +622,6 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         bridge.closeManagedSocket(socketID: socketID, reason: reason)
         performSocketClosedTeardown(environmentID: environmentID, socketID: socketID, wasActive: true, closeCode: 1006, isRevoked: false)
         return true
-    }
-
-    private func cancelProbeEntries(_ probes: [LiveReconnectRoamingState.ActiveProbe]) {
-        for p in probes { p.timeoutItem.cancel(); _ = LiveSubscriptionHub.shared.unregister(subID: p.subID) }
     }
 
     func isCurrentSocket(environmentID: String, socketID: String) -> Bool {
@@ -768,7 +762,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             if let obs = state.setBackgroundObserver(nil) { NotificationCenter.default.removeObserver(obs) }
             state.disarmWatchdog()?.cancel()
             state.disarmFailoverTimer()?.cancel()
-            cancelProbeEntries(state.cancelAllProbes())
+            state.cancelAllProbes().forEach { $0.timeoutItem.cancel() }
         }
         let (items, cancelMonitor) = lock.withLock { () -> ([DispatchWorkItem], (@Sendable () -> Void)?) in
             let pending = Array(reconnectWorkItemByEnv.values)
