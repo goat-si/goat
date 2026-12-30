@@ -119,11 +119,10 @@ extension GoatBotFullViewModel {
     }
 
     private func applyOutcome(_ outcome: GoatBotOutbox.Outcome, key: String) {
-        guard let index = rowIndexByID[key] else {
-            // The same words on the computer's page took this row's place. They may be another message, so it returns.
-            if case .failed = outcome { restoreOutboxRows() }
-            return
-        }
+        // The same words on the computer's page took this row's place. They may be another message, so it returns.
+        if rowIndexByID[key] == nil, outcome != .sending, outcome != .sent, let chatID,
+           outbox.entries(environmentID: outboxEnvironmentID, chatID: chatID).contains(where: { $0.record.clientKey == key }) { restoreOutboxRows() }
+        guard let index = rowIndexByID[key] else { return }
         switch outcome {
         case .sending: rows[index].delivery = .sending
         case .sent:
@@ -131,6 +130,7 @@ extension GoatBotFullViewModel {
             if key.hasPrefix("local-bot-") { return dropLocalRow(key) }
             guard rows[index].delivery == .sending else { return }
             rows[index].delivery = .sent
+        case .waiting: rows[index].delivery = .waitingForConnection
         case .failed(let rejection, let reason): rows[index].delivery = .failed(rejection: rejection, reason: reason)
         }
         refreshFeedRow(at: index)

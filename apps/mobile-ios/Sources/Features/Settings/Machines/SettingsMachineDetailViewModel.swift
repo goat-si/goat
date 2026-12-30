@@ -129,9 +129,9 @@ public final class SettingsMachineDetailViewModel {
         guard !loaded || Self.detailSignature(localNext) != Self.detailSignature(records) else { return }
         let wasOnline = machine?.isOnline == true
         let generation = loadGeneration
-        let priorComputerUseByID = Dictionary(uniqueKeysWithValues: records.compactMap { rec in
+        let priorComputerUseByID = Dictionary(records.compactMap { rec in
             rec.computerUse.map { (rec.id, $0) }
-        })
+        }, uniquingKeysWith: { first, _ in first })
         records = localNext.map { rec -> SettingsMachineRecord in
             var copy = rec
             if copy.isOnline, copy.computerUse == nil {

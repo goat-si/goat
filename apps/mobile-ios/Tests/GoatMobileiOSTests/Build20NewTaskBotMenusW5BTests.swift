@@ -630,7 +630,7 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
         XCTAssertNil(GoatBotPendingSendTargetBridge.shared.peek(clientKey: failedForRetry.id))
 
         // Discard clears pending bridge entry
-        await service.setError("send", GoatCoreError.rpcFailure(message: "offline"))
+        await service.setError("send", GoatCoreError.rpcFailure(message: "temporary error"))
         vm.composerText = "@셔플 버리기"
         vm.sendWithComposerTriggers()
         try await waitUntil { hasFailedLocalBotRow() }

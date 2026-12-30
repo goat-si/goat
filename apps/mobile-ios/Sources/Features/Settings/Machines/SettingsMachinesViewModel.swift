@@ -100,9 +100,9 @@ public final class SettingsMachinesViewModel {
         let changed = !catalogReady || Self.topologySignature(localNext) != Self.topologySignature(records)
         guard changed else { return }
         let previouslyOnline = Set(records.filter(\.isOnline).map(\.id))
-        let priorComputerUseByID = Dictionary(uniqueKeysWithValues: records.compactMap { rec in
+        let priorComputerUseByID = Dictionary(records.compactMap { rec in
             rec.computerUse.map { (rec.id, $0) }
-        })
+        }, uniquingKeysWith: { first, _ in first })
         let mergedLocal = localNext.map { rec -> SettingsMachineRecord in
             var copy = rec
             if copy.isOnline, copy.computerUse == nil {
