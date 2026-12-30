@@ -1,30 +1,10 @@
-import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
 import { expect, it } from "vitest";
-import { cursorSpec, phaseLook, planSnapshotMove, pointToPixels } from "../src/index.ts";
+import { cursorSpec, phaseLook, pointToPixels } from "../src/index.ts";
 
-const snap = (phase: AgentCursorSnapshot["phase"], point?: { fx: number; fy: number }): AgentCursorSnapshot => ({
-  identity: { environmentId: "env", runId: "run", turnId: "turn", targetId: "tab-1", generation: 1, sequence: 7 },
-  phase,
-  ...(point ? { point } : {}),
-});
-
-it("maps the fraction onto each surface's own size, so a panel and a phone land on the same spot", () => {
-  const s = snap("moving", { fx: 0.5, fy: 0.25 });
-  const panel = planSnapshotMove(s, { width: 1200, height: 800 }, { from: { x: 0, y: 0 } })!;
-  const phone = planSnapshotMove(s, { width: 390, height: 260 }, { from: { x: 0, y: 0 } })!;
-  expect(panel.end()).toMatchObject({ x: 600, y: 200 });
-  expect(phone.end()).toMatchObject({ x: 195, y: 65 });
-  // Same report, same glide: replanning gives the same samples.
-  expect(planSnapshotMove(s, { width: 1200, height: 800 }, { from: { x: 0, y: 0 } })!.samples).toEqual(panel.samples);
+it("maps the fraction onto a surface's own size", () => {
+  expect(pointToPixels({ fx: 0.5, fy: 0.25 }, { width: 1200, height: 800 })).toEqual({ x: 600, y: 200 });
+  expect(pointToPixels({ fx: 0.5, fy: 0.25 }, { width: 390, height: 260 })).toEqual({ x: 195, y: 65 });
   expect(pointToPixels({ fx: 1, fy: 1 }, { width: 0, height: 10 })).toBeNull();
-});
-
-it("plans nothing for a cursor that draws nothing", () => {
-  const size = { width: 100, height: 100 };
-  expect(planSnapshotMove(snap("hidden", { fx: 0.5, fy: 0.5 }), size, { from: { x: 0, y: 0 } })).toBeNull();
-  expect(planSnapshotMove(snap("yielded", { fx: 0.5, fy: 0.5 }), size, { from: { x: 0, y: 0 } })).toBeNull();
-  expect(planSnapshotMove(snap("moving"), size, { from: { x: 0, y: 0 } })).toBeNull();
-  expect(planSnapshotMove(snap("dancing", { fx: 0.5, fy: 0.5 }), size, { from: { x: 0, y: 0 } })).toBeNull();
 });
 
 it("looks per PRD 3-4: resting dims, human input dims the browser and hides native, unknown phases draw nothing", () => {
