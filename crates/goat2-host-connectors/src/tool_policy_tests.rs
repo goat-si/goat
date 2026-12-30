@@ -130,20 +130,24 @@ fn evaluate_respects_d5_before_tiers() {
     let tiers = ToolTierStore::open(dir.path()).unwrap();
     let allows = BotReadOnlyAllowStore::open(dir.path()).unwrap();
     let provenance = TurnProvenance::default();
+    let call = |peek, tool, receipt, review| {
+        ctx(
+            &tiers,
+            &allows,
+            peek,
+            tool,
+            None,
+            receipt,
+            review,
+            &provenance,
+        )
+    };
+
     let hard = D5Peek::HardBlock {
         code: "permanent_email_deletion_forbidden",
         message: "no".into(),
     };
-    let decision = evaluate_tool_call(&ctx(
-        &tiers,
-        &allows,
-        &hard,
-        "delete_message",
-        None,
-        false,
-        None,
-        &provenance,
-    ));
+    let decision = evaluate_tool_call(&call(&hard, "delete_message", false, None));
     assert!(matches!(
         decision,
         ToolCallDecision::HardBlock {
@@ -155,16 +159,7 @@ fn evaluate_respects_d5_before_tiers() {
         class: ExternalSendClassification::HighRiskOneShot,
         has_valid_receipt: false,
     };
-    let decision = evaluate_tool_call(&ctx(
-        &tiers,
-        &allows,
-        &high,
-        "charge_payment",
-        None,
-        false,
-        None,
-        &provenance,
-    ));
+    let decision = evaluate_tool_call(&call(&high, "charge_payment", false, None));
     assert!(matches!(
         decision,
         ToolCallDecision::NeedsApproval {
@@ -182,16 +177,7 @@ fn evaluate_respects_d5_before_tiers() {
         )
         .unwrap();
     let open = D5Peek::Unconstrained;
-    let decision = evaluate_tool_call(&ctx(
-        &tiers,
-        &allows,
-        &open,
-        "list_pages",
-        None,
-        false,
-        None,
-        &provenance,
-    ));
+    let decision = evaluate_tool_call(&call(&open, "list_pages", false, None));
     assert!(matches!(
         decision,
         ToolCallDecision::Deny {
@@ -209,16 +195,7 @@ fn evaluate_respects_d5_before_tiers() {
             3,
         )
         .unwrap();
-    let decision = evaluate_tool_call(&ctx(
-        &tiers,
-        &allows,
-        &open,
-        "list_pages",
-        None,
-        false,
-        None,
-        &provenance,
-    ));
+    let decision = evaluate_tool_call(&call(&open, "list_pages", false, None));
     assert_eq!(decision, ToolCallDecision::Allow);
     tiers
         .set_tier(
@@ -230,32 +207,14 @@ fn evaluate_respects_d5_before_tiers() {
             4,
         )
         .unwrap();
-    let decision = evaluate_tool_call(&ctx(
-        &tiers,
-        &allows,
-        &open,
-        "create_page",
-        None,
-        false,
-        None,
-        &provenance,
-    ));
+    let decision = evaluate_tool_call(&call(&open, "create_page", false, None));
     assert!(matches!(
         decision,
         ToolCallDecision::NeedsApproval {
             reason: "needs_approval"
         }
     ));
-    let decision = evaluate_tool_call(&ctx(
-        &tiers,
-        &allows,
-        &open,
-        "create_page",
-        None,
-        true,
-        None,
-        &provenance,
-    ));
+    let decision = evaluate_tool_call(&call(&open, "create_page", true, None));
     assert_eq!(decision, ToolCallDecision::AllowWithReceipt);
     let block = AutoReviewOutcome::Block {
         reason: "no".into(),
@@ -270,16 +229,7 @@ fn evaluate_respects_d5_before_tiers() {
             5,
         )
         .unwrap();
-    let decision = evaluate_tool_call(&ctx(
-        &tiers,
-        &allows,
-        &open,
-        "list_pages",
-        None,
-        true,
-        Some(&block),
-        &provenance,
-    ));
+    let decision = evaluate_tool_call(&call(&open, "list_pages", true, Some(&block)));
     assert!(matches!(
         decision,
         ToolCallDecision::Deny {
@@ -339,6 +289,23 @@ fn protected_actions_are_never_auto_allowed() {
     let provenance = TurnProvenance::default();
     let peek = D5Peek::Unconstrained;
     let allow = AutoReviewOutcome::Allow;
+    let block = AutoReviewOutcome::Block {
+        reason: "unsafe".to_owned(),
+    };
+
+    let reviewed = |tool, receipt, review| {
+        ctx(
+            &tiers,
+            &allows,
+            &peek,
+            tool,
+            None,
+            receipt,
+            Some(review),
+            &provenance,
+        )
+    };
+
     let cases = [
         ("delete_page", "destructive"),
         ("purge_workspace", "destructive"),
@@ -366,16 +333,7 @@ fn protected_actions_are_never_auto_allowed() {
                 1,
             )
             .unwrap();
-        let c = ctx(
-            &tiers,
-            &allows,
-            &peek,
-            tool,
-            None,
-            false,
-            Some(&allow),
-            &provenance,
-        );
+        let c = reviewed(tool, false, &allow);
         assert_eq!(
             evaluate_tool_call(&c),
             ToolCallDecision::NeedsApproval {
@@ -384,35 +342,14 @@ fn protected_actions_are_never_auto_allowed() {
             "{tool}"
         );
         // A person's receipt for exactly this call lets it go once.
-        let c = ctx(
-            &tiers,
-            &allows,
-            &peek,
-            tool,
-            None,
-            true,
-            Some(&allow),
-            &provenance,
-        );
+        let c = reviewed(tool, true, &allow);
         assert_eq!(
             evaluate_tool_call(&c),
             ToolCallDecision::AllowWithReceipt,
             "{tool}"
         );
         // A classifier block stays final.
-        let block = AutoReviewOutcome::Block {
-            reason: "unsafe".to_owned(),
-        };
-        let c = ctx(
-            &tiers,
-            &allows,
-            &peek,
-            tool,
-            None,
-            true,
-            Some(&block),
-            &provenance,
-        );
+        let c = reviewed(tool, true, &block);
         assert!(
             matches!(
                 evaluate_tool_call(&c),
@@ -435,16 +372,7 @@ fn protected_actions_are_never_auto_allowed() {
         "run_shell_command",
         "grant_access",
     ] {
-        let c = ctx(
-            &tiers,
-            &allows,
-            &peek,
-            tool,
-            None,
-            false,
-            Some(&allow),
-            &provenance,
-        );
+        let c = reviewed(tool, false, &allow);
         assert_eq!(
             evaluate_tool_call(&c),
             ToolCallDecision::NeedsApproval {
@@ -454,29 +382,11 @@ fn protected_actions_are_never_auto_allowed() {
         );
     }
     // A plain write is still auto-allowed (the check is not a blanket hold).
-    let c = ctx(
-        &tiers,
-        &allows,
-        &peek,
-        "create_page",
-        None,
-        false,
-        Some(&allow),
-        &provenance,
-    );
+    let c = reviewed("create_page", false, &allow);
     assert_eq!(evaluate_tool_call(&c), ToolCallDecision::Allow);
     // A read-only name is no plain read when its verified metadata says it destroys data, or
     // when it reads a secret: the inherited default write tier applies, and so does the hold.
-    let mut c = ctx(
-        &tiers,
-        &allows,
-        &peek,
-        "list_pages",
-        None,
-        false,
-        Some(&allow),
-        &provenance,
-    );
+    let mut c = reviewed("list_pages", false, &allow);
     assert_eq!(evaluate_tool_call(&c), ToolCallDecision::Allow);
     c.destructive_hint = Some(true);
     assert_eq!(
@@ -485,16 +395,7 @@ fn protected_actions_are_never_auto_allowed() {
             reason: "protected_action"
         }
     );
-    let c = ctx(
-        &tiers,
-        &allows,
-        &peek,
-        "get_secret",
-        None,
-        false,
-        Some(&allow),
-        &provenance,
-    );
+    let c = reviewed("get_secret", false, &allow);
     assert_eq!(
         evaluate_tool_call(&c),
         ToolCallDecision::NeedsApproval {
@@ -502,16 +403,7 @@ fn protected_actions_are_never_auto_allowed() {
         }
     );
     // The verified destructive hint makes any name protected.
-    let mut c = ctx(
-        &tiers,
-        &allows,
-        &peek,
-        "archive_page",
-        None,
-        false,
-        Some(&allow),
-        &provenance,
-    );
+    let mut c = reviewed("archive_page", false, &allow);
     assert_eq!(evaluate_tool_call(&c), ToolCallDecision::Allow);
     c.destructive_hint = Some(true);
     assert_eq!(
@@ -638,6 +530,19 @@ fn privilege_elevation_is_never_auto_allowed() {
     let provenance = TurnProvenance::default();
     let peek = D5Peek::Unconstrained;
     let allow = AutoReviewOutcome::Allow;
+    let reviewed = |tool| {
+        ctx(
+            &tiers,
+            &allows,
+            &peek,
+            tool,
+            None,
+            false,
+            Some(&allow),
+            &provenance,
+        )
+    };
+
     let held = ToolCallDecision::NeedsApproval {
         reason: "protected_action",
     };
@@ -653,16 +558,7 @@ fn privilege_elevation_is_never_auto_allowed() {
                 1,
             )
             .unwrap();
-        let c = ctx(
-            &tiers,
-            &allows,
-            &peek,
-            tool,
-            None,
-            false,
-            Some(&allow),
-            &provenance,
-        );
+        let c = reviewed(tool);
         assert_eq!(evaluate_tool_call(&c), held, "explicit {tool}");
         tiers.set_tier("slack", tool, None, None, None, 1).unwrap();
     }
@@ -670,16 +566,7 @@ fn privilege_elevation_is_never_auto_allowed() {
         .set_default_write_tier(Some(ToolApprovalTier::AutoReview))
         .unwrap();
     for tool in ["sudo", "enable_sudo", "sudoMode"] {
-        let c = ctx(
-            &tiers,
-            &allows,
-            &peek,
-            tool,
-            None,
-            false,
-            Some(&allow),
-            &provenance,
-        );
+        let c = reviewed(tool);
         assert_eq!(evaluate_tool_call(&c), held, "inherited {tool}");
     }
 }
@@ -719,16 +606,19 @@ fn credit_spend_confirmation_cannot_be_bypassed_by_auto_review_or_always_allow()
         class: ExternalSendClassification::CreditSpendConfirmation,
         has_valid_receipt: false,
     };
-    let c = ctx(
-        &tiers,
-        &allows,
-        &peek_no_receipt,
-        "spend_credits",
-        None,
-        false,
-        Some(&allow),
-        &provenance,
-    );
+    let reviewed = |receipt| {
+        ctx(
+            &tiers,
+            &allows,
+            &peek_no_receipt,
+            "spend_credits",
+            None,
+            receipt,
+            Some(&allow),
+            &provenance,
+        )
+    };
+    let c = reviewed(false);
     assert_eq!(
         evaluate_tool_call(&c),
         ToolCallDecision::NeedsApproval {
@@ -737,16 +627,7 @@ fn credit_spend_confirmation_cannot_be_bypassed_by_auto_review_or_always_allow()
     );
 
     // With a matching one-shot receipt, it is allowed via AllowWithReceipt.
-    let c_with_receipt = ctx(
-        &tiers,
-        &allows,
-        &peek_no_receipt,
-        "spend_credits",
-        None,
-        true,
-        Some(&allow),
-        &provenance,
-    );
+    let c_with_receipt = reviewed(true);
     assert_eq!(
         evaluate_tool_call(&c_with_receipt),
         ToolCallDecision::AllowWithReceipt

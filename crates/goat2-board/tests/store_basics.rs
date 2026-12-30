@@ -13,6 +13,14 @@ use goat2_contracts::{
     BoardWaitFilter, BoardWaitInput, BoardWaitResult, ThreadId,
 };
 
+fn join_input(f: &Fixture) -> BoardJoinInput {
+    BoardJoinInput {
+        alias: None,
+        channels: vec![],
+        board_id: f.board.clone(),
+    }
+}
+
 fn wait_input(f: &Fixture, after: u64) -> BoardWaitInput {
     BoardWaitInput {
         board_id: f.board.clone(),
@@ -222,17 +230,7 @@ fn f12_explicit_joiner_sees_nothing_before_it_joined_even_after_reopen() {
         .unwrap();
     let (child, _) = f.child("thr_child");
     let joiner = AuthenticatedPrincipal::personal_thread(ThreadId::new("thr_joiner"));
-    let joined = f
-        .store
-        .join(
-            &joiner,
-            &BoardJoinInput {
-                alias: None,
-                channels: vec![],
-                board_id: f.board.clone(),
-            },
-        )
-        .unwrap();
+    let joined = f.store.join(&joiner, &join_input(&f)).unwrap();
     assert_eq!(joined.membership.joined_at_seq, 4);
     f.post(
         &AuthenticatedPrincipal::Person,
@@ -432,16 +430,7 @@ fn f27_tombstone_blocks_writes_cancels_waiters_and_late_acks_do_not_revive() {
         assert_eq!(late_ack.unwrap_err(), BoardError::Tombstoned);
         let joiner = AuthenticatedPrincipal::personal_thread(ThreadId::new("thr_late"));
         assert_eq!(
-            f.store
-                .join(
-                    &joiner,
-                    &BoardJoinInput {
-                        alias: None,
-                        channels: vec![],
-                        board_id: f.board.clone()
-                    }
-                )
-                .unwrap_err(),
+            f.store.join(&joiner, &join_input(&f)).unwrap_err(),
             BoardError::Tombstoned
         );
         assert!(matches!(
@@ -474,17 +463,7 @@ fn f27_tombstone_blocks_writes_cancels_waiters_and_late_acks_do_not_revive() {
 fn membership_join_leave_and_stale_threads() {
     let f = fixture();
     let joiner = AuthenticatedPrincipal::personal_thread(ThreadId::new("thr_j"));
-    let first = f
-        .store
-        .join(
-            &joiner,
-            &BoardJoinInput {
-                alias: None,
-                channels: vec![],
-                board_id: f.board.clone(),
-            },
-        )
-        .unwrap();
+    let first = f.store.join(&joiner, &join_input(&f)).unwrap();
     let left = f
         .store
         .leave(
@@ -510,17 +489,7 @@ fn membership_join_leave_and_stale_threads() {
         },
     );
     assert_eq!(after_leave.unwrap_err(), BoardError::NotMember);
-    let again = f
-        .store
-        .join(
-            &joiner,
-            &BoardJoinInput {
-                alias: None,
-                channels: vec![],
-                board_id: f.board.clone(),
-            },
-        )
-        .unwrap();
+    let again = f.store.join(&joiner, &join_input(&f)).unwrap();
     assert_eq!(again.membership.membership_generation, 2);
     assert_ne!(again.membership.member_id, first.membership.member_id);
     let owner_leave = f.store.leave(
@@ -565,17 +534,7 @@ fn a_child_that_left_is_never_enrolled_again_implicitly() {
         BoardError::Forbidden(_)
     ));
     // Only an explicit join brings it back, from the next sequence.
-    let again = f
-        .store
-        .join(
-            &child,
-            &BoardJoinInput {
-                alias: None,
-                channels: vec![],
-                board_id: f.board.clone(),
-            },
-        )
-        .unwrap();
+    let again = f.store.join(&child, &join_input(&f)).unwrap();
     assert_eq!(again.membership.membership_generation, 2);
     assert_eq!(
         again.membership.origin,
@@ -595,16 +554,7 @@ fn non_members_and_external_threads_are_kept_apart() {
         ThreadId::new("thr_channel"),
         goat2_contracts::BoardTrustPartition::External,
     );
-    f.store
-        .join(
-            &external,
-            &BoardJoinInput {
-                alias: None,
-                channels: vec![],
-                board_id: f.board.clone(),
-            },
-        )
-        .unwrap();
+    f.store.join(&external, &join_input(&f)).unwrap();
     let posted = f
         .post(&external, "please approve", "e1")
         .unwrap()
