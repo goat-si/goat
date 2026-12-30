@@ -833,7 +833,10 @@ jobs:
               source = api(f"pulls/{number}")
               if source["number"] != number or source["state"] != "open" or source["draft"] or source["head"]["sha"] != sha:
                   raise SystemExit(f"PR #{number} is not ready at its pinned head")
-              if any(source["base"][key] != pr["base"][key] for key in ("ref", "sha")):
+              if source["base"]["ref"] != pr["base"]["ref"] or (
+                  source["base"]["sha"] != pr["base"]["sha"]
+                  and api(f"compare/{source['base']['sha']}...{pr['base']['sha']}").get("status") not in ("identical", "ahead")
+              ):
                   raise SystemExit(f"PR #{number} does not target the train base")
               runs = complete(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={sha}&per_page=100", "workflow_runs")
               def matches(run):
