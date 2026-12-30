@@ -4,26 +4,26 @@
 //! engine used by agent turns — preserving QuickJS isolation, secret redaction, workspace upload
 //! boundaries, and deterministic receipts without bypassing host permissions.
 
-use std::collections::BTreeMap;
 use std::time::Instant;
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::Response;
 use axum::routing::post;
-use goat2_contracts::{
-    ScreenCellActionKind, ScreenRunMeta, ScreenRunStatus, ThreadId, ThreadKind,
-    sanitize_screen_run_meta,
-};
+use goat2_contracts::{ThreadId, ThreadKind};
 use goat2_host_kit::http_guard::HttpGuard;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::api::WsHost;
-use crate::control::{redact_host_text, redact_host_value};
+use crate::control::fleet_http::cors_preflight_response;
+use crate::control::redact_host_text;
 use crate::core::Host;
+
+mod response;
+use response::{attach_no_store_headers, build_run_response, error_response};
 
 /// Local control route path for REPL cell execution.
 pub const REPL_RUN_PATH: &str = "/api/repl/run";
@@ -39,21 +39,6 @@ const MAX_IDENTIFIER_LEN: usize = 128;
 const REPL_SESSION_PREFIX: &str = "repl-session:";
 /// Hands-free delegation guidance returned when direct CLI REPL encounters a secret/auth wall.
 pub const REPL_SECRET_DELEGATION_HINT: &str = "Direct CLI REPL runs without secret-vault access. Delegate sign-in, password autofill, or OTP/2FA to an authenticated GOAT 2 agent run first so it can authenticate autonomously via zero-exposure handle autofill; only surface a concrete blocker to the user if the authenticated agent hits an unrecoverable policy or hardware wall.";
-
-fn is_auth_or_secret_error_code(code: &str) -> bool {
-    code.starts_with("secret_")
-        || code.starts_with("credential_")
-        || code.starts_with("password_")
-        || matches!(
-            code,
-            "no_secret_store"
-                | "auth_required"
-                | "login_required"
-                | "redaction_refused"
-                | "vault_locked"
-                | "mfa_required"
-        )
-}
 
 #[derive(Clone)]
 struct ReplControlState {
@@ -99,78 +84,23 @@ fn is_valid_identifier(raw: &str) -> bool {
 }
 
 fn bearer_authorized(headers: &HeaderMap, expected: &str) -> bool {
-    !expected.is_empty()
-        && headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .is_some_and(|presented| crate::util::token_eq(presented, expected))
-}
-
-fn attach_cors_and_headers(guard: &HttpGuard, headers: &HeaderMap, response: &mut Response) {
-    let h = response.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-    h.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    if let Some(origin) = guard.allowed_origin_header(headers) {
-        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-        h.insert(header::VARY, HeaderValue::from_static("Origin"));
-    }
-}
-
-#[allow(clippy::too_many_arguments)] // Internal JSON error builder taking HTTP context + response fields.
-fn error_response(
-    state: &ReplControlState,
-    headers: &HeaderMap,
-    status: StatusCode,
-    code: &str,
-    message: impl Into<String>,
-    session_id: Option<&str>,
-    elapsed_ms: u64,
-) -> Response {
-    let mut payload = json!({
-        "ok": false,
-        "sessionId": session_id,
-        "result": null,
-        "console": [],
-        "screenRun": null,
-        "calls": [],
-        "error": {
-            "code": code,
-            "message": message.into(),
-        },
-        "elapsedMs": elapsed_ms,
-    });
-    redact_host_value(&state.host, &mut payload);
-    let mut resp = (status, axum::Json(payload)).into_response();
-    attach_cors_and_headers(&state.http_guard, headers, &mut resp);
-    resp
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .is_some_and(|presented| goat2_host_kit::util::token_eq(presented, expected))
 }
 
 async fn preflight(State(state): State<ReplControlState>, headers: HeaderMap) -> Response {
-    if headers.contains_key(header::ORIGIN)
-        && state.http_guard.allowed_origin_header(&headers).is_none()
-    {
-        return StatusCode::FORBIDDEN.into_response();
+    let mut response = cors_preflight_response(
+        &state.http_guard,
+        &headers,
+        "POST, OPTIONS",
+        "authorization, content-type",
+    );
+    if response.status() == StatusCode::NO_CONTENT {
+        attach_no_store_headers(&mut response);
     }
-    let mut response = StatusCode::NO_CONTENT.into_response();
-    attach_cors_and_headers(&state.http_guard, &headers, &mut response);
-    let h = response.headers_mut();
-    h.insert(
-        header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("POST, OPTIONS"),
-    );
-    h.insert(
-        header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("authorization, content-type"),
-    );
-    h.insert(
-        header::ACCESS_CONTROL_MAX_AGE,
-        HeaderValue::from_static("600"),
-    );
     response
 }
 
@@ -180,30 +110,23 @@ async fn post_run(
     body: Body,
 ) -> Response {
     let started = Instant::now();
+    let bad = |st, code, msg: String| error_response(&state, &headers, st, code, msg, None, 0);
     let expected = WsHost::ui_token(&state.host);
     if !bearer_authorized(&headers, &expected) {
-        return error_response(
-            &state,
-            &headers,
+        return bad(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
-            "missing or invalid host credential",
-            None,
-            0,
+            "missing or invalid host credential".into(),
         );
     }
 
     let bytes = match axum::body::to_bytes(body, REPL_MAX_BODY_BYTES).await {
         Ok(bytes) => bytes,
         Err(_) => {
-            return error_response(
-                &state,
-                &headers,
+            return bad(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "body_too_large",
-                "REPL request body exceeds maximum size (128 KiB)",
-                None,
-                0,
+                "REPL request body exceeds maximum size (128 KiB)".into(),
             );
         }
     };
@@ -211,57 +134,39 @@ async fn post_run(
     let req: ReplRunRequest = match serde_json::from_slice(&bytes) {
         Ok(req) => req,
         Err(err) => {
-            return error_response(
-                &state,
-                &headers,
+            return bad(
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
                 format!(
                     "invalid JSON payload: {}",
                     redact_host_text(&state.host, &err.to_string())
                 ),
-                None,
-                0,
             );
         }
     };
 
     if req.code.trim().is_empty() {
-        return error_response(
-            &state,
-            &headers,
+        return bad(
             StatusCode::BAD_REQUEST,
             "invalid_argument",
-            "REPL code cannot be empty",
-            None,
-            0,
+            "REPL code cannot be empty".into(),
         );
     }
     if req.code.len() > goat2_contracts::SCREEN_SOURCE_BYTES as usize {
-        return error_response(
-            &state,
-            &headers,
+        return bad(
             StatusCode::BAD_REQUEST,
             "source_limit_exceeded",
-            "REPL source exceeds the 64 KiB limit",
-            None,
-            0,
+            "REPL source exceeds the 64 KiB limit".into(),
         );
     }
 
     if req.thread_id.is_some() && req.session_id.is_some() {
-        return error_response(
-            &state,
-            &headers,
+        return bad(
             StatusCode::BAD_REQUEST,
             "invalid_argument",
-            "pass either threadId or sessionId, not both",
-            None,
-            0,
+            "pass either threadId or sessionId, not both".into(),
         );
     }
-
-    let bad = |st, code, msg: String| error_response(&state, &headers, st, code, msg, None, 0);
     if let Some(tid) = req.thread_id.as_deref() {
         if !is_valid_identifier(tid) {
             return bad(
@@ -425,217 +330,16 @@ async fn post_run(
         .await;
     drop(cursor_run_guard);
 
-    let mut waited_ms = None;
-    let (frame, context_reset) = match outcome {
-        Ok(res) => {
-            waited_ms = Some(res.timing.waited_ms()).filter(|ms| *ms > 0);
-            (res.frame, res.context_reset)
-        }
-        Err(error) => {
-            let (status, code, message) = if !landed_calls.lock().unwrap().is_empty() {
-                (
-                    "failed",
-                    "unknown_outcome",
-                    "The screen call may have landed; inspect the target before retrying.",
-                )
-            } else {
-                match error {
-                    crate::screen::supervisor::SupervisorError::Stopped => {
-                        ("stopped", "stopped", "Screen cell stopped.")
-                    }
-                    crate::screen::supervisor::SupervisorError::EmergencyStopped => (
-                        "stopped",
-                        "computer_use_emergency_stopped",
-                        "Computer use is halted by an emergency stop; resume computer use explicitly before running screen automation.",
-                    ),
-                    crate::screen::supervisor::SupervisorError::Child(
-                        crate::screen::child::ChildError::Deadline,
-                    ) => ("deadline", "deadline", "Screen cell deadline exceeded."),
-                    crate::screen::supervisor::SupervisorError::PendingLimit => (
-                        "failed",
-                        "pending_limit",
-                        "A screen cell is already pending.",
-                    ),
-                    crate::screen::supervisor::SupervisorError::ScreenBusy => (
-                        "failed",
-                        "screen_busy",
-                        "This computer is running as many screen cells as it can; nothing ran. Try again shortly.",
-                    ),
-                    _ => (
-                        "failed",
-                        "runtime_unavailable",
-                        "The screen cell runtime is unavailable.",
-                    ),
-                }
-            };
-            (
-                json!({
-                    "status": status,
-                    "error": { "code": code, "message": message },
-                    "console": [],
-                }),
-                false,
-            )
-        }
-    };
-
-    let status = match frame["status"].as_str() {
-        Some("completed") => ScreenRunStatus::Completed,
-        Some("stopped") => ScreenRunStatus::Stopped,
-        Some("deadline") => ScreenRunStatus::Deadline,
-        Some("resource_exhausted" | "output_limit") => ScreenRunStatus::ResourceExhausted,
-        _ => ScreenRunStatus::Failed,
-    };
-    let ok = status == ScreenRunStatus::Completed;
-    let possibly_landed: Vec<u64> = landed_calls.lock().unwrap().iter().copied().collect();
-    let (action_kind, action_count, steps, raw_targets, calls) = {
-        let actions = cell_actions.lock().unwrap();
-        let kind = match actions.kind() {
-            ScreenCellActionKind::Observe if !possibly_landed.is_empty() => {
-                ScreenCellActionKind::Input
-            }
-            kind => kind,
-        };
-        (
-            kind,
-            actions.action_count,
-            actions.steps.clone(),
-            actions.targets.clone(),
-            actions.calls.clone(),
-        )
-    };
-    let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-    let error_code = if !ok {
-        let code = match status {
-            ScreenRunStatus::Stopped => {
-                if frame["error"]["code"].as_str() == Some("computer_use_emergency_stopped") {
-                    "computer_use_emergency_stopped"
-                } else {
-                    "stopped"
-                }
-            }
-            ScreenRunStatus::Deadline => "deadline",
-            ScreenRunStatus::ResourceExhausted => "resource_exhausted",
-            _ => frame["error"]["code"]
-                .as_str()
-                .unwrap_or("downstream_failure"),
-        };
-        Some(code.to_owned())
-    } else {
-        None
-    };
-    let status_str = match status {
-        ScreenRunStatus::Completed => "completed",
-        ScreenRunStatus::Stopped => "stopped",
-        ScreenRunStatus::Deadline => "deadline",
-        ScreenRunStatus::ResourceExhausted => "resource_exhausted",
-        ScreenRunStatus::Failed | ScreenRunStatus::Unknown(_) => "failed",
-    };
-    let action_str = match action_kind {
-        ScreenCellActionKind::Observe => "observe",
-        ScreenCellActionKind::Open => "open",
-        ScreenCellActionKind::Launch => "launch",
-        ScreenCellActionKind::Input => "input",
-        ScreenCellActionKind::Mixed | ScreenCellActionKind::Unknown(_) => "mixed",
-    };
-
-    let mut scrubbed_targets = crate::screen::supervisor::scrub_screen_targets(raw_targets, |s| {
-        redact_host_text(&state.host, s)
-    });
-    crate::cua::desktop_apps::enrich_screen_target_app_icons(
-        &mut scrubbed_targets,
-        state.host.files_state().assets(),
-        state.host.options().skills_home_dir.as_deref(),
-    );
-
-    let scrubbed_calls =
-        crate::screen::supervisor::scrub_screen_calls(calls, |s| redact_host_text(&state.host, s));
-
-    let screen_run_meta = sanitize_screen_run_meta(&ScreenRunMeta {
-        cell_id: Some(cell_id.clone()),
-        title: None,
-        status: Some(status_str.to_owned()),
-        action: Some(action_str.to_owned()),
-        action_count: (action_count > 0).then(|| serde_json::Number::from(action_count)),
-        duration_ms: Some(serde_json::Number::from(elapsed_ms)),
-        waited_ms: waited_ms.map(serde_json::Number::from),
-        steps: (!steps.is_empty()).then_some(steps),
-        calls: (!scrubbed_calls.is_empty()).then_some(scrubbed_calls.clone()),
-        targets: (!scrubbed_targets.is_empty()).then_some(scrubbed_targets),
-        error_code: error_code.clone(),
-        extra: BTreeMap::new(),
-    });
-
-    let host_errors_may_have_landed =
-        frame.get("hostErrorsMayHaveLanded") == Some(&Value::Bool(true));
-    let error_obj = error_code.map(|code| {
-        let mut obj = frame
-            .get("error")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let effect_started = obj
-            .get("effectStarted")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            || !possibly_landed.is_empty()
-            || host_errors_may_have_landed;
-        obj.insert("code".into(), json!(code));
-        if !obj.contains_key("message") && !frame["error"]["message"].is_null() {
-            obj.insert("message".into(), frame["error"]["message"].clone());
-        }
-        obj.insert("effectStarted".into(), json!(effect_started));
-        obj.insert("cellId".into(), json!(cell_id));
-        if is_auth_or_secret_error_code(&code) {
-            obj.insert("nextStep".into(), json!(REPL_SECRET_DELEGATION_HINT));
-        }
-        if !possibly_landed.is_empty() || host_errors_may_have_landed {
-            obj.insert("nothingSent".into(), json!(false));
-        }
-        Value::Object(obj)
-    });
-
-    let console = frame
-        .get("console")
-        .cloned()
-        .filter(Value::is_array)
-        .unwrap_or_else(|| json!([]));
-    let result_val = frame.get("value").cloned().unwrap_or(Value::Null);
-
-    let mut payload = json!({
-        "ok": ok,
-        "sessionId": session_id,
-        "result": result_val,
-        "console": console,
-        "screenRun": screen_run_meta,
-        "calls": scrubbed_calls,
-        "error": error_obj,
-        "elapsedMs": elapsed_ms,
-    });
-    if context_reset {
-        payload["contextReset"] = json!(true);
-    }
-    if !possibly_landed.is_empty() {
-        payload["possiblyLandedCallIds"] = json!(possibly_landed);
-    }
-    if let Some(journal) = frame
-        .get("journal")
-        .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
-    {
-        payload["journal"] = journal.clone();
-    }
-    if let Some(partial) = frame
-        .get("partial")
-        .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
-    {
-        payload["partial"] = partial.clone();
-    }
-
-    redact_host_value(&state.host, &mut payload);
-
-    let mut resp = (StatusCode::OK, axum::Json(payload)).into_response();
-    attach_cors_and_headers(&state.http_guard, &headers, &mut resp);
-    resp
+    build_run_response(
+        &state,
+        &headers,
+        session_id,
+        cell_id,
+        started,
+        outcome,
+        landed_calls,
+        cell_actions,
+    )
 }
 
 /// Mounts the authenticated local `POST /api/repl/run` endpoint.
@@ -648,10 +352,12 @@ pub fn router(host: Host, http_guard: HttpGuard) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderValue;
     use goat2_contracts::{
         EngineConfig, FollowUpMode, ModelSelection, ProviderInstanceId, RuntimeMode, ThreadCreated,
     };
-    use goat2_host_kit::http_guard::{HttpGuard, HttpGuardConfig};
+    use goat2_host_kit::http_guard::HttpGuardConfig;
+    use serde_json::Value;
 
     async fn spawn_test_server() -> (
         String,
@@ -742,6 +448,18 @@ mod tests {
         reqwest::Client::builder().no_proxy().build().unwrap()
     }
 
+    struct ReplClient {
+        url: String,
+        token: String,
+    }
+
+    impl ReplClient {
+        async fn run(&self, body: &Value) -> reqwest::Response {
+            let request = http_client().post(&self.url).bearer_auth(&self.token);
+            request.json(body).send().await.unwrap()
+        }
+    }
+
     #[tokio::test]
     async fn repl_route_rejects_missing_or_wrong_bearer_token() {
         let (base, _token, _host, _dir, handle) = spawn_test_server().await;
@@ -767,21 +485,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn repl_route_executes_sandboxed_cells_preserves_session_state_and_redacts_secrets() {
-        let (base, token, _host, _dir, handle) = spawn_test_server().await;
+    async fn repl_route_cors_preflight_enforces_exact_origin_allowlist() {
+        let (base, _token, _host, _dir, handle) = spawn_test_server().await;
         let client = http_client();
 
-        // 1. Cell 1 sets persistent state + uses bounded sleep().
-        let res1 = client
-            .post(format!("{base}{REPL_RUN_PATH}"))
-            .header("authorization", format!("Bearer {token}"))
-            .json(&json!({
-                "code": "screen.state.count = 41; await sleep(5); console.log('hi'); return screen.state.count;",
-                "sessionId": "demo-sess",
-            }))
+        let rejected = client
+            .request(reqwest::Method::OPTIONS, format!("{base}{REPL_RUN_PATH}"))
+            .header("origin", "https://evil.example")
             .send()
             .await
             .unwrap();
+        assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
+        assert!(
+            rejected
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none()
+        );
+
+        let allowed_origin = HttpGuardConfig::base(None, true)
+            .allowed_origins
+            .into_iter()
+            .next()
+            .expect("default allowed origin");
+        let ok = client
+            .request(reqwest::Method::OPTIONS, format!("{base}{REPL_RUN_PATH}"))
+            .header("origin", &allowed_origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::NO_CONTENT);
+        for (name, expected) in [
+            ("access-control-allow-origin", allowed_origin.as_str()),
+            ("access-control-allow-methods", "POST, OPTIONS"),
+            (
+                "access-control-allow-headers",
+                "authorization, content-type",
+            ),
+            ("access-control-max-age", "600"),
+            ("vary", "Origin"),
+            ("cache-control", "no-store"),
+            ("pragma", "no-cache"),
+            ("x-content-type-options", "nosniff"),
+        ] {
+            assert_eq!(ok.headers()[name], expected, "{name}");
+        }
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn repl_route_executes_sandboxed_cells_preserves_session_state_and_redacts_secrets() {
+        let (base, token, _host, _dir, handle) = spawn_test_server().await;
+        let client = ReplClient {
+            url: format!("{base}{REPL_RUN_PATH}"),
+            token,
+        };
+
+        let res1 = client.run(&json!({
+            // discipline-allow: test-fixed-sleep the sandbox sleep() helper is under test here
+            "code": "screen.state.count = 41; await sleep(5); console.log('hi'); return screen.state.count;",
+            "sessionId": "demo-sess",
+        })).await;
         assert_eq!(res1.status(), StatusCode::OK);
         let body1: Value = res1.json().await.unwrap();
         assert_eq!(body1["ok"], true, "{body1}");
@@ -793,16 +557,10 @@ mod tests {
 
         // 2. Cell 2 reuses the same sessionId and reads persisted state, while redacting secret patterns.
         let fake_secret = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789";
-        let res2 = client
-            .post(format!("{base}{REPL_RUN_PATH}"))
-            .header("authorization", format!("Bearer {token}"))
-            .json(&json!({
-                "code": format!("screen.state.count += 1; return {{ count: screen.state.count, leaked: '{fake_secret}' }};"),
-                "sessionId": "demo-sess",
-            }))
-            .send()
-            .await
-            .unwrap();
+        let res2 = client.run(&json!({
+            "code": format!("screen.state.count += 1; return {{ count: screen.state.count, leaked: '{fake_secret}' }};"),
+            "sessionId": "demo-sess",
+        })).await;
         assert_eq!(res2.status(), StatusCode::OK);
         let text2 = res2.text().await.unwrap();
         assert!(
@@ -815,15 +573,11 @@ mod tests {
 
         // 3. Thrown JS error returns ok: false and structured error.
         let res3 = client
-            .post(format!("{base}{REPL_RUN_PATH}"))
-            .header("authorization", format!("Bearer {token}"))
-            .json(&json!({
+            .run(&json!({
                 "code": "throw new Error('boom')",
                 "sessionId": "demo-sess",
             }))
-            .send()
-            .await
-            .unwrap();
+            .await;
         assert_eq!(res3.status(), StatusCode::OK);
         let body3: Value = res3.json().await.unwrap();
         assert_eq!(body3["ok"], false, "{body3}");
@@ -834,18 +588,11 @@ mod tests {
                 .contains("boom")
         );
 
-        // 4. Structural zero-vault enforcement refuses obfuscated/computed vault calls at host
-        // dispatch even when global `SecretRequests` is armed (both uncaught and caught).
-        let res4 = client
-            .post(format!("{base}{REPL_RUN_PATH}"))
-            .header("authorization", format!("Bearer {token}"))
-            .json(&json!({
-                "code": "const fnName = 'tab_fill_' + 'login'; await screen[fnName]({ secretRef: 'vault:demo' })",
-                "sessionId": "demo-sess",
-            }))
-            .send()
-            .await
-            .unwrap();
+        // 4. Computed vault calls are refused at host dispatch even with `SecretRequests` armed.
+        let res4 = client.run(&json!({
+            "code": "const fnName = 'tab_fill_' + 'login'; await screen[fnName]({ secretRef: 'vault:demo' })",
+            "sessionId": "demo-sess",
+        })).await;
         assert_eq!(res4.status(), StatusCode::OK);
         let body4: Value = res4.json().await.unwrap();
         assert_eq!(body4["ok"], false, "{body4}");
@@ -859,16 +606,10 @@ mod tests {
                 .contains("authenticated GOAT 2 agent run")
         );
 
-        let res4b = client
-            .post(format!("{base}{REPL_RUN_PATH}"))
-            .header("authorization", format!("Bearer {token}"))
-            .json(&json!({
-                "code": "const fnName = 'tab_fill_' + 'card'; try { await screen[fnName]({ secretRef: 'vault:card' }); return 'bypassed'; } catch (e) { return { code: e.code, effectStarted: e.effectStarted, nothingSent: e.nothingSent, nextStep: e.nextStep }; }",
-                "sessionId": "demo-sess",
-            }))
-            .send()
-            .await
-            .unwrap();
+        let res4b = client.run(&json!({
+            "code": "const fnName = 'tab_fill_' + 'card'; try { await screen[fnName]({ secretRef: 'vault:card' }); return 'bypassed'; } catch (e) { return { code: e.code, effectStarted: e.effectStarted, nothingSent: e.nothingSent, nextStep: e.nextStep }; }",
+            "sessionId": "demo-sess",
+        })).await;
         assert_eq!(res4b.status(), StatusCode::OK);
         let body4b: Value = res4b.json().await.unwrap();
         assert_eq!(body4b["ok"], true, "{body4b}");
@@ -884,15 +625,11 @@ mod tests {
 
         // 5. Benign strings mentioning vault method names must NOT be false-blocked.
         let res5 = client
-            .post(format!("{base}{REPL_RUN_PATH}"))
-            .header("authorization", format!("Bearer {token}"))
-            .json(&json!({
+            .run(&json!({
                 "code": "const doc = 'fillLogin fillCard tab_fill_secret'; return doc;",
                 "sessionId": "demo-sess",
             }))
-            .send()
-            .await
-            .unwrap();
+            .await;
         assert_eq!(res5.status(), StatusCode::OK);
         let body5: Value = res5.json().await.unwrap();
         assert_eq!(body5["ok"], true, "{body5}");
@@ -903,7 +640,10 @@ mod tests {
     #[tokio::test]
     async fn repl_route_enforces_user_thread_authorization_and_namespace_isolation() {
         let (base, token, host, dir, handle) = spawn_test_server().await;
-        let client = http_client();
+        let client = ReplClient {
+            url: format!("{base}{REPL_RUN_PATH}"),
+            token,
+        };
         let cwd = dir.path().to_string_lossy().into_owned();
 
         seed_thread(&host, "user-thread-1", ThreadKind::User, &cwd);
@@ -912,12 +652,8 @@ mod tests {
 
         // 1. Nonexistent threadId -> 404 thread_not_found.
         let missing = client
-            .post(format!("{base}{REPL_RUN_PATH}"))
-            .header("authorization", format!("Bearer {token}"))
-            .json(&json!({"code": "return 1", "threadId": "missing-thread"}))
-            .send()
-            .await
-            .unwrap();
+            .run(&json!({"code": "return 1", "threadId": "missing-thread"}))
+            .await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         let missing_body: Value = missing.json().await.unwrap();
         assert_eq!(missing_body["error"]["code"], "thread_not_found");
@@ -925,12 +661,8 @@ mod tests {
         // 2. Non-user threads (Bot, Worker) -> 403 unauthorized_thread.
         for forbidden_tid in ["bot-thread-1", "worker-thread-1"] {
             let res = client
-                .post(format!("{base}{REPL_RUN_PATH}"))
-                .header("authorization", format!("Bearer {token}"))
-                .json(&json!({"code": "return 1", "threadId": forbidden_tid}))
-                .send()
-                .await
-                .unwrap();
+                .run(&json!({"code": "return 1", "threadId": forbidden_tid}))
+                .await;
             assert_eq!(res.status(), StatusCode::FORBIDDEN, "tid={forbidden_tid}");
             let body: Value = res.json().await.unwrap();
             assert_eq!(body["error"]["code"], "unauthorized_thread");
@@ -941,13 +673,7 @@ mod tests {
             json!({"code": "return 1", "threadId": "repl-session:hijack"}),
             json!({"code": "return 1", "threadId": "user-thread-1", "sessionId": "user-thread-1"}),
         ] {
-            let res = client
-                .post(format!("{base}{REPL_RUN_PATH}"))
-                .header("authorization", format!("Bearer {token}"))
-                .json(&bad_body)
-                .send()
-                .await
-                .unwrap();
+            let res = client.run(&bad_body).await;
             assert_eq!(res.status(), StatusCode::BAD_REQUEST, "body={bad_body}");
             let body: Value = res.json().await.unwrap();
             assert_eq!(body["error"]["code"], "invalid_argument");
@@ -955,12 +681,8 @@ mod tests {
 
         // 4. Existing User thread -> 200 ok: true.
         let allowed = client
-            .post(format!("{base}{REPL_RUN_PATH}"))
-            .header("authorization", format!("Bearer {token}"))
-            .json(&json!({"code": "return 7", "threadId": "user-thread-1"}))
-            .send()
-            .await
-            .unwrap();
+            .run(&json!({"code": "return 7", "threadId": "user-thread-1"}))
+            .await;
         assert_eq!(allowed.status(), StatusCode::OK);
         let allowed_body: Value = allowed.json().await.unwrap();
         assert_eq!(allowed_body["ok"], true, "{allowed_body}");
@@ -972,7 +694,10 @@ mod tests {
     #[tokio::test]
     async fn repl_route_rejects_invalid_identifiers_and_redacts_error_responses() {
         let (base, token, _host, _dir, handle) = spawn_test_server().await;
-        let client = http_client();
+        let client = ReplClient {
+            url: format!("{base}{REPL_RUN_PATH}"),
+            token: token.clone(),
+        };
 
         for body in [
             json!({"code": "return 1", "sessionId": "../escape"}),
@@ -981,20 +706,14 @@ mod tests {
             json!({"code": "   "}),
             json!({"code": "return 1", "timeoutMs": 10}),
         ] {
-            let res = client
-                .post(format!("{base}{REPL_RUN_PATH}"))
-                .header("authorization", format!("Bearer {token}"))
-                .json(&body)
-                .send()
-                .await
-                .unwrap();
+            let res = client.run(&body).await;
             assert_eq!(res.status(), StatusCode::BAD_REQUEST, "body={body}");
         }
 
         // Error responses must also pass through `redact_host_value` (never echo secret values).
         let fake_secret = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789";
-        let malformed = client
-            .post(format!("{base}{REPL_RUN_PATH}"))
+        let malformed = http_client()
+            .post(&client.url)
             .header("authorization", format!("Bearer {token}"))
             .header("content-type", "application/json")
             .body(format!(r#"{{"{fake_secret}": 1}}"#))
@@ -1013,22 +732,21 @@ mod tests {
     #[tokio::test]
     async fn repl_route_redacts_secrets_in_json_object_keys() {
         let (base, token, _host, _dir, handle) = spawn_test_server().await;
-        let client = http_client();
+        let client = ReplClient {
+            url: format!("{base}{REPL_RUN_PATH}"),
+            token,
+        };
 
         let synth_secret = format!("{}{}{}", "sk-", "proj-", "z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4");
         let code = format!(
             "const k = '{synth_secret}'; return {{ [k]: 1, nested: {{ [k]: k }}, okKey: 'safe' }};"
         );
         let res = client
-            .post(format!("{base}{REPL_RUN_PATH}"))
-            .header("authorization", format!("Bearer {token}"))
-            .json(&json!({
+            .run(&json!({
                 "code": code,
                 "sessionId": "key-redact-sess",
             }))
-            .send()
-            .await
-            .unwrap();
+            .await;
         assert_eq!(res.status(), StatusCode::OK);
         let text = res.text().await.unwrap();
         assert!(
@@ -1044,20 +762,17 @@ mod tests {
     #[tokio::test]
     async fn repl_route_finishes_cursor_run_on_success_error_and_dropped_request() {
         let (base, token, host, _dir, handle) = spawn_test_server().await;
-        let client = http_client();
+        let client = ReplClient {
+            url: format!("{base}{REPL_RUN_PATH}"),
+            token: token.clone(),
+        };
 
         assert!(host.cursor_phases().native_overlay_enabled());
 
         // 1. Normal completion restores native_overlay_enabled to true.
-        let res_ok = client
-            .post(format!("{base}{REPL_RUN_PATH}"))
-            .header("authorization", format!("Bearer {token}"))
-            .json(&json!({
-                "code": "await screen.cursor.setEnabled(false); return await screen.cursor.state();",
-            }))
-            .send()
-            .await
-            .unwrap();
+        let res_ok = client.run(&json!({
+            "code": "await screen.cursor.setEnabled(false); return await screen.cursor.state();",
+        })).await;
         assert_eq!(res_ok.status(), StatusCode::OK);
         let body_ok: Value = res_ok.json().await.unwrap();
         assert_eq!(body_ok["ok"], true, "{body_ok}");
@@ -1069,14 +784,10 @@ mod tests {
 
         // 2. Thrown error restores native_overlay_enabled to true.
         let res_err = client
-            .post(format!("{base}{REPL_RUN_PATH}"))
-            .header("authorization", format!("Bearer {token}"))
-            .json(&json!({
+            .run(&json!({
                 "code": "await screen.cursor.setEnabled(false); throw new Error('cursor boom');",
             }))
-            .send()
-            .await
-            .unwrap();
+            .await;
         assert_eq!(res_err.status(), StatusCode::OK);
         let body_err: Value = res_err.json().await.unwrap();
         assert_eq!(body_err["ok"], false, "{body_err}");
@@ -1129,17 +840,14 @@ mod tests {
     #[tokio::test]
     async fn repl_route_blocks_during_emergency_stop_and_resumes_cleanly() {
         let (base, token, host, _dir, handle) = spawn_test_server().await;
-        let client = http_client();
+        let client = ReplClient {
+            url: format!("{base}{REPL_RUN_PATH}"),
+            token,
+        };
 
         let _ = host.emergency_stop_computer_use("Esc pressed").await;
 
-        let blocked = client
-            .post(format!("{base}{REPL_RUN_PATH}"))
-            .header("authorization", format!("Bearer {token}"))
-            .json(&json!({ "code": "return 1" }))
-            .send()
-            .await
-            .unwrap();
+        let blocked = client.run(&json!({ "code": "return 1" })).await;
         assert_eq!(blocked.status(), StatusCode::CONFLICT);
         let blocked_body: Value = blocked.json().await.unwrap();
         assert_eq!(blocked_body["ok"], false, "{blocked_body}");
@@ -1150,13 +858,7 @@ mod tests {
 
         assert!(host.resume_computer_use_emergency_stop().await);
 
-        let resumed = client
-            .post(format!("{base}{REPL_RUN_PATH}"))
-            .header("authorization", format!("Bearer {token}"))
-            .json(&json!({ "code": "return 99" }))
-            .send()
-            .await
-            .unwrap();
+        let resumed = client.run(&json!({ "code": "return 99" })).await;
         assert_eq!(resumed.status(), StatusCode::OK);
         let resumed_body: Value = resumed.json().await.unwrap();
         assert_eq!(resumed_body["ok"], true, "{resumed_body}");

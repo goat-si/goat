@@ -55,8 +55,8 @@ public struct SettingsMemorySyncPresentation: Equatable, Sendable {
         return Self(
             label: label,
             publicationLabel: publicationLabel,
-            recoverableHolds: activeDiagnostics?.recoverableHolds ?? [],
-            permanentHolds: activeDiagnostics?.permanentHolds ?? [],
+            recoverableHolds: activeDiagnostics?.recoverableHolds.uniqued() ?? [],
+            permanentHolds: activeDiagnostics?.permanentHolds.uniqued() ?? [],
             canReconcileInSettings: activeDiagnostics?.reconcile == "available"
         )
     }

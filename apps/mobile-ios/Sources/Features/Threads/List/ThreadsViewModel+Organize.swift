@@ -79,3 +79,11 @@ extension ThreadsViewModel {
         }
     }
 }
+
+extension ThreadsViewModel {
+    /// Saved on this phone.
+    var sort: ThreadListSort {
+        get { preferences.sort }
+        set { preferences.sort = newValue }
+    }
+}

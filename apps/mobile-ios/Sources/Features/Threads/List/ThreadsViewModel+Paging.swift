@@ -244,7 +244,7 @@ extension ThreadsViewModel {
         let pagerThreads = pager.threads
         let pagerPending = pager.isPending
         let machineFilter = selectedMachineID
-        let hidesBots = !appPreferences.document.resolvedShowGoatBotThreads
+        let hidesBots = hidesGoatBotThreads
         if let cached = cachedListedThreads,
            cached.pagerIsPending == pagerPending,
            cached.browsing == isBrowsing,
@@ -302,7 +302,8 @@ extension ThreadsViewModel {
             priorityHolds: priorityHolds,
             lifecycle: lifecycle,
             hidesGoatBotThreads: hidesBots,
-            knownBotSessionThreadIDs: knownBotSessionThreadIDs
+            knownBotSessionThreadIDs: knownBotSessionThreadIDs,
+            now: now()
         )
         computedLauncherRollups = projected.launcherRollups
         cachedListedThreads = ListedThreadsCacheEntry(
@@ -335,7 +336,8 @@ extension ThreadsViewModel {
         priorityHolds: [String: Bool],
         lifecycle: ThreadListLifecycleSnapshot,
         hidesGoatBotThreads: Bool = false,
-        knownBotSessionThreadIDs: Set<String> = []
+        knownBotSessionThreadIDs: Set<String> = [],
+        now: Date = Date()
     ) -> (threads: [ThreadSummary], launcherRollups: [String: ThreadLauncherCountRollup]) {
         guard !pageIsStale, !pagerFailed else { return ([], [:]) }
         func canonicalDedupKey(_ t: ThreadSummary) -> String {
@@ -482,11 +484,7 @@ extension ThreadsViewModel {
                 let allListedIndexed = listed.allSatisfy { liveIndex.liveCandidateIDs.contains($0.id) }
                 let ancestors = allListedIndexed
                     ? liveIndex.foldableAncestors(of: listed, allowedMachineID: machineFilter)
-                    : ThreadListPartition.collectFoldableAncestors(
-                        of: listed,
-                        from: liveThreads,
-                        allowedMachineID: machineFilter
-                    )
+                    : ThreadListPartition.foldableAncestors(of: listed, from: liveThreads, allowedMachineID: machineFilter)
                 for parent in ancestors
                     where seen.insert(parent.id).inserted && seenCanonical.insert(canonicalDedupKey(parent)).inserted {
                     listed.append(parent)
@@ -495,12 +493,13 @@ extension ThreadsViewModel {
                 // AND always run `lazyFoldableDescendants` for indexed roots so a single unindexed page-2 row
                 // never disables lazy 8/25 caps for the entire list!
                 let effectiveBotSessionIDs = knownBotSessionThreadIDs.union(liveIndex.botSessionThreadIDs)
-                let runningBots = ThreadGoatBotVisibility.runningBotCodingThreads(in: liveThreads, lifecycle: lifecycle, machineID: machineFilter)
-                let hiddenBotIDs = ThreadGoatBotVisibility.hiddenBotThreadIDs(
+                let (runningBots, hiddenBotIDs) = ThreadListPartition.botThreads(
                     in: liveThreads,
+                    lifecycle: lifecycle,
+                    machineID: machineFilter,
+                    hidesGoatBotThreads: hidesGoatBotThreads,
                     knownBotSessionThreadIDs: effectiveBotSessionIDs,
-                    hidesObservationThreads: hidesGoatBotThreads,
-                    foldedBotThreadIDs: Set(runningBots.map(\.id))
+                    now: now
                 )
                 let indexedRoots = listed.filter { liveIndex.liveCandidateIDs.contains($0.id) }
                 let unindexedRoots = listed.filter { !liveIndex.liveCandidateIDs.contains($0.id) }
@@ -516,16 +515,8 @@ extension ThreadsViewModel {
                     launcherRollups = lazy.rollups
                 }
                 if !unindexedRoots.isEmpty {
-                    let fallback = ThreadListPartition.collectFoldableDescendants(
-                        of: unindexedRoots,
-                        from: liveThreads,
-                        lifecycle: lifecycle
-                    )
-                        .filter {
-                            (!$0.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent($0, lifecycle: lifecycle))
-                                && !hiddenBotIDs.contains($0.id)
-                        }
-                    descendants.append(contentsOf: fallback)
+                    descendants += ThreadListPartition.foldableDescendants(of: unindexedRoots, from: liveThreads)
+                        .filter { !hiddenBotIDs.contains($0.id) }
                 }
                 for child in descendants
                     where seen.insert(child.id).inserted && seenCanonical.insert(canonicalDedupKey(child)).inserted {
@@ -612,6 +603,10 @@ extension ThreadsViewModel {
     /// RN `canPage` and `hidden` (`usePagedThreadList.ts:214-232`). A failed host page reads "Load failed · Retry"
     /// so the list never sits empty without a way back.
     public func paging(layout: ThreadListLayout) -> ThreadListPaging? {
+        // The rows are old or missing, so the last line says that and asks again.
+        if layout.hasFailed {
+            return ThreadListPaging(hidden: 0, loading: pageLoading, failed: true, canShowLess: false, offersMore: true, hasUnknownMore: true)
+        }
         guard browsing else {
             // Search pages only the host's matches (RN `usePagedThreadList.ts:244-257`).
             let failed = !pageIsStale && pager.failed
@@ -690,13 +685,14 @@ extension ThreadsViewModel {
             || paging(layout: layout)?.offersMore == true {
             return true
         }
-        let hidesBots = !appPreferences.document.resolvedShowGoatBotThreads
-        let hiddenBotIDs = ThreadGoatBotVisibility.hiddenBotThreadIDs(
+        let hiddenBotIDs = ThreadListPartition.botThreads(
             in: threads,
+            lifecycle: lifecycle,
+            machineID: selectedMachineID,
+            hidesGoatBotThreads: hidesGoatBotThreads,
             knownBotSessionThreadIDs: knownBotSessionThreadIDs,
-            hidesObservationThreads: hidesBots,
-            foldedBotThreadIDs: Set(layout.runningBotThreads.map(\.id))
-        )
+            now: now()
+        ).hiddenIDs
         return threads.contains { thread in
             !thread.isArchived
                 && thread.sideChatOfThreadID == nil

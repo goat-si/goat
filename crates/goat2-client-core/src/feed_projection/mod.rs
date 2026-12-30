@@ -30,6 +30,7 @@ mod tests_typed_items;
 mod tests_usage_limit;
 
 use crate::indexes::js_trim;
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 /// Errors raised when decoding malformed wire JSON in stateless mobile projectors.
@@ -39,6 +40,29 @@ pub enum FeedProjectionError {
     InvalidJson(String),
     #[error("missing required field: {0}")]
     MissingField(&'static str),
+}
+
+pub(crate) fn parse_json_object(json: &str) -> Result<Map<String, Value>, FeedProjectionError> {
+    match serde_json::from_str(json) {
+        Ok(Value::Object(object)) => Ok(object),
+        Ok(_) => Err(FeedProjectionError::InvalidJson(
+            "expected JSON object".into(),
+        )),
+        Err(error) => Err(FeedProjectionError::InvalidJson(error.to_string())),
+    }
+}
+
+pub(crate) fn json_string_array(obj: &Map<String, Value>, key: &str) -> Vec<String> {
+    obj.get(key)
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Returns `true` ONLY when `stream_kind` is the assistant markdown stream (`None` — wire default

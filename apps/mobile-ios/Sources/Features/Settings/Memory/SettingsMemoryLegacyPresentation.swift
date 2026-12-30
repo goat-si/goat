@@ -235,6 +235,7 @@ public enum SettingsMemoryLegacyPresentation {
     }
 
     /// SettingsMemoryRouteScreen.tsx:1948-1974 & memoryPresentation.ts:350-493
+    /// The host can name one condition both in a status field and in a warning, so each label appears once.
     public static func statusRows(for status: GoatCoreLegacyMemorySyncStatus) -> [String] {
         let coverageLabel: String = switch status.processing.indexCoverage.status {
         case "unavailable": GoatL10n.sourceText("Memory search unavailable")
@@ -324,7 +325,7 @@ public enum SettingsMemoryLegacyPresentation {
             receiveLabel,
             reportLabel,
             p.hubAdmissionFailures > 0 ? GoatL10n.sourceText("Some memory changes could not be accepted") : nil,
-        ].compactMap { $0 })
+        ].compactMap { $0 }).uniqued()
     }
 
     /// SettingsMemoryRouteScreen.tsx:135-146

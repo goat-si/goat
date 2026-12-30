@@ -77,7 +77,7 @@ stage="$scratch/stage"
 mkdir -p "$stage/bindings/$(dirname "$kotlin")" "$stage/lib"
 cp "$scratch/generated/$kotlin" "$stage/bindings/$kotlin"
 # generate-bindings.sh read the bindings out of this file, so the two always belong together.
-cp "$repo_root/target/debug/$library" "$stage/lib/$library"
+(cd "$repo_root" && cp "${CARGO_TARGET_DIR:-target}/debug/$library" "$stage/lib/$library")
 cp "$jna_jar" "$stage/jna.jar"
 unzip -q -j "$jna_jar" "com/sun/jna/$jna_os-$jna_arch/$dispatch" -d "$stage/lib" ||
   die "$jna_jar has no $dispatch for $jna_os-$jna_arch"

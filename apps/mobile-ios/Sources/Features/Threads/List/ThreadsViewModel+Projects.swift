@@ -5,15 +5,14 @@ import GoatClientCore
 
 /// The list by project.
 extension ThreadsViewModel {
-    /// Nil hides the choice, because without the core there is no rule for the projects.
-    var byProject: Bool? {
-        get { projectSectionsRule == nil ? nil : preferences.byProject }
-        set { if let newValue { preferences.byProject = newValue } }
+    var byProject: Bool {
+        get { preferences.byProject }
+        set { preferences.byProject = newValue }
     }
 
     /// Nil for the view with Priority and the Threads shelf. Search is always one flat list.
     var projectView: ThreadProjectView? {
-        guard byProject == true, !isSearchPresented || searchQuery.isEmpty else { return nil }
+        guard byProject, !isSearchPresented || searchQuery.isEmpty else { return nil }
         return ThreadProjectView(
             facts: projectFacts, fill: projectFills, closedKeys: preferences.closedProjects, limits: projectLimits,
             hasUnloadedPages: pager.scope == pagerScope && (pager.unloadedCount > 0 || pager.hasUnknownMore)
@@ -21,7 +20,7 @@ extension ThreadsViewModel {
     }
 
     func syncProjects(client: (any MainListFillClient)?) {
-        guard byProject == true, let client else { return }
+        guard byProject, let client else { return }
         let facts = client.projectSectionFacts(), fills = client.mainListGroupFills()
         if facts != projectFacts { projectFacts = facts }
         if fills != projectFills { projectFills = fills }

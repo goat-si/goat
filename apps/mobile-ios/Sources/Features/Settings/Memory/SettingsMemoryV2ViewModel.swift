@@ -194,10 +194,11 @@ public final class SettingsMemoryV2ViewModel {
         (snapshot?.files ?? []).filter { !removedPaths.contains($0.path) }
     }
 
+    /// Without "all", which is the filter for every kind.
     public var entityKinds: [String] {
         let kinds = visibleFiles.compactMap { file -> String? in
             guard SettingsMemoryV2Helpers.fileMatchesScope(file, scope: scope),
-                  file.group == .people, let kind = file.entityKind else { return nil }
+                  file.group == .people, let kind = file.entityKind, kind != "all" else { return nil }
             return kind
         }
         return Array(Set(kinds)).sorted()

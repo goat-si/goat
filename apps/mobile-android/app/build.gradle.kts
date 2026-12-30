@@ -1,5 +1,6 @@
 import groovy.json.JsonSlurper
 import java.io.File
+import java.util.Collections
 import java.util.zip.ZipFile
 
 plugins {
@@ -428,7 +429,7 @@ val agentApprovalsRequiredUniFfiExports = listOf(
     "func_project_agent_approvals_json",
     "func_project_human_approval_card_json",
 )
-// Reads that wait for their computers, and the rows of Priority (thread_reads_ffi).
+// Reads that wait for their computers (thread_reads_ffi).
 val threadReadsRequiredUniFfiExports = listOf(
     "constructor_readqueuehandle_new",
     "method_readqueuehandle_finish",
@@ -443,15 +444,22 @@ val threadReadsRequiredUniFfiExports = listOf(
     "method_readqueuehandle_routes",
     "method_readqueuehandle_save",
     "method_readqueuehandle_waiting",
-    "func_place_priority_rows",
     "func_threads_show_unread",
+)
+// The Threads list (partition_ffi, bot_visibility_ffi). Its rules are only in Rust.
+val threadListRequiredUniFfiExports = listOf(
+    "func_thread_list_v2_partition",
+    "func_bot_visibility_hidden_thread_ids",
+    "func_bot_visibility_known_session_keys",
+    "func_bot_visibility_running_coding_threads",
+    "func_bots_fold_hold_note",
 )
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
     terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports +
     replyArtifactsRequiredUniFfiExports + skillRankingRequiredUniFfiExports + workflowRequiredUniFfiExports + agentApprovalsRequiredUniFfiExports +
-    sideChatsRequiredUniFfiExports + threadReadsRequiredUniFfiExports
+    sideChatsRequiredUniFfiExports + threadReadsRequiredUniFfiExports + threadListRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 // The link rules of the supervisor and client-ping/1. Not required: bindings without them compile `src/linkHealthStub`.
 val linkHealthUniFfiExports = listOf(
@@ -519,6 +527,9 @@ val devCutoverDebugKeyPassword = readConfigValue(
     "GOAT_ANDROID_DEV_CUTOVER_KEY_PASSWORD",
 ) ?: "android"
 
+/** Whether this build compiles the bindings of the Rust library (src/uniffiDirect) and so can run what is only in Rust. */
+var hasRustLibrary = false
+
 android {
     namespace = "si.goat.mobile"
     compileSdk = 36
@@ -565,6 +576,7 @@ android {
     } else {
         hasWave2StandaloneUniFfiBindings
     }
+    hasRustLibrary = useDirectUniFfiBindings
 
     sourceSets {
         getByName("main") {
@@ -1027,8 +1039,6 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.parity6.Wave11FParity6N7404Test",
     "si.goat.mobile.ui.features.Wave2BSheetsComposeTest",
     "si.goat.mobile.ui.features.inbox.InboxCardInteractionTest",
-    "si.goat.mobile.ui.features.threads.ThreadsKeyboardSelectionTest",
-    "si.goat.mobile.wave11fmount.Wave11FMountRobolectricTest",
     "si.goat.mobile.AndroidMediaZoomAndArtifactCopyTest",
     "si.goat.mobile.features.library.memory.BotLibraryImageViewerTest",
     "si.goat.mobile.features.media.studio.MediaViewerPageGestureTest",
@@ -1040,6 +1050,58 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.features.threads.detail.ThreadActivityPillTest",
     "si.goat.mobile.features.threads.detail.ThreadSideChatsLineTest",
     "si.goat.mobile.features.threads.detail.ThreadSideChatsScreenTest",
+)
+// Tests that make the Threads list. Its rules are only in Rust, so in a build without the library (src/uniffiStub) they fail.
+// This is the only place that says which these are: without the library the unit test tasks leave them out, and
+// testPreviewDebugRustListUnitTest runs exactly these with it, so each of them runs in one of the two. A test that needs the list and is
+// missing here fails in the run without the library and says what it needs. A name that matches no test any more fails the run with it.
+// Some only open a screen with the list and do not look at it. They belong here too: the error of the missing library would reach whichever
+// test runs next. A class stands here by test where its other tests fail with the library.
+val rustListTestPatterns = listOf(
+    "si.goat.mobile.AndroidTF5AShellPushResilienceTest",
+    "si.goat.mobile.Beta10RealPhoneFixesTest",
+    "si.goat.mobile.Beta12FastSyncAndParityTest.botThreadsAreExcludedFromPriorityThreadsSettledAndRunningCodingBotWorkFoldsAbovePriority",
+    "si.goat.mobile.Beta14HundredMachineCpuRamTest",
+    "si.goat.mobile.Beta16ThreadsListPerfTest",
+    "si.goat.mobile.Beta17GateScriptNestedSubthreadsTest",
+    "si.goat.mobile.Beta17SilentWireCardsDiagTest",
+    "si.goat.mobile.Beta18iOSParityBoardLiveQaNestedTest.nestedSubthreadsCrossMachineOmittedEnvFoldsDepth3AndSubtractsPinnedUnfolded",
+    "si.goat.mobile.Beta19SubagentVsSubthreadTest",
+    "si.goat.mobile.Beta20LiveQaWorkingTokensTest",
+    "si.goat.mobile.Beta20SubagentRnParityTest",
+    "si.goat.mobile.Beta21InboxDecisionsSearchUndoTest",
+    "si.goat.mobile.Beta21ThreadListAndDecisionsTest",
+    "si.goat.mobile.Beta22LiveVoiceParityTest",
+    "si.goat.mobile.Beta22ThreadListGroupsPacerTest",
+    "si.goat.mobile.Beta22ThreadListStatusAndErrorsTest",
+    "si.goat.mobile.Beta23ThreadsTopCollapseParityTest",
+    "si.goat.mobile.Beta24ThreadListInboxTest",
+    "si.goat.mobile.Beta26SmallParityTest",
+    "si.goat.mobile.Beta27BotRecipientSendTest",
+    "si.goat.mobile.LiveTF3AndroidMediaLiveFoldTest",
+    "si.goat.mobile.MarkAllReadRenderTest",
+    "si.goat.mobile.OfflineHostWorkingSpinnerRegressionTest",
+    "si.goat.mobile.core.persistence.SavedFirstScreenTest",
+    "si.goat.mobile.core.rpc.ExternalJobsWireTest",
+    "si.goat.mobile.core.rpc.ThreadPagesTest",
+    "si.goat.mobile.core.rpc.ThreadsAwaitedTest",
+    "si.goat.mobile.core.transport.MarkAllReadPriorityTest",
+    "si.goat.mobile.features.threads.launched.JobSheetTest",
+    "si.goat.mobile.features.threads.launched.JobThreadsAndPastJobsTest",
+    "si.goat.mobile.features.threads.list.SharedProjectSectionsTest",
+    "si.goat.mobile.features.threads.list.ThreadsPriorityReadsTest",
+    "si.goat.mobile.features.threads.list.ThreadsProjectViewTest",
+    "si.goat.mobile.features.threads.list.ThreadsShelfTest",
+    "si.goat.mobile.features.threads.list.ThreadsTerminalCloseTest",
+    "si.goat.mobile.ui.HomeTabsParityTest",
+    "si.goat.mobile.ui.Wave7CCoreTabsQualityTest",
+    "si.goat.mobile.ui.features.threads.ThreadsListPinnedTopTest",
+    "si.goat.mobile.ui.features.threads.ThreadsListV2ViewModelTest",
+    "si.goat.mobile.ui.features.threads.ThreadsPerfDOptimizationTest",
+    "si.goat.mobile.ui.features.threads.ThreadsRowActionsViewModelTest",
+    "si.goat.mobile.ui.features.threads.ThreadsSearchAndFilterPersistenceTest",
+    "si.goat.mobile.ui.features.threads.ThreadsTerminalRosterAndEmptyStateTest",
+    "si.goat.mobile.ui.workspace.PerfCReactivityQuiesceTest",
 )
 val hasCliTestFilter = gradle.startParameter.taskRequests.any { req ->
     req.args.any { it == "--tests" || it.startsWith("--tests=") }
@@ -1056,6 +1118,13 @@ tasks.withType<Test>().configureEach {
     if (!hasCliTestFilter && name in isolatedComposeUnitTestVariants.map { "test${it}UnitTest" }) {
         isolatedComposeRobolectricPatterns.forEach { filter.excludeTestsMatching(it) }
     }
+    // With --tests the test runs and says that it needs the library.
+    if (!hasRustLibrary && !hasCliTestFilter) rustListTestPatterns.forEach { filter.excludeTestsMatching(it) }
+    // The JVM loads the library by a path in JAVA_TOOL_OPTIONS (build-host-test-ffi.sh), which Gradle does not see. Without this a change
+    // that is only in Rust would take the results of the last run from the build cache.
+    if (hasRustLibrary) {
+        inputs.files(fileTree(File(checkNotNull(configuredBindingsDir), "../lib"))).withPropertyName("rustLibrary").withPathSensitivity(PathSensitivity.NAME_ONLY)
+    }
 }
 afterEvaluate {
     val previewDebugUnitTest = tasks.named<Test>("testPreviewDebugUnitTest")
@@ -1067,6 +1136,40 @@ afterEvaluate {
         contactSheetTestPatterns.forEach { filter.includeTestsMatching(it) }
         forkEvery = 1
         outputs.upToDateWhen { false }
+    }
+
+    // The other half of rustListTestPatterns. One JVM per class, because the library keeps its open vaults for the whole process.
+    tasks.register<Test>("testPreviewDebugRustListUnitTest") {
+        group = "verification"
+        description = "Runs the unit tests that make the Threads list (preview debug). Needs the Rust library."
+        val base = previewDebugUnitTest.get()
+        dependsOn(base.taskDependencies.getDependencies(base).filterNot { it.name.endsWith("ComposeUnitTest") })
+        testClassesDirs = base.testClassesDirs
+        classpath = base.classpath
+        systemProperties(base.systemProperties)
+        jvmArgs(base.jvmArgs.orEmpty())
+        maxHeapSize = "2g"
+        maxParallelForks = 2
+        forkEvery = 1
+        rustListTestPatterns.forEach { filter.includeTestsMatching(it) }
+        val ran = Collections.synchronizedSet(HashSet<String>())
+        addTestListener(object : TestListener {
+            override fun beforeSuite(suite: TestDescriptor) = Unit
+            override fun afterSuite(suite: TestDescriptor, result: TestResult) = Unit
+            override fun beforeTest(test: TestDescriptor) = Unit
+            override fun afterTest(test: TestDescriptor, result: TestResult) {
+                ran += test.className.orEmpty()
+                ran += test.className + "." + test.name
+            }
+        })
+        val hasLibrary = hasRustLibrary
+        doFirst {
+            if (!hasLibrary) throw GradleException("These tests need the Rust library. Run native/goat-pen-rs/scripts/build-host-test-ffi.sh and source target/goat-pen-rs/host-jvm/gradle.env.")
+        }
+        doLast {
+            val gone = rustListTestPatterns.filterNot { it in ran }
+            if (gone.isNotEmpty()) throw GradleException("rustListTestPatterns names tests that did not run: " + gone.joinToString())
+        }
     }
 
     isolatedComposeUnitTestVariants.forEach { variant ->

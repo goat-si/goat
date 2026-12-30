@@ -142,7 +142,7 @@ impl RowProjector {
     pub fn wanted_rows(&self) -> Vec<FeedRow> {
         self.desired_order()
             .iter()
-            .map(|id| self.desired_row(id))
+            .filter_map(|id| self.desired_row(id))
             .collect()
     }
 
@@ -371,7 +371,6 @@ impl RowProjector {
                 }
             }
         }
-        // Commit.
         for (id, row) in &listed {
             let bound = row.live.is_some();
             if bound || self.listed.get(id) != Some(row) {

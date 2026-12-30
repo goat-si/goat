@@ -19,7 +19,7 @@ use super::model_descriptors::{
 };
 use super::{
     MAX_MODEL_SWITCH_ITEMS, MAX_MODEL_SWITCH_JSON_BYTES, ThreadControlError, check_json_size,
-    trim_non_empty,
+    parse_json, trim_non_empty,
 };
 
 const COMMAND_SET_MODEL_SELECTION: &str = "thread.model-selection.set";
@@ -145,11 +145,7 @@ fn parse_requested_options(
     if raw == "null" {
         return Ok(Vec::new());
     }
-    let parsed: Value =
-        serde_json::from_str(raw).map_err(|err| ThreadControlError::InvalidJson {
-            field: "requested_options_json".to_owned(),
-            reason: err.to_string(),
-        })?;
+    let parsed: Value = parse_json(raw, "requested_options_json", MAX_MODEL_SWITCH_JSON_BYTES)?;
     let Some(entries) = parsed.as_array() else {
         return Err(ThreadControlError::InvalidInput {
             field: "requested_options_json".to_owned(),

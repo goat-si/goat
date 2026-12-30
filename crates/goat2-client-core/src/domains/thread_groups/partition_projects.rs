@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::list_fill::FillGroupId;
-use super::partition_launch_fold::{effective_settled, is_thread_unread};
+use super::partition_launch_fold::is_thread_unread;
 use super::partition_models::{
     PROJECT_VIEW_LONG_LIST, PROJECT_VIEW_OPEN_AT_FIRST, PartitionFillGroupKind, PartitionFillState,
     PartitionInput, PartitionProjectFillGroup, PartitionProjectHeader, PartitionProjectMoreRow,
@@ -179,7 +179,10 @@ fn to_section_thread(
     view: &PartitionProjectViewInput,
 ) -> SectionThread {
     let mut project_id = (!thread.project_id.is_empty()).then(|| thread.project_id.clone());
-    if project_id.is_none() && !thread.project_name.is_empty() {
+    // Only a saved thread knows no more than the name of its project. A card that says where the thread works decides itself.
+    let has_place =
+        thread.has_checkout_report || thread.workspace_root.is_some() || !thread.cwd.is_empty();
+    if project_id.is_none() && !has_place && !thread.project_name.is_empty() {
         let mut matches = view.projects.iter().filter(|p| {
             let p_machine = p
                 .node_id
@@ -288,6 +291,12 @@ fn section_in_scope(
     if section.key == project_key {
         return true;
     }
+    if view.project_filter_keys.iter().any(|filter| {
+        filter.key == project_key
+            && members.contains(&(filter.machine_id.clone(), filter.project_id.clone()))
+    }) {
+        return true;
+    }
     let repo_identity = project_key.strip_prefix("repo:");
     let normalized_target_repo = normalize_repo_identity(repo_identity.unwrap_or(project_key));
     if !normalized_target_repo.is_empty() {
@@ -345,10 +354,8 @@ fn normalize_repo_identity(raw: &str) -> String {
 }
 
 pub(crate) fn matches_project_filter(thread: &PartitionThreadInput, project_key: &str) -> bool {
-    if let Some(filter_key) = thread.project_filter_key.as_deref()
-        && filter_key == project_key
-    {
-        return true;
+    if let Some(filter_key) = thread.project_filter_key.as_deref() {
+        return filter_key == project_key;
     }
     if !thread.project_id.is_empty()
         && (thread.project_id == project_key
@@ -371,6 +378,16 @@ fn build_single_block<'a>(
     let members = section_members(section, view, view.home_id.as_deref());
     let in_view = |machine_id: &str| input.machine_id.as_deref().is_none_or(|m| m == machine_id);
 
+    // A thread of a deleted coordinator or of a bot is counted under that one, and stands in its project all the same.
+    let row_groups: HashSet<(&str, &str)> = rows
+        .iter()
+        .filter_map(|row| {
+            Some((
+                row.thread.machine_id.as_str(),
+                row.thread.group_key.as_deref()?,
+            ))
+        })
+        .collect();
     let groups: Vec<&PartitionProjectFillGroup> = view
         .fill_groups
         .iter()
@@ -384,10 +401,18 @@ fn build_single_block<'a>(
                     g.project_id.clone().unwrap_or_default(),
                 )),
                 PartitionFillGroupKind::Other => section.kind != ProjectSectionKind::Project,
-                PartitionFillGroupKind::Bot | PartitionFillGroupKind::OwnerMissing => false,
+                PartitionFillGroupKind::Bot | PartitionFillGroupKind::OwnerMissing => {
+                    row_groups.contains(&(g.machine_id.as_str(), g.group_key.as_str()))
+                }
             }
         })
         .collect();
+    // A thread without a project can still belong to one by its folder, so an unread group of them leaves every number open.
+    let has_unread_other = view.fill_groups.iter().any(|g| {
+        g.kind == PartitionFillGroupKind::Other
+            && in_view(&g.machine_id)
+            && (g.state != PartitionFillState::Done || g.is_stale)
+    });
 
     let relevant_machines_complete = view
         .fill_machines
@@ -401,6 +426,7 @@ fn build_single_block<'a>(
 
     let is_complete = !view.has_unloaded_pages
         && relevant_machines_complete
+        && !has_unread_other
         && groups
             .iter()
             .all(|g| g.state == PartitionFillState::Done && !g.is_stale);
@@ -447,23 +473,38 @@ fn build_single_block<'a>(
     let can_show_less = limit > THREAD_LIST_V2_PREVIEW_COUNT as usize
         && quiet.len() > THREAD_LIST_V2_PREVIEW_COUNT as usize;
 
-    let counted_total: u64 = own.iter().fold(0u64, |acc, g| acc.saturating_add(g.total));
-    let elsewhere_overlap = elsewhere
+    // The group without a project also counts threads that stand in one by their folder, and the group of a coordinator or a
+    // bot spans projects, so only the groups of projects say how many threads there are.
+    let counted_groups: Vec<&PartitionProjectFillGroup> = own
         .iter()
-        .filter(|t| {
-            own.iter().any(|g| {
-                g.machine_id == t.machine_id
-                    && match g.kind {
-                        PartitionFillGroupKind::Other => t.project_id.is_empty(),
-                        PartitionFillGroupKind::Project => {
-                            g.project_id.as_deref() == Some(t.project_id.as_str())
-                        }
-                        _ => false,
-                    }
-            })
+        .copied()
+        .filter(|g| g.kind == PartitionFillGroupKind::Project)
+        .collect();
+    let is_counted = |t: &PartitionThreadInput| {
+        counted_groups.iter().any(|g| {
+            g.machine_id == t.machine_id
+                && match t.group_key.as_deref() {
+                    Some(key) => key == g.group_key,
+                    None => g.project_id.as_deref() == Some(t.project_id.as_str()),
+                }
         })
+    };
+    let counted_total: u64 = counted_groups
+        .iter()
+        .fold(0u64, |acc, g| acc.saturating_add(g.total));
+    let beside = busy
+        .iter()
+        .chain(quiet.iter())
+        .filter(|row| !is_counted(row.thread))
         .count() as u64;
-    let counted = counted_total.saturating_sub(elsewhere_overlap);
+    let elsewhere_overlap = elsewhere.iter().filter(|t| is_counted(t)).count() as u64;
+    let counted = if counted_groups.is_empty() {
+        0
+    } else {
+        counted_total
+            .saturating_add(beside)
+            .saturating_sub(elsewhere_overlap)
+    };
     let count_u64 = if is_complete {
         total_rows as u64
     } else {
@@ -519,9 +560,6 @@ fn build_single_block<'a>(
 
     let mut visible_rows = busy;
     visible_rows.extend(listed_quiet);
-
-    // Silence unused helper warning if effective_settled isn't directly needed here
-    let _ = effective_settled;
 
     ProjectViewBlock {
         header: PartitionProjectHeader {

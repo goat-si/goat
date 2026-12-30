@@ -270,8 +270,8 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
         }.first
         let unwrappedGroup = try XCTUnwrap(group)
         XCTAssertEqual(unwrappedGroup.parentID, parent.id)
-        XCTAssertEqual(unwrappedGroup.counts, LaunchedGroupCounts(total: 10, running: 2, needsYou: 1))
-        XCTAssertEqual(LaunchedText.summary(unwrappedGroup.counts, Locale(identifier: "en")), "10 threads · 1 needs you · 2 running")
+        XCTAssertEqual(unwrappedGroup.counts, LaunchedGroupCounts(total: 10, running: 2, needsYou: 1, unread: 1), "a child that asks and has news counts in both, as on its host")
+        XCTAssertEqual(LaunchedText.summary(unwrappedGroup.counts, Locale(identifier: "en")), "10 threads · 1 needs you · 2 running · 1 unread")
 
         // Searching lists all matches flat (never hidden inside collapsed launch groups).
         var searchInput = collapsedInput
@@ -334,7 +334,7 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
         XCTAssertEqual(layout.rows.map(\.id), [parent.id])
         let display = ThreadsListDisplayItems.build(items: layout.items, pending: [])
         XCTAssertTrue(display.contains {
-            if case .launchGroup(let group) = $0 { group.counts == LaunchedGroupCounts(total: 1_000, running: 2, needsYou: 1) } else { false }
+            if case .launchGroup(let group) = $0 { group.counts == LaunchedGroupCounts(total: 1_000, running: 2, needsYou: 1, unread: 1) } else { false }
         })
     }
 
@@ -609,11 +609,11 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
             "Archived-only childCounts.total must not fabricate an empty phantom launchGroup row"
         )
 
-        // Overlapping host running=1 + needsYou=1 on total=1 must cap synthesized dots to 1 (never 2 dots for 1 thread)
-        let overlapSummary = summarizeLaunchGroup([], hostCounts: ThreadChildCounts(running: 1, total: 1, needsYou: 1))
-        XCTAssertEqual(overlapSummary.count, 1)
-        XCTAssertEqual(overlapSummary.dots.count, 1)
-        XCTAssertEqual(overlapSummary.dots, [.attention])
+        // One thread that runs and needs the person counts once.
+        var overlap = ThreadListPartitionInput(threads: [archivedOnlyParent.copying(childCounts: ThreadChildCounts(running: 1, total: 1, needsYou: 1))])
+        overlap.now = base
+        XCTAssertEqual(ThreadListPartition.build(overlap).items.compactMap { if case .launchGroup(let group) = $0 { group.counts } else { nil } },
+                       [LaunchedGroupCounts(total: 1, running: 0, needsYou: 1)])
     }
 
     @MainActor

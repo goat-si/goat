@@ -4,6 +4,30 @@ use crate::contracts::{CoreContractError, SecretStoreError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Maximum UTF-8 byte length of a normalized `environment_id` or `display_name`.
+pub const MAX_HOST_IDENT_BYTES: usize = 128;
+
+/// Trims an optional host id. Blank reads as absent, and an id over [`MAX_HOST_IDENT_BYTES`] is refused.
+pub(crate) fn normalize_optional_host_id(
+    raw: Option<String>,
+    field: &str,
+) -> Result<Option<String>, SupervisorError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > MAX_HOST_IDENT_BYTES {
+        return Err(SupervisorError::InvalidInput {
+            field: field.into(),
+            reason: format!("exceeds {MAX_HOST_IDENT_BYTES} byte limit"),
+        });
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
 /// Hard cap on simultaneous active mobile host sockets (`mobile-socket-governor.ts`).
 pub const MAX_ACTIVE_MOBILE_SOCKETS: u32 = 2;
 /// Extra socket a resume or upgrade race may hold beside the active slot for the same host.

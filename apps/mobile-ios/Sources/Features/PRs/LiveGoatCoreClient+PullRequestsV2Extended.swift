@@ -35,13 +35,13 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
     ) -> PullRequestBaseCandidatesResult {
         if let arr = root["pullRequestBaseCandidates"] as? [String] {
             let clean = arr.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            return PullRequestBaseCandidatesResult(branches: clean, truncated: clean.count >= 100)
+            return PullRequestBaseCandidatesResult(branches: clean.uniqued(by: { $0.utf8.elementsEqual($1.utf8) }), truncated: clean.count >= 100)
         }
         let container = (root["pullRequestBaseCandidates"] as? [String: Any]) ?? root
         let arr = (container["candidates"] as? [String]) ?? (container["branches"] as? [String]) ?? []
         let clean = arr.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let truncated = (container["truncated"] as? Bool) ?? (clean.count >= 100)
-        return PullRequestBaseCandidatesResult(branches: clean, truncated: truncated)
+        return PullRequestBaseCandidatesResult(branches: clean.uniqued(by: { $0.utf8.elementsEqual($1.utf8) }), truncated: truncated)
     }
 
     static func parsePullRequestMilestoneCandidates(

@@ -12,8 +12,6 @@ use crate::stream::StreamKind;
 use std::collections::HashSet;
 
 impl RowProjector {
-    // ----- streams -----
-
     /// Start live lanes from the core's held streams of this scope (`texts` with `base_utf16`, `tool_outputs`), for a
     /// feed opened while its scope streams, or after [ProjectionError::ChangeGap] / [ProjectionError::TextMismatch].
     /// The core must hold no queued changes (drain them first and hand them to every projector), so the next batch

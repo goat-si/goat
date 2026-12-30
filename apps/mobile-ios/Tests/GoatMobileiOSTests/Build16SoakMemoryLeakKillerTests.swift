@@ -120,7 +120,7 @@ final class Build16SoakMemoryLeakKillerTests: XCTestCase {
                 projectTitle: "goat",
                 updatedAt: base.addingTimeInterval(TimeInterval(-idx * 60)),
                 lastPromptAt: base.addingTimeInterval(TimeInterval(-idx * 60)),
-                parentThreadID: isChild ? "thr-\(idx - 1)" : nil
+                launchOrigin: isChild ? ThreadLaunchOrigin(kind: "launch", threadID: "thr-\(idx - 1)", via: "thread_launch") : nil
             ))
         }
         return threads

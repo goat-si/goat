@@ -43,6 +43,7 @@ public final class SettingsProjectOverviewModel {
     public private(set) var expandedScriptIDsByMemberID: [String: Set<String>] = [:]
     public private(set) var actionsErrorByMemberID: [String: String] = [:]
 
+    private static let maxQueuedAlerts = 16
     @ObservationIgnored private var queuedAlerts: [SettingsProjectOverviewAlert] = []
     @ObservationIgnored private var lastScopeIdentity: String = ""
     @ObservationIgnored private var requestGeneration: UInt64 = 0
@@ -600,7 +601,7 @@ public final class SettingsProjectOverviewModel {
         if alert == nil {
             alert = next
         } else {
-            queuedAlerts.append(next)
+            queuedAlerts = (queuedAlerts + [next]).suffix(Self.maxQueuedAlerts)
         }
     }
 

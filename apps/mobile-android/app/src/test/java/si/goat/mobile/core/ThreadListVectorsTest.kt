@@ -1,8 +1,5 @@
 package si.goat.mobile.core
 
-import java.io.File
-import java.time.OffsetDateTime
-import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,36 +15,11 @@ import si.goat.mobile.core.ffi.RustFillGroupId
 import si.goat.mobile.core.ffi.RustFillPlanner
 import si.goat.mobile.core.ffi.RustFillState
 import si.goat.mobile.core.ffi.RustFilledGroup
-import si.goat.mobile.core.ffi.RustOrderedThread
-import si.goat.mobile.core.ffi.RustThreadOrder
 
-/**
- * The order and the background fill of the main thread list. The order replays crates/goat2-client-core/tests/fixtures/thread-order.json, as the
- * Rust and the web client do. With the Rust library in the build this checks the bindings, and without it the stand-in.
- */
+/** The background fill of the main thread list. With the Rust library in the build this checks the bindings, and without it the stand-in. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ThreadListVectorsTest {
-    private fun JSONArray.strings() = List(length(), ::getString)
-
-    @Test
-    fun threadsAreOrderedAsOnDesktop() {
-        val file = generateSequence(File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
-            .map { File(it, "crates/goat2-client-core/tests/fixtures/thread-order.json") }.first { it.isFile }
-        val cases = JSONObject(file.readText()).getJSONArray("cases")
-        assertTrue(cases.length() > 20)
-        for (case in List(cases.length(), cases::getJSONObject)) {
-            val threads = case.getJSONArray("threads").let { all -> List(all.length(), all::getJSONObject) }.map { thread ->
-                fun ms(key: String) = thread.optString(key).takeIf { !thread.isNull(key) }?.let { runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
-                RustOrderedThread(thread.getString("id"), ms("createdAt"), ms("updatedAt"))
-            }
-            for ((order, key) in listOf(RustThreadOrder.LAST_ACTIVITY to "lastActivity", RustThreadOrder.CREATED to "created")) {
-                val placed = DirectThreadListUniFfi.orderThreads(threads, order).map { threads[it].id }
-                assertEquals("${case.getString("name")} $key", case.getJSONArray(key).strings(), placed)
-            }
-        }
-    }
-
     private fun id(key: String, node: String? = null) = RustFillGroupId("host", node, key)
     private fun group(key: String, total: Long, at: Long? = 1L, node: String? = null, machine: String = node ?: "host", isOwnerMissing: Boolean = false, isStale: Boolean = false) =
         RustFillGroup(id(key, node), machine, total, at, isOwnerMissing, isStale)

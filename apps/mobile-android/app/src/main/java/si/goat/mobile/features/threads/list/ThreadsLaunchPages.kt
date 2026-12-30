@@ -5,8 +5,7 @@ import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 
 /**
- * Pure Kotlin port of RN `apps/mobile/src/features/threads/launchPages.ts` and
- * `resolveLauncherChildCounts` (`threadListV2LaunchFold.ts:401-430`) from PR #6838.
+ * What a computer holds back of the threads that a coordinator started. The shared core makes the counts from it.
  */
 data class LaunchPageSnapshot(
     val parentThreadId: String?,
@@ -177,50 +176,6 @@ fun launchPagesByRowKey(sources: List<LaunchPageSourceSnapshot>): LaunchPagesInd
         crossMachine = crossMachine,
         targets = targets,
         byCanonicalKey = byCanonicalKey,
-    )
-}
-
-data class ResolvedLauncherChildCounts(
-    val localTotal: Int,
-    val hostUnsent: Int,
-    val totalCount: Int,
-)
-
-/**
- * Computes exact launcher child totals combining loaded children, local SQLite rollup,
- * and host `launch_pages/1` or `launch_pages/2` without double-counting (`PR #6838`,
- * `threadListV2LaunchFold.ts:401-430`).
- */
-fun resolveLauncherChildCounts(
-    loadedCount: Int,
-    sqliteTotal: Int,
-    unsent: Int,
-    hostTotal: Int? = null,
-    hostCrossMachine: Boolean = false,
-    unfoldedCount: Int = 0,
-    sameMachineLoadedCount: Int = loadedCount,
-): ResolvedLauncherChildCounts {
-    val localTotal = maxOf(loadedCount.coerceAtLeast(0), sqliteTotal.coerceAtLeast(0))
-    val safeUnsent = unsent.coerceAtLeast(0)
-    val safeUnfolded = unfoldedCount.coerceAtLeast(0)
-    val hostUnsent = if (hostTotal == null) {
-        safeUnsent
-    } else {
-        val effectiveHostTotal = (hostTotal - safeUnfolded).coerceAtLeast(0)
-        if (hostCrossMachine) {
-            minOf(safeUnsent, effectiveHostTotal - localTotal).coerceAtLeast(0)
-        } else {
-            val sameMachineCached = minOf(
-                localTotal,
-                maxOf(0, sameMachineLoadedCount, effectiveHostTotal - safeUnsent),
-            )
-            minOf(safeUnsent, effectiveHostTotal - sameMachineCached).coerceAtLeast(0)
-        }
-    }
-    return ResolvedLauncherChildCounts(
-        localTotal = localTotal,
-        hostUnsent = hostUnsent,
-        totalCount = localTotal + hostUnsent,
     )
 }
 

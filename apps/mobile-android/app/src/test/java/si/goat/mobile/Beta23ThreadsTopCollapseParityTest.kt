@@ -303,6 +303,10 @@ class Beta23ThreadsTopCollapseParityTest {
             .map { it / DENSITY }
     }
 
+    /** The columns of [bitmap] that hold a pixel of another colour than [ground], in dp. */
+    private fun columnsWithout(bitmap: Bitmap, ground: Int): List<Float> =
+        (0 until bitmap.width).filter { x -> (0 until bitmap.height).any { y -> bitmap.getPixel(x, y) != ground } }.map { it / DENSITY }
+
     @Test
     fun aCoordinatorHasOneLineAndATapShowsItsThreadsInASheet() {
         val parent = thread("thr_1", "Launcher")
@@ -337,7 +341,8 @@ class Beta23ThreadsTopCollapseParityTest {
             assertEquals("Only the idle thread shows a time", listOf("1m"), texts.filter { Regex("\\d+[smh]( .*)?|\\d+:\\d+").matches(it) })
             val row = screen.boundsOf("Fix the relay")
             val drawn = screen.capture().let { Bitmap.createBitmap(it, 0, row.top.toInt(), it.width, row.height.toInt()) }
-            val face = columnsOf(drawn, colors.foreground).filter { it < 45f }
+            // The library draws a shaded face and the stand-in a flat one, so this looks for anything drawn there.
+            val face = columnsWithout(drawn, drawn.getPixel(0, 0)).filter { it < 45f }
             assertTrue("GOAT's face stands before the title, not a dot: $face", face.min() >= 20f && face.max() <= 40f && face.max() - face.min() > 12f)
         }
     }

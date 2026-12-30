@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.flowOf
 import si.goat.mobile.core.ffi.DirectThreadGroupsUniFfi
 import si.goat.mobile.core.ffi.RustGroupCounts
 import si.goat.mobile.core.ffi.RustJobStatus
-import si.goat.mobile.core.ffi.RustJobThreadPlace
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.features.threads.ThreadListItemMetadata
@@ -74,57 +73,12 @@ data class LaunchedGroup(
     val counted: List<CountedGroup> = emptyList(),
 )
 
-/**
- * Counts the threads of [thread]. The computer's own count goes first. Without one the count comes from the threads this phone holds and from
- * what the computer said it holds back. Null when there are none.
- */
-internal fun launchedGroupOf(
-    thread: ThreadSummary, children: List<ThreadSummary>, states: List<ThreadListV2LaunchChildState>, unfoldedCount: Int, input: ThreadListV2Input,
-): LaunchedGroup? {
-    val childIds = children.map { it.id }
-    input.launched.groupCounts[thread.id]?.let { return LaunchedGroup(thread, it.counts, childIds, it.groups) }
-    val unsent = maxOf(input.metadataByThreadId[thread.id]?.launchUnsentCount ?: 0, input.launchPages.unsentFor(thread) ?: 0)
-    val total = resolveLauncherChildCounts(
-        loadedCount = children.size,
-        sqliteTotal = children.size,
-        unsent = unsent,
-        hostTotal = input.launchPages.totalFor(thread) ?: thread.childrenTotal.takeIf { it > 0 },
-        hostCrossMachine = input.launchPages.crossMachineFor(thread),
-        unfoldedCount = unfoldedCount,
-        sameMachineLoadedCount = children.count { it.environmentId == thread.environmentId },
-    ).totalCount
-    if (total <= 0) return null
-    val needsYou = minOf(total, maxOf(states.count { it == ThreadListV2LaunchChildState.ATTENTION }, thread.childrenNeedsYou))
-    val running = minOf(total - needsYou, maxOf(states.count { it == ThreadListV2LaunchChildState.WORKING }, thread.childrenRunning))
-    // These computers never hold back an unread thread.
-    val unread = children.count { isThreadUnread(it, input.metadataByThreadId[it.id]) }
-    return LaunchedGroup(thread, RustGroupCounts(total.toLong(), running.toLong(), needsYou.toLong(), unread.toLong()), childIds)
-}
-
-/**
- * The rows without the threads of external jobs, which stand behind their job. Where the job has no row, as in a project, they keep theirs. What such a thread started itself, and is not of a job, gets
- * its own row, because the row it was folded under is gone.
- */
-internal fun withoutJobThreads(
-    rows: List<ThreadSummary>, childrenByParentId: Map<String, List<ThreadSummary>>, input: ThreadListV2Input,
-): List<ThreadSummary> {
-    fun hasOwnRow(thread: ThreadSummary): Boolean {
-        val job = thread.externalJob ?: return true
-        if (thread.id in input.launched.openRows || !input.showsJobsOf(job.environmentId)) return true
-        val isQuiet = childState(thread, input.metadataByThreadId[thread.id]) == ThreadListV2LaunchChildState.FINISHED
-        return input.launched.jobs.placeOf(job, isQuiet, thread.isPinned) == RustJobThreadPlace.OWN_ROW
-    }
-    fun rowsOf(thread: ThreadSummary): List<ThreadSummary> =
-        if (hasOwnRow(thread)) listOf(thread) else childrenByParentId[thread.id].orEmpty().flatMap(::rowsOf)
-    return rows.flatMap(::rowsOf)
-}
-
 /** The last line of the list. Null when no computer in view has ended jobs. */
 internal fun pastJobsRow(input: ThreadListV2Input): ThreadListV2Entry.PastJobsRow? =
     input.launched.jobs.past.filter { input.showsJobsOf(it.environmentId) }.ifEmpty { null }?.let { ThreadListV2Entry.PastJobsRow(it) }
 
 /** Jobs belong to a computer and to no project. */
-private fun ThreadListV2Input.showsJobsOf(environmentId: String): Boolean =
+internal fun ThreadListV2Input.showsJobsOf(environmentId: String): Boolean =
     selectedProjectKey == null && !isDisjointScope && (selectedMachineId == null || environmentId == selectedMachineId)
 
 /** The Priority rows with the active jobs among them, by urgency and then by time. Threads and jobs each keep their own order. */

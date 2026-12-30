@@ -68,7 +68,7 @@ public struct SettingsMemoryLegacyContentView: View {
     private var statusRowsSection: some View {
         if !model.statusRows.isEmpty {
             Section(GoatL10n.sourceText("Memory status")) {
-                ForEach(model.statusRows, id: \.self) { label in
+                ForEach(Array(model.statusRows.enumerated()), id: \.offset) { _, label in
                     SettingsMemoryInlineCopy(label)
                 }
             }

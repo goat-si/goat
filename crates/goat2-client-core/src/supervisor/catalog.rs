@@ -19,7 +19,7 @@ pub const DIRECT_HINTS_SCHEMA_VERSION: u32 = 1;
 pub const MAX_DIRECT_HINTS_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 /// Maximum UTF-8 byte length of a normalized `environment_id` or `display_name`.
-pub const MAX_HOST_IDENT_BYTES: usize = 128;
+pub use super::types::MAX_HOST_IDENT_BYTES;
 
 /// Maximum UTF-8 byte length of `server_version`.
 pub const MAX_SERVER_VERSION_BYTES: usize = 64;

@@ -50,7 +50,7 @@ struct SettingsBotModelsSection: View {
             } header: { Text(GoatL10n.sourceText("Model", locale: copyLocale)) } footer: { Text(GoatL10n.sourceText("The model GOAT Bot uses when it looks into something itself.", locale: copyLocale)) }
             Section {
                 if snapshot.fallbacks.isEmpty { Text(GoatL10n.sourceText("Ask before switching", locale: copyLocale)) }
-                ForEach(Array(snapshot.fallbacks.enumerated()), id: \.element.selection.id) { index, fallback in
+                ForEach(Array(snapshot.fallbacks.enumerated()), id: \.offset) { index, fallback in
                     // MobileBackupModelsSection.tsx:144-162: order, then provider below, marked when it is another provider.
                     let row = SettingsBotBackupRow(index: index, fallback: fallback, selected: snapshot.selected, locale: copyLocale)
                     Button { Task { await model.removeBackup(fallback.selection) } } label: {

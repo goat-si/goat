@@ -272,16 +272,15 @@ pub fn strip_citation_tags(text: &str) -> Cow<'_, str> {
                 continue;
             }
             let run = run_len(bytes, i, b'`');
-            let (para_end, last_runs) = match para_cache {
-                Some((end, ref map)) if i < end => (end, map),
-                _ => {
-                    para_cache = Some(index_paragraph_backticks(bytes, i));
-                    let (end, ref map) = *para_cache.as_ref().expect("just set");
-                    (end, map)
-                }
+            if !matches!(para_cache, Some((end, _)) if i < end) {
+                para_cache = Some(index_paragraph_backticks(bytes, i));
+            }
+            let Some((para_end, last_runs)) = para_cache.as_ref() else {
+                i += run;
+                continue;
             };
             if last_runs.get(&run).is_some_and(|&last| last > i)
-                && let Some(close) = find_backtick_close(bytes, i + run, para_end, run)
+                && let Some(close) = find_backtick_close(bytes, i + run, *para_end, run)
             {
                 i = close;
                 continue;

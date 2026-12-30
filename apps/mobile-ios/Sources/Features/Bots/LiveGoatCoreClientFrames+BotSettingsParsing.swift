@@ -296,7 +296,7 @@ extension LiveGoatCoreClientBotSettingsStore {
         return LiveHubFleetNodeRecord(
             nodeID: id, name: name, isOnline: online, isHub: isHub,
             transportSummary: transport, routesSummary: routes, lastSeenText: lastSeen,
-            classBadges: classBadges,
+            classBadges: classBadges.uniqued(),
             facts: stringArray(row["facts"]),
             missingCLIs: missingCLIs,
             childOptIn: (row["childOptIn"] as? Bool) ?? enabledFlag,

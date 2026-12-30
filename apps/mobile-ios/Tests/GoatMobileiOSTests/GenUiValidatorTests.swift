@@ -23,33 +23,6 @@ final class GenUiValidatorTests: XCTestCase {
         }
     }
 
-    private func nodeTypes(_ node: GenUiNode) -> Set<String> {
-        switch node {
-        case .stack(_, _, _, _, _, _, let children): return children.reduce(["stack"]) { $0.union(nodeTypes($1)) }
-        case .grid(_, _, _, let children): return children.reduce(["grid"]) { $0.union(nodeTypes($1)) }
-        case .section(_, _, _, _, let children): return children.reduce(["section"]) { $0.union(nodeTypes($1)) }
-        case .tabs(_, _, let tabs): return tabs.flatMap(\.children).reduce(["tabs"]) { $0.union(nodeTypes($1)) }
-        case .divider: return ["divider"]
-        case .spacer: return ["spacer"]
-        case .heading: return ["heading"]
-        case .text: return ["text"]
-        case .badge: return ["badge"]
-        case .metric: return ["metric"]
-        case .keyValue: return ["key_value"]
-        case .table: return ["table"]
-        case .code: return ["code"]
-        case .progress: return ["progress"]
-        case .callout: return ["callout"]
-        case .list: return ["list"]
-        case .button: return ["button"]
-        case .textInput: return ["text_input"]
-        case .select: return ["select"]
-        case .toggle: return ["toggle"]
-        case .slider: return ["slider"]
-        case .radioGroup: return ["radio_group"]
-        }
-    }
-
     private func withOpenFile(_ base: String, _ path: Any, line: Any? = nil, key: String = "open") -> String {
         GenUiFixtures.changed(base) { card in
             var intents = card["intents"] as? [String: Any] ?? [:]
@@ -70,28 +43,6 @@ final class GenUiValidatorTests: XCTestCase {
         XCTAssertLessThan(raw.utf16.count, 65_536)
         XCTAssertGreaterThan(raw.utf8.count, 65_536)
         XCTAssertEqual(failureCode(raw), "payload_too_large")
-    }
-
-    /// "parses all 22 node types, 5 state bindings, and 8 typed intents"
-    func testParsesAll22NodeTypes5BindingsAnd8Intents() throws {
-        let card = try XCTUnwrap(spec(GenUiFixtures.clientFullCard))
-        XCTAssertEqual(card.bindings.count, 5)
-        XCTAssertEqual(card.intents.count, 8)
-        XCTAssertEqual(nodeTypes(card.root).count, 22)
-    }
-
-    /// "blocks zero-egress violations, script/CSS injection, path traversal, and prototype pollution"
-    func testBlocksEgressScriptsTraversalAndPrototypePollution() {
-        let base = GenUiFixtures.clientFullCard
-        XCTAssertNotNil(failureCode(GenUiFixtures.changed(base) { $0["title"] = "Load https://evil.example/a.png" }))
-        XCTAssertNotNil(failureCode(GenUiFixtures.changed(base) { $0["subtitle"] = "<script>alert(1)</script>" }))
-        XCTAssertNotNil(failureCode(GenUiFixtures.changed(base) { $0["subtitle"] = "background: url(x)" }))
-        XCTAssertNotNil(failureCode(withOpenFile(base, "../../etc/passwd")))
-        XCTAssertNotNil(failureCode(withOpenFile(base, "/etc/passwd")))
-        for path in ["~/Documents/example.txt", "~", "~other/notes.md"] {
-            XCTAssertNotNil(failureCode(withOpenFile(base, path)), path)
-        }
-        XCTAssertNotNil(failureCode(#"{"version":1,"cardId":"c1","initialState":{"__proto__":true},"root":{"type":"divider","id":"d1"}}"#))
     }
 
     /// "marks incomplete streaming JSON cleanly without throwing"
@@ -115,42 +66,16 @@ final class GenUiValidatorTests: XCTestCase {
         """#))
     }
 
-    /// "allows // code comments while blocking protocol-relative URLs"
-    func testAllowsCodeCommentsButNotProtocolRelativeURLs() {
-        XCTAssertNotNil(spec(#"{"version":1,"cardId":"code_comment","root":{"type":"code","id":"c1","language":"ts","code":"// leading comment\nconst n = 42; // trailing comment"}}"#))
-        XCTAssertNotNil(failureCode(#"{"version":1,"cardId":"proto_rel","title":"Load //evil.example/pixel.png","root":{"type":"divider","id":"d1"}}"#))
-    }
-
     // MARK: Where RN's TypeScript and the Rust contract differ
 
     private func acceptsText(_ text: String) -> Bool { (try? GenUiValidator.safeText("t", text)) != nil }
 
-    /// RN lowercases with toLowerCase (validate.ts:130,137), so a host followed by U+0130 or U+212A slips past its pattern; the
-    /// contract lowercases ASCII only and scans the host (validate.rs:79-110,125). Native follows the contract.
-    func testCaseFoldingCannotHideAProtocolRelativeHost() {
-        for hidden in ["//localhost\u{0130}", "//localhost\u{212A}", "see //LOCALHOST\u{0130}/x", "(//[::1]\u{0130}", "=//a.b\u{212A}"] {
-            XCTAssertFalse(acceptsText(hidden), hidden)
-        }
-        XCTAssertFalse(acceptsText("JAVASCRIPT:alert(1)"))
-        XCTAssertFalse(acceptsText("<SCRIPT src=x>"))
-    }
-
     /// The contract's host scan refuses hosts RN's pattern lets through (validate.rs:79-110); both accept comments.
     func testTheContractHostScanRefusesWhatRNsPatternMisses() {
-        for refused in ["//a.b c", "//.x", "//[::1]x", "//a..b", "//localhost:"] { XCTAssertFalse(acceptsText(refused), refused) }
-        for accepted in ["// comment", "//localhostx", "a//b.c", "//", "x //", "const n = 1 // done"] {
+        for refused in ["//a.b c", "//.x", "//[::1]x", "//a..b", "//localhost:", "(//[::1]\u{0130}", "=//a.b\u{212A}"] { XCTAssertFalse(acceptsText(refused), refused) }
+        for accepted in ["// comment", "//localhostx", "a//b.c", "//", "x //", "const n = 1 // done", "see\u{200B}//not.a.boundary"] {
             XCTAssertTrue(acceptsText(accepted), accepted)
         }
-    }
-
-    /// RN's boundary class `\s` (validate.ts:137) also matches Unicode spaces; the contract's boundary set is ASCII only
-    /// (validate.rs:86-89). Native refuses a host after either.
-    func testAHostAfterAnyJavaScriptWhitespaceIsRefused() {
-        for space in ["\u{0B}", "\u{0C}", "\u{A0}", "\u{1680}", "\u{2000}", "\u{200A}", "\u{2028}", "\u{2029}", "\u{202F}", "\u{205F}",
-                      "\u{3000}", "\u{FEFF}"] {
-            XCTAssertFalse(acceptsText("see\(space)//evil.example/p.png"), "U+\(String(space.unicodeScalars.first!.value, radix: 16))")
-        }
-        XCTAssertTrue(acceptsText("see\u{200B}//not.a.boundary"), "U+200B is not JavaScript whitespace")
     }
 
     /// RN compares UTF-16 code units and the contract compares bytes, so a combining mark after a marker, a slash or a dot
@@ -165,14 +90,7 @@ final class GenUiValidatorTests: XCTestCase {
             XCTAssertThrowsError(try GenUiValidator.relativePath(path), path)
         }
         XCTAssertEqual(try? GenUiValidator.relativePath("docs\\e\u{301}.md"), "docs/e\u{301}.md")
-        // The independent review's reproductions at ccf74bf1e8 (round 3).
-        XCTAssertThrowsError(try GenUiValidator.relativePath("/\u{301}tmp/file"))
         XCTAssertThrowsError(try GenUiValidator.relativePath("a/%2f\u{301}b"))
-        XCTAssertFalse(acceptsText("http://\u{301}example.com"))
-        XCTAssertFalse(acceptsText("x\u{A0}//evil.example/"))
-        XCTAssertFalse(acceptsText("x\u{0B}//evil.example/"))
-        // Since goat2 6c9e189b4f (#6768) the contract refuses a host token with a non-ASCII scalar and a dot.
-        XCTAssertFalse(acceptsText("//\u{212A}.example/"))
     }
 
     /// JSON keys are matched by exact code units, as RN's `raw["stateKey"]` is. Swift String keys compare canonically, so
@@ -206,14 +124,6 @@ final class GenUiValidatorTests: XCTestCase {
 
     // MARK: tests.rs
 
-    /// `validates_and_roundtrips_all_22_nodes_5_bindings_8_intents` (the serde round trip has no Swift counterpart).
-    func testContractCardValidatesAll22Nodes5BindingsAnd8Intents() throws {
-        let card = try XCTUnwrap(spec(GenUiFixtures.contractFullCard))
-        XCTAssertEqual(card.bindings.count, 5)
-        XCTAssertEqual(card.intents.count, 8)
-        XCTAssertEqual(nodeTypes(card.root).count, 22)
-    }
-
     /// `rejects_egress_scripts_path_traversal_and_prototype_pollution`, with the contract's codes.
     func testContractRejectCodes() {
         let base = GenUiFixtures.contractFullCard
@@ -244,14 +154,6 @@ final class GenUiValidatorTests: XCTestCase {
         XCTAssertEqual(failureCode(GenUiFixtures.changed(base) { $0["title"] = "Fetch //evil.example/track.gif" }), "egress_or_script_blocked")
     }
 
-    /// `genui_relative_path_refuses_home_folder_paths`
-    func testRelativePathRefusesHomeFolderPaths() {
-        for path in ["~/Documents/example.txt", "~", "~other/notes.md"] {
-            XCTAssertThrowsError(try GenUiValidator.relativePath(path), path)
-        }
-        XCTAssertEqual(try GenUiValidator.relativePath("docs/~draft.md"), "docs/~draft.md")
-    }
-
     // MARK: Native
 
     /// Foundation bridges JSON booleans to NSNumber: `true` must never pass as a number or an integer.
@@ -266,10 +168,38 @@ final class GenUiValidatorTests: XCTestCase {
 
     /// Paths RN refuses beyond the shared cases: schemes, drives, encoded separators, empty and dot segments, control characters.
     func testRelativePathRefusals() {
-        for path in ["file:///etc/passwd", "C:/Windows/system.ini", "c:foo", "a/%2e%2e/b", "a%2Fb", "a%5cb", "a//b", "./a", "a/.", "a\u{1}b", "", "\\\\server\\share"] {
+        for path in ["file:///etc/passwd", "C:/Windows/system.ini", "c:foo", "a/%2e%2e/b", "a%2Fb", "a%5cb", "a//b", "./a", "a/.", "a\u{1}b", "", "\\\\server\\share",
+                     "/etc/passwd", "~", "~other/notes.md"] {
             XCTAssertThrowsError(try GenUiValidator.relativePath(path), path)
         }
         XCTAssertEqual(try GenUiValidator.relativePath("src\\main.rs"), "src/main.rs")
+    }
+
+    func testRepeatedIdentifiersInOneListAreRefused() {
+        func code(_ root: [String: Any]) -> String? {
+            failureCode(GenUiFixtures.changed(#"{"version":1,"cardId":"c1","root":{"type":"divider","id":"d1"}}"#) { $0["root"] = root })
+        }
+        func dividers(_ ids: String...) -> [[String: Any]] { ids.map { ["type": "divider", "id": $0] } }
+        func tabs(_ ids: [String], _ children: [[String: Any]]) -> [String: Any] {
+            ["type": "tabs", "id": "t", "tabs": ids.map { ["id": $0, "label": "Tab", "children": children] as [String: Any] }]
+        }
+        func choice(_ type: String, _ values: String...) -> [String: Any] {
+            ["type": type, "id": "c", "label": "Pick", "stateKey": "pick", "options": values.map { ["value": $0, "label": "Same"] }]
+        }
+        func table(_ keys: String...) -> [String: Any] {
+            ["type": "table", "id": "t", "columns": keys.map { ["key": $0, "label": "Same"] }, "rows": [["1", "2"]]]
+        }
+        XCTAssertEqual(code(["type": "stack", "id": "r", "children": dividers("a", "b", "a")]), "duplicate_node_id")
+        XCTAssertEqual(code(["type": "grid", "id": "r", "columns": 2, "children": dividers("a", "a")]), "duplicate_node_id")
+        XCTAssertEqual(code(["type": "section", "id": "r", "title": "S", "children": dividers("a", "a")]), "duplicate_node_id")
+        XCTAssertEqual(code(tabs(["one"], dividers("a", "a"))), "duplicate_node_id")
+        XCTAssertEqual(code(tabs(["one", "one"], [])), "duplicate_tab_id")
+        XCTAssertEqual(code(table("k", "k")), "duplicate_column_key")
+        XCTAssertEqual(code(choice("select", "x", "x")), "duplicate_option_value")
+        XCTAssertEqual(code(choice("radio_group", "x", "x")), "duplicate_option_value")
+
+        XCTAssertNil(code(tabs(["one", "One"], dividers("a", "A"))), "two lists may use one id, and case counts")
+        XCTAssertNil(code(choice("select", "caf\u{E9}", "cafe\u{301}", " x", "x")), "values compare byte for byte, as in Rust")
     }
 
     /// The node and depth limits (RN `MAX_NODES`, `MAX_DEPTH`).

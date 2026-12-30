@@ -199,6 +199,7 @@ internal object LiveGoatCoreClientCardMetadata {
             lastError = obj.optNonNullString("latestRunReason").takeIf { status == ThreadListStatus.FAILED && it.isNotBlank() },
             launchedByThreadId = launchedByThreadId,
             launchedByEnvironmentId = launchedByEnvId,
+            organizedParentThreadId = organizedParentId,
             hasQueuedMessages = obj.optBoolean("queueHeld", false),
             prKind = if (prCount > 1) ThreadPrLinkKind.STACK else ThreadPrLinkKind.PULL_REQUEST,
             prOthersCount = (prCount - 1).coerceAtLeast(0),
