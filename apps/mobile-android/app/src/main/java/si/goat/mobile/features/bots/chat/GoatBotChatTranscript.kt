@@ -45,12 +45,17 @@ import si.goat.mobile.features.threads.detail.ThreadFeedEndFollow
 import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.features.threads.detail.ThreadOlderHistory
 import si.goat.mobile.features.threads.detail.ThreadOlderHistoryRow
+import si.goat.mobile.features.threads.detail.dismissKeyboardOnTouch
 import si.goat.mobile.features.threads.find.ConversationFindMatch
 
 private const val TRAILING_STEPS_KEY = "goat-bot-steps-trailing"
 private const val STREAMING_TAIL_KEY = "streaming-tail"
 private const val OLDER_FAILED_KEY = "older-history-failed"
 private const val OLDER_LOADING_KEY = "loading-older-history"
+
+/** Starts with the "streaming-" by which [GoatBotScrollAnchor] knows the reply that is being written. */
+private fun streamingListKey(id: String?): String = if (id == null) STREAMING_TAIL_KEY else "$STREAMING_TAIL_KEY:$id"
+private fun rowListKey(rowKey: String): String = "row:$rowKey"
 
 private sealed interface TranscriptRenderSlot {
     val key: String
@@ -197,7 +202,7 @@ internal fun GoatBotTranscript(
                 result.add(TranscriptRenderSlot.UnreadDividerSlot(unreadMark.count))
                 inserted = true
             }
-            result.add(TranscriptRenderSlot.RowSlot(rowKey, row))
+            result.add(TranscriptRenderSlot.RowSlot(rowListKey(rowKey), row))
         }
         result
     }
@@ -213,7 +218,7 @@ internal fun GoatBotTranscript(
     val listKeys = remember(reversedSlots, hasTrailingSteps, transcript.streamingId, transcript.hasStreaming, transcript.olderHistoryFailed, transcript.isLoadingOlderHistory) {
         buildList(reversedSlots.size + 4) {
             if (hasTrailingSteps) add(TRAILING_STEPS_KEY)
-            if (transcript.hasStreaming) add(transcript.streamingId ?: STREAMING_TAIL_KEY)
+            if (transcript.hasStreaming) add(streamingListKey(transcript.streamingId))
             reversedSlots.mapTo(this) { it.key }
             if (transcript.olderHistoryFailed) add(OLDER_FAILED_KEY)
             if (transcript.isLoadingOlderHistory) add(OLDER_LOADING_KEY)
@@ -223,8 +228,8 @@ internal fun GoatBotTranscript(
         anchor = anchor,
         list = listState,
         keys = listKeys,
-        tailKey = transcript.streamingId ?: rows.lastOrNull()?.key,
-        streamingKey = transcript.streamingId,
+        tailKey = transcript.streamingId?.let(::streamingListKey) ?: rows.lastOrNull()?.key?.let(::rowListKey),
+        streamingKey = transcript.streamingId?.let(::streamingListKey),
         replyIndex = if (replySlot < 0) -1 else replySlot + trailingOffset,
         jumpHeld = focusedEntryId != null,
     )
@@ -301,7 +306,7 @@ internal fun GoatBotTranscript(
             LazyColumn(
             state = listState,
             reverseLayout = true,
-            modifier = Modifier.goatChatColumn().fillMaxHeight().dismissKeyboardOnChatTouch(),
+            modifier = Modifier.goatChatColumn().fillMaxHeight().dismissKeyboardOnTouch().dismissKeyboardOnChatTouch(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         ) {
             if (placement.trailing != null) {
@@ -315,7 +320,7 @@ internal fun GoatBotTranscript(
                 }
             }
             if (transcript.hasStreaming) {
-                item(key = transcript.streamingId ?: STREAMING_TAIL_KEY) {
+                item(key = streamingListKey(transcript.streamingId)) {
                     GoatBotStreamingTailRow(
                         streamingFlow = streamingFlow, botName = botName, canAnswer = transcript.canAnswer,
                         position = transcript.streamingPosition,

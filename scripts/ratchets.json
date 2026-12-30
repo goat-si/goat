@@ -225,6 +225,10 @@
       "max": 0,
       "description": "java.lang.reflect and Class.forName occurrences in apps/mobile-android/app/src/main/java/si/goat/mobile/ Kotlin/Java code (comments and strings excluded; shrink-only R8 safety ceiling; scripts/lib/ratchet-native-mobile.ts)"
     },
+    "android-lazy-unprefixed-dynamic-key": {
+      "max": 0,
+      "description": "Keyed item/items/itemsIndexed/stickyHeader calls in apps/mobile-android/app/src/main/java/si/goat/mobile/ whose key does not start with fixed text, in a lazy list that also has a fixed key or in a LazyListScope extension (Compose ends the app when two keys meet; keys prepared elsewhere are not seen; scripts/lib/ratchet-native-mobile.ts)"
+    },
     "recessed-precision-web-invariants": {
       "max": 0,
       "description": "Recessed Precision web invariants across production apps/web/src/**/*.{ts,tsx,css} (incl. lifted files): zero INV-02 side accent stripes, zero INV-06 unguarded backdrop-blur/filter, zero INV-07 <12px font literals, zero INV-09 forbidden solar.* glyphs, zero INV-10 ui will-change / box-shadow transitions, and timeline/rowVisibility.css content-visibility: auto intact (scripts/lib/ratchet-recessed-precision.ts)"

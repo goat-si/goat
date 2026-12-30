@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.lang.ref.WeakReference
-import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
@@ -51,43 +50,54 @@ internal fun liveWave11FServices(coreClient: GoatCoreClient): Wave11FServices {
         remoteBrowserSource = browserSource,
         devicePreviewSource = deviceSource,
         thread = threadServices,
-    )
+    ).also { threadServices.services = it }
 }
+
+/** More threads than stay subscribed at once, which is 8 for each computer. */
+private const val MAX_KEPT_THREADS = 256
 
 
 internal class LiveWave11FThreadServices(
     private val coreClient: GoatCoreClient,
 ) : Wave11FThreadServices, AutoCloseable {
     private val liveRpc: LiveViewHostRpc? get() = coreClient as? LiveViewHostRpc
-    private val browserTabLists = ConcurrentHashMap<String, LiveBrowserTabs>()
+    private val browserTabLists = RecentByKey<LiveBrowserTabs>(MAX_KEPT_THREADS)
     private val emergencyStops = ConcurrentHashMap<String, MutableStateFlow<Boolean?>>()
     private val clearedAutomationDetailByKey = ConcurrentHashMap<String, WeakReference<si.goat.mobile.features.threads.ThreadDetailSnapshot>>()
     private val automationSignalVersion = MutableStateFlow(0L)
-    private val boardFlows = ConcurrentHashMap<String, MutableStateFlow<Wave11FBoardBinding?>>()
-    private val boardBindingsById = ConcurrentHashMap<String, RustProjectedThreadBoardBinding>()
-    private val boardDiscoveryStarted = ConcurrentHashMap.newKeySet<String>()
-    private val activeDiscoveryScopes = ConcurrentHashMap.newKeySet<CoroutineScope>()
-    private val frameListenerHandles = mutableListOf<AutoCloseable>()
-    @Volatile private var closed = false
+    private val boardFlows = RecentByKey<MutableStateFlow<Wave11FBoardBinding?>>(MAX_KEPT_THREADS)
+    private val boardBindingsById = RecentByKey<RustProjectedThreadBoardBinding>(MAX_KEPT_THREADS)
+
+    /** Guards the two below. */
+    private val boardLock = Any()
+
+    /** The lookups under way, by thread. A lookup that no longer stands here was closed and shows nothing. */
+    private val boardLookups = HashMap<String, CoroutineScope>()
+    private var boardUpdates: AutoCloseable? = null
+
+    /** The client's listeners hold this object, and through it the services, for as long as the client lives. */
+    internal var services: Wave11FServices? = null
 
     init {
+        // A connected host does not repeat that computer use was stopped, and only this phone knows which tabs it closed.
         liveRpc?.let { rpc ->
-            frameListenerHandles += rpc.registerBoardUpdateListener(::onBoardUpdateFrame)
-            frameListenerHandles += rpc.registerBrowserTabOwnerListener(::onBrowserTabOwnerFrame)
-            frameListenerHandles += rpc.registerComputerUseStateListener(::onComputerUseStateFrame)
+            rpc.registerBrowserTabOwnerListener(::onBrowserTabOwnerFrame)
+            rpc.registerComputerUseStateListener(::onComputerUseStateFrame)
         }
     }
 
+    /** Ends the board work. [board] starts it again. */
     override fun close() {
-        closed = true
-        for (scope in activeDiscoveryScopes.copyWhileShared()) {
-            scope.cancel()
+        val (lookups, updates) = synchronized(boardLock) {
+            (boardLookups.values.toList() to boardUpdates).also {
+                boardLookups.clear()
+                boardUpdates = null
+                boardFlows.clear()
+                boardBindingsById.clear()
+            }
         }
-        activeDiscoveryScopes.clear()
-        for (handle in frameListenerHandles) {
-            runCatching { handle.close() }
-        }
-        frameListenerHandles.clear()
+        lookups.forEach { it.cancel() }
+        updates?.close()
     }
 
     private fun threadFlowKey(environmentId: String, threadId: String): String {
@@ -103,7 +113,7 @@ internal class LiveWave11FThreadServices(
         }
 
     private fun tabsOf(environmentId: String, threadId: String): LiveBrowserTabs =
-        browserTabLists.computeIfAbsent(threadFlowKey(environmentId, threadId)) { LiveBrowserTabs() }
+        browserTabLists.getOrPut(threadFlowKey(environmentId, threadId)) { LiveBrowserTabs() }
 
     /** The tabs this phone knows to be open. */
     override fun browserTabs(environmentId: String, threadId: String): StateFlow<List<Wave11FBrowserTab>> {
@@ -168,7 +178,7 @@ internal class LiveWave11FThreadServices(
             val subId = root.optString("subId", "").trim()
             if (root.optString("code") == OWNER_STREAM_LAGGED && subId.isNotEmpty()) {
                 val prefix = "${environmentId.trim()}::"
-                browserTabLists.entries.firstOrNull { it.key.startsWith(prefix) && it.value.restartList(subId) }
+                browserTabLists.entries().firstOrNull { (key, tabs) -> key.startsWith(prefix) && tabs.restartList(subId) }
             }
             return
         }
@@ -210,7 +220,7 @@ internal class LiveWave11FThreadServices(
         ) ?: return
         val boardId = projected.boardId.ifEmpty { frame.optString("boardId", "").trim() }
         if (boardId.isEmpty()) return
-        for (binding in boardBindingsById.values) {
+        for ((_, binding) in boardBindingsById.entries()) {
             if (binding.boardId == boardId && binding.remoteMachineNodeId == projected.machineNodeId) {
                 binding.applyProjectedUpdate(projected)
             }
@@ -249,39 +259,36 @@ internal class LiveWave11FThreadServices(
 
     override fun board(environmentId: String, threadId: String): StateFlow<Wave11FBoardBinding?> {
         val key = threadFlowKey(environmentId, threadId)
-        val flow = boardFlows.computeIfAbsent(key) { MutableStateFlow(null) }
-        if (!closed && flow.value == null && boardDiscoveryStarted.add(key)) {
-            val rpc = liveRpc
-            if (rpc != null) {
+        val rpc = liveRpc
+        val (flow, lookup) = synchronized(boardLock) {
+            if (rpc != null && boardUpdates == null) boardUpdates = rpc.registerBoardUpdateListener(::onBoardUpdateFrame)
+            val flow = boardFlows.getOrPut(key) { MutableStateFlow(null) }
+            val lookup = if (rpc == null || flow.value != null || key in boardLookups) null else CoroutineScope(SupervisorJob() + rpc.liveViewDispatcher)
+            lookup?.let { boardLookups[key] = it }
+            flow to lookup
+        }
+        if (rpc != null) lookup?.launch {
+            try {
                 val target = decodeWave11FRemoteTarget(
                     threadId = threadId,
                     fallbackEnvironmentId = environmentId,
                     hosts = coreClient.workspace.value.hosts,
                 )
-                val discoveryScope = CoroutineScope(SupervisorJob() + rpc.liveViewDispatcher)
-                activeDiscoveryScopes.add(discoveryScope)
-                discoveryScope.launch {
-                    try {
-                        discoverBoardForThread(key, target, flow)
-                    } finally {
-                        if (flow.value == null) boardDiscoveryStarted.remove(key)
-                        activeDiscoveryScopes.remove(discoveryScope)
-                        discoveryScope.cancel()
-                    }
-                }
-            } else {
-                boardDiscoveryStarted.remove(key)
+                lookUpBoard(rpc, target, flow) { boardLookups[key] === lookup }
+            } finally {
+                synchronized(boardLock) { if (boardLookups[key] === lookup) boardLookups.remove(key) }
+                lookup.cancel()
             }
         }
         return flow.asStateFlow()
     }
 
-    internal suspend fun discoverBoardForThread(
-        flowKey: String,
+    private suspend fun lookUpBoard(
+        rpc: LiveViewHostRpc,
         target: Wave11FRemoteTarget,
         flow: MutableStateFlow<Wave11FBoardBinding?>,
-    ): Wave11FBoardBinding? {
-        val rpc = liveRpc ?: return null
+        isWanted: () -> Boolean,
+    ) {
         val action = JSONObject()
             .put("action", "list_for_thread")
             .put("threadId", target.rawThreadId)
@@ -295,11 +302,8 @@ internal class LiveWave11FThreadServices(
             params,
             "crq-${UUID.randomUUID()}",
         )
-        if (res !is CoreValueResult.Success) {
-            boardDiscoveryStarted.remove(flowKey)
-            return null
-        }
-        val root = runCatching { JSONObject(res.value) }.getOrNull() ?: return null
+        if (res !is CoreValueResult.Success) return
+        val root = runCatching { JSONObject(res.value) }.getOrNull() ?: return
         val boardAction = root.optJSONObject("boardAction")
             ?: root.optJSONObject("value")?.optJSONObject("boardAction")
             ?: root
@@ -309,24 +313,23 @@ internal class LiveWave11FThreadServices(
         val summaryObj = firstBoard?.optJSONObject("summary") ?: firstBoard
         val summaryMeta = MobileWireBoardProjector.decodeSummaryMeta(summaryObj)
         val boardId = summaryMeta?.boardId.orEmpty()
-        if (boardId.isEmpty()) {
-            boardDiscoveryStarted.remove(flowKey)
-            return null
-        }
+        if (boardId.isEmpty()) return
         val bindingKey = "${target.transportEnvironmentId.orEmpty()}::${target.remoteNodeId.orEmpty()}::$boardId"
-        val binding = boardBindingsById.computeIfAbsent(bindingKey) {
-            RustProjectedThreadBoardBinding(
-                boardId = boardId,
-                coreClient = coreClient,
-                target = target,
-                initialSummary = summaryMeta,
-            )
+        val binding = synchronized(boardLock) {
+            if (!isWanted()) return
+            boardBindingsById.getOrPut(bindingKey) {
+                RustProjectedThreadBoardBinding(
+                    boardId = boardId,
+                    coreClient = coreClient,
+                    target = target,
+                    initialSummary = summaryMeta,
+                )
+            }
         }
         if (summaryMeta != null) {
             binding.applySummaryMeta(summaryMeta)
         }
         flow.value = binding
-        return binding
     }
 
     override val historySearch: HistorySearchClient = HistorySearchClient { request: HistorySearchRequest ->

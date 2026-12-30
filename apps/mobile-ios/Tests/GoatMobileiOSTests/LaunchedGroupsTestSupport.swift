@@ -53,15 +53,29 @@ struct LaunchedHost {
     }
 
     func goAway() async {
+        fake.openSocketHandler = { _, _, _ in nil }
         fake.triggerWake(with: NativeChangeBatch(
             changes: [.socketStateChanged(environmentID: Self.env, socketID: socketID, state: "closed", detail: "network-drop")], hasMore: false
         ))
         await client.waitForDrainIdle()
     }
 
+    /// The connection the phone is opening. Nobody answers it before connectAgain().
+    func dial() async -> String {
+        fake.openSocketHandler = { _, _, _ in nil }
+        return await withCheckedContinuation { [client] dialed in
+            client.reconnectQueue.async {
+                let (machine, pending) = client.lock.withLock { (client.pairedMachines[Self.env], client.pendingSocketIDByEnv[Self.env]) }
+                if pending == nil, let machine { try? client.connectMachineSocket(machine) }
+                dialed.resume(returning: client.lock.withLock { client.pendingSocketIDByEnv[Self.env] } ?? "")
+            }
+        }
+    }
+
     /// A new connection. The host has not said hello on it.
     func connectAgain() async -> LaunchedHost {
-        let next = LaunchedHost(client: client, fake: fake, socketID: socketID + "-next")
+        let next = LaunchedHost(client: client, fake: fake, socketID: await dial())
+        XCTAssertFalse(next.socketID.isEmpty, "the phone opens no connection")
         fake.triggerWake(with: NativeChangeBatch(
             changes: [.socketStateChanged(environmentID: Self.env, socketID: next.socketID, state: "connected", detail: nil)], hasMore: false
         ))

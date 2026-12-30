@@ -18,14 +18,15 @@ Delete the hand-written Swift and Kotlin copies of the internal-delivery, remote
 | `visibleAssistantReply` | `sanitize_assistant_reply` | none | bridge |
 | `classify` | `classify_internal_delivery` | Android sent no creator, so Rust did not see decisions, PR updates and board wakes of the system | Android sends `createdBy = "system"` for a system item |
 | `classify` of an unrecognised system text | `SystemNotice` | the app draws those from the item, not from the text | a notice without a bot route stays "no delivery" |
-| `stripEnvelope` | `strip_internal_envelope` | Rust keeps the `[0-token gate woke]` and `[Triggered by schedule task: ...]` lines | `ThreadGateScriptMatcher`, which already reads them |
+| `stripEnvelope` (Android) | `strip_internal_envelope` | Rust keeps leaked `<remote_reports>` tags, and the `[0-token gate woke]` and `[Triggered by schedule task: ...]` lines | the reply rule runs over the body, and `ThreadGateScriptMatcher` reads those lines |
 | `hasHostEnvelopePrefix` | `classify_internal_delivery`, `parse_pr_watch_wake`, `parse_board_wake` | `<goat_skill` alone is no envelope here | excluded, as on iOS |
 | `isHiddenInBotChat` (Android) | `is_hidden_in_bot_chat` | no production caller | deleted |
 | `evaluateBotChatCleanView` | `evaluate_bot_chat_clean_view` | a second cleaning pass over the answer of Rust | deleted, Rust already runs the reply rule |
 | `isSuppressedAssistantMessage`, `Beta18NoReplySuppression` | `is_suppressed_assistant_message` | none | bridge, same signatures |
 | `isWholePlaceholder` (iOS) | `is_no_reply_suppressed` | none | bridge |
 | `stripLeadingRuntimeNotes` (iOS) | private in Rust | not exported | exported as `strip_leading_runtime_notes` |
-| `parseGateScriptOutput`, `isBoardWakeText`, `boardID` (iOS) | `parse_gate_script_output`, `parse_board_wake` | none | bridge |
+| `isBoardWakeText`, `ThreadBoardWakeParser.parse` (iOS) | `parse_board_wake` | none | bridge |
+| `parseGateScriptOutput`, `stripEnvelope`, `boardID(from:)` (iOS) | same names | no production caller | deleted |
 
 ## Decisions
 Made by the lane.
@@ -34,3 +35,14 @@ Made by the lane.
 - The PR update, board card and child wake parsers of both apps stay. They run with the Rust core too, and they make the words of the
   cards. They are no fallback.
 - Tests that need a rule are named in `apps/mobile-ios/Tests/rust-list-tests.txt` and `rustListTestPatterns`, so CI runs them with the library.
+- A line that holds only leaked blocks is stripped also when a second block opens on it (`<USER_REQUEST>a</USER_REQUEST> <ADDITIONAL_METADATA>`).
+  Rust left both visible and the Kotlin rule did not. A sentence that names two tags stays.
+- A closing tag at the end of a sentence stays, as the Rust tests ask. The Kotlin rule cut it. The host writes that tag on its own line.
+- The fallback of `GoatBotPageProjection+Helpers.swift` is deleted as well, because it rested on the deleted file.
+- Two Android assertions contradicted what the library already did in shipped builds, and are gone: a `kotlin` fence around `NO_REPLY`
+  counts as an answer, and a lone closing tag shows in a streaming bot reply.
+
+## Review
+- Plan audit by gemini-4-hydrogen at high effort, two rounds: FAIL, FAIL. The first round's blocking points were withdrawn or planned work.
+  The second found the leaked tags in `stripEnvelope`, which is fixed, and the closing tag at the end of a sentence, which is decided above.
+- Review of `ad530f021f` by the same model at high effort: PASS, no P0 or P1.

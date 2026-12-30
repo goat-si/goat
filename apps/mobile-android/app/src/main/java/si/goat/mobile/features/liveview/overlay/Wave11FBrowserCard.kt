@@ -79,6 +79,8 @@ private class BrowserCardOwner : ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
 }
 
+private const val MAX_HIDDEN_CARDS = 256
+
 /**
  * The browser cards a person hid with the card's ×, for as long as the app runs. Hiding is local: the tab stays open on its
  * computer, the thread's browser chip still opens Live View, and closing the real tab is only offered there, behind a
@@ -90,11 +92,11 @@ internal object BrowserFloatHiddenCards {
 
     private fun key(threadKey: String, tabId: String) = "$threadKey\u0000$tabId"
 
-    fun hide(threadKey: String, tabId: String) = hidden.update { it + key(threadKey, tabId) }
+    fun hide(threadKey: String, tabId: String) = hidden.update { (it + key(threadKey, tabId)).toList().takeLast(MAX_HIDDEN_CARDS).toSet() }
 
     fun unhideAll(threadKey: String) = hidden.update { existing ->
         val prefix = "$threadKey\u0000"
-        existing.filterNotTo(HashSet()) { it.startsWith(prefix) }
+        existing.filterNotTo(LinkedHashSet()) { it.startsWith(prefix) }
     }
 
     fun isHidden(keys: Set<String>, threadKey: String, tabId: String): Boolean = key(threadKey, tabId) in keys

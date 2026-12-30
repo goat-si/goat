@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.foregroundApplication
 import si.goat.mobile.testsupport.InMemorySecretStore
 import si.goat.mobile.testsupport.MemoryKv
 import android.content.Context
@@ -175,7 +176,7 @@ class Beta9LibArtPrsLiveFixesTest {
                     .put("deviceId", "phone-dev-1").put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
             ).toString(),
         )
-        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, store, ioDispatcher = dispatcher, applicationContext = RuntimeEnvironment.getApplication())
+        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, store, ioDispatcher = dispatcher, applicationContext = foregroundApplication())
         runCurrent()
         val socketId = bridge.openedManagedSockets.last().second.socketId
         bridge.emitChange(NativeClientChange(revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = envId, socketId = socketId, attachmentEpoch = 1L, connected = true))

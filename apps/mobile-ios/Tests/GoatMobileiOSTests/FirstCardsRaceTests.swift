@@ -22,12 +22,12 @@ final class FirstCardsRaceTests: XCTestCase {
 
     private struct SendFailed: Error {}
 
-    /// A client whose first connection is gone. The next one has the ID `next`.
+    /// A client whose first connection is gone, and the ID of the next one.
     private func disconnectedHost() async throws -> (host: Host, next: String) {
         let host = try await Host.connect()
         await host.goAway()
         host.client.heldFirstCards.wait = 600_000_000_000 // The end of the wait must not hide a request that was lost.
-        return (host, host.socketID + "-next")
+        return (host, await host.dial())
     }
 
     /// The hello of the new connection, on a thread of its own as in the app. Opens each gate once it is handled.

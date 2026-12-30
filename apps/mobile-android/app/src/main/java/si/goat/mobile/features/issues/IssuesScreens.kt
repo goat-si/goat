@@ -231,7 +231,7 @@ internal fun IssuesScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(state.items, key = { "${it.repository}#${it.number}" }) { item ->
+                    items(state.items, key = { "issue:${it.repository}#${it.number}" }) { item ->
                         IssueRowCard(item = item, locale = locale, onClick = { onOpenIssue(item.ref) })
                     }
                     if (state.hasMore) {
@@ -512,7 +512,7 @@ internal fun IssueDetailScreen(
                             )
                         }
                     } else {
-                        items(state.comments, key = { it.id }) { comment ->
+                        items(state.comments, key = { "comment:${it.id}" }) { comment ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = colors.card,

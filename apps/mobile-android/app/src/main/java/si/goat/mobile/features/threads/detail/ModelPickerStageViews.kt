@@ -110,7 +110,7 @@ internal fun PickerModelStage(
     val activeAccount = (activeTab as? ModelPickerProviderTab.Provider)?.let { picker.activeAccount(models, it.key) }
     val activeProviderSources = picker.activeProviderSources(models)
     val activeProviderSource = picker.activeProviderSource(models)
-    val visibleModels = picker.visibleModels(models)
+    val visibleModels = picker.visibleModels(models).distinctBy { it.selectionKey to it.provider }
     val steps = ModelPickerState.effortSteps(activeModel)
     val listState = rememberLazyListState()
     LaunchedEffect(activeTab, activeAccount?.providerInstanceKey, activeProviderSource?.id, picker.draft.modelId, picker.draft.providerInstanceId) {

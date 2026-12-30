@@ -13,7 +13,15 @@ pub fn apply() -> io::Result<()> {
 /// The variables the host's AppContainer spawn passes (`goat2-host-screen` `win_sandbox`
 /// `build_cell_env_block`): `SystemRoot`, plus `LOCALAPPDATA`, `TEMP` and `TMP` inside the cell's
 /// own per-spawn container folder, which `CreateProcessW` requires for an AppContainer launch.
-const WINDOWS_ENV_ALLOWLIST: [&str; 4] = ["SystemRoot", "LOCALAPPDATA", "TEMP", "TMP"];
+/// Windows on arm64 adds `PROCESSOR_ARCHITECTURE` to every process itself.
+const WINDOWS_ENV_ALLOWLIST: &[&str] = &[
+    "SystemRoot",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+    #[cfg(target_arch = "aarch64")]
+    "PROCESSOR_ARCHITECTURE",
+];
 
 /// Validates the Windows child environment allowlist ([WINDOWS_ENV_ALLOWLIST], case-insensitive).
 /// Fail-closed on any unexpected variable.

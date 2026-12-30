@@ -1112,6 +1112,7 @@ val rustListTestPatterns = listOf(
     "si.goat.mobile.Beta27BotTargetTest.aThreadMessageThatNamesABotCarriesTheBot",
     "si.goat.mobile.Beta27CrossThreadUiTest.theBotChatKeepsOtherBotsAndNobodyElse",
     "si.goat.mobile.Beta27CrossThreadUiTest.theSharedCoreGetsTheSendingBotFromTheRosterAndTheLog",
+    "si.goat.mobile.BotThreadRoutingLiveTest.aNotificationThatStartsTheAppFollowsToTheBotsChat",
     "si.goat.mobile.ComposerMentionTargetsTest.aLinkWithoutAComputerNeverTakesTheComputerOfAPickedThread",
     "si.goat.mobile.ComposerMentionTargetsTest.aMessageToAnotherBotCarriesItsRecipientAndItsThreads",
     "si.goat.mobile.ComposerMentionTargetsTest.aWindowIsSentWithItsAppAndItsId",

@@ -12,6 +12,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import java.time.Instant
+import si.goat.mobile.testsupport.foregroundApplication
+import si.goat.mobile.testsupport.LinkedSecretStore
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -34,7 +36,6 @@ import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.*
@@ -685,18 +686,12 @@ class Beta25SettingsMemoryRoutinesTest {
         var errorCodes: Map<String, String> = emptyMap()
         var errorMessage: String? = null
         private val sockets = HashMap<String, String>()
-        val store = object : SecureSecretStore {
-            private val data = LinkedHashMap<String, String>()
-            override fun contains(key: String) = key in data
-            override fun getString(key: String) = data[key]
-            override fun putString(key: String, value: String): Boolean = true.also { data[key] = value }
-            override fun remove(key: String) = data.remove(key) != null
-        }
+        val store = LinkedSecretStore()
         val client: LiveGoatCoreClient
         val service: LiveSettingsSuiteService
 
         init {
-            val app = ApplicationProvider.getApplicationContext<Context>()
+            val app = foregroundApplication()
             val saved = JSONArray()
             for (id in computers) saved.put(
                 JSONObject().put("environmentId", id).put("label", id).put("nodeId", "node-$id")

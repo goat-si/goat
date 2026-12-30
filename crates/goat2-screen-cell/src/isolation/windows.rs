@@ -177,6 +177,10 @@ fn environment_names() -> io::Result<Vec<String>> {
 pub(super) fn clear_environment() -> io::Result<()> {
     let names = environment_names()?;
     super::validate_windows_env_keys(names.iter().map(String::as_str)).map_err(io::Error::other)?;
+    #[cfg(target_arch = "aarch64")]
+    if std::env::var_os("PROCESSOR_ARCHITECTURE").is_some_and(|value| value != "ARM64") {
+        return Err(io::Error::other("PROCESSOR_ARCHITECTURE is not ARM64"));
+    }
     for name in &names {
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         if unsafe { SetEnvironmentVariableW(wide.as_ptr(), ptr::null()) } == 0 {

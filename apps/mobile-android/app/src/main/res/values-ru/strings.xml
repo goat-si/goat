@@ -357,8 +357,6 @@
     <string name="diagnostics_no_recent_logs">Нет недавних записей журнала диагностики.</string>
     <string name="adaptive_rail_navigation">Навигация</string>
     <string name="adaptive_rail_close">Закрыть</string>
-    <string name="adaptive_sidebar_maximize">Развернуть</string>
-    <string name="adaptive_sidebar_show">Показать боковую панель</string>
     <string name="adaptive_pending_badge">Ожидают: %1$d</string>
     <string name="adaptive_connect_hub_title">Подключите свой компьютер</string>
     <string name="adaptive_connect_hub_detail">Отсканируйте QR-код на компьютере, чтобы увидеть его сессии здесь.</string>

@@ -447,10 +447,8 @@ final class LiveWaveWireIOS2Tests: XCTestCase {
 
     private func makeClient(connected: Bool = true) -> (client: LiveGoatCoreClient, bridge: RS2FakeBridge) {
         let bridge = RS2FakeBridge()
-        let store = NativePairedMachineStore(
-            backend: InMemoryKeychainBackend(),
-            accessGroup: "test.wavewire2.\(UUID().uuidString)"
-        )
+        bridge.inner.openSocketHandler = { _, _, _ in nil }
+        let store = NativePairedMachineStore(backend: InMemoryKeychainBackend(), accessGroup: "test.wavewire2.\(UUID().uuidString)")
         store.savePairedMachines([
             PersistedPairedMachineRecord(
                 environmentID: Self.envID,

@@ -8,6 +8,13 @@ package si.goat.mobile.features.richcontent.genui
 
 internal class NodeCounter(var count: Int = 0)
 
+/** A repeated identifier would give two views one identity. Ids are compared exactly, after each entry passed its own checks. */
+private inline fun <T> List<T>.requireUnique(code: String, field: String, id: (T) -> String): List<T> {
+    val seen = HashSet<String>(size)
+    for (entry in this) if (!seen.add(id(entry))) failValidation(code, "$field must be unique")
+    return this
+}
+
 private fun parseSelectOptions(raw: GenUiJsonValue?): List<GenUiSelectOption> {
     val items = (raw as? GenUiJsonValue.Arr)?.items
     if (items == null || items.isEmpty() || items.size > MAX_COLLECTION_ITEMS) {
@@ -20,7 +27,7 @@ private fun parseSelectOptions(raw: GenUiJsonValue?): List<GenUiSelectOption> {
             label = assertSafeText("option[$idx].label", obj.field("label")),
             description = optionalSafeText("option[$idx].description", obj.field("description")),
         )
-    }
+    }.requireUnique("duplicate_option_value", "option.value") { it.value }
 }
 
 internal fun parseGenUiNode(
@@ -39,7 +46,7 @@ internal fun parseGenUiNode(
 
     fun children(rawList: GenUiJsonValue?): List<GenUiNode> {
         val list = (rawList as? GenUiJsonValue.Arr)?.items ?: failValidation("invalid_children", "node $id requires children array")
-        return list.map { parseGenUiNode(it, depth + 1, counter, intents) }
+        return list.map { parseGenUiNode(it, depth + 1, counter, intents) }.requireUnique("duplicate_node_id", "node.id") { it.id }
     }
 
     return when (type) {
@@ -83,7 +90,7 @@ internal fun parseGenUiNode(
                         label = assertSafeText("tabs[$idx].label", tabObj.field("label")),
                         children = children(tabObj.field("children")),
                     )
-                },
+                }.requireUnique("duplicate_tab_id", "tabs.id") { it.id },
             )
         }
         "heading" -> {
@@ -137,6 +144,7 @@ internal fun parseGenUiNode(
                 failValidation("invalid_table_columns", "table.columns must contain 1..=$MAX_TABLE_COLUMNS entries")
             }
             if (rowsArr == null || rowsArr.size > MAX_COLLECTION_ITEMS) failValidation("collection_too_large", "table.rows exceeds limit")
+            val caption = optionalSafeText("table.caption", obj.field("caption"))
             val columns = colsArr.mapIndexed { idx, col ->
                 val colObj = (col as? GenUiJsonValue.Obj) ?: failValidation("invalid_table_columns", "table.columns[$idx] must be an object")
                 GenUiTableColumn(
@@ -145,13 +153,13 @@ internal fun parseGenUiNode(
                     align = optionalEnum("table.columns[$idx].align", colObj.field("align"), GenUiAlign::fromWire),
                     numeric = optionalBool("table.columns[$idx].numeric", colObj.field("numeric")),
                 )
-            }
+            }.requireUnique("duplicate_column_key", "table.columns.key") { it.key }
             val rows = rowsArr.mapIndexed { rIdx, rowVal ->
                 val rowItems = (rowVal as? GenUiJsonValue.Arr)?.items
                 if (rowItems == null || rowItems.size > columns.size) failValidation("invalid_table_row", "table.rows[$rIdx] invalid length")
                 rowItems.mapIndexed { cIdx, cell -> assertSafeText("table.rows[$rIdx][$cIdx]", cell) }
             }
-            GenUiNode.Table(id, columns, rows, optionalSafeText("table.caption", obj.field("caption")))
+            GenUiNode.Table(id, columns, rows, caption)
         }
         "code" -> GenUiNode.Code(
             id = id,

@@ -2,7 +2,7 @@
 // Standalone native mobile ratchet checker for native-ios.yml and native-android.yml.
 // Zero third-party dependencies: runs directly under Node 26 without pnpm install.
 //
-//   node scripts/check-native-mobile-ratchets.ts            check all 4 native mobile ratchets
+//   node scripts/check-native-mobile-ratchets.ts            check all native mobile ratchets
 //   node scripts/check-native-mobile-ratchets.ts --ios      check iOS native ratchets only
 //   node scripts/check-native-mobile-ratchets.ts --android  check Android native ratchets only
 import * as NodeFS from "node:fs";
@@ -24,11 +24,9 @@ const onlyIos = args.has("--ios");
 const onlyAndroid = args.has("--android");
 
 const selectedIds: readonly NativeMobileRatchetId[] =
-  onlyIos && !onlyAndroid
-    ? ["ios-swift-file-lines-over-800"]
-    : onlyAndroid && !onlyIos
-      ? ["android-kotlin-file-lines-over-800", "android-prod-java-util-base64", "android-prod-reflection"]
-      : NATIVE_MOBILE_RATCHET_IDS;
+  onlyIos === onlyAndroid
+    ? NATIVE_MOBILE_RATCHET_IDS
+    : NATIVE_MOBILE_RATCHET_IDS.filter((id) => id.startsWith(onlyIos ? "ios-" : "android-"));
 
 interface RatchetConfigSubset {
   readonly ratchets: Readonly<Record<string, { readonly max: number; readonly description: string }>>;

@@ -357,8 +357,6 @@
     <string name="diagnostics_no_recent_logs">No recent diagnostic log entries.</string>
     <string name="adaptive_rail_navigation">Navigation</string>
     <string name="adaptive_rail_close">Close</string>
-    <string name="adaptive_sidebar_maximize">Maximize content</string>
-    <string name="adaptive_sidebar_show">Show sidebar</string>
     <string name="adaptive_pending_badge">%1$d pending</string>
     <string name="adaptive_connect_hub_title">Connect your computer</string>
     <string name="adaptive_connect_hub_detail">Scan the QR code your computer shows to see its sessions here.</string>

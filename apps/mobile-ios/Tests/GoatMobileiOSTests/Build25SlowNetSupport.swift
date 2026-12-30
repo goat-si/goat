@@ -260,8 +260,10 @@ struct SlowNetHost {
     }
 
     func socketState(_ state: String, socketID: String? = nil) async {
+        if state != "connected" { bridge.inner.openSocketHandler = { _, _, _ in nil } }
+        let pending = state == "connected" ? client.lock.withLock { client.pendingSocketIDByEnv["env-1"] } : nil
         bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(
-            environmentID: "env-1", socketID: socketID ?? self.socketID, state: state, detail: state == "connected" ? nil : "1006"
+            environmentID: "env-1", socketID: socketID ?? pending ?? self.socketID, state: state, detail: state == "connected" ? nil : "1006"
         )], hasMore: false))
         await client.waitForDrainIdle()
     }

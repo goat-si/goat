@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adaptive_sidebar_maximize">전체 화면</string>
+    <string name="adaptive_sidebar_show">사이드바 보기</string>
+</resources>

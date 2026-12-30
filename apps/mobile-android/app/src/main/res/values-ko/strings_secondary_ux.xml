@@ -14,7 +14,7 @@
     <string name="secondary_ux_copied_url">주소를 복사했어요</string>
     <string name="secondary_ux_copy_page_url">%1$s 주소 복사</string>
     <string name="secondary_ux_open_in_browser">브라우저에서 열기</string>
-    <string name="secondary_ux_reset_zoom">확대 100%%로 되돌리기</string>
+    <string name="secondary_ux_reset_zoom">확대 %1$d%%로 되돌리기</string>
     <string name="secondary_ux_controlling_short">제어 중</string>
     <string name="secondary_ux_release_short">놓기</string>
     <string name="secondary_ux_side_chat_done">끝내기</string>

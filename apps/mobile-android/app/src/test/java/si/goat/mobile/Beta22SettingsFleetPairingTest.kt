@@ -6,6 +6,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import si.goat.mobile.testsupport.foregroundApplication
+import si.goat.mobile.testsupport.LinkedSecretStore
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -28,7 +30,6 @@ import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.SupervisorHostState
@@ -500,13 +501,7 @@ class Beta22SettingsFleetPairingTest {
         attachLiveClient(bridge, UnconfinedTestDispatcher(testScheduler)).settingsSuite as LiveSettingsSuiteService
 
     private fun TestScope.attachLiveClient(bridge: FakeNativeClientBridge, dispatcher: CoroutineDispatcher): LiveGoatCoreClient {
-        val store = object : SecureSecretStore {
-            private val data = LinkedHashMap<String, String>()
-            override fun contains(key: String) = key in data
-            override fun getString(key: String) = data[key]
-            override fun putString(key: String, value: String): Boolean = true.also { data[key] = value }
-            override fun remove(key: String) = data.remove(key) != null
-        }
+        val store = LinkedSecretStore()
         store.putString(
             LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
             JSONArray().put(
@@ -517,7 +512,7 @@ class Beta22SettingsFleetPairingTest {
         )
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV, bridge = bridge, secretStore = store,
-            ioDispatcher = dispatcher, applicationContext = RuntimeEnvironment.getApplication(),
+            ioDispatcher = dispatcher, applicationContext = foregroundApplication(),
         )
         runCurrent()
         SettingsSuiteViewModelHolder().forClient(client, RuntimeEnvironment.getApplication())

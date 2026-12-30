@@ -99,7 +99,7 @@ internal fun NewTerminalScreen(
         if (hostIds.isEmpty()) flowOf(emptyMap())
         else combine(hostIds.map(coreClient::terminalAccess)) { each -> hostIds.zip(each).toMap() }
     }.collectAsStateWithLifecycle(emptyMap())
-    val machines = remember(coreClient, workspace.hosts, access) { coreClient.launcherMachines(access) }
+    val machines = remember(coreClient, workspace.hosts, access) { coreClient.launcherMachines(access).distinctBy { it.id } }
     val threads = remember(coreClient, workspace.threads) { coreClient.launcherThreads() }
     val plan = remember(machines, threads, choice, environmentId) {
         NewTerminalLogic.plan(machines, threads, choice, listOfNotNull(environmentId, memory.lastMachineId), memory::lastFolder)
@@ -160,7 +160,7 @@ internal fun NewTerminalScreen(
             }
             if (plan.recentMachines.isNotEmpty()) {
                 item(key = "recent") { SectionLabel(stringResource(R.string.b22_terminal_recent)) }
-                items(plan.recentMachines, key = { it.id }) { MachineRow(it, it.id == plan.machine?.id, threads, pick) }
+                items(plan.recentMachines, key = { "recent:${it.id}" }) { MachineRow(it, it.id == plan.machine?.id, threads, pick) }
             }
             if (machines.isNotEmpty()) {
                 item(key = "machines") {
@@ -168,7 +168,7 @@ internal fun NewTerminalScreen(
                         stringResource(if (plan.recentMachines.isEmpty()) R.string.b22_terminal_machine else R.string.b22_terminal_all_machines),
                     )
                 }
-                items(plan.otherMachines, key = { it.id }) { MachineRow(it, it.id == plan.machine?.id, threads, pick) }
+                items(plan.otherMachines, key = { "machine:${it.id}" }) { MachineRow(it, it.id == plan.machine?.id, threads, pick) }
                 if (plan.recentMachines.isEmpty() && plan.otherMachines.isEmpty()) {
                     item(key = "no-match") {
                         Text(

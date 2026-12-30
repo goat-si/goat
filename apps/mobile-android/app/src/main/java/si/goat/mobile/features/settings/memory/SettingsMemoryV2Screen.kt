@@ -426,7 +426,7 @@ internal fun SettingsMemoryV2Screen(
                             Text(localizedSettingsText("To revert a run, use GOAT Desktop."), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                         }
                     }
-                    items(state.memoryV2HistoryRuns, key = { it.runId }) { run ->
+                    items(state.memoryV2HistoryRuns, key = { "run:${it.runId}" }) { run ->
                         Surface(
                             shape = RoundedCornerShape(GoatRadius.InsetSection),
                             color = colors.card,

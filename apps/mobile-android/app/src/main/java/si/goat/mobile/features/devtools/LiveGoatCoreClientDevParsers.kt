@@ -469,7 +469,7 @@ internal object LiveGoatCoreClientDevParsers {
             revision = listing.optLong("revision", root.optLong("revision", 1L)),
             cachedDirectoryCount = 1,
             cachedPreviewCount = 0,
-            visibleEntries = entries,
+            visibleEntries = entries.distinctBy { it.path },
         )
     }
 
@@ -561,7 +561,7 @@ internal object LiveGoatCoreClientDevParsers {
         return buildList {
             for (i in 0 until arr.length()) {
                 val e = arr.optJSONObject(i) ?: continue
-                val path = e.optNonNullString("path")
+                val path = e.optNonNullString("path").ifBlank { null } ?: continue
                 val name = e.optNonNullString("name").ifBlank { path.substringAfterLast('/').ifBlank { path } }
                 val kind = when (e.optNonNullString("kind").ifBlank { "file" }.lowercase()) {
                     "directory", "dir" -> FileEntryKind.DIRECTORY
@@ -577,7 +577,7 @@ internal object LiveGoatCoreClientDevParsers {
                     ),
                 )
             }
-        }
+        }.distinctBy { it.kind to it.path }
     }
 
     fun inferSyntaxHint(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
