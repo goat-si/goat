@@ -468,7 +468,7 @@ pub async fn verify_file_sha256(
         });
     }
 
-    let actual_hex = encode_hex_lower(&hasher.finalize());
+    let actual_hex = goat2_host_kit::primitives::hex_encode(&hasher.finalize());
     if !constant_time_eq(actual_hex.as_bytes(), expected_sha256.as_bytes()) {
         return Err(ModelDownloadError::ChecksumMismatch {
             expected: expected_sha256.to_owned(),
@@ -479,18 +479,7 @@ pub async fn verify_file_sha256(
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    encode_hex_lower(&digest)
-}
-
-fn encode_hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
+    goat2_host_kit::primitives::sha256_hex(bytes)
 }
 
 async fn atomic_promote(part_path: &Path, final_path: &Path) -> Result<(), ModelDownloadError> {
@@ -548,11 +537,7 @@ fn validate_safe_filename(filename: &str) -> Result<(), ModelDownloadError> {
 }
 
 fn validate_sha256_hex(sha256: &str) -> Result<(), ModelDownloadError> {
-    if sha256.len() != 64
-        || !sha256
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !goat2_host_kit::primitives::is_sha256_lower_hex(sha256) {
         return Err(ModelDownloadError::InvalidManifest(
             "sha256 must be 64 lowercase hexadecimal characters".to_owned(),
         ));
@@ -566,11 +551,10 @@ fn validate_download_url(raw: &str) -> Result<(), ModelDownloadError> {
     match parsed.scheme() {
         "https" => Ok(()),
         "http" => {
-            let is_loopback = matches!(
-                parsed.host_str(),
-                Some("127.0.0.1" | "localhost" | "[::1]" | "::1")
-            );
-            if is_loopback {
+            if parsed
+                .host_str()
+                .is_some_and(goat2_host_kit::primitives::is_loopback_host_literal)
+            {
                 Ok(())
             } else {
                 Err(ModelDownloadError::InvalidManifest(

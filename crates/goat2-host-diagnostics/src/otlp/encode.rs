@@ -2,6 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use goat2_host_kit::primitives::hex_encode;
 use serde_json::{Value as Json, json};
 
 use super::layer::{SpanEvent, SpanRecord};
@@ -17,10 +18,6 @@ fn nanos(at: SystemTime) -> String {
     at.duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos())
         .to_string()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn text(key: &str, value: &str) -> Json {
@@ -63,8 +60,8 @@ fn span(record: &SpanRecord) -> Json {
         });
     let failed = record.failed || status.is_some_and(|status| status >= 500);
     let mut span = json!({
-        "traceId": hex(&record.trace_id),
-        "spanId": hex(&record.span_id),
+        "traceId": hex_encode(&record.trace_id),
+        "spanId": hex_encode(&record.span_id),
         "name": record.name,
         "kind": if server { KIND_SERVER } else { KIND_INTERNAL },
         "startTimeUnixNano": nanos(record.start),
@@ -76,7 +73,7 @@ fn span(record: &SpanRecord) -> Json {
         "status": if failed { json!({"code": STATUS_ERROR}) } else { json!({}) },
     });
     if let Some(parent) = &record.parent_id {
-        span["parentSpanId"] = json!(hex(parent));
+        span["parentSpanId"] = json!(hex_encode(parent));
     }
     span
 }

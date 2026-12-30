@@ -5,11 +5,11 @@ use std::fs;
 use std::fs::{File, OpenOptions};
 use std::path::Path;
 
+use goat2_host_kit::primitives::hex_encode;
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use uuid::Uuid;
 
-use super::hex_encode;
 #[cfg(unix)]
 use super::scan::is_rotated_log_name;
 #[cfg(unix)]

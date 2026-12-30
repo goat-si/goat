@@ -12,10 +12,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
@@ -343,27 +343,8 @@ impl NativeAppIconResolver {
             return Err(AppIconError::Failed);
         }
         ensure_cache_dir(&self.cache_dir).map_err(|_| AppIconError::Failed)?;
-        let nonce: u64 = rand::random();
-        let tmp_name = format!(".{cache_filename}.{nonce:016x}.tmp");
-        let tmp_path = self.cache_dir.join(tmp_name);
-        let final_path = self.cache_dir.join(cache_filename);
-
-        let write_result = (|| -> std::io::Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp_path)?;
-            file.write_all(bytes)?;
-            file.flush()?;
-            fs::rename(&tmp_path, &final_path)?;
-            Ok(())
-        })();
-
-        if write_result.is_err() {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(AppIconError::Failed);
-        }
-        Ok(())
+        goat2_host_kit::durable_fs::write_file_atomic(&self.cache_dir.join(cache_filename), bytes)
+            .map_err(|_| AppIconError::Failed)
     }
 
     fn record_access(&self, cache_filename: &str) {

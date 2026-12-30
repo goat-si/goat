@@ -7,9 +7,9 @@ use goat2_contracts::{
     BotFace, BotId, BotProposal, BotProposalStatus, BotRole, CommandError, CommandValue, ThreadKind,
 };
 pub use goat2_host_core::bot::proposals::{SWITCH_ENV, enabled, switch_on};
+use goat2_host_kit::durable_fs::{sync_parent_dir, write_json_atomic};
+use goat2_host_kit::primitives::sha256_hex;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::io::Write;
 use std::sync::Arc;
 
 fn is_false(value: &bool) -> bool {
@@ -40,29 +40,8 @@ fn save(host: &Host, entries: &[Entry]) -> Result<(), String> {
     let path = path(host);
     let proposal_dir = host.options().data_dir.join("bots/proposals");
     std::fs::create_dir_all(&proposal_dir).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    std::fs::File::open(host.options().data_dir.join("bots"))
-        .and_then(|dir| dir.sync_all())
-        .map_err(|e| e.to_string())?;
-    let tmp = path.with_extension(format!("{}.tmp", crate::util::new_id("w")));
-    let bytes = serde_json::to_vec_pretty(entries).map_err(|e| e.to_string())?;
-    (|| -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, &path)?;
-        #[cfg(unix)]
-        std::fs::File::open(&proposal_dir)?.sync_all()?;
-        Ok(())
-    })()
-    .inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
-    .map_err(|e| e.to_string())
+    sync_parent_dir(&host.options().data_dir.join("bots")).map_err(|e| e.to_string())?;
+    write_json_atomic(&path, &entries, true).map_err(|e| e.to_string())
 }
 fn publish(host: &Host, proposal: &BotProposal) {
     let _ = host
@@ -389,10 +368,7 @@ pub(crate) async fn list(host: &Host) -> Result<CommandValue, CommandError> {
 
 /// The bot's reconciliation view includes decisions on still-live proposals.
 fn request_hash(caller: &Caller, key: &str) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(format!("{}\0{}", caller.thread_id, key).as_bytes())
-    )
+    sha256_hex(format!("{}\0{}", caller.thread_id, key).as_bytes())
 }
 
 pub(crate) async fn list_for_bot(

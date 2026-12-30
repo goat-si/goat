@@ -93,7 +93,6 @@ use goat2_contracts::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 pub use disk::available_bytes;
 pub use library::{LibraryFilter, LibraryQuery};
@@ -184,11 +183,7 @@ impl Default for ArtifactLimits {
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 fn system_clock() -> Clock {
-    Arc::new(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-    })
+    Arc::new(goat2_host_kit::primitives::now_ms)
 }
 
 /// How to open a store.

@@ -62,14 +62,8 @@ impl ConnectorService {
         resolved_draft: Option<&Value>,
         policy_version: u64,
     ) -> Result<EffectiveEmailPayload, DraftEmailBuildError> {
-        use sha2::{Digest, Sha256};
-
-        let sha256_hex = |bytes: &[u8]| -> String {
-            let mut h = Sha256::new();
-            h.update(bytes);
-            let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-            format!("sha256:{digest}")
-        };
+        let sha256_hex =
+            |bytes: &[u8]| format!("sha256:{}", goat2_host_kit::primitives::sha256_hex(bytes));
 
         let draft_id = args
             .get("draftId")

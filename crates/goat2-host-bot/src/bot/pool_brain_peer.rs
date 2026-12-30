@@ -8,10 +8,10 @@
 //! (`brain_fence_confirm`, capability `remote_dispatch.brain_fence_confirm/1`) to check its own
 //! fence with the Pool's quorum, and counts the answer from before it asked.
 use super::*;
+use goat2_engine_api::brain_deadline::BrainDeadline;
 use goat2_host_core::mcp::remote_dispatch::{open_and_handshake_peer_rpc, rpc_round_trip};
 use goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE_CONFIRM;
 use goat2_host_peer::rpc::{BrainFenceConfirmation, PeerRpcBody};
-use goat2_host_ports::brain_deadline::BrainDeadline;
 
 /// How long a receiver outside the sender's Pool record waits for the sender's confirmation.
 const CONFIRM_WAIT: Duration = Duration::from_secs(10);

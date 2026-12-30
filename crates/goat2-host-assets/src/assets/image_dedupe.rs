@@ -61,11 +61,7 @@ fn holds(blobs: &Path, name: &str, size: u64, digest: &str) -> bool {
     };
     let mut hasher = sha2::Sha256::new();
     let read = std::io::copy(&mut file.take(size.saturating_add(1)), &mut hasher);
-    let found: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let found = goat2_host_kit::primitives::hex_encode(&hasher.finalize());
     read.is_ok_and(|read| read == size) && found == digest
 }
 

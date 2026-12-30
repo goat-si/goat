@@ -252,12 +252,7 @@ fn rejection_error(project_id: &ProjectId, rejection: Rejection) -> ProjectsErro
     }
 }
 
-fn random_hex(bytes: usize) -> String {
-    use rand::RngCore;
-    let mut buf = vec![0u8; bytes];
-    rand::rng().fill_bytes(&mut buf);
-    buf.iter().map(|b| format!("{b:02x}")).collect()
-}
+use goat2_host_kit::primitives::random_hex;
 
 /// Lock files an instance in this process owns. POSIX record locks do not conflict within one process,
 /// so a second instance here is refused by this set.

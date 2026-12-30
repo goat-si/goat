@@ -6,8 +6,6 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
-use sha2::{Digest, Sha256};
-
 use super::git::Git;
 
 const MAX_FILES: usize = 5_000;
@@ -80,8 +78,8 @@ pub(crate) fn detach(root: &Path) {
 pub(crate) fn dir_for(data_dir: &Path, root: &Path) -> PathBuf {
     // The real path, so two spellings of one folder share it.
     let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let digest = Sha256::digest(real.as_os_str().as_encoded_bytes());
-    let name: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let name = goat2_host_kit::primitives::sha256_hex(real.as_os_str().as_encoded_bytes())[..32]
+        .to_owned();
     data_dir.join("checkpoints").join("shadow").join(name)
 }
 

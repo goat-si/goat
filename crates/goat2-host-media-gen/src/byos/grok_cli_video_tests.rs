@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    MediaGenerateVideoArgs, MediaProviderChoice, MediaVideoKeyframe, RuntimeMode, ThreadId,
+    MediaGenerateVideoArgs, MediaProviderChoice, MediaRouteKind, MediaVideoKeyframe, RuntimeMode,
+    ThreadId,
 };
 use goat2_host_assets::assets::AssetService;
 use serde_json::json;

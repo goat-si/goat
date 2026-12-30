@@ -3,10 +3,10 @@
 //! the `safe_generic` payload filter. Like every kind, each is sent only to subscriptions that
 //! list it.
 
+use goat2_contracts::inline_marks::strip_inline_marks;
 use goat2_contracts::{
     InputAccepted, InputSource, LogEvent, LogLine, RequestKind, RunOutcome, ThreadCard, ThreadId,
 };
-use goat2_host_kit::inline_marks::strip_inline_marks;
 use serde_json::{Map, Value};
 
 use super::{OutboundEvent, OutboundEventKind, bounded_text};

@@ -11,13 +11,12 @@
 //! and a write never replaces a list it could not read.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::ArtifactSnapshotErrorCode as Code;
 use serde::{Deserialize, Serialize};
 
-use super::{SnapshotError, random_hex_128, refuse};
+use super::{SnapshotError, refuse};
 
 const FORMAT: &str = "goat2.artifact.revocations/1";
 
@@ -169,36 +168,8 @@ impl RevocationStore {
     }
 
     fn write(&self, file: &RevocationFile) -> Result<(), SnapshotError> {
-        let io = |_| refuse(Code::IoError, "the revocation list could not be written");
-        let bytes = serde_json::to_vec_pretty(file).map_err(|_| refuse(Code::IoError, "encode"))?;
-        let dir = self
-            .path
-            .parent()
-            .ok_or_else(|| refuse(Code::IoError, "no folder"))?;
-        let tmp = self
-            .path
-            .with_extension(format!("json.{}.tmp", random_hex_128()?));
-        let written = (|| {
-            let mut out = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)
-                .map_err(io)?;
-            out.write_all(&bytes).map_err(io)?;
-            out.sync_all().map_err(io)?;
-            std::fs::rename(&tmp, &self.path).map_err(io)
-        })();
-        if written.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        written?;
-        #[cfg(unix)]
-        if let Ok(d) = std::fs::File::open(dir) {
-            let _ = d.sync_all();
-        }
-        #[cfg(not(unix))]
-        let _ = dir;
-        Ok(())
+        goat2_host_kit::durable_fs::write_json_atomic(&self.path, file, true)
+            .map_err(|_| refuse(Code::IoError, "the revocation list could not be written"))
     }
 
     /// Revokes one snapshot for good. Refuses (and changes nothing) when the list cannot be read.

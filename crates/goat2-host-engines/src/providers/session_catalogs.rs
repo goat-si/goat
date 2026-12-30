@@ -329,7 +329,7 @@ impl Payload {
         if self.disk.revision.load(Ordering::SeqCst) >= self.revision {
             return Ok(());
         }
-        catalog_cache::write_atomic(&self.path, &bytes)?;
+        goat2_host_kit::durable_fs::write_file_atomic_private_create_dirs(&self.path, &bytes)?;
         self.disk.revision.store(self.revision, Ordering::SeqCst);
         Ok(())
     }

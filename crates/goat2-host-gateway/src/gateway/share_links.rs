@@ -10,19 +10,18 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use goat2_contracts::inline_marks::strip_inline_marks;
 use goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER;
 use goat2_contracts::{
     GuestShareCreateInput, GuestShareMessage, GuestShareRecord, GuestShareScope,
     GuestShareSnapshotView, GuestShareStatus, ThreadId,
 };
-use goat2_host_kit::inline_marks::strip_inline_marks;
+use goat2_host_kit::primitives::{now_ms, random_hex};
 use goat2_secret_redaction::redact_text;
 use hmac::Mac;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 
 use super::store::GatewayStore;
@@ -52,13 +51,6 @@ const HMAC_SHA256_TAG_LEN: usize = 32;
 
 /// Pluggable wall-clock source returning Unix epoch milliseconds.
 pub type ClockFn = Arc<dyn Fn() -> u64 + Send + Sync>;
-
-fn system_clock_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 /// 256-bit HMAC signing key for guest share links. Never rendered in `Debug` output.
 #[derive(Clone)]
@@ -233,7 +225,7 @@ impl fmt::Debug for GuestShareService {
 impl GuestShareService {
     /// Create a share service backed by the system wall clock.
     pub fn new(signing_key: GuestShareSigningKey) -> Self {
-        Self::with_clock(signing_key, Arc::new(system_clock_ms))
+        Self::with_clock(signing_key, Arc::new(now_ms))
     }
 
     /// Create a share service with a custom deterministic clock (useful in tests).
@@ -252,7 +244,7 @@ impl GuestShareService {
         path: impl AsRef<Path>,
         signing_key: GuestShareSigningKey,
     ) -> Result<Self, ShareLinkError> {
-        Self::open_sqlite_with_clock(path, signing_key, Arc::new(system_clock_ms))
+        Self::open_sqlite_with_clock(path, signing_key, Arc::new(now_ms))
     }
 
     /// Open a SQLite-backed guest share service with a custom deterministic clock.
@@ -391,7 +383,7 @@ impl GuestShareService {
         }
 
         let share_id = generate_share_id();
-        let nonce = generate_random_hex_128();
+        let nonce = random_hex(16);
 
         let claims = GuestShareClaims {
             v: GUEST_SHARE_CLAIMS_VERSION,
@@ -733,21 +725,5 @@ fn is_guest_safe_role(role: &str) -> bool {
 }
 
 fn generate_share_id() -> String {
-    format!("sh_{}", generate_random_hex_128())
-}
-
-fn generate_random_hex_128() -> String {
-    let mut bytes = [0u8; 16];
-    rand::rng().fill_bytes(&mut bytes);
-    encode_hex_lower(&bytes)
-}
-
-fn encode_hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
+    format!("sh_{}", random_hex(16))
 }

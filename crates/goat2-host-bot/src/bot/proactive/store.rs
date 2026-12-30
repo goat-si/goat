@@ -10,11 +10,12 @@ use goat2_contracts::{
     ProactiveDraftApprovalChallenge, ProactiveDraftPlatform, ProactiveDraftStatus,
     ProactiveProvenance, ProactiveSourceKind, ProactiveTriggerKind, ProactiveUrgencyTier,
 };
+use goat2_host_kit::primitives::hex_encode;
+pub use goat2_host_kit::primitives::sha256_hex;
 use goat2_host_kit::sqlite_journal::Journal;
 use goat2_thread_store::sqlite_space;
 use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension, params};
-use sha2::{Digest, Sha256};
 
 mod delivery;
 mod ledger;
@@ -796,21 +797,6 @@ impl ProactiveStore {
             last_audit.as_ref().map(|(_, o)| parse_audit_outcome(o)),
         ))
     }
-}
-
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    hex_encode(&digest)
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
 }
 
 fn decode_draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProactiveDraft> {

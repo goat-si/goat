@@ -1,15 +1,15 @@
 //! The single-use consent tickets: approval, revocation, the bound on how many wait, and their file.
 
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read as _, Write as _};
-use std::path::{Path, PathBuf};
+use std::fs::{self, OpenOptions};
+use std::io::Read as _;
+use std::path::Path;
 
 use chrono::{DateTime, Utc};
+use goat2_host_kit::durable_fs::write_json_atomic_private;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
-use super::{CONSENT_TICKETS_FILENAME, StorageConsentGuard, StorageConsentTicket};
+use super::{StorageConsentGuard, StorageConsentTicket};
 
 pub(super) const CONSENT_TICKETS_SCHEMA_VERSION: u32 = 1;
 
@@ -150,12 +150,6 @@ pub(super) fn persist_tickets_atomic(
     path: &Path,
     tickets: &HashMap<String, StoredTicket>,
 ) -> std::io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-
     let mut list: Vec<StorageConsentTicket> = tickets.values().map(|s| s.ticket.clone()).collect();
     list.sort_by(|a, b| a.approval_id.cmp(&b.approval_id));
 
@@ -163,49 +157,7 @@ pub(super) fn persist_tickets_atomic(
         version: CONSENT_TICKETS_SCHEMA_VERSION,
         tickets: list,
     };
-    let body = serde_json::to_vec(&payload).map_err(std::io::Error::other)?;
-
-    let tmp_name = format!(".{CONSENT_TICKETS_FILENAME}.tmp.{}", Uuid::new_v4());
-    let tmp_path = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
-        _ => PathBuf::from(tmp_name),
-    };
-
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = options.open(&tmp_path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(&body)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp_path, path)?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_result {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && let Ok(dir) = File::open(parent)
-    {
-        let _ = dir.sync_all();
-    }
-
-    Ok(())
+    write_json_atomic_private(path, &payload, false)
 }
 
 impl StorageConsentGuard {

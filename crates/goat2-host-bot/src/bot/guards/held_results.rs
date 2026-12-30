@@ -66,9 +66,7 @@ pub(super) fn with_held<T>(host: &Host, f: impl FnOnce(&mut HeldResults) -> (boo
     out
 }
 
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
+use goat2_host_kit::primitives::now_ms_i64 as now_ms;
 
 fn limits(host: &Host) -> HoldLimits {
     let opts = &host.options().bot_guards;

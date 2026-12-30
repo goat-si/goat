@@ -222,15 +222,7 @@ pub(crate) fn persist_billable_tools(
         return;
     };
     let path = data_dir.join(BILLABLE_TOOLS_FILENAME);
-    let tmp = data_dir.join(format!("{BILLABLE_TOOLS_FILENAME}.tmp"));
-    if std::fs::write(&tmp, &bytes).is_ok() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    let _ = goat2_host_kit::durable_fs::write_file_atomic_private(&path, &bytes);
 }
 
 pub struct ConnectorService {
@@ -329,7 +321,7 @@ impl ConnectorService {
 
     /// Current Unix timestamp in milliseconds.
     pub fn now_ms() -> i64 {
-        chrono::Utc::now().timestamp_millis()
+        goat2_host_kit::primitives::now_ms_i64()
     }
 
     /// Builds a unified `ConnectorsSnapshot` for local UI or owner-phone surfaces.

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use goat2_engine_api::ONE_OFF_SESSIONS_DIR as ONE_OFF_DIR;
+use goat2_host_kit::primitives::is_hex;
 
 use super::tree::{ASIDE_PREFIX, KEPT_MARK};
 use super::{Area, Context};
@@ -90,10 +91,6 @@ fn list(root: &Path, wanted: impl Fn(&fs::FileType) -> bool) -> Vec<(String, Pat
         .collect();
     out.sort();
     out
-}
-
-fn is_hex(name: &str, len: usize) -> bool {
-    name.len() == len && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 pub(super) fn is_conversation_id(name: &str) -> bool {

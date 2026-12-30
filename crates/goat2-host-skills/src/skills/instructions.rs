@@ -8,7 +8,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+use goat2_host_kit::primitives::sha256_hex;
 
 /// Default maximum byte size for a single workspace instruction markdown file.
 pub const WORKSPACE_INSTRUCTION_MAX_BYTES: usize = 20_000;
@@ -45,16 +45,6 @@ pub enum InstructionLoadError {
     InvalidUtf8,
     #[error("failed to read instruction file: {0}")]
     Io(#[from] io::Error),
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(out, "{b:02x}");
-    }
-    out
 }
 
 /// Return the canonical root and target only if the target lies strictly beneath it.

@@ -5,12 +5,9 @@
 use goat2_board::store::{BoardStore, ClosedBoard};
 use goat2_board::{BoardWake, StallDecision, StallSnapshot};
 use goat2_contracts::{BoardErrorCode, BoardId, BoardSummary, ThreadId};
+use goat2_host_kit::primitives::now_ms;
 
 use super::{BoardEffects, BoardServiceResult, HostBoardRuntime};
-
-fn now_ms() -> u64 {
-    crate::thread_rules::now_ms().max(0) as u64
-}
 
 /// Whether the stall monitor has anything to watch on the board.
 fn has_posts(summary: &BoardSummary) -> bool {

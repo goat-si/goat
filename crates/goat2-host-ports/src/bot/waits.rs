@@ -2,7 +2,9 @@
 //! the waits, the wakes still to deliver, their bounds and legacy identities, the file read and
 //! written whole, and the texts a wait shows (its kind, its target without secrets, its wake).
 
-use std::{fs, io::Write, path::Path};
+use std::{fs, path::Path};
+
+use goat2_host_kit::primitives::truncate_utf8_in_place as truncate_bytes;
 
 use goat2_contracts::{BotId, ThreadId};
 use goat2_host_kit::wait_probe::Fingerprint;
@@ -79,16 +81,6 @@ pub fn split_bounded(mut value: &str, limit: usize) -> Vec<String> {
         value = &value[end..];
     }
     chunks
-}
-
-fn truncate_bytes(value: &mut String, limit: usize) {
-    if value.len() > limit {
-        let mut end = limit;
-        while !value.is_char_boundary(end) {
-            end -= 1;
-        }
-        value.truncate(end);
-    }
 }
 
 pub fn normalize_legacy_wake(wake: &mut PendingWake) {
@@ -320,19 +312,7 @@ pub fn write_file(
         pending_wakes: pending.to_vec(),
     };
     let bytes = serde_json::to_vec(&file)?;
-    let tmp = path.with_file_name("bot-waits.json.tmp");
-    let mut out = fs::File::create(&tmp)?;
-    out.write_all(&bytes)?;
-    out.sync_all()?;
-    // Waits out a reader that holds the file without delete sharing on Windows
-    // (docs/design/windows-landmine-audit.md atomic-rename-loses-to-scanner).
-    // A rename that still fails takes its temporary along; the old file stays.
-    goat2_host_secrets::store::replace_file(&tmp, path).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })?;
-    #[cfg(unix)]
-    fs::File::open(path.parent().unwrap_or(Path::new(".")))?.sync_all()?;
-    Ok(())
+    goat2_host_kit::durable_fs::write_file_atomic(path, &bytes)
 }
 
 pub fn condition_kind(c: &WaitCondition) -> &'static str {

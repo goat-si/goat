@@ -345,11 +345,7 @@ pub(crate) fn end_or_warn() -> Option<super::end_sessions::FencedSessionsEnded> 
         .ok()
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
+use goat2_host_kit::primitives::now_ms;
 
 /// Settles an activation journal an earlier update left: unless its updater may still run (`alive`
 /// says its pid runs and it is younger than [JOURNAL_STALE]), the launchers go back to the previous

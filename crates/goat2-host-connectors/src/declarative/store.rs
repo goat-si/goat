@@ -5,12 +5,12 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::is_valid_connector_id;
+use goat2_host_kit::durable_fs::write_json_atomic_private;
+pub(super) use goat2_host_kit::primitives::sha256_hex;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::manifest::{ConnectorDefinition, ToolEffect};
 use super::validate::Author;
@@ -108,13 +108,6 @@ fn digest(value: &impl Serialize) -> String {
     sha256_hex(&serde_json::to_vec(value).unwrap_or_default())
 }
 
-pub(super) fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 /// The package folder.
 pub struct PackageStore {
     dir: PathBuf,
@@ -158,26 +151,7 @@ impl PackageStore {
         if !is_valid_connector_id(id) {
             return Err(std::io::Error::other("invalid connector id"));
         }
-        let staged = self
-            .dir
-            .join(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
-        let written = (|| {
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&staged)?;
-            file.write_all(&serde_json::to_vec_pretty(connector)?)?;
-            file.sync_all()?;
-            fs::rename(&staged, self.path(id))
-        })();
-        if written.is_err() {
-            let _ = fs::remove_file(&staged);
-        }
-        written
+        write_json_atomic_private(&self.path(id), connector, true)
     }
 
     /// `Ok(None)` when there is no package for `id`.

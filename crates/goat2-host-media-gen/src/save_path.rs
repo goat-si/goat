@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use goat2_contracts::RuntimeMode;
 use goat2_host_kit::data_folders::{Access, FolderRefusal};
 use goat2_host_kit::fenced_files::{FenceRule, FencedCaller};
-use sha2::{Digest, Sha256};
+use goat2_host_kit::primitives::sha256_hex;
 
 use crate::error::MediaGenError;
 
@@ -165,7 +165,7 @@ pub fn write_output(
         }
         done => done.map_err(refused)?,
     }
-    Ok((bytes.len() as u64, crate::inputs::sha256_hex(bytes)))
+    Ok((bytes.len() as u64, sha256_hex(bytes)))
 }
 
 fn validate_components(path: &Path, allow_root: bool) -> Result<(), MediaGenError> {
@@ -317,12 +317,5 @@ pub fn write_output_atomic(
         let _ = dir_file.sync_all();
     }
 
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let sha256: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    Ok((bytes.len() as u64, sha256))
+    Ok((bytes.len() as u64, sha256_hex(bytes)))
 }
