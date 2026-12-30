@@ -445,7 +445,7 @@ describe("Slice U1 — Pre-staging, swap.lock, TOCTOU & Cross-OS", () => {
     await mkdir(stagingDir); await writeFile(join(root, "systemd-run"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     await writeFile(targetPath, "old", { mode: 0o755 }); await writeFile(stagedPath, "new", { mode: 0o755 });
     const targetStat = await lstat(targetPath); const stagedStat = await lstat(stagedPath); const manifest = await computeTreeManifestSha256(stagedPath);
-    const useRealSystemd = process.platform === "linux" && spawnSync("systemd-run", ["--user", "--quiet", "--collect", "--wait", "/bin/true"], { env: cleanHostTestEnv(), timeout: 10_000 }).status === 0; let unitEnded: Promise<unknown> = Promise.resolve();
+    const useRealSystemd = process.platform === "linux" && spawnSync("systemd-run", ["--user", "--quiet", "--collect", "--wait", "/bin/sh", "-c", 'test -d "$$1"', "_", stagingDir.replaceAll("$", () => "$$")], { env: cleanHostTestEnv(), timeout: 10_000 }).status === 0; let unitEnded: Promise<unknown> = Promise.resolve();
     const app = useRealSystemd ? spawn("sleep", ["60"], { stdio: "ignore" }) : null; if (app) cleanups.push(() => { app.kill(); });
     const result = await handoffPreparedUpdate({
       version: "2", downloadedFile: stagedPath, method: "linux-appimage", targetPath,
