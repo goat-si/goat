@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.foregroundApplication
 import si.goat.mobile.testsupport.InMemorySecretStore
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -80,7 +81,7 @@ class Beta9SettingsKoDesignFixesTest {
         dispatcher: kotlinx.coroutines.CoroutineDispatcher,
         envId: String = "env-hub-1",
         label: String = "Mac Studio",
-        contextWrapper: android.content.Context = RuntimeEnvironment.getApplication(),
+        contextWrapper: android.content.Context = foregroundApplication(),
     ): Pair<LiveGoatCoreClient, String> {
         val store = InMemorySecretStore()
         store.putString(

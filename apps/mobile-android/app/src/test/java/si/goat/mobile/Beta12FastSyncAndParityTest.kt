@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.foregroundApplication
 import si.goat.mobile.testsupport.InMemorySecretStore
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
@@ -163,7 +164,7 @@ class Beta12FastSyncAndParityTest {
 
     @Test
     fun machineSocketOffersClientWsZstdBeforeSubscribeCardsAndSkipsSpeechRoutes() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = foregroundApplication()
         val store = InMemorySecretStore()
         seedHost(store, "env-zstd", "jun's MacBook Pro")
         val bridge = FakeNativeClientBridge()
@@ -343,7 +344,7 @@ class Beta12FastSyncAndParityTest {
 
     @Test
     fun cardsCaughtUpCursorPersistsAcrossColdRestartWithoutProjectPageAndResetsOnCardsReset() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = foregroundApplication()
         val store = InMemorySecretStore()
         seedHost(store, "env-mbp", "jun's MacBook Pro")
 
@@ -580,7 +581,7 @@ class Beta12FastSyncAndParityTest {
 
     @Test
     fun retryBotRosterInPlaceOnConnectedHostAcceptsBotChangedUnderNewSubIdWithoutCardsReset() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = foregroundApplication()
         val store = InMemorySecretStore()
         seedHost(store, "env-mbp", "jun's MacBook Pro")
         val bridge = FakeNativeClientBridge()

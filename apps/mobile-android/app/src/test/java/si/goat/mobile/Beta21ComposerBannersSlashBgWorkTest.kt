@@ -294,7 +294,7 @@ class Beta21ComposerBannersSlashBgWorkTest {
     fun p161_longPressOnSendOffersSteerAndQueueWhileARunIsActive() {
         val client = HostClient(running())
         mountedThread(draft = "Also check the docs", client = client) {
-            longClickDescription("Send message")
+            longClickDescription("Steer now")
             assertNotNull(findByText("Steer now"))
             clickText("Queue")
             waitUntil { client.sent.isNotEmpty() }
@@ -313,12 +313,12 @@ class Beta21ComposerBannersSlashBgWorkTest {
         val client = HostClient(running())
         val (busy, done) = running() to idle()
         mountedThread(draft = "Also check the docs", client = client) {
-            longClickDescription("Send message")
+            longClickDescription("Steer now")
             assertNotNull(findByText("Steer now"))
             client.thread.value = done
             waitUntil { findByText("Steer now") == null }
             client.thread.value = busy
-            waitUntil { findByDescription("Send message")?.config?.getOrNull(SemanticsActions.OnLongClick) != null }
+            waitUntil { findByDescription("Steer now")?.config?.getOrNull(SemanticsActions.OnLongClick) != null }
             assertNull("Only a long press opens it", findByText("Steer now"))
         }
     }

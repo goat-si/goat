@@ -2,6 +2,7 @@ package si.goat.mobile
 
 import java.util.concurrent.ConcurrentHashMap
 import java.io.ByteArrayInputStream
+import java.io.File
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.Dispatchers
@@ -58,11 +59,11 @@ class LiveMessageDeliveryTest {
         var transfers = 0
         var status = 403
         val http = LivePenHttp(PenChannel.DEV, { host }, { PenPhoneIdentityRecord("test", "", "", "test-only") },
-            { runtime.resolveAttachedSocket(it)?.socketId }) { request, bytes ->
+            { runtime.resolveAttachedSocket(it)?.socketId }) { request, _ ->
             transfers++
             assertEquals("/api/attachments/upload/test", request.getString("path"))
             assertEquals("text/plain", request.getJSONObject("headers").getString("Content-Type"))
-            assertArrayEquals(byteArrayOf(1, 2, 3), bytes)
+            assertArrayEquals(byteArrayOf(1, 2, 3), File(request.getString("sourcePath")).readBytes())
             JSONObject().put("status", status).put("body", """{"id":"minted","name":"note.txt","type":"file","mimeType":"text/plain","sizeBytes":3,"blob":{"path":"blobs/minted","sizeBytes":3}}""")
         }
         val uploader = runtime.attachmentUploader({ ByteArrayInputStream(byteArrayOf(1, 2, 3)) }, http)

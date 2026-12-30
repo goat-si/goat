@@ -32,6 +32,7 @@ import si.goat.mobile.features.threads.InlineAskPayload
 import si.goat.mobile.features.bots.LiveBotRosterFrames
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveThreadOlderPages
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.media.McpAppBridge
 import si.goat.mobile.core.media.McpAppHostContext
@@ -1191,7 +1192,7 @@ class LiveTF5CBotsMcpLibraryTest {
                                 "lines",
                                 JSONArray().put(
                                     JSONObject()
-                                        .put("seq", 10L)
+                                        .put("seq", 2L + LiveThreadOlderPages.MAX_BARE_PAGES)
                                         .put("at", "2026-12-20T12:00:00Z")
                                         .put("type", "item.completed")
                                         .put(
@@ -1215,11 +1216,11 @@ class LiveTF5CBotsMcpLibraryTest {
         val svc = client.goatBotFull(botId = "goat", rosterEnvironmentId = "env-hub-1")
         val initial = (svc.loadSnapshot() as M4CResult.Success).value
         assertTrue("Initial page should indicate hasMoreHistory", initial.hasMoreHistory)
-        // One line further back with each empty page. The chat must not go on by itself like that, so it offers to try again.
-        assertTrue("Nothing but empty pages is no success", svc.loadOlderHistory() is M4CResult.Failure)
-        assertEquals("One load is bounded", 1 + 8, readPageCalls)
+        // One line further back with each empty page. That is progress, and the connection is fine.
+        assertTrue("There is more behind the empty pages", (svc.loadOlderHistory() as M4CResult.Success).value.hasMoreHistory)
+        assertEquals("One load is bounded", 1 + LiveThreadOlderPages.MAX_BARE_PAGES, readPageCalls)
         val atTheStart = (svc.loadOlderHistory() as M4CResult.Success).value
         assertFalse("And it ends at the first line", atTheStart.hasMoreHistory)
-        assertEquals(1 + 8 + 1, readPageCalls)
+        assertEquals(1 + LiveThreadOlderPages.MAX_BARE_PAGES + 1, readPageCalls)
     }
 }

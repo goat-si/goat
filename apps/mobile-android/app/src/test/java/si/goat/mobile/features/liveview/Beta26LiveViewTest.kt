@@ -402,15 +402,14 @@ class Beta26LiveViewTest {
             val close = context.getString(R.string.b21_a14_close_tab)
             val ask = context.getString(R.string.hb_browser_close_tab_title)
             screen.click(context.getString(R.string.w11f_remote_tabs))
-            screen.click(close)
+            screen.clickTag("remote-browser-sheet-close-one")
             assertTrue("${screen.texts()}", screen.has(ask))
             assertTrue("the menu alone closes nothing", page.closed.isEmpty())
             screen.click(context.getString(R.string.action_cancel))
             assertFalse(screen.has(ask))
             assertTrue(page.closed.isEmpty())
-            screen.click(context.getString(R.string.w11f_remote_tabs))
-            screen.click(close)
-            screen.click(close)
+            screen.clickTag("remote-browser-sheet-close-one")
+            screen.clickNewest(close)
             screen.settleUntil { page.closed.isNotEmpty() }
             assertEquals(listOf("one"), page.closed)
         } finally {

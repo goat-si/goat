@@ -5,6 +5,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import android.view.WindowManager
+import androidx.lifecycle.ProcessLifecycleOwner
+import org.robolectric.RuntimeEnvironment
+import si.goat.mobile.app.GoatNativeApplication
 
 internal fun captureAllWindows(activity: Activity): Bitmap {
     val decor = activity.window.decorView
@@ -34,3 +37,10 @@ internal fun rootViews(): List<View> {
     val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<View>
     return views.toList()
 }
+
+/** The app in front. Saved computers are dialed only then, so take it before building a client that needs a socket. */
+internal fun foregroundApplication(): GoatNativeApplication =
+    (RuntimeEnvironment.getApplication() as GoatNativeApplication).apply {
+        lifecycleDriver.onStart(ProcessLifecycleOwner.get())
+        check(lifecycleDriver.awaitIdleForTests(10_000L)) { "The lifecycle callbacks did not finish" }
+    }
