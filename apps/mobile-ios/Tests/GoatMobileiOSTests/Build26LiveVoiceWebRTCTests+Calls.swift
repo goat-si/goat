@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import GoatMobileiOSCore
 
@@ -35,8 +36,15 @@ extension Build26LiveVoiceWebRTCTests {
         XCTAssertNotEqual(computer.requests.value[0].media, computer.requests.value[1].media)
         XCTAssertEqual(second.sent.last?.answer, "v=0 answer 2")
         XCTAssertEqual(call.phase, .reconnecting)
+        let oldTimer = try XCTUnwrap(call.elapsedTimerTask)
+        withObservationTracking { _ = call.elapsedSeconds } onChange: {
+            guard Task.isCancelled else { return }
+            XCTFail("The replaced timer advanced the call clock")
+            Task { @MainActor in await call.endSession() }
+        }
         second.onEvent?(.connected)
         await wait { call.phase == .listening }
+        await oldTimer.value
         await call.endSession()
     }
 

@@ -64,7 +64,7 @@ public final class LiveVoiceV2SessionController {
     @ObservationIgnored private var audioEventContinuation: AsyncStream<LiveVoiceAudioEvent>.Continuation?
     @ObservationIgnored private var uplinkQueue: LiveVoiceUplinkQueue?
     @ObservationIgnored private var uplinkTask: Task<Void, Never>?
-    @ObservationIgnored private var elapsedTimerTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var elapsedTimerTask: Task<Void, Never>?
     @ObservationIgnored private var activeOutputGeneration: String?
     @ObservationIgnored private var stoppedOutputGeneration: String?
     @ObservationIgnored private var resyncRequestedForSeq: UInt32?
@@ -609,8 +609,8 @@ public final class LiveVoiceV2SessionController {
         elapsedTimerTask?.cancel()
         elapsedTimerTask = Task { @MainActor [weak self] in
             while let self, self.isCurrent(token), self.phase.isActiveSession {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard self.isCurrent(token), self.phase.isActiveSession else { break }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard !Task.isCancelled, self.isCurrent(token), self.phase.isActiveSession else { return }
                 self.elapsedSeconds += 1
             }
         }
