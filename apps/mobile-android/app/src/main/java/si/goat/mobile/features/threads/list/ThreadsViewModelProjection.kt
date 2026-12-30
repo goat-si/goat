@@ -5,13 +5,8 @@ import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.transport.FleetSelectionState
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.models.PaletteProject
-import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadListActionCall
-import si.goat.mobile.features.threads.ThreadListItemMetadata
-import si.goat.mobile.core.models.ThreadMessageSearchMatch
-import si.goat.mobile.core.models.ThreadPageCursor
 import si.goat.mobile.core.models.ThreadSummary
-import si.goat.mobile.core.storage.ThreadsShelfPreferences
 import si.goat.mobile.features.threads.ThreadsShellMachineCounts
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
@@ -219,7 +214,7 @@ internal fun computeThreadsHeavyProjection(
     wireLaunchPageSources: List<LaunchPageSourceSnapshot> = emptyList(),
     liveWorkingGuard: ThreadsLiveWorkingGuard? = null,
     botsFoldHold: ThreadsBotsFoldHold = ThreadsBotsFoldHold(),
-    projectSections: ProjectSectionsSource? = null,
+    listKeeper: ThreadListKeeper = ThreadListKeeper(),
     homeId: String? = null,
 ): ThreadsHeavyProjection {
     val (reconciledThreads, reconciledMetadata) = ThreadsLiveStatusReconciler.reconcileForProjection(
@@ -274,7 +269,7 @@ internal fun computeThreadsHeavyProjection(
     }
     val searching = localState.debouncedSearchQuery.trim().isNotEmpty()
     val launchPages = deriveLaunchPagesIndex(effectiveWorkspace.threads, reconciledMetadata, wireLaunchPageSources)
-    val partition = buildThreadListV2Partition(
+    val partition = listKeeper.list(
         ThreadListV2Input(
             threads = effectiveWorkspace.threads,
             projectGrouping = grouping,
@@ -316,8 +311,10 @@ internal fun computeThreadsHeavyProjection(
             heldBotThreadIds = botsFoldHold.observe(effectiveWorkspace.threads, reconciledMetadata, nowEpochMs),
             launchPages = launchPages,
             fill = seamInputs.fill,
-            projectView = projectSections?.takeIf { filters.shelves.byProject }?.let { 
-                ProjectViewInput(it, filters.shelves.closedProjects, localState.projectLimits, homeId ?: effectiveWorkspace.hosts.firstOrNull()?.id)
+            projectView = if (filters.shelves.byProject) {
+                ProjectViewInput(filters.shelves.closedProjects, localState.projectLimits, homeId ?: effectiveWorkspace.hosts.firstOrNull()?.id)
+            } else {
+                null
             },
         ),
     )

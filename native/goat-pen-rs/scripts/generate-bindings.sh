@@ -36,9 +36,11 @@ case "$out" in
 esac
 
 cd "$repo_root"
+# CI keeps Cargo's output in a folder of the runner slot (scripts/ci-lidge-target-cache.sh).
+debug="${CARGO_TARGET_DIR:-$repo_root/target}/debug"
 case "$(uname -s)" in
-  Darwin) lib="target/debug/libgoat2_client_ffi.dylib" ;;
-  Linux) lib="target/debug/libgoat2_client_ffi.so" ;;
+  Darwin) lib="$debug/libgoat2_client_ffi.dylib" ;;
+  Linux) lib="$debug/libgoat2_client_ffi.so" ;;
   *) echo "unsupported host: $(uname -s)" >&2; exit 2 ;;
 esac
 
@@ -48,7 +50,7 @@ esac
 # ("mis-aligned LINKEDIT string pool"). It adds no debug info and no .dSYM.
 cargo build -q -p goat2-client-ffi --features bindgen-cli --bin uniffi-bindgen
 cargo build -q -p goat2-client-ffi --config 'profile.dev.strip="none"'
-bindgen="target/debug/uniffi-bindgen"
+bindgen="$debug/uniffi-bindgen"
 
 generate() {
   rm -rf "$1"
@@ -78,42 +80,42 @@ generate "$scratch/again"
 diff -r "$out" "$scratch/again" >/dev/null || { echo "two generations differ" >&2; exit 1; }
 echo "check: deterministic"
 
-exports="$(nm -g "target/debug/libgoat2_client_ffi.a" 2>/dev/null | grep -c 'uniffi_goat2_client_ffi_fn_method_clientcoreengine_' || true)"
+exports="$(nm -g "$debug/libgoat2_client_ffi.a" 2>/dev/null | grep -c 'uniffi_goat2_client_ffi_fn_method_clientcoreengine_' || true)"
 if [ "$exports" -eq 0 ]; then
   echo "the staticlib exports no UniFFI scaffolding (is uniffi's macro-scaffolding feature on?)" >&2
   exit 1
 fi
 echo "check: staticlib exports $exports engine methods"
 
-cache_exports="$(nm -g "target/debug/libgoat2_client_ffi.a" 2>/dev/null | grep -c 'uniffi_goat2_client_ffi_fn_method_conversationcache_' || true)"
+cache_exports="$(nm -g "$debug/libgoat2_client_ffi.a" 2>/dev/null | grep -c 'uniffi_goat2_client_ffi_fn_method_conversationcache_' || true)"
 if [ "$cache_exports" -eq 0 ]; then
   echo "the staticlib exports no ConversationCache methods" >&2
   exit 1
 fi
 echo "check: staticlib exports $cache_exports conversation cache methods"
 
-board_exports="$(nm -g "target/debug/libgoat2_client_ffi.a" 2>/dev/null | grep -c 'uniffi_goat2_client_ffi_fn_method_boardprojectorhandle_' || true)"
+board_exports="$(nm -g "$debug/libgoat2_client_ffi.a" 2>/dev/null | grep -c 'uniffi_goat2_client_ffi_fn_method_boardprojectorhandle_' || true)"
 if [ "$board_exports" -eq 0 ]; then
   echo "the staticlib exports no BoardProjectorHandle methods" >&2
   exit 1
 fi
 echo "check: staticlib exports $board_exports board projector methods"
 
-batcher_exports="$(nm -g "target/debug/libgoat2_client_ffi.a" 2>/dev/null | grep -c 'uniffi_goat2_client_ffi_fn_method_framebatcherhandle_' || true)"
+batcher_exports="$(nm -g "$debug/libgoat2_client_ffi.a" 2>/dev/null | grep -c 'uniffi_goat2_client_ffi_fn_method_framebatcherhandle_' || true)"
 if [ "$batcher_exports" -eq 0 ]; then
   echo "the staticlib exports no FrameBatcherHandle methods" >&2
   exit 1
 fi
 echo "check: staticlib exports $batcher_exports frame batcher methods"
 
-fleet_exports="$(nm -g "target/debug/libgoat2_client_ffi.a" 2>/dev/null | grep -c 'uniffi_goat2_client_ffi_fn_method_fleetprojectorhandle_' || true)"
+fleet_exports="$(nm -g "$debug/libgoat2_client_ffi.a" 2>/dev/null | grep -c 'uniffi_goat2_client_ffi_fn_method_fleetprojectorhandle_' || true)"
 if [ "$fleet_exports" -eq 0 ]; then
   echo "the staticlib exports no FleetProjectorHandle methods" >&2
   exit 1
 fi
 echo "check: staticlib exports $fleet_exports fleet projector methods"
 
-outbox_exports="$(nm -g "target/debug/libgoat2_client_ffi.a" 2>/dev/null | grep -c 'uniffi_goat2_client_ffi_fn_method_penoutboxregistry_' || true)"
+outbox_exports="$(nm -g "$debug/libgoat2_client_ffi.a" 2>/dev/null | grep -c 'uniffi_goat2_client_ffi_fn_method_penoutboxregistry_' || true)"
 if [ "$outbox_exports" -eq 0 ]; then
   echo "the staticlib exports no PenOutboxRegistry methods" >&2
   exit 1
@@ -126,7 +128,7 @@ if [ "$(uname -s)" != "Darwin" ] || ! command -v swiftc >/dev/null 2>&1; then
 fi
 swiftc -swift-version 6 -parse-as-library \
   -Xcc -fmodule-map-file="$out/GoatClientCoreFFI.modulemap" -I "$out" \
-  -L target/debug -lgoat2_client_ffi \
+  -L "$debug" -lgoat2_client_ffi \
   "$out/GoatClientCore.swift" "$kit/GoatPenCore/GoatClientCoreBridge.swift" \
   "$kit/GoatPlatformCore/NativeFrameIngress.swift" "$kit/GoatPenCore/GoatClientCoreSockets.swift" \
   "$kit/GoatPlatformCore/PenDirectHintOwnership.swift" "$kit/GoatPenCore/GoatPenRustHintProvider.swift" \
@@ -140,5 +142,5 @@ swiftc -swift-version 6 -parse-as-library \
   "$module_dir/ios/tests/Wave2Smoke.swift" "$module_dir/ios/tests/PairingSmoke.swift" \
   "$module_dir/ios/tests/SleepSmoke.swift" "$module_dir/ios/tests/OutboxSmoke.swift" \
   -o "$scratch/smoke"
-DYLD_LIBRARY_PATH="$repo_root/target/debug" "$scratch/smoke"
+DYLD_LIBRARY_PATH="$debug" "$scratch/smoke"
 echo "check: Swift 6 smoke test passed"

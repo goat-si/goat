@@ -23,8 +23,6 @@ import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.core.models.InboxItemKind
-import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
@@ -44,9 +42,6 @@ import si.goat.mobile.features.inbox.InboxQueueState
 import si.goat.mobile.features.inbox.inboxVisibleKinds
 import si.goat.mobile.features.threads.LiveInboxAndThreadsActions
 import si.goat.mobile.features.threads.LiveThreadCardParser
-import si.goat.mobile.features.threads.ThreadListItemMetadata
-import si.goat.mobile.features.threads.ThreadListStatus
-import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
 import si.goat.mobile.features.threads.list.buildThreadListV2Partition
 import si.goat.mobile.preview.PreviewGoatCoreClient
@@ -551,119 +546,6 @@ class Beta10RealPhoneFixesTest {
     // -------------------------------------------------------------------------
     // Bug 3b & 3c: Priority, Settled, Launch-Fold lift rules & filled child dots
     // -------------------------------------------------------------------------
-
-    @Test
-    fun bug3_settledParentNotFalselyPromotedPinnedChildNotFoldedAndFailedReadStaysSettled() {
-        val nowMs = 1_770_000_000_000L
-        fun t(id: String, pinned: Boolean = false, updated: Long = 1_000L) = ThreadSummary(
-            id = id,
-            title = id,
-            projectName = "goat",
-            environmentName = "Mac",
-            updatedRelativeLabel = "1m",
-            environmentId = "env-1",
-            isPinned = pinned,
-            updatedEpochMs = updated,
-        )
-
-        // 1. Settled parent + unsettled unread child:
-        //    RN staysFoldedUnderLauncher returns FALSE -> child keeps own row in Priority,
-        //    settled parent stays in Settled and is NOT falsely promoted into Priority!
-        val settledParent = t("settled-parent", updated = 5_000L)
-        val unsettledUnreadChild = t("unsettled-unread-child", updated = 6_000L)
-
-        // 2. Settled read FAILED thread MUST stay in Settled (NOT falsely promoted to Priority!)
-        val settledReadFailed = t("settled-read-failed", updated = 4_000L)
-
-        // 3. Pinned child launched by an active parent MUST NOT fold under parent (pinned stays on top!)
-        val activeParent = t("active-parent", updated = 3_000L)
-        val pinnedChild = t("pinned-child", pinned = true, updated = 2_000L)
-
-        // 4. Live working child under a snoozed parent MUST NOT hide under snoozed parent (keeps own row in Priority!)
-        val snoozedParent = t("snoozed-parent", updated = 2_500L)
-        val workingUnderSnoozed = t("working-under-snoozed", updated = 2_600L)
-
-        val meta = mapOf(
-            "settled-parent" to ThreadListItemMetadata(
-                threadId = "settled-parent",
-                environmentId = "env-1",
-                isSettled = true,
-                settledEpochMs = 5_000L,
-            ),
-            "unsettled-unread-child" to ThreadListItemMetadata(
-                threadId = "unsettled-unread-child",
-                environmentId = "env-1",
-                launchedByThreadId = "settled-parent",
-                hasUnseenCompletion = true,
-                isSettled = false,
-                lastPromptEpochMs = 6_000L,
-            ),
-            "settled-read-failed" to ThreadListItemMetadata(
-                threadId = "settled-read-failed",
-                environmentId = "env-1",
-                status = ThreadListStatus.FAILED,
-                hasUnseenCompletion = false,
-                isSettled = true,
-                settledEpochMs = 4_000L,
-            ),
-            "active-parent" to ThreadListItemMetadata(
-                threadId = "active-parent",
-                environmentId = "env-1",
-                lastPromptEpochMs = 3_000L,
-            ),
-            "pinned-child" to ThreadListItemMetadata(
-                threadId = "pinned-child",
-                environmentId = "env-1",
-                launchedByThreadId = "active-parent",
-                lastPromptEpochMs = 2_000L,
-            ),
-            "snoozed-parent" to ThreadListItemMetadata(
-                threadId = "snoozed-parent",
-                environmentId = "env-1",
-                snoozedUntilEpochMs = nowMs + 60_000L,
-                snoozedUntilLabel = "1h",
-            ),
-            "working-under-snoozed" to ThreadListItemMetadata(
-                threadId = "working-under-snoozed",
-                environmentId = "env-1",
-                launchedByThreadId = "snoozed-parent",
-                status = ThreadListStatus.WORKING,
-                lastPromptEpochMs = 2_600L,
-            ),
-        )
-
-        val result = buildThreadListV2Partition(
-            ThreadListV2Input(
-                threads = listOf(
-                    settledParent,
-                    unsettledUnreadChild,
-                    settledReadFailed,
-                    activeParent,
-                    pinnedChild,
-                    snoozedParent,
-                    workingUnderSnoozed,
-                ),
-                metadataByThreadId = meta,
-                nowEpochMs = nowMs,
-                settledShelfExpanded = true,
-                snoozedShelfExpanded = true,
-            ),
-        )
-
-        val priorityHeader = result.entries.filterIsInstance<ThreadListV2Entry.PriorityHeader>().single()
-        assertEquals(
-            "Priority must contain ONLY working-under-snoozed (rank 1) and unsettled-unread-child (rank 2) — NEVER settled-parent or settled-read-failed",
-            listOf("working-under-snoozed", "unsettled-unread-child"),
-            priorityHeader.rowThreadIds,
-        )
-
-        val rowById = result.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().associateBy { it.thread.id }
-        assertEquals("pinned-child must stay a top-level pinned row (depth 0)", 0, rowById["pinned-child"]?.depth)
-        assertTrue("pinned-child must render as pinned", rowById["pinned-child"]?.isPinned == true)
-        assertTrue("settled-parent must stay settled (slim)", rowById["settled-parent"]?.isSettled == true)
-        assertTrue("settled-read-failed must stay settled (slim)", rowById["settled-read-failed"]?.isSettled == true)
-
-    }
 
     // -------------------------------------------------------------------------
     // Bug 3d: Global terminal roster discovery after cold-start cards arrive

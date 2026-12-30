@@ -10,6 +10,10 @@ import si.goat.mobile.core.ffi.RustGroupCounts
 import si.goat.mobile.core.ffi.RustGroupFilter
 import si.goat.mobile.core.ffi.RustGroupSheetView
 import si.goat.mobile.core.ffi.RustGroupSummaryPart
+import si.goat.mobile.core.ffi.RustListItem
+import si.goat.mobile.core.ffi.RustListSection
+import si.goat.mobile.core.ffi.RustListStatus
+import si.goat.mobile.core.ffi.RustListVariant
 import si.goat.mobile.core.ffi.RustSheetThreadKey
 import si.goat.mobile.core.ffi.ThreadGroupsFfi
 import si.goat.mobile.core.models.ThreadSummary
@@ -18,9 +22,11 @@ import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.list.LaunchedGroup
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
-import si.goat.mobile.features.threads.list.ThreadListV2RowVariant
 import si.goat.mobile.features.threads.list.buildThreadRowEntry
+import si.goat.mobile.features.threads.list.isThreadSettled
 import si.goat.mobile.features.threads.list.isThreadSnoozed
+import si.goat.mobile.features.threads.list.isThreadUnread
+import si.goat.mobile.features.threads.list.resolveRawStatus
 
 /** The thread list as it is now. A sheet takes the live threads of its coordinator from here. */
 internal class ListedThreads(
@@ -58,9 +64,17 @@ internal fun LaunchedThread.sheetRow(
     hasHostCatalog: Boolean = false,
 ): ThreadListV2Entry.ThreadRow {
     val isSnoozed = isThreadSnoozed(thread, metadata, System.currentTimeMillis())
+    val isPinned = thread.isPinned && !isSnoozed
     return buildThreadRowEntry(
-        thread = thread, meta = metadata, variant = if (isSnoozed) ThreadListV2RowVariant.SLIM else ThreadListV2RowVariant.CARD, lift = null,
-        snoozedRow = isSnoozed, pinnedRow = thread.isPinned && !isSnoozed, depth = 0,
+        thread = thread, meta = metadata,
+        row = RustListItem.Row(
+            threadId = thread.id,
+            section = if (isSnoozed) RustListSection.SNOOZED else if (isPinned) RustListSection.PINNED else RustListSection.ACTIVE,
+            variant = if (isSnoozed) RustListVariant.SLIM else RustListVariant.CARD,
+            status = RustListStatus.valueOf(resolveRawStatus(thread, metadata).name),
+            isSnoozed = isSnoozed, isPinned = isPinned, isSettled = isThreadSettled(thread, metadata), isUnread = isThreadUnread(thread, metadata),
+            canMoveUp = false, canMoveDown = false, priorityRank = null,
+        ),
         input = ThreadListV2Input(
             threads = emptyList(),
             hostCount = hostCount,

@@ -263,12 +263,12 @@ class HomeTabsParityTest {
 
         vm.selectProject("goat-docs")
         assertEquals("goat-docs", vm.uiState.value.selectedProject?.key)
-        assertEquals(1, vm.uiState.value.flatThreads.size)
-        assertEquals("thread-fleet-sync", vm.uiState.value.flatThreads.single().id)
+        // Rule 12 of the shared list: a thread of another project that waits for the person stays listed. The idle one leaves.
+        assertEquals(listOf("thread-m3b", "thread-fleet-sync"), vm.uiState.value.flatThreads.map { it.id })
 
         // Selecting a scratch project key matches only threads without a project; when none exist
         // in the active workspace, ThreadsViewModel avoids trapping the user on an empty stale filter.
-        assertFalse(threadMatchesProject(vm.uiState.value.flatThreads.single(), SCRATCH_PROJECT_KEY))
+        assertTrue(vm.uiState.value.flatThreads.none { threadMatchesProject(it, SCRATCH_PROJECT_KEY) })
         assertTrue(
             threadMatchesProject(
                 ThreadSummary(

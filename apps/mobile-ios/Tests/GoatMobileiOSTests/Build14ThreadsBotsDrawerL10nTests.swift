@@ -204,13 +204,6 @@ final class Build14ThreadsBotsDrawerL10nTests: XCTestCase {
         XCTAssertFalse(visibleRowIDs.contains(botLaunchedChild.id), "thread launched by a bot session must not leak")
         XCTAssertFalse(visibleRowIDs.contains(launchedByOnlyRaw.id), "P1-2: raw launchedBy matching host-scoped bot session must hide")
         XCTAssertFalse(visibleRowIDs.contains(sameMachineRawOrigin.id), "P1-2: same-machine raw launchOrigin matching host-scoped bot session must hide")
-        XCTAssertTrue(
-            ThreadGoatBotVisibility.isBotDispatchedWork(
-                launchedByOnlyRaw,
-                knownBotSessionThreadIDs: ["mbp-1::thr_live_scoped_bot"]
-            ),
-            "P1-2: direct isBotDispatchedWork call must match host-scoped knownBotSessionThreadIDs"
-        )
 
         // Promoted thread (including promoted channel-worker: per P1-1) and regular threads stay visible,
         // ordered by rank then newest prompt first!
@@ -275,8 +268,8 @@ final class Build14ThreadsBotsDrawerL10nTests: XCTestCase {
             "List stays visible when running bot coding threads populate the Bots fold"
         )
         XCTAssertEqual(
-            ThreadListBotsFold.dispatchingBot(for: runningBotCoding, allThreads: [untaggedBotSession, runningBotCoding], bots: [botItem])?.name,
-            "GOAT"
+            ThreadListPartition.dispatchingBots(for: [runningBotCoding], among: [untaggedBotSession, runningBotCoding], bots: [botItem]),
+            [runningBotCoding.id: ThreadListDispatchingBot(bot: botItem, name: "GOAT")]
         )
     }
 

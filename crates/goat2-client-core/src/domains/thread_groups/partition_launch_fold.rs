@@ -192,13 +192,13 @@ pub fn is_remote_delegated_thread(thread: &PartitionThreadInput) -> bool {
 
 /// Canonical prompt timestamp used for Priority, Launch Fold sibling, and Active ordering
 /// (`threadSort.ts:35-49`): strictly prompt and creation timestamps so streaming `updated_at_ms`
-/// churn never moves rows. Falls back to `updated_at_ms` only when both prompt and creation are absent.
+/// churn never moves rows. 0 when both are absent (`threadSort.ts:40`).
 pub(crate) fn prompt_sort_timestamp_ms(thread: &PartitionThreadInput) -> i64 {
     match (thread.last_prompt_at_ms, thread.created_at_ms) {
         (Some(prompt), Some(created)) => prompt.max(created),
         (Some(prompt), None) => prompt,
         (None, Some(created)) => created,
-        (None, None) => thread.updated_at_ms.unwrap_or(0),
+        (None, None) => 0,
     }
 }
 

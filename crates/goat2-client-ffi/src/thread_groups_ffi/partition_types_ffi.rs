@@ -254,6 +254,14 @@ impl From<FfiThreadListFillGroup> for core::PartitionProjectFillGroup {
     }
 }
 
+/// The project filter key of one project on one machine.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiThreadListProjectFilterKey {
+    pub machine_id: String,
+    pub project_id: String,
+    pub key: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiThreadListProjectViewInput {
     pub home_id: Option<String>,
@@ -266,6 +274,7 @@ pub struct FfiThreadListProjectViewInput {
     pub fill_machines: Vec<String>,
     pub fill_top_level_machines: Vec<String>,
     pub fill_is_loading: bool,
+    pub project_filter_keys: Vec<FfiThreadListProjectFilterKey>,
 }
 
 impl From<FfiThreadListProjectViewInput> for core::PartitionProjectViewInput {
@@ -288,6 +297,15 @@ impl From<FfiThreadListProjectViewInput> for core::PartitionProjectViewInput {
             fill_machines: pv.fill_machines.into_iter().collect(),
             fill_top_level_machines: pv.fill_top_level_machines.into_iter().collect(),
             fill_is_loading: pv.fill_is_loading,
+            project_filter_keys: pv
+                .project_filter_keys
+                .into_iter()
+                .map(|k| core::PartitionProjectFilterKey {
+                    machine_id: k.machine_id,
+                    project_id: k.project_id,
+                    key: k.key,
+                })
+                .collect(),
         }
     }
 }
@@ -322,6 +340,7 @@ pub struct FfiThreadListThreadInput {
     pub project_id: String,
     pub project_name: String,
     pub project_filter_key: Option<String>,
+    pub group_key: Option<String>,
     pub last_message_preview: String,
     pub is_archived: bool,
     pub is_pinned: bool,
@@ -358,6 +377,7 @@ pub struct FfiThreadListThreadInput {
     pub supports_snooze: bool,
     pub supports_settlement: bool,
     pub can_operate: bool,
+    pub keeps_reads: bool,
     pub host_children_total: u32,
     pub host_children_running: u32,
     pub host_children_needs_you: u32,
@@ -390,6 +410,7 @@ impl From<FfiThreadListThreadInput> for core::PartitionThreadInput {
             project_id: t.project_id,
             project_name: t.project_name,
             project_filter_key: t.project_filter_key,
+            group_key: t.group_key,
             last_message_preview: t.last_message_preview,
             is_archived: t.is_archived,
             is_pinned: t.is_pinned,
@@ -426,6 +447,7 @@ impl From<FfiThreadListThreadInput> for core::PartitionThreadInput {
             supports_snooze: t.supports_snooze,
             supports_settlement: t.supports_settlement,
             can_operate: t.can_operate,
+            keeps_reads: t.keeps_reads,
             host_children_total: t.host_children_total,
             host_children_running: t.host_children_running,
             host_children_needs_you: t.host_children_needs_you,
@@ -461,6 +483,7 @@ pub struct FfiThreadListPartitionInput {
     pub bots: Vec<FfiBotRosterEntry>,
     pub now_ms: i64,
     pub search_query: String,
+    pub keeps_unmatched_search_rows: bool,
     pub machine_id: Option<String>,
     pub project_key: Option<String>,
     pub is_disjoint_scope: bool,
@@ -500,6 +523,7 @@ impl From<FfiThreadListPartitionInput> for core::PartitionInput {
             bots: input.bots.into_iter().map(Into::into).collect(),
             now_ms: input.now_ms,
             search_query: input.search_query,
+            keeps_unmatched_search_rows: input.keeps_unmatched_search_rows,
             machine_id: input.machine_id,
             project_key: input.project_key,
             is_disjoint_scope: input.is_disjoint_scope,

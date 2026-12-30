@@ -3,154 +3,22 @@ import XCTest
 @testable import GoatMobileiOSCore
 
 /// Beta feedback 2026-12-26: Pinned threads sit at the very top of the Threads list, above Priority, matching the web
-/// sidebar (apps/web/src/sidebar/ThreadSidebarProjectsView.tsx): every non-snoozed pinned root shows once in Pinned with
-/// its status intact, snoozed pinned threads stay in Snoozed, and Pinned keeps the host's pinOrderKey order.
+/// sidebar (apps/web/src/sidebar/ThreadSidebarProjectsView.tsx). The rule itself is tested in Rust (partition_list_rules_tests.rs).
 final class ThreadsListPinnedTopTests: XCTestCase {
     private typealias F = ThreadListFixtures
     static let envID = "env-pinned-top"
 
     private func layout(
         _ threads: [ThreadSummary],
-        _ lifecycle: ThreadListLifecycleSnapshot = ThreadListFixtures.snapshot(["active": F.kept, "a": F.kept, "b": F.kept]),
-        configure: (inout ThreadListPartitionInput) -> Void = { _ in }
+        _ lifecycle: ThreadListLifecycleSnapshot = ThreadListFixtures.snapshot(["active": F.kept])
     ) -> ThreadListLayout {
         var input = ThreadListPartitionInput(threads: threads)
         input.lifecycle = lifecycle
         input.now = F.now
-        configure(&input)
         return ThreadListPartition.build(input)
     }
 
-    private func ids(_ layout: ThreadListLayout) -> [String] { layout.items.map(\.id) }
-
-    private func row(_ layout: ThreadListLayout, _ id: String) -> ThreadListRowModel? {
-        layout.rows.first { $0.id == id }
-    }
-
-    // MARK: Placement
-
-    func testPinnedSectionRendersAbovePriority() {
-        let threads = [
-            F.thread("approval", runState: .needsApproval), F.thread("active"), F.thread("pinned", pinned: true),
-            F.thread("running", runState: .running),
-        ]
-        XCTAssertEqual(ids(layout(threads)), [
-            "pinned-header", "row:pinned",
-            "priority-header", "row:approval", "row:running",
-            "threads-divider", "row:active",
-        ])
-    }
-
-    func testPinnedPriorityThreadsAppearOnceInPinnedWithTheirStatus() {
-        let threads = [
-            F.thread("pinApproval", runState: .needsApproval, pinned: true),
-            F.thread("pinRunning", runState: .running, pinned: true),
-            F.thread("pinUnread", unread: 3, pinned: true),
-            F.thread("approval", runState: .needsApproval),
-        ]
-        let result = layout(threads)
-        XCTAssertEqual(ids(result), [
-            "pinned-header", "row:pinApproval", "row:pinRunning", "row:pinUnread",
-            "priority-header", "row:approval",
-        ])
-        XCTAssertEqual(result.priorityThreadIDs, ["approval"], "a pinned thread is never listed in Priority as well")
-        XCTAssertEqual(ids(result).filter { $0 == "row:pinApproval" }.count, 1)
-        XCTAssertEqual(row(result, "pinApproval")?.thread.status, .approval, "the approval badge comes from the thread status")
-        XCTAssertEqual(row(result, "pinApproval")?.pinned, true)
-        XCTAssertEqual(row(result, "pinApproval")?.variant, .card)
-        XCTAssertEqual(row(result, "pinRunning")?.thread.status, .working)
-        XCTAssertEqual(row(result, "pinUnread")?.thread.unreadCount, 3, "the unread badge stays on the pinned row")
-    }
-
-    func testPinnedRowsKeepLifecycleBadges() {
-        let threads = [F.thread("pinInput", pinned: true), F.thread("pinWoke", pinned: true)]
-        let result = layout(threads, F.snapshot([
-            "pinInput": ThreadListLifecycle(needsInput: true),
-            "pinWoke": ThreadListLifecycle(isWoke: true),
-        ]))
-        XCTAssertEqual(ids(result), ["pinned-header", "row:pinInput", "row:pinWoke"])
-        XCTAssertEqual(row(result, "pinInput")?.lifecycle.needsInput, true)
-        XCTAssertEqual(row(result, "pinWoke")?.lifecycle.isWoke, true)
-    }
-
-    func testSnoozedPinnedThreadsStayInSnoozed() {
-        let threads = [
-            F.thread("pinned", pinned: true),
-            F.thread("snoozedPin", pinned: true),
-            F.thread("snoozedPinApproval", runState: .needsApproval, pinned: true),
-            F.thread("active"),
-        ]
-        let result = layout(threads, F.snapshot([
-            "snoozedPin": ThreadListLifecycle(snoozedUntil: F.now.addingTimeInterval(600)),
-            "snoozedPinApproval": ThreadListLifecycle(snoozedUntil: F.now.addingTimeInterval(1200)),
-            "active": F.kept,
-        ])) { $0.preferences = ThreadListShelfPreferences(snoozedShelfExpanded: true) }
-        XCTAssertEqual(ids(result), [
-            "pinned-header", "row:pinned",
-            "threads-divider", "row:active",
-            "shelf:Snoozed", "row:snoozedPin", "row:snoozedPinApproval",
-        ])
-        XCTAssertEqual(row(result, "snoozedPin")?.snoozed, true)
-        XCTAssertEqual(row(result, "snoozedPin")?.pinned, false)
-    }
-
-    func testSettledPinnedThreadStaysInPinnedLikeTheWebSidebar() {
-        let threads = [F.thread("settledPin", pinned: true), F.thread("settled")]
-        let result = layout(threads, F.snapshot([
-            "settledPin": ThreadListLifecycle(settled: true),
-            "settled": ThreadListLifecycle(settled: true),
-        ])) { $0.preferences = ThreadListShelfPreferences(settledShelfExpanded: true) }
-        XCTAssertEqual(ids(result), ["pinned-header", "row:settledPin", "shelf:Settled", "row:settled"])
-        XCTAssertEqual(row(result, "settledPin")?.variant, .card)
-    }
-
-    // MARK: Edge cases
-
-    func testOnlyPinnedOnlyPriorityAndEmpty() {
-        XCTAssertEqual(ids(layout([F.thread("p1", pinned: true), F.thread("p2", pinned: true)])),
-                       ["pinned-header", "row:p1", "row:p2"])
-        XCTAssertEqual(ids(layout([F.thread("hot", runState: .running)])), ["priority-header", "row:hot"])
-        XCTAssertEqual(ids(layout([F.thread("a"), F.thread("b")])), ["row:a", "row:b"], "no headers without Pinned or Priority")
-        XCTAssertEqual(ids(layout([])), [])
-    }
-
-    func testSearchStaysFlatWithoutSectionHeaders() {
-        let threads = [F.thread("pinned match", pinned: true), F.thread("approval match", runState: .needsApproval)]
-        let result = layout(threads) { $0.searchQuery = "match" }
-        XCTAssertFalse(ids(result).contains("pinned-header"))
-        XCTAssertFalse(ids(result).contains("priority-header"))
-        XCTAssertEqual(Set(result.rows.map(\.id)), ["pinned match", "approval match"])
-    }
-
-    func testProjectScopeKeepsPinnedOnTopAndIdleOtherProjectsOut() {
-        let threads = [
-            F.thread("pinHere", project: "goat", pinned: true),
-            F.thread("pinThere", project: "other", pinned: true),
-            F.thread("pinThereApproval", project: "other", runState: .needsApproval, pinned: true),
-            F.thread("hot", project: "goat", runState: .running),
-        ]
-        let key = threads[0].projectKey
-        let result = layout(threads) { $0.projectName = key }
-        XCTAssertEqual(ids(result), [
-            "pinned-header", "row:pinHere", "row:pinThereApproval",
-            "priority-header", "row:hot",
-        ], "an idle pinned thread of another project stays out; active work of any project stays listed")
-    }
-
-    // MARK: Order
-
-    func testPinnedKeepsTheListedPinOrderWhateverTheirStatus() {
-        let threads = [
-            F.thread("p1", pinned: true),
-            F.thread("p2", runState: .needsApproval, pinned: true),
-            F.thread("p3", unread: 1, pinned: true),
-            F.thread("p4", runState: .running, pinned: true),
-        ]
-        let result = layout(threads)
-        XCTAssertEqual(ids(result), ["pinned-header", "row:p1", "row:p2", "row:p3", "row:p4"])
-        XCTAssertEqual(result.rows.map(\.canMoveUp), [false, true, true, true])
-        XCTAssertEqual(result.rows.map(\.canMoveDown), [true, true, true, false])
-    }
+    // MARK: From the host's cards
 
     private func cardFrames(_ cards: [[String: Any]]) -> LiveGoatCoreClientFrames {
         let frames = LiveGoatCoreClientFrames()
@@ -214,7 +82,8 @@ final class ThreadsListPinnedTopTests: XCTestCase {
         }
         var input = ThreadListPartitionInput(threads: live)
         input.lifecycle = ThreadListLifecycleSnapshot(
-            lifecycles: lifecycles, capabilities: [Self.envID: [.settlement, .snooze, .pinning, .pinReorder]], calls: [.markRead]
+            lifecycles: lifecycles, capabilities: [Self.envID: [.settlement, .snooze, .pinning, .pinReorder]], calls: [.markRead],
+            pinOrderKeys: frames.allPinOrderKeysByScopedID()
         )
         input.now = now
         let result = ThreadListPartition.build(input)

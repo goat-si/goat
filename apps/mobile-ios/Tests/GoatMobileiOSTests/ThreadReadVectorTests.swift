@@ -35,6 +35,7 @@ final class ThreadReadVectorTests: XCTestCase {
         }
     }
 
+    #if canImport(GoatClientCore)
     func testPriorityShowsTheSameRowsInTheSameOrder() throws {
         let vectors: Priority = try read("crates/goat2-client-wire/tests/fixtures/priority-rows.json")
         XCTAssertGreaterThanOrEqual(vectors.cases.count, 6)
@@ -50,10 +51,11 @@ final class ThreadReadVectorTests: XCTestCase {
                         heldSettled: held[row.key], promptedAtMs: row.promptedAtMs ?? 0
                     )
                 }
-                let shown = ThreadListPartition.placeInPriority(rows).map { rows[$0.row] }
+                let shown = placePriorityRows(rows: rows).map { rows[Int($0.row)] }
                 XCTAssertEqual(shown.map(\.key), step.shown, "\(vector.name), step \(index)")
                 held = Dictionary(uniqueKeysWithValues: shown.map { ($0.key, $0.isSettled) })
             }
         }
     }
+    #endif
 }

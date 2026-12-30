@@ -6,9 +6,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use goat2_client_core::domains::thread_groups as core;
 
 use super::partition_types_ffi::{
-    FfiResolvedLauncherChildCounts, FfiThreadListHoldEntry, FfiThreadListKeyIds,
-    FfiThreadListKeyValue, FfiThreadListParentLift, FfiThreadListPartitionInput,
-    FfiThreadListRowVariant, FfiThreadListSectionKind, FfiThreadListShelfKind, FfiThreadListStatus,
+    FfiResolvedLauncherChildCounts, FfiThreadListKeyIds, FfiThreadListKeyValue,
+    FfiThreadListParentLift, FfiThreadListPartitionInput, FfiThreadListRowVariant,
+    FfiThreadListSectionKind, FfiThreadListShelfKind, FfiThreadListStatus,
     FfiThreadListThreadInput,
 };
 use crate::composer_subagent_ffi::FfiLaunchLift;
@@ -30,6 +30,31 @@ pub struct FfiThreadListRowModel {
     pub depth: u32,
     pub lift: Option<FfiLaunchLift>,
     pub has_launch_group: bool,
+    pub priority_rank: Option<u8>,
+}
+
+/// The threads that one listed coordinator started, also when it is folded itself.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiThreadListLaunchGroup {
+    pub parent_id: String,
+    pub machine_id: String,
+    pub counts: FfiGroupCounts,
+    pub child_ids: Vec<String>,
+}
+
+/// One row of Priority, drawn or behind Show more, with what holds it next time.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiThreadListPriorityRoot {
+    pub thread_id: String,
+    pub scope_key: String,
+    pub settled: bool,
+}
+
+/// A coordinator whose host reads its whole group with one call, and its own unread children.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiThreadListReadGroup {
+    pub coordinator_id: String,
+    pub unseen_child_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -84,6 +109,7 @@ pub struct FfiThreadListBotsFoldRow {
     pub thread_id: String,
     pub exact_bot_id: Option<String>,
     pub resolved_bot_id: Option<String>,
+    pub resolved_bot_machine_id: Option<String>,
     pub bot_name: String,
 }
 
@@ -126,7 +152,7 @@ pub enum FfiThreadListItem {
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct FfiThreadListPriorityReadPlan {
     pub mark_read_thread_ids: Vec<String>,
-    pub group_coordinator_ids: Vec<String>,
+    pub groups: Vec<FfiThreadListReadGroup>,
     pub release_keys: Vec<String>,
     pub row_key_by_thread_id: Vec<FfiThreadListKeyValue>,
 }
@@ -142,7 +168,9 @@ pub struct FfiThreadListProjectsState {
 pub struct FfiThreadListLayout {
     pub items: Vec<FfiThreadListItem>,
     pub priority_thread_ids: Vec<String>,
-    pub priority_root_holds: Vec<FfiThreadListHoldEntry>,
+    /// None while the list shows no Priority, when the holds stay as they are.
+    pub every_priority: Option<Vec<FfiThreadListPriorityRoot>>,
+    pub launch_groups: Vec<FfiThreadListLaunchGroup>,
     pub working_count: u32,
     pub snoozed_count: u32,
     pub settled_count: u32,
@@ -175,7 +203,14 @@ fn to_ffi_group_counts(c: core::GroupCounts) -> FfiGroupCounts {
 fn to_ffi_read_plan(plan: core::PartitionPriorityReadPlan) -> FfiThreadListPriorityReadPlan {
     FfiThreadListPriorityReadPlan {
         mark_read_thread_ids: plan.mark_read_thread_ids,
-        group_coordinator_ids: plan.group_coordinator_ids,
+        groups: plan
+            .groups
+            .into_iter()
+            .map(|g| FfiThreadListReadGroup {
+                coordinator_id: g.coordinator_id,
+                unseen_child_ids: g.unseen_child_ids,
+            })
+            .collect(),
         release_keys: plan.release_keys,
         row_key_by_thread_id: plan
             .row_key_by_thread_id
@@ -202,6 +237,7 @@ fn to_ffi_item(item: core::PartitionListItem) -> FfiThreadListItem {
                 thread_id: r.thread_id,
                 exact_bot_id: r.exact_bot_id,
                 resolved_bot_id: r.resolved_bot_id,
+                resolved_bot_machine_id: r.resolved_bot_machine_id,
                 bot_name: r.bot_name,
             },
         },
@@ -230,6 +266,7 @@ fn to_ffi_item(item: core::PartitionListItem) -> FfiThreadListItem {
                 depth: r.depth,
                 lift: r.lift.map(Into::into),
                 has_launch_group: r.has_launch_group,
+                priority_rank: r.priority_rank,
             },
         },
         core::PartitionListItem::LaunchGroup(g) => FfiThreadListItem::LaunchGroup {
@@ -286,10 +323,25 @@ impl From<core::PartitionLayout> for FfiThreadListLayout {
         Self {
             items: layout.items.into_iter().map(to_ffi_item).collect(),
             priority_thread_ids: layout.priority_thread_ids,
-            priority_root_holds: layout
-                .priority_root_holds
+            every_priority: layout.every_priority.map(|roots| {
+                roots
+                    .into_iter()
+                    .map(|r| FfiThreadListPriorityRoot {
+                        thread_id: r.thread_id,
+                        scope_key: r.scope_key,
+                        settled: r.settled,
+                    })
+                    .collect()
+            }),
+            launch_groups: layout
+                .launch_groups
                 .into_iter()
-                .map(|(key, settled)| FfiThreadListHoldEntry { key, settled })
+                .map(|g| FfiThreadListLaunchGroup {
+                    parent_id: g.parent_id,
+                    machine_id: g.machine_id,
+                    counts: to_ffi_group_counts(g.counts),
+                    child_ids: g.child_ids,
+                })
                 .collect(),
             working_count: layout.working_count,
             snoozed_count: layout.snoozed_count,
@@ -402,6 +454,21 @@ pub fn thread_list_v2_collect_foldable_ancestors(
         let listed: Vec<_> = listed.into_iter().map(Into::into).collect();
         let candidates: Vec<_> = candidates.into_iter().map(Into::into).collect();
         core::collect_foldable_ancestor_ids(&listed, &candidates, allowed_machine_id.as_deref())
+    }))
+    .unwrap_or_default()
+}
+
+/// The parent row of every thread that folds under another one (key: child, value: parent), in input order.
+#[uniffi::export]
+pub fn thread_list_v2_parent_links(
+    threads: Vec<FfiThreadListThreadInput>,
+) -> Vec<FfiThreadListKeyValue> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let threads: Vec<_> = threads.into_iter().map(Into::into).collect();
+        core::resolve_parent_links(&threads)
+            .into_iter()
+            .map(|(key, value)| FfiThreadListKeyValue { key, value })
+            .collect()
     }))
     .unwrap_or_default()
 }

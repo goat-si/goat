@@ -19,7 +19,7 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.storage.ThreadsFilterStore
 import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 
-/** The project view against a computer that counts its threads. Which project a thread belongs to is scripted here: the shared core decides it. */
+/** The project view against a computer that counts its threads. Which project a thread belongs to is the rule of the shared core. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -34,14 +34,14 @@ class ThreadsProjectViewTest {
             ),
         )
         host.answer()
-        return host.list(ThreadsFilterStore(storage), sections = SCRIPTED).also { it.setByProject(true); testScheduler.runCurrent() }
+        return host.list(ThreadsFilterStore(storage)).also { it.setByProject(true); testScheduler.runCurrent() }
     }
 
     private val ThreadsViewModel.items get() = uiState.value.listItems
-    private fun ThreadsViewModel.header(key: String) = items.filterIsInstance<ThreadListV2Entry.ProjectHeader>().single { it.sectionKey == key }
-    private fun ThreadsViewModel.more(key: String) = items.filterIsInstance<ThreadListV2Entry.ProjectMoreRow>().singleOrNull { it.sectionKey == key }
-    private fun ThreadsViewModel.rows(key: String): List<String> = items
-        .dropWhile { it !is ThreadListV2Entry.ProjectHeader || it.sectionKey != key }.drop(1).takeWhile { it !is ThreadListV2Entry.ProjectHeader && it !is ThreadListV2Entry.ShelfHeader }
+    private fun ThreadsViewModel.header(label: String) = items.filterIsInstance<ThreadListV2Entry.ProjectHeader>().single { it.label == label }
+    private fun ThreadsViewModel.more(label: String) = header(label).sectionKey.let { key -> items.filterIsInstance<ThreadListV2Entry.ProjectMoreRow>().singleOrNull { it.sectionKey == key } }
+    private fun ThreadsViewModel.rows(label: String): List<String> = items
+        .dropWhile { it !is ThreadListV2Entry.ProjectHeader || it.label != label }.drop(1).takeWhile { it !is ThreadListV2Entry.ProjectHeader && it !is ThreadListV2Entry.ShelfHeader }
         .filterIsInstance<ThreadListV2Entry.ThreadRow>().map { HostScopedThreadId.parse(it.thread.id).threadId }
 
     private fun runs(body: suspend TestScope.() -> Unit) = runTest(UnconfinedTestDispatcher()) { body() }
@@ -61,7 +61,7 @@ class ThreadsProjectViewTest {
         assertFalse(list.header("goat").expanded)
         assertEquals(listOf(RustGroupSummaryPart.NeedsYou(1), RustGroupSummaryPart.Running(1), RustGroupSummaryPart.Unread(1)), list.header("goat").parts)
         assertEquals(6, list.header("goat").count)
-        assertEquals("the choice is kept", setOf("goat"), ThreadsFilterStore(storage).shelfPreferences.closedProjects)
+        assertEquals("the choice is kept", setOf(list.header("goat").sectionKey), ThreadsFilterStore(storage).shelfPreferences.closedProjects)
         assertTrue(ThreadsFilterStore(storage).shelfPreferences.byProject)
     }
 
@@ -122,31 +122,5 @@ class ThreadsProjectViewTest {
         testScheduler.runCurrent()
         assertEquals(30, list.items.filterIsInstance<ThreadListV2Entry.ProjectHeader>().sumOf { it.count })
         assertEquals(asked, host.asked.size)
-    }
-
-    @Test
-    fun withoutTheRuleThereIsNoProjectViewEvenWhenItWasChosen() = runs {
-        val host = ZeroIdleHost(this)
-        host.thread("t")
-        show(host)
-        val list = host.list(ThreadsFilterStore(storage))
-        assertFalse(list.canListByProject)
-        assertTrue(list.items.none { it is ThreadListV2Entry.ProjectHeader })
-    }
-
-    internal companion object {
-        private val NAMES = mapOf("p1" to "goat", "r1" to "goat", "p2" to "website", "p3" to "notes", "p4" to "garden", "p5" to "music")
-
-        /** By the project id, newest project first. */
-        val SCRIPTED = ProjectSectionsSource { input ->
-            val listed = orderedForShelf(input.threads, input.metadata, input.order).groupBy { NAMES[input.metadata[it.id]?.projectId?.let { id -> HostScopedThreadId.parse(id).threadId }] }
-            val known = input.projects.mapNotNull { NAMES[it.id] }.distinct()
-            (known + (listed.keys - known.toSet())).distinct().map { name ->
-                val own = listed[name].orEmpty()
-                val here = input.projects.filter { NAMES[it.id] == name && name != null }.map { ProjectOnMachine(it.environmentId, it.id) }
-                val there = if (name == "goat") listOf(ProjectOnMachine(ZeroIdleHost.MACMINI, "r1")) else emptyList()
-                ProjectSection(name ?: "none", name, (here + there).toSet(), own.map { it.id }) to own.maxOfOrNull { it.updatedEpochMs }
-            }.sortedWith(compareBy<Pair<ProjectSection, Long?>> { it.first.label == null }.thenByDescending { it.second ?: 0L }).map { it.first }
-        }
     }
 }

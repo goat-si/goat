@@ -195,6 +195,8 @@ pub struct PartitionThreadInput {
     pub project_name: String,
     /// Canonical unified project/repository filter key matched against `PartitionInput::project_key`.
     pub project_filter_key: Option<String>,
+    /// The group of the main list that this thread's machine counts it in.
+    pub group_key: Option<String>,
     /// Optional snippet preview for search tier 3 matching.
     pub last_message_preview: String,
     pub is_archived: bool,
@@ -233,6 +235,8 @@ pub struct PartitionThreadInput {
     pub supports_snooze: bool,
     pub supports_settlement: bool,
     pub can_operate: bool,
+    /// A read of this thread is kept until its machine takes it, also while `can_operate` is false.
+    pub keeps_reads: bool,
     /// Host-reported child counts (`ThreadCard.children`).
     pub host_children_total: u32,
     pub host_children_running: u32,
@@ -272,6 +276,7 @@ impl Default for PartitionThreadInput {
             project_id: String::new(),
             project_name: String::new(),
             project_filter_key: None,
+            group_key: None,
             last_message_preview: String::new(),
             is_archived: false,
             is_pinned: false,
@@ -308,6 +313,7 @@ impl Default for PartitionThreadInput {
             supports_snooze: false,
             supports_settlement: false,
             can_operate: false,
+            keeps_reads: false,
             host_children_total: 0,
             host_children_running: 0,
             host_children_needs_you: 0,
@@ -402,6 +408,14 @@ impl Default for PartitionShelfPreferences {
     }
 }
 
+/// The project filter key of one project, so a project without a listed thread stays in a filtered view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartitionProjectFilterKey {
+    pub machine_id: String,
+    pub project_id: String,
+    pub key: String,
+}
+
 /// Project-view state passed into `partition_thread_list_v2` when listing threads by project.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PartitionProjectViewInput {
@@ -417,6 +431,7 @@ pub struct PartitionProjectViewInput {
     pub fill_machines: BTreeSet<String>,
     pub fill_top_level_machines: BTreeSet<String>,
     pub fill_is_loading: bool,
+    pub project_filter_keys: Vec<PartitionProjectFilterKey>,
 }
 
 /// Complete deterministic input to [`super::partition::partition_thread_list_v2`].
@@ -426,6 +441,8 @@ pub struct PartitionInput {
     pub bots: Vec<BotRosterEntry>,
     pub now_ms: i64,
     pub search_query: String,
+    /// The threads are the host's search page, so rows without a match of their own stay after the ranked ones.
+    pub keeps_unmatched_search_rows: bool,
     pub machine_id: Option<String>,
     pub project_key: Option<String>,
     /// True when the active machine + project filters have an empty intersection (R5-07).
@@ -464,6 +481,7 @@ impl Default for PartitionInput {
             bots: Vec::new(),
             now_ms: 0,
             search_query: String::new(),
+            keeps_unmatched_search_rows: true,
             machine_id: None,
             project_key: None,
             is_disjoint_scope: false,
@@ -505,6 +523,8 @@ pub struct PartitionRowModel {
     pub depth: u32,
     pub lift: Option<LaunchLift>,
     pub has_launch_group: bool,
+    /// 0 needs the person, 1 works, 2 has news or is held. `None` for a row that has no place in Priority.
+    pub priority_rank: Option<u8>,
 }
 
 /// Output launch group summary row immediately following a coordinator row.
@@ -515,6 +535,26 @@ pub struct PartitionLaunchGroupRow {
     pub machine_id: String,
     #[serde(with = "super::partition_serde::group_counts_serde")]
     pub counts: GroupCounts,
+}
+
+/// The threads that one listed coordinator started, also when the coordinator itself is folded or has no drawn row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartitionLaunchGroup {
+    pub parent_id: String,
+    pub machine_id: String,
+    #[serde(with = "super::partition_serde::group_counts_serde")]
+    pub counts: GroupCounts,
+    pub child_ids: Vec<String>,
+}
+
+/// One row of Priority, drawn or behind Show more, with what holds it next time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartitionPriorityRoot {
+    pub thread_id: String,
+    pub scope_key: String,
+    pub settled: bool,
 }
 
 /// Output project header row in project view.
@@ -576,6 +616,7 @@ pub struct PartitionBotsFoldRow {
     pub thread_id: String,
     pub exact_bot_id: Option<String>,
     pub resolved_bot_id: Option<String>,
+    pub resolved_bot_machine_id: Option<String>,
     pub bot_name: String,
 }
 
@@ -605,19 +646,28 @@ pub enum PartitionListItem {
     ProjectMore(PartitionProjectMoreRow),
 }
 
+/// A coordinator whose host reads its whole group with one call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartitionReadGroup {
+    pub coordinator_id: String,
+    /// Its own unread children. The group read covers them, so they are not in `mark_read_thread_ids`.
+    pub unseen_child_ids: Vec<String>,
+}
+
 /// Action plan for Priority's `Mark all as read` and `Clear read` controls.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PartitionPriorityReadPlan {
     pub mark_read_thread_ids: Vec<String>,
-    pub group_coordinator_ids: Vec<String>,
+    pub groups: Vec<PartitionReadGroup>,
     pub release_keys: Vec<String>,
     pub row_key_by_thread_id: BTreeMap<String, String>,
 }
 
 impl PartitionPriorityReadPlan {
     pub fn has_reads(&self) -> bool {
-        !self.mark_read_thread_ids.is_empty() || !self.group_coordinator_ids.is_empty()
+        !self.mark_read_thread_ids.is_empty() || !self.groups.is_empty()
     }
 }
 
@@ -636,8 +686,10 @@ pub struct PartitionProjectsState {
 pub struct PartitionLayout {
     pub items: Vec<PartitionListItem>,
     pub priority_thread_ids: Vec<String>,
-    /// Canonical scope key -> settled state for each visible Priority root (next render's holds).
-    pub priority_root_holds: BTreeMap<String, bool>,
+    /// Every row of Priority in order, also those behind Show more. `None` while the list shows no Priority
+    /// (a search or the project view), when the holds stay as they are.
+    pub every_priority: Option<Vec<PartitionPriorityRoot>>,
+    pub launch_groups: Vec<PartitionLaunchGroup>,
     pub working_count: u32,
     pub snoozed_count: u32,
     pub settled_count: u32,

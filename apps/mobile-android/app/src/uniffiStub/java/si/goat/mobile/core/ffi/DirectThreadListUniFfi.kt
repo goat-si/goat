@@ -3,28 +3,11 @@ package si.goat.mobile.core.ffi
 import org.json.JSONObject
 
 /**
- * Stands in for thread_list_ffi.rs on a JVM without the Rust library. An app never contains it. ThreadOrderVectorsTest and FillPlannerTest
- * run against both.
+ * Stands in for thread_list_ffi.rs on a JVM without the Rust library. An app never contains it. ThreadListVectorsTest runs
+ * against both.
  */
 internal object DirectThreadListUniFfi : ThreadListFfi {
     override fun fillPlanner(): RustFillPlanner = FillPlannerStandIn()
-
-    override val hasProjectSections = false
-    override fun projectSections(
-        projects: List<RustSectionProject>, threads: List<RustSectionThread>, machines: List<RustSectionMachine>, order: RustThreadOrder,
-    ): List<RustProjectSection> = error("The rule for the projects is only in the Rust library.")
-
-    /** domains/thread_groups/thread_order.rs. */
-    override fun orderThreads(threads: List<RustOrderedThread>, order: RustThreadOrder): List<Int> {
-        fun time(thread: RustOrderedThread) = if (order == RustThreadOrder.CREATED) thread.createdMs ?: thread.updatedMs else thread.updatedMs
-        val newestFirst = Comparator<Int> { left, right ->
-            val a = threads[left]
-            val b = threads[right]
-            if (time(a) == null && time(b) == null) return@Comparator 0
-            compareValues(time(b), time(a)).takeIf { it != 0 } ?: compareValues(b.updatedMs, a.updatedMs).takeIf { it != 0 } ?: a.id.compareTo(b.id)
-        }
-        return threads.indices.sortedWith(newestFirst)
-    }
 }
 
 /** domains/thread_groups/list_fill.rs. */

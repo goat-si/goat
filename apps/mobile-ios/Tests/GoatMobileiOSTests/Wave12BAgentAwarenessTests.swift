@@ -262,31 +262,9 @@ final class Wave12BAgentAwarenessTests: XCTestCase {
         XCTAssertEqual(remoteOpen.openHint, "Opens this agent's thread")
     }
 
-    func testLaunchSummaryDotsPageRouteUnsentAndMore() {
+    func testLaunchPageRouteUnsentAndMore() {
         XCTAssertEqual(LaunchFoldConstants.page, 25)
-        XCTAssertEqual(LaunchFoldConstants.maxDots, 8)
         XCTAssertEqual(LaunchFoldConstants.indent, 16)
-        let summary = summarizeLaunchGroup([.working, .attention, .finished])
-        XCTAssertEqual(summary.count, 3)
-        XCTAssertEqual(summary.running, 1)
-        XCTAssertEqual(summary.attention, 1)
-        XCTAssertEqual(summary.text, "3 threads · 1 running · 1 needs you")
-        XCTAssertEqual(summary.dots, [.working, .attention, .finished])
-        XCTAssertEqual(summarizeLaunchGroup([.finished]).text, "1 thread")
-        XCTAssertEqual(summarizeLaunchGroup([.attention]).text, "1 thread · 1 needs you")
-        XCTAssertEqual(summarizeLaunchGroup([.attention, .attention]).text, "2 threads · 2 need you")
-        XCTAssertEqual(summarizeLaunchGroup([.working]).text, "1 thread · 1 running")
-        let many = Array(repeating: LaunchChildState.working, count: 10)
-        let capped = summarizeLaunchGroup(many)
-        XCTAssertEqual(capped.states.count, 10)
-        XCTAssertEqual(capped.dots.count, 8)
-        XCTAssertEqual(capped.dots, Array(many.prefix(8)))
-        let withUnsent = summarizeLaunchGroup([.working, .attention, .finished], unsent: 4)
-        XCTAssertEqual(withUnsent.count, 7)
-        XCTAssertEqual(withUnsent.running, 1)
-        XCTAssertEqual(withUnsent.attention, 1)
-        XCTAssertEqual(withUnsent.dots.count, 3)
-        XCTAssertEqual(withUnsent.text, "7 threads · 1 running · 1 needs you")
         let page = layoutLaunchGroup(Array(0..<30), expanded: true, routeIndex: nil, unsent: 0)
         XCTAssertEqual(page.shown, Array(0..<25))
         XCTAssertEqual(page.hiddenCount, 5)
@@ -304,50 +282,7 @@ final class Wave12BAgentAwarenessTests: XCTestCase {
         XCTAssertEqual(unsentLayout.hiddenCount, 4)
     }
 
-    func testLaunchSummaryAndLayoutWithAuthoritativeTotalAndUnloadedCounts() {
-        // Collapsed group with zero loaded rows displays authoritative totals and synthesizes up to 8 dots
-        // (attention first, then working, then finished) without loading 1,000 rows.
-        let collapsedSummary = summarizeLaunchGroup([], totalCount: 1_000, runningCount: 25, attentionCount: 3)
-        XCTAssertEqual(collapsedSummary.count, 1_000)
-        XCTAssertEqual(collapsedSummary.running, 25)
-        XCTAssertEqual(collapsedSummary.attention, 3)
-        XCTAssertEqual(collapsedSummary.dots, [
-            .attention, .attention, .attention,
-            .working, .working, .working, .working, .working,
-        ])
-        XCTAssertEqual(collapsedSummary.text, "1000 threads · 25 running · 3 need you")
-
-        // Smaller collapsed group synthesizes attention, working, then finished dots up to min(8, count).
-        let smallCollapsed = summarizeLaunchGroup([], totalCount: 5, runningCount: 1, attentionCount: 2)
-        XCTAssertEqual(smallCollapsed.count, 5)
-        XCTAssertEqual(smallCollapsed.dots, [.attention, .attention, .working, .finished, .finished])
-
-        // P2-1: Overlapping running + attention counts never inflate count past authoritative totalCount.
-        let overlapping = summarizeLaunchGroup([], totalCount: 10, runningCount: 6, attentionCount: 7)
-        XCTAssertEqual(overlapping.count, 10)
-        XCTAssertEqual(overlapping.attention, 7)
-        XCTAssertEqual(overlapping.running, 3)
-        XCTAssertEqual(overlapping.dots, [
-            .attention, .attention, .attention, .attention,
-            .attention, .attention, .attention, .working,
-        ])
-        XCTAssertEqual(overlapping.text, "10 threads · 3 running · 7 need you")
-
-        // Partially loaded group (25 of 1,000 loaded) avoids double counting when both totalCount and unloadedCount are supplied.
-        let partialStates = Array(repeating: LaunchChildState.working, count: 5)
-            + Array(repeating: LaunchChildState.finished, count: 20)
-        let partialSummary = summarizeLaunchGroup(
-            partialStates,
-            totalCount: 1_000,
-            runningCount: 25,
-            unloadedCount: 975
-        )
-        XCTAssertEqual(partialSummary.count, 1_000)
-        XCTAssertEqual(partialSummary.running, 25)
-        XCTAssertEqual(partialSummary.attention, 0)
-        XCTAssertEqual(partialSummary.dots.count, LaunchFoldConstants.maxDots)
-        XCTAssertEqual(partialSummary.text, "1000 threads · 25 running")
-
+    func testLaunchLayoutWithAuthoritativeTotalAndUnloadedCounts() {
         let partialLayout = layoutLaunchGroup(
             Array(0..<25),
             expanded: true,
@@ -395,12 +330,6 @@ final class Wave12BAgentAwarenessTests: XCTestCase {
         XCTAssertTrue(foldsUnderLauncherRow(launchedByKind: "launch", via: "delegate_task", launcherEnvironmentID: "env-1", isSubagentLineage: false, pinned: false))
         XCTAssertFalse(foldsUnderLauncherRow(launchedByKind: "launch", via: "delegate_task", launcherEnvironmentID: "env-1", isSubagentLineage: false, pinned: true))
         XCTAssertFalse(foldsUnderLauncherRow(launchedByKind: "launch", via: "delegate_task", launcherEnvironmentID: nil, isSubagentLineage: false, pinned: false))
-        XCTAssertFalse(staysFoldedUnderLauncher(childLift: .working, childSettled: false, launcherSnoozed: true, launcherSettled: false))
-        XCTAssertFalse(staysFoldedUnderLauncher(childLift: nil, childSettled: false, launcherSnoozed: false, launcherSettled: true))
-        XCTAssertFalse(staysFoldedUnderLauncher(childLift: .unseen, childSettled: false, launcherSnoozed: false, launcherSettled: true))
-        XCTAssertTrue(staysFoldedUnderLauncher(childLift: .unseen, childSettled: true, launcherSnoozed: false, launcherSettled: true))
-        XCTAssertTrue(staysFoldedUnderLauncher(childLift: .working, childSettled: false, launcherSnoozed: false, launcherSettled: true))
-        XCTAssertTrue(staysFoldedUnderLauncher(childLift: nil, childSettled: false, launcherSnoozed: true, launcherSettled: false))
     }
 
     func testTriggerDetectionBoundariesCodeAndEmojiOffsets() {

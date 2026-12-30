@@ -20,6 +20,11 @@ Standalone pure Jetpack Compose + Material 3 Android client for GOAT 2 Native (M
 # Run unit tests across all debug flavors
 ./gradlew :app:testDebugUnitTest
 
+# The rules of the Threads list are only in Rust. Without the library the commands above leave out the tests that make a list
+# (rustListTestPatterns in app/build.gradle.kts). This builds the library for this machine and runs them:
+../../native/goat-pen-rs/scripts/build-host-test-ffi.sh
+(set -a; . ../../target/goat-pen-rs/host-jvm/gradle.env; set +a; ./gradlew :app:testPreviewDebugRustListUnitTest)
+
 # Build debug APK (preview flavor)
 ./gradlew :app:assemblePreviewDebug
 

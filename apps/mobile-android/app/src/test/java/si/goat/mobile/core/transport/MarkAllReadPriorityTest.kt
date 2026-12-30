@@ -32,9 +32,7 @@ import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
 import si.goat.mobile.features.threads.list.ThreadRowAction
 import si.goat.mobile.features.threads.list.ThreadsRowActionsController
-import si.goat.mobile.features.threads.list.buildMarkAllReadPlan
 import si.goat.mobile.features.threads.list.buildThreadListV2Partition
-import si.goat.mobile.features.threads.list.placeInPriority
 
 /** Mark all as read reaches the computer, and a thread that was read stays out of Priority. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -167,14 +165,15 @@ class MarkAllReadPriorityTest {
     @Test
     fun aFailedThreadThatWasReadHasNoPlaceInPriority() {
         val failed = launchedThread("a", status = ThreadListStatus.FAILED)
-        assertEquals(emptyList<Any>(), placeInPriority(listOf(failed.thread), mapOf(failed.thread.id to failed.metadata!!), emptyMap()))
+        val list = buildThreadListV2Partition(ThreadListV2Input(threads = listOf(failed.thread), metadataByThreadId = mapOf(failed.thread.id to failed.metadata!!)))
+        assertEquals(emptyMap<String, Boolean>(), list.priorityRootKeys)
     }
 
     @Test
     fun markAllAsReadCoversEveryPriorityRow() {
         val threads = (1..25).map { launchedThread("t$it", unread = true, sequence = 7L) }
-        val plan = buildMarkAllReadPlan(threads.map { it.thread }, emptyMap(), threads.associate { it.thread.id to it.metadata!! })
-        assertEquals(25, plan.reads.threads.size)
+        val list = buildThreadListV2Partition(ThreadListV2Input(threads = threads.map { it.thread }, metadataByThreadId = threads.associate { it.thread.id to it.metadata!! }))
+        assertEquals(25, list.priorityMarkAllPlan.reads.threads.size)
     }
 
     private fun Beta26Computer.relays(state: String) = emit(

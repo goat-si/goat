@@ -1,12 +1,9 @@
 package si.goat.mobile.core.ffi
 
-import expo.modules.goatpenrs.core.FfiPriorityLift
-import expo.modules.goatpenrs.core.FfiPriorityRow
 import expo.modules.goatpenrs.core.FfiReadMark
 import expo.modules.goatpenrs.core.FfiReadRoute
 import expo.modules.goatpenrs.core.FfiThreadNews
 import expo.modules.goatpenrs.core.ReadQueueHandle
-import expo.modules.goatpenrs.core.placePriorityRows as nativePlacePriorityRows
 import expo.modules.goatpenrs.core.threadsShowUnread
 
 /** thread_reads_ffi.rs through the generated bindings. */
@@ -15,15 +12,6 @@ internal object DirectThreadReadsUniFfi : ThreadReadsFfi {
     override fun showUnread(threads: List<RustThreadNews>): List<Boolean> = threadsShowUnread(
         threads.map { FfiThreadNews(it.cardUnread, it.appliedSeq.coerceAtLeast(0L).toULong(), it.readHere?.coerceAtLeast(0L)?.toULong()) },
     )
-
-    override fun placePriorityRows(rows: List<RustPriorityRow>): List<RustPriorityPlace> = nativePlacePriorityRows(
-        rows.map {
-            FfiPriorityRow(
-                it.key, it.needsPerson, it.isRemoteTask, it.isRunning, it.isUnread, it.launchLift?.let { lift -> FfiPriorityLift.valueOf(lift.name) },
-                it.isSettled, it.heldSettled, it.promptedAtMs,
-            )
-        },
-    ).map { RustPriorityPlace(it.row.toInt(), it.rank.toInt()) }
 }
 
 private class NativeReadQueue(private val handle: ReadQueueHandle) : RustReadQueue {

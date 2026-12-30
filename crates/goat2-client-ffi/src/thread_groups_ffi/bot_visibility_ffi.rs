@@ -111,6 +111,7 @@ impl From<FfiBotVisibilityThread> for core::BotVisibilityThread {
 pub struct FfiDispatchingBotResolution {
     pub exact_bot_id: Option<String>,
     pub resolved_bot_id: Option<String>,
+    pub resolved_bot_machine_id: Option<String>,
     pub bot_name: String,
 }
 
@@ -119,6 +120,7 @@ impl From<core::DispatchingBotResolution> for FfiDispatchingBotResolution {
         Self {
             exact_bot_id: res.exact_bot_id,
             resolved_bot_id: res.resolved_bot_id,
+            resolved_bot_machine_id: res.resolved_bot_machine_id,
             bot_name: res.bot_name,
         }
     }
@@ -260,6 +262,7 @@ pub fn bots_fold_resolve_dispatching_bot(
     .unwrap_or_else(|_| FfiDispatchingBotResolution {
         exact_bot_id: None,
         resolved_bot_id: None,
+        resolved_bot_machine_id: None,
         bot_name: "GOAT".to_owned(),
     })
 }

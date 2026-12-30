@@ -104,11 +104,10 @@ fn build_candidate_parent_edges(
             let primary = preferred.unwrap_or(&thread.machine_id);
             resolve_same_machine(primary, target_raw, &thread.id)
                 .or_else(|| {
-                    preferred.and_then(|_| {
-                        resolve_same_machine(&thread.machine_id, target_raw, &thread.id)
-                    })
-                })
-                .or_else(|| {
+                    // A launcher whose machine is named is on that machine or not here.
+                    if preferred.is_some() {
+                        return None;
+                    }
                     unique_by_raw
                         .get(target_raw)
                         .copied()
@@ -121,11 +120,10 @@ fn build_candidate_parent_edges(
                         return None;
                     }
                     let primary_h = machine_raw_key(primary, target_raw);
-                    let fallback_h = machine_raw_key(&thread.machine_id, target_raw);
                     let start = if hidden_owners.contains_key(&primary_h) {
                         Some(primary_h)
-                    } else if preferred.is_some() && hidden_owners.contains_key(&fallback_h) {
-                        Some(fallback_h)
+                    } else if preferred.is_some() {
+                        None
                     } else {
                         unique_hidden_by_raw.get(target_raw).cloned().flatten()
                     }?;
@@ -150,6 +148,23 @@ fn build_candidate_parent_edges(
         }
     }
     edges
+}
+
+/// The parent row of every thread in `threads` that folds under another one, as `(child_id, parent_id)` in input order.
+/// Archived threads, side chats and hidden subagents have no row, so they are neither child nor parent.
+pub fn resolve_parent_links(threads: &[PartitionThreadInput]) -> Vec<(String, String)> {
+    let visible: Vec<PartitionThreadInput> = threads
+        .iter()
+        .filter(|t| {
+            !t.is_archived && t.side_chat_of_thread_id.is_none() && !is_hidden_lineage_child(t)
+        })
+        .cloned()
+        .collect();
+    let mut edges = build_candidate_parent_edges(&visible, threads);
+    visible
+        .into_iter()
+        .filter_map(|t| edges.remove(&t.id).map(|parent| (t.id, parent)))
+        .collect()
 }
 
 /// Cross-machine / cross-project launch join (`threadListV2.ts:570-615`):

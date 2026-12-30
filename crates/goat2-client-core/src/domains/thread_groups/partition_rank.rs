@@ -8,7 +8,7 @@ use super::partition_launch_fold::{
     effective_settled, is_remote_delegated_thread, is_thread_unread, prompt_sort_timestamp_ms,
 };
 use super::partition_models::{
-    PartitionPriorityReadPlan, PartitionThreadInput, PartitionThreadStatus,
+    PartitionPriorityReadPlan, PartitionReadGroup, PartitionThreadInput, PartitionThreadStatus,
 };
 use super::thread_order::{OrderedThread, ThreadOrder, order_threads};
 use super::thread_ref::{canonical_scope_key, raw_thread_id};
@@ -312,9 +312,11 @@ pub(crate) fn order_settled(
 
 /// Canonical 4-tier search ranking (`rankThreadsForSearch`, R5-06):
 /// 0 exact title -> 1 title prefix -> 2 title substring -> 3 project/machine/preview -> 4 content-only/host tail.
+/// Without `keeps_unmatched` the host tail is left out.
 pub fn rank_search_threads<'a>(
     scoped: &'a [PartitionThreadInput],
     raw_query: &str,
+    keeps_unmatched: bool,
 ) -> Vec<&'a PartitionThreadInput> {
     let needle = raw_query.trim().to_lowercase();
     if needle.is_empty() {
@@ -365,7 +367,7 @@ pub fn rank_search_threads<'a>(
     }
     for &(_, t) in content_or_tail
         .iter()
-        .filter(|(_, t)| !t.has_message_search_match)
+        .filter(|(_, t)| keeps_unmatched && !t.has_message_search_match)
     {
         out.push(t);
     }
@@ -391,117 +393,117 @@ pub(crate) fn is_priority_released(
     releases.contains(&thread.id) || releases.contains(scope_key)
 }
 
-/// Computes `Mark all as read` and `Clear read` plans over visible Priority roots and their
-/// folded descendants (`threadListPriority.ts:212-325`).
+/// Collects one read plan. A row that stays in Priority keeps its own state, and only what it started is read.
+struct ReadPlanBuilder<'a> {
+    children_by_parent_id: &'a BTreeMap<String, Vec<String>>,
+    threads_by_id: &'a HashMap<&'a str, &'a PartitionThreadInput>,
+    plan: PartitionPriorityReadPlan,
+    seen: HashSet<String>,
+    released: HashSet<String>,
+}
+
+fn has_news(thread: &PartitionThreadInput) -> bool {
+    is_thread_unread(thread) || thread.is_woke
+}
+
+fn can_read(thread: &PartitionThreadInput) -> bool {
+    thread.can_operate || thread.keeps_reads
+}
+
+impl ReadPlanBuilder<'_> {
+    fn release(&mut self, key: &str) {
+        if self.released.insert(key.to_owned()) {
+            self.plan.release_keys.push(key.to_owned());
+        }
+    }
+
+    fn add(&mut self, root: &PartitionThreadInput, stays: bool) {
+        let root_key = canonical_scope_key(&root.machine_id, &root.id);
+        let descendants = collect_all_folded_descendant_ids(&root.id, self.children_by_parent_id);
+        let members: Vec<&str> = std::iter::once(root.id.as_str())
+            .chain(descendants.iter().map(String::as_str))
+            .collect();
+
+        // A group read covers what its coordinator started itself.
+        let mut covered: HashSet<String> = HashSet::new();
+        let mut has_group = false;
+        for &member_id in &members {
+            self.plan
+                .row_key_by_thread_id
+                .insert(member_id.to_owned(), root_key.clone());
+            let Some(&member) = self.threads_by_id.get(member_id) else {
+                continue;
+            };
+            if !member.can_operate || member.host_group_counts.is_none_or(|g| g.unread == 0) {
+                continue;
+            }
+            has_group = true;
+            let unseen_child_ids: Vec<String> = self
+                .children_by_parent_id
+                .get(member_id)
+                .into_iter()
+                .flatten()
+                .filter(|id| !self.seen.contains(*id))
+                .filter(|id| {
+                    self.threads_by_id
+                        .get(id.as_str())
+                        .is_some_and(|child| can_read(child) && has_news(child))
+                })
+                .cloned()
+                .collect();
+            covered.extend(unseen_child_ids.iter().cloned());
+            self.plan.groups.push(PartitionReadGroup {
+                coordinator_id: member.id.clone(),
+                unseen_child_ids,
+            });
+        }
+
+        let mut has_single = false;
+        for &member_id in &members {
+            let is_root = member_id == root.id;
+            let Some(&member) = self.threads_by_id.get(member_id) else {
+                continue;
+            };
+            if (is_root && stays) || !can_read(member) || !has_news(member) {
+                continue;
+            }
+            if self.seen.insert(member.id.clone()) && !covered.contains(member_id) {
+                self.plan.mark_read_thread_ids.push(member.id.clone());
+                has_single = true;
+            }
+        }
+
+        if !stays && (has_group || has_single) {
+            self.release(&root_key);
+        }
+    }
+}
+
+/// Computes `Mark all as read` and `Clear read` plans over every Priority root, drawn or behind Show more, and
+/// its folded descendants (`threadListPriority.ts:212-325`).
 pub(crate) fn build_priority_read_plans(
     priority_roots: &[&PartitionThreadInput],
     children_by_parent_id: &BTreeMap<String, Vec<String>>,
     effective_lift_by_id: &HashMap<String, LaunchLift>,
     threads_by_id: &HashMap<&str, &PartitionThreadInput>,
 ) -> (PartitionPriorityReadPlan, PartitionPriorityReadPlan) {
-    let mut mark_all_ids: Vec<String> = Vec::new();
-    let mut mark_all_seen: HashSet<String> = HashSet::new();
-    let mut mark_all_groups: Vec<String> = Vec::new();
-    let mut mark_all_groups_seen: HashSet<String> = HashSet::new();
-    let mut mark_all_releases: Vec<String> = Vec::new();
-    let mut mark_all_releases_seen: HashSet<String> = HashSet::new();
-    let mut mark_all_rows: BTreeMap<String, String> = BTreeMap::new();
-
-    let mut clear_ids: Vec<String> = Vec::new();
-    let mut clear_seen: HashSet<String> = HashSet::new();
-    let mut clear_groups: Vec<String> = Vec::new();
-    let mut clear_groups_seen: HashSet<String> = HashSet::new();
-    let mut clear_releases: Vec<String> = Vec::new();
-    let mut clear_releases_seen: HashSet<String> = HashSet::new();
-    let mut clear_rows: BTreeMap<String, String> = BTreeMap::new();
-
+    let builder = || ReadPlanBuilder {
+        children_by_parent_id,
+        threads_by_id,
+        plan: PartitionPriorityReadPlan::default(),
+        seen: HashSet::new(),
+        released: HashSet::new(),
+    };
+    let (mut mark_all, mut clear) = (builder(), builder());
     for &root in priority_roots {
-        let root_key = canonical_scope_key(&root.machine_id, &root.id);
-        let descendants = collect_all_folded_descendant_ids(&root.id, children_by_parent_id);
-
-        // Record row ownership + coordinators with host-counted unread groups.
-        for member_id in
-            std::iter::once(root.id.as_str()).chain(descendants.iter().map(String::as_str))
-        {
-            mark_all_rows.insert(member_id.to_owned(), root_key.clone());
-            clear_rows.insert(member_id.to_owned(), root_key.clone());
-            if let Some(&member) = threads_by_id.get(member_id)
-                && member.can_operate
-                && member.host_group_counts.is_some_and(|g| g.unread > 0)
-            {
-                if mark_all_groups_seen.insert(member.id.clone()) {
-                    mark_all_groups.push(member.id.clone());
-                }
-                if clear_groups_seen.insert(member.id.clone()) {
-                    clear_groups.push(member.id.clone());
-                }
-            }
+        mark_all.add(root, false);
+        // The rank without the hold. A row that only the hold keeps is released without a read.
+        let own = resolve_priority_rank(root, effective_settled(root), None, true);
+        let rank = lifted_priority_rank(own, effective_lift_by_id.get(&root.id).copied());
+        if rank.is_none() {
+            clear.release(&canonical_scope_key(&root.machine_id, &root.id));
         }
-
-        if mark_all_groups_seen.contains(&root.id)
-            && mark_all_releases_seen.insert(root_key.clone())
-        {
-            mark_all_releases.push(root_key.clone());
-        }
-
-        let root_unread_or_woke = is_thread_unread(root) || root.is_woke;
-        if root.can_operate && root_unread_or_woke {
-            if mark_all_seen.insert(root.id.clone()) {
-                mark_all_ids.push(root.id.clone());
-            }
-            if mark_all_releases_seen.insert(root_key.clone()) {
-                mark_all_releases.push(root_key.clone());
-            }
-        }
-
-        // Clear read checks the un-held lifted rank of the root.
-        let own_unheld = resolve_priority_rank(root, effective_settled(root), None, true);
-        let lifted = lifted_priority_rank(own_unheld, effective_lift_by_id.get(&root.id).copied());
-        match lifted {
-            None if clear_releases_seen.insert(root_key.clone()) => {
-                clear_releases.push(root_key.clone());
-            }
-            Some(2) if root.can_operate => {
-                if root_unread_or_woke && clear_seen.insert(root.id.clone()) {
-                    clear_ids.push(root.id.clone());
-                }
-                if clear_releases_seen.insert(root_key.clone()) {
-                    clear_releases.push(root_key.clone());
-                }
-            }
-            _ => {}
-        }
-
-        for desc_id in &descendants {
-            let Some(&child) = threads_by_id.get(desc_id.as_str()) else {
-                continue;
-            };
-            if child.can_operate && is_thread_unread(child) {
-                if mark_all_seen.insert(child.id.clone()) {
-                    mark_all_ids.push(child.id.clone());
-                }
-                if mark_all_releases_seen.insert(root_key.clone()) {
-                    mark_all_releases.push(root_key.clone());
-                }
-                if clear_seen.insert(child.id.clone()) {
-                    clear_ids.push(child.id.clone());
-                }
-            }
-        }
+        clear.add(root, rank != Some(2));
     }
-
-    (
-        PartitionPriorityReadPlan {
-            mark_read_thread_ids: mark_all_ids,
-            group_coordinator_ids: mark_all_groups,
-            release_keys: mark_all_releases,
-            row_key_by_thread_id: mark_all_rows,
-        },
-        PartitionPriorityReadPlan {
-            mark_read_thread_ids: clear_ids,
-            group_coordinator_ids: clear_groups,
-            release_keys: clear_releases,
-            row_key_by_thread_id: clear_rows,
-        },
-    )
+    (mark_all.plan, clear.plan)
 }
