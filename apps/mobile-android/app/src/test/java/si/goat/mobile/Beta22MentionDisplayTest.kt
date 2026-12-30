@@ -11,14 +11,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import si.goat.mobile.features.threads.detail.ComposerContextDisplay
-import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 
 /** A mention is edited and pasted as one piece, comes back as the draft it was, and the block for the agent is removed from a sent message. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi", instrumentedPackages = ["si.goat.mobile.beta22mentions"])
 class Beta22MentionDisplayTest : Beta22ThreadSteerSyncHarness() {
     private val draft = "[@Browser](capability:browser) 네이버 열어줘"
-    private val sent = ComposerContextWireCodec.expandCapabilityMentionsForSend(draft)
+    private val sent = sentWith("[Capability: Browser; ref=capability_browser] 네이버 열어줘", "browser")
 
     @Test
     fun onlyTheAgentsOwnBlockIsRemoved() {
@@ -40,9 +39,10 @@ class Beta22MentionDisplayTest : Beta22ThreadSteerSyncHarness() {
 
     @Test
     fun everyCapabilityComesBackAsTheDraftItWasSentFrom() {
-        for (written in listOf(draft, "Use [@Computer](capability:computer-use) then [@Phone](capability:phone), and [@Phone](capability:phone) again")) {
-            assertEquals(written, ComposerContextDisplay.forDraft(ComposerContextWireCodec.expandCapabilityMentionsForSend(written)))
-        }
+        assertEquals(draft, ComposerContextDisplay.forDraft(sent))
+        val phone = "[Capability: Phone; ref=capability_phone]"
+        val both = sentWith("Use [Capability: Computer; ref=capability_computer-use] then $phone, and $phone again", "computer-use", "phone")
+        assertEquals("Use [@Computer](capability:computer-use) then [@Phone](capability:phone), and [@Phone](capability:phone) again", ComposerContextDisplay.forDraft(both))
         assertEquals("The web's own wording of a phone", "@Phone now", ComposerContextDisplay.forCopy("[Phone](goat-context://v1/phone-capability/capability_phone) now"))
     }
 
@@ -76,3 +76,8 @@ class Beta22MentionDisplayTest : Beta22ThreadSteerSyncHarness() {
         assertEquals("A parenthesis after a mention goes alone", "(see $mention", ComposerMentionLinks.keepWhole(closed, TextFieldValue("(see $mention", TextRange(mention.length + 5))).text)
     }
 }
+
+/** A message as the host stores it: the marks where the mentions stood, and the block for the agent. */
+internal fun sentWith(text: String, vararg capabilities: String): String = capabilities.joinToString(
+    "\n", prefix = "$text\n\n<goat_context version=\"1\">\n", postfix = "\n</goat_context>",
+) { "<context kind=\"capability\" id=\"capability_$it\">\ncapability: $it\nUse it for this turn.\n</context>" }

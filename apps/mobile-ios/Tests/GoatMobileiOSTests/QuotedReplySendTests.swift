@@ -230,14 +230,14 @@ final class QuotedReplySendTests: XCTestCase {
 
     // MARK: Bots
 
-    func testABotMessageCarriesTheQuote() {
-        func payload(_ quote: GoatQuotedMessage?) -> [String: Any] {
-            LiveGoatCoreClient.buildGoatBotSendPayload(
+    func testABotMessageCarriesTheQuote() throws {
+        func payload(_ quote: GoatQuotedMessage?) throws -> [String: Any] {
+            try LiveGoatCoreClient.buildGoatBotSendPayload(
                 chatID: "thr-1", text: "Why?", remoteMachine: nil, expectedPoolOwner: nil, uploadedAttachments: [], botTarget: nil, quote: quote
             )
         }
-        XCTAssertEqual(messageID(payload(quote)), "m2")
-        XCTAssertNil(payload(nil)["quotedMessage"])
+        XCTAssertEqual(messageID(try payload(quote)), "m2")
+        XCTAssertNil(try payload(nil)["quotedMessage"])
     }
 
     // MARK: Editing an earlier message

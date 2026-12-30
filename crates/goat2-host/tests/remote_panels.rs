@@ -16,7 +16,7 @@ use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     ClientFrame, CommandError, EngineConfig, FollowUpMode, HostFrame, MachineRef, MeshHello,
     ModelSelection, RuntimeMode, ThreadCreated, ThreadEnvMode, ThreadId, ThreadKind,
-    ThreadWorkspace, TurnItem, WorktreePreparation,
+    ThreadWorkspace, WorktreePreparation,
 };
 use goat2_host::api::{Command, CommandReply, WsHost};
 use goat2_host::checkpoint::CheckpointService;
@@ -1709,7 +1709,7 @@ async fn asset_url(
 async fn workspaceless_bot_thread_allows_only_referenced_media_assets_over_peer_rpc() {
     use goat2_contracts::{
         Actor, AssistantMessagePhase, CreationSource, ItemCompleted, ItemId, LogEvent, MessageId,
-        RunId, TurnItemBody, TurnItemStatus, UserMessageInputIntent,
+        RunId, TurnItem, TurnItemBody, TurnItemStatus, UserMessageInputIntent,
     };
 
     const VALID_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89";

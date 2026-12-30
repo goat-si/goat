@@ -64,12 +64,66 @@ final class Wave2Batch2MobileP1Tests: XCTestCase {
         let attemptsAfterDrop = await calls.sends.map(\.key)
         XCTAssertEqual(attemptsAfterDrop, ["local-1"])
 
+        XCTAssertTrue(try outbox.retry(clientKey: "local-1", environmentID: "env-mac"), "Retry keeps the place of a message that still waits")
+
         // When connection recovers and pump runs again, local-1 delivers BEFORE local-2.
         let recoveryCalls = Build23BotCalls(answers: true)
         outbox.pump(environmentID: "env-mac", chatID: "chat-1", service: ClientGoatBotFullService(calls: recoveryCalls))
         await waitUntil { outbox.entries(environmentID: "env-mac", chatID: "chat-1").isEmpty }
         let deliveredTexts = await recoveryCalls.sends.map(\.text)
         XCTAssertEqual(deliveredTexts, ["First", "Second"])
+    }
+
+    func testAChatShowsWhichMessagesWaitAndWhichFailed() async throws {
+        let service = ScriptedGoatBotService(), offline = GoatCoreError.environmentOffline(environmentID: "env-mac")
+        let vm = await GoatBotFullTestHarness.loaded(service)
+        vm.apply(.turnRunning(false))
+        func local(_ text: String) -> GoatBotChatRow? { vm.rows.last { $0.text == text && $0.id.hasPrefix("local-") } }
+        func send(_ text: String) {
+            vm.composerText = text
+            vm.send()
+        }
+        func show(_ rows: [GoatBotChatRow]) { vm.apply(.snapshot(GoatBotChatSnapshot(botID: "bot-goat", chatID: "chat-main", rows: rows))) }
+        await service.setError("send", offline)
+        send("first")
+        await eventually("the message waits") { local("first")?.delivery == .waitingForConnection }
+        let first = try XCTUnwrap(local("first"))
+
+        // A message that waits in another chat sends nothing here.
+        var reports: [GoatBotOutbox.Outcome] = []
+        let observation = vm.outbox.observe { key, outcome in if key == first.id { reports.append(outcome) } }
+        let environmentID = vm.outboxEnvironmentID
+        try vm.outbox.submit(makeRecord(key: "local-other", text: "other", env: environmentID, chat: "chat-other"), attachments: [])
+        vm.outbox.pump(environmentID: environmentID, chatID: "chat-other", service: service)
+        await service.arrived("send", times: 2)
+        await eventually("the other message waits") { vm.outbox.entries(environmentID: environmentID, chatID: "chat-other").map(\.state) == [.waiting] }
+        await service.setError("send", nil)
+        withExtendedLifetime(observation) { XCTAssertEqual(reports, []) }
+        vm.retry(rowID: first.id)
+        await eventually("the retry is sent") { local("first")?.delivery == .sent }
+
+        // The same words from another phone take the row's place before the connection drops.
+        await service.hold("send")
+        send("again")
+        await service.arrived("send", times: 4)
+        show([GoatBotChatRow(id: "srv-again", kind: .user, text: "again", createdAt: GoatBotFullFixtures.referenceDate)])
+        XCTAssertNil(local("again"))
+        await service.setError("send", offline)
+        await service.release("send")
+        await eventually("the waiting message comes back") { local("again")?.delivery == .waitingForConnection }
+        vm.discard(rowID: try XCTUnwrap(local("again")).id)
+
+        // Nobody knows whether a message that timed out arrived, so it fails and stays for Retry. The one behind it waits.
+        await service.hold("send")
+        send("late")
+        await service.arrived("send", times: 5)
+        send("behind")
+        await service.setError("send", GoatCoreError.rpcFailure(message: "timed out"))
+        await service.release("send")
+        await eventually("the message fails") { local("late")?.delivery == .failed(rejection: nil, reason: .connection) }
+        XCTAssertEqual(local("behind")?.delivery, .waitingForConnection)
+        show([])
+        XCTAssertNotNil(local("late"), "a failed row survives a snapshot")
     }
 
     func testGoatBotOutboxDoesNotBurnQueueOnTimeout() async throws {

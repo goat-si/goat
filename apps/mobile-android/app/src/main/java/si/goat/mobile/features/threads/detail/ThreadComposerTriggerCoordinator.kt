@@ -139,11 +139,9 @@ internal class ThreadComposerTriggerCoordinator(
         trackedContextRecords[record.mentionId] = record
     }
 
+    /** The picked rows a message can still name. Rust keeps the ones its links name. */
     fun collectContextRecordsForText(text: String): List<ComposerContextWireRecord> =
-        ComposerContextWireCodec.collectReferencedContextRecords(
-            text = text,
-            trackedRecords = trackedContextRecords.values.copyWhileShared(),
-        )
+        if ("](" in text) trackedContextRecords.values.copyWhileShared() else emptyList()
 
     fun clearTrackedContextRecords() {
         trackedContextRecords.clear()
@@ -530,13 +528,13 @@ internal class ThreadComposerTriggerCoordinator(
                 if (res is CoreValueResult.Success) {
                     val wsThreadsByScoped = coreClient.workspace.value.threads.associateBy { it.id }
                     val seenThreadKeys = HashSet<String>()
-                    res.value.forEachIndexed { idx, hit ->
+                    res.value.forEach { hit ->
                         val hitRawTid = HostScopedThreadId.parse(hit.threadId).threadId.trim()
                         val hitEnv = hit.environmentId.trim().ifEmpty { currentEnvId }
                         val scopedKey = HostScopedThreadId.format(hitEnv, hitRawTid)
-                        if (hitRawTid.isEmpty() || hitRawTid == currentRawTid || scopedKey == threadId) return@forEachIndexed
-                        if (scopedKey in sideChatIds || hitRawTid in sideChatIds) return@forEachIndexed
-                        if (!seenThreadKeys.add("$hitEnv::$hitRawTid")) return@forEachIndexed
+                        if (hitRawTid.isEmpty() || hitRawTid == currentRawTid || scopedKey == threadId) return@forEach
+                        if (scopedKey in sideChatIds || hitRawTid in sideChatIds) return@forEach
+                        if (!seenThreadKeys.add("$hitEnv::$hitRawTid")) return@forEach
 
                         val summary = wsThreadsByScoped[scopedKey]
                         val title = summary?.title?.takeIf { it.isNotBlank() }
@@ -545,21 +543,18 @@ internal class ThreadComposerTriggerCoordinator(
                         val isRemote = currentEnvId.isNotEmpty() && hitEnv.isNotEmpty() && hitEnv != currentEnvId
                         val hostName = hostsById[hitEnv]?.name?.takeIf { it.isNotBlank() } ?: hitEnv
                         val suggestionId = "thread:$scopedKey"
-                        records[suggestionId] = ComposerContextWireRecord.Thread(
-                            mentionId = ComposerContextWireCodec.safeMentionId("thr", hitRawTid, index = idx),
+                        val record = ComposerContextWireRecord.Thread(
+                            mentionId = ComposerContextWire.mentionId("thr", hitRawTid),
                             threadId = hitRawTid,
                             title = title,
                             machine = if (isRemote) ComposerMachineRef(hitEnv, hostName) else null,
                         )
+                        records[suggestionId] = record
                         suggestions.add(
                             ComposerSuggestion(
                                 id = suggestionId,
                                 trigger = SuggestionTrigger.MENTION,
-                                insertText = ComposerContextWireCodec.formatThreadMention(
-                                    title = title,
-                                    rawThreadId = hitRawTid,
-                                    remoteHostNodeId = if (isRemote) hitEnv else null,
-                                ),
+                                insertText = ComposerContextWire.link(record),
                                 title = title,
                                 subtitle = summary?.projectName?.ifBlank { hostName } ?: hostName,
                             ),

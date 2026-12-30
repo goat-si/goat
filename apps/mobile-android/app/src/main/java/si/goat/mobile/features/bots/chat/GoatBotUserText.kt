@@ -1,7 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
 import si.goat.mobile.features.threads.detail.ComposerContextDisplay
-import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
+import si.goat.mobile.features.threads.detail.ComposerContextWire
 
 /** A place in the words of a message that opens [href]. */
 internal data class BotUserLink(val start: Int, val end: Int, val title: String, val href: String)
@@ -33,7 +33,7 @@ internal object GoatBotUserText {
      */
     fun shown(text: String, isExcerpt: Boolean = false): String {
         val words = withThreadLinks(text, isExcerpt)
-        return if (THREAD_SCHEME !in words) words else ComposerContextWireCodec.replaceOutsideCode(words) { segment ->
+        return if (THREAD_SCHEME !in words) words else ComposerContextWire.replaceOutsideCode(words) { segment ->
             THREAD_LINK.replace(segment) { "@" + label(it.groupValues[1]) }
         }
     }
@@ -43,7 +43,7 @@ internal object GoatBotUserText {
         val source = withThreadLinks(text).filterNot { it == MARK_OPEN || it == MARK_CLOSE }
         if ("://" !in source) return BotUserWords(source, emptyList())
         val found = ArrayList<Pair<String, String>>()
-        val marked = ComposerContextWireCodec.replaceOutsideCode(source) { segment ->
+        val marked = ComposerContextWire.replaceOutsideCode(source) { segment ->
             LINK.replace(segment) { match ->
                 val title = match.groups[1]?.value
                 val address = if (title == null) withoutSentenceEnd(match.value) else match.groupValues[2]
@@ -86,7 +86,7 @@ internal object GoatBotUserText {
         val mentions = ComposerContextDisplay.forCopy(text)
         if (TAG !in mentions && MARKER_START !in mentions) return mentions
         val words = if (isExcerpt) beforeAnyTag(mentions) else withoutBlock(mentions)
-        return ComposerContextWireCodec.replaceOutsideCode(words) { segment ->
+        return ComposerContextWire.replaceOutsideCode(words) { segment ->
             MARKER.replace(segment) { "@" + it.groupValues[1] }
         }
     }

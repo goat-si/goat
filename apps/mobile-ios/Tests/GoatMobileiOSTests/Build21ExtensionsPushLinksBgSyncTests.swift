@@ -442,7 +442,7 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
         await source.clear()
 
         // Draft router pre-populates prompt and incomingShareId for NewTaskDestinations.
-        let threadDraft = IncomingShareDraftRouter.makeThreadDraft(from: draft)
+        let threadDraft = IncomingShareDraftRouter.makeThreadDraft(from: draft, handoff: IncomingShareAttachmentHandoff(directory: nil))
         XCTAssertEqual(threadDraft.extras["incomingShareId"], draft.id)
         XCTAssertEqual(threadDraft.extras["prompt"], draft.text)
         XCTAssertEqual(threadDraft.extras["incomingShareAttachmentCount"], "2")

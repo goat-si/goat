@@ -498,6 +498,7 @@ class Beta25NewTaskTest {
 
     @Test
     fun ct35_pastedAppAndThreadLinksAreSentAsRecords() = runBlocking<Unit> {
+        assumeRustLibrary()
         val phone = Phone()
         phone.open()
         phone.controller.setText("r1", "Read [Thread: Old work](thread:studio:thr_1), [Thread: Here](thread:thr_2) and [@Notes](app:com.apple.Notes), not `[@Mail](app:com.apple.mail)`")

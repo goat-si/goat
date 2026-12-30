@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// An open window of an app, from `list_desktop_apps`. One without a title has nothing to be found by.
 public struct ComposerDesktopWindow: Sendable, Equatable, Hashable, Identifiable {
@@ -16,37 +19,6 @@ public struct ComposerDesktopWindow: Sendable, Equatable, Hashable, Identifiable
                   let id = LiveGoatCoreClientProjections.uint64Value(window["windowId"]) else { return nil }
             return ComposerDesktopWindow(id: String(id), title: title)
         }
-    }
-}
-
-/// `[@App · Title](app:bundle:window)`, the link the web writes for a window. A draft holds it as it is sent.
-enum ComposerWindowLink {
-    /// The target of the link, for the patterns of the serializers.
-    static let targetPattern = #"app:[^\s():]{1,512}:[^\s():]{1,64}"#
-
-    struct Target: Equatable {
-        let appBundleID, windowID: String
-        let appName, title: String?
-        var seed: String { "\(appBundleID):\(windowID)" }
-    }
-
-    static func make(appName: String, bundleID: String, window: ComposerDesktopWindow) -> String {
-        func label(_ text: String) -> String {
-            text.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")").replacingOccurrences(of: "`", with: "'")
-                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-        }
-        let name = String(label("\(appName) · \(window.title)").prefix(ComposerContextSerializer.maxContextLabelChars))
-        return "[@\(name)](\(ComposerContextWireSerializer.appLinkTarget(bundleID)):\(window.id))"
-    }
-
-    static func parse(href: String, label: String) -> Target? {
-        let parts = href.split(separator: ":", omittingEmptySubsequences: false).map { $0.removingPercentEncoding ?? String($0) }
-        guard parts.count == 3, parts[0] == "app", !parts[1].isEmpty, !parts[2].isEmpty else { return nil }
-        let names = (label.hasPrefix("@") ? String(label.dropFirst()) : label).components(separatedBy: " · ")
-        let title = names.dropFirst().joined(separator: " · ")
-        return Target(
-            appBundleID: parts[1], windowID: parts[2], appName: names.first.flatMap { $0.isEmpty ? nil : $0 }, title: title.isEmpty ? nil : title
-        )
     }
 }
 
@@ -68,26 +40,28 @@ final class ComposerTabMentionRegistry: @unchecked Sendable {
         }
     }
 
-    /// Tab ids can repeat on another computer, and two can differ only in characters a mention cannot hold.
-    static func mentionID(tabID: String, scope: String) -> String {
-        let hash = "\(scope)\n\(tabID)".utf8.reduce(UInt64(0xcbf2_9ce4_8422_2325)) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
-        return ComposerContextWireSerializer.makeMentionID(prefix: "tab", seed: tabID) + "_" + String(hash, radix: 16)
-    }
+    /// Tab ids can repeat on another computer.
+    static func mentionID(tabID: String, scope: String) -> String { composerContextMentionId(prefix: "tab", seed: "\(scope)\n\(tabID)") }
 
     func lookup(_ mentionID: String) -> Entry? { lock.withLock { entries[mentionID] } }
-
-    /// The address as a markdown link can hold it.
-    static func linkTarget(_ url: String) -> String {
-        url.replacingOccurrences(of: " ", with: "%20").replacingOccurrences(of: "(", with: "%28").replacingOccurrences(of: ")", with: "%29")
-    }
 }
 
 extension ComposerMentionSource {
+    /// A name the editor can show as it is: a bracket would be escaped, and a backtick would start code.
+    static func linkLabel(_ name: String) -> String {
+        name.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")").replacingOccurrences(of: "`", with: "'")
+    }
+
     static func windowCandidates(appName: String, bundleID: String, windows: [ComposerDesktopWindow]) -> [ComposerTriggerCandidate] {
-        windows.map { window in
-            ComposerTriggerCandidate(
+        windows.compactMap { window in
+            // A draft holds the link as it is sent, `[@App · Title](app:bundle:window)`.
+            guard let link = composerFormatContextReference(record: FfiComposerContextRecordInput(
+                kind: .window, mentionId: "window", primaryId: window.id, secondaryId: bundleID, label: linkLabel(window.title),
+                secondaryLabel: linkLabel(appName), url: nil, browserInstanceId: nil, machineNodeId: nil, machineName: nil, alwaysAttach: true
+            )) else { return nil }
+            return ComposerTriggerCandidate(
                 id: "window:\(bundleID):\(window.id)", kind: .window, title: window.title, subtitle: appName, symbol: "macwindow", aliases: [],
-                action: .insert(ComposerWindowLink.make(appName: appName, bundleID: bundleID, window: window))
+                action: .insert(link)
             )
         }
     }
@@ -95,14 +69,13 @@ extension ComposerMentionSource {
     /// The open tabs of an agent that have an address, as on the web. `scope` is the thread that has them open.
     static func tabCandidates(_ tabs: [RemoteBrowserTab], scope: String, registry: ComposerTabMentionRegistry = .shared) -> [ComposerTriggerCandidate] {
         tabs.compactMap { tab in
-            guard tab.owner == .agent, let url = tab.url, !url.isEmpty, url.count <= ComposerContextSerializer.maxContextFieldChars else { return nil }
+            guard tab.owner == .agent, let url = tab.url, !url.isEmpty, url.unicodeScalars.count <= 2048 else { return nil }
             let title = tab.title ?? url, mentionID = ComposerTabMentionRegistry.mentionID(tabID: tab.id, scope: scope)
             registry.register(.init(tabID: tab.id, title: title, url: url), mentionID: mentionID)
-            let label = title.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")").replacingOccurrences(of: "`", with: "'")
-                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).prefix(ComposerContextSerializer.maxContextLabelChars)
+            guard let link = composerSerializeTabLink(title: linkLabel(title), mentionId: mentionID) else { return nil }
             return ComposerTriggerCandidate(
                 id: "tab:\(tab.id)", kind: .tab, title: title, subtitle: url, symbol: "globe", aliases: [],
-                action: .insert("[\(label)](goat-context://v1/tab/\(mentionID))")
+                action: .insert(link)
             )
         }
     }

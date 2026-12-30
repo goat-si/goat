@@ -11,6 +11,7 @@ final class GoatBotOutbox {
     enum Outcome: Equatable {
         case sending
         case sent
+        case waiting
         case failed(GoatBotRejection?, GoatBotFailureReason?)
     }
 
@@ -121,7 +122,10 @@ final class GoatBotOutbox {
             defer { lanes.remove(lane) }
             while let record = next(environmentID, chatID) {
                 report(record.clientKey, .sending)
-                guard await deliver(record, service) else { return }
+                guard await deliver(record, service) else {
+                    for entry in entries(environmentID: environmentID, chatID: chatID) where entry.state == .waiting { report(entry.record.clientKey, .waiting) }
+                    return
+                }
             }
         }
     }

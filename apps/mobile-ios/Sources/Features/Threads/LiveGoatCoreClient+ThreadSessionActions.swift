@@ -100,7 +100,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
         let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
         let isConnected = lock.withLock { socketIDByEnv[envID] != nil }
         let threadNode = target.remoteMachineWire?["nodeId"] as? String ?? envID
-        let wireText = ComposerContextSerializer.prepareForSend(text: trimmed, currentEnvironmentID: threadNode).text
+        let wireText = try ComposerContextWire.prepare(trimmed, target: threadNode).text
 
         let tracked = lock.withLock { outboxScopeByEntryID[entryID] }
         let persistedRecord: NativeOutboxEntryRecord? = {
@@ -134,7 +134,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
                 .flatMap { LiveGoatCoreClientProjections.parseJSONObject($0) }
                 ?? ["threadId": wireThreadID, "mode": "followup"]
             if isNewThread {
-                updatedPayload = editedStartThreadPayload(updatedPayload, text: trimmed, environmentID: envID)
+                updatedPayload = try editedStartThreadPayload(updatedPayload, text: trimmed, environmentID: envID)
             } else {
                 updatedPayload["text"] = trimmed
             }

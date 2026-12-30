@@ -42,7 +42,6 @@ import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotPeerMessages
 import si.goat.mobile.features.bots.chat.GoatBotSendContext
 import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
-import si.goat.mobile.features.bots.chat.buildBotSendContextRecords
 import si.goat.mobile.features.bots.chat.buildGoatBotComposerRenderSlice
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
@@ -119,7 +118,7 @@ class Beta27CrossThreadUiTest {
         vm.updateComposer("")
         vm.updateComposer("Roll back to 2.4.0")
         assertEquals(ops, buildGoatBotComposerRenderSlice(vm.uiState.value, "GOAT").target)
-        vm.send(GoatBotSendContext(vm.uiState.value.snapshot?.activeThreadId, buildBotSendContextRecords(ops, "Roll back to 2.4.0"))); advanceUntilIdle()
+        vm.send(GoatBotSendContext(vm.uiState.value.snapshot?.activeThreadId, recipientRecords(ops))); advanceUntilIdle()
         assertEquals("", vm.uiState.value.composerText)
         assertNull(vm.uiState.value.composerTarget)
     }
@@ -150,7 +149,7 @@ class Beta27CrossThreadUiTest {
         )
         val file = ComposerAttachment("f", "note.txt", AttachmentKind.FILE, "4 B", mimeType = "text/plain", sizeBytes = 4L, uriString = "content://docs/note")
         val kept = (OutboxAttachmentUploadHelper.encodeOfflineAttachments(listOf(file)) as CoreValueResult.Success).value.pendingLocal
-        for (records in listOf(buildBotSendContextRecords(ops, "Look"), JSONArray())) {
+        for (records in listOf(recipientRecords(ops), JSONArray())) {
             val params = JSONObject().put("threadId", "thr_goat").put("text", "Look").put("contextRecords", records)
             OutboxAttachmentUploadHelper.prepareParamsForDispatch(
                 JSONObject().put("params", params).put(OutboxAttachmentUploadHelper.KEY_PENDING_ATTACHMENTS, kept), params,
@@ -200,3 +199,7 @@ class Beta27CrossThreadUiTest {
         }
     }
 }
+
+/** The record that sends a message to another bot, as Rust writes it. */
+internal fun recipientRecords(bot: GoatBotComposerTarget): JSONArray =
+    JSONArray().put(JSONObject().put("kind", "bot").put("mentionId", "bot-target").put("botId", bot.botId).put("name", bot.name))

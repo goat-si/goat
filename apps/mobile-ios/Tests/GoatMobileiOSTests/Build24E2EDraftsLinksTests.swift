@@ -49,6 +49,7 @@ final class Build24E2EDraftsLinksTests: XCTestCase {
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
         store.savePairedMachines([machine(Self.active), machine(Self.owner)])
         store.saveActiveMachineID(Self.active)
+        bridge.openSocketHandler = { _, _, _ in nil }
         let client = LiveGoatCoreClient(bridge: bridge, machineStore: store, enableNetworkMonitor: false)
         client.lock.withLock {
             client.activeMachineID = Self.active
