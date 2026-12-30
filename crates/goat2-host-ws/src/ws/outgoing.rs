@@ -99,7 +99,7 @@ impl Outgoing {
             Body::Relay { frame, .. } => serde_json::to_string(&frame).unwrap_or_default(),
             Body::PreviewFrame { slot } => slot
                 .take_admitted()
-                .map(|(text, _, _)| text)
+                .map(|(text, _)| text)
                 .unwrap_or_default(),
             Body::Inbox { head, items, tail } => {
                 let mut text = String::with_capacity(head.len() + items.len() + tail.len());

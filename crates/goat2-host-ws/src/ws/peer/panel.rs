@@ -272,26 +272,14 @@ pub(super) async fn write_panel_frame(
     members: &mut tokio::sync::watch::Receiver<BTreeSet<String>>,
     timer: &mut tokio::time::Interval,
     last_seen: Instant,
-    gate: Option<(Arc<crate::cua::live_frames::LiveStateSignal>, u64)>,
 ) -> bool {
     let write = sink.send(Message::Text(text.into()));
     let deadline = tokio::time::sleep(PEER_RPC_WRITE_TIMEOUT);
-    // A live preview JPEG whose control-state generation changes mid-write (Pause, Private,
-    // Stop, Revoke on this machine) is abandoned with the stream, never finished late (as the
-    // local UI socket does, ws/mod.rs write_frame_with_cancel).
-    let gate_closed = async {
-        match gate {
-            Some((signal, expected)) => crate::ws::preview_gate_closed(&signal, expected).await,
-            None => std::future::pending().await,
-        }
-    };
     tokio::pin!(write);
     tokio::pin!(deadline);
-    tokio::pin!(gate_closed);
     loop {
         tokio::select! {
             biased;
-            () = &mut gate_closed => return false,
             changed = members.changed() => {
                 if changed.is_err() || !target.allowed() {
                     return false;

@@ -8400,11 +8400,11 @@ async fn subscribe_fleet_summary_30_machines_delta_removal_and_zero_churn_on_tel
     assert!(matches!(parsed_delta, HostFrame::FleetDelta { seq: 3, .. }));
 }
 
-/// H6: on the person's host a refusal from the thread's machine closes the relay's gate, so a
-/// picture still queued is replaced by the wipe and one mid-write is cancelled; a full
-/// subscription queue never swallows the slot's wakeup (the wipe would be lost with it).
+/// H6: on the person's host a refusal from the thread's machine replaces a picture still queued
+/// by the wipe and follows one being written; a full subscription queue never swallows the slot's
+/// wakeup (the wipe would be lost with it).
 #[test]
-fn a_relayed_preview_refusal_replaces_the_queued_picture_and_closes_its_gate() {
+fn a_relayed_preview_refusal_replaces_the_queued_picture_and_follows_one_being_written() {
     let (raw, mut rx) = mpsc::unbounded_channel();
     // A queue already over its cap: a dropping subscription sender would drop every frame.
     let tx = Tx::new(raw, 0).for_subscription();
@@ -8443,27 +8443,20 @@ fn a_relayed_preview_refusal_replaces_the_queued_picture_and_closes_its_gate() {
         panic!("expected the preview slot");
     };
     assert!(rx.try_recv().is_err(), "one wakeup for the slot");
-    let (text, cancel, _) = slot.take_admitted().expect("the wipe");
+    let (text, _) = slot.take_admitted().expect("the wipe");
     assert!(text.contains(r#""reason":"private""#), "{text}");
-    assert!(cancel.is_none());
 
-    // A picture being written when the next refusal arrives: its gate closes.
+    // A picture being written when the next refusal arrives: the wipe is woken up for and next.
     relay.put(&tx, picture(2));
     let Body::PreviewFrame { slot } = rx.try_recv().expect("slot wakeup").body else {
         panic!("expected the preview slot");
     };
-    let (text, cancel, _) = slot.take_admitted().expect("the picture");
+    let (text, _) = slot.take_admitted().expect("the picture");
     assert!(text.contains(r#""type":"frame""#), "{text}");
-    let Some(WriteCancel::PreviewGate(signal, expected)) = cancel else {
-        panic!("a picture is written under the gate");
-    };
-    assert_eq!(signal.generation(), expected);
     relay.put(&tx, private);
-    assert_ne!(
-        signal.generation(),
-        expected,
-        "the in-flight picture's gate closed"
-    );
+    assert!(rx.try_recv().is_ok(), "a wakeup for the wipe");
+    let (text, _) = slot.take_admitted().expect("the wipe");
+    assert!(text.contains(r#""reason":"private""#), "{text}");
 }
 
 #[test]
@@ -8557,58 +8550,33 @@ fn ws_preview_frame_slot_drops_stale_jpeg_on_gate_generation_bump() {
     assert!(slot.put(private_refusal.clone(), gen1, true));
     assert!(!slot.put(fresh_jpeg.clone(), gen1, false));
     let gen2 = signal.bump();
-    let (text, cancel, commit) = slot
+    let (text, commit) = slot
         .take_admitted()
         .expect("undelivered Private wipe must be emitted when replacement JPEG is invalidated");
-    assert!(cancel.is_none());
     assert!(text.contains("\"reason\":\"private\""), "{text}");
     // Do NOT confirm write yet: if Stopped now enters before confirm, Private is still preserved.
     assert!(slot.put(stopped_refusal.clone(), gen2, false));
-    let (text2, cancel2, commit2) = slot
+    let (text2, commit2) = slot
         .take_admitted()
         .expect("Private must stay preserved until written");
-    assert!(cancel2.is_none());
     assert!(text2.contains("\"reason\":\"private\""), "{text2}");
     commit.expect("commit").confirm();
     commit2.expect("commit2").confirm();
 
     // Once the wipe is confirmed written, a subsequent Stopped refusal is delivered normally.
     assert!(slot.put(stopped_refusal, gen2, false));
-    let (text3, _, _) = slot.take_admitted().expect("stopped after wipe confirmed");
+    let (text3, _) = slot.take_admitted().expect("stopped after wipe confirmed");
     assert!(text3.contains("\"reason\":\"stopped\""), "{text3}");
 }
 
 #[tokio::test]
-async fn ws_preview_frame_write_cancels_when_gate_closes_mid_send() {
-    use std::pin::Pin;
-    use std::task::{Context, Poll};
-
-    struct StalledSink {
-        started: Arc<tokio::sync::Notify>,
-        completed: Arc<std::sync::atomic::AtomicBool>,
-    }
-
-    impl futures_util::Sink<Message> for StalledSink {
-        type Error = ();
-        fn poll_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
-            self.started.notify_waiters();
-            Poll::Pending
-        }
-        fn start_send(self: Pin<&mut Self>, _item: Message) -> Result<(), ()> {
-            self.completed
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            Ok(())
-        }
-        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
-            Poll::Pending
-        }
-        fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
-            Poll::Ready(Ok(()))
-        }
-    }
+async fn ws_preview_frame_overtaken_mid_write_is_finished_before_the_wipe() {
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::{Error as WsError, Message as WsMessage, protocol::Role};
 
     // Drive through a real LiveFramesHub so we also verify helper-detected Private (no
-    // control-provider change) bumps LiveStateSignal and cancels a stalled in-flight JPEG.
+    // control-provider change) bumps LiveStateSignal.
     struct HubProvider(Arc<crate::cua::live_frames::LiveStateSignal>);
     #[async_trait::async_trait]
     impl crate::cua::live_frames::LiveControlProvider for HubProvider {
@@ -8735,37 +8703,36 @@ async fn ws_preview_frame_write_cancels_when_gate_closes_mid_send() {
     ));
 
     let slot = PreviewFrameSlot::new(sub.state_signal(), "pf-1".into(), ThreadId::new("t-1"));
-    assert!(slot.put(
-        HostFrame::PreviewFrame {
+    let queue = |event, gate_gen, carry_private| {
+        let frame = HostFrame::PreviewFrame {
             sub_id: "pf-1".into(),
             thread_id: ThreadId::new("t-1"),
             event,
-        },
-        gate_gen,
-        carry_private,
-    ));
-    let (text, cancel, _) = slot.take_admitted().expect("admitted frame");
-    assert!(matches!(cancel, Some(WriteCancel::PreviewGate(_, g)) if g == gate_gen));
-
-    let started = Arc::new(tokio::sync::Notify::new());
-    let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut sink = StalledSink {
-        started: started.clone(),
-        completed: completed.clone(),
+        };
+        assert!(slot.put(frame, gate_gen, carry_private));
+        Outgoing {
+            body: Body::PreviewFrame { slot: slot.clone() },
+            live: None,
+        }
     };
-    let send_started = started.notified();
-    tokio::pin!(send_started);
-    send_started.as_mut().enable();
 
-    let writer =
-        tokio::spawn(async move { write_frame_with_cancel(&mut sink, text, cancel).await });
-    tokio::time::timeout(Duration::from_secs(2), send_started)
+    // Real framing over a pipe smaller than the picture holds the write up, as a slow viewer does.
+    let (host_end, viewer_end) = tokio::io::duplex(64);
+    let mut viewer = WebSocketStream::from_raw_socket(viewer_end, Role::Client, None).await;
+    let mut sink = WebSocketStream::from_raw_socket(host_end, Role::Server, None)
         .await
-        .expect("sink poll_ready reached");
+        .with(|message: Message| {
+            std::future::ready(match message {
+                Message::Text(text) => Ok::<_, WsError>(WsMessage::text(text.as_str())),
+                other => panic!("{other:?}"),
+            })
+        });
+    let tx = Tx::new(mpsc::unbounded_channel().0, 0);
+    let transport = transport_negotiation::ConnTransport::default();
+    let picture = queue(event, gate_gen, carry_private);
+    let mut write = Box::pin(writer::write_queued(&mut sink, &tx, &transport, picture));
+    assert!(futures_util::poll!(&mut write).is_pending());
 
-    // Inject helper-detected Private (e.g. live Private Browsing title in Frames.swift)
-    // through the hub WITHOUT any engine/control change: hub MUST bump LiveStateSignal and
-    // cancel the stalled in-flight JPEG write immediately!
     source
         .sink
         .lock()
@@ -8778,30 +8745,28 @@ async fn ws_preview_frame_write_cancels_when_gate_closes_mid_send() {
             reason: goat2_contracts::PreviewFrameNoPicture::Private,
         })
         .unwrap();
+    let (event, private_gen, carry_private) =
+        tokio::time::timeout(Duration::from_secs(2), sub.next_stamped())
+            .await
+            .expect("private event timeout")
+            .expect("private event");
+    assert_ne!(private_gen, gate_gen, "the hub closed the picture's gate");
+    let wipe = queue(event, private_gen, carry_private);
 
-    let res = tokio::time::timeout(Duration::from_secs(2), writer)
+    // The same connection carries the whole picture and then the wipe.
+    let finished = async { tokio::join!(write, viewer.next()) };
+    let (written, shown) = tokio::time::timeout(Duration::from_secs(5), finished)
         .await
-        .expect("helper-detected Private must cancel stalled JPEG write immediately")
-        .expect("writer join");
-    assert!(
-        res.is_err(),
-        "stalled JPEG write must be abandoned on helper Private"
+        .expect("the viewer gets the whole picture");
+    assert!(matches!(written, writer::Written::Bytes(_)), "{written:?}");
+    let shown = shown.expect("open").expect("a whole frame").to_string();
+    assert!(shown.contains(r#""type":"frame""#), "{shown}");
+    let (_, shown) = tokio::join!(
+        writer::write_queued(&mut sink, &tx, &transport, wipe),
+        viewer.next()
     );
-    assert!(
-        !completed.load(std::sync::atomic::Ordering::SeqCst),
-        "stalled sink must never complete a revoked JPEG"
-    );
-
-    let (priv_ev, _, _) = tokio::time::timeout(Duration::from_secs(2), sub.next_stamped())
-        .await
-        .expect("private event timeout")
-        .expect("private event");
-    assert_eq!(
-        priv_ev,
-        goat2_contracts::PreviewFrameEvent::Unavailable {
-            reason: goat2_contracts::PreviewFrameNoPicture::Private,
-        }
-    );
+    let shown = shown.expect("open").expect("a whole frame").to_string();
+    assert!(shown.contains(r#""reason":"private""#), "{shown}");
 }
 
 fn artifact_update(n: u32) -> goat2_host_ports::api::ArtifactUpdate {

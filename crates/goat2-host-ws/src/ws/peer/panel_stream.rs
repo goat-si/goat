@@ -772,21 +772,15 @@ pub(super) async fn panel_stream_connection(
                 }
                 // A live preview slot pops its newest event right before the write: a JPEG whose
                 // gate changed is dropped, a pending Private wipe is confirmed only once written.
-                let (text, gate, commit) = match out.body {
+                let (text, commit) = match out.body {
                     crate::ws::Body::PreviewFrame { slot } => match slot.take_admitted() {
-                        Some((text, cancel, commit)) => {
-                            let gate = match cancel {
-                                Some(crate::ws::WriteCancel::PreviewGate(signal, expected)) => Some((signal, expected)),
-                                _ => None,
-                            };
-                            (text, gate, commit)
-                        }
+                        Some(admitted) => admitted,
                         None => {
                             tx.release(len);
                             continue;
                         }
                     },
-                    body => (crate::ws::Outgoing { body, live: None }.into_text(), None, None),
+                    body => (crate::ws::Outgoing { body, live: None }.into_text(), None),
                 };
                 let ok = write_panel_frame(
                     &mut sink,
@@ -795,7 +789,6 @@ pub(super) async fn panel_stream_connection(
                     &mut members,
                     &mut timer,
                     last_seen,
-                    gate,
                 )
                 .await;
                 if ok && let Some(commit) = commit {
@@ -814,7 +807,6 @@ pub(super) async fn panel_stream_connection(
                         &mut members,
                         &mut timer,
                         last_seen,
-                        None,
                     )
                     .await;
                     if !ok { break; }
@@ -830,7 +822,6 @@ pub(super) async fn panel_stream_connection(
                         &mut members,
                         &mut timer,
                         last_seen,
-                        None,
                     )
                     .await;
                     if !ok { break; }
@@ -841,7 +832,7 @@ pub(super) async fn panel_stream_connection(
                 let Ok(ping) = serde_json::to_string(&HostFrame::Ping { at: crate::util::now_rfc3339() }) else {
                     break;
                 };
-                if !write_panel_frame(&mut sink, ping, &panel_peer, &mut members, &mut timer, last_seen, None).await {
+                if !write_panel_frame(&mut sink, ping, &panel_peer, &mut members, &mut timer, last_seen).await {
                     break;
                 }
             }
@@ -857,7 +848,6 @@ pub(super) async fn panel_stream_connection(
                     &mut members,
                     &mut timer,
                     last_seen,
-                    None,
                 )
                 .await {
                     break;
