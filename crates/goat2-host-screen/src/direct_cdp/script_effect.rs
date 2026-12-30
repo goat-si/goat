@@ -81,8 +81,7 @@ pub(crate) fn effect_of(method: &str, params: &Value) -> Effect {
                 LOOKING
                     .try_with(|()| Effect::Observe)
                     .unwrap_or(Effect::Read)
-            } else if [scripts::CENTER_BY_ID_FN, ops_input::FOCUSED_THROUGH_FN].contains(&function)
-            {
+            } else if function == scripts::CENTER_BY_ID_FN {
                 Effect::HitTest
             } else if READS.contains(&function) {
                 Effect::Read

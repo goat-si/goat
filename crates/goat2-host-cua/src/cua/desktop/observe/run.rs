@@ -91,11 +91,13 @@ pub async fn run_observe(
     };
     // The driver's diff compares its own text, which does not say whether a toggle is on or which tab is
     // selected: it reports no change after a click on one. Such a window is read whole and compared here.
-    let compared_here = bound
-        .rows
-        .iter()
-        .flatten()
-        .any(super::super::state_badges::driver_text_leaves_out_state);
+    // So is a browser window, because its input rules can judge only a whole read.
+    let compared_here = super::super::browser_surface::is_browser(bound)
+        || bound
+            .rows
+            .iter()
+            .flatten()
+            .any(super::super::state_badges::driver_text_leaves_out_state);
     let since = since.filter(|_| !compared_here);
     let whole_request = !capture
         && query.is_none()
