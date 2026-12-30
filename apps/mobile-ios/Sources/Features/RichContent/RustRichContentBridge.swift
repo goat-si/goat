@@ -63,10 +63,35 @@ public enum RustRichContentBridge {
     private struct FfiChartSeries: Decodable {
         let name: String; let values: [Double?]; let points: [FfiChartPoint]?; let color: String?; let colorIndex: Int; let valuePrefix: String?; let valueSuffix: String?
     }
+    private struct FfiKpiItem: Decodable {
+        let label: String; let value: Double?; let text: String?; let unit: String?; let format: String?
+        let delta: String?; let trend: GoatKPITrend; let subtitle: String?
+    }
+    private enum FfiTableCell: Decodable {
+        case empty, flag(Bool), number(Double), text(String)
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            if c.decodeNil() { self = .empty }
+            else if let flag = try? c.decode(Bool.self) { self = .flag(flag) }
+            else if let number = try? c.decode(Double.self) { self = .number(number) }
+            else { self = .text(try c.decode(String.self)) }
+        }
+
+        var shown: String {
+            switch self {
+            case .empty: return "—"
+            case .flag(let flag): return flag ? GoatL10n.sourceText("Yes") : GoatL10n.sourceText("No")
+            case .number(let number): return GoatChartValueFormatter.format(number)
+            case .text(let text): return text
+            }
+        }
+    }
+    private struct FfiChartTable: Decodable { let columns: [String]; let rows: [[FfiTableCell]] }
     private struct FfiChartSpec: Decodable {
         let chartType: String; let orientation: String; let title: String?; let subtitle: String?; let footer: String?
-        let unit: String?; let xLabel: String?; let yLabel: String?; let showValues: Bool; let showLegend: Bool
-        let labels: [String]; let series: [FfiChartSeries]
+        let unit: String?; let format: String?; let xLabel: String?; let yLabel: String?; let showValues: Bool; let showLegend: Bool
+        let labels: [String]; let series: [FfiChartSeries]; let kpiItems: [FfiKpiItem]?; let table: FfiChartTable?
     }
     private struct FfiChartParseData: Decodable { let spec: FfiChartSpec; let repaired: Bool }
 
@@ -123,23 +148,9 @@ public enum RustRichContentBridge {
     }
 
     static func parseChartJson(_ raw: String, streaming: Bool) -> GoatChartParseResult {
-        let formatHint = raw.contains("\"format\"") ? extractChartFormatHint(from: raw) : nil
-        return decodeChartEnvelope(
-            GoatClientCore.richParseChartJson(raw: raw, streaming: streaming),
-            rawJSON: raw,
-            formatHint: formatHint
-        )
+        decodeChartEnvelope(GoatClientCore.richParseChartJson(raw: raw, streaming: streaming), rawJSON: raw)
     }
     #endif
-
-    static func extractChartFormatHint(from raw: String) -> String? {
-        guard let data = raw.data(using: .utf8),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        let meta = obj["meta"] as? [String: Any]
-        guard let str = (obj["format"] ?? meta?["format"]) as? String else { return nil }
-        let collapsed = str.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
-        return collapsed.isEmpty ? nil : String(collapsed.prefix(GoatChartParser.maxLabelChars))
-    }
 
     // MARK: - Envelope Encoders & Decoders
 
@@ -347,7 +358,7 @@ public enum RustRichContentBridge {
         }
     }
 
-    static func decodeChartEnvelope(_ json: String, rawJSON: String, formatHint: String? = nil) -> GoatChartParseResult {
+    static func decodeChartEnvelope(_ json: String, rawJSON: String) -> GoatChartParseResult {
         guard let data = json.data(using: .utf8),
               let envelope = try? JSONDecoder().decode(FfiEnvelope<FfiChartParseData>.self, from: data),
               envelope.schemaVersion == schemaVersion else {
@@ -382,11 +393,20 @@ public enum RustRichContentBridge {
         if kind == .scatter, series.allSatisfy({ $0.points.isEmpty }) {
             return .fallback(reason: "Scatter chart contains no finite coordinate points", rawJSON: rawJSON)
         }
+        let kpiItems = (result.spec.kpiItems ?? []).enumerated().map { idx, item in
+            GoatKPIItem(
+                id: "kpi-\(idx)", label: GoatChartFallbackName.shown(item.label, rawJSON: rawJSON), numericValue: item.value,
+                formattedValue: item.value.map { GoatChartValueFormatter.format($0, unit: item.unit, format: item.format) } ?? item.text ?? "—",
+                delta: item.delta, trend: item.trend, subtitle: item.subtitle
+            )
+        }
         let spec = GoatChartSpec(
             kind: kind, title: result.spec.title, subtitle: result.spec.subtitle, footer: result.spec.footer,
-            unit: result.spec.unit, format: formatHint, xLabel: result.spec.xLabel, yLabel: result.spec.yLabel,
+            unit: result.spec.unit, format: result.spec.format, xLabel: result.spec.xLabel, yLabel: result.spec.yLabel,
             showValues: result.spec.showValues, showLegend: result.spec.showLegend,
-            labels: result.spec.labels.map { $0 == "Other" ? GoatChartFallbackName.shown($0, rawJSON: rawJSON) : $0 }, series: series
+            labels: result.spec.labels.map { $0 == "Other" ? GoatChartFallbackName.shown($0, rawJSON: rawJSON) : $0 }, series: series,
+            kpiItems: kpiItems, tableColumns: (result.spec.table?.columns ?? []).map { GoatChartFallbackName.shown($0, rawJSON: rawJSON) },
+            tableRows: (result.spec.table?.rows ?? []).map { $0.map(\.shown) }
         )
         return .success(spec, repaired: result.repaired)
     }
@@ -401,6 +421,8 @@ public enum RustRichContentBridge {
         case "area": return .area
         case "donut": return .donut
         case "pie": return .pie
+        case "kpi": return .kpi
+        case "table": return .table
         default: return nil
         }
     }

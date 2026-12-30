@@ -1,4 +1,4 @@
-# Tests that make the Threads list, send composer references, or read a delivery or a silent reply, one regex per line. They need the Rust core (.github/workflows/native-ios.yml).
+# Tests that make the Threads list, send composer references, read a delivery or a silent reply, or parse a GenUI card or a chart, one regex per line. They need the Rust core (.github/workflows/native-ios.yml).
 BotCrossThreadUXTests/testABotNamedInsideABotChatKeepsItsIdOnTheWire$
 BotCrossThreadUXTests/testAMentionedBotStaysABotOnTheWire$
 Build12RealPhoneFixesTests/
@@ -44,6 +44,11 @@ Build28ConfirmDialogTests/
 ComposerSecretFlowTests/testSentTextShowsNamesAndNeverTokens$
 ComposerSkillZonesTests/testATabOfTheAgentIsOfferedAndSentWithItsAddress$
 ComposerSkillZonesTests/testTheTabsOfTwoThreadsAndLookalikeIDsStayApart$
+GenUiCardRenderTests/
+GenUiContractGoldenTests/testAllFeatureCardsRoundTripEveryField$
+GenUiContractGoldenTests/testCardSpecGoldenRoundTrips$
+GenUiHostileInputTests/
+GenUiRuntimeTests/
 IOSAuditSafeguardLogicTests/
 IOSAuditSafeguardRegressionTests/
 JobThreadsListTests/
@@ -87,5 +92,8 @@ ThreadsShelfRuleTests/
 ThreadsViewModelTests/
 ThreadsWokeQueuedTests/
 Wave10ARNExactCloneTests/
+Wave10ERichRenderersTests/testChartParserHandlesMalformedJSONAndStreamingRepairSafely$
+Wave10ERichRenderersTests/testNiceTicksAndParserNeverCrashOnExtremeFiniteBounds$
+Wave10ERichRenderersTests/testParsesAllChartKindsAndSchemas$
 Wave3AHomeTabsParityTests/
 WaveArchIOSThreadsSlimTests/

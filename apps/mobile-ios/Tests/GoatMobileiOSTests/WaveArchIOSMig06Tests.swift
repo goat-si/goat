@@ -406,13 +406,20 @@ final class WaveArchIOSMig06Tests: XCTestCase {
         }
         XCTAssertEqual(reason, "Empty chart-json block")
 
-        // Verify formatHint extraction & propagation for format-only chart specs (C-Gate R1 P2)
-        let formatHint = RustRichContentBridge.extractChartFormatHint(from: #"{"type":"bar","format":"percent","labels":["A"],"values":[42]}"#)
-        XCTAssertEqual(formatHint, "percent")
-        guard case .success(let formattedSpec, _) = RustRichContentBridge.decodeChartEnvelope(okEnvelope, rawJSON: "{}", formatHint: formatHint) else {
-            return XCTFail("Expected chart envelope with formatHint to decode")
+        func decoded(_ spec: String, rawJSON: String = "{}") -> GoatChartSpec? {
+            let envelope = #"{"schemaVersion":1,"ok":true,"data":{"repaired":false,"spec":{"orientation":"vertical","showValues":false,"showLegend":false,"labels":[],"series":[],"#
+                + spec + "}}}"
+            guard case .success(let chart, _) = RustRichContentBridge.decodeChartEnvelope(envelope, rawJSON: rawJSON) else { return nil }
+            return chart
         }
-        XCTAssertEqual(formattedSpec.format, "percent")
+        let kpi = decoded(#""chartType":"kpi","format":"percent","kpiItems":[{"label":"Metric 1","value":94.5,"format":"percent","trend":"up","delta":"+2"},{"label":"State","text":"steady","trend":"neutral"}]"#)
+        XCTAssertEqual(kpi?.format, "percent")
+        XCTAssertEqual(kpi?.kpiItems.map(\.label), [GoatL10n.sourceText("Metric \(1)"), "State"])
+        XCTAssertEqual(kpi?.kpiItems.map(\.formattedValue), ["94.5%", "steady"])
+        XCTAssertEqual(kpi?.kpiItems.first?.trend, .up)
+        let table = decoded(#""chartType":"table","table":{"columns":["Col 1","Rate"],"rows":[["a",12400],[true,null]]}"#, rawJSON: #"{"columns":["Col 1","Rate"]}"#)
+        XCTAssertEqual(table?.tableColumns, ["Col 1", "Rate"])
+        XCTAssertEqual(table?.tableRows, [["a", "12.4K"], [GoatL10n.sourceText("Yes"), "—"]])
         XCTAssertNil(RichBlockDetector.classifyFenceLanguage("chart-json extra"))
     }
 }

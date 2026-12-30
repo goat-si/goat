@@ -30,13 +30,15 @@ final class GenUiContractGoldenTests: XCTestCase {
     }
 
     func testIntentNodeAndBindingGoldensRoundTrip() throws {
+        func decoded<T: Decodable>(_ type: T.Type, _ json: Any) throws -> T {
+            try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: json))
+        }
         let intent = try fixture("genui_intent")
-        assertSameJSON(GenUiWireEncoder.intent(try GenUiValidator.intent(intent)), intent)
+        assertSameJSON(GenUiWireEncoder.intent(try decoded(GenUiIntent.self, intent)), intent)
         let binding = try fixture("genui_state_binding")
-        assertSameJSON(GenUiWireEncoder.binding(try GenUiValidator.binding(binding)), binding)
+        assertSameJSON(GenUiWireEncoder.binding(try decoded(GenUiStateBinding.self, binding)), binding)
         let node = try fixture("genui_node")
-        var counter = 0
-        assertSameJSON(GenUiWireEncoder.node(try GenUiValidator.node(node, depth: 1, counter: &counter, intents: [:])), node)
+        assertSameJSON(GenUiWireEncoder.node(try decoded(GenUiNode.self, node)), node)
     }
 
     /// tests.rs validates_and_roundtrips_all_22_nodes_5_bindings_8_intents, and the same for RN's all-features card.
