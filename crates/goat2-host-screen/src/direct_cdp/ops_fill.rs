@@ -15,6 +15,7 @@
 use super::browser::Browser;
 use super::ops_input::{Target, parse_target};
 use super::outcome::{dispatched_ok, lost_channel, refused};
+use super::scripts::FILL_FIELDS_FN;
 use super::tab::{OpError, TabHandle};
 use super::transport::CdpError;
 use crate::screen::auth_diagnostics::{
@@ -27,7 +28,6 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tokio::time::timeout_at;
 
-const FILL_FIELDS_FN: &str = include_str!("js/fill_fields.js");
 /// Distinct values remembered per thread; a fill past it is refused, as its value could not be masked.
 const MAX_FILLED_SECRETS: usize = 256;
 /// Threads without an open tab whose filled values stay masked, should they open one again.

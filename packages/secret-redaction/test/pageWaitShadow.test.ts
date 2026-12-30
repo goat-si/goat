@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { pageWaitExpression } from "../src/index.ts";
 
 // The direct-CDP backend (external Chrome) runs its own copy of the wait; both must behave the same.
-const DIRECT_CDP_PAGE_WAIT = readFileSync(new URL("../../../crates/goat2-host-screen/src/direct_cdp/js/page_wait.js", import.meta.url), "utf8").trim().replace(/;$/, "");
+const DIRECT_CDP_PAGE_WAIT = readFileSync(new URL("../../browser-core/src/page-scripts/page_wait.js", import.meta.url), "utf8").trim().replace(/;$/, "");
 
 // A small composed-tree DOM, enough for the in-page wait: light-DOM traversal (TreeWalker, querySelectorAll, innerText)
 // stops at shadow roots as in Chromium; an open root is reachable through its host's shadowRoot.

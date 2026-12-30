@@ -4929,3 +4929,28 @@ The per-repository fetch queue, bounded backoff and transaction barrier test are
 | `usage_antigravity.rs` | `crates/goat2-engine-acp/src/usage_antigravity.rs` | The parsing of the `/usage` answer verbatim. Running `agy` stays. |
 | `muse/usage.rs` | `crates/goat2-engine-sdk/src/muse/usage.rs` | Verbatim. |
 | `serde_util.rs, limits.rs, open_enum.rs` | the same files in crates/goat2-contracts/src | Only the parts the usage types need. goat2-contracts re-exports the field rules and the limit. The `open_enum!` copy has no schema traits. |
+
+## Nabitab and Ovis license notices (2026-12-30)
+
+The notices are registered before any browser code is taken. At this entry GOAT 2 holds no Nabitab code. Earlier
+work already credits Ovis for the relay operating notes named in `NOTICE` and for the snap-fold behavior of the terminals
+drawer (`apps/web/src/mux/sidebarSplit.ts`). A change that adapts a file from either project adds a row with the
+GOAT 2 path, the source path and line range at a pinned commit, and the treatment.
+
+| GOAT 2 path | Source | Treatment |
+|---|---|---|
+| `LICENSES/Nabitab-MIT.txt` | `teach97/nabitab` `LICENSE` @ `67b85ad3690ddbc07bd04927ae76b8bbb02d0030` (MIT, Copyright (c) 2026 teach97) | Verbatim. |
+| `LICENSES/Ovis-MIT.txt` | `ovis-sh/ovis` `LICENSE` @ `3ccf1d8310ef8005286d1c41d138c43735a6e228` (MIT, Copyright (c) 2026 devswha) | Verbatim. `devswha/ovis` redirects to this repository. |
+
+Only Nabitab's own MIT code may be used. Its `THIRD_PARTY_NOTICES.md` and file headers put these parts under other
+licenses, and they are strictly excluded from GOAT 2, whether copied, ported or adapted. Lines are at the commit above.
+
+| Excluded Nabitab path | Content | License |
+|---|---|---|
+| `ui/src/reactbits/*` | React Bits components | MIT + Commons Clause v1.0 |
+| `extension/overlay.js:231-371` | Port of React Bits Specular Button (the status pill glow) | MIT + Commons Clause v1.0 |
+| `ui/src/neon.js`, `site/neon.js` | Port of React Bits Neon Glyphs | MIT + Commons Clause v1.0 |
+| `site/app.js:318-355`, `site/styles.css:291-294` and `:366-367` | Port of React Bits Blur Text (the script is lines 318-331; the reveal and counter code after it is excluded with it) | MIT + Commons Clause v1.0 |
+| `extension/ui/assets/*` | Built UI that bundles the React Bits components, the VS Code logo and the fonts | MIT + Commons Clause v1.0, CC BY 4.0, SIL OFL 1.1 |
+| `ui/src/agentIcons.ts` | Agent logos, with the VS Code logo from Microsoft Codicons | CC BY 4.0 (VS Code logo) |
+| Pretendard and Bitcount Single font files | UI fonts | SIL OFL 1.1 |

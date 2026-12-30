@@ -11,6 +11,7 @@
 
 use super::super::browser::{Browser, State};
 use super::super::oopif::{self, LogSource};
+use super::super::scripts::{HISTORY_FN, HISTORY_READ_FN, SENSITIVE_VALUES_FN};
 use super::super::tab::TabHandle;
 use super::super::transport::CdpTarget;
 use super::LogEntry;
@@ -27,10 +28,6 @@ const MAX_LOG_SECRETS: usize = 4096;
 
 /// Stands for the frame of withheld messages nobody can place; no real frame id is empty.
 const NO_FRAME: &str = "";
-
-const HISTORY_FN: &str = include_str!("js/sensitive_history.js");
-const HISTORY_READ_FN: &str = include_str!("js/sensitive_history_read.js");
-const SENSITIVE_VALUES_FN: &str = include_str!("js/sensitive_values.js");
 
 /// Runs in every new document of a headless tab, before the page's own scripts.
 pub(crate) static HISTORY_SCRIPT: LazyLock<String> =

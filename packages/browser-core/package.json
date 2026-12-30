@@ -18,9 +18,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run",
-    "sync:js": "node scripts/sync-direct-cdp-js.mjs --write",
-    "check:parity": "node scripts/sync-direct-cdp-js.mjs --check"
+    "test": "vitest run"
   },
   "devDependencies": {
     "@types/node": "catalog:",
