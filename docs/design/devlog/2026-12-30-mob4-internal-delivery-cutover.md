@@ -1,0 +1,36 @@
+# MOB-4: both native apps read internal deliveries and assistant replies through the Rust core
+
+## Goal
+Delete the hand-written Swift and Kotlin copies of the internal-delivery, remote-report, gate-script and assistant-reply rules, and use
+`crates/goat2-client-core/src/internal_delivery` through `internal_delivery_ffi.rs` for every caller.
+
+## Baseline & Audit Evidence
+- Base: `106ddf112a8` on `goat2` (contains #7941 and #7983).
+- Observed in the code: on Android the Kotlin rules were more than a stand-in. They also ran in production, over every answer of Rust and
+  wherever Rust answered nothing, because the app did not tell Rust who created the message.
+- Observed in the code: `ThreadAssistantReplyFallback.swift` also held `ThreadLeafDirectives`, which `GoatBotPageProjection+Helpers.swift`
+  used. That file therefore had a third caller, and a fallback of its own that rests on the deleted one.
+
+| App function | Rust function | Difference found | Handling |
+|---|---|---|---|
+| `ThreadRemoteReportsParser.parse` | `parse_remote_reports` | none | bridge |
+| `sanitizeLeakedProtocolTags` | `sanitize_assistant_reply` | Android called `sanitize_assistant_text`, which leaves `<remote_reports>`, and cut the rest in Kotlin | Android calls the reply rule, as iOS does |
+| `visibleAssistantReply` | `sanitize_assistant_reply` | none | bridge |
+| `classify` | `classify_internal_delivery` | Android sent no creator, so Rust did not see decisions, PR updates and board wakes of the system | Android sends `createdBy = "system"` for a system item |
+| `classify` of an unrecognised system text | `SystemNotice` | the app draws those from the item, not from the text | a notice without a bot route stays "no delivery" |
+| `stripEnvelope` | `strip_internal_envelope` | Rust keeps the `[0-token gate woke]` and `[Triggered by schedule task: ...]` lines | `ThreadGateScriptMatcher`, which already reads them |
+| `hasHostEnvelopePrefix` | `classify_internal_delivery`, `parse_pr_watch_wake`, `parse_board_wake` | `<goat_skill` alone is no envelope here | excluded, as on iOS |
+| `isHiddenInBotChat` (Android) | `is_hidden_in_bot_chat` | no production caller | deleted |
+| `evaluateBotChatCleanView` | `evaluate_bot_chat_clean_view` | a second cleaning pass over the answer of Rust | deleted, Rust already runs the reply rule |
+| `isSuppressedAssistantMessage`, `Beta18NoReplySuppression` | `is_suppressed_assistant_message` | none | bridge, same signatures |
+| `isWholePlaceholder` (iOS) | `is_no_reply_suppressed` | none | bridge |
+| `stripLeadingRuntimeNotes` (iOS) | private in Rust | not exported | exported as `strip_leading_runtime_notes` |
+| `parseGateScriptOutput`, `isBoardWakeText`, `boardID` (iOS) | `parse_gate_script_output`, `parse_board_wake` | none | bridge |
+
+## Decisions
+Made by the lane.
+
+- Without the library every bridge answers "nothing to hide, nothing to classify" and returns the text unchanged. It never throws.
+- The PR update, board card and child wake parsers of both apps stay. They run with the Rust core too, and they make the words of the
+  cards. They are no fallback.
+- Tests that need a rule are named in `apps/mobile-ios/Tests/rust-list-tests.txt` and `rustListTestPatterns`, so CI runs them with the library.

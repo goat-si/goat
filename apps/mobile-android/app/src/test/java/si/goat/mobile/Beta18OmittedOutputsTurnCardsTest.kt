@@ -484,15 +484,6 @@ class Beta18OmittedOutputsTurnCardsTest {
         assertTrue(botResetLine.id.startsWith("session_cleared:bot_session_reset:"))
         assertEquals("Bot session reset", botResetLine.body)
 
-        var ffiCalls = 0
-        MobileWireFfi.setTestAdapter(
-            object : MobileWireFfi.Adapter {
-                override fun isNoReplySuppressed(text: String): Boolean? {
-                    ffiCalls += 1
-                    return null
-                }
-            },
-        )
         assertTrue(Beta18NoReplySuppression.isSuppressedSettledAssistant("```\nNO_REPLY\n```"))
         assertTrue(Beta18NoReplySuppression.isSuppressedSettledAssistant("[SILENT] nothing to say"))
         assertTrue(Beta18NoReplySuppression.isSuppressedSettledAssistant("(응답 없음)"))
@@ -501,7 +492,6 @@ class Beta18OmittedOutputsTurnCardsTest {
                 "NO_REPLY\nuser\n<USER_REQUEST>\n[GOAT watchdog: SILENT_DEATH]\n</USER_REQUEST>",
             ),
         )
-        assertTrue(ffiCalls > 0)
 
         for (prefix in listOf("NO", "NO_REP", "[SIL", "응", "No", "**", "(", "`NO", "```\nNO_REP")) {
             assertTrue("Expected streaming prefix suppressed: $prefix", Beta18NoReplySuppression.isSuppressedStreamingAssistant(prefix))

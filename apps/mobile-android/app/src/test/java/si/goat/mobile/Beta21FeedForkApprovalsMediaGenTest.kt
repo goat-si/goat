@@ -379,13 +379,6 @@ class Beta21FeedForkApprovalsMediaGenTest {
         assertEquals(listOf("prompt"), filterVisibleFeedRows(rows).messageIds())
     }
 
-    @Test
-    fun withoutTheNativeLibraryThePlaceholderRulesStillApply() {
-        assertTrue(Beta18NoReplySuppression.isSuppressedSettledAssistant("NO_REPLY"))
-        assertTrue(Beta18NoReplySuppression.isSuppressedStreamingAssistant("NO_REP"))
-        assertFalse(Beta18NoReplySuppression.isSuppressedSettledAssistant("Here is the answer."))
-    }
-
     // ---- P2-12: live command output ----
 
     @Test

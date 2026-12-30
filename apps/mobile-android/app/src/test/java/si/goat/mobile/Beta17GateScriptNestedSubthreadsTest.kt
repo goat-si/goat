@@ -142,6 +142,8 @@ class Beta17GateScriptNestedSubthreadsTest {
         assertEquals(ThreadInternalDeliveryKind.SYSTEM_NOTICE, schedPres!!.kind)
         assertEquals("Daily Triage", schedPres.senderLabel)
         assertEquals("Check open P0 issues.", schedPres.summary)
+        val stripped = ThreadInternalDeliveryClassifier.stripEnvelope("[0-token gate woke] [Triggered by schedule task: Nightly CI] Run checks")
+        assertEquals("Nightly CI" to "Run checks", stripped.senderLabel to stripped.body)
     }
 
     @Test
