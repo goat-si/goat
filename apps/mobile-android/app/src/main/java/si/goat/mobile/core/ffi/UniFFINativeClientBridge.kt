@@ -240,6 +240,7 @@ class UniFFINativeClientBridge internal constructor(
 
     override fun isClientPingGranted(socketId: String): Boolean = DirectLinkHealthUniFfi.isClientPingGranted(penTransport, socketId)
     override fun sendClientPing(socketId: String): Long? = DirectLinkHealthUniFfi.sendClientPing(penTransport, socketId)
+    override fun noteNetworkChanged() { penTransport?.let(DirectNativeClientListenersUniFfi::noteNetworkChanged) }
     override fun socketLinkHealth(socketId: String): SocketLinkHealth? = DirectLinkHealthUniFfi.socketLinkHealth(penTransport, socketId)
 
     override fun offerTransportCapabilitiesWithPing(

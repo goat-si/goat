@@ -196,6 +196,87 @@ class BackgroundSocketCloseTest {
         assertTrue(ready.isCompleted)
     }
 
+    /** The app keeps some connections in the background, and nobody notices there that one of them died. */
+    @Test
+    fun anAnswerOverASocketThatDiedInTheBackgroundGetsANewOneFirst() = phoneTest { phone ->
+        phone.connect()
+        phone.client.didEnterBackground()
+        runCurrent()
+        val dead = phone.socket()
+        val dials = phone.dials()
+        phone.bridge.answersLinkQuestions = false
+        var sent = 0
+        val ready = async { phone.client.withConnectionForAnswer(HUB, 7_000L) { sent += 1 } }
+        runCurrent()
+        assertEquals("Not over a socket nobody checked", 0, sent)
+        advanceTimeBy(3_200L)
+        runCurrent()
+        assertTrue(phone.bridge.closedSocketIds.any { it.first == dead })
+        assertEquals(dials + 1, phone.dials())
+        assertEquals(0, sent)
+        phone.connect()
+        runCurrent()
+        assertTrue(ready.isCompleted)
+        advanceTimeBy(20_000L)
+        assertEquals("Sent once", 1, sent)
+        assertEquals("One dial", dials + 1, phone.dials())
+    }
+
+    @Test
+    fun anAnswerOverASocketThatWorksIsSentAtOnce() = phoneTest { phone ->
+        phone.connect()
+        phone.client.didEnterBackground()
+        runCurrent()
+        val dials = phone.dials()
+        val questions = phone.bridge.sentRawTextFrames.count { "link-check-" in it.second }
+        var sent = 0
+        val ready = async { phone.client.withConnectionForAnswer(HUB, 7_000L) { sent += 1 } }
+        runCurrent()
+        advanceTimeBy(200L)
+        assertTrue(ready.isCompleted)
+        assertEquals(1, sent)
+        assertTrue("The computer was asked", phone.bridge.sentRawTextFrames.count { "link-check-" in it.second } > questions)
+        assertEquals(dials, phone.dials())
+    }
+
+    @Test
+    fun anAnswerForAComputerThatDiedIsSentOnceAndInTime() = phoneTest { phone ->
+        phone.connect()
+        phone.client.didEnterBackground()
+        runCurrent()
+        val dials = phone.dials()
+        phone.bridge.answersLinkQuestions = false
+        var sent = 0
+        val ready = async { phone.client.withConnectionForAnswer(HUB, 7_000L) { sent += 1 } }
+        advanceTimeBy(6_900L)
+        assertEquals(0, sent)
+        advanceTimeBy(300L)
+        runCurrent()
+        assertTrue(ready.isCompleted)
+        assertEquals(1, sent)
+        assertEquals("One dial, however long it takes", dials + 1, phone.dials())
+    }
+
+    /** Nobody knows what became of an answer whose socket was closed under it. */
+    @Test
+    fun aSecondAnswerDoesNotCloseTheSocketOfTheFirst() = phoneTest { phone ->
+        phone.connect()
+        phone.client.didEnterBackground()
+        runCurrent()
+        val socket = phone.socket()
+        val reply = CompletableDeferred<Unit>()
+        val first = async { phone.client.withConnectionForAnswer(HUB, 7_000L) { reply.await() } }
+        advanceTimeBy(200L)
+        phone.bridge.answersLinkQuestions = false
+        val second = async { phone.client.withConnectionForAnswer(HUB, 7_000L) {} }
+        advanceTimeBy(3_500L)
+        assertTrue(second.isCompleted)
+        assertFalse(phone.bridge.closedSocketIds.any { it.first == socket })
+        reply.complete(Unit)
+        runCurrent()
+        assertTrue(first.isCompleted)
+    }
+
     private suspend fun TestScope.closedInBackground(phone: Phone) {
         phone.connect()
         phone.registerPush()

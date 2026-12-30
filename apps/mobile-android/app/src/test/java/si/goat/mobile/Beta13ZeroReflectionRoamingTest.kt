@@ -169,6 +169,38 @@ class Beta13ZeroReflectionRoamingTest {
 
     // ---- Wave A2: Roaming recovery debounce + penForgetPaths / penRetireTunnels ----
 
+    /** The coordinator does not know whether the app is in front, so this holds in the background too. */
+    @Test
+    fun idleHttpConnectionsAreDroppedOncePerNetworkAndBeforeTheRedial() = runTest {
+        val events = mutableListOf<String>()
+        val coordinator = PenRoamingRecoveryCoordinator(
+            scope = backgroundScope,
+            dispatcher = StandardTestDispatcher(testScheduler),
+            debounceMs = 300L,
+            onForgetPaths = { true },
+            onRetireTunnels = { 1 },
+            onEvictHttpPools = { events += "evict" },
+            onNetworkAvailable = { isPathChange -> events += "available $isPathChange" },
+        )
+        coordinator.onAvailable("wifi")
+        coordinator.onCapabilitiesChanged("wifi", "wifi|validated")
+        advanceTimeBy(500L)
+        runCurrent()
+        assertEquals("The first network replaces nothing", listOf("available false"), events)
+        events.clear()
+        coordinator.onLost("wifi")
+        coordinator.onAvailable("cell")
+        advanceTimeBy(100L)
+        coordinator.onCapabilitiesChanged("cell", "cell|validated")
+        advanceTimeBy(500L)
+        runCurrent()
+        assertEquals(listOf("evict", "available true"), events)
+        coordinator.onForegroundResume()
+        advanceTimeBy(500L)
+        runCurrent()
+        assertEquals("Coming back is no other network", 2, events.size)
+    }
+
     @Test
     fun waveA2_roamingTransitionsDebounceAndDispatchForgetPathsAndRetireTunnels() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)

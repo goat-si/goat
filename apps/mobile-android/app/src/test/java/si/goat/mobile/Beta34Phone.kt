@@ -48,6 +48,8 @@ internal class Beta34Phone(private val scope: TestScope, val bridge: FakeNativeC
         assertEquals("The dial was still wanted", it, attached())
         frame("""{"type":"phone_hello","environmentId":"$HUB","label":"Mac Studio"}""")
     }
+    /** [socket] opens, whether or not the app still wants it. */
+    fun opens(socket: String) = state(socket, connected = true)
     fun drop(socket: String) = state(socket, connected = false)
     fun refuseDial(code: Int = 1006, refusal: String? = null) {
         bridge.emitCloseDetail(HUB, lastDial(), code, "refused", refusal)

@@ -90,6 +90,8 @@ private class DirectNativeSupervisorFleetBinding(
     /** Closed with 4430 and not dialled since. Rust refuses every dial during that pause, so a granted dial ends it. */
     private val overCapEnvs = HashSet<String>()
     private var trackedHomeHostId: String? = null
+    /** Commands for other computers that came up in a call about one computer. The next drain hands them out. */
+    private val undelivered = ArrayList<SupervisorAction>()
 
     private inline fun <T> guardFfi(op: String, fallback: T, block: () -> T): T =
         try {
@@ -175,7 +177,20 @@ private class DirectNativeSupervisorFleetBinding(
         }
     }
 
-    private fun drainCommandsLocked(): List<SupervisorAction> =
+    private fun drainCommandsLocked(): List<SupervisorAction> {
+        val earlier = undelivered.toList()
+        undelivered.clear()
+        return earlier + takeCommandsLocked()
+    }
+
+    /** For a call whose caller looks at [environmentId] alone. */
+    private fun drainCommandsOfLocked(environmentId: String): List<SupervisorAction> {
+        val (own, others) = drainCommandsLocked().partition { it.environmentId == environmentId }
+        undelivered += others
+        return own
+    }
+
+    private fun takeCommandsLocked(): List<SupervisorAction> =
         guardFfi("takeCommands", emptyList()) {
             drainEventsQuietlyLocked()
             handle.takeCommands().mapNotNull { cmd ->
@@ -330,7 +345,7 @@ private class DirectNativeSupervisorFleetBinding(
             if (closeCode == LiveGoatCoreClientReconnect.WS_CLOSE_OVER_CAP) overCapEnvs.add(envId)
             trackedSocketByEnv.remove(envId)
         }
-        drainCommandsLocked()
+        drainCommandsOfLocked(envId)
         hostStateLocked(envId)
     }
 
@@ -339,7 +354,7 @@ private class DirectNativeSupervisorFleetBinding(
         if (!ensureHostByIdLocked(envId)) return@synchronized emptyList()
         trackedSocketByEnv.remove(envId)
         guardFfi("requestDisconnect($envId)", Unit) { handle.requestDisconnect(envId) }
-        drainCommandsLocked()
+        drainCommandsOfLocked(envId)
     }
 
     override fun revokeHost(environmentId: String): List<SupervisorAction> = synchronized(lock) {
@@ -348,7 +363,7 @@ private class DirectNativeSupervisorFleetBinding(
         revokedEnvs.add(envId)
         trackedSocketByEnv.remove(envId)
         guardFfi("revokeHost($envId)", Unit) { handle.revokeHost(envId) }
-        drainCommandsLocked()
+        drainCommandsOfLocked(envId)
     }
 
     /**
@@ -361,7 +376,7 @@ private class DirectNativeSupervisorFleetBinding(
         trackedSocketByEnv.remove(envId)
         if (envId in overCapEnvs && !wasRevoked) {
             guardFfi("requestDisconnect($envId)", Unit) { handle.requestDisconnect(envId) }
-            return@synchronized drainCommandsLocked()
+            return@synchronized drainCommandsOfLocked(envId)
         }
         overCapEnvs.remove(envId)
         val spec = catalogHosts.remove(envId)
@@ -373,7 +388,7 @@ private class DirectNativeSupervisorFleetBinding(
         if (trackedHomeHostId == envId) {
             guardFfi("setHomeHost($envId)", Unit) { handle.setHomeHost(envId) }
         }
-        drainCommandsLocked()
+        drainCommandsOfLocked(envId)
     }
 
     override fun setForeground(active: Boolean, nowMs: Long): List<SupervisorAction> = synchronized(lock) {

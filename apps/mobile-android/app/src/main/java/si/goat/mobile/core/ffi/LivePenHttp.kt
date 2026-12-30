@@ -65,6 +65,7 @@ internal class LivePenHttp private constructor(
     ) : this(channel, hostFor, identityFor, socketFor, ioDispatcher, execute, null, null, transfers)
 
     private val defaultService by lazy { PenMediaService(channel, ioDispatcher) }
+    internal fun evictPool() = defaultService.evict()
     private val proxyRegistry = PenMediaProxyRouteRegistry()
 
     init {
@@ -485,6 +486,9 @@ internal class LivePenHttp private constructor(
             }
         }
 
+        /** After a change of the network: no idle connection of the old one is used again. Transfers that run keep theirs until they end. */
+        internal fun evictPools() = synchronized(activeInstancesLock) { activeInstances.mapNotNull { it.get() } }.forEach { it.evictPool() }
+
         internal fun resolveMediaProxyClient(environmentId: String): PenMediaProxyClient? {
             synchronized(activeInstancesLock) {
                 activeInstances.removeAll { it.get() == null }
@@ -665,6 +669,7 @@ internal interface DirectPenHttpMediaHandle {
     fun registerMediaProxyRoute(requestJson: String, onSuccess: (String) -> Unit, onFailure: (String) -> Unit)
     fun unregisterMediaProxyRoute(routeUrl: String)
     fun cancel(requestId: String)
+    fun evict()
 }
 
 private class PenMediaService(
@@ -672,7 +677,10 @@ private class PenMediaService(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val asyncScope = CoroutineScope(SupervisorJob() + ioDispatcher)
-    private val service: DirectPenHttpMediaHandle by lazy { DirectPenHttpMediaUniFfi.open(channel) }
+    private val openedService = lazy { DirectPenHttpMediaUniFfi.open(channel) }
+    private val service: DirectPenHttpMediaHandle by openedService
+
+    fun evict() { if (openedService.isInitialized()) service.evict() }
 
     suspend fun execute(request: JSONObject, body: ByteArray?): JSONObject {
         val transport = service

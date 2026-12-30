@@ -160,6 +160,7 @@ internal class LiveGoatCoreClientRuntime(
         pongTimeoutFor = { fastRecovery.probeTimeoutMs(it) },
         linkProgressOf = { linkHealth.progress(it) },
         onReplacementDue = { environmentId, leg -> scope.launch { linkHealth.dialSecond(environmentId, leg) } },
+        onLegWithdrawn = { environmentId, leg, next -> scope.launch { linkHealth.onWithdrawn(environmentId, leg, next) } },
     )
     internal fun dialHost(host: PersistedPairedHost) { reconnectHostCallback?.invoke(host) }
 
@@ -225,6 +226,7 @@ internal class LiveGoatCoreClientRuntime(
         }
         bridge.setInboundFrameListener { envId, socketId, wireJson ->
             if (isCurrentOrPendingSocket(envId, socketId)) {
+                fastRecovery.noteFrame(envId)
                 val rawJson = rpcCoordinator.withScreenSubscriptionId(wireJson)
                 // A ping comes by itself, so it says nothing about the way to the computer. An answer to a question about the
                 // connection says that it works, and nothing about whether a page is on its way.
@@ -245,6 +247,7 @@ internal class LiveGoatCoreClientRuntime(
         }
         bridge.setInboundBinaryFrameListener { envId, socketId, payload ->
             if (!isCurrentOrPendingSocket(envId, socketId)) return@setInboundBinaryFrameListener false
+            fastRecovery.noteFrame(envId)
             lastInboundFrameMsByEnv[envId] = clockMs()
             onInboundBinaryFrame?.invoke(envId, payload) == true
         }

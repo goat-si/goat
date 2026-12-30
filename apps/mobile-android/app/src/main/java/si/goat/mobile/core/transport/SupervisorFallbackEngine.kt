@@ -54,14 +54,16 @@ internal sealed interface SupervisorHostState {
 }
 
 internal sealed interface SupervisorAction {
-    data class DialSocket(val environmentId: String, val socketId: String, val delayMs: Long) : SupervisorAction
+    val environmentId: String
+
+    data class DialSocket(override val environmentId: String, val socketId: String, val delayMs: Long) : SupervisorAction
     data class CloseSocket(
-        val environmentId: String,
+        override val environmentId: String,
         val socketId: String,
         val reason: SupervisorEvictionKind,
     ) : SupervisorAction
-    data class SendKeepalivePing(val environmentId: String, val socketId: String) : SupervisorAction
-    data class ProbeSocket(val environmentId: String, val socketId: String) : SupervisorAction
+    data class SendKeepalivePing(override val environmentId: String, val socketId: String) : SupervisorAction
+    data class ProbeSocket(override val environmentId: String, val socketId: String) : SupervisorAction
 }
 
 internal data class DialSlotDecision(
