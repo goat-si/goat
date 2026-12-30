@@ -96,6 +96,8 @@ fn input_of(record: WireContextRecord) -> ComposerContextRecordInput {
             name,
         } => ComposerContextRecordInput {
             label: name,
+            // No link names the recipient of a message.
+            always_attach: true,
             ..derived_input(Kind::Bot, bot_id, mention_id)
         },
     }
@@ -130,36 +132,35 @@ pub fn encode_context_records(
 
 /// Checks a wire record list by the rules of the host and returns its length. Nothing is repaired.
 pub fn validate_context_records(json: &str) -> Result<u32, ComposerContextError> {
-    let mut records: Vec<WireContextRecord> =
-        serde_json::from_str(json).map_err(invalid_records)?;
-    if records.len() > MAX_COMPOSER_CONTEXT_RECORDS {
-        return Err(ComposerContextError::TooManyRecords {
-            count: records.len(),
-            max: MAX_COMPOSER_CONTEXT_RECORDS,
-        });
+    let records: Vec<WireContextRecord> = serde_json::from_str(json).map_err(invalid_records)?;
+    let count = records.len();
+    if count > MAX_COMPOSER_CONTEXT_RECORDS {
+        let max = MAX_COMPOSER_CONTEXT_RECORDS;
+        return Err(ComposerContextError::TooManyRecords { count, max });
     }
-    let mut bots = 0;
-    for record in &mut records {
-        // The host takes a bot record out before it validates. Its fields have the limits of an app's.
-        if let WireContextRecord::Bot {
-            mention_id,
-            bot_id,
-            name,
-        } = record
-        {
-            bots += 1;
-            *record = WireContextRecord::App {
-                mention_id: std::mem::take(mention_id),
-                app_bundle_id: std::mem::take(bot_id),
-                name: name.take(),
-            };
+    // The host takes the recipient out before it checks the rest, so its mention id may repeat.
+    let (mut context, mut bots) = (Vec::new(), Vec::new());
+    for record in records {
+        match record {
+            WireContextRecord::Bot {
+                mention_id,
+                bot_id,
+                name,
+            } => bots.push(WireContextRecord::App {
+                mention_id,
+                app_bundle_id: bot_id,
+                name,
+            }),
+            other => context.push(other),
         }
     }
-    if bots > 1 {
+    if bots.len() > 1 {
         return Err(ComposerContextError::MultipleBotTargets);
     }
-    validate_composer_context_records(&records).map_err(invalid_records)?;
-    Ok(records.len() as u32)
+    validate_composer_context_records(&bots)
+        .map_err(|reason| invalid_records(reason.replace("appBundleId", "botId")))?;
+    validate_composer_context_records(&context).map_err(invalid_records)?;
+    Ok(count as u32)
 }
 
 fn utf16_ranges(text: &str, ranges: impl Iterator<Item = ByteRange>) -> Vec<(u32, u32)> {
@@ -287,15 +288,21 @@ pub fn link_plain_mentions(text: &str, apps: &[ComposerContextRecordInput]) -> S
     ] {
         names.push((name, false, capability.draft_markdown().to_owned()));
     }
-    let quoted = quoted_ranges(text);
+    let mut quoted = quoted_ranges(text);
+    quoted.sort_by_key(|range| range.start);
+    let mut quoted = quoted.into_iter().peekable();
+    let mut quoted_end = 0;
 
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
     for (at, _) in text.match_indices('@') {
+        while let Some(range) = quoted.next_if(|range| range.start <= at) {
+            quoted_end = quoted_end.max(range.end);
+        }
         let before = text[..at].chars().next_back();
         if at < cursor
-            || before.is_some_and(|c| c == '[' || c.is_alphanumeric() || matches!(c, '_' | '-'))
-            || quoted.iter().any(|r| (r.start..r.end).contains(&at))
+            || at < quoted_end
+            || before.is_some_and(|c| c.is_alphanumeric() || "[!_-".contains(c))
         {
             continue;
         }
@@ -407,7 +414,11 @@ pub(super) fn render_readable_wire_reference(record: &WireContextRecord) -> Stri
             app_bundle_id: app,
             name,
             ..
-        } => format!("[@{}](app:{})", named(name, app), encode_link_part(app)),
+        } => {
+            let name = named(name, app);
+            let name = name.strip_prefix('@').unwrap_or(&name);
+            format!("[@{name}](app:{})", encode_link_part(app))
+        }
         WireContextRecord::Window {
             app_bundle_id: app,
             window_id,

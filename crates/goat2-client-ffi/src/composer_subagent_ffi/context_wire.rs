@@ -5,6 +5,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use goat2_client_core::composer_subagent as core;
 
+use crate::mobile_wire_ffi::FfiWireMachineRef;
+
 use super::{FfiComposerCapabilityKind, FfiComposerContextError, FfiComposerContextRecordInput};
 
 /// A stretch of text in UTF-16 units, as Swift and Kotlin strings count.
@@ -141,4 +143,21 @@ pub fn composer_link_plain_mentions(
         core::link_plain_mentions(&text, &apps)
     })
     .unwrap_or(text)
+}
+
+/// The machine to name for a mentioned thread, with its name cleaned. `None` when the thread is on the target machine or the
+/// id is not one a host takes. The app passes the thread's own machine, else the one it reaches the thread through.
+#[uniffi::export]
+pub fn composer_remote_machine_ref(
+    node_id: String,
+    name: Option<String>,
+    target_environment_id: Option<String>,
+) -> Option<FfiWireMachineRef> {
+    let target = target_environment_id.as_deref();
+    contained(|| core::remote_machine_ref(&node_id, name.as_deref(), target))
+        .flatten()
+        .map(|machine| FfiWireMachineRef {
+            node_id: machine.node_id,
+            name: machine.name,
+        })
 }

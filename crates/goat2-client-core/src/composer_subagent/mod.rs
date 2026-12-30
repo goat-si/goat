@@ -75,7 +75,7 @@ pub use context_serializer::{
     ComposerCapabilityKind, ComposerContextError, ComposerContextRecordInput,
     ComposerContextRecordKind, ComposerSendPath, ComposerSendSerializeOptions,
     ExtractedGoatContext, PreparedComposerMessage, canonical_capability_uri,
-    prepare_composer_message_for_send,
+    prepare_composer_message_for_send, remote_machine_ref,
 };
 pub use feed_thread_titles::{
     CrossThreadFeedEntry, FeedThreadName, FeedThreadTitleIndex, collect_cross_thread_targets,

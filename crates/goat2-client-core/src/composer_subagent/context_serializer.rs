@@ -1,11 +1,6 @@
 // Parity-Pair: packages/goat2-client/src/composerContext.ts
-//! R-20D (Part 3): Canonical `ComposerContextRecord` wire serializer & `<goat_context version="1">`
-//! capability/context envelope expander, display extractor, and draft collapser.
-//!
-//! Matches Desktop (`apps/web/src/composer/composerCapabilityContext.ts`,
-//! `packages/shared/src/composerContextReferences.ts`, `packages/goat2-client/src/composerContext.ts`)
-//! and RN (`packages/client-runtime/src/goat2/commandMethod.ts:415-586`) as well as the Rust host
-//! contract (`crates/goat2-contracts/src/context.rs`).
+//! The send path of a composer message: the `ComposerContextRecord` field rules, which records go out, and the text that
+//! goes with them. The limits come from the host contract (`crates/goat2-contracts/src/context.rs`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -106,13 +101,9 @@ impl ComposerCapabilityKind {
 /// Returns the canonical `goat-context://v1/...` URI for a capability
 /// (fixing Phone to `goat-context://v1/phone-capability/capability_phone`).
 pub fn canonical_capability_uri(capability: ComposerCapabilityKind) -> &'static str {
-    match capability {
-        ComposerCapabilityKind::Browser => "goat-context://v1/capability/capability_browser",
-        ComposerCapabilityKind::ComputerUse => {
-            "goat-context://v1/capability/capability_computer-use"
-        }
-        ComposerCapabilityKind::Phone => "goat-context://v1/phone-capability/capability_phone",
-    }
+    let link = capability.display_markdown();
+    link.split_once('(')
+        .map_or(link, |(_, uri)| uri.trim_end_matches(')'))
 }
 
 /// Send RPC path determining which `ComposerContextRecord` kinds are legal on the wire.
@@ -329,6 +320,26 @@ fn clean_machine_name(value: Option<&str>) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// A machine as a record names it, or `None` for an id the host refuses.
+fn machine_ref(node_id: &str, name: Option<&str>) -> Option<MachineRef> {
+    valid_machine_id(node_id).then(|| MachineRef {
+        node_id: node_id.to_owned(),
+        name: clean_machine_name(name).unwrap_or_else(|| node_id.to_owned()),
+    })
+}
+
+/// The machine to name for a thread, or `None` when the thread is on the machine the message goes to.
+pub fn remote_machine_ref(
+    node_id: &str,
+    name: Option<&str>,
+    target_environment_id: Option<&str>,
+) -> Option<MachineRef> {
+    let node_id = node_id.trim();
+    (target_environment_id.map(str::trim) != Some(node_id))
+        .then(|| machine_ref(node_id, name))
+        .flatten()
+}
+
 fn to_wire_context_record(
     input: &ComposerContextRecordInput,
     used_ids: &mut HashSet<String>,
@@ -372,16 +383,9 @@ fn to_wire_context_record(
             let thread = ThreadRef::of_record(input);
             let thread_id = sanitize_context_field(Some(&thread.thread_id))?;
             let machine = match thread.node_id.as_deref().map(str::trim) {
+                // Without its machine the record would name another thread, one of the target.
                 Some(node_id) if target_environment_id != Some(node_id) => {
-                    // Without its machine the record would name another thread, one of the target.
-                    if !valid_machine_id(node_id) {
-                        return None;
-                    }
-                    Some(MachineRef {
-                        node_id: node_id.to_owned(),
-                        name: clean_machine_name(input.machine_name.as_deref())
-                            .unwrap_or_else(|| node_id.to_owned()),
-                    })
+                    Some(machine_ref(node_id, input.machine_name.as_deref())?)
                 }
                 _ => None,
             };
@@ -411,6 +415,7 @@ pub(super) struct WireRecords<'a> {
     used_ids: HashSet<String>,
     by_target: HashMap<String, WireContextRecord>,
     pub(super) kept: Vec<WireContextRecord>,
+    over_limit: usize,
 }
 
 impl<'a> WireRecords<'a> {
@@ -420,6 +425,7 @@ impl<'a> WireRecords<'a> {
             used_ids: HashSet::new(),
             by_target: HashMap::new(),
             kept: Vec::new(),
+            over_limit: 0,
         }
     }
 
@@ -459,6 +465,8 @@ impl<'a> WireRecords<'a> {
         self.by_target.insert(target, wire.clone());
         if self.kept.len() < MAX_COMPOSER_CONTEXT_RECORDS {
             self.kept.push(wire.clone());
+        } else {
+            self.over_limit += 1;
         }
         Some(wire)
     }
@@ -486,16 +494,10 @@ pub(super) fn derived_input(
     }
 }
 
-/// Canonical send-path serializer for `send_input`, `start_thread`, `create_side_chat`,
-/// `goatBotSend`, and `rewind_branch`:
-/// - Strips orphaned context records deleted from draft text (unless `always_attach == true`)
-/// - Attaches the thread or app a link names (`goat-thread://v1/<id>`, `goat-context://v1/app/<app id>`, `app_<hex>`
-///   chips), through the caller's record of it when there is one
-/// - Enforces bot-record path restrictions & `MAX_COMPOSER_CONTEXT_RECORDS` (32)
-/// - Emits wire-validated `ComposerContextRecord` JSON array (or inline `<goat_context version="1">`
-///   fallback when `options.structured_records == false`)
-/// - Expands `@Browser`, `@Computer`, and `@Phone` chips outside code blocks into provider markers
-///   and `<goat_context version="1">` XML entries.
+/// Turns a draft into the text and records of `send_input`, `start_thread`, `create_side_chat`, a bot chat or a branch.
+/// - A caller's record goes out when a link outside code names it, or with `always_attach`. A thread, app or window link
+///   without one gives its own.
+/// - At most 32 records and one bot go out. A host without structured records gets them in the text block instead.
 pub fn prepare_composer_message_for_send(
     send_path: ComposerSendPath,
     text: &str,
@@ -560,7 +562,8 @@ pub fn prepare_composer_message_for_send(
         }
         wire_by_index.insert(idx, wire);
     }
-    let stripped_record_count = (records.len() - wire_by_index.len()) as u32;
+    let dropped = records.len() - wire_by_index.len() + wire_records.over_limit;
+    let stripped_record_count = dropped as u32;
 
     let mut wire_by_link: HashMap<ComposerLinkTarget, WireContextRecord> = HashMap::new();
     for (position, (target, resolution)) in links.into_iter().enumerate() {
@@ -615,6 +618,14 @@ pub fn prepare_composer_message_for_send(
             _ => None,
         };
         if let Some(wire) = wire_by_link.get(&link.target) {
+            if let WireContextRecord::Tab {
+                title: None,
+                url: None,
+                ..
+            } = wire
+            {
+                return Some(link.label.clone());
+            }
             let reference = render_readable_wire_reference(wire);
             let is_bot = matches!(
                 link.target,

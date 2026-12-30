@@ -57,40 +57,20 @@ fn split_line_spans(text: &str) -> Vec<LineSpan<'_>> {
     spans
 }
 
-fn parse_fence_opener(line: &str) -> Option<(u8, usize, &str)> {
-    let bytes = line.as_bytes();
-    let mut p = 0usize;
-    while p < bytes.len() && matches!(bytes[p], b' ' | b'\t' | b'>') {
-        p += 1;
-    }
-    let &marker @ (b'`' | b'~') = bytes.get(p)? else {
+fn parse_fence_opener(line: &str) -> Option<(u8, usize)> {
+    let start = fence_start(line);
+    let &marker @ (b'`' | b'~') = line.as_bytes().get(start)? else {
         return None;
     };
-    let mut run = 0usize;
-    while p + run < bytes.len() && bytes[p + run] == marker {
-        run += 1;
-    }
-    if run < 3 {
-        return None;
-    }
-    let info = &line[p + run..];
-    if marker == b'`' && info.contains('`') {
-        return None;
-    }
-    Some((marker, run, info))
+    let end = run_end(line.as_bytes(), start, marker);
+    let holds_tick = marker == b'`' && line[end..].contains('`');
+    (end - start >= 3 && !holds_tick).then_some((marker, end - start))
 }
 
 fn is_fence_closer(line: &str, marker: u8, min_len: usize) -> bool {
-    let bytes = line.as_bytes();
-    let mut p = 0usize;
-    while p < bytes.len() && matches!(bytes[p], b' ' | b'\t' | b'>') {
-        p += 1;
-    }
-    let mut run = 0usize;
-    while p + run < bytes.len() && bytes[p + run] == marker {
-        run += 1;
-    }
-    run >= min_len && bytes[p + run..].iter().all(|b| matches!(b, b' ' | b'\t'))
+    let start = fence_start(line);
+    let end = run_end(line.as_bytes(), start, marker);
+    end - start >= min_len && line[end..].bytes().all(|b| matches!(b, b' ' | b'\t'))
 }
 
 fn find_closed_fenced_code_ranges(text: &str) -> Vec<ByteRange> {
@@ -99,9 +79,13 @@ fn find_closed_fenced_code_ranges(text: &str) -> Vec<ByteRange> {
     }
     let lines = split_line_spans(text);
     let mut ranges = Vec::new();
+    // The shortest backtick and tilde run no later line closes. A longer one has no closer either.
+    let mut unclosed = [usize::MAX; 2];
     let mut i = 0usize;
     while i < lines.len() {
-        if let Some((marker, run, _)) = parse_fence_opener(lines[i].content) {
+        if let Some((marker, run)) = parse_fence_opener(lines[i].content)
+            && run < unclosed[usize::from(marker == b'~')]
+        {
             let mut close_idx = None;
             for (j, close_line) in lines.iter().enumerate().skip(i + 1) {
                 if is_fence_closer(close_line.content, marker, run) {
@@ -117,15 +101,20 @@ fn find_closed_fenced_code_ranges(text: &str) -> Vec<ByteRange> {
                 i = ci + 1;
                 continue;
             }
+            unclosed[usize::from(marker == b'~')] = run;
         }
         i += 1;
     }
     ranges
 }
 
-fn tick_run_end(bytes: &[u8], start: usize) -> usize {
-    let run = bytes[start..].iter().take_while(|b| **b == b'`').count();
+fn run_end(bytes: &[u8], start: usize, marker: u8) -> usize {
+    let run = bytes[start..].iter().take_while(|b| **b == marker).count();
     start + run
+}
+
+fn fence_start(line: &str) -> usize {
+    line.len() - line.trim_start_matches([' ', '\t', '>']).len()
 }
 
 fn push_inline_code_ranges(text: &str, start: usize, end: usize, out: &mut Vec<ByteRange>) {
@@ -136,7 +125,7 @@ fn push_inline_code_ranges(text: &str, start: usize, end: usize, out: &mut Vec<B
             pos += 1;
             continue;
         }
-        let tick_end = tick_run_end(bytes, pos);
+        let tick_end = run_end(bytes, pos, b'`');
         let mut search = tick_end;
         let mut close_end = None;
         while search < end {
@@ -147,12 +136,12 @@ fn push_inline_code_ranges(text: &str, start: usize, end: usize, out: &mut Vec<B
                 search += 1;
                 continue;
             }
-            let run_end = tick_run_end(bytes, search);
-            if run_end - search == tick_end - pos {
-                close_end = Some(run_end);
+            let close = run_end(bytes, search, b'`');
+            if close - search == tick_end - pos {
+                close_end = Some(close);
                 break;
             }
-            search = run_end;
+            search = close;
         }
         if let Some(end) = close_end {
             out.push(ByteRange { start: pos, end });
@@ -247,12 +236,17 @@ fn scan_markdown_links(text: &str) -> Vec<MarkdownLink<'_>> {
         } else {
             continue;
         };
-        let Some(href_end) = text[href_start..].find(closer).map(|at| href_start + at) else {
+        // Stops at the next bracket, so text full of unclosed links is still read once.
+        let stop = [closer.as_bytes()[0] as char, '[', '\n'];
+        let Some(href_end) = text[href_start..].find(stop).map(|at| href_start + at) else {
             continue;
         };
+        if !text[href_end..].starts_with(closer) {
+            continue;
+        }
         let href = &text[href_start..href_end];
         let end = href_end + closer.len();
-        if href.contains(['[', '\n']) || in_code(open, open + 1) || in_code(close, end) {
+        if in_code(open, open + 1) || in_code(close, end) {
             continue;
         }
         let is_image = text[..open].ends_with('!');
@@ -480,6 +474,11 @@ fn replace_provider_capability_markers(
     out
 }
 
+fn join_blocks(blocks: &[&str]) -> String {
+    let blocks: Vec<&str> = blocks.iter().copied().filter(|b| !b.is_empty()).collect();
+    blocks.join("\n\n")
+}
+
 /// Extracts recognized `<goat_context version="1">` capability entries and inline provider markers
 /// into clean display text with canonical `goat-context://v1/...` links (including
 /// `goat-context://v1/phone-capability/capability_phone`), preserving non-capability XML entries
@@ -526,35 +525,17 @@ pub fn extract_goat_context_for_display(text: &str) -> Option<ExtractedGoatConte
         return None;
     }
 
-    let remaining: Vec<&str> = entries
+    let remaining: Vec<String> = entries
         .iter()
         .filter(|e| e.capability.is_none_or(|c| !matched.contains(&c)))
-        .map(|e| e.raw)
+        .map(|e| e.raw.to_owned())
         .collect();
 
-    let trailing = after_close.trim();
-    let mut result = replaced_body;
-    if !remaining.is_empty() {
-        let rebuilt = format!(
-            "{CONTEXT_ENVELOPE_OPEN}\n{}\n{CONTEXT_ENVELOPE_CLOSE}",
-            remaining.join("\n")
-        );
-        result = if result.is_empty() {
-            rebuilt
-        } else {
-            format!("{result}\n\n{rebuilt}")
-        };
-    }
-    if !trailing.is_empty() {
-        result = if result.is_empty() {
-            trailing.to_owned()
-        } else {
-            format!("{result}\n\n{trailing}")
-        };
-    }
+    let rest = with_context_envelope(String::new(), remaining);
+    let text = join_blocks(&[&replaced_body, &rest, after_close.trim()]);
 
     Some(ExtractedGoatContext {
-        text: result,
+        text,
         capabilities: order,
     })
 }
@@ -598,11 +579,5 @@ pub fn strip_goat_context_envelope(text: &str) -> String {
     }
     let after_close = text[close_idx + CONTEXT_ENVELOPE_CLOSE.len()..].trim();
     let body = text[..open_idx].trim_end_matches(['\r', '\n']);
-    if after_close.is_empty() {
-        body.to_owned()
-    } else if body.is_empty() {
-        after_close.to_owned()
-    } else {
-        format!("{body}\n\n{after_close}")
-    }
+    join_blocks(&[body, after_close])
 }

@@ -1,5 +1,5 @@
 use super::context_serializer::derived_input;
-use super::gap_tests::{mention_at_end, send, send_on, tool_item};
+use super::gap_tests::{mention_at_end, record, send, send_on, tool_item};
 use super::*;
 
 fn base_class_input(id: &str) -> ThreadChildClassificationInput {
@@ -57,6 +57,11 @@ fn on_run(run: &str, mut items: Vec<TurnThreadItemInput>) -> Vec<TurnThreadItemI
 fn pass(text: &str) -> ComposerSlashRoute {
     let text = text.to_owned();
     ComposerSlashRoute::PassThrough { text }
+}
+
+fn labels_of(query: &str, context: &ComposerSlashContext) -> Vec<String> {
+    let menu = build_slash_command_menu(query, context);
+    menu.into_iter().map(|item| item.label).collect()
 }
 
 fn has_label(menu: &[String], label: &&str) -> bool {
@@ -257,7 +262,6 @@ fn trigger_parser_handles_utf16_emoji_korean_currency_code_and_prefixes() {
         replaced.text.encode_utf16().count() as u32
     );
 
-    // Currency amounts must NOT trigger `$` skill menu
     for money in ["$5", "$10k", "$9.99", "($5)", "€100", "$1e3", "$.50", "$!"] {
         assert_eq!(
             mention_at_end(money),
@@ -288,7 +292,6 @@ fn trigger_parser_handles_utf16_emoji_korean_currency_code_and_prefixes() {
     assert!(should_fetch_computer_use_targets("app:"));
     assert!(should_fetch_computer_use_targets("safari"));
 
-    // `#` works on Thread, suppressed on BotChat
     let pr = "Fix (#123";
     assert_eq!(
         mention_at_end(pr).unwrap().kind,
@@ -299,7 +302,6 @@ fn trigger_parser_handles_utf16_emoji_korean_currency_code_and_prefixes() {
         None
     );
 
-    // Path words suppress `/`
     assert_eq!(
         detect_composer_trigger("/usr/bin", 4, ComposerSurface::Thread),
         None
@@ -326,10 +328,7 @@ fn slash_menu_and_router_handle_builtins_provider_skills_sidechat_and_botchat() 
 
     // SideChat gates out `/side`, `/btw`, `/fork`, `/clear` (fixes W5-P0-8!)
     let side_ctx = base_slash_ctx(ComposerSurface::SideChat);
-    let side_labels: Vec<String> = build_slash_command_menu("", &side_ctx)
-        .into_iter()
-        .map(|i| i.label)
-        .collect();
+    let side_labels = labels_of("", &side_ctx);
     let hidden = ["/side", "/btw", "/fork", "/clear"];
     assert!(!hidden.iter().any(|label| has_label(&side_labels, label)));
 
@@ -370,10 +369,7 @@ fn slash_menu_and_router_handle_builtins_provider_skills_sidechat_and_botchat() 
 
     // BotChat excludes coding-only provider commands (`/compact`, `/side`, etc.)
     let bot_ctx = base_slash_ctx(ComposerSurface::BotChat);
-    let bot_labels: Vec<String> = build_slash_command_menu("", &bot_ctx)
-        .into_iter()
-        .map(|i| i.label)
-        .collect();
+    let bot_labels = labels_of("", &bot_ctx);
     assert!(bot_labels.contains(&"/clear".to_owned()));
     assert!(bot_labels.contains(&"/model".to_owned()));
     assert!(bot_labels.contains(&"/goal".to_owned()));
@@ -388,7 +384,6 @@ fn context_serializer_fixes_phone_uri_validates_records_and_roundtrips_envelope(
         "goat-context://v1/phone-capability/capability_phone"
     );
 
-    // Draft with Phone + Browser + referenced remote Thread + orphaned App + Bot target
     let draft = "Use [@Phone](capability:phone) and [Browser](goat-context://v1/capability/capability_browser) with [Studio](goat-context://v1/thread/thr_1)";
     let records = vec![
         ComposerContextRecordInput {
@@ -401,14 +396,7 @@ fn context_serializer_fixes_phone_uri_validates_records_and_roundtrips_envelope(
                 "thr_1".to_owned(),
             )
         },
-        ComposerContextRecordInput {
-            label: Some("Safari".to_owned()),
-            ..derived_input(
-                ComposerContextRecordKind::App,
-                "com.apple.Safari".to_owned(),
-                "orphan_app".to_owned(),
-            )
-        },
+        record(ComposerContextRecordKind::App, "com.apple.Safari", "Safari"),
         bot_recipient_context_record("bot_shuffle", "셔플"),
     ];
 
@@ -531,10 +519,7 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
         .provider_commands
         .push(command("clear", "Provider clear"));
     side_ctx.has_compactable_conversation = false;
-    let side_menu: Vec<String> = build_slash_command_menu("", &side_ctx)
-        .into_iter()
-        .map(|i| i.label)
-        .collect();
+    let side_menu = labels_of("", &side_ctx);
     let hidden = ["/clear", "/fork", "/compact"];
     assert!(!hidden.iter().any(|label| has_label(&side_menu, label)));
     assert_eq!(
@@ -633,10 +618,7 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
     // [C-Gate R2 P2-2] NewTask (`has_thread == false`) hides /side, /btw, /fork, /clear in menu
     let mut new_task_ctx = base_slash_ctx(ComposerSurface::NewTask);
     new_task_ctx.has_thread = false;
-    let nt_labels: Vec<String> = build_slash_command_menu("", &new_task_ctx)
-        .into_iter()
-        .map(|i| i.label)
-        .collect();
+    let nt_labels = labels_of("", &new_task_ctx);
     let hidden = ["/side", "/btw", "/fork", "/clear"];
     assert!(!hidden.iter().any(|label| has_label(&nt_labels, label)));
 }

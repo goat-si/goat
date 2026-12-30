@@ -479,6 +479,16 @@ fn a_draft_goes_from_links_to_wire_records_and_back() {
         "[@A](app:com.a)!"
     );
 
+    let machine = |node: &str, name: &str| {
+        composer_remote_machine_ref(node.into(), Some(name.into()), Some("here".into()))
+    };
+    assert_eq!(
+        machine("n1", &"🚀".repeat(150)).unwrap().name,
+        "🚀".repeat(128)
+    );
+    assert_eq!(machine("n1", "\u{feff}").unwrap().name, "n1");
+    assert!(machine("here", "Mac").is_none() && machine("no de", "Mac").is_none());
+
     let id = composer_context_mention_id("tab".into(), "t/1".into());
     let tab = composer_serialize_tab_link("문서".into(), id).unwrap();
     assert_eq!(composer_context_plain_text(tab), "문서");

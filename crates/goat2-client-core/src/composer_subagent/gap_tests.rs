@@ -156,15 +156,6 @@ fn dotted_and_encoded_app_links_become_app_records() {
 }
 
 #[test]
-fn an_app_link_may_leave_a_path_unescaped() {
-    let prepared = send("[Editor](goat-context://v1/app//opt/editor.desktop)", &[]);
-    assert_eq!(
-        records_of(&prepared)[0]["appBundleId"],
-        "/opt/editor.desktop"
-    );
-}
-
-#[test]
 fn an_app_link_without_a_readable_id_stays_text() {
     let text = "[Gone](goat-context://v1/app/app_1) [Bad](goat-context://v1/app/%zz)";
     let prepared = send(text, &[]);
@@ -550,7 +541,11 @@ fn latin_marks_fold_to_their_letters() {
     }
 }
 
-fn record(kind: ComposerContextRecordKind, id: &str, label: &str) -> ComposerContextRecordInput {
+pub(super) fn record(
+    kind: ComposerContextRecordKind,
+    id: &str,
+    label: &str,
+) -> ComposerContextRecordInput {
     ComposerContextRecordInput {
         kind,
         ..thread_record("m1", id, label)
@@ -592,7 +587,7 @@ fn every_kind_reads_back_from_json_and_from_its_reference() {
             "[@에디터](app:%2Fopt%2F%EC%97%90%EB%94%94%ED%84%B0)",
         ),
         (tab, "[Docs 'v2'](https://e.x/a%20%281%29?q=한)"),
-        (record(Bot, "bot_1", "셔플"), "@셔플"),
+        (bot_recipient_context_record("bot_1", "셔플"), "@셔플"),
     ];
     for (row, reference) in rows {
         let json = encode_context_records(std::slice::from_ref(&row)).unwrap();
@@ -602,6 +597,13 @@ fn every_kind_reads_back_from_json_and_from_its_reference() {
             std::slice::from_ref(&row)
         );
         assert_eq!(format_context_reference(&row).unwrap(), reference);
+        if row.kind != Bot {
+            let by_id = send("[x](goat-context://v1/app/m1)", std::slice::from_ref(&row));
+            assert_eq!(
+                (by_id.text.as_str(), by_id.context_records_json),
+                (reference, json)
+            );
+        }
         if matches!(row.kind, Tab | Bot) {
             continue;
         }
@@ -642,7 +644,10 @@ fn record_lists_reject_or_drop_what_the_host_refuses() {
         validate_context_records(&list(&[bot.to_owned(), app(0)])),
         Ok(2)
     );
+    let shared = list(&[bot.replace("\"b\"", "\"m0\""), app(0)]);
+    assert_eq!(validate_context_records(&shared), Ok(2));
     for bad in [
+        r#"{"kind":"bot","mentionId":"m","botId":" "}"#,
         r#"{"kind":"terminal","mentionId":"m"}"#,
         r#"{"kind":"app","mentionId":"m"}"#,
         r#"{"kind":"app","mentionId":"m","appBundleId":" "}"#,
@@ -671,6 +676,12 @@ fn sent_text_follows_the_rules_both_phones_had() {
     let kept = |text: &'static str| (text, None, text, 0);
     let rows = [
         (
+            "[E](goat-context://v1/app//opt/e.app)",
+            None,
+            "[@E](app:%2Fopt%2Fe.app)",
+            1,
+        ),
+        (
             "[`fix` it](goat-thread://v1/thr_a)",
             None,
             "[Thread: 'fix' it](thread:thr_a)",
@@ -697,7 +708,7 @@ fn sent_text_follows_the_rules_both_phones_had() {
         ("[Docs](goat-context://v1/tab/m1)", None, "Docs", 0),
         (
             "[Docs](goat-context://v1/tab/m1)",
-            Some(record(Tab, "t1", "Docs")),
+            Some(record(Tab, "t1", " ")),
             "Docs",
             1,
         ),
@@ -745,6 +756,7 @@ fn sent_text_follows_the_rules_both_phones_had() {
         (32, Some("bot_1"))
     );
     assert!(sent.context_records_json.contains(r#""kind":"bot""#));
+    assert_eq!(sent.stripped_record_count, 9);
 
     let once = send("[go](capability:browser) 한글", &[]).text;
     assert_eq!(send(&once, &[]).text, once);
@@ -768,10 +780,10 @@ fn draft_helpers_count_utf16_and_leave_quoted_text_alone() {
     assert_eq!(context_plain_text(text), "🚀 `코드` @Phone 창");
 
     let apps = ["Code", "Code Insiders"].map(|n| record(ComposerContextRecordKind::App, n, n));
-    let plain = "@code insiders와 @Code에서 (@BROWSER) `@phone` [a @phone](http://x) a@phone @browser.com @phones";
+    let plain = "@code insiders와 @Code에서 (@BROWSER) `@phone` [a @phone](http://x) a@phone !@phone @browser.com @phones";
     assert_eq!(
         link_plain_mentions(plain, &apps),
-        "[@Code Insiders](app:Code%20Insiders)와 [@Code](app:Code)에서 ([@Browser](capability:browser)) `@phone` [a @phone](http://x) a@phone @browser.com @phones"
+        "[@Code Insiders](app:Code%20Insiders)와 [@Code](app:Code)에서 ([@Browser](capability:browser)) `@phone` [a @phone](http://x) a@phone !@phone @browser.com @phones"
     );
 
     assert_eq!(context_mention_id("tab", "t_1"), "tab_t_1");
