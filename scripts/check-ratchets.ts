@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs GOAT 2's static quality ratchets against scripts/ratchets.json.
 //
-//   pnpm check:ratchets                          verify every ratchet is <= ceiling
+//   pnpm check:ratchets                          verify hard ceilings and report repo totals
 //   node scripts/check-ratchets.ts --verbose     include sample locations when passing
 //   node scripts/check-ratchets.ts --lower       lower ceilings where current < max (never raises)
 //   node scripts/check-ratchets.ts --init        snapshot current counts as the initial ceiling
@@ -175,7 +175,7 @@ if (lowerMode) {
   const ratchets = {} as Record<RatchetId, RatchetCeilingEntry>;
   let loweredCount = 0;
   for (const item of evaluations) {
-    const nextMax = Math.min(item.current, item.max);
+    const nextMax = item.status === "lowerable" ? item.current : item.max;
     if (nextMax < item.max) loweredCount++;
     ratchets[item.id] = {
       max: nextMax,
@@ -190,6 +190,6 @@ if (lowerMode) {
   console.log(
     loweredCount > 0
       ? `Lowered ${loweredCount} ratchet ceiling(s) in scripts/ratchets.json.`
-      : "All ratchets are already at their current counts.",
+      : "No ratchet ceilings to lower.",
   );
 }

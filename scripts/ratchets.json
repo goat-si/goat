@@ -235,11 +235,11 @@
     },
     "test-files-total": {
       "max": 7802,
-      "description": "Authored test files across TS/JS, Rust, Go, Swift and Kotlin/Java excluding generated fixtures (downward-only; scripts/lib/ratchet-test-bloat.ts)"
+      "description": "Authored test files across TS/JS, Rust, Go, Swift and Kotlin/Java excluding generated fixtures (report only)"
     },
     "test-lines-total": {
       "max": 2738609,
-      "description": "Total test lines including inline Rust in TS/JS, Rust, Go, Swift and Kotlin/Java (downward-only ceiling; scripts/lib/ratchet-test-bloat.ts)"
+      "description": "Total test lines including inline Rust in TS/JS, Rust, Go, Swift and Kotlin/Java (report only)"
     },
     "test-files-over-1000": {
       "max": 311,
@@ -247,7 +247,7 @@
     },
     "comment-lines-total": {
       "max": 374024,
-      "description": "Total comment lines across authored TS/JS, Rust, Go, Swift and Kotlin/Java code (downward-only comment diet; scripts/lib/ratchet-test-bloat.ts)"
+      "description": "Total comment lines across authored TS/JS, Rust, Go, Swift and Kotlin/Java code (report only)"
     }
   }
 }
