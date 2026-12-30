@@ -70,3 +70,8 @@ Recorded with exact commands in each pull request.
    answer to the next dialog. The extension refuses it from there on.
 8. The control bar stays on a page that was let go while it asked something, until the next navigation.
 9. The frame check before unloading an agent's page misses a frame in a shadow root and one the page removed again.
+10. A label counts as the secret field it names for every pointer command and for the focus check. A "Show" button inside
+    the label of a password field is refused too, and so is scrolling over that label.
+
+Checked in Chrome 159: a page back from the back/forward cache keeps `navigator.userActivation.hasBeenActive`, so a page a
+person used counts as used after the restore and after GOAT lets go of the tab and takes it up again.
