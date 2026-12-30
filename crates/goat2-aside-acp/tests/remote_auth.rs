@@ -2,7 +2,6 @@
 
 mod support;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -15,7 +14,7 @@ use axum::{Json, Router};
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::errors::ERR_AUTH_REQUIRED;
 use serde_json::{Value, json};
-use support::TestClient;
+use support::{TestClient, cli_config};
 use tokio::sync::Mutex;
 
 const TOKEN: &str = "opaque-value-99887766";
@@ -107,16 +106,9 @@ async fn each_upgrade_sends_the_token_in_a_header_and_a_refused_one_asks_for_a_s
     });
     let dir = tempfile::tempdir().expect("tempdir");
     let mut client = TestClient::start(AsideAcpConfig {
-        aside_bin: PathBuf::from("nonexistent-aside-cli"),
         api_token: Some(TOKEN.to_owned()),
         api_url: format!("http://{addr}"),
-        account: None,
-        profile: None,
-        host: None,
-        caller_agent: "other".to_owned(),
-        state_dir: dir.path().join("state"),
-        models_config_path: dir.path().join("missing.toml"),
-        aside_home: None,
+        ..cli_config(dir.path(), "nonexistent-aside-cli".into())
     });
     let (created, _) = client.call("session/new", json!({ "cwd": "" })).await;
     let session = created["result"]["sessionId"].as_str().expect("session");

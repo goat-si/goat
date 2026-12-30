@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_engine_api::tool_media::image_block;
 use serde_json::{Value, json};
-use support::TestClient;
+use support::{TestClient, cli_config};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfirst";
 const GIF: &[u8] = b"GIF89asecond";
@@ -44,16 +44,9 @@ impl Run {
         std::fs::write(&bin, FAKE_CLI).expect("script");
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let mut client = TestClient::start(AsideAcpConfig {
-            aside_bin: bin,
-            api_token: None,
-            api_url: "https://api.aside.com".to_owned(),
             account: Some("u3".to_owned()),
-            profile: None,
-            host: None,
-            caller_agent: "other".to_owned(),
-            state_dir: dir.path().join("state"),
-            models_config_path: dir.path().join("missing.toml"),
             aside_home: Some(dir.path().join("home")),
+            ..cli_config(dir.path(), bin)
         });
         let (created, _) = client.call("session/new", json!({ "cwd": "" })).await;
         let session = created["result"]["sessionId"]

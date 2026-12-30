@@ -3,7 +3,6 @@
 mod support;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -13,7 +12,7 @@ use axum::{Json, Router};
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_engine_api::tool_media::image_block;
 use serde_json::{Value, json};
-use support::TestClient;
+use support::{TestClient, cli_config};
 use tokio::sync::{Mutex, Notify};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfirst";
@@ -120,16 +119,9 @@ impl Run {
         });
         let dir = tempfile::tempdir().expect("tempdir");
         let mut client = TestClient::start(AsideAcpConfig {
-            aside_bin: PathBuf::from("nonexistent-aside-cli"),
             api_token: Some("test-rc-token".to_owned()),
             api_url: format!("http://{addr}"),
-            account: None,
-            profile: None,
-            host: None,
-            caller_agent: "other".to_owned(),
-            state_dir: dir.path().join("state"),
-            models_config_path: dir.path().join("missing.toml"),
-            aside_home: None,
+            ..cli_config(dir.path(), "nonexistent-aside-cli".into())
         });
         let (created, _) = client.call("session/new", json!({ "cwd": "" })).await;
         let session = created["result"]["sessionId"]

@@ -2,7 +2,6 @@
 
 mod support;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
@@ -13,7 +12,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use goat2_aside_acp::config::AsideAcpConfig;
 use serde_json::{Value, json};
-use support::TestClient;
+use support::{TestClient, cli_config};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify};
 
@@ -718,16 +717,9 @@ async fn client_for_app(
         let _ = axum::serve(listener, app).await;
     });
     let client = TestClient::start(AsideAcpConfig {
-        aside_bin: PathBuf::from("nonexistent-aside-cli"),
         api_token: Some("test-rc-token".to_owned()),
         api_url: format!("http://{addr}"),
-        account: None,
-        profile: None,
-        host: None,
-        caller_agent: "other".to_owned(),
-        state_dir: dir.join("state"),
-        models_config_path: dir.join("missing-models.toml"),
-        aside_home: None,
+        ..cli_config(dir, "nonexistent-aside-cli".into())
     });
     (client, srv)
 }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use goat2_aside_acp::config::AsideAcpConfig;
 use serde_json::{Value, json};
-use support::TestClient;
+use support::{TestClient, cli_config};
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -41,16 +41,10 @@ esac
         .expect("write cli");
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let config = AsideAcpConfig {
-            aside_bin: cli,
-            api_token: None,
-            api_url: "https://api.aside.com".to_owned(),
             account: Some("u3".to_owned()),
-            profile: None,
-            host: None,
-            caller_agent: "other".to_owned(),
-            state_dir: dir.path().join("state"),
-            models_config_path: dir.path().join("models.toml"),
             aside_home: Some(dir.path().join("aside-home")),
+            models_config_path: dir.path().join("models.toml"),
+            ..cli_config(dir.path(), cli)
         };
         Self { dir, config }
     }
