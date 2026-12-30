@@ -1,9 +1,6 @@
 // @vitest-environment jsdom
-// What the app must not do while nothing asks for it (docs/design/devlog/2026-12-25-web-spin-guard.md):
-// 1. walk the card map because a thread streams. The client wakes its plain listeners on every animation frame of any
-//    running thread, and with thousands of cards one walk per reader and frame is the renderer's whole budget;
-// 2. keep a timer or ask the host while the page is hidden.
-// Runs in fast CI. The idle thread view in a real browser is ownerIdle.performance.browser.test.tsx.
+// A plain client listener wakes on every stream frame. A full card walk per reader can consume the frame budget.
+// The browser counterpart is ownerIdle.performance.browser.test.tsx.
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

@@ -2,7 +2,7 @@
 // Zero useEffect hooks: subscribes reactively to HostClient via useSyncExternalStore.
 import type { AgentCursorAction } from "@goat2/contracts-rs";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
-import { useCallback, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 import { findThreadCard } from "../host/threadIdentity.ts";
 import type { LogLine } from "../host/wire.ts";
@@ -99,11 +99,12 @@ export function useAgentCursorModelLabel(
   threadId: string,
   runId: string | null | undefined,
 ): string | null {
-  const subscribeRun = useCallback((changed: () => void) => {
+  const subscribeRun = (changed: () => void) => {
     if (!client || !threadId || !runId) return noopSubscribe();
     return client.subscribeThread?.(threadId, changed) ?? client.subscribe?.(changed) ?? noopSubscribe();
-  }, [client, threadId, runId]);
-  const model = useSyncExternalStore(subscribeRun,
+  };
+  const model = useSyncExternalStore(
+    subscribeRun,
     () => client && threadId && runId ? runModel(client, threadId, runId) : null,
     () => null,
   );
