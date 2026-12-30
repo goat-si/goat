@@ -411,8 +411,16 @@ describe("Verdict 95 & 97 search states (palette, hook, and SearchStatusFooter)"
       await advance(600);
       expect(popup.querySelector('[data-testid="search-status-live-region"]')).toBe(liveNode1);
       expect(observedChanges).toHaveLength(1);
-
       observer.disconnect();
+
+      // Files mode reuses the popup: the status leaves it, and so does one that ends after the mode changed.
+      const statusHost = () => popup.querySelector("[data-goat2-palette-search-status]");
+      await act(async () => { popup.setAttribute("data-palette-mode", "files"); listbox.firstElementChild!.remove(); });
+      expect(statusHost()).toBeNull();
+      await act(async () => { popup.setAttribute("data-palette-mode", "command"); listbox.firstElementChild!.remove(); });
+      expect(statusHost()).not.toBeNull();
+      await act(async () => { popup.setAttribute("data-palette-mode", "files"); clearPaletteSearchStatus(); });
+      expect(statusHost()).toBeNull();
     } finally {
       popup.remove();
     }

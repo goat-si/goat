@@ -269,6 +269,40 @@ fn validate_state_value(field: &str, value: &GenUiStateValue) -> Result<(), GenU
     }
 }
 
+/// Renderers key a list by these values, so one list never repeats a value. TypeScript uniqueBy has the same rule.
+fn validate_unique<'a>(
+    code: &'static str,
+    field: &str,
+    values: impl Iterator<Item = &'a String>,
+) -> Result<(), GenUiValidationError> {
+    let mut seen = std::collections::HashSet::new();
+    for value in values {
+        if !seen.insert(value) {
+            return Err(GenUiValidationError::new(
+                code,
+                format!("{field} must be unique in its list"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_children(
+    children: &[GenUiNode],
+    depth: usize,
+    node_count: &mut usize,
+    intents: &BTreeMap<String, GenUiIntent>,
+) -> Result<(), GenUiValidationError> {
+    for child in children {
+        validate_node(child, depth, node_count, intents)?;
+    }
+    validate_unique(
+        "duplicate_node_id",
+        "node.id",
+        children.iter().map(GenUiNode::id),
+    )
+}
+
 fn validate_node(
     node: &GenUiNode,
     depth: usize,
@@ -292,9 +326,7 @@ fn validate_node(
     match node {
         GenUiNode::Stack { id, children, .. } => {
             validate_identifier("node.id", id)?;
-            for child in children {
-                validate_node(child, depth + 1, node_count, intents)?;
-            }
+            validate_children(children, depth + 1, node_count, intents)?;
         }
         GenUiNode::Grid {
             id,
@@ -309,9 +341,7 @@ fn validate_node(
                     "grid.columns must be 1..=4",
                 ));
             }
-            for child in children {
-                validate_node(child, depth + 1, node_count, intents)?;
-            }
+            validate_children(children, depth + 1, node_count, intents)?;
         }
         GenUiNode::Section {
             id,
@@ -321,9 +351,7 @@ fn validate_node(
         } => {
             validate_identifier("node.id", id)?;
             validate_zero_egress_text("section.title", title)?;
-            for child in children {
-                validate_node(child, depth + 1, node_count, intents)?;
-            }
+            validate_children(children, depth + 1, node_count, intents)?;
         }
         GenUiNode::Divider { id, label } => {
             validate_identifier("node.id", id)?;
@@ -352,10 +380,9 @@ fn validate_node(
             for tab in tabs {
                 validate_identifier("tab.id", &tab.id)?;
                 validate_zero_egress_text("tab.label", &tab.label)?;
-                for child in &tab.children {
-                    validate_node(child, depth + 1, node_count, intents)?;
-                }
+                validate_children(&tab.children, depth + 1, node_count, intents)?;
             }
+            validate_unique("duplicate_tab_id", "tab.id", tabs.iter().map(|tab| &tab.id))?;
         }
         GenUiNode::Heading { id, text, level } => {
             validate_identifier("node.id", id)?;
@@ -433,6 +460,8 @@ fn validate_node(
                 validate_identifier("table.column.key", &col.key)?;
                 validate_zero_egress_text("table.column.label", &col.label)?;
             }
+            let keys = columns.iter().map(|column| &column.key);
+            validate_unique("duplicate_column_key", "table.column.key", keys)?;
             for row in rows {
                 if row.len() > columns.len() {
                     return Err(GenUiValidationError::new(
@@ -568,6 +597,8 @@ fn validate_node(
                     validate_zero_egress_text("option.description", desc)?;
                 }
             }
+            let values = options.iter().map(|option| &option.value);
+            validate_unique("duplicate_option_value", "option.value", values)?;
         }
         GenUiNode::Toggle {
             id,

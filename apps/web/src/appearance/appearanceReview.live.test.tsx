@@ -15,6 +15,7 @@ import { __resetThemeStoreForTests } from "../hooks/useTheme.ts";
 import { getAppearancePaletteState, sendAppearanceThemeAction } from "../appearanceHostSync.ts";
 import { __resetThemePaletteForTests } from "../appearanceThemeImport.ts";
 import { mountAppearanceGuard, presetId } from "./AppearanceGuard.tsx";
+import { reachableEnvironmentTheme } from "./paletteSnapshot.ts";
 import { resetAppearanceToDefault } from "./appearanceRecovery.ts";
 import { buildAppearancePrompt, STARTER_MOODS } from "./appearancePrompt.ts";
 import { startAppearanceCustomization } from "./AppearanceCustomizeRows.tsx";
@@ -170,15 +171,21 @@ describe("protected review bar", () => {
     await vi.waitFor(() => expect(getAppearancePaletteState().activePaletteId).toBe("ocean"));
     expect(root().hasAttribute("data-composer-style")).toBe(false);
 
-    act(() => {
-      fake.agentAppearanceWrite({ theme: WARM });
-    });
-    await vi.waitFor(() => expect(guard().querySelector('[data-guard-action="save"]')).not.toBeNull());
-    await act(async () => {
-      guard().querySelector<HTMLButtonElement>('[data-guard-action="save"]')!.click();
-    });
-    await vi.waitFor(() => expect(getAppearancePaletteState().themeReview).toBeNull());
-    expect(fake.getAppearance().customThemes?.map((theme) => theme.id)).toContain(presetId("warm-paper"));
+    const save = async (theme: EnvironmentThemeRecord) => {
+      act(() => { fake.agentAppearanceWrite({ theme }); });
+      await vi.waitFor(() => expect(guard().querySelector('[data-guard-action="save"]')).not.toBeNull());
+      await act(async () => { guard().querySelector<HTMLButtonElement>('[data-guard-action="save"]')!.click(); });
+      await vi.waitFor(() => expect(getAppearancePaletteState().themeReview).toBeNull());
+      return fake.getAppearance().customThemes?.map(({ id }) => id);
+    };
+    expect(presetId("a".repeat(128), new Set(["custom-" + "a".repeat(121)]))).toBe("custom-" + "a".repeat(119) + "-2");
+    expect(await save(WARM)).toEqual([presetId("warm-paper")]);
+    expect(reachableEnvironmentTheme(getAppearancePaletteState())?.id).toBe("warm-paper");
+    // An agent theme already named like a preset never shares its id with one, and saving it again replaces its copy.
+    const named = { ...WARM, id: presetId("warm-paper"), label: "Named" };
+    expect(await save(named)).toEqual([named.id, named.id + "-2"]);
+    expect(await save(named)).toEqual([named.id, named.id + "-2"]);
+    expect(reachableEnvironmentTheme(getAppearancePaletteState())).toBeNull();
   });
 
   it("a late answer for an older review changes nothing", async () => {

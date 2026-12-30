@@ -24,6 +24,7 @@ const RULES = [
   "no-raw-host-wire-bypass",
   "no-unregistered-mcp-tool",
   "no-hermes-unsupported-apis",
+  "no-ambiguous-react-keys",
 ];
 
 /** Repository-relative fixture files and their sources. */
@@ -49,6 +50,7 @@ const FIXTURES = {
     "  pi.registerTool({ name: \"goat_custom\", parameters: {}, async execute() { return {}; } });",
     "}",
   ],
+  "apps/web/src/threads/Banners.tsx": ["export const Banners = ({ id }) => <><Goal key={id} /><Queue key={id} /></>;"],
   "apps/web/src/features/live/clean.ts": ["export const sum = (a, b) => a + b;"],
   "apps/web/src/features/live/liveSocket.test.ts": ["export const socket = new WebSocket(\"ws://127.0.0.1\");"],
   "apps/web/src/threads/ThreadSearch.tsx": [
@@ -63,6 +65,7 @@ const EXPECTED = [
   "apps/web/src/threads/ThreadRow.tsx store-selector-hygiene",
   "apps/web/src/threads/ThreadRow.tsx no-inline-schema-compile",
   "apps/web/src/threads/ThreadRow.tsx ime-enter-guard",
+  "apps/web/src/threads/Banners.tsx no-ambiguous-react-keys",
   "apps/desktop/src/streams/collect.ts no-quadratic-buffer-concat",
   "apps/web/src/features/live/liveSocket.ts no-raw-host-wire-bypass",
   "packages/goat2-client/src/copy.ts no-hermes-unsupported-apis",

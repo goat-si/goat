@@ -205,6 +205,10 @@ export function readGoatThreadCall(item: TurnThreadItemInput): GoatThreadCall | 
 
 const namesMachine = (target: TurnThreadTarget): boolean => target.host !== null || target.nodeId !== null;
 
+/** One card per machine and thread in a run: the collector keeps these keys unique, so a list can use them as they are. */
+export const turnThreadTargetKey = ({ threadId, host, nodeId }: Pick<TurnThreadTarget, "threadId" | "host" | "nodeId">): string =>
+  JSON.stringify([nodeId ?? host ?? "", threadId]);
+
 // Two mentions of one thread id are one card unless both name machines and the machines differ. A launch that names no
 // machine is the same thread as a launch in this run that names one.
 function sameTarget(existing: TurnThreadTarget, next: TurnThreadTarget): boolean {
@@ -363,7 +367,10 @@ export function collectCrossThreadTargets(entries: readonly CrossThreadFeedEntry
     if (type !== "item" || runId === null) continue;
     for (const next of targetsOf(runId, value)) {
       const targets = byRun.get(runId) ?? [];
-      const index = targets.findIndex((existing) => sameTarget(existing, next));
+      // The card of the same machine goes first: joining a looser match could give two cards one key.
+      const key = turnThreadTargetKey(next);
+      const exact = targets.findIndex((existing) => turnThreadTargetKey(existing) === key);
+      const index = exact >= 0 ? exact : targets.findIndex((existing) => sameTarget(existing, next));
       const existing = targets[index];
       if (existing === undefined) targets.push(next);
       else targets[index] = mergeTarget(existing, next);

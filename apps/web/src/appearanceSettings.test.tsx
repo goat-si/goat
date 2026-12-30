@@ -764,6 +764,11 @@ describe("Settings › Appearance", () => {
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe("iris");
     expect(getThemeSnapshot().themeHalves).toEqual({ light: "iris", dark: "iris" });
 
+    // An environment theme named like a built-in one can never show, so the picker keeps one tile for that id.
+    await act(async () => { fake.pushAppearance({ ...fake.getAppearance(), environmentTheme: { ...fake.getAppearance().environmentTheme!, id: "iris" } }); });
+    expect(container.querySelectorAll('[data-palette-option="iris"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[role="radio"][aria-checked="true"][data-palette-option]')).toHaveLength(1);
+
     // Disconnect host -> localStorage fallback keeps live editing working seamlessly.
     await act(async () => {
       client.close();
