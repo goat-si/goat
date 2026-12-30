@@ -92,10 +92,7 @@ class Beta13ZeroReflectionRoamingTest {
         }
         GoatPushMessageHandler.syncTokenForClient(ctx, fakeClient, environmentId = "env-b13")
 
-        assertTrue(
-            "Timed out waiting for registerFcmPushToken callback",
-            registeredLatch.await(3L, TimeUnit.SECONDS),
-        )
+        assertTrue("Timed out waiting for registerFcmPushToken callback", registeredLatch.await(3L, TimeUnit.SECONDS))
         assertEquals("fcm-live-token-beta13", GoatPushMessageHandler.readPersistedToken(ctx))
         assertTrue(
             "Expected registerFcmPushToken to receive live token from FirebaseTokenProvider, got $recorded",
@@ -223,10 +220,7 @@ class Beta13ZeroReflectionRoamingTest {
             "Robolectric fingerprint must still gate native bridge link to false",
             GoatNativeApplication.isUniFfiNativeBridgeLinked(fingerprint = "robolectric"),
         )
-        assertEquals(
-            "robolectric_jvm_fingerprint",
-            GoatNativeApplication.uniFfiAvailabilityDiagnostic(fingerprint = "robolectric"),
-        )
+        assertEquals("robolectric_jvm_fingerprint", GoatNativeApplication.uniFfiAvailabilityDiagnostic(fingerprint = "robolectric"))
     }
 
     @Test
@@ -252,10 +246,7 @@ class Beta13ZeroReflectionRoamingTest {
             "GoatNativeApplication must invoke penForgetPaths via DirectCoreUtilityUniFfi",
             appCode.contains("DirectCoreUtilityUniFfi.penForgetPaths"),
         )
-        assertTrue(
-            "GoatNativeApplication must retire the old tunnels",
-            appCode.contains("retireOldPenTunnels()"),
-        )
+        assertTrue("GoatNativeApplication must retire the old tunnels", appCode.contains("retireOldPenTunnels()"))
         val linkCode = File(appSrc, "main/java/si/goat/mobile/core/transport/LinkHealth.kt").readText()
         assertTrue("Only the stale ones where the library can tell", linkCode.contains("DirectLinkHealthUniFfi.penRetireStaleTunnels()"))
         assertTrue("All of them otherwise", linkCode.contains("DirectCoreUtilityUniFfi.penRetireTunnels()"))

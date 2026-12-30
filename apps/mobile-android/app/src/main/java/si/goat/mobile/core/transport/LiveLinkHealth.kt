@@ -155,7 +155,8 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
         if (leg != null && !legs.claim(environmentId, leg)) return@synchronized
         val pending = rt.pendingSockets[environmentId]
         // The supervisor gave the open socket up and starts over. The dial that is on its way already is the one it asks for.
-        if (leg != null && pending != null && !countsOnOpenSocket(environmentId) && legs[environmentId]?.isWithdrawn != true) {
+        val isAsked = leg != null && leg == rt.reconnect.trackedSocketId(environmentId) // It can have started over while this waited for the lock.
+        if (isAsked && pending != null && !countsOnOpenSocket(environmentId) && legs[environmentId]?.isWithdrawn != true) {
             legs.adopt(environmentId, leg, pending, isSecond = rt.attachedSockets.containsKey(environmentId))
             return@synchronized
         }

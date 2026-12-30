@@ -390,6 +390,8 @@ class Beta34JoinedLinkTest {
         assertEquals(3, p.dials())
         assertFalse("Given up", p.client.runtime.reconnect.supervisorState(Beta34Phone.HUB) is SupervisorHostState.Connected)
         assertEquals("But it waits for the second one", older, p.attached())
+        p.client.runtime.run { reconnect.legs.await(Beta34Phone.HUB, "stale"); linkHealth.dialSecond(Beta34Phone.HUB, "stale") }
+        assertFalse("Not the dial Rust waits for", p.client.runtime.reconnect.legs[Beta34Phone.HUB]?.id == "stale")
         bridge.answers = true
         val second = p.lastDial()
         p.opens(second)
