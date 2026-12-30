@@ -501,6 +501,12 @@ impl CuaAppEngine {
             }
             clipboard_ready()
         };
+        let sent = self
+            .fit_driver_args(driver, inner.bound.get(key), tool, &forwarded, ctx.deadline)
+            .await?;
+        if sent != forwarded {
+            copy_before = still_ready()?;
+        }
         let mut pressed = None;
         let mut menu_item_disabled = false;
         if tool == "invoke_menu" {
@@ -538,11 +544,7 @@ impl CuaAppEngine {
         let by_helper = pressed.is_some();
         let mut reply = match pressed {
             Some(reply) => reply,
-            None => {
-                driver
-                    .call_envelope(tool, forwarded.clone(), rpc_deadline)
-                    .await
-            }
+            None => driver.call_envelope(tool, sent.clone(), rpc_deadline).await,
         };
         drop(span);
         if copy_before.is_some() {
@@ -617,9 +619,7 @@ impl CuaAppEngine {
                         if let Some(error) = self.linux_input_refusal() {
                             return Err(error);
                         }
-                        reply = live_driver
-                            .call_envelope(tool, forwarded.clone(), retry_deadline)
-                            .await;
+                        reply = live_driver.call_envelope(tool, sent, retry_deadline).await;
                         person_stopped =
                             self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
                         Self::record_driver_call_outcome_for_tool(

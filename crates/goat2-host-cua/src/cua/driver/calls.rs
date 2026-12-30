@@ -2,7 +2,45 @@
 
 use super::*;
 
+/// Arguments that tell the driver a person made this input. Agents choose arguments too, so every
+/// call loses these on its way out, except [CuaDriver::call_person_input].
+const PERSON_MARKS: [&str; 3] = ["owner_input", "ownerInput", "_input_origin"];
+
+fn drop_person_marks(args: &mut Value) {
+    match args {
+        Value::Object(fields) => {
+            fields.retain(|name, _| !PERSON_MARKS.contains(&name.as_str()));
+            fields.values_mut().for_each(drop_person_marks);
+        }
+        Value::Array(items) => items.iter_mut().for_each(drop_person_marks),
+        _ => {}
+    }
+}
+
+/// On whose behalf a call goes out, beyond what the capability manifest allows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallFor {
+    Agent,
+    Person,
+    SecretFill,
+}
+
 impl CuaDriver {
+    /// Makes sure a call that is not a person's does not look like one. The embedded driver keeps
+    /// the last origin for a session and hides the agent cursor after a person's input, so it is
+    /// told when an agent acts again. A window read says nothing: the live pictures and the size check
+    /// during a person's control must not bring the cursor back.
+    fn mark_as_agent(&self, tool: &str, args: &mut Value) {
+        drop_person_marks(args);
+        if !cfg!(target_os = "macos")
+            && tool != "get_window_state"
+            && matches!(self.backend, DriverBackend::EmbeddedDaemon(_))
+            && let Some(fields) = args.as_object_mut()
+        {
+            fields.insert("_input_origin".into(), "agent".into());
+        }
+    }
+
     /// One typed call: the contract's tool name, input validation and output record.
     pub async fn call<I: ToolInput, O: ToolOutput>(&self, input: &I) -> Result<O, CuaError> {
         input.validate().map_err(|reason| CuaError::Invalid {
@@ -37,7 +75,8 @@ impl CuaDriver {
 
     /// A tool outside the contract's typed slice (`check_permissions`, `launch_app`, ...).
     /// Refused here, before anything is sent, when the manifest does not allow it.
-    pub async fn call_raw(&self, tool: &str, args: Value) -> Result<ToolReply, CuaError> {
+    pub async fn call_raw(&self, tool: &str, mut args: Value) -> Result<ToolReply, CuaError> {
+        self.mark_as_agent(tool, &mut args);
         let flags = self.mcp_flags();
         if !flags.allows_tool(tool, &args) {
             return Err(CuaError::NotAllowed { tool: tool.into() });
@@ -158,12 +197,25 @@ impl CuaDriver {
         deadline: tokio::time::Instant,
     ) -> EnvelopeReply {
         if tool != "get_window_state" {
-            return self.call_envelope_inner(tool, args, deadline, false).await;
+            return self
+                .call_envelope_inner(tool, args, deadline, CallFor::Agent)
+                .await;
         }
         if args.get(tree_diff::PARAM).is_none() {
             return self.read_window(args, deadline).await;
         }
         self.read_window_difference(args, deadline).await
+    }
+
+    /// One input of the person who controls the app in live view, after the control gates.
+    pub(crate) async fn call_person_input(
+        &self,
+        tool: &str,
+        args: Value,
+        deadline: tokio::time::Instant,
+    ) -> EnvelopeReply {
+        self.call_envelope_inner(tool, args, deadline, CallFor::Person)
+            .await
     }
 
     /// A window read that asks for a tree difference (tree_diff.rs).
@@ -199,12 +251,15 @@ impl CuaDriver {
         if let DriverBackend::EmbeddedDaemon(daemon) = &self.backend
             && let Some(asked) = daemon.reads.ask(&args)
         {
-            let reply = self.call_envelope_inner(TOOL, asked, deadline, false).await;
+            let reply = self
+                .call_envelope_inner(TOOL, asked, deadline, CallFor::Agent)
+                .await;
             if let Some(reply) = daemon.reads.expand(reply) {
                 return reply;
             }
         }
-        self.call_envelope_inner(TOOL, args, deadline, false).await
+        self.call_envelope_inner(TOOL, args, deadline, CallFor::Agent)
+            .await
     }
 
     /// Host-only secret-typing RPC (`type_secret`, `GC-3`): the one path that may send a
@@ -245,7 +300,7 @@ impl CuaDriver {
                 images: Vec::new(),
             };
         }
-        self.call_envelope_inner("type_secret", args, deadline, true)
+        self.call_envelope_inner("type_secret", args, deadline, CallFor::SecretFill)
             .await
     }
 
@@ -269,11 +324,15 @@ impl CuaDriver {
     async fn call_envelope_inner(
         &self,
         tool: &str,
-        args: Value,
+        mut args: Value,
         deadline: tokio::time::Instant,
-        host_only_type_secret: bool,
+        call_for: CallFor,
     ) -> EnvelopeReply {
         use base64::Engine as _;
+        if call_for != CallFor::Person {
+            self.mark_as_agent(tool, &mut args);
+        }
+        let host_only_type_secret = call_for == CallFor::SecretFill;
         let refused = |detail: &str, message: String| EnvelopeReply {
             envelope: serde_json::json!({
                 "status": "not_started",
@@ -622,5 +681,16 @@ impl CuaDriver {
         type_automation_refusal(&mut envelope, holder, arg_bundle);
         type_manifest_refusal(&mut envelope);
         EnvelopeReply { envelope, images }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn owner_privacy_agent_arguments_cannot_opt_into_live_control() {
+        let marks = serde_json::json!({"owner_input":true, "ownerInput":true, "_input_origin":"human", "x":1});
+        let mut args = serde_json::json!({"steps":[{"args":marks}], "_input_origin":"human"});
+        super::drop_person_marks(&mut args);
+        assert_eq!(args.to_string(), r#"{"steps":[{"args":{"x":1}}]}"#);
     }
 }

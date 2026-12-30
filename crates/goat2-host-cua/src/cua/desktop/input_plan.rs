@@ -287,10 +287,6 @@ fn build_forwarded_input(
     forwarded.insert("target".into(), target);
     forwarded.insert("delivery_mode".into(), json!(delivery));
     for key in [
-        // Only the live-control provider can attest to an active owner lease.
-        "owner_input",
-        "ownerInput",
-        "_input_origin",
         "settle",
         "waitForSettle",
         "fast",

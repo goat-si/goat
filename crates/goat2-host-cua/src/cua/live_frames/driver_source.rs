@@ -18,6 +18,7 @@ use goat2_contracts::{PreviewFrameNoPicture, limits};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 
+use super::super::desktop::frames::{Rect, bounds_of};
 use super::super::driver::{
     CuaDriver, DriverCallbacks, DriverLaunch, EnvelopeReply, image_size, is_driver_connection_lost,
 };
@@ -66,17 +67,20 @@ struct ActiveDriverSession {
 
 type ResolveLaunchFn = Arc<dyn Fn() -> BoxFuture<'static, Option<DriverLaunch>> + Send + Sync>;
 type ResolveTargetAppsFn = Arc<dyn Fn(u32, u64) -> Vec<String> + Send + Sync>;
+type NoteBoundsFn = Box<dyn Fn(u32, u64, Rect) + Send + Sync>;
 
 /// Production [DriverCaptureBackend] running a dedicated read-only `CuaDriver` session.
 struct LiveDriverCaptureBackend {
     resolve_launch: ResolveLaunchFn,
+    note_bounds: NoteBoundsFn,
     session: tokio::sync::Mutex<Option<ActiveDriverSession>>,
 }
 
 impl LiveDriverCaptureBackend {
-    fn new(resolve_launch: ResolveLaunchFn) -> Self {
+    fn new(resolve_launch: ResolveLaunchFn, note_bounds: NoteBoundsFn) -> Self {
         Self {
             resolve_launch,
+            note_bounds,
             session: tokio::sync::Mutex::new(None),
         }
     }
@@ -146,7 +150,14 @@ impl DriverCaptureBackend for LiveDriverCaptureBackend {
             }
             return Ok(RawCaptureOutcome::TransportLost);
         }
-        Ok(classify_driver_reply(&reply))
+        let outcome = classify_driver_reply(&reply);
+        if matches!(outcome, RawCaptureOutcome::Image(_))
+            && let Some(bounds) =
+                bounds_of(&reply.envelope["result"]["structuredContent"]["window_bounds"])
+        {
+            (self.note_bounds)(target.pid, target.window_id, bounds);
+        }
+        Ok(outcome)
     }
 
     async fn shutdown(&self) {
@@ -372,17 +383,22 @@ pub struct DriverFrameSource {
 }
 
 impl DriverFrameSource {
-    /// Creates a cross-OS `cua-driver` live preview frame source.
-    pub fn new<FL, FutL, FA>(resolve_launch: FL, resolve_target_apps: FA) -> Self
+    /// Creates a cross-OS `cua-driver` live preview frame source. `note_bounds` gets the bounds
+    /// each picture was taken at, before the picture goes out.
+    pub fn new<FL, FutL, FA>(
+        resolve_launch: FL,
+        resolve_target_apps: FA,
+        note_bounds: impl Fn(u32, u64, Rect) + Send + Sync + 'static,
+    ) -> Self
     where
         FL: Fn() -> FutL + Send + Sync + 'static,
         FutL: std::future::Future<Output = Option<DriverLaunch>> + Send + 'static,
         FA: Fn(u32, u64) -> Vec<String> + Send + Sync + 'static,
     {
-        let backend: Arc<dyn DriverCaptureBackend> =
-            Arc::new(LiveDriverCaptureBackend::new(Arc::new(move || {
-                Box::pin(resolve_launch())
-            })));
+        let backend: Arc<dyn DriverCaptureBackend> = Arc::new(LiveDriverCaptureBackend::new(
+            Arc::new(move || Box::pin(resolve_launch())),
+            Box::new(note_bounds),
+        ));
         Self {
             backend,
             resolve_target_apps: Arc::new(resolve_target_apps),
