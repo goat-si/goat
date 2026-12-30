@@ -220,7 +220,7 @@ describe("Codex hooks approval flow (Web UI)", () => {
     for (const entry of hooksState.entries) for (const hook of entry.hooks) if (!hook.isManaged) hook.trustStatus = "trusted";
     const card = makeCodexCard({ machine: { nodeId: "remote-node", name: "DESKTOP-WIN" } });
     await renderStack(fake, client, card, []);
-    await flushMicrotasks();
+    await vi.waitFor(async () => { await flushMicrotasks(2); expect(codexHookLists(fake).length).toBeGreaterThan(0); });
     await flushMicrotasks();
     expect(hostEl.querySelector(trustAllSelector)).toBeNull();
     const before = codexHookLists(fake).length;
