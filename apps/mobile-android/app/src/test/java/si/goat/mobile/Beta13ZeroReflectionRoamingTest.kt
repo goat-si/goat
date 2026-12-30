@@ -17,6 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -56,14 +57,10 @@ class Beta13ZeroReflectionRoamingTest {
     @Test
     fun waveA6_firebaseTokenProviderReplacesReflectionAndSyncsToken() {
         val appSrc = locateAppSrcDir()
-        assertTrue(
-            "Missing firebaseDirect/PlatformFirebaseTokenProvider.kt",
-            File(appSrc, "firebaseDirect/java/si/goat/mobile/core/push/PlatformFirebaseTokenProvider.kt").isFile,
-        )
-        assertTrue(
-            "Missing firebaseStub/PlatformFirebaseTokenProvider.kt",
-            File(appSrc, "firebaseStub/java/si/goat/mobile/core/push/PlatformFirebaseTokenProvider.kt").isFile,
-        )
+        for (sourceSet in listOf("firebaseDirect", "firebaseStub")) {
+            val file = "$sourceSet/java/si/goat/mobile/core/push/PlatformFirebaseTokenProvider.kt"
+            assertTrue("Missing $file", File(appSrc, file).isFile)
+        }
         assertFalse("Headless unit tests must compile firebaseStub", PlatformFirebaseTokenProvider.IS_FIREBASE_COMPILED)
 
         var stubCallbackInvoked = false
@@ -82,18 +79,13 @@ class Beta13ZeroReflectionRoamingTest {
             override val pushRegistrationState: StateFlow<PushRegistrationState> =
                 MutableStateFlow(PushRegistrationState())
 
-            override suspend fun registerFcmPushToken(
-                token: String,
-                environmentId: String?,
-            ): CoreActionResult {
+            override suspend fun registerFcmPushToken(token: String, environmentId: String?): CoreActionResult {
                 recorded.add(token to environmentId)
                 if (token == "fcm-live-token-beta13") registeredLatch.countDown()
                 return CoreActionResult.Accepted
             }
 
-            override suspend fun unregisterFcmPushToken(
-                environmentId: String?,
-            ): CoreActionResult = CoreActionResult.Accepted
+            override suspend fun unregisterFcmPushToken(environmentId: String?): CoreActionResult = CoreActionResult.Accepted
         }
         GoatPushMessageHandler.tokenProvider = FirebaseTokenProvider { onResult ->
             onResult("fcm-live-token-beta13")
@@ -114,23 +106,10 @@ class Beta13ZeroReflectionRoamingTest {
     @Test
     fun waveA6_dualModeUniFfiAdaptersExistAndStubBehavesSafelyInHeadlessCi() {
         val appSrc = locateAppSrcDir()
-        val dualModeFiles = listOf(
-            "DirectCoreUtilityUniFfi.kt",
-            "DirectMobileWireUniFfi.kt",
-            "DirectRichMarkdownUniFfi.kt",
-            "DirectHostRpcUniFfi.kt",
-            "DirectNotesOutboxUniFfi.kt",
-            "DirectNativeClientUniFfi.kt",
-        )
-        for (fileName in dualModeFiles) {
-            assertTrue(
-                "Missing uniffiDirect/$fileName",
-                File(appSrc, "uniffiDirect/java/si/goat/mobile/core/ffi/$fileName").isFile,
-            )
-            assertTrue(
-                "Missing uniffiStub/$fileName",
-                File(appSrc, "uniffiStub/java/si/goat/mobile/core/ffi/$fileName").isFile,
-            )
+        val adapters = listOf("CoreUtility", "MobileWire", "RichMarkdown", "HostRpc", "NotesOutbox", "NativeClient")
+        for (sourceSet in listOf("uniffiDirect", "uniffiStub")) for (name in adapters) {
+            val file = "$sourceSet/java/si/goat/mobile/core/ffi/Direct${name}UniFfi.kt"
+            assertTrue("Missing $file", File(appSrc, file).isFile)
         }
 
         // All 6 dual-mode adapters must agree on compile-time mode (uniffiDirect vs uniffiStub).
@@ -150,18 +129,9 @@ class Beta13ZeroReflectionRoamingTest {
             assertNull(DirectRichMarkdownUniFfi.openStreamingSessionOrNull())
             assertFalse(DirectNativeClientUniFfi.isAvailable())
 
-            var threwUnsupported = false
-            try {
-                DirectNativeClientUniFfi.openSession(
-                    conversationsDbPath = "/tmp/conv.sqlite",
-                    shellStorePath = null,
-                    penChannel = PenChannel.RELEASE,
-                    directHintsPath = null,
-                )
-            } catch (_: UnsupportedOperationException) {
-                threwUnsupported = true
+            assertThrows(UnsupportedOperationException::class.java) {
+                DirectNativeClientUniFfi.openSession("/tmp/conv.sqlite", shellStorePath = null, penChannel = PenChannel.RELEASE, directHintsPath = null)
             }
-            assertTrue("Stub DirectNativeClientUniFfi.openSession must throw UnsupportedOperationException", threwUnsupported)
         }
     }
 
@@ -292,11 +262,7 @@ class Beta13ZeroReflectionRoamingTest {
     }
 
     private fun locateAppSrcDir(): File {
-        val candidates = listOf(
-            File("src"),
-            File("app/src"),
-            File("apps/mobile-android/app/src"),
-        )
+        val candidates = listOf(File("src"), File("app/src"), File("apps/mobile-android/app/src"))
         return candidates.firstOrNull { File(it, "main/java/si/goat/mobile").isDirectory }
             ?: error("Unable to locate apps/mobile-android/app/src from ${File(".").absolutePath}")
     }
