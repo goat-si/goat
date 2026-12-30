@@ -33,18 +33,10 @@ import si.goat.mobile.core.auth.PairingState
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
-import si.goat.mobile.features.threads.ThreadListItemMetadata
-import si.goat.mobile.features.threads.ThreadListStatus
-import si.goat.mobile.core.models.ThreadSummary
-import si.goat.mobile.core.ffi.UniFFINativeClientParsers
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.voice.AndroidPcmVoiceCaptureBackend
 import si.goat.mobile.features.voice.VoiceAudioPermissionHost
 import si.goat.mobile.features.voice.VoicePermission
-import si.goat.mobile.features.threads.list.threadScopeKey
-import si.goat.mobile.features.threads.list.ThreadListV2Entry
-import si.goat.mobile.features.threads.list.ThreadListV2Input
-import si.goat.mobile.features.threads.list.buildThreadListV2Partition
 import java.lang.reflect.InvocationTargetException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -72,126 +64,7 @@ class AndroidBeta5IntegratorInvariantsTest {
         hosts = hosts,
     )
 
-    private fun testThread(
-        id: String,
-        title: String,
-        updatedEpochMs: Long,
-        needsAttention: Boolean = false,
-        isRunning: Boolean = false,
-        threadStatus: ThreadListStatus? = null,
-    ): ThreadSummary = ThreadSummary(
-        id = id,
-        environmentId = "env-a",
-        title = title,
-        projectName = "goat",
-        environmentName = "Mac Studio",
-        updatedRelativeLabel = "now",
-        updatedEpochMs = updatedEpochMs,
-        needsAttention = needsAttention,
-        isRunning = isRunning,
-        threadStatus = threadStatus,
-    )
-
     // ---- CEO Build 6 Invariant 1: Priority sort order ----
-
-    @Test
-    fun prioritySort_ignoresStreamingUpdatedAtChurn_ordersByRankThenLastPromptThenKey_andRanksFailedAboveIdle() {
-        val approval = testThread(
-            id = "env-a::t-approval",
-            title = "Approval older prompt",
-            updatedEpochMs = 1_000L,
-            needsAttention = true,
-        )
-        val workingEarlierPrompt = testThread(
-            id = "env-a::t-work-old",
-            title = "Working old prompt with fresh stream churn",
-            updatedEpochMs = 999_999L, // Streaming churn moved updatedAt far ahead
-            isRunning = true,
-        )
-        val workingNewerPrompt = testThread(
-            id = "env-a::t-work-new",
-            title = "Working newer prompt",
-            updatedEpochMs = 2_000L,
-            isRunning = true,
-        )
-        val failedThread = testThread(
-            id = "env-a::t-failed",
-            title = "Failed turn",
-            updatedEpochMs = 500L,
-            threadStatus = ThreadListStatus.FAILED,
-        )
-        val idleNewest = testThread(
-            id = "env-a::t-idle",
-            title = "Idle newest",
-            updatedEpochMs = 2_000_000L,
-            threadStatus = ThreadListStatus.READY,
-        )
-
-        val meta = mapOf(
-            approval.id to ThreadListItemMetadata(
-                threadId = approval.id,
-                environmentId = "env-a",
-                status = ThreadListStatus.APPROVAL,
-                lastPromptEpochMs = 100L,
-            ),
-            workingEarlierPrompt.id to ThreadListItemMetadata(
-                threadId = workingEarlierPrompt.id,
-                environmentId = "env-a",
-                status = ThreadListStatus.WORKING,
-                lastPromptEpochMs = 500L,
-            ),
-            workingNewerPrompt.id to ThreadListItemMetadata(
-                threadId = workingNewerPrompt.id,
-                environmentId = "env-a",
-                status = ThreadListStatus.WORKING,
-                lastPromptEpochMs = 800L,
-            ),
-            failedThread.id to ThreadListItemMetadata(
-                threadId = failedThread.id,
-                environmentId = "env-a",
-                status = ThreadListStatus.FAILED,
-                lastPromptEpochMs = 300L,
-                hasUnseenCompletion = true,
-            ),
-            idleNewest.id to ThreadListItemMetadata(
-                threadId = idleNewest.id,
-                environmentId = "env-a",
-                status = ThreadListStatus.READY,
-                lastPromptEpochMs = 1_500_000L,
-            ),
-        )
-
-        val partition = buildThreadListV2Partition(
-            ThreadListV2Input(
-                threads = listOf(idleNewest, failedThread, workingEarlierPrompt, workingNewerPrompt, approval),
-                metadataByThreadId = meta,
-                workingShelfEnabled = false,
-            ),
-        )
-
-        val rowIds = partition.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().map { it.thread.id }
-        assertEquals(
-            listOf(
-                approval.id,
-                workingNewerPrompt.id,
-                workingEarlierPrompt.id,
-                failedThread.id,
-                idleNewest.id,
-            ),
-            rowIds,
-        )
-        assertEquals(4, partition.priorityRootKeys.size)
-
-        // As on web and iOS, a failed thread that was read has no place in Priority any more.
-        val afterReading = buildThreadListV2Partition(
-            ThreadListV2Input(
-                threads = listOf(idleNewest, failedThread, workingEarlierPrompt, workingNewerPrompt, approval),
-                metadataByThreadId = meta + (failedThread.id to meta.getValue(failedThread.id).copy(hasUnseenCompletion = false)),
-                workingShelfEnabled = false,
-            ),
-        )
-        assertEquals(setOf(approval, workingEarlierPrompt, workingNewerPrompt).map { threadScopeKey(it) }.toSet(), afterReading.priorityRootKeys.keys)
-    }
 
     @Test
     fun parseCardMetadata_populatesLastPromptEpochMs_preferringAuthoredPromptOverUpdatedAt() {

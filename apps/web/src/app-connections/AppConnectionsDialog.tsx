@@ -294,7 +294,7 @@ function SkillResults({ query, noApps, onOpen, onClear }: { readonly query: stri
   return (
     <Section title={t("appConnections.section.skills")}>
       {skills.slice(0, SKILLS_MAX).map((skill) => (
-        <li key={skill.name} className="ac-row" data-app-skill={skill.name}>
+        <li key={skill.path} className="ac-row" data-app-skill={skill.name}>
           <button type="button" className="ac-row-main" onClick={onOpen}>
             <span className="ac-skill-icon"><SkillIcon /></span>
             <span className="ac-row-text">

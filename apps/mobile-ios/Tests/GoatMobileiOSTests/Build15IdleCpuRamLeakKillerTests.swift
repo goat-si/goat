@@ -62,7 +62,8 @@ final class Build15IdleCpuRamLeakKillerTests: XCTestCase {
         machineID: String = "env-b15",
         status: ThreadListStatus = .ready,
         botSession: Bool? = nil,
-        parentThreadID: String? = nil
+        parentThreadID: String? = nil,
+        launchOrigin: ThreadLaunchOrigin? = nil
     ) -> ThreadSummary {
         ThreadSummary(
             id: id,
@@ -81,7 +82,8 @@ final class Build15IdleCpuRamLeakKillerTests: XCTestCase {
             projectTitle: "goat",
             updatedAt: Date(timeIntervalSince1970: 1_766_000_000),
             botSession: botSession,
-            parentThreadID: parentThreadID
+            parentThreadID: parentThreadID,
+            launchOrigin: launchOrigin
         )
     }
 
@@ -212,7 +214,7 @@ final class Build15IdleCpuRamLeakKillerTests: XCTestCase {
         XCTAssertNil(snapAfterRemove.remoteHostStatusByNodeID["node-peer"])
     }
 
-    // MARK: - Fix 2: Memoize `@MainActor` `listedThreads()` & `ThreadLookupIndex`
+    // MARK: - Fix 2: Memoize `@MainActor` `listedThreads()` & the lookup index
 
     @MainActor
     func testFix2_ListedThreadsAndLiveLookupIndexMemoizeAcrossRepeatedBodyEvaluations() async {
@@ -223,7 +225,9 @@ final class Build15IdleCpuRamLeakKillerTests: XCTestCase {
         liveThreads.reserveCapacity(502)
         let rootThread = makeThread(id: "env-b15::root-0", title: "Root 0")
         liveThreads.append(rootThread)
-        liveThreads.append(makeThread(id: "env-b15::child-0", title: "Child 0", parentThreadID: "root-0"))
+        liveThreads.append(makeThread(
+            id: "env-b15::child-0", title: "Child 0", launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "root-0", via: "thread_launch")
+        ))
         for idx in 1...500 {
             liveThreads.append(makeThread(
                 id: "env-b15::thr-\(idx)",

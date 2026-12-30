@@ -9,6 +9,23 @@ use goat2_engine_api::vault_fence::run_as_own_device;
 mod dispatch;
 mod dispatch_rest;
 
+fn ping_timer(period: Duration) -> tokio::time::Interval {
+    let mut timer = util::interval_after(period);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    timer
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn a_delayed_connection_sends_only_one_overdue_ping() {
+    use futures_util::FutureExt;
+    let mut timer = ping_timer(Duration::from_secs(30));
+    assert!(timer.tick().now_or_never().is_none());
+    tokio::time::advance(Duration::from_secs(65)).await;
+    timer.tick().await;
+    assert!(timer.tick().now_or_never().is_none());
+}
+
 /// Returns `true` when an authenticated remote client frame represents active interaction that
 /// should extend the session's bounded keep-awake lease. Server keepalive `Pong` frames and
 /// unfocused/background presence heartbeats never extend the TTL.
@@ -341,10 +358,7 @@ pub(super) async fn connection(
             }
         }))
     });
-    let mut timer = tokio::time::interval_at(
-        tokio::time::Instant::now() + app.options.ping_interval,
-        app.options.ping_interval,
-    );
+    let mut timer = ping_timer(app.options.ping_interval);
     loop {
         terminal_rx.set_chunk(transport.vt_chunk());
         // Tests only ([WriterPause]): every writer arm holds its frames, as they do at the flow limit.

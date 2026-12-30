@@ -397,7 +397,14 @@ impl SiteNotesStore {
     fn init_conn(conn: &Connection, durable: bool) -> Result<(), rusqlite::Error> {
         conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
         if durable {
-            Journal::prepare(conn, "site-notes")?.apply(conn, "NORMAL")?;
+            let journal = Journal::prepare(conn, "site-notes")?;
+            goat2_thread_store::sqlite_space::prefer_incremental(conn)?;
+            journal.apply(conn, "NORMAL")?;
+            conn.pragma_update(
+                None,
+                "journal_size_limit",
+                goat2_thread_store::sqlite_space::JOURNAL_SIZE_LIMIT_BYTES,
+            )?;
         }
         conn.execute_batch(SCHEMA_SQL)
     }

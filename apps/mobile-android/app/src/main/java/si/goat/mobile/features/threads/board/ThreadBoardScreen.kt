@@ -391,7 +391,7 @@ private fun LazyListScope.activityItems(state: ThreadBoardUiState, viewModel: Th
             }
         }
     }
-    items(state.visibleTimeline, key = { it.eventId }) { event ->
+    items(state.visibleTimeline, key = { "event:${it.eventId}" }) { event ->
         TimelineRow(
             event = event,
             highlighted = state.highlightedEventSeq == event.seq,

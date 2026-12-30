@@ -317,7 +317,7 @@ impl OpenVsx {
         let package = self
             .fetch(detail.package, MAX_PACKAGE_BYTES, DOWNLOAD_TIMEOUT)
             .await?;
-        if hex(&Sha256::digest(&package)) != expected {
+        if goat2_host_kit::primitives::sha256_hex(&package) != expected {
             return Err(OpenVsxError::ChecksumMismatch);
         }
         let now = now.to_owned();
@@ -327,9 +327,7 @@ impl OpenVsx {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+use goat2_host_kit::primitives::hex_encode as hex;
 
 fn short_hash(text: &str, bytes: usize) -> String {
     hex(&Sha256::digest(text)[..bytes])

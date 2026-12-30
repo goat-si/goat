@@ -111,30 +111,13 @@ impl ProjectScripts {
     }
 
     pub(super) fn persist_locked(&self, file: &ObservedChecksFile) {
-        let Some(dir) = self.checks_path.parent() else {
-            return;
-        };
-        if let Err(err) = fs::create_dir_all(dir) {
-            tracing::warn!(path = %self.checks_path.display(), %err, "failed to create observed-checks dir");
-            return;
-        }
         let Ok(mut bytes) = serde_json::to_vec_pretty(file) else {
             return;
         };
         bytes.push(b'\n');
-        let tmp = dir.join(format!(
-            ".{OBSERVED_CHECKS_FILE_NAME}.tmp-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
-        let staged = (|| {
-            let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-            f.write_all(&bytes)?;
-            drop(f);
-            fs::rename(&tmp, &self.checks_path)
-        })();
-        if let Err(err) = staged {
-            let _ = fs::remove_file(&tmp);
+        if let Err(err) =
+            goat2_host_kit::durable_fs::write_file_atomic_create_dirs(&self.checks_path, &bytes)
+        {
             tracing::warn!(
                 path = %self.checks_path.display(),
                 %err,

@@ -69,7 +69,7 @@ impl StrayProcessMonitor {
             self_pid,
             term_grace,
             poll_interval,
-            Arc::new(|| Utc::now().timestamp_millis()),
+            Arc::new(goat2_host_kit::primitives::now_ms_i64),
             None,
         )
     }

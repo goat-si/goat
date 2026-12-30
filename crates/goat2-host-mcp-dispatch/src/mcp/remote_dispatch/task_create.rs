@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 /// `task.create` MCP handler: local tasks delegate to `thread.start`, remote `target.host` / `host`
 /// / `machine` tasks route over Pen 2 peer RPC.
@@ -16,12 +17,7 @@ pub async fn task_create(
     if args.interaction_mode == Some(goat2_contracts::ChildInteractionMode::Plan)
         && !host.options().plan_mode_enabled
     {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "not_allowed",
-            "Plan mode is not enabled",
-            false,
-        );
+        return refusal::denied("not_allowed", "Plan mode is not enabled");
     }
     if let Err(err) = precheck_task_create(caller, &args) {
         return err;
@@ -41,7 +37,7 @@ pub async fn task_create(
 
     if let Some(peer_host) = remote_host {
         if let Some(why) = crate::bot::tools::remote_refusal(host, &caller.thread_id) {
-            return SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", why, false);
+            return refusal::denied("not_allowed", why);
         }
         // A keyed task's receipt on this machine decides first, as a launch's (SentLaunch).
         let sent = match SentLaunch::check(host, caller, args.client_request_id.as_deref(), {
@@ -67,43 +63,28 @@ pub async fn task_create(
             None
         };
         if args.continue_from.is_some() {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                "continueFrom cannot target a remote host",
-                false,
-            );
+            return refusal::invalid_params("continueFrom cannot target a remote host");
         }
         if args.mode == Some(StartMode::Wait) {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
+            return refusal::invalid_params(
                 "mode 'wait' is not available for remote task.create; remote completion wakes this thread asynchronously",
-                false,
             );
         }
         let Some(caller_card) = host.store().card(&caller.thread_id) else {
-            return SurfaceResult::err(
-                ErrorCode::NotFound,
-                "thread_not_found",
-                "calling thread not found",
-                false,
-            );
+            return refusal::not_found("thread_not_found", "calling thread not found");
         };
         let requires_session_caps =
             requires_remote_session_capabilities(host, Some(&caller_card), args.capabilities);
         if let Some(mode) = &args.runtime_mode
             && crate::bot::routing::exceeds(&caller_card.engine.runtime_mode, mode)
         {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "runtime_mode_escalation_denied",
                 format!(
                     "Child runtime mode {} is broader than parent mode {}.",
                     mode.as_str(),
                     caller_card.engine.runtime_mode.as_str()
                 ),
-                false,
             );
         }
         if args.model.is_some()
@@ -113,12 +94,7 @@ pub async fn task_create(
                 .and_then(|t| t.model.as_ref())
                 .is_some()
         {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                "Name the model once: target.model or model",
-                false,
-            );
+            return refusal::invalid_params("Name the model once: target.model or model");
         }
         let requested_model = args
             .target
@@ -137,7 +113,7 @@ pub async fn task_create(
         if let Some(options) = &requested_options
             && let Err(reason) = crate::bot::models::validate_persistence_options(options)
         {
-            return SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", reason, false);
+            return refusal::invalid_params(reason);
         }
         let caller_is_plan = host.is_thread_in_plan_mode(&caller.thread_id);
         let child_interaction_mode = match crate::core::child_interaction_mode(
@@ -156,11 +132,9 @@ pub async fn task_create(
             return crate::core::plan_mode_read_only_error("task.create (worktree)");
         }
         if caller_is_plan {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "not_allowed",
                 "A thread in Plan mode cannot delegate work to another machine.",
-                false,
             );
         }
         if caller_is_plan
@@ -227,12 +201,7 @@ pub async fn task_create(
         ) {
             Ok(kind) => kind,
             Err(message) => {
-                return SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_params",
-                    message,
-                    false,
-                );
+                return refusal::invalid_params(message);
             }
         };
         let pinned_strategy = sent
@@ -338,11 +307,8 @@ pub async fn task_create(
 
     // Local task.create -> delegate to existing thread_start.
     if args.workspace_strategy.is_some() {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
+        return refusal::invalid_params(
             "workspaceStrategy on task.create is for remote hosts; pass isolation: \"worktree\" for a local worktree, use thread.launch for a local snapshot, or set target.host / host.",
-            false,
         );
     }
     let target = args.target.map(|t| ThreadStartMcpTarget {

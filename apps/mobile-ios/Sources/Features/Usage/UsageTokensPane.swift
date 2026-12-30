@@ -42,7 +42,7 @@ struct UsageTokensPane: View {
                 }
             case .diagnostics(let lines):
                 Section {
-                    ForEach(lines, id: \.self) { line in
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                         Text(line)
                             .font(GoatTokens.Typography.body)
                             .foregroundStyle(palette.foregroundMuted.color)

@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.foregroundApplication
 import si.goat.mobile.testsupport.InMemorySecretStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,7 +19,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
@@ -451,7 +451,7 @@ class Beta20FfiWire2RpcCatalogTest {
             bridge = bridge,
             secretStore = store,
             ioDispatcher = dispatcher,
-            applicationContext = RuntimeEnvironment.getApplication(),
+            applicationContext = foregroundApplication(),
         )
         runCurrent()
         val socketId = bridge.openedManagedSockets.last { it.first == HUB_UUID }.second.socketId

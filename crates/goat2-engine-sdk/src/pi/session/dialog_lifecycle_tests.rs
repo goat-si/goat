@@ -16,13 +16,7 @@ async fn failed_settlement_probe_retries_then_finishes() {
         panic!("expected probe")
     };
     tokio::time::pause();
-    let (barrier_tx, barrier_rx) = oneshot::channel();
-    session
-        .shared
-        .lock()
-        .await
-        .barriers
-        .insert("sync".into(), barrier_tx);
+    let barrier_rx = register_barrier(&session, "sync").await;
     in_tx
         .send(Inbound::Record(
             json!({"type":"response","id":first["id"],"success":false,"error":"unavailable"}),
@@ -70,13 +64,7 @@ async fn settlement_probe_exhaustion_exits_and_terminates_process() {
             panic!("expected probe {attempt}")
         };
         tokio::time::pause();
-        let (barrier_tx, barrier_rx) = oneshot::channel();
-        session
-            .shared
-            .lock()
-            .await
-            .barriers
-            .insert("sync".into(), barrier_tx);
+        let barrier_rx = register_barrier(&session, "sync").await;
         in_tx
             .send(Inbound::Record(
                 json!({"type":"response","id":probe["id"],"success":false}),
@@ -154,13 +142,7 @@ async fn admission_barrier_rejects_pending_messages() {
     let (session, _) = test_session();
     let (event_tx, _) = mpsc::unbounded_channel();
     let (in_tx, task) = start_pump(&session, event_tx);
-    let (barrier_tx, barrier_rx) = oneshot::channel();
-    session
-        .shared
-        .lock()
-        .await
-        .barriers
-        .insert("barrier".into(), barrier_tx);
+    let barrier_rx = register_barrier(&session, "barrier").await;
     in_tx.send(Inbound::Record(json!({"type":"response","id":"barrier","success":true,"data":{"isStreaming":false,"isCompacting":false,"pendingMessageCount":1}}))).unwrap();
     assert!(!barrier_rx.await.unwrap().idle);
     drop(in_tx);
@@ -181,13 +163,7 @@ async fn busy_probe_waits_and_new_activity_invalidates_retry() {
             panic!("expected probe")
         };
         tokio::time::pause();
-        let (barrier_tx, barrier_rx) = oneshot::channel();
-        session
-            .shared
-            .lock()
-            .await
-            .barriers
-            .insert("sync".into(), barrier_tx);
+        let barrier_rx = register_barrier(&session, "sync").await;
         in_tx.send(Inbound::Record(if activity {
                 json!({"type":"response","id":probe["id"],"success":false})
             } else {
@@ -458,6 +434,43 @@ fn echo_pi() -> Launch {
     fake_pi("process.stdin.pipe(process.stdout);")
 }
 
+fn test_shared(process: Arc<Mutex<ChildProcess>>, translator: Translator) -> Shared {
+    Shared {
+        session_file: "/tmp/test".into(),
+        turn: Some("turn".into()),
+        last_turn: None,
+        unowned: false,
+        wake: None,
+        requests: HashMap::new(),
+        approvals: HashSet::new(),
+        custom: CustomAnswers::default(),
+        pending_prompts: HashMap::new(),
+        steer_inputs: HashMap::new(),
+        unread_steers: VecDeque::new(),
+        idle_probe: None,
+        probe_attempt: 0,
+        exited: false,
+        process,
+        settled: None,
+        saw_activity: true,
+        agent_running: true,
+        command_candidate: false,
+        start_user_pending: false,
+        compacting: false,
+        deferred_failure: None,
+        abort_pending: false,
+        abort_generation: 0,
+        barriers: HashMap::new(),
+        goat_gate: false,
+        approved_calls: HashSet::new(),
+        denied: HashSet::new(),
+        background_items: 0,
+        owed: OwedWork::default(),
+        flags: SessionFlags::default(),
+        translator,
+    }
+}
+
 fn test_session_with_launch(
     launch: Launch,
 ) -> (
@@ -474,41 +487,8 @@ fn test_session_with_launch(
         &json!({"type":"extension_ui_request","id":"request","method":"select","title":"Pick"}),
         "turn",
     );
-    let flags = SessionFlags::default();
-    let state = Shared {
-        session_file: "/tmp/test".into(),
-        turn: Some("turn".into()),
-        last_turn: None,
-        unowned: false,
-        wake: None,
-        requests: HashMap::new(),
-        approvals: HashSet::new(),
-        custom: CustomAnswers::default(),
-        pending_prompts: HashMap::new(),
-        steer_inputs: HashMap::new(),
-        unread_steers: VecDeque::new(),
-        idle_probe: None,
-        probe_attempt: 0,
-        exited: false,
-        process: child.clone(),
-        settled: None,
-        saw_activity: true,
-        agent_running: true,
-        command_candidate: false,
-        start_user_pending: false,
-        compacting: false,
-        deferred_failure: None,
-        abort_pending: false,
-        abort_generation: 0,
-        barriers: HashMap::new(),
-        goat_gate: false,
-        approved_calls: HashSet::new(),
-        denied: HashSet::new(),
-        background_items: 0,
-        owed: OwedWork::default(),
-        flags: flags.clone(),
-        translator,
-    };
+    let state = test_shared(child.clone(), translator);
+    let flags = state.flags.clone();
     let (events, events_rx) = mpsc::unbounded_channel();
     (
         PiSession {
@@ -564,15 +544,15 @@ fn start_pump(
     (in_tx, task)
 }
 
+async fn register_barrier(session: &PiSession, id: &str) -> oneshot::Receiver<StateReply> {
+    let (tx, rx) = oneshot::channel();
+    session.shared.lock().await.barriers.insert(id.into(), tx);
+    rx
+}
+
 /// Waits until the pump has handled every record sent before this call.
 pub(super) async fn pumped(session: &PiSession, in_tx: &mpsc::UnboundedSender<Inbound>) {
-    let (barrier_tx, barrier_rx) = oneshot::channel();
-    session
-        .shared
-        .lock()
-        .await
-        .barriers
-        .insert("pumped".into(), barrier_tx);
+    let barrier_rx = register_barrier(session, "pumped").await;
     in_tx
         .send(Inbound::Record(
             json!({"type":"response","id":"pumped","success":true,"data":{}}),
@@ -943,38 +923,12 @@ async fn uncertain_steer_releases_settlement_after_idle_probe() {
     let (probe_tx, _) = mpsc::unbounded_channel();
     let (ack_tx, ack_rx) = oneshot::channel();
     let shared = Arc::new(StateLock::new(Shared {
-        session_file: "/tmp/test".into(),
-        turn: Some("turn".into()),
-        last_turn: None,
-        unowned: false,
-        wake: None,
-        requests: HashMap::new(),
-        approvals: HashSet::new(),
-        custom: CustomAnswers::default(),
         pending_prompts: HashMap::from([("steer".into(), PendingPrompt::Steer(ack_tx, None))]),
-        steer_inputs: HashMap::new(),
-        unread_steers: VecDeque::new(),
-        idle_probe: None,
-        probe_attempt: 0,
-        exited: false,
-        process: child.clone(),
         settled: Some(json!({"type":"agent_settled"})),
-        saw_activity: true,
-        agent_running: true,
-        command_candidate: false,
-        start_user_pending: false,
-        compacting: false,
-        deferred_failure: None,
-        abort_pending: false,
-        abort_generation: 0,
-        barriers: HashMap::new(),
-        goat_gate: false,
-        approved_calls: HashSet::new(),
-        denied: HashSet::new(),
-        background_items: 0,
-        owed: OwedWork::default(),
-        flags: SessionFlags::default(),
-        translator: Translator::new(ThreadId::from("test"), "engine".into(), "pi", "test".into()),
+        ..test_shared(
+            child.clone(),
+            Translator::new(ThreadId::from("test"), "engine".into(), "pi", "test".into()),
+        )
     }));
     let outcome = wait_steer(&shared, &client, &probe_tx, "steer", ack_rx, Duration::ZERO).await;
     assert!(matches!(outcome, SteerResult::Unknown { .. }));
@@ -1121,12 +1075,7 @@ async fn start_watchdog_settles_an_accepted_compact_steer_before_exit() {
         .insert("start".into(), PendingPrompt::Start(None));
     accept_compact_steer(&session).await;
     tokio::time::pause();
-    watch_start_ack(
-        session.shared.clone(),
-        session.client.clone(),
-        session.events.clone(),
-        "start".into(),
-    );
+    watch_session_start(&session);
     advance_start_watchdog().await;
     tokio::time::resume();
     let seen = drain(&mut events);
@@ -1141,13 +1090,7 @@ async fn changed_session_settles_an_accepted_compact_steer_before_exit() {
     let (session, _outbound, mut events) = test_session_with_events();
     let (in_tx, task) = start_pump(&session, session.events.clone());
     accept_compact_steer(&session).await;
-    let (barrier_tx, _barrier_rx) = oneshot::channel();
-    session
-        .shared
-        .lock()
-        .await
-        .barriers
-        .insert("barrier".into(), barrier_tx);
+    let _barrier_rx = register_barrier(&session, "barrier").await;
     in_tx
             .send(Inbound::Record(
                 json!({"type":"response","id":"barrier","success":true,"data":{"sessionFile":"/tmp/other"}}),
@@ -1311,12 +1254,7 @@ async fn steer_after_exited_declines_and_nothing_follows_exited() {
     let process = session.process.clone();
     let held = process.lock().await;
     tokio::time::pause();
-    watch_start_ack(
-        session.shared.clone(),
-        session.client.clone(),
-        session.events.clone(),
-        "start".into(),
-    );
+    watch_session_start(&session);
     advance_start_watchdog().await;
     assert!(matches!(events.try_recv(), Ok(EngineEvent::Exited { .. })));
     tokio::time::resume();
@@ -1344,12 +1282,7 @@ async fn buffered_records_after_a_kill_emit_nothing_after_exited() {
         .pending_prompts
         .insert("start".into(), PendingPrompt::Start(None));
     tokio::time::pause();
-    watch_start_ack(
-        session.shared.clone(),
-        session.client.clone(),
-        session.events.clone(),
-        "start".into(),
-    );
+    watch_session_start(&session);
     advance_start_watchdog().await;
     assert!(matches!(events.try_recv(), Ok(EngineEvent::Exited { .. })));
     tokio::time::resume();
@@ -1398,6 +1331,15 @@ async fn wait_for_echo_pi(session: &PiSession, outbound: &mut mpsc::UnboundedRec
     wait_for_fake_pi(outbound).await;
 }
 
+fn watch_session_start(session: &PiSession) {
+    watch_start_ack(
+        session.shared.clone(),
+        session.client.clone(),
+        session.events.clone(),
+        "start".into(),
+    );
+}
+
 async fn advance_start_watchdog() {
     // A clock paused after runtime startup can land between Tokio's millisecond ticks.
     // Advance past the rounded deadline explicitly since Windows pipe reads can block
@@ -1425,12 +1367,7 @@ async fn an_unanswered_start_waits_while_the_engine_is_at_work() {
     state.pending_prompts.insert("start".into(), start);
     drop(state);
     tokio::time::pause();
-    watch_start_ack(
-        session.shared.clone(),
-        session.client.clone(),
-        session.events.clone(),
-        "start".into(),
-    );
+    watch_session_start(&session);
     for (state, ends) in [
         (json!({"isStreaming":true}), false),
         (
@@ -1849,13 +1786,7 @@ async fn dropped_interrupt_clears_abort_pending_and_finishes_deferred_settlement
         in_tx
             .send(Inbound::Record(json!({"type": "agent_settled"})))
             .unwrap();
-        let (barrier_tx, barrier_rx) = oneshot::channel();
-        session
-            .shared
-            .lock()
-            .await
-            .barriers
-            .insert("abort-settle-sync".into(), barrier_tx);
+        let barrier_rx = register_barrier(&session, "abort-settle-sync").await;
         in_tx
             .send(Inbound::Record(json!({
                 "type": "response",
@@ -1948,13 +1879,7 @@ async fn unowned_wake_buffer_compacts_deltas_and_adopts_settled_output() {
     in_tx
         .send(Inbound::Record(json!({"type": "agent_settled"})))
         .unwrap();
-    let (barrier_tx, barrier_rx) = oneshot::channel();
-    session
-        .shared
-        .lock()
-        .await
-        .barriers
-        .insert("wake-sync".into(), barrier_tx);
+    let barrier_rx = register_barrier(&session, "wake-sync").await;
     in_tx
         .send(Inbound::Record(json!({
             "type": "response",

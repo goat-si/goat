@@ -7,16 +7,19 @@ use std::time::{Duration, SystemTime};
 
 use goat2_contracts::{
     MEDIA_GENERATED_VIDEO_MAX_BYTES, MediaKind, MediaModelCapability, MediaOperation,
-    MediaRouteKind,
 };
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 
 use crate::byos::grok_cli::GROK_CLI_PROVIDER;
-use crate::byos::grok_launch::{self, GrokCliLaunch};
+use crate::byos::grok_launch::{
+    GrokCliLaunch, GrokMediaKind, base_capability, classify_grok_media_error,
+    extract_error_from_result, extract_str_from_result, find_in_result_containers,
+    is_non_symlink_dir, is_safe_output_segment, media_output, rel_posix, visit_grok_stream_events,
+};
 use crate::byos::{
-    ByosCliRunner, contains_http_status_code, find_and_read_generated_video,
-    is_safe_single_segment, stage_named_image, stage_reference_images,
+    ByosCliRunner, find_and_read_generated_video, is_safe_single_segment, stage_named_image,
+    stage_reference_images,
 };
 use crate::capabilities::{MediaKindSpec, ModelProfile};
 use crate::download::{DownloadPolicy, download_media_url};
@@ -32,7 +35,6 @@ pub const GROK_CLI_VIDEO_MAX_KEYFRAMES: u8 = 4;
 pub const GROK_CLI_VIDEO_DEFAULT_DURATION: u32 = 6;
 
 const GROK_VIDEO_EXEC_TIMEOUT: Duration = Duration::from_secs(420);
-const GROK_VIDEO_DISALLOWED_TOOLS: &str = "Shell,Execute,Delete,Task";
 const GROK_VIDEO_ASPECT_RATIOS: &[&str] = &["16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3"];
 const GROK_VIDEO_RESOLUTIONS: &[&str] = &["480p", "720p", "1080p"];
 const GROK_VIDEO_DURATIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
@@ -68,41 +70,25 @@ pub static GROK_CLI_VIDEO_PROFILE: ModelProfile = ModelProfile {
 
 /// Wire capability record for the `grok` CLI BYOS video model.
 pub fn capability(configured: bool) -> MediaModelCapability {
-    MediaModelCapability {
-        output_formats: Vec::new(),
-        qualities: Vec::new(),
-        output_sizes: Vec::new(),
-        output_sizes_approximate: false,
-        provider: GROK_CLI_PROVIDER.to_owned(),
-        model_id: GROK_CLI_VIDEO_MODEL_ID.to_owned(),
-        display_name: GROK_CLI_VIDEO_DISPLAY_NAME.to_owned(),
-        kind: MediaKind::Video,
-        operations: vec![MediaOperation::GenerateVideo],
+    let mut cap = base_capability(
+        GROK_CLI_VIDEO_MODEL_ID,
+        GROK_CLI_VIDEO_DISPLAY_NAME,
+        MediaKind::Video,
+        vec![MediaOperation::GenerateVideo],
         configured,
-        route_kind: Some(MediaRouteKind::ByosCli),
-        route_detail: Some("grok CLI".to_owned()),
-        required_secret_name: None,
-        max_reference_images: GROK_CLI_VIDEO_MAX_REFS,
-        supports_transparent_background: false,
-        supports_mask: false,
-        supports_svg: false,
-        supports_first_frame: true,
-        supports_last_frame: true,
-        max_keyframes: GROK_CLI_VIDEO_MAX_KEYFRAMES,
-        supports_audio: false,
-        supports_video_edit: false,
-        supports_video_extend: false,
-        aspect_ratios: GROK_VIDEO_ASPECT_RATIOS
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect(),
-        resolutions: GROK_VIDEO_RESOLUTIONS
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect(),
-        durations_seconds: GROK_VIDEO_DURATIONS.to_vec(),
-        r2v_max_resolution: Some("720p".to_owned()),
-    }
+        GROK_CLI_VIDEO_MAX_REFS,
+        GROK_VIDEO_ASPECT_RATIOS,
+    );
+    cap.supports_first_frame = true;
+    cap.supports_last_frame = true;
+    cap.max_keyframes = GROK_CLI_VIDEO_MAX_KEYFRAMES;
+    cap.resolutions = GROK_VIDEO_RESOLUTIONS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    cap.durations_seconds = GROK_VIDEO_DURATIONS.to_vec();
+    cap.r2v_max_resolution = Some("720p".to_owned());
+    cap
 }
 
 /// Run sandboxed `GenerateVideo` with optional frames or references.
@@ -177,37 +163,9 @@ pub async fn run_video(
         &staged_refs,
     );
 
-    let resolved_model = grok_launch::resolve_model(runner, launch).await;
-    let mut args = vec!["--cwd".to_owned(), workdir.path().display().to_string()];
-    if let Some(model) = resolved_model {
-        args.push("-m".to_owned());
-        args.push(model);
-    }
-    args.extend([
-        "--sandbox".to_owned(),
-        "enabled".to_owned(),
-        "--permission-mode".to_owned(),
-        "acceptEdits".to_owned(),
-        "--disable-web-search".to_owned(),
-        "--no-subagents".to_owned(),
-        "--no-memory".to_owned(),
-        "--no-plan".to_owned(),
-        "--max-turns".to_owned(),
-        "4".to_owned(),
-        "--deny".to_owned(),
-        "Shell(*)".to_owned(),
-        "--disallowed-tools".to_owned(),
-        GROK_VIDEO_DISALLOWED_TOOLS.to_owned(),
-        "--output-format".to_owned(),
-        "stream-json".to_owned(),
-        "-p".to_owned(),
-        prompt,
-    ]);
-    let spec = launch.command(
-        args,
-        Some(workdir.path().to_path_buf()),
-        GROK_VIDEO_EXEC_TIMEOUT,
-    );
+    let spec = launch
+        .sandboxed_prompt_command(runner, workdir.path(), prompt, GROK_VIDEO_EXEC_TIMEOUT)
+        .await;
 
     let output = runner.run(spec).await?;
     let parsed = parse_grok_video_stream(&output.stdout);
@@ -226,30 +184,18 @@ pub async fn run_video(
     let sessions_dir = launch.sessions_dir();
 
     if let Some(reported_path) = parsed.saved_path.as_deref()
-        && let Some((bytes, mime)) = read_reported_video_under_root(workdir.path(), reported_path)
-            .or_else(|| {
-                sessions_dir
-                    .as_deref()
-                    .and_then(|root| read_reported_video_under_root(root, reported_path))
-            })
+        && let Some((bytes, mime)) = launch.read_reported_media(
+            workdir.path(),
+            reported_path,
+            MEDIA_GENERATED_VIDEO_MAX_BYTES,
+            sniff_video_mime,
+        )
     {
-        return Ok(ProviderMediaOutput {
-            bytes,
-            mime_hint: mime.to_owned(),
-            revised_prompt: None,
-            duration_ms,
-            has_audio: None,
-        });
+        return Ok(media_output(bytes, mime, duration_ms));
     }
 
     if let Some((bytes, mime)) = find_and_read_generated_video(workdir.path(), &[], started_at)? {
-        return Ok(ProviderMediaOutput {
-            bytes,
-            mime_hint: mime.to_owned(),
-            revised_prompt: None,
-            duration_ms,
-            has_audio: None,
-        });
+        return Ok(media_output(bytes, mime, duration_ms));
     }
 
     if let Some(sessions_root) = sessions_dir.as_deref()
@@ -259,13 +205,7 @@ pub async fn run_video(
             started_at,
         )?
     {
-        return Ok(ProviderMediaOutput {
-            bytes,
-            mime_hint: mime.to_owned(),
-            revised_prompt: None,
-            duration_ms,
-            has_audio: None,
-        });
+        return Ok(media_output(bytes, mime, duration_ms));
     }
 
     if let Some(video_url) = parsed.video_url.as_deref() {
@@ -281,13 +221,7 @@ pub async fn run_video(
                 "Grok CLI video URL did not return a valid MP4, WebM, or MOV video.".into(),
             )
         })?;
-        return Ok(ProviderMediaOutput {
-            bytes,
-            mime_hint: mime.to_owned(),
-            revised_prompt: None,
-            duration_ms,
-            has_audio: None,
-        });
+        return Ok(media_output(bytes, mime, duration_ms));
     }
 
     Err(classify_grok_video_error(
@@ -325,146 +259,77 @@ fn is_grok_video_tool_name(name: &str) -> bool {
 
 pub(crate) fn parse_grok_video_stream(stdout: &str) -> ParsedGrokVideoStream {
     let mut parsed = ParsedGrokVideoStream::default();
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('{') {
-            continue;
-        }
-        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        parsed.saw_json_events = true;
-        if parsed.session_id.is_none()
-            && let Some(sid) = val
-                .get("session_id")
-                .or_else(|| val.get("sessionId"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| is_safe_single_segment(s))
-        {
-            parsed.session_id = Some(sid.to_owned());
-        }
-        match val.get("type").and_then(Value::as_str) {
-            Some("error") => {
-                if let Some(msg) = val
-                    .get("error")
-                    .and_then(|e| {
-                        e.as_str()
-                            .or_else(|| e.get("message").and_then(Value::as_str))
-                    })
-                    .or_else(|| val.get("message").and_then(Value::as_str))
+    let (result_error, saw_json_events) = visit_grok_stream_events(
+        stdout,
+        |val| {
+            if parsed.session_id.is_none()
+                && let Some(sid) = val
+                    .get("session_id")
+                    .or_else(|| val.get("sessionId"))
+                    .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    parsed.result_error = Some(msg.to_owned());
-                }
-                continue;
-            }
-            Some("result") => {
-                if val.get("is_error").and_then(Value::as_bool) == Some(true)
-                    && let Some(msg) = val
-                        .get("result")
-                        .or_else(|| val.get("error"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                {
-                    parsed.result_error = Some(msg.to_owned());
-                }
-                continue;
-            }
-            Some("tool_call") => {}
-            _ => continue,
-        }
-        let Some(tc) = val.get("tool_call").and_then(Value::as_object) else {
-            continue;
-        };
-        let result_obj = if let Some(func) = tc.get("function").and_then(Value::as_object) {
-            let name = func.get("name").and_then(Value::as_str).unwrap_or_default();
-            if !is_grok_video_tool_name(name) {
-                continue;
-            }
-            func.get("result").and_then(Value::as_object)
-        } else if let Some(proto_call) = tc
-            .get("generateVideoToolCall")
-            .or_else(|| tc.get("generate_video_tool_call"))
-            .and_then(Value::as_object)
-        {
-            proto_call.get("result").and_then(Value::as_object)
-        } else {
-            continue;
-        };
-
-        if let Some(result) = result_obj {
-            if let Some(path) = extract_str_from_result(
-                result,
-                &[
-                    "path",
-                    "file_path",
-                    "filePath",
-                    "savedPath",
-                    "saved_path",
-                    "video_path",
-                    "videoPath",
-                    "absolutePath",
-                    "absolute_path",
-                ],
-            ) {
-                parsed.saved_path = Some(path);
-            }
-            if let Some(url) =
-                extract_str_from_result(result, &["video_url", "videoUrl", "url", "download_url"])
-                && (url.starts_with("https://") || url.starts_with("http://"))
+                    .filter(|s| is_safe_single_segment(s))
             {
-                parsed.video_url = Some(url);
+                parsed.session_id = Some(sid.to_owned());
             }
-            if let Some(dur) = extract_duration_ms_from_result(result) {
-                parsed.duration_ms = Some(dur);
+        },
+        |tc| {
+            let result_obj = if let Some(func) = tc.get("function").and_then(Value::as_object) {
+                let name = func.get("name").and_then(Value::as_str).unwrap_or_default();
+                if !is_grok_video_tool_name(name) {
+                    return;
+                }
+                func.get("result").and_then(Value::as_object)
+            } else if let Some(proto_call) = tc
+                .get("generateVideoToolCall")
+                .or_else(|| tc.get("generate_video_tool_call"))
+                .and_then(Value::as_object)
+            {
+                proto_call.get("result").and_then(Value::as_object)
+            } else {
+                return;
+            };
+
+            if let Some(result) = result_obj {
+                if let Some(path) = extract_str_from_result(
+                    result,
+                    &[
+                        "path",
+                        "file_path",
+                        "filePath",
+                        "savedPath",
+                        "saved_path",
+                        "video_path",
+                        "videoPath",
+                        "absolutePath",
+                        "absolute_path",
+                    ],
+                ) {
+                    parsed.saved_path = Some(path);
+                }
+                if let Some(url) = extract_str_from_result(
+                    result,
+                    &["video_url", "videoUrl", "url", "download_url"],
+                ) && (url.starts_with("https://") || url.starts_with("http://"))
+                {
+                    parsed.video_url = Some(url);
+                }
+                if let Some(dur) = extract_duration_ms_from_result(result) {
+                    parsed.duration_ms = Some(dur);
+                }
+                if let Some(err) = extract_error_from_result(result) {
+                    parsed.tool_error = Some(err);
+                }
             }
-            if let Some(err) = extract_error_from_result(result) {
-                parsed.tool_error = Some(err);
-            }
-        }
-    }
+        },
+    );
+    parsed.result_error = result_error;
+    parsed.saw_json_events = saw_json_events;
     parsed
 }
 
-fn extract_str_from_result(
-    result: &serde_json::Map<String, Value>,
-    keys: &[&str],
-) -> Option<String> {
-    for key in keys {
-        if let Some(s) = result.get(*key).and_then(Value::as_str).map(str::trim)
-            && !s.is_empty()
-        {
-            return Some(s.to_owned());
-        }
-    }
-    for container in ["success", "output", "result", "video"] {
-        if let Some(obj) = result.get(container).and_then(Value::as_object) {
-            for key in keys {
-                if let Some(s) = obj.get(*key).and_then(Value::as_str).map(str::trim)
-                    && !s.is_empty()
-                {
-                    return Some(s.to_owned());
-                }
-            }
-            if let Some(video_obj) = obj.get("video").and_then(Value::as_object) {
-                for key in keys {
-                    if let Some(s) = video_obj.get(*key).and_then(Value::as_str).map(str::trim)
-                        && !s.is_empty()
-                    {
-                        return Some(s.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
 fn extract_duration_ms_from_result(result: &serde_json::Map<String, Value>) -> Option<u32> {
-    let check_obj = |obj: &serde_json::Map<String, Value>| -> Option<u32> {
+    find_in_result_containers(result, |obj| {
         if let Some(ms) = obj
             .get("duration_ms")
             .or_else(|| obj.get("durationMs"))
@@ -485,115 +350,7 @@ fn extract_duration_ms_from_result(result: &serde_json::Map<String, Value>) -> O
             return Some((secs * 1000.0).round() as u32);
         }
         None
-    };
-    if let Some(v) = check_obj(result) {
-        return Some(v);
-    }
-    for container in ["success", "output", "result", "video"] {
-        if let Some(obj) = result.get(container).and_then(Value::as_object) {
-            if let Some(v) = check_obj(obj) {
-                return Some(v);
-            }
-            if let Some(video_obj) = obj.get("video").and_then(Value::as_object)
-                && let Some(v) = check_obj(video_obj)
-            {
-                return Some(v);
-            }
-        }
-    }
-    None
-}
-
-fn extract_error_from_result(result: &serde_json::Map<String, Value>) -> Option<String> {
-    let err = result.get("error")?;
-    if let Some(s) = err.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(s.to_owned());
-    }
-    if let Some(obj) = err.as_object()
-        && let Some(msg) = obj
-            .get("message")
-            .or_else(|| obj.get("error"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    {
-        return Some(msg.to_owned());
-    }
-    if let Some(arr) = err.as_array() {
-        let mut parts = Vec::new();
-        for item in arr {
-            if let Some(text) = item
-                .get("content")
-                .and_then(|c| c.get("text"))
-                .and_then(Value::as_str)
-                .or_else(|| item.get("text").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                parts.push(text.to_owned());
-            }
-        }
-        if !parts.is_empty() {
-            return Some(parts.join(" "));
-        }
-    }
-    None
-}
-
-fn is_safe_output_segment(seg: &str) -> bool {
-    !seg.is_empty()
-        && seg.len() <= 255
-        && seg != "."
-        && seg != ".."
-        && !seg.starts_with('.')
-        && !seg.contains('/')
-        && !seg.contains('\\')
-        && !seg.bytes().any(|b| b == 0 || b < 0x20)
-}
-
-fn is_non_symlink_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
-}
-
-fn read_reported_video_under_root(
-    root: &Path,
-    reported_path: &str,
-) -> Option<(Vec<u8>, &'static str)> {
-    if !is_non_symlink_dir(root) {
-        return None;
-    }
-    let candidate = Path::new(reported_path);
-    let rel = if candidate.is_absolute() {
-        let canon_root = std::fs::canonicalize(root).ok()?;
-        candidate
-            .strip_prefix(root)
-            .or_else(|_| candidate.strip_prefix(&canon_root))
-            .ok()?
-    } else {
-        candidate
-    };
-    let mut segments = Vec::new();
-    for comp in rel.components() {
-        match comp {
-            std::path::Component::Normal(seg) => {
-                let s = seg.to_str()?;
-                if !is_safe_output_segment(s) {
-                    return None;
-                }
-                segments.push(s.to_owned());
-            }
-            std::path::Component::CurDir => {}
-            _ => return None,
-        }
-    }
-    if segments.is_empty() {
-        return None;
-    }
-    let bytes =
-        read_confined_file_under_root(root, &segments, MEDIA_GENERATED_VIDEO_MAX_BYTES).ok()?;
-    let mime = sniff_video_mime(&bytes)?;
-    Some((bytes, mime))
+    })
 }
 
 fn find_and_read_video_under_sessions(
@@ -691,16 +448,6 @@ fn collect_newest_video_segments(
     }
 }
 
-fn rel_posix(workdir: &Path, path: &Path) -> Option<String> {
-    let rel = path.strip_prefix(workdir).ok()?;
-    let joined = rel
-        .components()
-        .filter_map(|c| c.as_os_str().to_str())
-        .collect::<Vec<_>>()
-        .join("/");
-    (!joined.is_empty()).then_some(joined)
-}
-
 pub(crate) fn build_grok_video_prompt(
     workdir: &Path,
     req: &ValidatedVideoRequest,
@@ -772,97 +519,14 @@ pub(crate) fn classify_grok_video_error(
     stdout: &str,
     parsed: &ParsedGrokVideoStream,
 ) -> MediaGenError {
-    // Raw JSON metadata and echoed prompts can mimic error codes.
-    let plain_stdout = if parsed.saw_json_events { "" } else { stdout };
-    let combined = format!(
-        "{}\n{}\n{}\n{}",
-        parsed.tool_error.as_deref().unwrap_or_default(),
-        parsed.result_error.as_deref().unwrap_or_default(),
+    classify_grok_media_error(
+        GrokMediaKind::Video,
         stderr,
-        plain_stdout
-    );
-    let lower = combined.to_ascii_lowercase();
-    if lower.contains("not logged in")
-        || lower.contains("unauthorized")
-        || lower.contains("login required")
-        || lower.contains("authentication")
-        || lower.contains("unauthenticated")
-    {
-        return MediaGenError::AuthMissing(
-            "Grok CLI is not signed in. Run `grok login` and try again.".into(),
-        );
-    }
-    if contains_http_status_code(&lower, "429")
-        || lower.contains("too many requests")
-        || lower.contains("out of usage")
-        || lower.contains("usage limit")
-        || lower.contains("increase your limit")
-        || lower.contains("quota")
-        || lower.contains("rate limit")
-        || lower.contains("rate_limit")
-        || lower.contains("resource_exhausted")
-    {
-        return MediaGenError::QuotaExceeded(
-            "Grok CLI quota or usage limit was exceeded. Check `grok usage`, try again later, or choose another provider."
-                .into(),
-        );
-    }
-    if lower.contains("content safety")
-        || lower.contains("content policy")
-        || lower.contains("safety")
-        || lower.contains("moderation")
-    {
-        return MediaGenError::SafetyBlocked(
-            "Grok CLI declined the video request under content policy.".into(),
-        );
-    }
-    if lower.contains("not available for this account")
-        || lower.contains("access required")
-        || lower.contains("disabled in private inference")
-        || lower.contains("this grok build cannot make them")
-    {
-        return MediaGenError::UnsupportedCapability(
-            "Grok CLI video generation is not enabled for this Grok account or build. Check your Grok subscription or choose another provider."
-                .into(),
-        );
-    }
-    if contains_http_status_code(&lower, "504") || lower.contains("timed out") {
-        return MediaGenError::Timeout(
-            "Grok CLI video generation timed out upstream. Check `grok usage` before retrying."
-                .into(),
-        );
-    }
-    if let Some(err) = parsed
-        .tool_error
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let safe = goat2_secret_redaction::redact_text(err);
-        let snippet: String = safe.chars().take(200).collect();
-        return MediaGenError::Provider(format!(
-            "Grok CLI upstream GenerateVideo tool returned an error ({snippet}). Check `grok usage` / subscription availability or try another provider."
-        ));
-    }
-    if let Some(err) = parsed
-        .result_error
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let safe = goat2_secret_redaction::redact_text(err);
-        let snippet: String = safe.chars().take(240).collect();
-        return MediaGenError::Provider(format!("Grok CLI video generation failed: {snippet}"));
-    }
-    let raw = if !stderr.trim().is_empty() {
-        stderr.trim()
-    } else if !plain_stdout.trim().is_empty() {
-        plain_stdout.trim()
-    } else {
-        "Grok CLI completed without producing a generated video file."
-    };
-    let snippet = grok_launch::extract_primary_error_snippet(raw, 200);
-    MediaGenError::Provider(format!("Grok CLI video generation failed: {snippet}"))
+        stdout,
+        parsed.tool_error.as_deref(),
+        parsed.result_error.as_deref(),
+        parsed.saw_json_events,
+    )
 }
 
 #[cfg(test)]

@@ -79,9 +79,10 @@ const { useBrowserLayoutZoomFactor } = await import("./useBrowserLayoutZoomFacto
 const { useRightPanelNewShortcut } = await import("../components/useRightPanelNewShortcut");
 const { useRightPanelStore } = await import("../rightPanelStore");
 const { V1Boundary } = await import("../V1Boundary");
+const { scopedThreadKey } = await import("@goat2/client/scoped-refs");
 const {
-  readThreadRecentHistory,
   resetBrowserHistoryForTests,
+  useBrowserHistoryStore,
 } = await import("../browserHistoryStore");
 const {
   applyPreviewDesktopState,
@@ -565,7 +566,8 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
       await Promise.resolve();
     });
 
-    expect(readThreadRecentHistory(ref).map((entry) => entry.url)).toContain(
+    const recent = useBrowserHistoryStore.getState().byThreadKey[scopedThreadKey(ref)] ?? [];
+    expect(recent.map((entry) => entry.url)).toContain(
       "https://docs.example.com/guide",
     );
   });

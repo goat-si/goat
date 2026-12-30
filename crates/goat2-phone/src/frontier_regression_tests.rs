@@ -143,6 +143,26 @@ fn secure_overlay_detected_field_triggers_sensitive_surface_refusal() {
 }
 
 #[cfg(unix)]
+fn probe_sidecar(probe: Value, observation: Value) -> Fake {
+    Fake::new(move |method, _| match method {
+        "status" => status(true),
+        "probe_foreground" => probe.clone(),
+        "observe" => observation.clone(),
+        "act" => acted(),
+        _ => json!({"ok":false, "error":{"code":"method_not_found"}}),
+    })
+}
+
+#[cfg(unix)]
+fn clear_observation() -> Value {
+    observed(json!({
+        "deviceId": DEVICE, "foregroundBundle": "si.goat.goat2.native", "locked": false,
+        "secureScreenDetected": false, "privacyCurtainActive": false, "surfaceAttested": true,
+        "elements": []
+    }))
+}
+
+#[cfg(unix)]
 fn acted() -> Value {
     json!({"ok":true, "result":{
         "verdict":"confirmed", "effect":"done", "snapshotId":null,
@@ -549,17 +569,7 @@ async fn unattested_false_probe_foreground_still_fails_closed_immediately_on_mal
     ];
 
     for (label, probe, expected_code) in cases {
-        let fake = Fake::new(move |method, _| match method {
-            "status" => status(true),
-            "probe_foreground" => json!({"ok":true, "result":probe}),
-            "observe" => observed(json!({
-                "deviceId": DEVICE, "foregroundBundle": "si.goat.goat2.native",
-                "locked":false, "secureScreenDetected":false, "privacyCurtainActive":false,
-                "surfaceAttested":true, "elements":[]
-            })),
-            "act" => acted(),
-            _ => json!({"ok":false, "error":{"code":"method_not_found"}}),
-        });
+        let fake = probe_sidecar(json!({"ok":true, "result":probe}), clear_observation());
         fake.adapter.guard_toggles().set_block_sensitive_apps(true);
         refused_with(&fake.press("volume_up").await, expected_code, label);
         assert_eq!(fake.count("observe"), 0, "{label}");
@@ -617,13 +627,7 @@ async fn unattested_false_probe_foreground_fails_closed_when_observe_fallback_is
     ];
 
     for (label, probe, detail, expected_code, reads) in cases {
-        let fake = Fake::new(move |method, _| match method {
-            "status" => status(true),
-            "probe_foreground" => json!({"ok":true, "result":probe}),
-            "observe" => observed(detail.clone()),
-            "act" => acted(),
-            _ => json!({"ok":false, "error":{"code":"method_not_found"}}),
-        });
+        let fake = probe_sidecar(json!({"ok":true, "result":probe}), observed(detail));
         refused_with(&fake.press("volume_up").await, expected_code, label);
         assert_eq!(fake.count("observe"), reads, "{label}");
         assert_eq!(fake.count("act"), 0, "{label}");
@@ -1013,19 +1017,12 @@ async fn transient_ax_unknown_and_probe_timeout_fall_back_to_observe_background_
     slow_server.abort();
 
     // 2. probe_foreground returning ax_timeout falls back to one bounded observe_background and succeeds.
-    let recovered = Fake::new(|method, _| match method {
-        "status" => status(true),
-        "probe_foreground" => json!({
+    let recovered = probe_sidecar(
+        json!({
             "ok": false, "error": { "code": "ax_timeout", "message": "FrontMostApp(4) timed out" }
         }),
-        "observe" => observed(json!({
-            "deviceId": DEVICE, "foregroundBundle":"si.goat.goat2.native", "locked":false,
-            "secureScreenDetected":false, "privacyCurtainActive":false, "surfaceAttested":true,
-            "elements":[]
-        })),
-        "act" => acted(),
-        _ => json!({"ok":false, "error":{"code":"method_not_found"}}),
-    });
+        clear_observation(),
+    );
     let receipt = recovered.press("volume_up").await;
     assert_eq!(receipt.verdict, CommandVerdict::Confirmed, "{receipt:?}");
     assert_eq!(
@@ -1089,13 +1086,7 @@ async fn transient_ax_unknown_and_probe_timeout_fall_back_to_observe_background_
             1usize,
         ),
     ] {
-        let fake = Fake::new(move |method, _| match method {
-            "status" => status(true),
-            "probe_foreground" => probe_resp.clone(),
-            "observe" => obs_resp.clone(),
-            "act" => acted(),
-            _ => json!({"ok":false, "error":{"code":"method_not_found"}}),
-        });
+        let fake = probe_sidecar(probe_resp, obs_resp);
         refused_with(&fake.press("volume_up").await, expected_code, label);
         assert_eq!(fake.count("observe"), expect_bg, "{label}");
         assert_eq!(fake.count("act"), 0, "{label}");

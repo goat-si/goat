@@ -13,11 +13,12 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use goat2_board::WakeConfirm;
 use goat2_contracts::{BoardId, PoolOwnerPhase, ThreadId};
 use goat2_host_core::mcp::remote_dispatch::{open_and_handshake_peer_rpc, rpc_round_trip};
+use goat2_host_kit::primitives::{now_ms, sha256_hex};
 use goat2_host_peer::board_wake::{BoardWakeOutbox, DeadReason, OutboxEntry};
 use goat2_host_peer::peer::PeerCapability;
 use goat2_host_peer::rpc::{
@@ -26,7 +27,6 @@ use goat2_host_peer::rpc::{
 };
 use goat2_host_ports::board::{BoardEffects, BoardStore as _, PostOutcome, TombstoneOutcome};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::api::WsHost as _;
 use crate::core::Host;
@@ -37,12 +37,6 @@ const TICK: Duration = Duration::from_secs(5);
 const SEND_WAIT: Duration = Duration::from_secs(20);
 /// How long a mention keeps trying to reach a member on another machine.
 const MENTION_TTL_MS: u64 = 24 * 60 * 60 * 1000;
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
-}
 
 /// Sends one board frame to the Pen member `node` within `wait`. A peer that does not advertise
 /// `board/1` is sent nothing ([BoardPeerError::UnsupportedPeer]).
@@ -154,8 +148,7 @@ fn hub_authority(host: &Host) -> (bool, Option<BoardWakeAuthority>) {
     let owner = host.host_status().and_then(|s| s.pool_owner);
     match owner {
         Some(o) if o.phase == PoolOwnerPhase::Ready && Some(&o.node_id) == me.as_ref() => {
-            let digest = Sha256::digest(o.cluster_id.as_bytes());
-            let scope = format!("hub:{}", &format!("{digest:x}")[..32]);
+            let scope = format!("hub:{}", &sha256_hex(o.cluster_id.as_bytes())[..32]);
             let generation = o.generation;
             (true, Some(BoardWakeAuthority { scope, generation }))
         }

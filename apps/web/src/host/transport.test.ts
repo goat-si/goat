@@ -59,6 +59,9 @@ async function drainEventLoop(): Promise<void> {
   for (let i = 0; i < 10; i++) await new Promise((resolve) => realSetTimeout(resolve, 0));
 }
 
+/** The ticket and token each socket was dialed with. */
+const credentials = () => FakeSocket.instances.map(({ url }) => ["ticket", "token"].map((key) => new URL(url).searchParams.get(key)));
+
 function useTimedSocket() {
   vi.useFakeTimers();
   vi.stubGlobal("WebSocket", FakeSocket);
@@ -99,6 +102,7 @@ async function failedTicket(status: number, error: string) {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   FakeSocket.instances = [];
 });
@@ -130,11 +134,7 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
     expect(init.method).toBe("POST");
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer secret-ui-token");
 
-    expect(FakeSocket.instances).toHaveLength(1);
-    const wsUrl = new URL(FakeSocket.instances[0]!.url);
-    expect(wsUrl.searchParams.get("ticket")).toBe("ticket-abc-123");
-    expect(wsUrl.searchParams.get("token")).toBeNull();
-
+    expect(credentials()).toEqual([["ticket-abc-123", null]]);
     FakeSocket.instances[0]!.open();
     expect(transport.state).toBe("open");
     transport.close();
@@ -147,8 +147,7 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
     await until(() => FakeSocket.instances.length > 0, "the ticket socket");
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe("https://127.0.0.1:8443/auth/ws-ticket");
-    expect(FakeSocket.instances).toHaveLength(1);
-    expect(new URL(FakeSocket.instances[0]!.url).searchParams.get("ticket")).toBe("wss-ticket-1");
+    expect(credentials()).toEqual([["wss-ticket-1", null]]);
     transport.close();
   });
 
@@ -160,10 +159,7 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
       const transport = ticketTransport(fetchMock, "legacy-token");
       await until(() => FakeSocket.instances.length > 0, "the fallback socket");
 
-      expect(FakeSocket.instances).toHaveLength(1);
-      const wsUrl = new URL(FakeSocket.instances[0]!.url);
-      expect(wsUrl.searchParams.get("token")).toBe("legacy-token");
-      expect(wsUrl.searchParams.get("ticket")).toBeNull();
+      expect(credentials()).toEqual([[null, "legacy-token"]]);
       transport.close();
     },
   );
@@ -182,39 +178,27 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
     expect(FakeSocket.instances).toHaveLength(0);
     expect(transport.state).toBe("closed");
 
-    // Advance past initial 500ms backoff -> retries ticket fetch and opens WS with ?ticket=.
     await vi.advanceTimersByTimeAsync(500);
     await until(() => FakeSocket.instances.length > 0, "the retried ticket socket");
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(FakeSocket.instances).toHaveLength(1);
-    const wsUrl = new URL(FakeSocket.instances[0]!.url);
-    expect(wsUrl.searchParams.get("ticket")).toBe("recovered-ticket");
-    expect(wsUrl.searchParams.get("token")).toBeNull();
+    expect(credentials()).toEqual([["recovered-ticket", null]]);
     expect(states).toContain("closed");
     transport.close();
   });
 
-  // P1-01.5 (GOAT 1 #3472/#3473): the host refusing this device is told apart from a passing failure (v1 blocks the
-  // connection for authentication or permission and the client hides what it cached, useKeptPerComputer.ts:133-134).
   it.each([
-    [401, "authentication"],
-    [403, "permission"],
-  ] as const)("tells its listeners the host refused this device when the ticket answers %i", async (status, reason) => {
+    [401, ["authentication"]], [403, ["permission"]], [429, []], [500, []], [503, []],
+  ])("tells its listeners whether a ticket's %i refuses this device: %j", async (status, reasons) => {
     const { transport, refusals } = await failedTicket(status, "no");
-    expect(refusals).toEqual([reason]);
+    expect(refusals).toEqual(reasons);
     expect(FakeSocket.instances).toHaveLength(0);
-    transport.close();
-  });
-
-  it.each([429, 500, 503])("a %i from the ticket is no refusal (guard)", async (status) => {
-    const { transport, refusals } = await failedTicket(status, "busy");
-    expect(refusals).toEqual([]);
     transport.close();
   });
 
   it("never leaks ?token= on network failure and schedules backoff reconnect", async () => {
     useTimedSocket();
+    vi.spyOn(Math, "random").mockReturnValue(1);
     const fetchMock = vi
       .fn()
       .mockRejectedValueOnce(new TypeError("Failed to fetch"))
@@ -226,7 +210,6 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
     expect(FakeSocket.instances).toHaveLength(0);
     expect(transport.state).toBe("closed");
 
-    // First retry after 500ms fails too -> next retry waits 1000ms.
     await vi.advanceTimersByTimeAsync(500);
     await until(() => fetchMock.mock.calls.length === 2 && transport.state === "closed", "the second failed fetch");
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -239,10 +222,7 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
     await vi.advanceTimersByTimeAsync(500);
     await until(() => FakeSocket.instances.length > 0, "the recovered ticket socket");
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(FakeSocket.instances).toHaveLength(1);
-    expect(new URL(FakeSocket.instances[0]!.url).searchParams.get("ticket")).toBe(
-      "after-net-recovery",
-    );
+    expect(credentials()).toEqual([["after-net-recovery", null]]);
     transport.close();
   });
 
@@ -259,26 +239,54 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
     expect(FakeSocket.instances).toHaveLength(0);
   });
 
+  it.each(["headers", "body"])("retries after 15 s without the ticket's %s, and close() still cancels the wait", async (stalled) => {
+    useTimedSocket();
+    const signals: AbortSignal[] = [];
+    const transport = ticketTransport((_url, init) => {
+      const signal = init!.signal!;
+      signals.push(signal);
+      const never = new Promise<never>((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+      return stalled === "headers" ? never : Promise.resolve({ ok: true, status: 200, json: () => never });
+    });
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(transport.state).toBe("connecting");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transport.state).toBe("closed");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(transport.state).toBe("connecting");
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+    transport.close();
+    expect(signals[1]!.aborted).toBe(true);
+  });
+
+  it.each([[0, 250], [1, 500]])("waits half to all of a backoff step (random %d: %d ms)", (random, wait) => {
+    useTimedSocket();
+    vi.spyOn(Math, "random").mockReturnValue(random);
+    const transport = new WebSocketTransport(localUrl, "");
+    FakeSocket.instances[0]!.close();
+    vi.advanceTimersByTime(wait - 1);
+    expect(FakeSocket.instances).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(FakeSocket.instances).toHaveLength(2);
+    transport.close();
+  });
+
   it("aborts superseded ticket fetch on wake() and opens only the latest ticket's WebSocket", async () => {
     const { transport, signals, resolvers, fetchMock } = pendingTickets();
 
-    // Wake while first fetch is still pending supersedes it.
     transport.wake("application-active-long");
     expect(signals[0]?.aborted).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(signals[1]?.aborted).toBe(false);
 
-    // Resolving the first (superseded) fetch does nothing.
     resolvers[0]!(jsonResponse(200, { ticket: "old-ticket" }));
     await drainEventLoop();
     expect(FakeSocket.instances).toHaveLength(0);
 
-    // Resolving the second (current) fetch opens the WebSocket with the new ticket.
     resolvers[1]!(jsonResponse(200, { ticket: "fresh-ticket" }));
     await until(() => FakeSocket.instances.length > 0, "the fresh ticket socket");
     await drainEventLoop();
-    expect(FakeSocket.instances).toHaveLength(1);
-    expect(new URL(FakeSocket.instances[0]!.url).searchParams.get("ticket")).toBe("fresh-ticket");
+    expect(credentials()).toEqual([["fresh-ticket", null]]);
     transport.close();
   });
 });
@@ -306,7 +314,6 @@ describe("WebSocketTransport endpoint handover without reload (P4-A)", () => {
     FakeSocket.instances[0]!.open();
     expect(transport.state).toBe("open");
 
-    // Same endpoint again: nothing happens.
     push!({ wsUrl: localUrl, token: "", status: "ready" });
     expect(FakeSocket.instances).toHaveLength(1);
 
@@ -442,14 +449,8 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
     const jsonText = JSON.stringify({ type: "ping", at: "2026-12-12T10:00:00Z" });
     const payload = new TextEncoder().encode(jsonText);
     const buf = new Uint8Array(CLIENT_WS_ZSTD_HEADER_LEN + payload.length);
-    buf[0] = CLIENT_WS_ZSTD_MAGIC_0;
-    buf[1] = CLIENT_WS_ZSTD_MAGIC_1;
-    buf[2] = CLIENT_WS_ZSTD_TAG_IDENTITY;
-    buf[3] = 0;
-    buf[4] = (payload.length >>> 24) & 0xff;
-    buf[5] = (payload.length >>> 16) & 0xff;
-    buf[6] = (payload.length >>> 8) & 0xff;
-    buf[7] = payload.length & 0xff;
+    buf.set([CLIENT_WS_ZSTD_MAGIC_0, CLIENT_WS_ZSTD_MAGIC_1, CLIENT_WS_ZSTD_TAG_IDENTITY, 0]);
+    new DataView(buf.buffer).setUint32(4, payload.length);
     buf.set(payload, CLIENT_WS_ZSTD_HEADER_LEN);
     socket.emitMessage(buf.buffer);
 
@@ -470,32 +471,16 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
   });
 
   it("negotiates terminal_ws.binary/1 standalone when zstd is unavailable and decodes T1 split UTF-8 frames zero-copy", async () => {
-    const buildT1 = (
-      subId: string,
-      terminalId: string,
-      epoch: number,
-      position: number,
-      payload: Uint8Array,
-      flags = 0,
-    ): ArrayBuffer => {
-      const enc = new TextEncoder();
-      const subBytes = enc.encode(subId);
-      const termBytes = enc.encode(terminalId);
-      const buf = new Uint8Array(28 + subBytes.byteLength + termBytes.byteLength + payload.byteLength);
-      const view = new DataView(buf.buffer);
-      buf[0] = 0x54; // 'T'
-      buf[1] = 0x31; // '1'
-      buf[2] = 0x01;
-      buf[3] = flags;
-      view.setBigUint64(4, BigInt(epoch), false);
-      view.setBigUint64(12, BigInt(position), false);
-      view.setUint16(20, subBytes.byteLength, false);
-      view.setUint16(22, termBytes.byteLength, false);
-      view.setUint32(24, payload.byteLength, false);
-      buf.set(subBytes, 28);
-      buf.set(termBytes, 28 + subBytes.byteLength);
-      buf.set(payload, 28 + subBytes.byteLength + termBytes.byteLength);
-      return buf.buffer;
+    const buildT1 = (position: number, payload: Uint8Array, flags = 0): ArrayBuffer => {
+      const [sub, term] = ["sub-1", "term-1"].map((id) => new TextEncoder().encode(id)) as [Uint8Array, Uint8Array];
+      const header = new DataView(new ArrayBuffer(28));
+      header.setUint32(0, 0x54310100 | flags); // "T1", version 1
+      header.setBigUint64(4, 7n);
+      header.setBigUint64(12, BigInt(position));
+      header.setUint16(20, sub.byteLength);
+      header.setUint16(22, term.byteLength);
+      header.setUint32(24, payload.byteLength);
+      return Uint8Array.from([header.buffer, sub, term, payload].flatMap((part) => [...new Uint8Array(part)])).buffer;
     };
 
     const { transport, socket, sent } = recordingTransport();
@@ -512,9 +497,9 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
     const part2 = full.subarray(2, 8); // rest of '한' + '글' + first 2 bytes of '🚀'
     const part3 = full.subarray(8); // final 2 bytes of '🚀'
 
-    socket.emitMessage(buildT1("sub-1", "term-1", 7, part1.byteLength, part1, 0x02));
-    socket.emitMessage(buildT1("sub-1", "term-1", 7, part1.byteLength + part2.byteLength, part2));
-    socket.emitMessage(buildT1("sub-1", "term-1", 7, full.byteLength, part3));
+    socket.emitMessage(buildT1(part1.byteLength, part1, 0x02));
+    socket.emitMessage(buildT1(part1.byteLength + part2.byteLength, part2));
+    socket.emitMessage(buildT1(full.byteLength, part3));
 
     expect(frames).toHaveLength(3);
     expect(frames[0]).toMatchObject({ type: "terminal_output", data: "", reset: true });
@@ -536,9 +521,7 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
 
     // T1 frame arriving before transport_negotiated grant must fail closed.
     const unnegotiated = new Uint8Array(28);
-    unnegotiated[0] = 0x54;
-    unnegotiated[1] = 0x31;
-    unnegotiated[2] = 0x01;
+    unnegotiated.set([0x54, 0x31, 0x01]);
     socket.emitMessage(unnegotiated.buffer);
     expect(closes).toEqual([{ code: 4007, reason: "terminal_ws_binary_unnegotiated" }]);
     transport.close();
@@ -560,16 +543,10 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
   });
 
   it("skips client_ws.zstd/1 and lazy codec load on loopback URLs while keeping zstd on remote links", async () => {
-    expect(isLoopbackWsUrl("ws://127.0.0.1:4123/ws")).toBe(true);
-    expect(isLoopbackWsUrl("ws://127.0.0.2:4123/ws")).toBe(true);
-    expect(isLoopbackWsUrl("ws://localhost:4123/ws")).toBe(true);
-    expect(isLoopbackWsUrl("ws://app.localhost:4123/ws")).toBe(true);
-    expect(isLoopbackWsUrl("ws://[::1]:4123/ws")).toBe(true);
-    expect(isLoopbackWsUrl("wss://studio.tailnet.ts.net:4123/ws")).toBe(false);
-    expect(isLoopbackWsUrl("ws://100.64.0.10:4123/ws")).toBe(false);
-    expect(isLoopbackWsUrl("wss://relay.trygoat.ai/ws")).toBe(false);
-    expect(isLoopbackWsUrl("ws://192.168.1.50:4123/ws")).toBe(false);
-    expect(isLoopbackWsUrl(null)).toBe(false);
+    const loopback = ["127.0.0.1", "127.0.0.2", "localhost", "app.localhost", "[::1]"].map((host) => "ws://" + host + ":4123/ws");
+    const remote = [remoteUrl, "ws://100.64.0.10:4123/ws", "wss://relay.trygoat.ai/ws", "ws://192.168.1.50:4123/ws", null];
+    expect(loopback.filter((url) => !isLoopbackWsUrl(url))).toEqual([]);
+    expect(remote.filter(isLoopbackWsUrl)).toEqual([]);
 
     const { createClientWsZstdCodec } = await import("@goat2/client/client-ws-zstd");
     const codec = createClientWsZstdCodec();
@@ -596,11 +573,10 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
     await until(() => inner.state === "closed", "initial failed fetch");
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // Without waiting 500ms for the backoff timer, reconnectNow() retries immediately.
     wrapped.reconnectNow();
     await until(() => FakeSocket.instances.length === 1, "immediate reconnect socket");
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(new URL(FakeSocket.instances[0]!.url).searchParams.get("ticket")).toBe("manual-now");
+    expect(credentials()).toEqual([["manual-now", null]]);
     wrapped.close();
   });
 });

@@ -5,15 +5,31 @@ use goat2_contracts::ProjectCloneInput;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+fn pinned_destination(root: &Path) -> (PathBuf, PinnedFolder) {
+    let destination = root.join("dest");
+    std::fs::create_dir(&destination).unwrap();
+    let (folder, _) = PinnedFolder::open(&destination).unwrap();
+    (destination, folder)
+}
+
+fn fake_git_options(git: PathBuf) -> CloneOptions {
+    // No deadline: the fake exits by itself.
+    CloneOptions {
+        timeout: None,
+        stall_timeout: None,
+        git: Some(git),
+        on_progress: None,
+        stall_arm: None,
+    }
+}
+
 /// git starts in the pinned folder even after its path was renamed and replaced, with the clone environment, its
 /// own process group, /dev/null on stdin and stdout, and its stderr read back as the failure text (posix_spawn
 /// with an fchdir action).
 #[tokio::test]
 async fn git_starts_in_the_pinned_folder_after_a_rename() {
     let dir = tempfile::tempdir().unwrap();
-    let destination = dir.path().join("dest");
-    std::fs::create_dir(&destination).unwrap();
-    let (folder, _) = PinnedFolder::open(&destination).unwrap();
+    let (destination, folder) = pinned_destination(dir.path());
     std::fs::rename(&destination, dir.path().join("moved")).unwrap();
     std::fs::create_dir(&destination).unwrap();
     let git = dir.path().join("fake-git");
@@ -23,14 +39,7 @@ async fn git_starts_in_the_pinned_folder_after_a_rename() {
         echo 'fatal: stub failure' >&2\nexit 1\n";
     std::fs::write(&git, script).unwrap();
     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // No deadline: the fake exits by itself (AGENTS.md rule for fake children and deadlines).
-    let options = CloneOptions {
-        timeout: None,
-        stall_timeout: None,
-        git: Some(git),
-        on_progress: None,
-        stall_arm: None,
-    };
+    let options = fake_git_options(git);
     let claim = std::sync::Arc::new(Claim(u64::MAX));
     let mut process = GitProcess { child: None, claim };
     let failed = run_clone(
@@ -69,9 +78,7 @@ async fn git_starts_in_the_pinned_folder_after_a_rename() {
 #[tokio::test]
 async fn spawn_git_sets_non_interactive_askpass_and_gcm_env() {
     let dir = tempfile::tempdir().unwrap();
-    let destination = dir.path().join("dest");
-    std::fs::create_dir(&destination).unwrap();
-    let (folder, _) = PinnedFolder::open(&destination).unwrap();
+    let (destination, folder) = pinned_destination(dir.path());
     let git = dir.path().join("fake-git");
     let script = "#!/bin/sh\n\
         printf 'GCM=%s\\nGIT_ASKPASS=%s:%s\\nSSH_ASKPASS=%s:%s\\nSSH_ASKPASS_REQUIRE=%s\\nGIT_TERMINAL_PROMPT=%s\\n' \
@@ -83,13 +90,7 @@ async fn spawn_git_sets_non_interactive_askpass_and_gcm_env() {
         exit 0\n";
     std::fs::write(&git, script).unwrap();
     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let options = CloneOptions {
-        timeout: None,
-        stall_timeout: None,
-        git: Some(git),
-        on_progress: None,
-        stall_arm: None,
-    };
+    let options = fake_git_options(git);
     let claim = std::sync::Arc::new(Claim(u64::MAX - 10));
     let mut process = GitProcess { child: None, claim };
     run_clone(
@@ -317,9 +318,7 @@ async fn an_unrunnable_git_on_path_gives_way_to_the_next() {
     let (first, second) = (dir.path().join("first"), dir.path().join("second"));
     std::fs::create_dir(&first).unwrap();
     std::fs::create_dir(&second).unwrap();
-    let destination = dir.path().join("dest");
-    std::fs::create_dir(&destination).unwrap();
-    let (folder, _) = PinnedFolder::open(&destination).unwrap();
+    let (destination, folder) = pinned_destination(dir.path());
     for (bin, body) in [
         (&first, "\u{1}\u{2} not a program\n"),
         (&second, "#!/bin/sh\n: > ran\n"),
@@ -375,9 +374,7 @@ async fn fork_fchdir_fallback_runs_in_pinned_folder_passes_env_captures_stderr_a
     use std::os::fd::AsRawFd as _;
 
     let dir = tempfile::tempdir().unwrap();
-    let destination = dir.path().join("dest");
-    std::fs::create_dir(&destination).unwrap();
-    let (folder, _) = PinnedFolder::open(&destination).unwrap();
+    let (destination, folder) = pinned_destination(dir.path());
     std::fs::rename(&destination, dir.path().join("moved")).unwrap();
     std::fs::create_dir(&destination).unwrap();
 
@@ -488,9 +485,7 @@ async fn fork_fchdir_fallback_runs_in_pinned_folder_passes_env_captures_stderr_a
 #[test]
 fn spawn_git_waits_for_the_spawn_lock() {
     let dir = tempfile::tempdir().unwrap();
-    let destination = dir.path().join("dest");
-    std::fs::create_dir(&destination).unwrap();
-    let (folder, _) = PinnedFolder::open(&destination).unwrap();
+    let (_, folder) = pinned_destination(dir.path());
     let git = dir.path().join("fake-git");
     std::fs::write(&git, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -554,9 +549,7 @@ fn spawn_git_waits_for_the_spawn_lock() {
 #[tokio::test]
 async fn git_inherits_only_stdio_descriptors_on_macos() {
     let dir = tempfile::tempdir().unwrap();
-    let destination = dir.path().join("dest");
-    std::fs::create_dir(&destination).unwrap();
-    let (folder, _) = PinnedFolder::open(&destination).unwrap();
+    let (destination, folder) = pinned_destination(dir.path());
     let mut fds = [-1 as libc::c_int; 2];
     // SAFETY: `fds` is a valid 2-element array; plain pipe() leaves both ends inheritable on purpose.
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
@@ -573,13 +566,7 @@ async fn git_inherits_only_stdio_descriptors_on_macos() {
     );
     std::fs::write(&git, script).unwrap();
     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let options = CloneOptions {
-        timeout: None,
-        stall_timeout: None,
-        git: Some(git),
-        on_progress: None,
-        stall_arm: None,
-    };
+    let options = fake_git_options(git);
     let claim = std::sync::Arc::new(Claim(u64::MAX - 20));
     let mut process = GitProcess { child: None, claim };
     let _ = run_clone(

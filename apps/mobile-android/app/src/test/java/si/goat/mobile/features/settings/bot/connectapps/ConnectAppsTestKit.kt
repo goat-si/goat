@@ -34,13 +34,13 @@ import kotlinx.coroutines.test.runCurrent
 import org.json.JSONArray
 import org.json.JSONObject
 import org.robolectric.Robolectric
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import si.goat.mobile.testsupport.LinkedSecretStore
+import si.goat.mobile.testsupport.foregroundApplication
 import si.goat.mobile.FakeNativeClientBridge
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -93,8 +93,8 @@ internal class LiveComputer(private val envIds: List<Pair<String, String>>, priv
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun attach(scope: TestScope) {
-        val context = RuntimeEnvironment.getApplication()
-        val store = MemorySecrets()
+        val context = foregroundApplication()
+        val store = LinkedSecretStore()
         val hosts = JSONArray()
         envIds.forEach { (id, label) ->
             hosts.put(
@@ -131,17 +131,6 @@ internal class LiveComputer(private val envIds: List<Pair<String, String>>, priv
                 .put("scopes", JSONArray(listOf("orchestration:read", "orchestration:operate", "settings:write"))).toString(),
         )
         scope.runCurrent()
-    }
-
-    private class MemorySecrets : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
     }
 }
 

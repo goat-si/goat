@@ -6,12 +6,13 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use goat2_host_kit::anchored;
+use goat2_host_kit::primitives::hex_encode;
 use sha2::{Digest, Sha256};
 
 use super::removal::{FileIdentity, rotated_log_token};
 use super::{
     CONSENT_TICKETS_FILENAME, StorageConsentGuard, StorageItemKind, StorageItemState,
-    StorageUsageItem, StorageUsageReport, hex_encode,
+    StorageUsageItem, StorageUsageReport,
 };
 
 const MAX_WALK_DEPTH: usize = 32;

@@ -7,6 +7,7 @@
 //! checked in the thread's actor in the same step as the effect.
 
 use super::*;
+use crate::mcp::refusal;
 use goat2_host_peer::peer::{MESH_CAP_REMOTE_PROJECTS, MESH_CAP_REMOTE_QUEUE};
 use goat2_host_ports::remote_symmetry::{
     RemoteQueueCall, RemoteRepoMapTarget, remote_command_key, remote_project_summary,
@@ -180,19 +181,15 @@ pub async fn recheck_caller(
 ) -> Result<(), SurfaceResult> {
     verify_caller_active(host, caller).await?;
     if &remote_send_ceiling(host, caller)? != mode {
-        return Err(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return Err(refusal::precondition(
             "caller_changed",
             "This thread's runtime mode changed during the call; nothing was sent.",
-            false,
         ));
     }
     if host.is_caller_in_plan_mode(caller) {
-        return Err(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return Err(refusal::precondition(
             "caller_changed",
             "This thread switched to Plan mode during the call; nothing was sent.",
-            false,
         ));
     }
     Ok(())
@@ -215,9 +212,11 @@ pub async fn handle_remote_queue(
     let call = match RemoteQueueCall::decode(&path, args) {
         Ok(call) if call.is_write() == caller_runtime_mode.is_some() => call,
         Ok(_) => {
-            return invalid_params("a queue read and a queue write travel as their own operations");
+            return refusal::invalid_params(
+                "a queue read and a queue write travel as their own operations",
+            );
         }
-        Err(message) => return invalid_params(message),
+        Err(message) => return refusal::invalid_params(message),
     };
     let thread = call.thread_id().clone();
     let Some(mode) = caller_runtime_mode else {
@@ -234,11 +233,9 @@ pub async fn handle_remote_queue(
             RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_)
         )
     {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return refusal::denied(
             "not_allowed",
             "Promoting a queued run to steer is not allowed in approval-required runtime mode.",
-            false,
         );
     }
     let (card, ceiling, _) =
@@ -302,11 +299,9 @@ pub async fn handle_remote_projects(
         return e;
     }
     if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return refusal::denied(
             "not_authorized",
             "Peer caller is not authorized to read this machine's projects",
-            false,
         );
     }
     let projects = match host.forge_state().projects() {
@@ -324,8 +319,12 @@ pub async fn handle_remote_projects(
         "project.list" => {
             let input = match serde_json::from_value::<crate::api::ProjectListArgs>(args) {
                 Ok(args) if args.input.host.is_none() => args.input,
-                Ok(_) => return invalid_params("a peer's project read cannot target another host"),
-                Err(e) => return invalid_params(e.to_string()),
+                Ok(_) => {
+                    return refusal::invalid_params(
+                        "a peer's project read cannot target another host",
+                    );
+                }
+                Err(e) => return refusal::invalid_params(e.to_string()),
             };
             let all = projects.list(false);
             let start = usize::try_from(input.cursor.unwrap_or(0)).unwrap_or(usize::MAX);
@@ -348,18 +347,17 @@ pub async fn handle_remote_projects(
         "project.read" => {
             let input = match serde_json::from_value::<goat2_contracts::ProjectReadInput>(args) {
                 Ok(input) if input.host.is_none() => input,
-                Ok(_) => return invalid_params("a peer's project read cannot target another host"),
-                Err(e) => return invalid_params(e.to_string()),
+                Ok(_) => {
+                    return refusal::invalid_params(
+                        "a peer's project read cannot target another host",
+                    );
+                }
+                Err(e) => return refusal::invalid_params(e.to_string()),
             };
             match projects.get(&input.project_id, false) {
                 Some(project) => json!({ "project": remote_project_summary(&project) }),
                 None => {
-                    return SurfaceResult::err(
-                        ErrorCode::NotFound,
-                        "not_found",
-                        "Project not found",
-                        false,
-                    );
+                    return refusal::not_found("not_found", "Project not found");
                 }
             }
         }
@@ -376,17 +374,14 @@ pub async fn handle_remote_projects(
             let input = match serde_json::from_value::<RemoteSecretsCheck>(args) {
                 Ok(i) if i.host.is_none() => i,
                 Ok(_) => {
-                    return invalid_params("a peer's secrets check cannot target another host");
+                    return refusal::invalid_params(
+                        "a peer's secrets check cannot target another host",
+                    );
                 }
-                Err(e) => return invalid_params(e.to_string()),
+                Err(e) => return refusal::invalid_params(e.to_string()),
             };
             let Some(project) = projects.get(&input.project_id, false) else {
-                return SurfaceResult::err(
-                    ErrorCode::NotFound,
-                    "not_found",
-                    "Project not found",
-                    false,
-                );
+                return refusal::not_found("not_found", "Project not found");
             };
             let reader =
                 goat2_host_secrets::HostReferenceReader::from_data_dir(&host.options().data_dir);
@@ -400,15 +395,11 @@ pub async fn handle_remote_projects(
                 Ok(checks) => {
                     json!({ "projectId": input.project_id, "memberId": input.member_id, "checks": checks })
                 }
-                Err(e) => return invalid_params(e.to_string()),
+                Err(e) => return refusal::invalid_params(e.to_string()),
             }
         }
-        other => return invalid_params(format!("{other} is not a remote project path")),
+        other => return refusal::invalid_params(format!("{other} is not a remote project path")),
     };
     crate::control::redact_host_value(host, &mut value);
     SurfaceResult::ok(value)
-}
-
-fn invalid_params(message: impl Into<String>) -> SurfaceResult {
-    SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false)
 }

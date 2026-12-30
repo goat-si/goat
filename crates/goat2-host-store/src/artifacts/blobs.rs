@@ -49,12 +49,7 @@ pub(super) fn final_path(root: &Path, sha: &str) -> PathBuf {
 }
 
 /// Whether `value` is 64 lowercase hex digits.
-pub(super) fn is_sha256_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
+pub(super) use goat2_host_kit::primitives::is_sha256_lower_hex as is_sha256_hex;
 
 /// The hash a final blob file name stands for, when the name is one the store writes.
 pub(super) fn sha_of_file_name(name: &str) -> Option<&str> {

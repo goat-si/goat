@@ -712,15 +712,29 @@ fn derive_project_key_disambiguates_colliding_cwd_basenames() {
             dir.path().join(OsStr::from_bytes(b"target-\x80")),
             dir.path().join(OsStr::from_bytes(b"target-\x81")),
         );
-        fs::create_dir_all(&nu_a).unwrap();
-        fs::create_dir_all(&nu_b).unwrap();
-        let (la, lb) = (
-            dir.path().join("utf8-link-a"),
-            dir.path().join("utf8-link-b"),
-        );
-        std::os::unix::fs::symlink(&nu_a, &la).unwrap();
-        std::os::unix::fs::symlink(&nu_b, &lb).unwrap();
-        assert_ne!(key(la.to_str().unwrap()), key(lb.to_str().unwrap()));
+        match fs::create_dir(&nu_a) {
+            // APFS rejects non-UTF-8 filenames with EILSEQ before a symlink can target them.
+            #[cfg(target_os = "macos")]
+            Err(e) if e.raw_os_error() == Some(92) => {
+                assert_ne!(
+                    lossless_canonical_path_bytes(&nu_a),
+                    lossless_canonical_path_bytes(&nu_b)
+                );
+            }
+            Err(e) => panic!("create non-UTF-8 directory: {e}"),
+            Ok(()) => {
+                fs::create_dir(&nu_b).unwrap();
+                let linked_key = |name: &str, target: &std::path::Path| {
+                    let link = dir.path().join(name);
+                    std::os::unix::fs::symlink(target, &link).unwrap();
+                    key(link.to_str().unwrap())
+                };
+                assert_ne!(
+                    linked_key("utf8-link-a", &nu_a),
+                    linked_key("utf8-link-b", &nu_b)
+                );
+            }
+        }
     }
 
     assert_eq!(

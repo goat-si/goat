@@ -26,6 +26,23 @@ const STABLE_TAG = "goat2-android-v1.2.3";
 const refused = (pattern: RegExp) => (error: unknown): boolean => error instanceof AndroidPublishError && pattern.test(error.message);
 
 describe("Android checksum and FFI manifests", () => {
+  it("accepts the iOS layout that build-goat-pen-rs.sh writes and sync-goat-client-core.sh reads", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "goat2-mobile-release-"));
+    try {
+      const { mkdir } = await import("node:fs/promises");
+      for (const slice of ["ios-arm64", "ios-arm64-simulator"]) {
+        await mkdir(join(dir, "GoatClientCoreFFI.xcframework", slice), { recursive: true });
+        await writeFile(join(dir, "GoatClientCoreFFI.xcframework", slice, "libGoatClientCoreFFI.a"), slice);
+      }
+      await writeFile(join(dir, "GoatClientCore.swift"), "swift");
+      const abis = ["ios-arm64", "ios-arm64-simulator"];
+      await writeFfiManifest({ directory: dir, sourceSha: SHA, platform: "ios", runId: "7", abis });
+      NodeAssert.equal((await verifyFfiManifest(dir, { sourceSha: SHA, platform: "ios", runId: "7", abis })).artifacts.length, 3);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("writes deterministic sorted checksums and verifies FFI bytes against an exact SHA", async () => {
     const dir = await mkdtemp(join(tmpdir(), "goat2-mobile-release-"));
     try {

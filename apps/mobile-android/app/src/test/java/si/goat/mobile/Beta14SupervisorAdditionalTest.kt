@@ -17,6 +17,7 @@ import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.testsupport.InMemorySecretStore
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

@@ -44,14 +44,6 @@ enum class ThreadListV2LaunchChildState {
     FINISHED,
 }
 
-/** Highest urgency lifted from folded children onto a launcher row (`threadListV2LaunchFold.ts`). */
-enum class ThreadListV2LaunchLift {
-    APPROVAL,
-    INPUT,
-    WORKING,
-    UNSEEN,
-}
-
 /** Fail-closed host reachability for a thread row so offline/unknown hosts never spin "Working". */
 enum class ThreadMachineReachability {
     ONLINE,

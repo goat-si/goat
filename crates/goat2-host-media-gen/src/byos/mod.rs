@@ -234,18 +234,24 @@ pub(crate) fn stage_reference_images(
     Ok(staged)
 }
 
-/// Read the newest confined image modified at or after `not_before` and verify its signature.
-pub(crate) fn find_and_read_generated_image(
+struct GeneratedMediaSpec {
+    extensions: &'static [&'static str],
+    max_bytes: usize,
+    sniff: fn(&[u8]) -> Option<&'static str>,
+    invalid_segment_msg: &'static str,
+    invalid_mime_msg: &'static str,
+}
+
+fn find_and_read_generated_media(
     root: &Path,
     sub_segments: &[String],
     not_before: Option<SystemTime>,
+    spec: &GeneratedMediaSpec,
 ) -> Result<Option<(Vec<u8>, &'static str)>, MediaGenError> {
     let mut dir = root.to_path_buf();
     for seg in sub_segments {
         if !is_safe_single_segment(seg) {
-            return Err(MediaGenError::PathDenied(
-                "Generated image directory segment is invalid.".into(),
-            ));
+            return Err(MediaGenError::PathDenied(spec.invalid_segment_msg.into()));
         }
         dir.push(seg);
     }
@@ -265,11 +271,7 @@ pub(crate) fn find_and_read_generated_image(
             continue;
         };
         let lower = name.to_ascii_lowercase();
-        if !(lower.ends_with(".png")
-            || lower.ends_with(".webp")
-            || lower.ends_with(".jpg")
-            || lower.ends_with(".jpeg"))
-        {
+        if !spec.extensions.iter().any(|ext| lower.ends_with(ext)) {
             continue;
         }
         let mtime = entry
@@ -290,11 +292,30 @@ pub(crate) fn find_and_read_generated_image(
     };
     let mut segments = sub_segments.to_vec();
     segments.push(file_name);
-    let bytes = read_confined_file_under_root(root, &segments, MEDIA_GENERATED_IMAGE_MAX_BYTES)?;
-    let mime = sniff_image_mime(&bytes).ok_or_else(|| {
-        MediaGenError::Provider("CLI generated file is not a supported raster image.".into())
-    })?;
+    let bytes = read_confined_file_under_root(root, &segments, spec.max_bytes)?;
+    let mime = (spec.sniff)(&bytes)
+        .ok_or_else(|| MediaGenError::Provider(spec.invalid_mime_msg.into()))?;
     Ok(Some((bytes, mime)))
+}
+
+/// Read the newest confined image modified at or after `not_before` and verify its signature.
+pub(crate) fn find_and_read_generated_image(
+    root: &Path,
+    sub_segments: &[String],
+    not_before: Option<SystemTime>,
+) -> Result<Option<(Vec<u8>, &'static str)>, MediaGenError> {
+    find_and_read_generated_media(
+        root,
+        sub_segments,
+        not_before,
+        &GeneratedMediaSpec {
+            extensions: &[".png", ".webp", ".jpg", ".jpeg"],
+            max_bytes: MEDIA_GENERATED_IMAGE_MAX_BYTES,
+            sniff: sniff_image_mime,
+            invalid_segment_msg: "Generated image directory segment is invalid.",
+            invalid_mime_msg: "CLI generated file is not a supported raster image.",
+        },
+    )
 }
 
 /// Read the newest confined video modified at or after `not_before` and verify its container.
@@ -303,57 +324,18 @@ pub(crate) fn find_and_read_generated_video(
     sub_segments: &[String],
     not_before: Option<SystemTime>,
 ) -> Result<Option<(Vec<u8>, &'static str)>, MediaGenError> {
-    let mut dir = root.to_path_buf();
-    for seg in sub_segments {
-        if !is_safe_single_segment(seg) {
-            return Err(MediaGenError::PathDenied(
-                "Generated video directory segment is invalid.".into(),
-            ));
-        }
-        dir.push(seg);
-    }
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(it) => it,
-        Err(_) => return Ok(None),
-    };
-    let mut best: Option<(SystemTime, String)> = None;
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_file() {
-            continue;
-        }
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let lower = name.to_ascii_lowercase();
-        if !(lower.ends_with(".mp4") || lower.ends_with(".webm") || lower.ends_with(".mov")) {
-            continue;
-        }
-        let mtime = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-        if let Some(floor) = not_before
-            && mtime < floor
-        {
-            continue;
-        }
-        if best.as_ref().is_none_or(|(prev, _)| mtime >= *prev) {
-            best = Some((mtime, name));
-        }
-    }
-    let Some((_, file_name)) = best else {
-        return Ok(None);
-    };
-    let mut segments = sub_segments.to_vec();
-    segments.push(file_name);
-    let bytes = read_confined_file_under_root(root, &segments, MEDIA_GENERATED_VIDEO_MAX_BYTES)?;
-    let mime = sniff_video_mime(&bytes).ok_or_else(|| {
-        MediaGenError::Provider("CLI generated file is not a valid MP4, WebM, or MOV video.".into())
-    })?;
-    Ok(Some((bytes, mime)))
+    find_and_read_generated_media(
+        root,
+        sub_segments,
+        not_before,
+        &GeneratedMediaSpec {
+            extensions: &[".mp4", ".webm", ".mov"],
+            max_bytes: MEDIA_GENERATED_VIDEO_MAX_BYTES,
+            sniff: sniff_video_mime,
+            invalid_segment_msg: "Generated video directory segment is invalid.",
+            invalid_mime_msg: "CLI generated file is not a valid MP4, WebM, or MOV video.",
+        },
+    )
 }
 
 /// Match standalone status codes only, excluding timestamps, decimals, durations and UUIDs.

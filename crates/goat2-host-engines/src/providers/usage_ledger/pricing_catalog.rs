@@ -7,15 +7,14 @@
 //! 3. Pinned offline default table (`pricing::MODEL_PRICING`)
 
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use goat2_host_kit::durable_fs::write_json_atomic_private;
+use goat2_host_kit::primitives::hex_encode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use uuid::Uuid;
 
 #[path = "pricing_catalog_litellm.rs"]
 mod litellm;
@@ -315,7 +314,7 @@ impl PricingCacheFile {
 
     /// Atomically persist the pricing cache to `path` with `0o600` permissions on Unix.
     pub fn save_atomic(&self, path: &Path) -> std::io::Result<()> {
-        write_json_atomic(path, self, "usage-pricing-cache.json")
+        write_json_atomic_private(path, self, true)
     }
 }
 
@@ -362,7 +361,7 @@ impl PricingOverridesFile {
 
     /// Atomically persist overrides to `path` with `0o600` permissions on Unix.
     pub fn save_atomic(&self, path: &Path) -> std::io::Result<()> {
-        write_json_atomic(path, self, "usage-pricing-overrides.json")
+        write_json_atomic_private(path, self, true)
     }
 }
 
@@ -586,12 +585,7 @@ impl PricingCatalog {
             hasher.update(&bytes);
         }
         let digest = hasher.finalize();
-        let mut hex = String::with_capacity(16);
-        for byte in &digest[..8] {
-            use std::fmt::Write as _;
-            let _ = write!(&mut hex, "{byte:02x}");
-        }
-        hex
+        hex_encode(&digest[..8])
     }
 
     /// Look up model pricing across layers:
@@ -789,65 +783,6 @@ fn is_timestamp_fresh(fetched_at: DateTime<Utc>, now: DateTime<Utc>, ttl: Durati
         return true;
     };
     now.signed_duration_since(fetched_at) <= ttl_chrono
-}
-
-fn write_json_atomic<T: Serialize>(
-    path: &Path,
-    value: &T,
-    fallback_file_name: &str,
-) -> std::io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(fallback_file_name);
-    let tmp_name = format!("{file_name}.tmp.{}", Uuid::new_v4());
-    let tmp_path = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
-        _ => PathBuf::from(tmp_name),
-    };
-
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = options.open(&tmp_path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(&body)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp_path, path)?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_result {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && let Ok(dir) = File::open(parent)
-    {
-        let _ = dir.sync_all();
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]

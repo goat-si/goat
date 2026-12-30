@@ -196,18 +196,6 @@ export function useSettingsSearchTarget<T extends HTMLElement>(id: string | unde
   return targetRef;
 }
 
-export function SettingsSearchTarget({
-  children,
-  ...targetProps
-}: ComponentPropsWithoutRef<"div">) {
-  const targetRef = useSettingsSearchTarget<HTMLDivElement>(targetProps.id);
-  return (
-    <div {...targetProps} ref={targetRef} tabIndex={targetProps.id ? -1 : targetProps.tabIndex}>
-      {children}
-    </div>
-  );
-}
-
 export function SettingsSection({
   title,
   hideTitle = false,

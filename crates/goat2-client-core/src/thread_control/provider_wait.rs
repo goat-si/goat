@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::resend_fold_types::{json_str_trimmed, json_u64};
-use super::{MAX_MODEL_SWITCH_JSON_BYTES, ThreadControlError, check_json_size};
+use super::{MAX_MODEL_SWITCH_JSON_BYTES, ThreadControlError, parse_json};
 use crate::domains::conversation_find::parse_iso8601_timestamp_ms;
 
 /// The host stamps since a few milliseconds before it writes the event's line, so only a change
@@ -214,12 +214,7 @@ pub fn present_provider_wait_json(
     item_running: bool,
     last_activity_at_ms: Option<i64>,
 ) -> Result<Option<ProviderWaitPresentation>, ThreadControlError> {
-    check_json_size(wait_json, MAX_MODEL_SWITCH_JSON_BYTES)?;
-    let value: Value =
-        serde_json::from_str(wait_json).map_err(|err| ThreadControlError::InvalidJson {
-            field: "wait_json".to_owned(),
-            reason: err.to_string(),
-        })?;
+    let value: Value = parse_json(wait_json, "wait_json", MAX_MODEL_SWITCH_JSON_BYTES)?;
     Ok(value
         .as_object()
         .and_then(ProviderWaitSignal::parse)

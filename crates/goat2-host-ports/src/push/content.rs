@@ -5,6 +5,7 @@
 //! not the whole request, and then nothing on the phone may approve it.
 //! The cases every surface agrees on are in goat2-contracts/tests/fixtures/phone_alert_content_v1.json.
 
+use goat2_contracts::inline_marks::{strip_inline_marks, strip_inline_marks_streaming};
 use goat2_contracts::{
     ApprovalDecision, LogEvent, LogLine, PhoneAlertDetail, RequestKind, RequestOpened,
     RequestOrigin, ThreadCard, ThreadId, TurnItemBody,
@@ -13,7 +14,6 @@ use goat2_contracts::{
 };
 use goat2_engine_api::{AccountErrorCode, AccountSignal};
 use goat2_host_kit::genui_sanitize::BLOCKED_GENUI_NOTICE_PREFIX;
-use goat2_host_kit::inline_marks::{strip_inline_marks, strip_inline_marks_streaming};
 use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 

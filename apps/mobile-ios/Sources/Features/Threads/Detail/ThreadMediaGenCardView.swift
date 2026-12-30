@@ -80,7 +80,7 @@ public struct ThreadMediaGenCardModel: Sendable, Equatable, Hashable {
         if keyframeCount > 0 { chips.append(ThreadLiveFeedL10n.keyframes(keyframeCount)) }
         if hasAudio { chips.append(ThreadLiveFeedL10n.audio) }
         if transparentBackground { chips.append(ThreadLiveFeedL10n.alpha) }
-        return chips
+        return chips.uniqued()
     }
 
     /// Width over height, for the frame shown while the media is made.

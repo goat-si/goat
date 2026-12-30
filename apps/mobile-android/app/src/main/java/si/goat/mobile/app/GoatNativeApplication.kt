@@ -29,6 +29,7 @@ import si.goat.mobile.core.persistence.HotShellColdStartCoordinator
 import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
 import si.goat.mobile.core.push.GoatPushMessageHandler
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.push.PhoneAlertPoster
@@ -614,52 +615,14 @@ class GoatNativeApplication : Application() {
     }
 }
 
-/**
- * Extracts topology-only fingerprints from Android [NetworkCapabilities] and [LinkProperties]
- * so roaming recovery reacts to Wi-Fi/Cellular/Ethernet/VPN/Tailscale/IP/DNS transitions while
- * ignoring noisy signal-strength (RSSI) or bandwidth estimate ticks.
- */
-internal object RoamingNetworkFingerprint {
-    fun fromCapabilities(capabilities: NetworkCapabilities): String {
-        val parts = ArrayList<String>(9)
-        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) parts += "wifi"
-        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) parts += "cell"
-        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) parts += "eth"
-        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) parts += "vpn"
-        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) parts += "bt"
-        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) parts += "internet"
-        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) parts += "validated"
-        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) parts += "not_vpn"
-        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) parts += "unmetered"
-        return parts.joinToString("|")
-    }
-
-    fun fromLinkProperties(linkProperties: LinkProperties): String {
-        val iface = linkProperties.interfaceName.orEmpty().trim()
-        val addrs = linkProperties.linkAddresses
-            .mapNotNull { it.address?.hostAddress }
-            .sorted()
-            .joinToString(",")
-        val dns = linkProperties.dnsServers
-            .mapNotNull { it.hostAddress }
-            .sorted()
-            .joinToString(",")
-        val domains = linkProperties.domains.orEmpty().trim()
-        return "$iface|$addrs|dns=$dns|domains=$domains"
-    }
-}
-
-/**
- * Debounced roaming recovery coordinator invoking Rust `pen_forget_paths()` and
- * [retireOldPenTunnels] off the main thread on real network topology transitions and foreground
- * resume without storming relays during rapid Wi-Fi/Cellular/VPN handover bursts.
- */
+/** Forgets paths, tunnels and idle connections once per real change of the network, however many callbacks a handover brings. */
 internal class PenRoamingRecoveryCoordinator(
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
     private val onForgetPaths: () -> Boolean = { DirectCoreUtilityUniFfi.penForgetPaths() },
     private val onRetireTunnels: () -> Int? = { retireOldPenTunnels() },
+    private val onEvictHttpPools: () -> Unit = { LivePenHttp.evictPools() },
     private val onNetworkAvailable: (isPathChange: Boolean) -> Unit = {},
 ) {
     private val lock = Any()
@@ -788,6 +751,7 @@ internal class PenRoamingRecoveryCoordinator(
             runCatching { onForgetPaths() }
             runCatching { onRetireTunnels() }
             if (shouldNotify) {
+                runCatching { onEvictHttpPools() }
                 runCatching { onNetworkAvailable(true) }
             }
         }

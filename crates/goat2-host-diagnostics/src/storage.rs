@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use goat2_host_kit::primitives::hex_encode;
 use sha2::{Digest, Sha256};
 
 use crate::reclaim::Reclaimer;
@@ -138,15 +139,6 @@ impl StorageConsentGuard {
         }
         hex_encode(&hasher.finalize())
     }
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
 }
 
 #[cfg(test)]

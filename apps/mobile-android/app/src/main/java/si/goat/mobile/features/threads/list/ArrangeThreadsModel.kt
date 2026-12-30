@@ -175,7 +175,7 @@ internal fun arrangeThreadsRows(
     nowEpochMs: Long,
     showBotThreads: Boolean = false,
 ): ArrangeThreadsRows {
-    val hidden = threadsHiddenUnderBots(threads, metadataByThreadId, bots, showBotThreads)
+    val hidden = threadsHiddenUnderBots(threads, metadataByThreadId, bots, showBotThreads, nowEpochMs)
     val listed = threads.filter { thread ->
         val metadata = metadataByThreadId[thread.id]
         !thread.isArchived && thread.id !in hidden && metadata?.isRemoteMachine != true && metadata?.isSideChat != true &&

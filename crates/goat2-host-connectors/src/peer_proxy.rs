@@ -190,18 +190,8 @@ impl PeerMcpProxyPool {
             next_map.insert(bot_id.to_owned(), next_peers);
         }
         if let Some(path) = &self.bindings_path {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            let data = serde_json::to_vec_pretty(&next_map).map_err(|e| e.to_string())?;
-            let tmp = path.with_extension("json.tmp");
-            std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-            }
-            std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+            goat2_host_kit::durable_fs::write_json_atomic_private(path, &next_map, true)
+                .map_err(|e| e.to_string())?;
         }
         *guard = next_map;
         *self

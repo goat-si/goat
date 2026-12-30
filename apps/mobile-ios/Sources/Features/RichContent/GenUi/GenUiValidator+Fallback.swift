@@ -50,12 +50,19 @@ extension GenUiValidator {
         }
     }
 
+    /// Bytes, because String equality merges two encodings of one accent that the Rust contract keeps apart.
+    private static func requireUnique(_ values: [String], _ code: String, _ field: String) throws {
+        guard Set(values.map { Array($0.utf8) }).count == values.count else { throw reject(code, "\(field) must be unique in its list") }
+    }
+
     static func selectOptions(_ raw: Any?) throws -> [GenUiSelectOption] {
         guard let list = raw as? [Any], !list.isEmpty, list.count <= maxCollectionItems else { throw reject("invalid_options", "options must contain 1..=100 items") }
-        return try list.enumerated().map { idx, entry in
+        let options = try list.enumerated().map { idx, entry in
             guard let object = entry as? [String: Any] else { throw reject("invalid_options", "option[\(idx)] must be an object") }
             return GenUiSelectOption(value: try safeText("option[\(idx)].value", object["value"]), label: try safeText("option[\(idx)].label", object["label"]), description: try optionalSafeText("option[\(idx)].description", object["description"]))
         }
+        try requireUnique(options.map(\.value), "duplicate_option_value", "option.value")
+        return options
     }
 
     static func node(_ raw: Any?, depth: Int, counter: inout Int, intents: [String: GenUiIntent]) throws -> GenUiNode {
@@ -66,7 +73,9 @@ extension GenUiValidator {
         let id = try identifier("node.id", object["id"])
         func children(_ value: Any?) throws -> [GenUiNode] {
             guard let list = value as? [Any] else { throw reject("invalid_children", "node \(id) requires children array") }
-            return try list.map { try node($0, depth: depth + 1, counter: &counter, intents: intents) }
+            let nodes = try list.map { try node($0, depth: depth + 1, counter: &counter, intents: intents) }
+            try requireUnique(nodes.map(\.id), "duplicate_node_id", "node.id")
+            return nodes
         }
         switch object["type"] as? String {
         case "stack":
@@ -85,6 +94,7 @@ extension GenUiValidator {
                 guard let tab = entry as? [String: Any] else { throw reject("invalid_tabs", "tabs[\(idx)] must be an object") }
                 return GenUiTabItem(id: try identifier("tabs[\(idx)].id", tab["id"]), label: try safeText("tabs[\(idx)].label", tab["label"]), children: try children(tab["children"]))
             }
+            try requireUnique(tabs.map(\.id), "duplicate_tab_id", "tab.id")
             return .tabs(id: id, stateKey: stateKey, tabs: tabs)
         case "heading":
             var level: Int?
@@ -109,6 +119,7 @@ extension GenUiValidator {
                 guard let col = entry as? [String: Any] else { throw reject("invalid_table_columns", "table.columns[\(idx)] must be an object") }
                 return GenUiTableColumn(key: try identifier("table.columns[\(idx)].key", col["key"]), label: try safeText("table.columns[\(idx)].label", col["label"]), align: try optionalEnum("table.columns[\(idx)].align", col["align"], GenUiAlign.self), numeric: try optionalBool("table.columns[\(idx)].numeric", col["numeric"]))
             }
+            try requireUnique(cols.map(\.key), "duplicate_column_key", "table.column.key")
             let rows = try rawRows.enumerated().map { rIdx, entry -> [String] in
                 guard let row = entry as? [Any], row.count <= cols.count else { throw reject("invalid_table_row", "table.rows[\(rIdx)] invalid length") }
                 return try row.enumerated().map { try safeText("table.rows[\(rIdx)][\($0.offset)]", $0.element) }

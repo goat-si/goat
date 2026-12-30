@@ -55,55 +55,27 @@ function cloud(overrides: Partial<CloudMachine> = {}): CloudMachine {
 }
 
 describe("classifyFleetThread", () => {
-  it("puts a pending request ahead of active work", () => {
-    expect(classifyFleetThread(shell(local, "a", { approval: true }))).toBe("attention");
-    expect(classifyFleetThread(shell(local, "b", { question: true, status: "idle" }))).toBe(
-      "attention",
-    );
-  });
-
-  it("counts active runs and idle runs held by background work", () => {
-    for (const status of ["preparing", "queued", "starting", "running", "waiting"] as const) {
-      expect(classifyFleetThread(shell(local, status, { status }))).toBe("running");
-    }
-    expect(classifyFleetThread(shell(local, "bg", { status: "idle", background: true }))).toBe(
-      "running",
-    );
-  });
-
-  it("leaves finished, failed, and hidden threads out", () => {
-    expect(classifyFleetThread(shell(local, "idle", { status: "idle" }))).toBeNull();
-    expect(classifyFleetThread(shell(local, "failed", { status: "failed" }))).toBeNull();
-    expect(classifyFleetThread(shell(local, "never", { status: null }))).toBeNull();
-    expect(classifyFleetThread(shell(local, "archived", { archived: true }))).toBeNull();
-    expect(classifyFleetThread(shell(local, "side", { sideChat: true }))).toBeNull();
-  });
-
-  it("leaves subagents out and counts threads an agent launched", () => {
-    expect(classifyFleetThread(shell(local, "child", { subagentOf: "parent" }))).toBeNull();
-    expect(
-      classifyFleetThread(shell(local, "asking", { subagentOf: "parent", approval: true })),
-    ).toBeNull();
-    expect(
-      classifyFleetThread(
-        shell(local, "launched", {
-          launchedBy: {
-            kind: "launch",
-            threadId: ThreadId.make("launcher"),
-            environmentId: null,
-            environmentLabel: null,
-            threadTitle: null,
-            via: "thread_launch",
-          },
-        }),
-      ),
-    ).toBe("running");
-  });
-
-  it("puts a parent whose subagent is waiting on the user in attention", () => {
-    expect(
-      classifyFleetThread(shell(local, "parent", { status: "idle", subagentRequest: "approval" })),
-    ).toBe("attention");
+  it.each([
+    ["a", { approval: true }, "attention"],
+    ["b", { question: true, status: "idle" }, "attention"],
+    ...(["preparing", "queued", "starting", "running", "waiting"] as const).map(
+      (status) => [status, { status }, "running"] as const,
+    ),
+    ["bg", { status: "idle", background: true }, "running"],
+    ["idle", { status: "idle" }, null],
+    ["failed", { status: "failed" }, null],
+    ["never", { status: null }, null],
+    ["archived", { archived: true }, null],
+    ["side", { sideChat: true }, null],
+    ["child", { subagentOf: "parent" }, null],
+    ["asking", { subagentOf: "parent", approval: true }, null],
+    ["parent", { status: "idle", subagentRequest: "approval" }, "attention"],
+    ["launched", { launchedBy: {
+      kind: "launch", threadId: ThreadId.make("launcher"), via: "thread_launch",
+      environmentId: null, environmentLabel: null, threadTitle: null,
+    } }, "running"],
+  ] as const)("%s with %j counts as %s", (id, options, state) => {
+    expect(classifyFleetThread(shell(local, id, options))).toBe(state);
   });
 
   it("does not count a run held behind another Codex turn as running", () => {
@@ -218,17 +190,27 @@ describe("remote delegated children", () => {
   });
 });
 
+function source(dispatcherEnvironmentId: EnvironmentId, launches: RemoteLaunch[], cloudMachines: CloudMachine[] = []): FleetRemoteSource {
+  return { dispatcherEnvironmentId, launches, cloudMachines };
+}
+
 describe("buildFleet", () => {
+  const build = (overrides: Partial<Parameters<typeof buildFleet>[0]>) =>
+    buildFleet({
+      environments: [env(local, "Mac")],
+      primaryEnvironmentId: local,
+      shells: [],
+      remote: [],
+      ...overrides,
+    });
+
   it("names a machine this client reaches through Pen, and only that one", () => {
-    const fleet = buildFleet({
+    const fleet = build({
       environments: [
         env(local, "Mac"),
         env(remote, "Box", ["pen-" + "a".repeat(26)]),
         env(EnvironmentId.make("named"), "Named", ["pen-box"]),
       ],
-      primaryEnvironmentId: local,
-      shells: [],
-      remote: [],
     });
     expect(fleet.machines.map((machine) => [machine.label, machine.subtitle])).toEqual([
       ["Mac", null],
@@ -238,11 +220,9 @@ describe("buildFleet", () => {
   });
 
   it("draws a disconnected environment without counting its stale threads", () => {
-    const fleet = buildFleet({
+    const fleet = build({
       environments: [env(local, "Mac"), { ...env(remote, "Box"), connected: false }],
-      primaryEnvironmentId: local,
       shells: [shell(local, "a"), shell(remote, "stale", { question: true })],
-      remote: [],
     });
     expect(
       fleet.machines.map((machine) => [machine.label, machine.running, machine.attention]),
@@ -260,9 +240,8 @@ describe("buildFleet", () => {
       env(remote, "Box", ["box"]),
       { ...env(unreachable, "Away", ["away"]), connected: false },
     ];
-    const fleet = buildFleet({
+    const fleet = build({
       environments,
-      primaryEnvironmentId: local,
       shells: [shell(local, "a"), shell(remote, "b")],
       remote: [
         {
@@ -288,15 +267,12 @@ describe("buildFleet", () => {
   });
 
   it("lists only top-level threads, with a subagent's request on its parent", () => {
-    const fleet = buildFleet({
-      environments: [env(local, "Mac")],
-      primaryEnvironmentId: local,
+    const fleet = build({
       shells: [
         shell(local, "parent", { subagentRequest: "user_input" }),
         shell(local, "child", { subagentOf: "parent", question: true }),
         shell(local, "grandchild", { subagentOf: "child" }),
       ],
-      remote: [],
     });
     expect(fleet.totals).toMatchObject({ running: 0, attention: 1 });
     expect(fleet.threads.map((thread) => [thread.title, thread.state])).toEqual([
@@ -305,9 +281,7 @@ describe("buildFleet", () => {
   });
 
   it("groups native subagents, nested and under delegated children, on their top-level row", () => {
-    const fleet = buildFleet({
-      environments: [env(local, "Mac")],
-      primaryEnvironmentId: local,
+    const fleet = build({
       shells: [
         shell(local, "parent", {
           natives: [
@@ -325,7 +299,6 @@ describe("buildFleet", () => {
         shell(local, "delegated", { subagentOf: "parent", natives: [["n4", null]] }),
         shell(local, "other"),
       ],
-      remote: [],
     });
     expect(fleet.threads.map((thread) => thread.title)).toEqual(["other", "parent"]);
     expect(fleet.totals).toMatchObject({ running: 2, attention: 0 });
@@ -350,38 +323,22 @@ describe("buildFleet", () => {
       status: "completed",
       launchedBy: { environmentId: local, threadId: ThreadId.make("launcher") },
     } as ShellOptions);
-    const fleet = buildFleet({
+    const fleet = build({
       environments: [env(local, "Mac"), env(remote, "Box")],
-      primaryEnvironmentId: local,
       shells: [remoteThread],
-      remote: [
-        {
-          dispatcherEnvironmentId: local,
-          launches: [launch({ host: "box", threadId: ThreadId.make("t1") })],
-          cloudMachines: [],
-        },
-      ],
+      remote: [source(local, [launch({ host: "box", threadId: ThreadId.make("t1") })])],
     });
     expect(fleet.totals).toEqual({ running: 0, attention: 0, reported: 0, machines: 2 });
     expect(fleet.threads).toEqual([]);
   });
 
   it("reports an unresolved running launch on its SSH host, without a link", () => {
-    const fleet = buildFleet({
-      environments: [env(local, "Mac")],
-      primaryEnvironmentId: local,
-      shells: [],
-      remote: [
-        {
-          dispatcherEnvironmentId: local,
-          launches: [
-            launch({ host: "devbox", title: "Fix tests" }),
-            launch({ host: "devbox", state: "settled" }),
-            launch({ host: "gone", hostUnavailableSince: "2026-10-17T00:00:00.000Z" }),
-          ],
-          cloudMachines: [],
-        },
-      ],
+    const fleet = build({
+      remote: [source(local, [
+        launch({ host: "devbox", title: "Fix tests" }),
+        launch({ host: "devbox", state: "settled" }),
+        launch({ host: "gone", hostUnavailableSince: "2026-10-17T00:00:00.000Z" }),
+      ])],
     });
     // The SSH host is drawn with its reported work, but only the GOAT server counts as a machine.
     expect(fleet.totals).toEqual({ running: 0, attention: 0, reported: 1, machines: 1 });
@@ -395,33 +352,19 @@ describe("buildFleet", () => {
   });
 
   it("ignores disconnected shells when resolving a launch", () => {
-    const fleet = buildFleet({
-      environments: [env(local, "Mac")],
-      primaryEnvironmentId: local,
+    const fleet = build({
       shells: [shell(remote, "t1", { status: "completed" })],
-      remote: [
-        {
-          dispatcherEnvironmentId: local,
-          launches: [launch({ host: "box", threadId: ThreadId.make("t1") })],
-          cloudMachines: [],
-        },
-      ],
+      remote: [source(local, [launch({ host: "box", threadId: ThreadId.make("t1") })])],
     });
     expect(fleet.totals.reported).toBe(1);
   });
 
   it("shows a connected cloud machine once when a launch resolved its host", () => {
-    const fleet = buildFleet({
+    const fleet = build({
       environments: [env(local, "Mac"), env(remote, "Box")],
       primaryEnvironmentId: null,
       shells: [shell(remote, "t1")],
-      remote: [
-        {
-          dispatcherEnvironmentId: local,
-          launches: [launch({ host: CLOUD_ALIAS, threadId: ThreadId.make("t1") })],
-          cloudMachines: [cloud()],
-        },
-      ],
+      remote: [source(local, [launch({ host: CLOUD_ALIAS, threadId: ThreadId.make("t1") })], [cloud()])],
     });
     expect(fleet.machines).toHaveLength(2);
     expect(fleet.machines[1]).toMatchObject({
@@ -433,11 +376,9 @@ describe("buildFleet", () => {
   });
 
   it("matches a cloud alias to the primary's SSH connection and adds no work for its state", () => {
-    const fleet = buildFleet({
+    const fleet = build({
       environments: [env(local, "Mac"), env(remote, "Box", [CLOUD_ALIAS])],
-      primaryEnvironmentId: local,
-      shells: [],
-      remote: [{ dispatcherEnvironmentId: local, launches: [], cloudMachines: [cloud()] }],
+      remote: [source(local, [], [cloud()])],
     });
     expect(fleet.machines).toHaveLength(2);
     expect(fleet.machines[1]).toMatchObject({
@@ -448,20 +389,13 @@ describe("buildFleet", () => {
   });
 
   it("keeps a cloud machine separate when nothing ties it to a connection", () => {
-    const fleet = buildFleet({
+    const fleet = build({
       environments: [env(local, "Mac"), env(remote, "Box", ["box"])],
       primaryEnvironmentId: remote,
-      shells: [],
-      remote: [
-        {
-          dispatcherEnvironmentId: local,
-          launches: [],
-          cloudMachines: [
-            cloud(),
-            cloud({ alias: "boat-bx_zzzzzzzz" as CloudMachine["alias"], deletePending: true }),
-          ],
-        },
-      ],
+      remote: [source(local, [], [
+        cloud(),
+        cloud({ alias: "boat-bx_zzzzzzzz" as CloudMachine["alias"], deletePending: true }),
+      ])],
     });
     expect(fleet.machines.map((machine) => machine.kind)).toEqual([
       "environment",
@@ -476,21 +410,12 @@ describe("buildFleet", () => {
   it("leaves a stopped Boat machine nothing runs on out of Fleet, and keeps one starting or with work", () => {
     const starting = "boat-bx_zzzzzzzz" as CloudMachine["alias"];
     const busy = "boat-bx_yyyyyyyy" as CloudMachine["alias"];
-    const fleet = buildFleet({
-      environments: [env(local, "Mac")],
-      primaryEnvironmentId: local,
-      shells: [],
-      remote: [
-        {
-          dispatcherEnvironmentId: local,
-          launches: [launch({ host: busy })],
-          cloudMachines: [
-            cloud({ state: "archived" }),
-            cloud({ alias: starting, state: "provisioning" }),
-            cloud({ alias: busy, state: "archived" }),
-          ],
-        },
-      ],
+    const fleet = build({
+      remote: [source(local, [launch({ host: busy })], [
+        cloud({ state: "archived" }),
+        cloud({ alias: starting, state: "provisioning" }),
+        cloud({ alias: busy, state: "archived" }),
+      ])],
     });
     expect(
       fleet.machines.map((machine) => [
@@ -508,37 +433,23 @@ describe("buildFleet", () => {
   });
 
   it("leaves out a saved Boat server that does not answer while Boat says it is stopped", () => {
-    const build = (connected: boolean) =>
-      buildFleet({
+    const savedServer = (connected: boolean) =>
+      build({
         environments: [env(local, "Mac"), { ...env(remote, "Box", [CLOUD_ALIAS]), connected }],
-        primaryEnvironmentId: local,
-        shells: [],
-        remote: [
-          {
-            dispatcherEnvironmentId: local,
-            launches: [],
-            cloudMachines: [cloud({ state: "archived" })],
-          },
-        ],
+        remote: [source(local, [], [cloud({ state: "archived" })])],
       });
-    expect(build(false).machines.map((machine) => machine.label)).toEqual(["Mac"]);
-    expect(build(false).hiddenCloudAliases).toEqual([CLOUD_ALIAS]);
-    expect(build(true).machines.map((machine) => machine.label)).toEqual(["Mac", "Box"]);
+    expect(savedServer(false).machines.map((machine) => machine.label)).toEqual(["Mac"]);
+    expect(savedServer(false).hiddenCloudAliases).toEqual([CLOUD_ALIAS]);
+    expect(savedServer(true).machines.map((machine) => machine.label)).toEqual(["Mac", "Box"]);
   });
 
   it("draws one Boat machine when its record and a launch on it come from servers in different SSH configs", () => {
     const studio = EnvironmentId.make("studio");
-    const fleet = buildFleet({
+    const fleet = build({
       environments: [env(local, "Mac"), env(studio, "Studio")],
-      primaryEnvironmentId: local,
-      shells: [],
       remote: [
-        { dispatcherEnvironmentId: local, launches: [], cloudMachines: [cloud()] },
-        {
-          dispatcherEnvironmentId: studio,
-          launches: [launch({ host: CLOUD_ALIAS })],
-          cloudMachines: [],
-        },
+        source(local, [], [cloud()]),
+        source(studio, [launch({ host: CLOUD_ALIAS })]),
       ],
     });
     const boats = fleet.machines.filter((machine) => machine.boat !== null);
@@ -548,11 +459,10 @@ describe("buildFleet", () => {
 
   it("joins a Boat server one source resolved with the record another SSH config reports", () => {
     const studio = EnvironmentId.make("studio");
-    const fleet = buildFleet({
+    const fleet = build({
       environments: [env(local, "Mac"), env(remote, "Box", [CLOUD_ALIAS]), env(studio, "Studio")],
-      primaryEnvironmentId: local,
       shells: [shell(remote, "t1")],
-      remote: [{ dispatcherEnvironmentId: studio, launches: [], cloudMachines: [cloud()] }],
+      remote: [source(studio, [], [cloud()])],
     });
     const boats = fleet.machines.filter((machine) => machine.boat !== null);
     expect(boats.map((machine) => [machine.environmentId, machine.running])).toEqual([[remote, 1]]);
@@ -561,22 +471,13 @@ describe("buildFleet", () => {
 
   it("names the server that supplied an idle running Boat machine's record as its owner", () => {
     const studio = EnvironmentId.make("studio");
-    const fleet = buildFleet({
+    const fleet = build({
       environments: [env(local, "Mac"), env(remote, "Box", [CLOUD_ALIAS]), env(studio, "Studio")],
-      primaryEnvironmentId: local,
       shells: [shell(remote, "t1", { status: null })],
       remote: [
         // The primary resolves the alias first, from a launch that no longer runs.
-        {
-          dispatcherEnvironmentId: local,
-          launches: [launch({ host: CLOUD_ALIAS, state: null })],
-          cloudMachines: [],
-        },
-        {
-          dispatcherEnvironmentId: studio,
-          launches: [launch({ host: CLOUD_ALIAS, threadId: ThreadId.make("t1") })],
-          cloudMachines: [cloud()],
-        },
+        source(local, [launch({ host: CLOUD_ALIAS, state: null })]),
+        source(studio, [launch({ host: CLOUD_ALIAS, threadId: ThreadId.make("t1") })], [cloud()]),
       ],
     });
     const box = fleet.machines.find((machine) => machine.environmentId === remote)!;
@@ -587,10 +488,8 @@ describe("buildFleet", () => {
   });
 
   it("falls back to the reserved alias only when no record describes the host", () => {
-    const fleet = buildFleet({
+    const fleet = build({
       environments: [env(local, "Mac"), env(remote, "Box", ["BOAT-bx_23456789"])],
-      primaryEnvironmentId: local,
-      shells: [],
       remote: [
         {
           dispatcherEnvironmentId: local,
@@ -614,28 +513,17 @@ describe("buildFleet", () => {
   });
 
   it("keeps a connected machine's Boat identity while Boat deletes it", () => {
-    const fleet = buildFleet({
+    const fleet = build({
       environments: [env(local, "Mac"), env(remote, "Box", [CLOUD_ALIAS])],
-      primaryEnvironmentId: local,
-      shells: [],
-      remote: [
-        {
-          dispatcherEnvironmentId: local,
-          launches: [],
-          cloudMachines: [cloud({ deletePending: true })],
-        },
-      ],
+      remote: [source(local, [], [cloud({ deletePending: true })])],
     });
     expect(fleet.machines).toHaveLength(2);
     expect(fleet.machines[1]!.boat).toEqual({ status: "deleting", source: "record" });
   });
 
   it("groups agents per machine", () => {
-    const fleet = buildFleet({
-      environments: [env(local, "Mac")],
-      primaryEnvironmentId: local,
+    const fleet = build({
       shells: [shell(local, "a"), shell(local, "b", { approval: true }), shell(local, "c")],
-      remote: [],
       provider: () => ({ label: "Codex", driver: ProviderDriverKind.make("codex") }),
     });
     expect(fleet.machines[0]!.agents).toEqual([
@@ -701,13 +589,7 @@ describe("buildFleet thread order", () => {
       environments: [env(local, "Mac", ["devbox"])],
       primaryEnvironmentId: local,
       shells: [shell(remote, "zeta"), shell(local, "beta"), shell(local, "alpha")],
-      remote: [
-        {
-          dispatcherEnvironmentId: local,
-          launches: [launch({ host: "devbox", title: "Reported" })],
-          cloudMachines: [],
-        },
-      ],
+      remote: [source(local, [launch({ host: "devbox", title: "Reported" })])],
     });
     expect(fleet.threads.map((thread) => thread.title)).toEqual(["alpha", "beta", "Reported"]);
   });
@@ -846,11 +728,7 @@ describe("buildFleet machine identity", () => {
       shells: [shell(lidge, "ws10", { title: "GCU WS10" })],
       remote: [
         // The desktop's own report names lidge-ts with work this client has never loaded.
-        {
-          dispatcherEnvironmentId: mac,
-          launches: [launch({ host: "lidge-ts", title: "Other work" })],
-          cloudMachines: [],
-        },
+        source(mac, [launch({ host: "lidge-ts", title: "Other work" })]),
         headlessReports,
       ],
       provider,

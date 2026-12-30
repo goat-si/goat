@@ -272,7 +272,7 @@ public func goatBotApprovalPresentation(_ approval: GoatBotApproval, locale: Loc
         )
     }
     let fallback = approval.mayOfferSession ? base.fallback : base.fallback.filter { $0.decision != .acceptForSession }
-    let options = approval.options.isEmpty ? fallback : approval.options
+    let options = (approval.options.isEmpty ? fallback : approval.options).uniqued()
     return GoatBotApprovalPresentation(
         badge: base.badge,
         title: base.title,

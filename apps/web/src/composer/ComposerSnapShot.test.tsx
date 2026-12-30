@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { installComposerMedia } from "../test/virtualListLayout.ts";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -251,22 +252,7 @@ function renderComposer() {
 beforeEach(() => {
   resetSnapShotStoreForTest();
   delete (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop;
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      configurable: true,
-      value: (query: string) => ({
-        matches: false,
-        media: query,
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }),
-    });
-  }
+  installComposerMedia();
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);

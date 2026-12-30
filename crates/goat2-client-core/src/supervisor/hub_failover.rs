@@ -15,9 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::catalog::MAX_HOST_IDENT_BYTES;
 use super::events::{GovernorHostState, NetworkConnectivity};
-use super::types::{MAX_CATALOG_HOSTS, SupervisorError};
+use super::types::{
+    MAX_CATALOG_HOSTS, MAX_HOST_IDENT_BYTES, SupervisorError, normalize_optional_host_id,
+};
 
 /// The active hub must stay unreachable this long before the next standby is tried (10 s).
 pub const HUB_FAILOVER_GRACE_MS: u64 = 10_000;
@@ -309,7 +310,7 @@ impl HubFailoverMachine {
         candidates: Vec<HubCandidate>,
         now_ms: u64,
     ) -> Result<bool, SupervisorError> {
-        let clean_preferred = normalize_optional_id(preferred_hub_id, "preferred_hub_id")?;
+        let clean_preferred = normalize_optional_host_id(preferred_hub_id, "preferred_hub_id")?;
         let clean_candidates = normalize_candidates(candidates)?;
         self.prune_absent(&clean_candidates);
         self.candidates = clean_candidates;
@@ -716,26 +717,6 @@ impl HubFailoverMachine {
 fn exp_backoff(base_ms: u64, max_ms: u64, exponent: u32) -> u64 {
     let shift = exponent.min(63);
     base_ms.saturating_mul(1u64 << shift).min(max_ms)
-}
-
-fn normalize_optional_id(
-    raw: Option<String>,
-    field: &str,
-) -> Result<Option<String>, SupervisorError> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed.len() > MAX_HOST_IDENT_BYTES {
-        return Err(SupervisorError::InvalidInput {
-            field: field.into(),
-            reason: format!("exceeds {MAX_HOST_IDENT_BYTES} byte limit"),
-        });
-    }
-    Ok(Some(trimmed.to_owned()))
 }
 
 fn normalize_candidates(

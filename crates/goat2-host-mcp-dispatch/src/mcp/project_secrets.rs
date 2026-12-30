@@ -2,12 +2,13 @@
 //! binding of a project (or task-folder member) can be read on this machine. Never returns
 //! secret values—only key, source, status, and redacted diagnostic reason.
 
+use crate::mcp::refusal;
 use goat2_contracts::ProjectId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::McpSurface;
-use crate::api::{Caller, ErrorCode, McpHost, SurfaceResult};
+use crate::api::{Caller, McpHost, SurfaceResult};
 
 pub(crate) fn handles(path: &str) -> bool {
     path == "project.secrets_check"
@@ -35,11 +36,9 @@ pub(crate) async fn handle_host(
     let parsed: SecretsCheckArgs = match serde_json::from_value(args.clone()) {
         Ok(v) => v,
         Err(e) => {
-            return Some(SurfaceResult::err(
-                ErrorCode::InvalidRequest,
+            return Some(refusal::invalid(
                 "invalid_arguments",
                 format!("invalid project.secrets_check arguments: {e}"),
-                false,
             ));
         }
     };
@@ -66,28 +65,22 @@ pub(crate) async fn handle_host(
     let projects = match surface.forge_state().projects() {
         Ok(p) => p,
         Err(reason) => {
-            return Some(SurfaceResult::err(
-                ErrorCode::Unavailable,
+            return Some(refusal::unavailable(
                 "projects_unavailable",
                 format!("Projects service unavailable: {reason}"),
-                false,
             ));
         }
     };
     let Some(project) = projects.get(&parsed.project_id, false) else {
-        return Some(SurfaceResult::err(
-            ErrorCode::NotFound,
+        return Some(refusal::not_found(
             "not_found",
             format!("Project {} not found", parsed.project_id),
-            false,
         ));
     };
     let Some(data_dir) = surface.data_dir() else {
-        return Some(SurfaceResult::err(
-            ErrorCode::Unavailable,
+        return Some(refusal::unavailable(
             "data_dir_unavailable",
             "Host data directory is unavailable for project.secrets_check",
-            false,
         ));
     };
     let reader = goat2_host_secrets::HostReferenceReader::from_data_dir(&data_dir);
@@ -99,11 +92,6 @@ pub(crate) async fn handle_host(
             "memberId": parsed.member_id,
             "checks": checks,
         }))),
-        Err(e) => Some(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "secrets_check_failed",
-            e.to_string(),
-            false,
-        )),
+        Err(e) => Some(refusal::invalid("secrets_check_failed", e.to_string())),
     }
 }

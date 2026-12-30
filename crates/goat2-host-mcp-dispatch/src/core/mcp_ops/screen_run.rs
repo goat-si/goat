@@ -1,6 +1,7 @@
 //! Screen runs owned by a thread, screen thumbnails, images and provider redaction.
 
 use super::*;
+use crate::mcp::refusal;
 
 /// Availability entry for a screen surface turned off by its built-in skill.
 fn skill_disabled_availability(kind: &str, skill: &str) -> serde_json::Value {
@@ -42,11 +43,9 @@ impl McpSurface {
             None
         };
         if !screen_capable {
-            return SurfaceResult::err(
-                ErrorCode::Unavailable,
+            return refusal::unavailable(
                 "screen_engine_not_ready",
                 "This engine cannot run screen cells yet.",
-                false,
             );
         }
         // The screen-code built-in skill turned off in Settings refuses screen cells live.
@@ -57,11 +56,9 @@ impl McpSurface {
             .iter()
             .any(|s| s == "screen-code")
         {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "skill_disabled",
                 "Screen cells are off: the screen-code built-in skill is turned off in Settings. Turn it back on in Settings > Skills.",
-                false,
             );
         }
         // Invocation tokens require the separate binding/validation implementation. Never
@@ -88,11 +85,9 @@ impl McpSurface {
             );
         }
         if self.is_computer_use_emergency_stopped() {
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
+            return refusal::precondition(
                 "computer_use_emergency_stopped",
                 "Computer use is halted by an emergency stop; resume computer use explicitly before running screen automation.",
-                false,
             );
         }
         // Some engines allow MCP calls before start_turn answers. The run id is a stable,
@@ -129,11 +124,9 @@ impl McpSurface {
             );
         }
         if self.is_computer_use_emergency_stopped() {
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
+            return refusal::precondition(
                 "computer_use_emergency_stopped",
                 "Computer use is halted by an emergency stop; resume computer use explicitly before running screen automation.",
-                false,
             );
         }
         let landed_calls = ticket.landed_calls();

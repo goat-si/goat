@@ -10,10 +10,6 @@ use serde_json::{Map, Value};
 use super::child_kind::trim_opt;
 use crate::diagnostics::redact_text;
 
-// ============================================================================
-// TurnThreadCards: Target Extraction & Cross-Machine Placement
-// ============================================================================
-
 /// Kind of GOAT tool call that spawned or messaged another thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -471,6 +467,12 @@ pub(super) fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<Parsed
     })
 }
 
+/// The machine and thread a card stands for, as turnThreadTargetKey has it. Unique within a run.
+fn target_key(target: &TurnThreadTarget) -> (&str, &str) {
+    let machine = target.node_id.as_deref().or(target.host.as_deref());
+    (machine.unwrap_or_default(), &target.thread_id)
+}
+
 /// Whether two mentions of one thread id are one card: yes, unless both name machines and the machines differ. A launch
 /// that names no machine is the same thread as a launch in this run that names one.
 fn same_target(existing: &TurnThreadTarget, next: &TurnThreadTarget) -> bool {
@@ -573,7 +575,11 @@ pub(super) fn collect_targets<'a>(
             run_order.push(run_id.to_owned());
         }
         let list = by_run.entry(run_id.to_owned()).or_default();
-        if let Some(pos) = list.iter().position(|e| same_target(e, &candidate)) {
+        // The card of the same machine goes first: joining a looser match could give two cards one key.
+        let exact = list
+            .iter()
+            .position(|e| target_key(e) == target_key(&candidate));
+        if let Some(pos) = exact.or_else(|| list.iter().position(|e| same_target(e, &candidate))) {
             list[pos] = merge_target(&list[pos], &candidate);
         } else {
             list.push(candidate);

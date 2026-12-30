@@ -3,9 +3,7 @@
 
 use std::collections::HashSet;
 
-use goat2_contracts::context::MAX_CONTEXT_ID_CHARS;
-
-use super::context_links::{ComposerLinkTarget, parse_direct_link};
+use super::context_links::{ComposerLinkTarget, parse_context_link};
 use super::context_serializer::{
     CONTEXT_ENVELOPE_CLOSE, CONTEXT_ENVELOPE_OPEN, ComposerCapabilityKind, ExtractedGoatContext,
 };
@@ -13,12 +11,8 @@ use super::context_serializer::{
 /// Longest link label, in UTF-16 units as the web and phones count it (`composerContextReferences.ts`).
 const MAX_LINK_LABEL_UTF16: usize = 512;
 
-// ============================================================================
-// Closed Fenced Code & Inline Code Scanner (matches composerCapabilityContext.ts)
-// ============================================================================
-
 #[derive(Debug, Clone, Copy)]
-struct ByteRange {
+pub(super) struct ByteRange {
     pub(super) start: usize,
     pub(super) end: usize,
 }
@@ -63,40 +57,20 @@ fn split_line_spans(text: &str) -> Vec<LineSpan<'_>> {
     spans
 }
 
-fn parse_fence_opener(line: &str) -> Option<(u8, usize, &str)> {
-    let bytes = line.as_bytes();
-    let mut p = 0usize;
-    while p < bytes.len() && matches!(bytes[p], b' ' | b'\t' | b'>') {
-        p += 1;
-    }
-    let &marker @ (b'`' | b'~') = bytes.get(p)? else {
+fn parse_fence_opener(line: &str) -> Option<(u8, usize)> {
+    let start = fence_start(line);
+    let &marker @ (b'`' | b'~') = line.as_bytes().get(start)? else {
         return None;
     };
-    let mut run = 0usize;
-    while p + run < bytes.len() && bytes[p + run] == marker {
-        run += 1;
-    }
-    if run < 3 {
-        return None;
-    }
-    let info = &line[p + run..];
-    if marker == b'`' && info.contains('`') {
-        return None;
-    }
-    Some((marker, run, info))
+    let end = run_end(line.as_bytes(), start, marker);
+    let holds_tick = marker == b'`' && line[end..].contains('`');
+    (end - start >= 3 && !holds_tick).then_some((marker, end - start))
 }
 
 fn is_fence_closer(line: &str, marker: u8, min_len: usize) -> bool {
-    let bytes = line.as_bytes();
-    let mut p = 0usize;
-    while p < bytes.len() && matches!(bytes[p], b' ' | b'\t' | b'>') {
-        p += 1;
-    }
-    let mut run = 0usize;
-    while p + run < bytes.len() && bytes[p + run] == marker {
-        run += 1;
-    }
-    run >= min_len && bytes[p + run..].iter().all(|b| matches!(b, b' ' | b'\t'))
+    let start = fence_start(line);
+    let end = run_end(line.as_bytes(), start, marker);
+    end - start >= min_len && line[end..].bytes().all(|b| matches!(b, b' ' | b'\t'))
 }
 
 fn find_closed_fenced_code_ranges(text: &str) -> Vec<ByteRange> {
@@ -105,9 +79,13 @@ fn find_closed_fenced_code_ranges(text: &str) -> Vec<ByteRange> {
     }
     let lines = split_line_spans(text);
     let mut ranges = Vec::new();
+    // The shortest backtick and tilde run no later line closes. A longer one has no closer either.
+    let mut unclosed = [usize::MAX; 2];
     let mut i = 0usize;
     while i < lines.len() {
-        if let Some((marker, run, _)) = parse_fence_opener(lines[i].content) {
+        if let Some((marker, run)) = parse_fence_opener(lines[i].content)
+            && run < unclosed[usize::from(marker == b'~')]
+        {
             let mut close_idx = None;
             for (j, close_line) in lines.iter().enumerate().skip(i + 1) {
                 if is_fence_closer(close_line.content, marker, run) {
@@ -123,114 +101,95 @@ fn find_closed_fenced_code_ranges(text: &str) -> Vec<ByteRange> {
                 i = ci + 1;
                 continue;
             }
+            unclosed[usize::from(marker == b'~')] = run;
         }
         i += 1;
     }
     ranges
 }
 
-fn replace_outside_inline_code<F>(chunk: &str, replace_segment: &mut F) -> String
-where
-    F: FnMut(&str) -> String,
-{
-    if !chunk.contains('`') {
-        return replace_segment(chunk);
-    }
-    let bytes = chunk.as_bytes();
-    let mut out = String::with_capacity(chunk.len());
-    let mut seg_start = 0usize;
-    let mut pos = 0usize;
-    while pos < bytes.len() {
+fn run_end(bytes: &[u8], start: usize, marker: u8) -> usize {
+    let run = bytes[start..].iter().take_while(|b| **b == marker).count();
+    start + run
+}
+
+fn fence_start(line: &str) -> usize {
+    line.len() - line.trim_start_matches([' ', '\t', '>']).len()
+}
+
+fn push_inline_code_ranges(text: &str, start: usize, end: usize, out: &mut Vec<ByteRange>) {
+    let bytes = &text.as_bytes()[..end];
+    let mut pos = start;
+    while pos < end {
         if bytes[pos] != b'`' {
             pos += 1;
             continue;
         }
-        let mut tick_end = pos + 1;
-        while tick_end < bytes.len() && bytes[tick_end] == b'`' {
-            tick_end += 1;
-        }
-        let tick_len = tick_end - pos;
+        let tick_end = run_end(bytes, pos, b'`');
         let mut search = tick_end;
-        let mut close_start = None;
-        while search < bytes.len() {
-            if bytes[search] == b'\n'
-                && (bytes.get(search + 1) == Some(&b'\n')
-                    || (bytes.get(search + 1) == Some(&b'\r')
-                        && bytes.get(search + 2) == Some(&b'\n')))
-            {
+        let mut close_end = None;
+        while search < end {
+            if bytes[search..].starts_with(b"\n\n") || bytes[search..].starts_with(b"\n\r\n") {
                 break;
             }
-            if bytes[search] == b'`' {
-                let mut run_end = search + 1;
-                while run_end < bytes.len() && bytes[run_end] == b'`' {
-                    run_end += 1;
-                }
-                if run_end - search == tick_len {
-                    close_start = Some(search);
-                    break;
-                }
-                search = run_end;
+            if bytes[search] != b'`' {
+                search += 1;
                 continue;
             }
-            search += 1;
-        }
-        if let Some(cs) = close_start {
-            if pos > seg_start {
-                out.push_str(&replace_segment(&chunk[seg_start..pos]));
+            let close = run_end(bytes, search, b'`');
+            if close - search == tick_end - pos {
+                close_end = Some(close);
+                break;
             }
-            out.push_str(&chunk[pos..cs + tick_len]);
-            pos = cs + tick_len;
-            seg_start = pos;
-        } else {
-            pos = tick_end;
+            search = close;
         }
+        if let Some(end) = close_end {
+            out.push(ByteRange { start: pos, end });
+        }
+        pos = close_end.unwrap_or(tick_end);
     }
-    if seg_start < chunk.len() {
-        out.push_str(&replace_segment(&chunk[seg_start..]));
-    }
-    out
 }
 
-pub(super) fn replace_outside_code<F>(text: &str, mut replace_segment: F) -> String
-where
-    F: FnMut(&str) -> String,
-{
-    let fences = find_closed_fenced_code_ranges(text);
-    if fences.is_empty() {
-        return replace_outside_inline_code(text, &mut replace_segment);
+/// The closed fences and code spans of a text, in order.
+pub(super) fn closed_code_ranges(text: &str) -> Vec<ByteRange> {
+    let mut ranges = Vec::new();
+    let mut cursor = 0usize;
+    for fence in find_closed_fenced_code_ranges(text) {
+        push_inline_code_ranges(text, cursor, fence.start, &mut ranges);
+        cursor = fence.end;
+        ranges.push(fence);
     }
+    push_inline_code_ranges(text, cursor, text.len(), &mut ranges);
+    ranges
+}
+
+fn replace_outside_code(text: &str, mut replace_segment: impl FnMut(&str) -> String) -> String {
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
-    for fence in fences {
-        if fence.start > cursor {
-            out.push_str(&replace_outside_inline_code(
-                &text[cursor..fence.start],
-                &mut replace_segment,
-            ));
+    for code in closed_code_ranges(text) {
+        if code.start > cursor {
+            out.push_str(&replace_segment(&text[cursor..code.start]));
         }
-        out.push_str(&text[fence.start..fence.end]);
-        cursor = fence.end;
+        out.push_str(&text[code.start..code.end]);
+        cursor = code.end;
     }
     if cursor < text.len() {
-        out.push_str(&replace_outside_inline_code(
-            &text[cursor..],
-            &mut replace_segment,
-        ));
+        out.push_str(&replace_segment(&text[cursor..]));
     }
     out
 }
 
-pub(super) struct InlineContextRef<'a> {
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) label: &'a str,
+pub(super) struct ContextLink {
+    pub(super) range: ByteRange,
+    /// The name the link shows, without its escapes and the words its form adds.
+    pub(super) label: String,
     pub(super) target: ComposerLinkTarget,
     pub(super) is_image: bool,
 }
 
-impl InlineContextRef<'_> {
+impl ContextLink {
     /// The turn capability this chip asks for.
-    fn capability(&self) -> Option<ComposerCapabilityKind> {
+    pub(super) fn capability(&self) -> Option<ComposerCapabilityKind> {
         match &self.target {
             ComposerLinkTarget::Context { kind, context_id }
                 if !self.is_image && (kind == "capability" || kind == "phone-capability") =>
@@ -242,176 +201,145 @@ impl InlineContextRef<'_> {
     }
 }
 
-fn parse_context_href(href: &str) -> Option<ComposerLinkTarget> {
-    let rest = href
-        .strip_prefix("goat-context://v1/")
-        .or_else(|| href.strip_prefix("t3-context://v1/"))?;
-    let (kind, context_id) = rest.split_once('/')?;
-    if kind.is_empty()
-        || kind.len() > 40
-        || context_id.is_empty()
-        || context_id.len() > MAX_CONTEXT_ID_CHARS
-        || context_id.contains('/')
-    {
-        return None;
-    }
-    let valid_kind = kind.as_bytes()[0].is_ascii_lowercase()
-        && kind
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    let valid_id = context_id
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    (valid_kind && valid_id).then(|| ComposerLinkTarget::Context {
-        kind: kind.to_owned(),
-        context_id: context_id.to_owned(),
-    })
+struct MarkdownLink<'a> {
+    range: ByteRange,
+    label: &'a str,
+    href: &'a str,
+    is_image: bool,
 }
 
-pub(super) fn scan_inline_context_refs_in_segment(segment: &str) -> Vec<InlineContextRef<'_>> {
-    let mut refs = Vec::new();
-    let bytes = segment.as_bytes();
+/// The inline links of a text. A link is code when code covers its opening bracket or its destination. A title may hold
+/// a code span.
+fn scan_markdown_links(text: &str) -> Vec<MarkdownLink<'_>> {
+    let mut links = Vec::new();
+    if !text.contains("](") {
+        return links;
+    }
+    let code = closed_code_ranges(text);
+    let in_code = |start: usize, end: usize| {
+        let next = code.partition_point(|range| range.end <= start);
+        code.get(next).is_some_and(|range| range.start < end)
+    };
     let mut pos = 0usize;
-    while pos < bytes.len() {
-        let Some(rel_open) = segment[pos..].find('[') else {
+    while let Some(open) = text[pos..].find('[').map(|at| pos + at) {
+        pos = open + 1;
+        let Some(close) = text[pos..].find(['[', ']', '\n']).map(|at| pos + at) else {
             break;
         };
-        let open = pos + rel_open;
-        let is_image = open > 0 && bytes[open - 1] == b'!';
-        let link_start = if is_image { open - 1 } else { open };
-        let Some(rel_close) = segment[open + 1..].find(']') else {
-            break;
-        };
-        let close = open + 1 + rel_close;
-        let label = &segment[open + 1..close];
-        if label.contains('[')
-            || label.contains('\n')
-            || label.encode_utf16().count() > MAX_LINK_LABEL_UTF16
-        {
-            pos = open + 1;
-            continue;
-        }
-        if bytes.get(close + 1) != Some(&b'(') {
-            pos = close + 1;
-            continue;
-        }
-        let mut href_start = close + 2;
+        let label = &text[pos..close];
+        pos = close;
         // `[Title](<goat-thread://v1/id>)` wraps an id that holds parentheses.
-        let closer = if bytes.get(href_start) == Some(&b'<') {
-            href_start += 1;
-            ">)"
+        let (href_start, closer) = if text[close..].starts_with("](<") {
+            (close + 3, ">)")
+        } else if text[close..].starts_with("](") {
+            (close + 2, ")")
         } else {
-            ")"
-        };
-        let Some(rel_paren) = segment[href_start..].find(closer) else {
-            pos = close + 1;
             continue;
         };
-        let href_end = href_start + rel_paren;
-        let href = &segment[href_start..href_end];
-        if let Some(target) = parse_context_href(href).or_else(|| parse_direct_link(href)) {
-            let end = href_end + closer.len();
-            refs.push(InlineContextRef {
-                start: link_start,
-                end,
+        // Stops at the next bracket, so text full of unclosed links is still read once.
+        let stop = [closer.as_bytes()[0] as char, '[', '\n'];
+        let Some(href_end) = text[href_start..].find(stop).map(|at| href_start + at) else {
+            continue;
+        };
+        if !text[href_end..].starts_with(closer) {
+            continue;
+        }
+        let href = &text[href_start..href_end];
+        let end = href_end + closer.len();
+        if in_code(open, open + 1) || in_code(close, end) {
+            continue;
+        }
+        let is_image = text[..open].ends_with('!');
+        let start = open - usize::from(is_image);
+        links.push(MarkdownLink {
+            range: ByteRange { start, end },
+            label,
+            href,
+            is_image,
+        });
+        pos = end;
+    }
+    links
+}
+
+/// The code and the links of a text, where a typed `@name` is no mention.
+pub(super) fn quoted_ranges(text: &str) -> Vec<ByteRange> {
+    let mut ranges = closed_code_ranges(text);
+    ranges.extend(scan_markdown_links(text).iter().map(|link| link.range));
+    ranges
+}
+
+pub(super) fn scan_context_links(text: &str) -> Vec<ContextLink> {
+    scan_markdown_links(text)
+        .into_iter()
+        .filter(|link| link.label.encode_utf16().count() <= MAX_LINK_LABEL_UTF16)
+        .filter_map(|link| {
+            let (target, label) = parse_context_link(link.label, link.href)?;
+            Some(ContextLink {
+                range: link.range,
                 label,
                 target,
-                is_image,
-            });
-            pos = end;
-        } else {
-            pos = open + 1;
-        }
-    }
-    refs
+                is_image: link.is_image,
+            })
+        })
+        .collect()
 }
 
-pub(super) fn replace_draft_and_context_capabilities(
-    segment: &str,
-    caps_out: &mut Vec<ComposerCapabilityKind>,
-    seen_caps: &mut HashSet<ComposerCapabilityKind>,
+/// Rewrites context links outside code. A link stays as written where `replace` gives nothing.
+pub(super) fn rewrite_context_links(
+    text: &str,
+    mut replace: impl FnMut(&ContextLink) -> Option<String>,
 ) -> String {
-    let mut record_cap = |cap: ComposerCapabilityKind| -> &'static str {
-        if seen_caps.insert(cap) {
-            caps_out.push(cap);
-        }
-        cap.provider_marker()
-    };
-
-    // Pass 1: expand `[@Browser](capability:browser)` / `[@Computer](capability:computer-use)` / `[@Phone](capability:phone)`
-    let mut after_draft = String::with_capacity(segment.len());
-    let mut i = 0usize;
-    while i < segment.len() {
-        let rest = &segment[i..];
-        let preceded_by_bang = i > 0 && segment.as_bytes()[i - 1] == b'!';
-        if !preceded_by_bang {
-            if let Some(after) = rest.strip_prefix("[@Browser](capability:browser)") {
-                after_draft.push_str(record_cap(ComposerCapabilityKind::Browser));
-                i = segment.len() - after.len();
-                continue;
-            }
-            if let Some(after) = rest.strip_prefix("[@Computer](capability:computer-use)") {
-                after_draft.push_str(record_cap(ComposerCapabilityKind::ComputerUse));
-                i = segment.len() - after.len();
-                continue;
-            }
-            if let Some(after) = rest.strip_prefix("[@Phone](capability:phone)") {
-                after_draft.push_str(record_cap(ComposerCapabilityKind::Phone));
-                i = segment.len() - after.len();
-                continue;
-            }
-        }
-        let ch = rest.chars().next().unwrap_or(' ');
-        after_draft.push(ch);
-        i += ch.len_utf8();
-    }
-
-    // Pass 2: expand inline `[Label](goat-context://v1/(capability|phone-capability)/capability_...)`
-    let refs = scan_inline_context_refs_in_segment(&after_draft);
-    if refs.is_empty() {
-        return after_draft;
-    }
-    let mut out = String::with_capacity(after_draft.len());
+    let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
-    for r in refs {
-        if let Some(cap) = r.capability() {
-            out.push_str(&after_draft[cursor..r.start]);
-            out.push_str(record_cap(cap));
-            cursor = r.end;
+    for link in scan_context_links(text) {
+        if let Some(replacement) = replace(&link) {
+            out.push_str(&text[cursor..link.range.start]);
+            out.push_str(&replacement);
+            cursor = link.range.end;
         }
     }
-    out.push_str(&after_draft[cursor..]);
+    out.push_str(&text[cursor..]);
     out
+}
+
+/// Adds the trailing `<goat_context version="1">` block. Entries join a block the text already ends with, since readers only
+/// look at the last one.
+pub(super) fn with_context_envelope(mut body: String, mut entries: Vec<String>) -> String {
+    let block = body
+        .strip_suffix(CONTEXT_ENVELOPE_CLOSE)
+        .and_then(|rest| rest.rfind(CONTEXT_ENVELOPE_OPEN))
+        .filter(|at| *at == 0 || body[..*at].ends_with('\n'));
+    if let Some(block) = block {
+        entries.retain(|entry| !body[block..].contains(entry.as_str()));
+    }
+    if entries.is_empty() {
+        return body;
+    }
+    let entries = entries.join("\n");
+    if block.is_some() {
+        body.truncate(body.len() - CONTEXT_ENVELOPE_CLOSE.len());
+        return format!("{body}{entries}\n{CONTEXT_ENVELOPE_CLOSE}");
+    }
+    let gap = if body.is_empty() { "" } else { "\n\n" };
+    format!("{body}{gap}{CONTEXT_ENVELOPE_OPEN}\n{entries}\n{CONTEXT_ENVELOPE_CLOSE}")
 }
 
 /// Expands capability chips (`[@Browser](capability:browser)`, `[@Computer](capability:computer-use)`,
 /// `[@Phone](capability:phone)`, and `goat-context://v1/(capability|phone-capability)/...`) outside
 /// fenced and inline code into canonical provider markers + trailing `<goat_context version="1">`.
 pub fn expand_capability_chips_for_send(text: &str) -> String {
-    if !text.contains("](capability:")
-        && !text.contains("](goat-context://v1/")
-        && !text.contains("](t3-context://v1/")
-    {
-        return text.to_owned();
-    }
-    let mut caps = Vec::new();
-    let mut seen = HashSet::new();
-    let replaced = replace_outside_code(text, |segment| {
-        replace_draft_and_context_capabilities(segment, &mut caps, &mut seen)
+    let mut caps: Vec<ComposerCapabilityKind> = Vec::new();
+    let body = rewrite_context_links(text, |link| {
+        let cap = link.capability()?;
+        if !caps.contains(&cap) {
+            caps.push(cap);
+        }
+        Some(cap.provider_marker().to_owned())
     });
-    if caps.is_empty() {
-        return text.to_owned();
-    }
-    let entries: Vec<&'static str> = caps.iter().map(|c| c.xml_entry()).collect();
-    format!(
-        "{replaced}\n\n{CONTEXT_ENVELOPE_OPEN}\n{}\n{CONTEXT_ENVELOPE_CLOSE}",
-        entries.join("\n")
-    )
+    let entries = caps.iter().map(|c| c.xml_entry().to_owned()).collect();
+    with_context_envelope(body, entries)
 }
-
-// ============================================================================
-// `<goat_context version="1">` Display Extractor, Draft Collapser & Stripper
-// ============================================================================
 
 struct ParsedEnvelopeEntry<'a> {
     raw: &'a str,
@@ -546,6 +474,11 @@ fn replace_provider_capability_markers(
     out
 }
 
+fn join_blocks(blocks: &[&str]) -> String {
+    let blocks: Vec<&str> = blocks.iter().copied().filter(|b| !b.is_empty()).collect();
+    blocks.join("\n\n")
+}
+
 /// Extracts recognized `<goat_context version="1">` capability entries and inline provider markers
 /// into clean display text with canonical `goat-context://v1/...` links (including
 /// `goat-context://v1/phone-capability/capability_phone`), preserving non-capability XML entries
@@ -592,35 +525,17 @@ pub fn extract_goat_context_for_display(text: &str) -> Option<ExtractedGoatConte
         return None;
     }
 
-    let remaining: Vec<&str> = entries
+    let remaining: Vec<String> = entries
         .iter()
         .filter(|e| e.capability.is_none_or(|c| !matched.contains(&c)))
-        .map(|e| e.raw)
+        .map(|e| e.raw.to_owned())
         .collect();
 
-    let trailing = after_close.trim();
-    let mut result = replaced_body;
-    if !remaining.is_empty() {
-        let rebuilt = format!(
-            "{CONTEXT_ENVELOPE_OPEN}\n{}\n{CONTEXT_ENVELOPE_CLOSE}",
-            remaining.join("\n")
-        );
-        result = if result.is_empty() {
-            rebuilt
-        } else {
-            format!("{result}\n\n{rebuilt}")
-        };
-    }
-    if !trailing.is_empty() {
-        result = if result.is_empty() {
-            trailing.to_owned()
-        } else {
-            format!("{result}\n\n{trailing}")
-        };
-    }
+    let rest = with_context_envelope(String::new(), remaining);
+    let text = join_blocks(&[&replaced_body, &rest, after_close.trim()]);
 
     Some(ExtractedGoatContext {
-        text: result,
+        text,
         capabilities: order,
     })
 }
@@ -633,22 +548,8 @@ pub fn collapse_goat_context_for_draft(text: &str) -> String {
     if !base.contains("](goat-context://v1/") && !base.contains("](t3-context://v1/") {
         return base;
     }
-    replace_outside_code(&base, |segment| {
-        let refs = scan_inline_context_refs_in_segment(segment);
-        if refs.is_empty() {
-            return segment.to_owned();
-        }
-        let mut out = String::with_capacity(segment.len());
-        let mut cursor = 0usize;
-        for r in refs {
-            if let Some(cap) = r.capability() {
-                out.push_str(&segment[cursor..r.start]);
-                out.push_str(cap.draft_markdown());
-                cursor = r.end;
-            }
-        }
-        out.push_str(&segment[cursor..]);
-        out
+    rewrite_context_links(&base, |link| {
+        link.capability().map(|c| c.draft_markdown().to_owned())
     })
 }
 
@@ -678,11 +579,5 @@ pub fn strip_goat_context_envelope(text: &str) -> String {
     }
     let after_close = text[close_idx + CONTEXT_ENVELOPE_CLOSE.len()..].trim();
     let body = text[..open_idx].trim_end_matches(['\r', '\n']);
-    if after_close.is_empty() {
-        body.to_owned()
-    } else if body.is_empty() {
-        after_close.to_owned()
-    } else {
-        format!("{body}\n\n{after_close}")
-    }
+    join_blocks(&[body, after_close])
 }

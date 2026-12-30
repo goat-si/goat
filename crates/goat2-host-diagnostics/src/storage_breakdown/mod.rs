@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 mod details;
 #[cfg(not(unix))]
 mod fallback;
+mod scan;
 #[cfg(unix)]
 pub(crate) mod unix;
 #[cfg(unix)]
@@ -358,9 +359,11 @@ impl StorageBreakdownService {
     ) -> DiskUsageBreakdown {
         let normalized_active = normalize_active_ids(active_thread_ids);
         #[cfg(unix)]
-        let mut report = unix::scan_breakdown(self, limits, &normalized_active);
+        let mut report =
+            scan::scan_breakdown::<unix::UnixBackend>(self, limits, &normalized_active);
         #[cfg(not(unix))]
-        let mut report = fallback::scan_breakdown(self, limits, &normalized_active);
+        let mut report =
+            scan::scan_breakdown::<fallback::FallbackBackend>(self, limits, &normalized_active);
         report.details = details::scan(&self.data_dir, limits);
         report
     }

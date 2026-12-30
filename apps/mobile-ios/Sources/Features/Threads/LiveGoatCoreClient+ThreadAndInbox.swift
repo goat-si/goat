@@ -238,10 +238,7 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.environmentOffline(environmentID: envID)
         }
 
-        let preparedContext = ComposerContextSerializer.prepareForSend(
-            text: trimmed,
-            currentEnvironmentID: target.threadEnvironmentID
-        )
+        let preparedContext = try ComposerContextWire.prepare(trimmed, target: target.threadEnvironmentID)
         // A thread that collects follow-ups keeps collecting, unless the person picked Steer or Queue (RN followUpMode.ts).
         let collects = dispatchMode == .auto && threadTurnControl(threadID: threadID, machineID: nil)?.followUpMode == .collect
         var payload: [String: Any] = [
@@ -252,8 +249,8 @@ extension LiveGoatCoreClient {
         if let machine = target.remoteMachineWire {
             payload["machine"] = machine
         }
-        if !preparedContext.wireContextRecords.isEmpty {
-            payload["contextRecords"] = preparedContext.wireContextRecords
+        if !preparedContext.contextRecords.isEmpty {
+            payload["contextRecords"] = preparedContext.contextRecords
         }
         if !uploadedWire.isEmpty {
             payload["attachments"] = uploadedWire

@@ -586,9 +586,6 @@ export interface AgentCursorSettings {
 }
 /** Feeds the host's settings into the agent cursor overlay preferences of that client and returns them. */
 export declare function syncHostAgentCursorSettings(client: import("./host/client.ts").HostClient | null | undefined, settings: Partial<import("@goat2/contracts-rs").HostSettings> | null): AgentCursorSettings;
-export declare function getHostAgentCursorSettings(client: import("./host/client.ts").HostClient): AgentCursorSettings;
-/** The local (no host) agent cursor preferences. */
-export declare function getAgentCursorSettings(): AgentCursorSettings;
 /** Test reset of the local agent cursor preferences. */
 export declare function resetAgentCursorSettingsForTests(): void;
 export type CuaCopyCatalog = import("./cua/cuaCopy.ts").CuaCopyCatalog;
@@ -606,25 +603,7 @@ export interface UseEscEmergencyStopOptions {
 }
 /** Active-session Escape and the Cmd/Ctrl+. panic chord stop Computer Use; inert while inactive. */
 export declare function useEscEmergencyStop(options: UseEscEmergencyStopOptions): void;
-export interface ThreadComputerUseStatusInput {
-  readonly emergencyStopped: boolean;
-  readonly cursor?: import("@goat2/contracts-rs").AgentCursorSnapshot | null;
-  readonly cursorPhase?: import("@goat2/contracts-rs").AgentCursorPhase | null;
-  readonly cursorTargetId?: string | null;
-  readonly cursorNeedsYou?: boolean;
-  readonly dockState?: ThreadComputerUseDockState;
-}
-export declare function deriveThreadComputerUseStatus(input: ThreadComputerUseStatusInput): { readonly status: ComputerUseSessionStatus | null; readonly pausedByHumanInput: boolean };
-/** Browser tabs a person holds: ordered owners, local typing holds and explicit takeovers (browser/personHold.ts). */
-export declare const usePersonHeldBrowserTabs: typeof import("./browser/personHold.ts").usePersonHeldBrowserTabs;
-export declare function noteBrowserOwner(event: import("@goat2/client").BrowserOwnerEvent): void;
-export declare function notePersonInput(threadId: string, runtimeTabId: string, controller: string): void;
 /** Test reset of the person holds. */
 export declare function reloadPersonHoldsForTests(): void;
-/** Machines with an update still to apply, or null before the first confirmed answer (updates/updateEverything.logic.ts). */
-export declare function countFleetUpdateMachines(
-  check: import("./host/fleetUpdateRpc.ts").FleetUpdateCheckResult | null,
-  rowProgress: import("./updates/updateEverything.logic.ts").RowProgressMap,
-): number | null;
 /** v1's useNavigate for GOAT 2 components that open a v1 route; the GOAT 2 frame receives it through setV1Navigator. */
 export declare function useV1Navigate(): (options: { readonly to: string }) => Promise<void>;

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../test/virtualListLayout.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SETTINGS_ACCOUNT_PATH,
@@ -30,19 +30,7 @@ import { useLocation } from "../npm-shims/tanstack-react-router.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
-
-function render(node: ReturnType<typeof createElement>) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
-  return host;
-}
+const { cleanup, render } = createTestDom();
 
 function setInputValue(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
@@ -61,8 +49,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   localStorage.clear();
   setWebLocaleForTest(null);
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;

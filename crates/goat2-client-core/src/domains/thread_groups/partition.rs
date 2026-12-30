@@ -17,9 +17,9 @@ use super::partition_launch_fold::{
 use super::partition_launch_joins::join_foldable_descendants;
 use super::partition_models::{
     BOTS_FOLD_MAX_DOTS, PartitionBotsFoldHeader, PartitionBotsFoldRow, PartitionInput,
-    PartitionLaunchGroupRow, PartitionLayout, PartitionListItem, PartitionRowModel,
-    PartitionRowVariant, PartitionSectionKind, PartitionShelfKind, PartitionThreadInput,
-    PartitionThreadStatus,
+    PartitionLaunchGroup, PartitionLaunchGroupRow, PartitionLayout, PartitionListItem,
+    PartitionPriorityRoot, PartitionRowModel, PartitionRowVariant, PartitionSectionKind,
+    PartitionShelfKind, PartitionThreadInput, PartitionThreadStatus,
 };
 use super::partition_projects::{
     build_project_blocks, matches_project_filter, project_view_thread,
@@ -87,6 +87,7 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
     if input.is_disjoint_scope {
         return PartitionLayout {
             has_any_threads,
+            every_priority: Some(Vec::new()),
             ..PartitionLayout::default()
         };
     }
@@ -182,7 +183,8 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
     for &root in &roots {
         let host_group_lift = root.host_group_counts.and_then(|g| {
             if g.needs_you > 0 {
-                Some(LaunchLift::Approval)
+                // The host counts who waits, not for what. "Approval" would claim more than it said (iOS `LaunchedGroupCounts.lift`).
+                Some(LaunchLift::Input)
             } else if g.running > 0 {
                 Some(LaunchLift::Working)
             } else if g.unread > 0 {
@@ -247,7 +249,9 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
         }
         let is_idle = !matches!(
             thread.status,
-            PartitionThreadStatus::Working | PartitionThreadStatus::Waiting
+            PartitionThreadStatus::Working
+                | PartitionThreadStatus::Waiting
+                | PartitionThreadStatus::Request
         ) && !thread.is_working
             && !thread.is_waiting
             && !thread.has_queued_send;
@@ -404,6 +408,44 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
         )
     });
 
+    let rank_by_id: HashMap<&str, u8> = ordered_priority_ranked
+        .iter()
+        .map(|(rank, t)| (t.id.as_str(), *rank))
+        .collect();
+    let launch_groups: Vec<PartitionLaunchGroup> = listed
+        .iter()
+        .filter_map(|thread| {
+            let child_ids = fold
+                .children_by_parent_id
+                .get(&thread.id)
+                .cloned()
+                .unwrap_or_default();
+            let children: Vec<&PartitionThreadInput> = child_ids
+                .iter()
+                .filter_map(|id| listed_by_id.get(id.as_str()).copied())
+                .collect();
+            let counts = summarize_launcher_group_counts(
+                thread,
+                &children,
+                &fold.state_by_id,
+                input.launcher_rollups.get(&thread.id),
+                fold.unfolded_by_parent_id.get(&thread.id),
+                fold.unfolded_escaped_by_parent_id.get(&thread.id),
+                input.launch_pages.get(&thread.id),
+            );
+            (counts.total > 0).then(|| PartitionLaunchGroup {
+                parent_id: thread.id.clone(),
+                machine_id: thread.machine_id.clone(),
+                counts,
+                child_ids,
+            })
+        })
+        .collect();
+    let group_by_id: HashMap<&str, &PartitionLaunchGroup> = launch_groups
+        .iter()
+        .map(|group| (group.parent_id.as_str(), group))
+        .collect();
+
     let append_row = |thread: &PartitionThreadInput,
                       section: PartitionSectionKind,
                       variant: PartitionRowVariant,
@@ -411,24 +453,7 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
                       pinned: bool,
                       move_index: Option<(usize, usize)>,
                       items: &mut Vec<PartitionListItem>| {
-        let child_ids = fold
-            .children_by_parent_id
-            .get(&thread.id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let children: Vec<&PartitionThreadInput> = child_ids
-            .iter()
-            .filter_map(|id| listed_by_id.get(id.as_str()).copied())
-            .collect();
-        let counts = summarize_launcher_group_counts(
-            thread,
-            &children,
-            &fold.state_by_id,
-            input.launcher_rollups.get(&thread.id),
-            fold.unfolded_by_parent_id.get(&thread.id),
-            fold.unfolded_escaped_by_parent_id.get(&thread.id),
-            input.launch_pages.get(&thread.id),
-        );
+        let group = group_by_id.get(thread.id.as_str()).copied();
         let lift = effective_lift_by_id.get(&thread.id).copied();
         let effective_status = lift_thread_status(thread.status, lift);
         let (can_move_up, can_move_down) =
@@ -446,19 +471,20 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
             can_move_down,
             depth: 0,
             lift,
-            has_launch_group: counts.total > 0,
+            has_launch_group: group.is_some(),
+            priority_rank: rank_by_id.get(thread.id.as_str()).copied(),
         }));
-        if counts.total > 0 {
+        if let Some(group) = group {
             items.push(PartitionListItem::LaunchGroup(PartitionLaunchGroupRow {
                 parent_id: thread.id.clone(),
                 machine_id: thread.machine_id.clone(),
-                counts,
+                counts: group.counts,
             }));
         }
     };
 
     let (mark_all_read_plan, clear_read_plan) = build_priority_read_plans(
-        &window_priority,
+        &ordered_priority,
         &fold.children_by_parent_id,
         &effective_lift_by_id,
         &listed_by_id,
@@ -502,6 +528,7 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
                     thread_id: bot_thread_id.clone(),
                     exact_bot_id: resolved.exact_bot_id,
                     resolved_bot_id: resolved.resolved_bot_id,
+                    resolved_bot_machine_id: resolved.resolved_bot_machine_id,
                     bot_name: resolved.bot_name,
                 }));
             }
@@ -550,9 +577,7 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
                 );
             }
         }
-        if (!ordered_pinned.is_empty() || !window_priority.is_empty())
-            && !window_active.is_empty()
-            && ordered_settled.is_empty()
+        if (!ordered_pinned.is_empty() || !window_priority.is_empty()) && !window_active.is_empty()
         {
             items.push(PartitionListItem::ThreadsDivider);
         }
@@ -628,7 +653,7 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
 
     let mut folded_unseen_by_parent_id: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if !fold.unseen_child_ids.is_empty() {
-        for &thread in &window_priority {
+        for &thread in &ordered_priority {
             let unseen = collect_folded_unseen_ids(
                 &thread.id,
                 &fold.children_by_parent_id,
@@ -645,20 +670,22 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
     } else {
         Vec::new()
     };
-    let priority_root_holds: BTreeMap<String, bool> = window_priority
-        .iter()
-        .map(|t| {
-            (
-                canonical_scope_key(&t.machine_id, &t.id),
-                effective_settled(t),
-            )
-        })
-        .collect();
+    let every_priority = projects_state.is_none().then(|| {
+        ordered_priority
+            .iter()
+            .map(|t| PartitionPriorityRoot {
+                thread_id: t.id.clone(),
+                scope_key: canonical_scope_key(&t.machine_id, &t.id),
+                settled: effective_settled(t),
+            })
+            .collect()
+    });
 
     PartitionLayout {
         items,
         priority_thread_ids,
-        priority_root_holds,
+        every_priority,
+        launch_groups,
         working_count: u32::try_from(ordered_working.len()).unwrap_or(u32::MAX),
         snoozed_count: u32::try_from(ordered_snoozed.len()).unwrap_or(u32::MAX),
         settled_count: u32::try_from(ordered_settled.len()).unwrap_or(u32::MAX),
@@ -683,7 +710,7 @@ fn build_search_layout(
     input: &PartitionInput,
     has_any_threads: bool,
 ) -> PartitionLayout {
-    let ranked = rank_search_threads(scoped, query);
+    let ranked = rank_search_threads(scoped, query, input.keeps_unmatched_search_rows);
     let items: Vec<PartitionListItem> = ranked
         .into_iter()
         .map(|thread| {
@@ -718,6 +745,7 @@ fn build_search_layout(
                 depth: 0,
                 lift: None,
                 has_launch_group: false,
+                priority_rank: None,
             })
         })
         .collect();

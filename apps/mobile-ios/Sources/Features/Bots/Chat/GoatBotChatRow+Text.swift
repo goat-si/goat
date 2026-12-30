@@ -40,7 +40,7 @@ enum GoatBotUserText {
     private static func linkingWebAddresses(in text: AttributedString) -> AttributedString {
         let plain = String(text.characters)
         guard plain.contains("://"), let addressDetector else { return text }
-        let code = ComposerContextSerializer.closedCodeRanges(in: plain)
+        let code = ComposerContextWire.codeRanges(in: plain)
         var text = text
         for match in addressDetector.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) {
             guard let url = match.url, url.scheme == "https" || url.scheme == "http", let range = Range(match.range, in: plain),
@@ -56,7 +56,7 @@ enum GoatBotUserText {
     private static func references(_ text: String) -> AttributedString {
         guard text.contains("](goat-"), let referenceRegex else { return AttributedString(text) }
         let source = text as NSString
-        let code = ComposerContextSerializer.closedCodeRanges(in: text)
+        let code = ComposerContextWire.codeRanges(in: text)
         var result = AttributedString(), cursor = 0
         for match in referenceRegex.matches(in: text, range: NSRange(location: 0, length: source.length)) {
             let end = NSMaxRange(match.range)

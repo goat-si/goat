@@ -205,6 +205,12 @@ public struct ThreadListLifecycleSnapshot: Sendable, Equatable {
         capabilities[machineID] ?? .baseline
     }
 
+    /// Whether the thread sleeps now. A request that arrived since then wakes it.
+    func isSnoozed(_ thread: ThreadSummary, now: Date) -> Bool {
+        let life = lifecycle(for: thread.id)
+        return capabilities(forMachine: thread.machineID).contains(.snooze) && !life.raisedHandWhileSnoozed && (life.snoozedUntil.map { $0 > now } ?? false)
+    }
+
     public func presets(forMachine machineID: String) -> [ThreadListSnoozePreset] {
         snoozePresets[machineID] ?? []
     }

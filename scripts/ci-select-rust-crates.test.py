@@ -272,6 +272,8 @@ class CiSelectRustCratesTests(unittest.TestCase):
             re.findall(r"^\s*-\s+'([^']+)'\s*$", pr_section, re.MULTILINE),
             [
                 "apps/mobile-android/**",
+                "crates/goat2-client-core/src/domains/thread_groups/**",
+                "crates/goat2-client-ffi/src/thread_groups_ffi/**",
                 "native/android/libs/**",
                 "scripts/check-native-mobile-ratchets.ts",
                 "scripts/ci-lidge-android.sh",

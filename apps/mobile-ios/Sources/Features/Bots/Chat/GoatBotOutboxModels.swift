@@ -172,14 +172,13 @@ final class GoatBotOutboxFileBackend: GoatBotOutboxBackend, @unchecked Sendable 
                     $0.failure = failure
                 }
             case .retry(let key):
-                change(key, from: [.failed]) {
-                    $0.state = .waiting
-                    $0.failure = nil
-                    $0.record.status = .waiting
-                }
-                // It goes to the end of the queue.
-                if let index = entries.firstIndex(where: { $0.record.clientKey == key && $0.state == .waiting }) {
-                    entries.append(entries.remove(at: index))
+                // It goes to the end of the queue. One that still waits keeps its place.
+                if let index = entries.firstIndex(where: { $0.record.clientKey == key && $0.state == .failed }) {
+                    var entry = entries.remove(at: index)
+                    entry.state = .waiting
+                    entry.failure = nil
+                    entry.record.status = .waiting
+                    entries.append(entry)
                 }
             case .discard(let key):
                 entries.removeAll { $0.record.clientKey == key && $0.state != .sending }

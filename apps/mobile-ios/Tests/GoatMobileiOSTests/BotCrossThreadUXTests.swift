@@ -1,3 +1,6 @@
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
@@ -46,9 +49,10 @@ final class BotCrossThreadUXTests: XCTestCase {
         XCTAssertEqual(candidate.kind, .bot)
         XCTAssertEqual(candidate.bot?.name, "Ops")
         guard case .insert(let link) = candidate.action else { return XCTFail("no link") }
-        let payload = ComposerContextSerializer.prepareForSend(text: "Ask \(link)에게", currentEnvironmentID: "env", threadRegistry: registry)
+        try requireSharedCore()
+        let payload = try ComposerContextWire.prepare("Ask \(link)에게", target: "env", threads: registry)
         XCTAssertEqual(payload.text, "Ask [Bot: Ops](thread:thr_ops)에게")
-        let record = try XCTUnwrap(payload.wireContextRecords.first)
+        let record = try XCTUnwrap(payload.contextRecords.first)
         XCTAssertEqual(record["kind"] as? String, "thread")
         XCTAssertEqual(record["threadId"] as? String, "thr_ops")
         XCTAssertEqual(record["botId"] as? String, "ops")
@@ -57,13 +61,20 @@ final class BotCrossThreadUXTests: XCTestCase {
         XCTAssertEqual(ThreadUserMessageText.display(payload.text), "Ask [Ops](goat-thread://v1/thr_ops)에게")
         XCTAssertEqual(ThreadUserMessageText.draft(payload.text), "Ask \(link)에게")
 
-        let plain = ComposerContextSerializer.prepareForSend(text: "See [Fix](goat-thread://v1/thr_x)", threadRegistry: registry)
-        XCTAssertNil(plain.wireContextRecords.first?["botId"])
+        let plain = try ComposerContextWire.prepare("See [Fix](goat-thread://v1/thr_x)", threads: registry)
+        XCTAssertNil(plain.contextRecords.first?["botId"])
+
+        // One message has one recipient. The person reads why it stays, in words that say nothing about the app's parts.
+        let recipients = ["ops", "far"].map { botRecipientContextRecord(botId: $0, name: $0) }
+        XCTAssertThrowsError(try ComposerContextWire.prepare("Hello", for: .goatBotSend, records: recipients)) { error in
+            XCTAssertTrue(GoatCoreError.userFacingMessage(for: error).hasPrefix("The references in this message"), "\(error)")
+        }
     }
 
     func testABotNamedInsideABotChatKeepsItsIdOnTheWire() throws {
+        try requireSharedCore()
         ComposerThreadMentionRegistry.shared.register(bot: CrossThreadBot(botID: "ops", name: "Ops", isMain: false, machineID: "env"), rawThreadID: "thr_wire_ops")
-        let payload = LiveGoatCoreClient.buildGoatBotSendPayload(
+        let payload = try LiveGoatCoreClient.buildGoatBotSendPayload(
             chatID: "thr_main", text: "Ask [Ops](goat-thread://v1/thr_wire_ops)", remoteMachine: nil, expectedPoolOwner: nil,
             uploadedAttachments: [], botTarget: nil
         )

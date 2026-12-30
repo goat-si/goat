@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use chrono::Utc;
 use goat2_contracts::{LogEvent, LogLine, TurnItemBody, TurnItemStatus};
+use goat2_host_kit::primitives::{truncate_chars_checked, truncate_utf8_bytes};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -212,26 +213,6 @@ pub struct ProblemReportBundle {
     pub markdown_summary: String,
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
-    for (count, (idx, _)) in text.char_indices().enumerate() {
-        if count == max_chars {
-            return (format!("{}…", &text[..idx]), true);
-        }
-    }
-    (text.to_owned(), false)
-}
-
-fn truncate_bytes_char_boundary(text: &str, max_bytes: usize) -> (String, bool) {
-    if text.len() <= max_bytes {
-        return (text.to_owned(), false);
-    }
-    let mut cut = max_bytes;
-    while cut > 0 && !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    (text[..cut].to_owned(), true)
-}
-
 /// Extract a prose-free [ThreadOutline] and raw turns from one bounded log page.
 /// Limit turns to [MAX_RAW_TRANSCRIPT_BYTES] before running any regex.
 pub fn extract_thread_report_data(
@@ -340,7 +321,7 @@ pub fn extract_thread_report_data(
         if remaining == 0 {
             break;
         }
-        let (bounded_text, _) = truncate_bytes_char_boundary(&turn.text, remaining);
+        let bounded_text = truncate_utf8_bytes(&turn.text, remaining).to_owned();
         raw_bytes += bounded_text.len();
         kept_rev.push(RawTranscriptTurn {
             role: turn.role,
@@ -469,16 +450,17 @@ fn build_redacted_transcript(
     for raw in raw_turns.iter().rev() {
         let scrubbed_pass1 = scrubber.scrub_text(&raw.text, counts);
         let (char_capped, turn_clipped) =
-            truncate_chars(&scrubbed_pass1, MAX_TRANSCRIPT_TURN_CHARS);
+            truncate_chars_checked(&scrubbed_pass1, MAX_TRANSCRIPT_TURN_CHARS);
         let remaining = MAX_TRANSCRIPT_BYTES.saturating_sub(used_bytes);
         if remaining < 64 && !kept_rev.is_empty() {
             omitted_older_turns += 1;
             any_truncated = true;
             continue;
         }
-        let (byte_capped, byte_clipped) = truncate_bytes_char_boundary(&char_capped, remaining);
+        let byte_capped = truncate_utf8_bytes(&char_capped, remaining);
+        let byte_clipped = byte_capped.len() < char_capped.len();
         // Pass 2: scrub again after truncation so no partial token/literal survives a cut.
-        let final_text = scrubber.scrub_text(&byte_capped, counts);
+        let final_text = scrubber.scrub_text(byte_capped, counts);
         let clipped = turn_clipped || byte_clipped;
         if clipped {
             any_truncated = true;

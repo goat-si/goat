@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import si.goat.mobile.core.auth.NewTaskContextWireCodec
+import si.goat.mobile.core.rpc.MobileWireFfi
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -146,7 +146,7 @@ internal suspend fun loadThreadProjectScriptsCached(
             .put("allowMissing", true)
             .apply {
                 if (rawTid.isNotEmpty()) put("threadId", rawTid)
-                if (isFleetRemote && NewTaskContextWireCodec.isValidMachineNodeId(env)) {
+                if (isFleetRemote && MobileWireFfi.isValidHostEnvironmentId(env)) {
                     val label = envCatalog?.label?.trim()?.takeIf { it.isNotEmpty() } ?: env
                     put("machine", JSONObject().put("nodeId", env).put("name", label))
                 }

@@ -1,8 +1,8 @@
 //! Output persistence and library metadata.
 use super::*;
-use crate::inputs::sha256_hex;
 use crate::save_path::{validate_output_path, write_output};
 use goat2_contracts::{CompactMediaGenRef, MediaLibraryItem, MediaLibraryOrigin};
+use goat2_host_kit::primitives::{now_ms, sha256_hex};
 use std::collections::BTreeMap;
 
 /// Generation options recorded on the result and the library item.
@@ -231,12 +231,7 @@ impl MediaGenService {
             extra: BTreeMap::new(),
         };
 
-        let created_at_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-            .try_into()
-            .unwrap_or(u64::MAX);
+        let created_at_ms = now_ms();
         let timestamp = format_utc_timestamp(created_at_ms);
         let item = MediaLibraryItem {
             id: library_id.clone(),

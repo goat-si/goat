@@ -248,7 +248,7 @@ public struct SettingsLiveVoiceByokSection: View {
                 }
             }
 
-            if !voices.isEmpty {
+            if !voices.isEmpty || (entry.provider == .elevenlabs && (entry.ready || !activeVoice.isEmpty)) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text(GoatL10n.sourceText("Voice", locale: effectiveLocale))
@@ -264,6 +264,13 @@ public struct SettingsLiveVoiceByokSection: View {
                             .buttonStyle(.settingsRowAction)
                             .disabled(model.isBusy)
                         }
+                    }
+                    if entry.provider == .elevenlabs {
+                        ElevenLabsVoiceField(saved: activeVoice) { id in
+                            Task { await model.selectVoice(provider: .elevenlabs, voiceID: id) }
+                        }
+                        .disabled(model.isBusy)
+                        .id(model.selectedEnvironmentID)
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {

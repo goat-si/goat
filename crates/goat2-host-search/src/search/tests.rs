@@ -17,6 +17,11 @@ use super::rules::{self, MessageMatcher, build_search_snippet};
 use super::{SearchIndex, SearchRequest, SearchingStore};
 use crate::store::{Appended, CardsAfter, LaneAStore, StoreResult, ThreadStore};
 
+fn open_stores(dir: &std::path::Path) -> (Arc<dyn ThreadStore>, Arc<SearchIndex>) {
+    let (lane, _) = LaneAStore::open(dir).unwrap();
+    (Arc::new(lane), SearchIndex::open(dir).unwrap())
+}
+
 /// Hold the same mutex used by index writes. The bounded wait releases the lock even if the
 /// test fails before sending its release, preventing a stranded worker.
 fn hold_index_write(
@@ -62,9 +67,7 @@ fn eventually_searches(index: &SearchIndex, needle: &str, id: &ThreadId) {
 #[test]
 fn index_lock_and_overflow_do_not_block_appends_and_reconcile_logs() {
     let dir = tempfile::tempdir().unwrap();
-    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
-    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
-    let index = SearchIndex::open(dir.path()).unwrap();
+    let (inner, index) = open_stores(dir.path());
     index.catch_up(&*inner).unwrap();
     let a = ThreadId::from("blocked-index-a");
     let b = ThreadId::from("blocked-index-b");
@@ -121,9 +124,7 @@ fn index_lock_and_overflow_do_not_block_appends_and_reconcile_logs() {
 #[test]
 fn late_append_after_incomplete_backfill_queue_is_reconciled() {
     let dir = tempfile::tempdir().unwrap();
-    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
-    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
-    let index = SearchIndex::open(dir.path()).unwrap();
+    let (inner, index) = open_stores(dir.path());
     let store = SearchingStore::new(inner.clone(), index.clone());
     // Keep one item queued so the incomplete pass stays open after capturing its snapshot.
     inner
@@ -181,9 +182,7 @@ fn late_append_after_incomplete_backfill_queue_is_reconciled() {
 #[test]
 fn restart_catches_a_durable_write_without_a_notification() {
     let dir = tempfile::tempdir().unwrap();
-    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
-    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
-    let index = SearchIndex::open(dir.path()).unwrap();
+    let (inner, index) = open_stores(dir.path());
     index.catch_up(&*inner).unwrap();
     let id = ThreadId::from("unnotified-thread");
     inner.create(&id, created("unnotified", None)).unwrap();
@@ -477,10 +476,25 @@ impl World {
 
     pub(super) fn open(&mut self) -> Arc<SearchIndex> {
         self.close();
-        let (lane, _) = LaneAStore::open(self.dir.path()).unwrap();
-        let index = SearchIndex::open(self.dir.path()).unwrap();
-        self.store = Some(Arc::new(SearchingStore::new(Arc::new(lane), index.clone())));
+        let (inner, index) = open_stores(self.dir.path());
+        self.store = Some(Arc::new(SearchingStore::new(inner, index.clone())));
         index
+    }
+
+    fn reopen_without_index(&mut self) -> Arc<SearchIndex> {
+        self.close();
+        for suffix in ["", "-wal", "-shm"] {
+            let path = self.dir().join(format!("{}{suffix}", super::FILE_NAME));
+            if let Err(err) = std::fs::remove_file(&path) {
+                assert_eq!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound,
+                    "{}: {err}",
+                    path.display()
+                );
+            }
+        }
+        self.open()
     }
 
     pub(super) fn dir(&self) -> &std::path::Path {
@@ -990,11 +1004,7 @@ fn world_with_lost_index() -> World {
         let t = w.thread(id, &format!("{word} notes"), None);
         w.say(&t, &format!("a {word} flock"), Some("seen"));
     }
-    w.close();
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
-    }
-    w.open();
+    w.reopen_without_index();
     w
 }
 
@@ -1657,11 +1667,7 @@ fn review_1_a_prompt_delivered_while_the_backfill_reads_its_thread_is_kept() {
         .append(&q, vec![input("late", "queued shearwater call")])
         .unwrap();
     // The index file is lost; the queued input is in the log only.
-    w.close();
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
-    }
-    let index = w.open();
+    let index = w.reopen_without_index();
     index.catch_up(&**w.store().inner()).unwrap();
     // The backfill reads the thread, then the input runs before it commits.
     let head = w.store().last_seq(&q).unwrap();
@@ -1701,11 +1707,7 @@ fn review_3_rowids_stay_in_message_time_order_when_an_old_thread_was_updated_las
     w.say(&new, "새 검색 기능", Some("확인했습니다"));
     // The old thread is updated last (renamed), so the backfill reads it first.
     w.store().append(&old, vec![title("old renamed")]).unwrap();
-    w.close();
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
-    }
-    let index = w.open();
+    let index = w.reopen_without_index();
     let counting = Counting::new(w.store().inner().clone());
     index.catch_up(&counting).unwrap();
     index
@@ -2038,11 +2040,7 @@ fn review2_2_a_backfill_reading_an_old_blob_does_not_hold_up_appends_of_other_th
     let long = "kittiwake ".repeat(8_000);
     w.say(&big, "a long one", Some(&long));
     let other = w.thread("other", "other", None);
-    w.close();
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
-    }
-    let index = w.open();
+    let index = w.reopen_without_index();
     index.catch_up(&**w.store().inner()).unwrap();
     let (entered_tx, entered) = std::sync::mpsc::channel();
     let (release, release_rx) = std::sync::mpsc::channel();
@@ -2152,11 +2150,7 @@ fn world_with_a_queued_prompt_and_a_lost_index() -> World {
     w.store()
         .append(&q, vec![input("p", "queued oystercatcher question")])
         .unwrap();
-    w.close();
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
-    }
-    let index = w.open();
+    let index = w.reopen_without_index();
     index.catch_up(&**w.store().inner()).unwrap();
     assert!(!index.is_complete());
     w
@@ -2369,10 +2363,7 @@ fn review4_1_a_backfilled_thread_ending_in_unknown_events_is_up_to_date() {
     w.close();
     append_unknown_line(&w, "t", head + 1);
     append_unknown_line(&w, "t", head + 2);
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
-    }
-    let index = w.open();
+    let index = w.reopen_without_index();
     index.catch_up(&**w.store().inner()).unwrap();
     let step = index
         .backfill_step(&**w.store().inner(), &super::backfill::NoPressure, 8)
@@ -2435,11 +2426,7 @@ fn review5_1_a_backfill_with_an_older_card_writes_the_live_title() {
     let mut w = World::new();
     let t = w.thread("t", "old egret title", None);
     w.say(&t, "hello", None);
-    w.close();
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
-    }
-    let index = w.open();
+    let index = w.reopen_without_index();
     index.catch_up(&**w.store().inner()).unwrap();
     // The queue took the card, then a rename landed whose index write failed (written past the
     // index), then the backfill read the log.
@@ -3003,9 +2990,7 @@ fn search_index_migrates_legacy_auto_vacuum_none_to_incremental() {
 #[test]
 fn the_wrapper_reports_the_thread_incarnation() {
     let dir = tempfile::tempdir().unwrap();
-    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
-    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
-    let index = SearchIndex::open(dir.path()).unwrap();
+    let (inner, index) = open_stores(dir.path());
     let store = SearchingStore::new(inner.clone(), index);
     let id = ThreadId::from("incarnation-thread");
     store.create(&id, created("first", None)).unwrap();

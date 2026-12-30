@@ -118,8 +118,8 @@ internal fun ColumnScope.PastJobsSheetContent(
         val byComputer = state.jobs.groupBy { it.environmentId }
         LazyColumn(Modifier.fillMaxSize(), list) {
             for ((environmentId, jobs) in byComputer) {
-                if (byComputer.size > 1) item(key = environmentId) { GoatListSectionHeader(computerName(environmentId) ?: environmentId) }
-                items(jobs, key = { it.environmentId + ":" + it.job.jobId }) { item ->
+                if (byComputer.size > 1) item(key = "computer:$environmentId") { GoatListSectionHeader(computerName(environmentId) ?: environmentId) }
+                items(jobs, key = { "job:${it.environmentId}:${it.job.jobId}" }) { item ->
                     JobListRow(item.job, DirectThreadGroupsUniFfi.groupSummary(true, item.job.counts), { onOpen(item) })
                 }
             }

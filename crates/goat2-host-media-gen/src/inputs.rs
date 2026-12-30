@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use goat2_host_kit::fenced_files::FencedCaller;
-use sha2::{Digest, Sha256};
+pub use goat2_host_kit::primitives::sha256_hex;
 
 use crate::error::MediaGenError;
 use crate::save_path::{fence_error, is_forbidden_segment};
@@ -97,16 +97,6 @@ pub fn sniff_video_mime(bytes: &[u8]) -> Option<&'static str> {
         return Some("video/webm");
     }
     None
-}
-
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 fn read_bounded_file(

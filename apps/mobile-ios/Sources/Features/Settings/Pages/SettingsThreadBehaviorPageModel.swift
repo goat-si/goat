@@ -106,6 +106,7 @@ public final class SettingsThreadBehaviorPageModel {
     /// (RN disabled, SettingsThreadsRouteScreen.tsx:140-141).
     public var hostControlsDisabled: Bool { isWriting || hostSnapshot?.canWrite == false }
     public private(set) var hostError: SettingsThreadHostError?
+    @ObservationIgnored private var hostErrorCount = 0
     /// Changes when the selected computers change, so the page re-reads them (RN re-renders on syncTargets).
     public var hostTargetKey: String { hostSettings?.targetKey ?? "" }
     public var mismatchSummary: String { hostSnapshot?.mismatchLabels.joined(separator: ", ") ?? "" }
@@ -180,8 +181,9 @@ public final class SettingsThreadBehaviorPageModel {
         if let message = hostSettings.lastWriteFailure {
             hostError = SettingsThreadHostError(
                 title: SettingsL10n.pair(en: "Could not save settings", ko: "설정을 저장하지 못했습니다"),
-                message: message
+                message: message, id: hostErrorCount
             )
+            hostErrorCount += 1
         }
     }
 
@@ -192,10 +194,12 @@ public final class SettingsThreadBehaviorPageModel {
 public struct SettingsThreadHostError: Equatable, Sendable, Identifiable {
     public var title: String
     public var message: String
-    public var id: String { message }
-    public init(title: String, message: String) {
+    /// Counts the failures, so a second one with the same words is a new alert.
+    public var id: Int
+    public init(title: String, message: String, id: Int = 0) {
         self.title = title
         self.message = message
+        self.id = id
     }
 }
 

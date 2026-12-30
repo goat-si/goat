@@ -30,21 +30,15 @@ internal fun botMentionSection(query: MentionQuery, bots: List<ComposerBotMentio
         words.isEmpty() || mention.bot.name.lowercase(Locale.ROOT).contains(words) || mention.purpose.lowercase(Locale.ROOT).contains(words) ||
             DirectCrossThreadUniFfi.botMentionAliases(words, mention.bot.name, mention.bot.botId).any { it.lowercase(Locale.ROOT).contains(words) }
     }.take(MAX_BOT_ROWS).map { mention ->
-        val record = DirectCrossThreadUniFfi.botChatContextRecord(mention.bot.botId, mention.bot.name, mention.threadId)
+        val record = ComposerContextWire.recordOf(DirectCrossThreadUniFfi.botChatContextRecord(mention.bot.botId, mention.bot.name, mention.threadId))
         ComposerPopoverRow(
             id = "bot:${mention.bot.botId}",
             title = mention.bot.name,
             description = mention.purpose,
-            insertText = ComposerContextWireCodec.formatBotMention(mention.bot.name, mention.threadId),
+            insertText = ComposerContextWire.link(record),
             icon = ComposerPopoverIcon.THREAD,
             bot = mention.bot,
-            contextRecord = ComposerContextWireRecord.Thread(
-                mentionId = ComposerContextWireCodec.safeMentionId("thr", record.primaryId),
-                threadId = record.primaryId,
-                title = record.label,
-                botId = record.botId,
-                botName = record.botName,
-            ),
+            contextRecord = record,
         )
     }
     return if (rows.isEmpty()) null else ComposerPopoverSection(MentionKind.BOT.sectionLabel, rows)

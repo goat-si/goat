@@ -17,6 +17,16 @@ use crate::scheduled_tasks::{
     LastRunStatus, ScheduleStore, StoredNotificationPolicy, StoredSchedule, TaskRecord,
 };
 
+async fn run_json(data: &std::path::Path, args: &[&str]) -> super::CliOutput {
+    let mut argv = vec![
+        "--json".into(),
+        "--data-dir".into(),
+        data.display().to_string(),
+    ];
+    argv.extend(args.iter().map(|arg| (*arg).to_owned()));
+    super::run_args(argv).await
+}
+
 fn parse_slice(args: &[&str]) -> Result<ParsedCli, super::args::ParseError> {
     parse(args.iter().copied())
 }
@@ -1403,14 +1413,7 @@ async fn run_args_connect_status_and_invite_end_to_end() {
         }
     });
 
-    let data_arg = data.display().to_string();
-    let status_out = super::run_args(vec![
-        "--json".into(),
-        "--data-dir".into(),
-        data_arg.clone(),
-        "connect".into(),
-    ])
-    .await;
+    let status_out = run_json(&data, &["connect"]).await;
     assert_eq!(
         status_out.exit_code, EXIT_OK,
         "stderr: {}",
@@ -1421,16 +1424,7 @@ async fn run_args_connect_status_and_invite_end_to_end() {
     assert_eq!(status_json["penNodeId"], "aaaaaaaaaaaaaaaaaaaaaaaaaa");
     assert_eq!(status_json["account"]["accountId"], "acct-cli-01");
 
-    let invite_out = super::run_args(vec![
-        "--json".into(),
-        "--data-dir".into(),
-        data_arg,
-        "connect".into(),
-        "invite".into(),
-        "--ttl".into(),
-        "600".into(),
-    ])
-    .await;
+    let invite_out = run_json(&data, &["connect", "invite", "--ttl", "600"]).await;
     server.await.unwrap();
 
     assert_eq!(
@@ -1448,18 +1442,9 @@ async fn run_args_connect_status_and_invite_end_to_end() {
 #[tokio::test]
 async fn run_args_connect_delete_account_requires_confirm_flag_and_login_requires_url() {
     let dir = tempfile::tempdir().unwrap();
-    let data_arg = dir.path().display().to_string();
 
     // `connect logout --delete-account` without `--confirm-delete` exits with code 2 (NeedsApproval) without calling Pen.
-    let del_out = super::run_args(vec![
-        "--json".into(),
-        "--data-dir".into(),
-        data_arg.clone(),
-        "connect".into(),
-        "logout".into(),
-        "--delete-account".into(),
-    ])
-    .await;
+    let del_out = run_json(dir.path(), &["connect", "logout", "--delete-account"]).await;
     assert_eq!(del_out.exit_code, EXIT_NEEDS_APPROVAL);
     let del_json: Value = serde_json::from_str(&del_out.stdout).unwrap();
     assert_eq!(del_json["status"], "needs_approval");
@@ -1471,14 +1456,7 @@ async fn run_args_connect_delete_account_requires_confirm_flag_and_login_require
         .ok()
         .is_none_or(|v| v.trim().is_empty())
     {
-        let login_out = super::run_args(vec![
-            "--json".into(),
-            "--data-dir".into(),
-            data_arg,
-            "connect".into(),
-            "login".into(),
-        ])
-        .await;
+        let login_out = run_json(dir.path(), &["connect", "login"]).await;
         assert_eq!(login_out.exit_code, EXIT_ERROR);
         let login_json: Value = serde_json::from_str(&login_out.stdout).unwrap();
         assert_eq!(login_json["status"], "error");
@@ -1618,23 +1596,24 @@ async fn slot_run_executes_injects_slot_env_and_scrubs_secrets() {
     let work = tempfile::tempdir().unwrap();
     let secret = "slot-secret-canary-424242";
 
-    let out = super::run_args(vec![
-        "--json".into(),
-        "--data-dir".into(),
-        data.path().display().to_string(),
-        "slot".into(),
-        "run".into(),
-        "--slot".into(),
-        "build-1".into(),
-        "--dir".into(),
-        work.path().display().to_string(),
-        "--env".into(),
-        format!("MY_SECRET={secret}"),
-        "--".into(),
-        "/bin/sh".into(),
-        "-c".into(),
-        "printf 'id=%s dir=%s pwd=%s sec=%s' \"$GOAT_SLOT_ID\" \"$GOAT_SLOT_DIR\" \"$(pwd -P)\" \"$MY_SECRET\"".into(),
-    ])
+    let script = "printf 'id=%s dir=%s pwd=%s sec=%s' \"$GOAT_SLOT_ID\" \"$GOAT_SLOT_DIR\" \"$(pwd -P)\" \"$MY_SECRET\"";
+    let out = run_json(
+        data.path(),
+        &[
+            "slot",
+            "run",
+            "--slot",
+            "build-1",
+            "--dir",
+            &work.path().display().to_string(),
+            "--env",
+            &format!("MY_SECRET={secret}"),
+            "--",
+            "/bin/sh",
+            "-c",
+            script,
+        ],
+    )
     .await;
 
     assert_eq!(out.exit_code, EXIT_OK, "stderr={}", out.stderr);
@@ -1680,17 +1659,17 @@ async fn slot_run_executes_injects_slot_env_and_scrubs_secrets() {
 async fn slot_run_propagates_nonzero_exit_code_and_rejects_bad_dir() {
     let data = tempfile::tempdir().unwrap();
 
-    let out = super::run_args(vec![
-        "--json".into(),
-        "--data-dir".into(),
-        data.path().display().to_string(),
-        "slot".into(),
-        "run".into(),
-        "--".into(),
-        "/bin/sh".into(),
-        "-c".into(),
-        "echo fail-msg >&2; exit 42".into(),
-    ])
+    let out = run_json(
+        data.path(),
+        &[
+            "slot",
+            "run",
+            "--",
+            "/bin/sh",
+            "-c",
+            "echo fail-msg >&2; exit 42",
+        ],
+    )
     .await;
 
     assert_eq!(out.exit_code, 42);
@@ -1703,17 +1682,17 @@ async fn slot_run_propagates_nonzero_exit_code_and_rejects_bad_dir() {
 
     // Non-existent --dir returns invalid_dir.
     let bad_dir = data.path().join("does-not-exist");
-    let bad_out = super::run_args(vec![
-        "--json".into(),
-        "--data-dir".into(),
-        data.path().display().to_string(),
-        "slot".into(),
-        "run".into(),
-        "--dir".into(),
-        bad_dir.display().to_string(),
-        "--".into(),
-        "true".into(),
-    ])
+    let bad_out = run_json(
+        data.path(),
+        &[
+            "slot",
+            "run",
+            "--dir",
+            &bad_dir.display().to_string(),
+            "--",
+            "true",
+        ],
+    )
     .await;
     assert_eq!(bad_out.exit_code, EXIT_ERROR);
     let bad_json: Value = serde_json::from_str(&bad_out.stdout).unwrap();
@@ -1733,38 +1712,38 @@ async fn slot_run_enforces_max_slots_concurrency_cap_and_wait_recovery() {
     assert_eq!(lease.slot_id(), "slot-0");
 
     // Immediate run with --max-slots 1 and --wait-secs 0 must fail with slot_busy.
-    let busy_out = super::run_args(vec![
-        "--json".into(),
-        "--data-dir".into(),
-        data.path().display().to_string(),
-        "slot".into(),
-        "run".into(),
-        "--max-slots".into(),
-        "1".into(),
-        "--wait-secs".into(),
-        "0".into(),
-        "--".into(),
-        "true".into(),
-    ])
+    let busy_out = run_json(
+        data.path(),
+        &[
+            "slot",
+            "run",
+            "--max-slots",
+            "1",
+            "--wait-secs",
+            "0",
+            "--",
+            "true",
+        ],
+    )
     .await;
     assert_eq!(busy_out.exit_code, EXIT_ERROR);
     let busy_json: Value = serde_json::from_str(&busy_out.stdout).unwrap();
     assert_eq!(busy_json["code"], "slot_busy");
 
     // With --max-slots 2, a second run acquires slot-1 cleanly while slot-0 is still held.
-    let second_out = super::run_args(vec![
-        "--json".into(),
-        "--data-dir".into(),
-        data.path().display().to_string(),
-        "slot".into(),
-        "run".into(),
-        "--max-slots".into(),
-        "2".into(),
-        "--".into(),
-        "/bin/sh".into(),
-        "-c".into(),
-        "printf '%s' \"$GOAT_SLOT_ID\"".into(),
-    ])
+    let second_out = run_json(
+        data.path(),
+        &[
+            "slot",
+            "run",
+            "--max-slots",
+            "2",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s' \"$GOAT_SLOT_ID\"",
+        ],
+    )
     .await;
     assert_eq!(second_out.exit_code, EXIT_OK);
     let second_json: Value = serde_json::from_str(&second_out.stdout).unwrap();
@@ -1868,19 +1847,19 @@ async fn slot_run_recovers_stale_or_unheld_lockfiles() {
     )
     .unwrap();
 
-    let out = super::run_args(vec![
-        "--json".into(),
-        "--data-dir".into(),
-        data.path().display().to_string(),
-        "slot".into(),
-        "run".into(),
-        "--max-slots".into(),
-        "1".into(),
-        "--".into(),
-        "/bin/sh".into(),
-        "-c".into(),
-        "printf 'recovered:%s' \"$GOAT_SLOT_ID\"".into(),
-    ])
+    let out = run_json(
+        data.path(),
+        &[
+            "slot",
+            "run",
+            "--max-slots",
+            "1",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf 'recovered:%s' \"$GOAT_SLOT_ID\"",
+        ],
+    )
     .await;
 
     assert_eq!(
@@ -1922,19 +1901,19 @@ async fn slot_run_kills_background_descendants_and_preserves_stdout() {
     );
 
     let started = Instant::now();
-    let out = super::run_args(vec![
-        "--json".into(),
-        "--data-dir".into(),
-        data.path().display().to_string(),
-        "slot".into(),
-        "run".into(),
-        "--slot".into(),
-        "bg-descendant".into(),
-        "--".into(),
-        "/bin/sh".into(),
-        "-c".into(),
-        script,
-    ])
+    let out = run_json(
+        data.path(),
+        &[
+            "slot",
+            "run",
+            "--slot",
+            "bg-descendant",
+            "--",
+            "/bin/sh",
+            "-c",
+            &script,
+        ],
+    )
     .await;
 
     assert!(
@@ -2026,27 +2005,28 @@ async fn slot_run_smart_env_scrubbing_preserves_benign_values_and_redacts_secret
     assert!(collected.contains(&"kval".to_owned()));
     assert!(collected.contains(&opaque.to_owned()));
 
-    let out = super::run_args(vec![
-        "--json".into(),
-        "--data-dir".into(),
-        data.path().display().to_string(),
-        "slot".into(),
-        "run".into(),
-        "--slot".into(),
-        "smart-scrub".into(),
-        "--env".into(),
-        "DEBUG=1".into(),
-        "--env".into(),
-        "NODE_ENV=production".into(),
-        "--env".into(),
-        format!("API_TOKEN={token}"),
-        "--env".into(),
-        format!("OPAQUE_FLAG={opaque}"),
-        "--".into(),
-        "/bin/sh".into(),
-        "-c".into(),
-        "printf 'build 1 of 10 done env=%s tok=%s op=%s' \"$NODE_ENV\" \"$API_TOKEN\" \"$OPAQUE_FLAG\"".into(),
-    ])
+    let script = "printf 'build 1 of 10 done env=%s tok=%s op=%s' \"$NODE_ENV\" \"$API_TOKEN\" \"$OPAQUE_FLAG\"";
+    let out = run_json(
+        data.path(),
+        &[
+            "slot",
+            "run",
+            "--slot",
+            "smart-scrub",
+            "--env",
+            "DEBUG=1",
+            "--env",
+            "NODE_ENV=production",
+            "--env",
+            &format!("API_TOKEN={token}"),
+            "--env",
+            &format!("OPAQUE_FLAG={opaque}"),
+            "--",
+            "/bin/sh",
+            "-c",
+            script,
+        ],
+    )
     .await;
 
     assert_eq!(out.exit_code, EXIT_OK, "stderr={}", out.stderr);

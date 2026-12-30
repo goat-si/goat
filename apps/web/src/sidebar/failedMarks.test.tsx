@@ -2,51 +2,22 @@
 // Owner bugs 2026-12-04 (docs/parity/failed-marks.md): a failed run is never needs-you, the launch fold's red dot is the
 // unread failure only (GOAT 1 SidebarLaunchGroup.tsx:13-18 has no failed dot; a seen failure is a green finished dot),
 // every dot color is explained, and reading clears the red marks.
-import { act, createElement } from "react";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createRoot, type Root } from "react-dom/client";
+import { indexedCards, installSidebarDom, offlineSidebarClient, sidebarListProps, sidebarRoot, sidebarTree } from "./__tests__/sidebarFixtures.tsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "../host/client.ts";
-import { HostProvider } from "../host/HostProvider.tsx";
-import { memoryStorage } from "../host/outbox.ts";
-import { OfflineTransport } from "../host/transport.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { FAILED_START_SUMMARY } from "../host/cardSelectors.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
-import { V1I18n } from "../i18n.tsx";
 import { clearThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
-import { ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
+import { ThreadSidebarList } from "./ThreadSidebarList.tsx";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 import { setSidebarRowLayout } from "./sidebarRowLayout.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-function makeCard(id: string, title: string, index: number, overrides: Partial<Goat2SidebarCard> = {}): Goat2SidebarCard {
-  const updatedAt = new Date(Date.UTC(2026, 11, 1, 12, 0, 0) - index * 1000).toISOString();
-  return {
-    id,
-    kind: "user",
-    botId: null,
-    title,
-    projectId: null,
-    parent: null,
-    engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6" }, runtimeMode: "full-access", cwd: "/Users/dev/goat2" },
-    engineRef: null,
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "",
-    children: { running: 0, waiting: 0, total: 0 },
-    followUpMode: "followup",
-    archivedAt: null,
-    updatedAt,
-    epoch: "e1",
-    appliedSeq: 1,
-    cardSeq: 1,
-    ...overrides,
-  } as Goat2SidebarCard;
-}
+const makeCard = indexedCards(Date.UTC(2026, 11, 1, 12));
 
 const LAUNCHED = { kind: "launch", threadId: "owner", environmentId: "goat2-local", via: "thread_launch" } as const;
 // A run whose engine could not start: host start_failed_hold opens a resend hold next to its failed run.finished.
@@ -65,45 +36,18 @@ function familyCards(read: boolean): Record<string, Goat2SidebarCard> {
   return cards;
 }
 
-function installJsdomMocks() {
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: () => ({ matches: false, media: "", onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }),
-  });
-  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  };
-  Element.prototype.getAnimations = () => [];
-  Element.prototype.scrollIntoView = () => {};
-}
-
 let cleanup: (() => void) | null = null;
 
 function renderSidebar(cards: Record<string, Goat2SidebarCard>, activeThreadId: string | null = null) {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root: Root = createRoot(container);
-  const noop = () => {};
-  const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  const { container, render, unmount } = sidebarRoot();
+  const client = offlineSidebarClient();
   const draw = (next: Record<string, Goat2SidebarCard>) => {
-    const props: ThreadSidebarListProps = {
-      cards: next, activeThreadId, foldOpen: true, onFoldOpenChange: noop, snoozedOpen: false, onSnoozedOpenChange: noop,
-      onOpenThread: noop, onPin: noop, onUnpin: noop, onReorderPinned: async () => true, onRename: noop, onSettle: noop,
-      onUnsettle: noop, onSnooze: noop, onUnsnooze: noop, onSetAutoSettle: noop, onArchive: noop, onRegenerateTitle: noop,
-      onDelete: noop, onError: noop, onMarkThreadsRead: async () => new Set<string>(), providers: null,
-    } as ThreadSidebarListProps;
-    act(() => {
-      root.render(createElement(V1I18n, null, createElement(HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>, { value: { client, now: () => new Date(), desktop: false, build: null } }, createElement(ThreadSidebarList, props))));
-    });
+    const props = sidebarListProps({ cards: next, activeThreadId });
+    render(sidebarTree(client, <ThreadSidebarList {...props} />, () => new Date()));
   };
   draw(cards);
   cleanup = () => {
-    act(() => root.unmount());
-    client.close();
-    container.remove();
+    unmount(() => client.close());
     cleanup = null;
   };
   return { container, draw };
@@ -115,7 +59,7 @@ const dotStates = (container: HTMLElement) =>
 beforeEach(() => {
   localStorage.clear();
   setSidebarRowLayout("auto");
-  installJsdomMocks();
+  installSidebarDom("replace");
   clearThreadSidebarSearch();
 });
 

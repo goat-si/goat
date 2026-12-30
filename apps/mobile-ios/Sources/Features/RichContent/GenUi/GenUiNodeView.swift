@@ -309,7 +309,7 @@ struct GenUiTabsView: View {
         let active = Self.activeTab(tabs: tabs, bound: stateKey.flatMap { context.evaluated.values[$0] }, local: localTab)
         VStack(alignment: .leading, spacing: 8) {
             GenUiFlowLayout(spacing: 4) {
-                ForEach(tabs, id: \.id) { tab in
+                ForEach(Array(tabs.enumerated()), id: \.offset) { _, tab in
                     let selected = tab.id == active
                     Button {
                         localTab = tab.id

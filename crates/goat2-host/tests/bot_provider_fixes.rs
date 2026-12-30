@@ -1,6 +1,9 @@
 //! Regression tests for multi-provider bot deferred switching (`held_inputs` & `RequestKind::Resend`)
 //! and `Command::CreateBot` provider/model/options validation.
 
+#[path = "support/send_input.rs"]
+mod send_input;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
@@ -273,20 +276,13 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
 }
 
 async fn send(host: &Host, tid: &ThreadId, key: &str, text: &str) {
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: key.into(),
-        client_request_id: key.into(),
-        thread_id: tid.clone(),
-        text: text.into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
+    host.command(send_input::send_input(
+        tid,
+        key,
+        key,
+        text,
+        InputMode::Followup,
+    ))
     .await
     .unwrap();
 }

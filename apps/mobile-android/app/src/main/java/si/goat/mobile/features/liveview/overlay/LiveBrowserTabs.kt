@@ -8,6 +8,15 @@ import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
 import si.goat.mobile.features.settings.optNullableString
 
 internal const val OWNER_STREAM_LAGGED = "owner_stream_lagged"
+private const val MAX_REMEMBERED_TABS = 256
+
+/** Adds [tabId] as the newest and forgets the oldest over [MAX_REMEMBERED_TABS], but none that is [open]. */
+private fun Set<String>.withNewest(tabId: String, open: List<Wave11FBrowserTab> = emptyList()): Set<String> {
+    val ids = LinkedHashSet(this - tabId).apply { add(tabId) }
+    val excess = ids.size - MAX_REMEMBERED_TABS
+    if (excess > 0) ids.removeAll(ids.filter { id -> open.none { it.tabId == id } }.take(excess).toSet())
+    return ids
+}
 
 /**
  * The browser tabs of one thread as its host lists them. The host names every open tab in "browser_tab_owner" frames, ends
@@ -16,7 +25,7 @@ internal const val OWNER_STREAM_LAGGED = "owner_stream_lagged"
  * meantime, but only when its end says "tabsComplete": until a desktop app has named its tabs, a list can be short.
  */
 internal class LiveBrowserTabs {
-    /** [named] holds every tab the host has told about on this connection, also closed ones. */
+    /** [named] holds the tabs the host has told about on this connection, also closed ones. */
     data class State(val open: List<Wave11FBrowserTab> = emptyList(), val named: Set<String> = emptySet()) {
         /** The host keeps the tabs of a desktop app that went away, without knowing whether they are still open. */
         val known: List<Wave11FBrowserTab> = open.filter { it.owner != RemoteBrowserTabOwner.OTHER }
@@ -27,7 +36,7 @@ internal class LiveBrowserTabs {
     private val namedInList = HashSet<String>()
 
     /** Closed from this phone. The host can go on listing such a tab, for example when it was already gone there. */
-    private val closedHere = HashSet<String>()
+    private var closedHere = emptySet<String>()
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
@@ -61,20 +70,20 @@ internal class LiveBrowserTabs {
     }
 
     fun opened(tabId: String, machine: String?) = synchronized(lock) {
-        closedHere.remove(tabId)
+        closedHere -= tabId
         val listed = _state.value.open.firstOrNull { it.tabId == tabId }
         put(Wave11FBrowserTab(tabId, machine, title = listed?.title, url = listed?.url))
     }
 
     fun closed(tabId: String) = synchronized(lock) {
-        closedHere.add(tabId)
+        closedHere = closedHere.withNewest(tabId)
         drop(tabId)
     }
 
     fun clear() = synchronized(lock) {
         subscription = null
         namedInList.clear()
-        closedHere.clear()
+        closedHere = emptySet()
         _state.value = State()
     }
 
@@ -88,12 +97,13 @@ internal class LiveBrowserTabs {
         namedInList.add(tab.tabId)
         val now = _state.value
         val open = if (now.open.any { it.tabId == tab.tabId }) now.open.map { if (it.tabId == tab.tabId) tab else it } else now.open + tab
-        _state.value = State(open, now.named + tab.tabId)
+        _state.value = State(open, now.named.withNewest(tab.tabId, open))
     }
 
     private fun drop(tabId: String) {
         namedInList.remove(tabId)
-        _state.value = _state.value.let { State(it.open.filterNot { tab -> tab.tabId == tabId }, it.named + tabId) }
+        val open = _state.value.open.filterNot { it.tabId == tabId }
+        _state.value = State(open, _state.value.named.withNewest(tabId, open))
     }
 
     /** Hosts from before this field listed only tabs of an agent. */

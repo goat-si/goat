@@ -421,6 +421,54 @@ impl Runner {
         }
     }
 
+    fn record_completed_firing(
+        &self,
+        task: &TaskRecord,
+        now_ms: i64,
+        firing_id: String,
+        requested_at: String,
+        completed_at: Option<String>,
+        gate_skipped: bool,
+    ) -> Result<RunNowOutcome, ScheduleError> {
+        let dispatch_status = if gate_skipped {
+            "gate_skipped"
+        } else {
+            "accepted"
+        };
+        let run = LastRunRecord {
+            firing_id: firing_id.clone(),
+            run_id: None,
+            thread_id: task.bound_thread_id.clone(),
+            status: "completed".to_owned(),
+            dispatch_status: dispatch_status.to_owned(),
+            requested_at,
+            dispatched_at: if gate_skipped {
+                None
+            } else {
+                completed_at.clone()
+            },
+            completed_at,
+            error: None,
+            notification_suppressed: gate_skipped.then_some(true),
+            nothing_to_do: gate_skipped.then_some(true),
+        };
+        let updated = self
+            .store()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .record_gate_noop(&task.id, now_ms, run)?;
+        let view = updated.as_ref().unwrap_or(task).to_view();
+        Ok(RunNowOutcome {
+            scheduled_task_id: task.id.clone(),
+            firing_id,
+            thread_id: task.bound_thread_id.clone().unwrap_or_default(),
+            link: None,
+            run_id: None,
+            dispatch_status: dispatch_status.to_owned(),
+            task: view,
+        })
+    }
+
     pub(super) async fn dispatch_task_with_guard(
         &self,
         host: &Host,
@@ -469,7 +517,7 @@ impl Runner {
         let mut effective_prompt = task.prompt.clone();
         let mut outer_gate_output: Option<String> = None;
 
-        let mk_failed = |thread_id: Option<String>, err: &str| LastRunRecord {
+        let failed_at = |thread_id: Option<String>, err: &str, completed_at| LastRunRecord {
             firing_id: firing_id.clone(),
             run_id: None,
             thread_id,
@@ -477,10 +525,13 @@ impl Runner {
             dispatch_status: "failed".to_owned(),
             requested_at: requested_at.clone(),
             dispatched_at: None,
-            completed_at: Some(format_rfc3339_ms(self.now_ms())),
+            completed_at,
             error: Some(err.to_owned()),
             notification_suppressed: None,
             nothing_to_do: None,
+        };
+        let mk_failed = |thread_id, err: &str| {
+            failed_at(thread_id, err, Some(format_rfc3339_ms(self.now_ms())))
         };
         // Before anything runs: a task whose folder cannot be known fails, on its record.
         if let Err(err) = resolve_gate_context(host, &task) {
@@ -512,49 +563,19 @@ impl Runner {
             match decision {
                 crate::gate_script::GateDecision::SkipNoop { .. } => {
                     let completed_at = Some(format_rfc3339_ms(self.now_ms()));
-                    let noop_run = LastRunRecord {
-                        firing_id: firing_id.clone(),
-                        run_id: None,
-                        thread_id: task.bound_thread_id.clone(),
-                        status: "completed".to_owned(),
-                        dispatch_status: "gate_skipped".to_owned(),
-                        requested_at,
-                        dispatched_at: None,
-                        completed_at,
-                        error: None,
-                        notification_suppressed: Some(true),
-                        nothing_to_do: Some(true),
-                    };
-                    let updated_task = {
-                        let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
-                        store.record_gate_noop(&task.id, now_ms, noop_run)?
-                    };
-                    let view = updated_task
-                        .map(|t| t.to_view())
-                        .unwrap_or_else(|| task.to_view());
-                    return Ok(RunNowOutcome {
-                        scheduled_task_id: task.id,
+                    return self.record_completed_firing(
+                        &task,
+                        now_ms,
                         firing_id,
-                        thread_id: task.bound_thread_id.unwrap_or_default(),
-                        link: None,
-                        run_id: None,
-                        dispatch_status: "gate_skipped".to_owned(),
-                        task: view,
-                    });
+                        requested_at,
+                        completed_at,
+                        true,
+                    );
                 }
                 crate::gate_script::GateDecision::Failed { error } => {
                     let failed_run = LastRunRecord {
-                        firing_id: firing_id.clone(),
-                        run_id: None,
-                        thread_id: task.bound_thread_id.clone(),
-                        status: "failed".to_owned(),
                         dispatch_status: "gate_failed".to_owned(),
-                        requested_at,
-                        dispatched_at: None,
-                        completed_at: Some(format_rfc3339_ms(self.now_ms())),
-                        error: Some(error.clone()),
-                        notification_suppressed: None,
-                        nothing_to_do: None,
+                        ..mk_failed(task.bound_thread_id.clone(), &error)
                     };
                     self.record_failed_firing(host, &task, now_ms, failed_run, automatic, true);
                     // Terminal and before admission: a webhook delivery is finished as failed
@@ -594,67 +615,24 @@ impl Runner {
             .await?;
             let completed_at = Some(format_rfc3339_ms(self.now_ms()));
             return match record.status {
-                crate::team_routines::TeamRoutineRunStatus::GateSkipped => {
-                    let noop_run = LastRunRecord {
-                        firing_id: firing_id.clone(),
-                        run_id: None,
-                        thread_id: task.bound_thread_id.clone(),
-                        status: "completed".to_owned(),
-                        dispatch_status: "gate_skipped".to_owned(),
-                        requested_at,
-                        dispatched_at: None,
-                        completed_at,
-                        error: None,
-                        notification_suppressed: Some(true),
-                        nothing_to_do: Some(true),
-                    };
-                    let updated_task = {
-                        let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
-                        store.record_gate_noop(&task.id, now_ms, noop_run)?
-                    };
-                    let view = updated_task
-                        .map(|t| t.to_view())
-                        .unwrap_or_else(|| task.to_view());
-                    Ok(RunNowOutcome {
-                        scheduled_task_id: task.id,
+                crate::team_routines::TeamRoutineRunStatus::GateSkipped => self
+                    .record_completed_firing(
+                        &task,
+                        now_ms,
                         firing_id,
-                        thread_id: task.bound_thread_id.unwrap_or_default(),
-                        link: None,
-                        run_id: None,
-                        dispatch_status: "gate_skipped".to_owned(),
-                        task: view,
-                    })
-                }
+                        requested_at,
+                        completed_at,
+                        true,
+                    ),
                 crate::team_routines::TeamRoutineRunStatus::Succeeded => {
-                    let ok_run = LastRunRecord {
-                        firing_id: firing_id.clone(),
-                        run_id: None,
-                        thread_id: task.bound_thread_id.clone(),
-                        status: "completed".to_owned(),
-                        dispatch_status: "accepted".to_owned(),
-                        requested_at,
-                        dispatched_at: completed_at.clone(),
-                        completed_at,
-                        error: None,
-                        notification_suppressed: None,
-                        nothing_to_do: None,
-                    };
-                    let updated_task = {
-                        let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
-                        store.record_gate_noop(&task.id, now_ms, ok_run)?
-                    };
-                    let view = updated_task
-                        .map(|t| t.to_view())
-                        .unwrap_or_else(|| task.to_view());
-                    let outcome = RunNowOutcome {
-                        scheduled_task_id: task.id,
+                    let outcome = self.record_completed_firing(
+                        &task,
+                        now_ms,
                         firing_id,
-                        thread_id: task.bound_thread_id.unwrap_or_default(),
-                        link: None,
-                        run_id: None,
-                        dispatch_status: "accepted".to_owned(),
-                        task: view,
-                    };
+                        requested_at,
+                        completed_at,
+                        false,
+                    )?;
                     note_routine_fired(host, &outcome, &task.title, webhook_id, automatic);
                     Ok(outcome)
                 }
@@ -662,19 +640,8 @@ impl Runner {
                     let err_msg = record
                         .error
                         .unwrap_or_else(|| "declarative team routine failed".to_owned());
-                    let failed_run = LastRunRecord {
-                        firing_id: firing_id.clone(),
-                        run_id: None,
-                        thread_id: task.bound_thread_id.clone(),
-                        status: "failed".to_owned(),
-                        dispatch_status: "failed".to_owned(),
-                        requested_at,
-                        dispatched_at: None,
-                        completed_at,
-                        error: Some(err_msg.clone()),
-                        notification_suppressed: None,
-                        nothing_to_do: None,
-                    };
+                    let failed_run =
+                        failed_at(task.bound_thread_id.clone(), &err_msg, completed_at);
                     // Backoff starts the whole DAG again, including any reports already sent.
                     let partial_success = record
                         .steps

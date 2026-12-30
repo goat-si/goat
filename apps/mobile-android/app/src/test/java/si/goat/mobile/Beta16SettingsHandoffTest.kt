@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.foregroundApplication
 import si.goat.mobile.testsupport.InMemorySecretStore
 import android.content.ClipData
 import android.content.ClipDescription
@@ -883,7 +884,7 @@ class Beta16SettingsHandoffTest {
         envId: String,
         httpHandler: ((method: String, path: String, body: String?) -> Pair<Int, String>)? = null,
     ): Pair<LiveGoatCoreClient, String> {
-        val appContext = RuntimeEnvironment.getApplication()
+        val appContext = foregroundApplication()
         val store = InMemorySecretStore()
         store.putString(
             LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
@@ -894,8 +895,7 @@ class Beta16SettingsHandoffTest {
                     .put("nodeId", "pennode26charbase32abcdefg")
                     .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x22 }))
                     .put("deviceId", "phone-dev-b16-1")
-                    .put("relays", JSONArray().put("wss://relay.example"))
-                    .put("direct", JSONArray()),
+                    .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
             ).toString(),
         )
         val client = LiveGoatCoreClient(

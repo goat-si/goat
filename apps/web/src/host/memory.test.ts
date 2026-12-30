@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ConnectionState, Transport } from "./transport.ts";
-import type { ClientFrame, CommandBody, CommandResult, HostFrame, ThreadId } from "./wire.ts";
+import { ScriptedTransport } from "./__tests__/clientFixtures.ts";
+import type { CommandBody, CommandResult, ThreadId } from "./wire.ts";
 import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import { memoryDreamPending, memoryDreamResolve, memoryTurnReceipt } from "./memoryReview.ts";
@@ -43,48 +43,6 @@ import {
   type MemoryStatusSnapshot,
   type TurnMemoryReceipt,
 } from "./memory.ts";
-
-class StubTransport implements Transport {
-  state: ConnectionState = "open";
-  readonly sent: ClientFrame[] = [];
-  private readonly frameCbs = new Set<(frame: HostFrame) => void>();
-  private readonly stateCbs = new Set<(state: ConnectionState) => void>();
-
-  send(frame: ClientFrame): void {
-    this.sent.push(frame);
-  }
-
-  onFrame(cb: (frame: HostFrame) => void): () => void {
-    this.frameCbs.add(cb);
-    return () => {
-      this.frameCbs.delete(cb);
-    };
-  }
-
-  onState(cb: (state: ConnectionState) => void): () => void {
-    this.stateCbs.add(cb);
-    return () => {
-      this.stateCbs.delete(cb);
-    };
-  }
-
-  close(): void {
-    this.setState("closed");
-  }
-
-  setState(next: ConnectionState): void {
-    this.state = next;
-    for (const cb of this.stateCbs) cb(next);
-  }
-
-  pushStatus(subId: string, overrides?: Partial<MemoryStatusSnapshot>) {
-    this.emitFrame({ type: "memory_status", subId, status: sampleStatus(overrides) });
-  }
-
-  emitFrame(frame: HostFrame): void {
-    for (const cb of this.frameCbs) cb(frame);
-  }
-}
 
 function sampleStatus(overrides?: Partial<MemoryStatusSnapshot>): MemoryStatusSnapshot {
   return {
@@ -192,79 +150,60 @@ function errResult(
   };
 }
 
-function watchStatus(options?: { timeoutMs: number }) {
-  const transport = new StubTransport();
+function watchStatus(options?: { timeoutMs: number }, viaClient = false) {
+  const transport = new ScriptedTransport("open");
+  const client = viaClient ? new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null }) : null;
   const feeds: MemoryStatusFeed[] = [];
-  const unsub = watchMemoryStatus(transport, (feed) => feeds.push(feed), options);
-  return { transport, feeds, unsub };
+  const receive = (feed: MemoryStatusFeed) => feeds.push(feed);
+  const unsub = client ? client.watchMemoryStatus(receive) : watchMemoryStatus(transport, receive, options);
+  return { transport, feeds, unsub, client };
 }
 
 describe("watchMemoryStatus and HostClient.watchMemoryStatus", () => {
-  it("subscribes with exact subscribe_memory frame, receives memory_status updates, handles reconnect, and unsubscribes", () => {
-    const { transport, feeds, unsub } = watchStatus();
+  it.each(["transport", "HostClient"] as const)("subscribes, receives updates and unsubscribes through %s", (via) => {
+    const { transport, feeds, unsub, client } = watchStatus(undefined, via === "HostClient");
     expect(feeds[0]?.state).toBe("loading");
-    const firstSub = transport.sent[0];
-    expect(firstSub?.type).toBe("subscribe_memory");
-    if (firstSub?.type !== "subscribe_memory") throw new Error("Expected subscribe_memory");
+    const first = client ? transport.firstFrame("subscribe_memory") : transport.sent[0];
+    expect(first?.type).toBe("subscribe_memory");
+    if (first?.type !== "subscribe_memory") throw new Error("Expected subscribe_memory");
 
-    transport.pushStatus(firstSub.subId);
-    expect(feeds.at(-1)?.state).toBe("ready");
+    let subId = first.subId;
+    const push = (overrides?: Partial<MemoryStatusSnapshot>) => {
+      transport.emit({ type: "memory_status", subId, status: sampleStatus(overrides) });
+      expect(feeds.at(-1)?.state).toBe("ready");
+    };
+    push(client ? { fileCount: 7 } : undefined);
+    expect(feeds.at(-1)?.status?.fileCount).toBe(client ? 7 : 12);
     expect(feeds.at(-1)?.status?.deviceId).toBe("dev-mac-studio");
     expect(feeds.at(-1)?.status?.sync.peers[0]?.state).toBe("caught_up");
 
-    // Live delta push updates snapshot cleanly.
-    transport.pushStatus(firstSub.subId, { conflictCount: 2, indexState: "building" });
-    expect(feeds.at(-1)?.status?.conflictCount).toBe(2);
-    expect(feeds.at(-1)?.status?.indexState).toBe("building");
-
-    // Disconnect keeps last snapshot and switches to disconnected state.
-    transport.setState("closed");
-    expect(feeds.at(-1)?.state).toBe("disconnected");
-    expect(feeds.at(-1)?.status?.conflictCount).toBe(2);
-
-    // Reconnect sends a fresh subscribe_memory frame.
-    transport.setState("open");
-    const secondSub = transport.sent.at(-1);
-    expect(secondSub?.type).toBe("subscribe_memory");
-    if (secondSub?.type !== "subscribe_memory") throw new Error("Expected second subscribe_memory");
-    expect(secondSub.subId).not.toBe(firstSub.subId);
-
-    transport.pushStatus(secondSub.subId, { conflictCount: 0 });
-    expect(feeds.at(-1)?.state).toBe("ready");
-    expect(feeds.at(-1)?.status?.conflictCount).toBe(0);
+    if (!client) {
+      push({ conflictCount: 2, indexState: "building" });
+      expect(feeds.at(-1)?.status?.conflictCount).toBe(2);
+      expect(feeds.at(-1)?.status?.indexState).toBe("building");
+      transport.close();
+      expect(feeds.at(-1)?.state).toBe("disconnected");
+      expect(feeds.at(-1)?.status?.conflictCount).toBe(2);
+      transport.open();
+      const next = transport.sent.at(-1);
+      expect(next?.type).toBe("subscribe_memory");
+      if (next?.type !== "subscribe_memory") throw new Error("Expected second subscribe_memory");
+      expect(next.subId).not.toBe(subId);
+      subId = next.subId;
+      push({ conflictCount: 0 });
+      expect(feeds.at(-1)?.status?.conflictCount).toBe(0);
+    }
 
     unsub();
-    expect(transport.sent.at(-1)).toEqual({ type: "unsubscribe", subId: secondSub.subId });
-  });
-
-  it("wires subscribe_memory through HostClient.watchMemoryStatus with exact contract frames", () => {
-    const transport = new StubTransport();
-    const client = new HostClient(transport, {
-      outbox: memoryStorage(),
-      cache: null,
-      demo: null,
-    });
-    const feeds: MemoryStatusFeed[] = [];
-    const unsub = client.watchMemoryStatus((feed) => feeds.push(feed));
-
-    const subFrame = transport.sent.find((f) => f.type === "subscribe_memory");
-    expect(subFrame?.type).toBe("subscribe_memory");
-    if (subFrame?.type !== "subscribe_memory") throw new Error("Expected subscribe_memory");
-
-    transport.pushStatus(subFrame.subId, { fileCount: 7 });
-    expect(feeds.at(-1)?.state).toBe("ready");
-    expect(feeds.at(-1)?.status?.fileCount).toBe(7);
-
-    unsub();
-    expect(transport.sent.at(-1)).toEqual({ type: "unsubscribe", subId: subFrame.subId });
-    client.close();
+    expect(transport.sent.at(-1)).toEqual({ type: "unsubscribe", subId });
+    client?.close();
   });
 
   it("handles scoped not_available error, unscoped bad_frame, and bounded reply timeout cleanly", async () => {
     const scoped = watchStatus();
     const sub1 = scoped.transport.sent[0];
     if (sub1?.type !== "subscribe_memory") throw new Error("Expected subscribe_memory");
-    scoped.transport.emitFrame({
+    scoped.transport.emit({
       type: "error",
       subId: sub1.subId,
       code: "not_available",
@@ -279,7 +218,7 @@ describe("watchMemoryStatus and HostClient.watchMemoryStatus", () => {
     scoped.unsub();
 
     const old = watchStatus();
-    old.transport.emitFrame({
+    old.transport.emit({
       type: "error",
       code: "bad_frame",
       message: "not a valid subscribe_memory frame",

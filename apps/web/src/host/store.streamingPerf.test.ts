@@ -14,7 +14,7 @@ import { threadKey } from "./threadIdentity.ts";
 import { memoryStorage } from "./outbox.ts";
 import { blankCard, item, line } from "./fakeHost.ts";
 import type { BotProfile, ClientFrame, ContentStreamKind, Fold, HostFrame, LogLine, ThreadCard } from "./wire.ts";
-import type { ConnectionState, Transport } from "./transport.ts";
+import { ScriptedTransport } from "./__tests__/clientFixtures.ts";
 
 const AT = "2026-12-01T12:00:00.000Z";
 
@@ -64,19 +64,6 @@ function startedRun() {
 
 function completed(seq: number, at: string, runId: string, id: string, body: Parameters<typeof item>[4]) {
   return line(seq, at, { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at, body) });
-}
-
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "connecting";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
-  send(frame: ClientFrame) { this.sent.push(frame); }
-  onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-  onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
-  open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
-  emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-  close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
 }
 
 describe("streaming perf: structural sharing and zero reference churn", () => {

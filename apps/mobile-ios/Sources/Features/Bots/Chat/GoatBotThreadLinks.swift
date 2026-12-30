@@ -11,7 +11,7 @@ enum GoatBotThreadLinks {
     /// link that is opened. A draft holds the thread's own ID; the computer goes along when it is sent.
     static func native(_ text: String, namingMachine: Bool) -> String {
         guard text.contains("](thread:"), let regex else { return text }
-        let source = text as NSString, code = ComposerContextSerializer.closedCodeRanges(in: text)
+        let source = text as NSString, code = ComposerContextWire.codeRanges(in: text)
         var result = "", cursor = 0
         for match in regex.matches(in: text, range: NSRange(location: 0, length: source.length)) {
             let start = match.range.location, end = NSMaxRange(match.range)
@@ -41,7 +41,7 @@ enum GoatBotThreadLinks {
     /// names it this way, and leaves Web's form alone.
     static func namingOtherMachines(_ text: String, botMachineID: String) -> String {
         guard text.contains("](goat-thread://") || text.contains("](<goat-thread://"), let nativeRegex else { return text }
-        let source = text as NSString, code = ComposerContextSerializer.closedCodeRanges(in: text)
+        let source = text as NSString, code = ComposerContextWire.codeRanges(in: text)
         var result = "", cursor = 0
         for match in nativeRegex.matches(in: text, range: NSRange(location: 0, length: source.length)) {
             let start = match.range.location, end = NSMaxRange(match.range)

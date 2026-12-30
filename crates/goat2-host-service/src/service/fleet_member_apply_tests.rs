@@ -267,11 +267,12 @@ fn local_current(version: &str) -> MockTargetBehavior {
     )
 }
 
+fn with_member(local: MockTargetBehavior) -> Arc<MockFleetBackend> {
+    Arc::new(MockFleetBackend::new(vec![local, ssh_hangs(member())]))
+}
+
 fn windows_member() -> (Arc<MockFleetBackend>, Arc<PenMember>) {
-    let backend = Arc::new(MockFleetBackend::new(vec![
-        local_current("goat2-v0.1.0-nightly.20261208.1"),
-        ssh_hangs(member()),
-    ]));
+    let backend = with_member(local_current("goat2-v0.1.0-nightly.20261208.1"));
     let reader = PenMember::new(Some("windows"), true, windows_desktop());
     (backend, reader)
 }
@@ -489,10 +490,7 @@ fn ocx_home() -> RuntimeProbeSnapshot {
 #[tokio::test]
 async fn a_member_opencodex_child_waits_for_the_home_and_is_skipped_when_it_fails() {
     for home_fails in [false, true] {
-        let backend = Arc::new(MockFleetBackend::new(vec![
-            local(Vec::new(), vec![ocx_home()]),
-            ssh_hangs(member()),
-        ]));
+        let backend = with_member(local(Vec::new(), vec![ocx_home()]));
         if home_fails {
             backend.set_runtime_outcome("local:opencodex", Err("home broke".into()));
         }
@@ -576,10 +574,7 @@ async fn member_child_server_after_hub(hub_fails: bool) {
         reason: Some("managed by desktop app updater".into()),
     };
     let server = outdated_server();
-    let backend = Arc::new(MockFleetBackend::new(vec![
-        local(vec![desktop, server], Vec::new()),
-        ssh_hangs(member()),
-    ]));
+    let backend = with_member(local(vec![desktop, server], Vec::new()));
     if hub_fails {
         backend.set_server_outcome("local:server", Err("download failed".into()));
     }
@@ -715,6 +710,19 @@ fn server_row_versions(
     }
 }
 
+fn peer(id: &str) -> FleetTarget {
+    pen_member_target("goat2-pen", &format!("node-{id}"), id, id)
+}
+
+fn pen_targets() -> Vec<MockTargetBehavior> {
+    vec![
+        local_current("goat2-v0.1.0-nightly.20261208.3"),
+        ssh_hangs(peer("mac-studio")),
+        ssh_hangs(peer("cc-01")),
+        ssh_hangs(peer("lidge")),
+    ]
+}
+
 fn member_report(
     platform: &str,
     desktop: Option<FleetServerUpdateEntry>,
@@ -746,14 +754,8 @@ fn member_report(
 /// Updating that peer's server over Pen (which stages a restart) must NOT block sibling remote servers.
 #[tokio::test]
 async fn remote_opencodex_home_and_desktop_app_member_does_not_block_sibling_child_servers() {
-    let mac_studio = pen_member_target("goat2-pen", "node-mac-studio", "mac-studio", "mac-studio");
-    let cc_01 = pen_member_target("goat2-pen", "node-cc-01", "cc-01", "cc-01");
-    let lidge = pen_member_target("goat2-pen", "node-lidge", "lidge", "lidge");
-    let cc_03 = pen_member_target("goat2-pen", "node-cc-03", "cc-03", "cc-03");
-
-    let local_hub = local_current("goat2-v0.1.0-nightly.20261208.3");
     let cc_03_ssh = MockTargetBehavior {
-        target: cc_03,
+        target: peer("cc-03"),
         servers: Ok(vec![ServerProbeSnapshot {
             kind: FleetServerKind::HostServer,
             platform: "linux-x64".into(),
@@ -778,13 +780,9 @@ async fn remote_opencodex_home_and_desktop_app_member_does_not_block_sibling_chi
         Some(OpenCodexRole::Home),
     );
 
-    let backend = Arc::new(MockFleetBackend::new(vec![
-        local_hub,
-        ssh_hangs(mac_studio),
-        ssh_hangs(cc_01),
-        ssh_hangs(lidge),
-        cc_03_ssh,
-    ]));
+    let mut targets = pen_targets();
+    targets.push(cc_03_ssh);
+    let backend = Arc::new(MockFleetBackend::new(targets));
     let reader = MultiPenMembers::new(vec![
         ("mac-studio", mac_studio_report),
         (
@@ -836,22 +834,11 @@ async fn remote_opencodex_home_and_desktop_app_member_does_not_block_sibling_chi
 #[tokio::test]
 async fn remote_opencodex_home_still_precedes_opencodex_child_when_both_update_with_servers() {
     for home_fails in [false, true] {
-        let mac_studio =
-            pen_member_target("goat2-pen", "node-mac-studio", "mac-studio", "mac-studio");
-        let cc_01 = pen_member_target("goat2-pen", "node-cc-01", "cc-01", "cc-01");
-        let lidge = pen_member_target("goat2-pen", "node-lidge", "lidge", "lidge");
-
-        let local_hub = local_current("goat2-v0.1.0-nightly.20261208.3");
         let mac_studio_report = member_report("darwin-arm64", None, Some(OpenCodexRole::Home));
         let cc_01_report = member_report("linux-x64", None, Some(OpenCodexRole::Child));
         let lidge_report = member_report("windows-x64", None, None);
 
-        let backend = Arc::new(MockFleetBackend::new(vec![
-            local_hub,
-            ssh_hangs(mac_studio),
-            ssh_hangs(cc_01),
-            ssh_hangs(lidge),
-        ]));
+        let backend = Arc::new(MockFleetBackend::new(pen_targets()));
         let reader = MultiPenMembers::new(vec![
             ("mac-studio", mac_studio_report),
             ("cc-01", cc_01_report),
@@ -962,10 +949,7 @@ async fn a_member_server_with_an_opencodex_child_is_recorded_for_after_the_hub_r
     let server = outdated_server();
     let mut home = ocx_home();
     home.current_version.clone_from(&home.available_version);
-    let backend = Arc::new(MockFleetBackend::new(vec![
-        local(vec![server], vec![home]),
-        ssh_hangs(member()),
-    ]));
+    let backend = with_member(local(vec![server], vec![home]));
     let reader = PenMember::new(
         Some("windows"),
         true,

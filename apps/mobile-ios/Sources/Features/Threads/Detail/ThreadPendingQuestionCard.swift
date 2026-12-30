@@ -218,11 +218,12 @@ struct ThreadPendingQuestionCard: View {
     private func questionBlock(_ question: ThreadUserInputQuestion, disabled: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ThreadQuestionPrompt(question: question, onCloseKeyboard: onCloseKeyboard)
-            ForEach(question.options, id: \.submitValue) { option in
+            ForEach(Array(question.options.enumerated()), id: \.offset) { index, option in
                 optionRow(option, question: question, disabled: disabled)
                 if let preview = option.preview {
                     // RN draws the option's preview as markdown under its row (PendingUserInputBody.tsx:194-204).
                     ThreadMarkdownRendererView(markdown: preview)
+                        .id("\(request.decisionID):\(question.id):\(index)")
                         .padding(.horizontal, 14)
                 }
             }

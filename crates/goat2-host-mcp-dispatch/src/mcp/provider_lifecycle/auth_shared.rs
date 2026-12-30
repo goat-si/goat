@@ -1,6 +1,7 @@
 //! Shared secret-safe auth projection, validated non-shell browser opener, and argv-free
 //! `aside repl --file -` human handoff launcher for Local and Remote provider auth adapters.
 
+use crate::mcp::refusal;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -231,20 +232,16 @@ fn page_not_opened(refused: SurfaceResult, state: &ProviderAuthState) -> Surface
             SurfaceResult::err(error.code, error.reason, message, false)
         }
         SurfaceResult::Error { error } if error.reason != "runtime_mode_changed" => {
-            SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
+            refusal::precondition(
                 "sign_in_page_not_opened",
                 format!("{BEGUN}: the run could not be checked again. {AGAIN}."),
-                false,
             )
         }
-        _ => SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        _ => refusal::precondition(
             "runtime_mode_changed",
             format!(
                 "{BEGUN}: the thread's runtime mode changed, so a person has to approve it. {AGAIN} once they did."
             ),
-            false,
         ),
     };
     if let SurfaceResult::Error { error } = &mut answer {
@@ -426,11 +423,9 @@ pub(super) fn aside_for_this_thread(program: Option<PathBuf>) -> AsideForTest {
 }
 
 fn aside_not_available() -> SurfaceResult {
-    SurfaceResult::err(
-        ErrorCode::FailedPrecondition,
+    refusal::precondition(
         "aside_not_available",
         "Aside CLI is not installed on this machine. Use handoff:'auto' or 'browser' instead.",
-        false,
     )
 }
 
@@ -447,9 +442,8 @@ pub(super) async fn launch_aside_human_handoff(
     let Some(aside_bin) = find_aside_binary() else {
         return Err(aside_not_available());
     };
-    let stdin_script = build_aside_repl_stdin(&validated.full_url).map_err(|msg| {
-        SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_auth_url", msg, false)
-    })?;
+    let stdin_script = build_aside_repl_stdin(&validated.full_url)
+        .map_err(|msg| refusal::invalid("invalid_auth_url", msg))?;
     run_aside_repl_stdin(&aside_bin, &stdin_script).await
 }
 
@@ -463,11 +457,9 @@ pub(super) async fn run_aside_repl_stdin(
     // It drives the person's own browser, so it cannot run behind the Vault fence.
     let start = goat2_host_kit::fenced_start::unfenced(aside_bin).await;
     let (program, first) = start.map_err(|error| {
-        SurfaceResult::err(
-            ErrorCode::Unavailable,
+        refusal::unavailable(
             "vault_fence",
             format!("Aside was not started while the Vault fence is on: {error}"),
-            false,
         )
     })?;
     let mut std_cmd = std::process::Command::new(program);
@@ -487,11 +479,9 @@ pub(super) async fn run_aside_repl_stdin(
     let mut cmd = tokio::process::Command::from(std_cmd);
     cmd.kill_on_drop(true);
     let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).map_err(|_| {
-        SurfaceResult::err(
-            ErrorCode::Unavailable,
+        refusal::unavailable(
             "aside_launch_failed",
             "Could not launch Aside CLI for provider sign-in handoff.",
-            false,
         )
     })?;
     #[cfg(windows)]
@@ -505,11 +495,9 @@ pub(super) async fn run_aside_repl_stdin(
     let waited = tokio::time::timeout(ASIDE_LAUNCH_TIMEOUT, child.wait()).await;
     match waited {
         Ok(Ok(status)) if status.success() => Ok(()),
-        Ok(Ok(_)) => Err(SurfaceResult::err(
-            ErrorCode::Unavailable,
+        Ok(Ok(_)) => Err(refusal::unavailable(
             "aside_handoff_failed",
             "Aside Browser handoff did not complete. Open the sign-in URL in your browser instead.",
-            false,
         )),
         Ok(Err(_)) | Err(_) => {
             #[cfg(unix)]

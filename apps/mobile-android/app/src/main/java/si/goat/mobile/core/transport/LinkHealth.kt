@@ -36,7 +36,14 @@ data class SocketLinkHealth(
 )
 
 /** What a supervisor hears about a socket right before each tick. */
-internal data class LinkProgress(val idleMs: Long, val uplinkBusy: Boolean)
+internal data class LinkProgress(
+    val idleMs: Long,
+    val uplinkBusy: Boolean,
+    /** A frame has arrived in part. The value is when the last whole one did, which names it. */
+    val partialAfterMs: Long? = null,
+) {
+    val transfer: Any? get() = if (uplinkBusy) "upload" else partialAfterMs
+}
 
 /**
  * The link rules of Rust `SupervisorHandle`, under its names. [LocalLinkHealth] applies them while the linked library lacks them.

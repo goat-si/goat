@@ -602,9 +602,7 @@ pub(crate) fn plan_hash(checkpoint_id: &str, target_commit: &str, entries: &[Ent
     hex(&hasher.finalize())
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+pub(crate) use goat2_host_kit::primitives::hex_encode as hex;
 
 async fn resolve_rev_read_only(
     cwd: &Path,

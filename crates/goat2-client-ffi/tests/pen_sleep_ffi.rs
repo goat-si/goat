@@ -468,23 +468,55 @@ fn pull(
     )
 }
 
-fn ack(
-    f: &Fixture,
-    base: &str,
-    noise: &str,
-    account: &str,
-    device: &str,
-    csv: &str,
-    timeout_ms: u32,
-) -> Result<u32, PenSleepError> {
+fn blocking_pull(
+    f: &Arc<Fixture>,
+    relay: &Relay,
+) -> JoinHandle<Result<PenSleepPull, PenSleepError>> {
+    let (fixture, base) = (Arc::clone(f), relay.base.clone());
+    let blocked = thread::spawn(move || {
+        pen_sleep_pull_json(
+            fixture.owner,
+            fixture.handle.clone(),
+            phone_noise(),
+            base,
+            ACCOUNT.into(),
+            DEVICE.into(),
+            String::new(),
+            8,
+            false,
+            60_000,
+        )
+    });
+    relay.wait_seen();
+    blocked
+}
+
+fn ack(f: &Fixture, base: &str, csv: &str, timeout_ms: u32) -> Result<u32, PenSleepError> {
     pen_sleep_ack(
         f.owner,
         f.handle.clone(),
-        noise.into(),
+        phone_noise(),
         base.into(),
-        account.into(),
-        device.into(),
+        ACCOUNT.into(),
+        DEVICE.into(),
         csv.into(),
+        timeout_ms,
+    )
+}
+
+fn post(
+    owner: u64,
+    base: String,
+    envelope: String,
+    timeout_ms: u32,
+) -> Result<String, PenSleepError> {
+    pen_sleep_post_json(
+        owner,
+        phone_noise(),
+        base,
+        ACCOUNT.into(),
+        DEVICE.into(),
+        envelope,
         timeout_ms,
     )
 }
@@ -524,17 +556,8 @@ fn a_relay_call_from_inside_an_async_runtime_is_refused_and_the_next_one_works()
         let errors = runtime.block_on(async {
             [
                 pull(&f, &relay, "", 8, false).map(drop),
-                ack(&f, &relay.base, &phone_noise(), ACCOUNT, DEVICE, "", 5_000).map(drop),
-                pen_sleep_post_json(
-                    f.owner,
-                    phone_noise(),
-                    relay.base.clone(),
-                    ACCOUNT.into(),
-                    DEVICE.into(),
-                    envelope.clone(),
-                    5_000,
-                )
-                .map(drop),
+                ack(&f, &relay.base, "", 5_000).map(drop),
+                post(f.owner, relay.base.clone(), envelope.clone(), 5_000).map(drop),
             ]
         });
         for error in errors {
@@ -570,33 +593,9 @@ fn pull_and_ack_are_signed_like_go_and_consume_the_leases() {
         (Some("c2"), Some(true))
     );
     let csv = digests(&got);
-    assert_eq!(
-        ack(
-            &f,
-            &relay.base,
-            &phone_noise(),
-            ACCOUNT,
-            DEVICE,
-            &csv,
-            5_000
-        )
-        .expect("ack"),
-        2
-    );
+    assert_eq!(ack(&f, &relay.base, &csv, 5_000).expect("ack"), 2);
     // Consumed digests need no second request.
-    assert_eq!(
-        ack(
-            &f,
-            &relay.base,
-            &phone_noise(),
-            ACCOUNT,
-            DEVICE,
-            &csv,
-            5_000
-        )
-        .expect("again"),
-        0
-    );
+    assert_eq!(ack(&f, &relay.base, &csv, 5_000).expect("again"), 0);
     let reqs = relay.requests();
     assert_eq!(reqs.len(), 2);
     assert_eq!(
@@ -636,16 +635,7 @@ fn a_failed_ack_rolls_back_and_the_relay_error_text_is_status_only() {
         Reply::Respond(200, pull_body(&[("e1", &e1)])),
     ]);
     let first = pull(&f, &relay, "", 8, false).expect("pull");
-    let err = ack(
-        &f,
-        &relay.base,
-        &phone_noise(),
-        ACCOUNT,
-        DEVICE,
-        &digests(&first),
-        5_000,
-    )
-    .expect_err("500");
+    let err = ack(&f, &relay.base, &digests(&first), 5_000).expect_err("500");
     let text = err.to_string();
     assert!(
         text.contains("500") && !text.contains("SECRET-ECHO"),
@@ -655,16 +645,7 @@ fn a_failed_ack_rolls_back_and_the_relay_error_text_is_status_only() {
     let second = pull(&f, &relay, "", 8, false).expect("redelivered");
     assert_eq!(payloads(&second.json), ["one"]);
     // A request that times out rolls back too.
-    let err = ack(
-        &f,
-        &relay.base,
-        &phone_noise(),
-        ACCOUNT,
-        DEVICE,
-        &digests(&second),
-        300,
-    )
-    .expect_err("timeout");
+    let err = ack(&f, &relay.base, &digests(&second), 300).expect_err("timeout");
     assert!(is_refused(&err, "timed out"), "{err}");
     let third = pull(&f, &relay, "", 8, false).expect("redelivered after timeout");
     assert_eq!(payloads(&third.json), ["one"]);
@@ -686,7 +667,17 @@ fn an_ack_of_another_identity_base_account_or_device_sends_nothing() {
         (relay.base.as_str(), phone_noise(), "acct_other", DEVICE),
         (relay.base.as_str(), phone_noise(), ACCOUNT, "dev-2"),
     ] {
-        let err = ack(&f, base, &noise, account, device, &csv, 5_000).expect_err("foreign binding");
+        let err = pen_sleep_ack(
+            f.owner,
+            f.handle.clone(),
+            noise,
+            base.into(),
+            account.into(),
+            device.into(),
+            csv.clone(),
+            5_000,
+        )
+        .expect_err("foreign binding");
         assert!(is_refused(&err, "another queue or identity"), "{err}");
     }
     assert_eq!(relay.requests().len(), 1, "only the pull reached the relay");
@@ -706,19 +697,9 @@ fn a_second_ack_while_one_is_in_flight_is_refused() {
     relay.wait_seen();
     let csv = digests(&got);
     let (f2, base, csv2) = (Arc::clone(&f), relay.base.clone(), csv.clone());
-    let first =
-        thread::spawn(move || ack(&f2, &base, &phone_noise(), ACCOUNT, DEVICE, &csv2, 10_000));
+    let first = thread::spawn(move || ack(&f2, &base, &csv2, 10_000));
     relay.wait_seen();
-    let err = ack(
-        &f,
-        &relay.base,
-        &phone_noise(),
-        ACCOUNT,
-        DEVICE,
-        &csv,
-        5_000,
-    )
-    .expect_err("in flight");
+    let err = ack(&f, &relay.base, &csv, 5_000).expect_err("in flight");
     assert!(is_refused(&err, "already in flight"), "{err}");
     release.send(()).expect("release");
     assert_eq!(first.join().expect("join").expect("first ack"), 1);
@@ -729,23 +710,8 @@ fn stopping_a_handle_aborts_its_blocked_pull_and_closing_the_owner_aborts_a_post
     let _s = serial();
     let f = Arc::new(Fixture::pinned());
     let relay = Relay::start(vec![Reply::Silent, Reply::Silent]);
-    let (f2, base) = (Arc::clone(&f), relay.base.clone());
     let started = Instant::now();
-    let blocked = thread::spawn(move || {
-        pen_sleep_pull_json(
-            f2.owner,
-            f2.handle.clone(),
-            phone_noise(),
-            base,
-            ACCOUNT.into(),
-            DEVICE.into(),
-            String::new(),
-            8,
-            false,
-            60_000,
-        )
-    });
-    relay.wait_seen();
+    let blocked = blocking_pull(&f, &relay);
     assert!(pen_sleep_stop(f.owner, f.handle.clone()).expect("stop"));
     let res = blocked.join().expect("join");
     assert!(matches!(res, Err(PenSleepError::Stopped { .. })), "{res:?}");
@@ -754,17 +720,7 @@ fn stopping_a_handle_aborts_its_blocked_pull_and_closing_the_owner_aborts_a_post
     let owner = f.owner;
     let (base, env) = (relay.base.clone(), f.seal("post"));
     let started = Instant::now();
-    let posting = thread::spawn(move || {
-        pen_sleep_post_json(
-            owner,
-            phone_noise(),
-            base,
-            ACCOUNT.into(),
-            DEVICE.into(),
-            env,
-            60_000,
-        )
-    });
+    let posting = thread::spawn(move || post(owner, base, env, 60_000));
     relay.wait_seen();
     pen_sleep_owner_close(owner).expect("close");
     let res = posting.join().expect("join");
@@ -782,25 +738,7 @@ fn an_owner_has_at_most_four_relay_calls_waiting() {
             .collect(),
     );
     let blocked: Vec<_> = (0..MAX_SLEEP_RELAY_CALLS_PER_OWNER)
-        .map(|_| {
-            let (f2, base) = (Arc::clone(&f), relay.base.clone());
-            let t = thread::spawn(move || {
-                pen_sleep_pull_json(
-                    f2.owner,
-                    f2.handle.clone(),
-                    phone_noise(),
-                    base,
-                    ACCOUNT.into(),
-                    DEVICE.into(),
-                    String::new(),
-                    8,
-                    false,
-                    60_000,
-                )
-            });
-            relay.wait_seen();
-            t
-        })
+        .map(|_| blocking_pull(&f, &relay))
         .collect();
     let err = pull(&f, &relay, "", 8, false).expect_err("fifth call");
     assert!(is_refused(&err, "relay calls in flight"), "{err}");
@@ -886,18 +824,8 @@ fn post_is_signed_over_the_envelope_digest_and_accepts_go_answers() {
         Reply::Respond(200, b"{}".to_vec()),
         Reply::Respond(500, b"proof=SECRET-ECHO".to_vec()),
     ]);
-    let post = || {
-        pen_sleep_post_json(
-            f.owner,
-            phone_noise(),
-            relay.base.clone(),
-            ACCOUNT.into(),
-            DEVICE.into(),
-            env.clone(),
-            5_000,
-        )
-    };
-    let first: Value = serde_json::from_str(&post().expect("201")).expect("json");
+    let send = || post(f.owner, relay.base.clone(), env.clone(), 5_000);
+    let first: Value = serde_json::from_str(&send().expect("201")).expect("json");
     assert_eq!(
         (
             first["envelopeId"].as_str(),
@@ -907,7 +835,7 @@ fn post_is_signed_over_the_envelope_digest_and_accepts_go_answers() {
         (Some("env-9"), Some(201), Some(42))
     );
     for status in [204, 200, 200] {
-        let v: Value = serde_json::from_str(&post().expect("empty answer")).expect("json");
+        let v: Value = serde_json::from_str(&send().expect("empty answer")).expect("json");
         assert_eq!(
             (v["envelopeId"].as_str(), v["statusCode"].as_u64()),
             (Some(""), Some(status))
@@ -917,7 +845,7 @@ fn post_is_signed_over_the_envelope_digest_and_accepts_go_answers() {
             "signing time"
         );
     }
-    let err = post().expect_err("500").to_string();
+    let err = send().expect_err("500").to_string();
     assert!(err.contains("500") && !err.contains("SECRET-ECHO"), "{err}");
     let reqs = relay.requests();
     assert_eq!(

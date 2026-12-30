@@ -13,14 +13,65 @@ use crate::api::{
     SurfaceResult, TaskCancelArgs, TaskReadArgs, ThreadLaunchArgs, ThreadListArgs, ThreadReadArgs,
     ThreadSearchArgs, ThreadSendArgs, ThreadUnwatchArgs, ThreadWaitArgs,
 };
+use crate::core::Host;
 use crate::core::commands::{NewThread, create_thread};
-use crate::core::{Host, HostOptions};
 use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::mcp::extra_dispatch::test_support::{
+    codex_engine, host_options, manual_engine, open_fake_host, thread_spec,
+};
 use crate::stall::StallRecorder;
 use crate::store::{LaneAStore, ThreadStore};
 
+fn default_host(dir: &tempfile::TempDir) -> Host {
+    open_fake_host(
+        host_options(dir.path(), "ui-token"),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+    )
+}
+
+async fn restart_host(dir: &tempfile::TempDir) -> Host {
+    let host = default_host(dir);
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    host
+}
+
+async fn start_bot_host(dir: &tempfile::TempDir) -> (Host, Arc<FakeEngine>) {
+    let fake = Arc::new(manual_engine());
+    let host = open_fake_host(host_options(dir.path(), "test"), fake.clone());
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    (host, fake)
+}
+
 fn make_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
     make_host_with_faults(goat2_thread_store::Faults::default())
+}
+
+fn fixture_bot(
+    host: &Host,
+    name: &str,
+    role: goat2_contracts::BotRole,
+) -> goat2_contracts::BotProfile {
+    crate::bot::registry::create_bot(
+        host,
+        name.into(),
+        "test".into(),
+        goat2_contracts::BotFace {
+            shape: "circle".into(),
+            color: "blue".into(),
+            goat: false,
+            image_url: None,
+            image_crop: None,
+        },
+        ModelSelection {
+            instance_id: "codex".into(),
+            model: "gpt-5".into(),
+            options: None,
+        },
+        role,
+    )
+    .unwrap()
 }
 
 fn register_bot_fixture(host: &Host, thread: &ThreadId) {
@@ -470,44 +521,12 @@ async fn wait_run_end_and_reply_wait_promote_on_human_message_but_ignore_system_
     use std::time::Duration;
 
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
-    let fake = Arc::new(FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    }));
-    let host = Host::open(
-        HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "test".into(),
-            dir.path().display().to_string(),
-        ),
-        store,
-        fake.clone(),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+    let (host, fake) = start_bot_host(&dir).await;
     let bot = host.bots_snapshot()[0].session_thread_id.clone();
     let input = |key: &str, from, mode| NewInput {
-        caller_run: None,
         from,
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        text: key.into(),
-        attachments: Vec::new(),
-        context_records: Vec::new(),
         mode: Some(mode),
-        client_request_id: key.into(),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
+        ..NewInput::system(key.into(), key.into())
     };
     ask(&host, &bot, |tx| {
         Msg::Input(input("start", InputSource::User, InputMode::Followup), tx)
@@ -876,44 +895,12 @@ async fn promoted_wait_child_survives_parent_run_finish() {
     use goat2_contracts::{InputMode, InputSource};
     use std::time::Duration;
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
-    let fake = Arc::new(FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    }));
-    let host = Host::open(
-        HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "test".into(),
-            dir.path().display().to_string(),
-        ),
-        store,
-        fake.clone(),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+    let (host, fake) = start_bot_host(&dir).await;
     let bot = host.bots_snapshot()[0].session_thread_id.clone();
     let input = |key: &str, from| NewInput {
-        caller_run: None,
         from,
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        text: key.into(),
-        attachments: Vec::new(),
-        context_records: Vec::new(),
         mode: Some(InputMode::Followup),
-        client_request_id: key.into(),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
+        ..NewInput::system(key.into(), key.into())
     };
     ask(&host, &bot, |tx| {
         Msg::Input(input("start", InputSource::User), tx)
@@ -1178,54 +1165,21 @@ async fn mcp_plan_probe_does_not_block_stop_or_other_command() {
 
     for path in ["thread.start", "task.create", "thread.launch"] {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
-        let fake = FakeEngine::new(FakeScript {
-            auto_finish: false,
-            ..FakeScript::default()
-        });
+        let fake = manual_engine();
         fake.set_supports_plan_mode(true);
         fake.set_probe(Ok(serde_json::from_value(json!({"installed":true,"version":"1","status":"ready","auth":{"status":"authenticated"},"models":[],"checkedAt":"2026-12-02T00:00:00Z"})).unwrap()));
-        let mut opts = HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "token".into(),
-            dir.path().display().to_string(),
-        );
+        let mut opts = host_options(dir.path(), "token");
         opts.plan_mode_enabled = true;
-        let host = Host::open(
-            opts,
-            store,
-            Arc::new(fake.clone()),
-            StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
+        let host = open_fake_host(opts, Arc::new(fake.clone()));
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         let card = create_thread(
             &host,
             None,
-            NewThread {
-                project_id: None,
-                kind: ThreadKind::User,
-                side_chat_of: None,
-                title: "caller".into(),
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                engine: EngineConfig {
-                    additional_workspace_roots: None,
-                    interaction_mode: None,
-                    provider_instance_id: "codex".into(),
-                    model_selection: ModelSelection {
-                        instance_id: "codex".into(),
-                        model: "m".into(),
-                        options: None,
-                    },
-                    runtime_mode: RuntimeMode::Auto,
-                    cwd: dir.path().display().to_string(),
-                },
-                bot_work_kind: None,
-            },
+            thread_spec(
+                "caller",
+                codex_engine("m", RuntimeMode::Auto, dir.path().display().to_string()),
+            ),
         )
         .unwrap();
         let send = json!({"type":"send_input","reqId":"r","clientRequestId":"start","threadId":card.id,"text":"start","mode":"followup"});
@@ -1371,12 +1325,7 @@ fn make_host_with_plan(
         .unwrap()
         .0,
     );
-    let mut opts = HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "ui-token".into(),
-        dir.path().display().to_string(),
-    );
+    let mut opts = host_options(dir.path(), "ui-token");
     opts.plan_mode_enabled = plan;
     let fake = Arc::new(FakeEngine::new(FakeScript::default()));
     let stall = StallRecorder::open(dir.path()).unwrap();
@@ -1386,25 +1335,14 @@ fn make_host_with_plan(
         None,
         NewThread {
             project_id: Some(ProjectId::new("proj-alpha")),
-            kind: ThreadKind::User,
-            side_chat_of: None,
-            title: "Parent thread".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            engine: EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: "codex".into(),
-                model_selection: ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-5.3-codex".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::Auto,
-                cwd: dir.path().display().to_string(),
-            },
-            bot_work_kind: None,
+            ..thread_spec(
+                "Parent thread",
+                codex_engine(
+                    "gpt-5.3-codex",
+                    RuntimeMode::Auto,
+                    dir.path().display().to_string(),
+                ),
+            )
         },
     )
     .unwrap();
@@ -1545,28 +1483,15 @@ fn make_child(
         NewThread {
             project_id,
             kind: ThreadKind::Worker,
-            side_chat_of: None,
-            title: title.into(),
-            bot_id: None,
-            parent: Some(ParentRef {
-                thread_id: parent_id.clone(),
-                by_item_id: ItemId::new("item_child"),
-                wake_policy: Default::default(),
-            }),
-            launched_by: None,
-            engine: EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: "codex".into(),
-                model_selection: ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-5.3-codex".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::Auto,
-                cwd: dir.path().display().to_string(),
-            },
-            bot_work_kind: None,
+            parent: Some(ParentRef::new(parent_id.clone(), ItemId::new("item_child"))),
+            ..thread_spec(
+                title,
+                codex_engine(
+                    "gpt-5.3-codex",
+                    RuntimeMode::Auto,
+                    dir.path().display().to_string(),
+                ),
+            )
         },
     )
     .unwrap()
@@ -1584,25 +1509,14 @@ fn make_top_level(
         None,
         NewThread {
             project_id,
-            kind: ThreadKind::User,
-            side_chat_of: None,
-            title: title.into(),
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            engine: EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: "codex".into(),
-                model_selection: ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-5.3-codex".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::Auto,
-                cwd: dir.path().display().to_string(),
-            },
-            bot_work_kind: None,
+            ..thread_spec(
+                title,
+                codex_engine(
+                    "gpt-5.3-codex",
+                    RuntimeMode::Auto,
+                    dir.path().display().to_string(),
+                ),
+            )
         },
     )
     .unwrap()
@@ -1658,28 +1572,10 @@ async fn escalation_fixture() -> (tempfile::TempDir, Host, ThreadId, ThreadId, C
     let recipient = create_thread(
         &host,
         None,
-        NewThread {
-            project_id: None,
-            kind: ThreadKind::User,
-            side_chat_of: None,
-            title: "recipient".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            engine: EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: "codex".into(),
-                model_selection: ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-5".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::Auto,
-                cwd: dir.path().display().to_string(),
-            },
-            bot_work_kind: None,
-        },
+        thread_spec(
+            "recipient",
+            codex_engine("gpt-5", RuntimeMode::Auto, dir.path().display().to_string()),
+        ),
     )
     .unwrap()
     .id;
@@ -1792,25 +1688,7 @@ async fn sota7a_approval_request_never_persists_message_text() {
 async fn sota7a_chats_disabled_never_opens_escalation_approval() {
     use goat2_contracts::bot::BotSessionCapabilities as Caps;
     let (_dir, host, _sender, recipient, _caller, _request) = escalation_fixture().await;
-    let bot = crate::bot::registry::create_bot(
-        &host,
-        "no chats".into(),
-        "test".into(),
-        goat2_contracts::BotFace {
-            shape: "circle".into(),
-            color: "blue".into(),
-            goat: false,
-            image_url: None,
-            image_crop: None,
-        },
-        ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-5".into(),
-            options: None,
-        },
-        goat2_contracts::BotRole::Member,
-    )
-    .unwrap();
+    let bot = fixture_bot(&host, "no chats", goat2_contracts::BotRole::Member);
     crate::bot::registry::update_bot(&host, &bot.bot_id, |profile| {
         profile.capabilities = Some(Caps {
             chats: false,
@@ -2072,25 +1950,11 @@ async fn escalation_widened_recipient_requires_new_approval() {
 async fn escalation_recipient_capability_widening_is_rechecked_at_admission() {
     use goat2_contracts::bot::BotSessionCapabilities as Caps;
     let (_dir, host, sender, _recipient, caller, _request) = escalation_fixture().await;
-    let bot = crate::bot::registry::create_bot(
+    let bot = fixture_bot(
         &host,
-        "approval recipient".into(),
-        "test".into(),
-        goat2_contracts::BotFace {
-            shape: "circle".into(),
-            color: "blue".into(),
-            goat: false,
-            image_url: None,
-            image_crop: None,
-        },
-        ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-5".into(),
-            options: None,
-        },
+        "approval recipient",
         goat2_contracts::BotRole::Member,
-    )
-    .unwrap();
+    );
     crate::bot::registry::update_bot(&host, &bot.bot_id, |profile| {
         profile.capabilities = Some(Caps {
             personal_memory: false,
@@ -2124,23 +1988,14 @@ async fn escalation_recipient_capability_widening_is_rechecked_at_admission() {
     })
     .unwrap();
     let input = super::super::actor::NewInput {
-        caller_run: None,
-        from: goat2_contracts::InputSource::System,
         created_by: Some(goat2_contracts::Actor::Agent),
         sender_thread_id: Some(sender),
         creation_source: Some(goat2_contracts::CreationSource::Mcp),
-        text: pending.text.clone(),
-        attachments: vec![],
-        context_records: vec![],
         mode: Some(goat2_contracts::InputMode::Steer),
-        client_request_id: format!("approved-escalation:{}", pending.digest),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
+        ..super::super::actor::NewInput::system(
+            pending.text.clone(),
+            format!("approved-escalation:{}", pending.digest),
+        )
     };
     let grant = crate::bot::escalation::grant(&pending.digest);
     let result = super::super::commands::ask(&host, &recipient, |tx| {
@@ -2179,23 +2034,14 @@ async fn escalation_admission_rechecks_policy_after_approval_precheck() {
     )
     .unwrap();
     let input = super::super::actor::NewInput {
-        caller_run: None,
-        from: goat2_contracts::InputSource::System,
         created_by: Some(goat2_contracts::Actor::Agent),
         sender_thread_id: Some(sender),
         creation_source: Some(goat2_contracts::CreationSource::Mcp),
-        text: pending.text.clone(),
-        attachments: vec![],
-        context_records: vec![],
         mode: Some(goat2_contracts::InputMode::Steer),
-        client_request_id: format!("approved-escalation:{}", pending.digest),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
+        ..super::super::actor::NewInput::system(
+            pending.text.clone(),
+            format!("approved-escalation:{}", pending.digest),
+        )
     };
     let grant = crate::bot::escalation::grant(&pending.digest);
     let result = super::super::commands::ask(&host, &recipient, |tx| {
@@ -2228,23 +2074,14 @@ async fn escalation_consumed_grant_cannot_deliver() {
         &pending.digest
     ));
     let input = super::super::actor::NewInput {
-        caller_run: None,
-        from: goat2_contracts::InputSource::System,
         created_by: Some(goat2_contracts::Actor::Agent),
         sender_thread_id: Some(sender),
         creation_source: Some(goat2_contracts::CreationSource::Mcp),
-        text: pending.text.clone(),
-        attachments: vec![],
-        context_records: vec![],
         mode: Some(goat2_contracts::InputMode::Steer),
-        client_request_id: format!("approved-escalation:{}", pending.digest),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
+        ..super::super::actor::NewInput::system(
+            pending.text.clone(),
+            format!("approved-escalation:{}", pending.digest),
+        )
     };
     let result = super::super::commands::ask(&host, &recipient, |tx| {
         super::super::actor::Msg::ApprovedInput(
@@ -2269,23 +2106,14 @@ async fn escalation_recovers_when_delivery_precedes_resolution() {
         crate::bot::escalation::load(&host, &goat2_contracts::RequestId::new(request.clone()))
             .unwrap();
     let input = super::super::actor::NewInput {
-        caller_run: None,
-        from: goat2_contracts::InputSource::System,
         created_by: Some(goat2_contracts::Actor::Agent),
         sender_thread_id: Some(sender.clone()),
         creation_source: Some(goat2_contracts::CreationSource::Mcp),
-        text: pending.text.clone(),
-        attachments: vec![],
-        context_records: vec![],
         mode: Some(goat2_contracts::InputMode::Steer),
-        client_request_id: format!("approved-escalation:{}", pending.digest),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
+        ..super::super::actor::NewInput::system(
+            pending.text.clone(),
+            format!("approved-escalation:{}", pending.digest),
+        )
     };
     let grant = crate::bot::escalation::grant(&pending.digest);
     super::super::commands::ask(&host, &recipient, |tx| {
@@ -2363,21 +2191,7 @@ async fn escalation_approval_survives_host_restart() {
     let (dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
     host.shutdown().await;
     drop(host);
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let reopened = Host::open(
-        HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "ui-token".into(),
-            dir.path().display().to_string(),
-        ),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    reopened.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    reopened.start(&[]).await.unwrap();
+    let reopened = restart_host(&dir).await;
     resolve_escalation(&reopened, &sender, &request, "accept", "restart-approve")
         .await
         .unwrap();
@@ -2388,36 +2202,8 @@ async fn escalation_approval_survives_host_restart() {
 #[tokio::test]
 async fn isolated_bot_cannot_send_to_personal_bot() {
     let (_dir, host, _, _) = make_host();
-    let face = goat2_contracts::BotFace {
-        shape: "circle".into(),
-        color: "blue".into(),
-        goat: false,
-        image_url: None,
-        image_crop: None,
-    };
-    let model = ModelSelection {
-        instance_id: "codex".into(),
-        model: "gpt-5".into(),
-        options: None,
-    };
-    let main = crate::bot::registry::create_bot(
-        &host,
-        "main".into(),
-        "test".into(),
-        face.clone(),
-        model.clone(),
-        goat2_contracts::BotRole::Main,
-    )
-    .unwrap();
-    let isolated = crate::bot::registry::create_bot(
-        &host,
-        "isolated".into(),
-        "test".into(),
-        face.clone(),
-        model.clone(),
-        goat2_contracts::BotRole::Member,
-    )
-    .unwrap();
+    let main = fixture_bot(&host, "main", goat2_contracts::BotRole::Main);
+    let isolated = fixture_bot(&host, "isolated", goat2_contracts::BotRole::Member);
     crate::bot::registry::update_bot(&host, &isolated.bot_id, |b| {
         b.capabilities =
             Some(goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES)
@@ -2444,15 +2230,7 @@ async fn isolated_bot_cannot_send_to_personal_bot() {
         result.error().map(|e| e.reason.as_str()),
         Some("cross_context_capability_denied")
     );
-    let sibling = crate::bot::registry::create_bot(
-        &host,
-        "other isolated".into(),
-        "test".into(),
-        face,
-        model,
-        goat2_contracts::BotRole::Member,
-    )
-    .unwrap();
+    let sibling = fixture_bot(&host, "other isolated", goat2_contracts::BotRole::Member);
     crate::bot::registry::update_bot(&host, &sibling.bot_id, |bot| {
         bot.capabilities =
             Some(goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES);
@@ -2575,39 +2353,11 @@ async fn recipient_rechecks_capabilities_after_precheck() {
     use crate::bot::capabilities::{EscalationVerdict, evaluate_message_escalation};
     use crate::core::actor::{Msg, NewInput};
     use crate::core::commands::ask;
+    use goat2_contracts::InputMode;
     use goat2_contracts::bot::BotSessionCapabilities as Caps;
-    use goat2_contracts::{InputMode, InputSource};
     let (_dir, host, _, _) = make_host();
-    let face = goat2_contracts::BotFace {
-        shape: "circle".into(),
-        color: "blue".into(),
-        goat: false,
-        image_url: None,
-        image_crop: None,
-    };
-    let model = ModelSelection {
-        instance_id: "codex".into(),
-        model: "gpt-5".into(),
-        options: None,
-    };
-    let sender = crate::bot::registry::create_bot(
-        &host,
-        "sender".into(),
-        "test".into(),
-        face.clone(),
-        model.clone(),
-        goat2_contracts::BotRole::Member,
-    )
-    .unwrap();
-    let recipient = crate::bot::registry::create_bot(
-        &host,
-        "recipient".into(),
-        "test".into(),
-        face,
-        model,
-        goat2_contracts::BotRole::Main,
-    )
-    .unwrap();
+    let sender = fixture_bot(&host, "sender", goat2_contracts::BotRole::Member);
+    let recipient = fixture_bot(&host, "recipient", goat2_contracts::BotRole::Main);
     let sender_card = host.store().card(&sender.session_thread_id).unwrap();
     let recipient_card = host.store().card(&recipient.session_thread_id).unwrap();
     let run = RunId::new("race-run");
@@ -2631,23 +2381,11 @@ async fn recipient_rechecks_capabilities_after_precheck() {
     })
     .unwrap();
     let input = NewInput {
-        context_records: Vec::new(),
-        caller_run: None,
-        from: InputSource::System,
         created_by: Some(goat2_contracts::Actor::Agent),
         sender_thread_id: Some(sender.session_thread_id),
         creation_source: Some(goat2_contracts::CreationSource::Mcp),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        text: "hello".into(),
-        attachments: Vec::new(),
         mode: Some(InputMode::Followup),
-        client_request_id: "capability-race".into(),
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
+        ..NewInput::system("hello".into(), "capability-race".into())
     };
     let admitted = ask(&host, &recipient.session_thread_id, |tx| {
         Msg::InputWithCeiling(input, recipient_card.engine.runtime_mode.clone(), tx)
@@ -2666,36 +2404,8 @@ async fn thread_send_refuses_capability_change_before_admission() {
     use goat2_contracts::bot::BotSessionCapabilities as Caps;
     use std::time::Duration;
     let (_dir, host, _, _) = make_host();
-    let face = goat2_contracts::BotFace {
-        shape: "circle".into(),
-        color: "blue".into(),
-        goat: false,
-        image_url: None,
-        image_crop: None,
-    };
-    let model = ModelSelection {
-        instance_id: "codex".into(),
-        model: "gpt-5".into(),
-        options: None,
-    };
-    let sender = crate::bot::registry::create_bot(
-        &host,
-        "sender".into(),
-        "test".into(),
-        face.clone(),
-        model.clone(),
-        goat2_contracts::BotRole::Member,
-    )
-    .unwrap();
-    let recipient = crate::bot::registry::create_bot(
-        &host,
-        "recipient".into(),
-        "test".into(),
-        face,
-        model,
-        goat2_contracts::BotRole::Main,
-    )
-    .unwrap();
+    let sender = fixture_bot(&host, "sender", goat2_contracts::BotRole::Member);
+    let recipient = fixture_bot(&host, "recipient", goat2_contracts::BotRole::Main);
     let run_id = RunId::new("real-send-race");
     host.runtime_update(&sender.session_thread_id, |rt| {
         rt.kind = Some(ThreadKind::Bot);
@@ -2778,25 +2488,7 @@ async fn vault_access_serializes_with_capability_revocation() {
     use goat2_contracts::bot::BotSessionCapabilities as Caps;
     use std::time::Duration;
     let (_dir, host, _, _) = make_host();
-    let bot = crate::bot::registry::create_bot(
-        &host,
-        "vault".into(),
-        "test".into(),
-        goat2_contracts::BotFace {
-            shape: "circle".into(),
-            color: "blue".into(),
-            goat: false,
-            image_url: None,
-            image_crop: None,
-        },
-        ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-5".into(),
-            options: None,
-        },
-        goat2_contracts::BotRole::Member,
-    )
-    .unwrap();
+    let bot = fixture_bot(&host, "vault", goat2_contracts::BotRole::Member);
     let crate::screen::supervisor::VaultAccess::Granted(permit) =
         crate::bot::capabilities::try_vault_access(&host, &bot.session_thread_id)
     else {
@@ -2877,25 +2569,7 @@ async fn vault_access_serializes_with_capability_revocation() {
 #[tokio::test]
 async fn child_inherits_the_parent_capability_ceiling() {
     let (dir, host, _, _) = make_host();
-    let bot = crate::bot::registry::create_bot(
-        &host,
-        "isolated".into(),
-        "test".into(),
-        goat2_contracts::BotFace {
-            shape: "circle".into(),
-            color: "blue".into(),
-            goat: false,
-            image_url: None,
-            image_crop: None,
-        },
-        ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-5".into(),
-            options: None,
-        },
-        goat2_contracts::BotRole::Member,
-    )
-    .unwrap();
+    let bot = fixture_bot(&host, "isolated", goat2_contracts::BotRole::Member);
     crate::bot::registry::update_bot(&host, &bot.bot_id, |b| {
         b.capabilities =
             Some(goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES)
@@ -2927,21 +2601,7 @@ async fn child_inherits_the_parent_capability_ceiling() {
     );
     host.shutdown().await;
     drop(host);
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let reopened = Host::open(
-        HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "ui-token".into(),
-            dir.path().display().to_string(),
-        ),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    reopened.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    reopened.start(&[]).await.unwrap();
+    let reopened = restart_host(&dir).await;
     assert_eq!(
         crate::bot::capabilities::effective_thread_capabilities(&reopened, &child),
         goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES,
@@ -2954,25 +2614,7 @@ async fn child_inherits_the_parent_capability_ceiling() {
 async fn explicit_and_legacy_memory_isolation_have_the_same_scope() {
     use goat2_contracts::bot::BotSessionCapabilities as Caps;
     let (_dir, host, _, _) = make_host();
-    let bot = crate::bot::registry::create_bot(
-        &host,
-        "legacy".into(),
-        "test".into(),
-        goat2_contracts::BotFace {
-            shape: "circle".into(),
-            color: "blue".into(),
-            goat: false,
-            image_url: None,
-            image_crop: None,
-        },
-        ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-5".into(),
-            options: None,
-        },
-        goat2_contracts::BotRole::Member,
-    )
-    .unwrap();
+    let bot = fixture_bot(&host, "legacy", goat2_contracts::BotRole::Member);
     crate::bot::registry::update_bot(&host, &bot.bot_id, |b| b.exclude_shared_memory = true)
         .unwrap();
     assert!(
@@ -3160,30 +2802,15 @@ async fn plan_worker_can_only_send_to_direct_parent() {
         &host,
         None,
         NewThread {
-            project_id: None,
             kind: ThreadKind::Worker,
-            side_chat_of: None,
-            title: "plan worker".into(),
-            bot_id: None,
-            parent: Some(ParentRef {
-                thread_id: parent.clone(),
-                by_item_id: ItemId::new("plan-item"),
-                wake_policy: Default::default(),
-            }),
-            launched_by: None,
-            engine: EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
-                provider_instance_id: "codex".into(),
-                model_selection: ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-5".into(),
-                    options: None,
+            parent: Some(ParentRef::new(parent.clone(), ItemId::new("plan-item"))),
+            ..thread_spec(
+                "plan worker",
+                EngineConfig {
+                    interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
+                    ..codex_engine("gpt-5", RuntimeMode::Auto, dir.path().display().to_string())
                 },
-                runtime_mode: RuntimeMode::Auto,
-                cwd: dir.path().display().to_string(),
-            },
-            bot_work_kind: None,
+            )
         },
     )
     .unwrap()
@@ -3985,20 +3612,10 @@ async fn task_cancel_cancels_slot_waiting_task_and_prevents_it_from_starting() {
     use std::time::Duration;
 
     let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
-    let mut opts = HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "ui-token".into(),
-        dir.path().display().to_string(),
-    );
+    let mut opts = host_options(dir.path(), "ui-token");
     opts.max_runs = Some(1);
-    let fake = Arc::new(FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    }));
-    let stall = StallRecorder::open(dir.path()).unwrap();
-    let host = Host::open(opts, store, fake.clone(), stall).unwrap();
+    let fake = Arc::new(manual_engine());
+    let host = open_fake_host(opts, fake.clone());
     host.start(&[]).await.unwrap();
 
     let parent = create_thread(
@@ -4006,25 +3623,14 @@ async fn task_cancel_cancels_slot_waiting_task_and_prevents_it_from_starting() {
         None,
         NewThread {
             project_id: Some(ProjectId::new("proj-alpha")),
-            kind: ThreadKind::User,
-            side_chat_of: None,
-            title: "Parent".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            engine: EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: "codex".into(),
-                model_selection: ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-5.3-codex".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::Auto,
-                cwd: dir.path().display().to_string(),
-            },
-            bot_work_kind: None,
+            ..thread_spec(
+                "Parent",
+                codex_engine(
+                    "gpt-5.3-codex",
+                    RuntimeMode::Auto,
+                    dir.path().display().to_string(),
+                ),
+            )
         },
     )
     .unwrap();
@@ -4381,24 +3987,15 @@ fn make_thread_with_details(
         NewThread {
             project_id,
             kind,
-            side_chat_of: None,
-            title: title.into(),
             bot_id: is_bot.then(|| goat2_contracts::BotId::new("bot-1")),
-            parent: None,
-            launched_by: None,
-            engine: EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: "codex".into(),
-                model_selection: ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-5.3-codex".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::Auto,
-                cwd: dir.path().display().to_string(),
-            },
-            bot_work_kind: None,
+            ..thread_spec(
+                title,
+                codex_engine(
+                    "gpt-5.3-codex",
+                    RuntimeMode::Auto,
+                    dir.path().display().to_string(),
+                ),
+            )
         },
     )
     .unwrap();
@@ -4904,35 +4501,16 @@ async fn thread_search_bot_default_and_budget_pagination_under_8kib() {
 #[tokio::test]
 async fn outside_client_send_organize_and_interrupt_serialize_with_target_mode_raise() {
     use crate::core::actor::{Msg, NewInput};
-    use goat2_contracts::InputSource;
 
     let (_dir, host, _parent_id, _parent_caller) = make_host();
     let cwd = std::env::temp_dir().display().to_string();
     let target = create_thread(
         &host,
         None,
-        NewThread {
-            project_id: None,
-            kind: ThreadKind::User,
-            side_chat_of: None,
-            title: "Target Thread".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            engine: EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: "codex".into(),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-test".into(),
-                    options: None,
-                },
-                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-                cwd,
-            },
-            bot_work_kind: None,
-        },
+        thread_spec(
+            "Target Thread",
+            codex_engine("gpt-test", RuntimeMode::ApprovalRequired, cwd),
+        ),
     )
     .expect("create target thread");
 
@@ -4961,23 +4539,12 @@ async fn outside_client_send_organize_and_interrupt_serialize_with_target_mode_r
         &target.id,
         Msg::InputWithCeiling(
             NewInput {
-                context_records: Vec::new(),
-                caller_run: None,
-                from: InputSource::System,
                 created_by: Some(goat2_contracts::Actor::Agent),
-                sender_thread_id: None,
                 creation_source: Some(goat2_contracts::CreationSource::Mcp),
-                kind: None,
-                source: None,
-                request_hash: None,
-                target_boundary: None,
-                text: "should be refused after mode raise".into(),
-                attachments: Vec::new(),
-                mode: None,
-                client_request_id: "race-send-1".into(),
-                model_override: None,
-                quoted_message: None,
-                trigger: None,
+                ..NewInput::system(
+                    "should be refused after mode raise".into(),
+                    "race-send-1".into()
+                )
             },
             ceiling.clone(),
             in_tx,
@@ -5067,50 +4634,25 @@ async fn outside_client_send_organize_and_interrupt_serialize_with_target_mode_r
 async fn outside_client_interrupt_serializes_with_change_thread_and_fence_await() {
     use crate::api::WsHost;
     use crate::core::actor::{Msg, NewInput};
-    use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
+    use crate::engine::fake::FakeCall;
     use goat2_contracts::{InputSource, RuntimeMode};
 
     let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).expect("open store").0);
-    let opts = HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "ui-token".into(),
-        dir.path().display().to_string(),
-    );
-    let fake = Arc::new(FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    }));
-    let stall = StallRecorder::open(dir.path()).unwrap();
-    let host = Host::open(opts, store, fake.clone(), stall).unwrap();
+    let fake = Arc::new(manual_engine());
+    let host = open_fake_host(host_options(dir.path(), "ui-token"), fake.clone());
 
     let make_running_thread = |title: &str| {
         create_thread(
             &host,
             None,
-            NewThread {
-                project_id: None,
-                kind: ThreadKind::User,
-                side_chat_of: None,
-                title: title.into(),
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                engine: EngineConfig {
-                    additional_workspace_roots: None,
-                    interaction_mode: None,
-                    provider_instance_id: "codex".into(),
-                    model_selection: goat2_contracts::ModelSelection {
-                        instance_id: "codex".into(),
-                        model: "gpt-test".into(),
-                        options: None,
-                    },
-                    runtime_mode: RuntimeMode::ApprovalRequired,
-                    cwd: dir.path().display().to_string(),
-                },
-                bot_work_kind: None,
-            },
+            thread_spec(
+                title,
+                codex_engine(
+                    "gpt-test",
+                    RuntimeMode::ApprovalRequired,
+                    dir.path().display().to_string(),
+                ),
+            ),
         )
         .expect("create target thread")
     };
@@ -5124,23 +4666,8 @@ async fn outside_client_interrupt_serializes_with_change_thread_and_fence_await(
                 &tid,
                 Msg::Input(
                     NewInput {
-                        context_records: Vec::new(),
-                        caller_run: None,
                         from: InputSource::User,
-                        created_by: None,
-                        sender_thread_id: None,
-                        creation_source: None,
-                        kind: None,
-                        source: None,
-                        request_hash: None,
-                        target_boundary: None,
-                        text: "start active turn".into(),
-                        attachments: Vec::new(),
-                        mode: None,
-                        client_request_id: req,
-                        model_override: None,
-                        quoted_message: None,
-                        trigger: None,
+                        ..NewInput::system("start active turn".into(), req)
                     },
                     tx,
                 ),
@@ -5263,49 +4790,25 @@ async fn outside_client_interrupt_serializes_with_change_thread_and_fence_await(
 
 #[tokio::test]
 async fn watch_for_inbox_is_tracked_aborted_on_shutdown_and_refused_after_shutdown() {
-    use crate::engine::fake::{FakeEngine, FakeScript};
     use goat2_contracts::{InputId, RuntimeMode};
 
     let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).expect("open store").0);
-    let opts = HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "ui-token".into(),
-        dir.path().display().to_string(),
+    let host = open_fake_host(
+        host_options(dir.path(), "ui-token"),
+        Arc::new(manual_engine()),
     );
-    let fake = Arc::new(FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    }));
-    let stall = StallRecorder::open(dir.path()).unwrap();
-    let host = Host::open(opts.clone(), store, fake, stall).unwrap();
 
     let thread = create_thread(
         &host,
         None,
-        NewThread {
-            project_id: None,
-            kind: ThreadKind::User,
-            side_chat_of: None,
-            title: "Inbox Watch Shutdown".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            engine: EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: "codex".into(),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-test".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::ApprovalRequired,
-                cwd: dir.path().display().to_string(),
-            },
-            bot_work_kind: None,
-        },
+        thread_spec(
+            "Inbox Watch Shutdown",
+            codex_engine(
+                "gpt-test",
+                RuntimeMode::ApprovalRequired,
+                dir.path().display().to_string(),
+            ),
+        ),
     )
     .expect("create target thread");
 
@@ -5359,7 +4862,6 @@ async fn p2_2_refresh_send_inbox_reattaches_local_external_mailbox_watcher_after
         SCOPE_ORCHESTRATION_OPERATE, SCOPE_ORCHESTRATION_READ,
     };
     use crate::core::external_mailbox::MAILBOX_PAGE_MAX_BYTES;
-    use crate::engine::fake::{FakeEngine, FakeScript};
     use goat2_contracts::{
         InputAccepted, InputId, InputSource, ItemCompleted, ItemId, LogEvent, MessageId,
         RunFinished, RunId, RunOutcome, RunStarted, RuntimeMode, TurnItem, TurnItemBody,
@@ -5368,42 +4870,19 @@ async fn p2_2_refresh_send_inbox_reattaches_local_external_mailbox_watcher_after
     use std::time::Duration;
 
     let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).expect("open store").0);
-    let opts = HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "ui-token".into(),
-        dir.path().display().to_string(),
-    );
-    let fake = Arc::new(FakeEngine::new(FakeScript::default()));
-    let stall = StallRecorder::open(dir.path()).unwrap();
-    let host = Host::open(opts, store, fake, stall).unwrap();
+    let host = default_host(&dir);
 
     let thread = create_thread(
         &host,
         None,
-        NewThread {
-            project_id: None,
-            kind: ThreadKind::User,
-            side_chat_of: None,
-            title: "Replay After Restart".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            engine: EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: "codex".into(),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-test".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::FullAccess,
-                cwd: dir.path().display().to_string(),
-            },
-            bot_work_kind: None,
-        },
+        thread_spec(
+            "Replay After Restart",
+            codex_engine(
+                "gpt-test",
+                RuntimeMode::FullAccess,
+                dir.path().display().to_string(),
+            ),
+        ),
     )
     .expect("create target thread");
 
@@ -5568,20 +5047,10 @@ async fn p2_2_refresh_send_inbox_reattaches_remote_watcher_and_enforces_token_ow
         ACTIVE_OUTSIDE_CLIENT, ClientTokenMode, CreateClientTokenRequest,
         SCOPE_ORCHESTRATION_OPERATE, SCOPE_ORCHESTRATION_READ,
     };
-    use crate::engine::fake::{FakeEngine, FakeScript};
     use goat2_contracts::RunId;
 
     let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).expect("open store").0);
-    let opts = HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "ui-token".into(),
-        dir.path().display().to_string(),
-    );
-    let fake = Arc::new(FakeEngine::new(FakeScript::default()));
-    let stall = StallRecorder::open(dir.path()).unwrap();
-    let host = Host::open(opts, store, fake, stall).unwrap();
+    let host = default_host(&dir);
 
     let owner_created = host
         .secrets_state()
@@ -5718,7 +5187,6 @@ async fn p2_2_refresh_send_inbox_reattaches_remote_watcher_and_enforces_token_ow
 #[tokio::test]
 async fn p1_5_and_p2_3b_remote_watch_needs_human_backoff_early_exit_and_long_peer_host() {
     use crate::core::external_mailbox::MAILBOX_PAGE_MAX_BYTES;
-    use crate::engine::fake::{FakeEngine, FakeScript};
     use crate::mcp::remote_dispatch::{
         REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_INITIAL, REMOTE_MAILBOX_NEEDS_HUMAN_BACKOFF_MAX,
         RemoteMailboxWatchConfig, RemoteMailboxWatchTarget, run_remote_external_mailbox_watch_loop,
@@ -5728,16 +5196,7 @@ async fn p1_5_and_p2_3b_remote_watch_needs_human_backoff_early_exit_and_long_pee
     use std::time::Duration;
 
     let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).expect("open store").0);
-    let opts = HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "ui-token".into(),
-        dir.path().display().to_string(),
-    );
-    let fake = Arc::new(FakeEngine::new(FakeScript::default()));
-    let stall = StallRecorder::open(dir.path()).unwrap();
-    let host = Host::open(opts, store, fake, stall).unwrap();
+    let host = default_host(&dir);
 
     let now = crate::core::external_mailbox::now_unix_ms();
     let reg = host
@@ -5953,50 +5412,26 @@ async fn p1_5_and_p2_3b_remote_watch_needs_human_backoff_early_exit_and_long_pee
 
 #[tokio::test]
 async fn p1_5b_watch_for_external_mailbox_dedups_and_releases_on_shutdown() {
-    use crate::engine::fake::{FakeEngine, FakeScript};
     use goat2_contracts::{InputId, RuntimeMode};
     use std::time::Duration;
 
     let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).expect("open store").0);
-    let opts = HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "ui-token".into(),
-        dir.path().display().to_string(),
+    let host = open_fake_host(
+        host_options(dir.path(), "ui-token"),
+        Arc::new(manual_engine()),
     );
-    let fake = Arc::new(FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    }));
-    let stall = StallRecorder::open(dir.path()).unwrap();
-    let host = Host::open(opts, store, fake, stall).unwrap();
 
     let thread = create_thread(
         &host,
         None,
-        NewThread {
-            project_id: None,
-            kind: ThreadKind::User,
-            side_chat_of: None,
-            title: "Dedup Watch".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            engine: EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: "codex".into(),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-test".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::FullAccess,
-                cwd: dir.path().display().to_string(),
-            },
-            bot_work_kind: None,
-        },
+        thread_spec(
+            "Dedup Watch",
+            codex_engine(
+                "gpt-test",
+                RuntimeMode::FullAccess,
+                dir.path().display().to_string(),
+            ),
+        ),
     )
     .unwrap();
 

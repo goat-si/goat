@@ -104,7 +104,7 @@ export interface GenUiNodeViewProps {
 
 function SectionNodeView(props: {
   readonly node: Extract<GenUiNode, { readonly type: "section" }>;
-  readonly renderChild: (child: GenUiNode) => React.ReactNode;
+  readonly renderChild: (child: GenUiNode, index: number) => React.ReactNode;
   readonly copy: GenUiCardCopy;
 }) {
   const [collapsed, setCollapsed] = useState(props.node.defaultCollapsed === true);
@@ -147,7 +147,7 @@ function SectionNodeView(props: {
       </div>
       {!collapsed ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {props.node.children.map((child) => props.renderChild(child))}
+          {props.node.children.map(props.renderChild)}
         </div>
       ) : null}
     </section>
@@ -158,7 +158,7 @@ function TabsNodeView(props: {
   readonly node: Extract<GenUiNode, { readonly type: "tabs" }>;
   readonly evaluated: GenUiEvaluatedBindings;
   readonly onStateChange: (key: string, value: GenUiStateValue) => void;
-  readonly renderChild: (child: GenUiNode) => React.ReactNode;
+  readonly renderChild: (child: GenUiNode, index: number) => React.ReactNode;
 }) {
   const firstTabId = props.node.tabs[0]?.id ?? "";
   const [localTab, setLocalTab] = useState(firstTabId);
@@ -185,11 +185,11 @@ function TabsNodeView(props: {
         className="goat2-segmented"
         style={{ alignSelf: "flex-start", flexWrap: "wrap" }}
       >
-        {props.node.tabs.map((tab) => {
+        {props.node.tabs.map((tab, index) => {
           const selected = tab.id === activeTabId;
           return (
             <button
-              key={tab.id}
+              key={`${tab.id}-${index}`}
               type="button"
               role="tab"
               aria-selected={selected}
@@ -204,7 +204,7 @@ function TabsNodeView(props: {
       </div>
       {activeTab ? (
         <div role="tabpanel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {activeTab.children.map((child) => props.renderChild(child))}
+          {activeTab.children.map(props.renderChild)}
         </div>
       ) : null}
     </div>
@@ -217,9 +217,9 @@ export function GenUiNodeView(props: GenUiNodeViewProps): React.ReactNode {
 
   const isDisabled = !interactive || evaluated.disabledNodeIds.has(node.id);
   const textOverride = evaluated.textOverrides.get(node.id);
-  const renderChild = (child: GenUiNode) => (
+  const renderChild = (child: GenUiNode, index: number) => (
     <GenUiNodeView
-      key={child.id}
+      key={`${child.id}-${index}`}
       node={child}
       evaluated={evaluated}
       interactive={interactive}
@@ -416,9 +416,9 @@ export function GenUiNodeView(props: GenUiNodeViewProps): React.ReactNode {
             ) : null}
             <thead>
               <tr style={{ backgroundColor: "var(--surface-row-hover)" }}>
-                {node.columns.map((col) => (
+                {node.columns.map((col, cIdx) => (
                   <th
-                    key={col.key}
+                    key={`${col.key}-${cIdx}`}
                     style={{
                       textAlign: col.align === "end" ? "right" : col.align === "center" ? "center" : "left",
                       fontWeight: 600,
@@ -437,7 +437,7 @@ export function GenUiNodeView(props: GenUiNodeViewProps): React.ReactNode {
                 <tr key={rIdx} style={{ borderTop: rIdx > 0 ? "1px solid var(--border-subtle)" : "none" }}>
                   {node.columns.map((col, cIdx) => (
                     <td
-                      key={col.key}
+                      key={`${col.key}-${cIdx}`}
                       style={{
                         textAlign: col.align === "end" ? "right" : col.align === "center" ? "center" : "left",
                         fontVariantNumeric: col.numeric ? "tabular-nums" : undefined,
@@ -679,8 +679,8 @@ export function GenUiNodeView(props: GenUiNodeViewProps): React.ReactNode {
               padding: "6px 10px",
             }}
           >
-            {node.options.map((opt) => (
-              <option key={opt.value} value={opt.value}>
+            {node.options.map((opt, idx) => (
+              <option key={`${opt.value}-${idx}`} value={opt.value}>
                 {opt.label}
               </option>
             ))}
@@ -749,9 +749,9 @@ export function GenUiNodeView(props: GenUiNodeViewProps): React.ReactNode {
           <legend style={{ fontSize: 12, fontWeight: 500, color: "var(--fg-secondary)", padding: 0, marginBottom: 2 }}>
             {node.label}
           </legend>
-          {node.options.map((opt) => (
+          {node.options.map((opt, idx) => (
             <label
-              key={opt.value}
+              key={`${opt.value}-${idx}`}
               style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 13, color: "var(--fg-primary)", cursor: isDisabled ? "not-allowed" : "pointer" }}
             >
               <input

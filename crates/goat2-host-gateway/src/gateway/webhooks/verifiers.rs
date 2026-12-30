@@ -2,14 +2,14 @@
 //!
 //! During a rotation's grace every function checks the current secret first and then the previous one.
 
+use goat2_host_kit::primitives::{hex_decode_fixed, hex_encode};
 use sha1::Sha1;
 use subtle::ConstantTimeEq as _;
 
 use super::request_parts::{
-    HMAC_SHA256_TAG_LEN, HeaderLookup, decode_hex_32, decode_signature_32, lookup_aliased_header,
+    HMAC_SHA256_TAG_LEN, HeaderLookup, decode_signature_32, lookup_aliased_header,
     lookup_header_ci, validate_timestamp_window,
 };
-use super::signing::encode_hex_lower;
 use super::*;
 
 /// Signatures read from one Standard Webhooks header; a rotating sender sends two.
@@ -236,7 +236,7 @@ impl Attempt<'_> {
             match item.trim().split_once('=') {
                 Some(("t", value)) if timestamp.is_none() => timestamp = Some(value),
                 Some(("t", _)) => return refuse(Invalid, "stripe signature has two timestamps"),
-                Some(("v1", value)) => sent.extend(decode_hex_32(value)),
+                Some(("v1", value)) => sent.extend(hex_decode_fixed::<HMAC_SHA256_TAG_LEN>(value)),
                 _ => {}
             }
         }
@@ -271,7 +271,7 @@ impl Attempt<'_> {
 
     /// Linear signs the body, which carries its own time. The Linear-Timestamp header is not signed and not read.
     fn linear(&self) -> Result<Proof, Refusal> {
-        let Some(sent) = decode_hex_32(self.signature_header()?) else {
+        let Some(sent) = hex_decode_fixed::<HMAC_SHA256_TAG_LEN>(self.signature_header()?) else {
             return refuse(Invalid, "webhook signature encoding or length is invalid");
         };
         let (matched, _) = self.match_tags(&[&self.req.body], &[sent])?;
@@ -306,7 +306,7 @@ impl Attempt<'_> {
                 return false;
             };
             mac.update(&self.req.body);
-            let tag = encode_hex_lower(&mac.finalize().into_bytes());
+            let tag = hex_encode(&mac.finalize().into_bytes());
             tag.as_bytes().ct_eq(sent).into()
         });
         Ok(self.proof_of_content(matched.ok_or(NO_MATCH)?, false))
@@ -437,5 +437,5 @@ fn replay_key(domain: u8, timestamp: Option<&str>, tag: Option<&Tag>, body: &[u8
         hasher.update(tag);
     }
     hasher.update(body);
-    format!("sha256:{}", encode_hex_lower(&hasher.finalize()))
+    format!("sha256:{}", hex_encode(&hasher.finalize()))
 }

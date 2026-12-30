@@ -2,7 +2,7 @@
 // #5893: a person clears a task the bot started (a failed one included) from the bot's Tasks list: the row's context menu
 // opens the shell's menu for it (app/useTaskRowMenu.ts), and a ledger row whose worker is archived here leaves the list.
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../../test/virtualListLayout.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BotWorkRow } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../../host/wire.ts";
@@ -11,24 +11,11 @@ import { BotOverviewTasks } from "./BotOverviewTasks.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
+const { cleanup, render } = createTestDom();
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   document.body.innerHTML = "";
 });
-
-function render(node: ReturnType<typeof createElement>): HTMLElement {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
-  return host;
-}
 
 const task = (id: string, patch: Partial<ThreadCard> = {}): ThreadCard =>
   ({

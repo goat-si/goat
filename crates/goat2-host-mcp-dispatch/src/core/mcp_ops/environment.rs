@@ -1,6 +1,7 @@
 //! environment.usage and code cell items: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
+use crate::mcp::refusal;
 
 impl McpSurface {
     /// The [McpHost::environment_usage] effect.
@@ -15,12 +16,7 @@ impl McpSurface {
         };
 
         if args.fleet == Some(true) && args.host.is_some() {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_arguments",
-                "fleet cannot be combined with host",
-                false,
-            );
+            return refusal::invalid("invalid_arguments", "fleet cannot be combined with host");
         }
 
         fn select_bucket(
@@ -55,11 +51,9 @@ impl McpSurface {
                 None => match serde_json::to_value(snapshot) {
                     Ok(v) => v,
                     Err(_) => {
-                        return SurfaceResult::err(
-                            ErrorCode::Internal,
+                        return refusal::internal(
                             "serialization_failed",
                             "failed to serialize usage ledger snapshot",
-                            false,
                         );
                     }
                 },
@@ -74,11 +68,9 @@ impl McpSurface {
                 || target.encode_utf16().count() > 256
                 || target.chars().any(char::is_control)
             {
-                return SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
+                return refusal::invalid(
                     "invalid_arguments",
                     "host must be a non-empty machine identifier",
-                    false,
                 );
             }
             let local_machine = crate::api::WsHost::this_machine(&self.0);
@@ -93,29 +85,23 @@ impl McpSurface {
             }
             let links = self.mesh_state().pen_links_expect();
             let Some(links) = links else {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
+                return refusal::unavailable(
                     "remote_hosts_unavailable",
                     "Remote machines over Pen 2 are not available on this host",
-                    false,
                 );
             };
             let (pen_node_id, device_id) = match links.resolve_host_target(target) {
                 Ok(resolved) => resolved,
                 Err(PeerStatusError::NotFound) => {
-                    return SurfaceResult::err(
-                        ErrorCode::NotFound,
+                    return refusal::not_found(
                         "machine_not_found",
                         "No authorized remote machine matches the requested host",
-                        false,
                     );
                 }
                 Err(PeerStatusError::Ambiguous) => {
-                    return SurfaceResult::err(
-                        ErrorCode::InvalidRequest,
+                    return refusal::invalid(
                         "ambiguous_host",
                         "More than one remote machine matches that name; pass the device id",
-                        false,
                     );
                 }
                 Err(_) => {
@@ -132,35 +118,26 @@ impl McpSurface {
                 .await
             {
                 Ok(remote) => snapshot_response(&remote.snapshot, args.window),
-                Err(PeerStatusError::IdentityMismatch) => SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                Err(PeerStatusError::IdentityMismatch) => refusal::denied(
                     "machine_identity_mismatch",
                     "Remote machine failed Pen 2 identity verification",
-                    false,
                 ),
-                Err(PeerStatusError::NotFound) => SurfaceResult::err(
-                    ErrorCode::NotFound,
+                Err(PeerStatusError::NotFound) => refusal::not_found(
                     "machine_not_found",
                     "Remote machine is no longer a member of this mesh",
-                    false,
                 ),
                 Err(PeerStatusError::VersionMismatch | PeerStatusError::Unsupported(_)) => {
-                    SurfaceResult::err(
-                        ErrorCode::Unavailable,
+                    refusal::unavailable(
                         "remote_usage_unsupported",
                         "Remote machine does not support usage ledger RPC",
-                        false,
                     )
                 }
                 Err(PeerStatusError::Unreachable(msg)) => {
                     SurfaceResult::err(ErrorCode::Unavailable, "remote_host_unreachable", msg, true)
                 }
-                Err(PeerStatusError::Ambiguous) => SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
-                    "ambiguous_host",
-                    "Ambiguous remote host",
-                    false,
-                ),
+                Err(PeerStatusError::Ambiguous) => {
+                    refusal::invalid("ambiguous_host", "Ambiguous remote host")
+                }
             };
         }
 
@@ -274,11 +251,9 @@ impl McpSurface {
         );
         match serde_json::to_value(&rollup) {
             Ok(v) => SurfaceResult::ok(v),
-            Err(_) => SurfaceResult::err(
-                ErrorCode::Internal,
+            Err(_) => refusal::internal(
                 "serialization_failed",
                 "failed to serialize fleet usage rollup",
-                false,
             ),
         }
     }

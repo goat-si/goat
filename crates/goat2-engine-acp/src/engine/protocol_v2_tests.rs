@@ -36,10 +36,6 @@ fn provider_catalog_event_preserves_session_instance_epoch_and_empty_updates() {
     assert!(slash_commands.is_empty() && skills.is_empty());
 }
 
-/// Review R1 P3: an answer that fails before the writer's verdict leaves the prompt unknown
-/// unless the writer already said it was never written. With no verdict yet the writer may be
-/// mid-write (the agent may read the prompt), and a write that failed part way may have
-/// reached it: both are Unknown (`Failed`), never a decline that resends.
 #[test]
 fn a_prompt_whose_answer_fails_before_the_verdict_is_unknown_unless_never_written() {
     use crate::send_gate::Sent;
@@ -140,9 +136,6 @@ async fn registry_agents_settle_and_offer_post_settle_output() {
     }
 }
 
-/// ACP `usage_update.size` is the session's context window: the next usage snapshot carries
-/// it as `max_tokens`, ahead of the model table; without one the selected model's documented
-/// window fills it in.
 #[test]
 fn usage_update_size_becomes_the_snapshots_max_tokens() {
     let usage = |used: u64| -> ThreadTokenUsageSnapshot {
@@ -293,7 +286,6 @@ async fn stale_debounce_does_not_finalize_after_a_live_frame() {
     turn.prompt_settled = Some(Ok(json!({"stopReason":"end_turn"})));
     turn.finalize_generation = 1;
     shared.state.lock().unwrap().turn = Some(turn);
-    // The timer already validated generation 1. A live frame wins before it finalizes.
     shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}}));
     shared.rearm_deferred_finalize();
     assert!(!shared.finalize_deferred("turn-1", 1, 1, Ok(json!({"stopReason":"end_turn"}))));
@@ -384,14 +376,12 @@ fn new_wake_reoffers_when_result_buffer_is_full() {
 
 #[test]
 fn prompt_rpc_probe_handles_nested_method_in_error_data_and_prevents_false_completion() {
-    // Notification with top-level "method" is ignored.
     assert_eq!(
         factory_start::probe_prompt_rpc_response(
             r#"{"jsonrpc":"2.0","method":"session/update","params":{"result":{"stopReason":"end_turn"}}}"#
         ),
         None
     );
-    // Error response whose nested `data` carries `"method"` must still be parsed as failed.
     let err_line = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"failed","data":{"method":"session/prompt"}}}"#;
     assert_eq!(
         factory_start::probe_prompt_rpc_response(err_line),
@@ -410,9 +400,6 @@ fn prompt_rpc_probe_handles_nested_method_in_error_data_and_prevents_false_compl
         Some(("4".to_owned(), true))
     );
 
-    // Deterministic wire-order test: error response for Steer 2 arrives before async settle(),
-    // followed immediately by an assistant update from Steer 3 -> Steer 2 must NOT complete,
-    // while Steer 3 completes cleanly.
     let mut turn = active_turn(1, "go");
     turn.prompt_seq = 3;
     turn.add_pending_steer(2, vec![InputId::from("in-s2")]);
@@ -459,7 +446,6 @@ fn protocol_version_above_offered_is_rejected() {
 
 #[test]
 fn v2_echoed_prompt_is_consumed_and_v1_is_untouched() {
-    // v1 never tracks or drops echoed prompts.
     let mut v1 = active_turn(1, "hello");
     assert!(!v1.consumes_echoed_prompt(
         "user_message",
@@ -470,8 +456,6 @@ fn v2_echoed_prompt_is_consumed_and_v1_is_untouched() {
         &json!({"sessionUpdate": "user_message_chunk", "messageId": "m1", "content": {"type": "text", "text": "hello"}}),
     ));
 
-    // v2 correlates full `user_message` echo by content and drops matching `messageId` chunks,
-    // while keeping chunks with other messageIds or no messageId.
     let mut v2 = active_turn(2, "hello");
     assert!(v2.consumes_echoed_prompt(
         "user_message",
@@ -490,7 +474,6 @@ fn v2_echoed_prompt_is_consumed_and_v1_is_untouched() {
         &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "injected"}}),
     ));
 
-    // Single-block echo without messageId is dropped once, never swallowing later updates.
     let mut no_id = active_turn(2, "ping");
     assert!(no_id.consumes_echoed_prompt(
         "user_message_chunk",
@@ -501,7 +484,6 @@ fn v2_echoed_prompt_is_consumed_and_v1_is_untouched() {
         &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "ping"}}),
     ));
 
-    // Steering resets tracking for the new prompt.
     let init = InitializeInfo {
         protocol_version: 2,
         ..Default::default()
@@ -523,23 +505,18 @@ fn v2_echoed_prompt_is_consumed_and_v1_is_untouched() {
 #[test]
 fn acp_tool_fallback_hint_appends_only_when_mcp_and_orchestration_are_active() {
     let orchestration = "## GOAT orchestration\n\nFind GOAT paths with `goat_describe`.";
-    // Grok (tool search) with the bridge: the whole v1 fallback.
     let (append, preamble) =
         with_acp_tool_fallback(Some(orchestration.into()), None, true, true, true);
     let text = append.expect("append");
     assert!(text.ends_with(GOAT_ACP_TOOL_FALLBACK), "{text}");
     assert!(preamble.is_none());
 
-    // Grok without `$GOAT_ACP_MCP_CALL`: only the `search_tool` hint, so agents are never
-    // told to run an unset env var.
     let (search_only, _) =
         with_acp_tool_fallback(Some(orchestration.into()), None, true, true, false);
     let search_only = search_only.expect("search_only");
     assert!(search_only.ends_with(GOAT_ACP_SEARCH_TOOL_HINT));
     assert!(!search_only.contains("acp-mcp-call"));
 
-    // An agent without tool search (Antigravity, fx, registry agents) never hears of
-    // `search_tool`: the bridge hint alone, or nothing without the bridge.
     let (bridge_only, _) =
         with_acp_tool_fallback(Some(orchestration.into()), None, true, false, true);
     let bridge_only = bridge_only.expect("bridge_only");
@@ -553,13 +530,11 @@ fn acp_tool_fallback_hint_appends_only_when_mcp_and_orchestration_are_active() {
         (Some(orchestration.into()), None)
     );
 
-    // Omitted when MCP is inactive.
     assert_eq!(
         with_acp_tool_fallback(Some(orchestration.into()), None, false, true, true),
         (Some(orchestration.into()), None)
     );
 
-    // Each sentence is deduplicated on its own when already present in append or preamble.
     assert_eq!(
         with_acp_tool_fallback(Some(text.clone()), None, true, true, true),
         (Some(text.clone()), None)
@@ -568,7 +543,6 @@ fn acp_tool_fallback_hint_appends_only_when_mcp_and_orchestration_are_active() {
         with_acp_tool_fallback(Some(bridge_only.clone()), None, true, false, true),
         (Some(bridge_only.clone()), None)
     );
-    // Grok whose instructions already carry the bridge sentence still gets the search hint.
     assert_eq!(
         with_acp_tool_fallback(Some(bridge_only.clone()), None, true, true, true),
         (
@@ -576,7 +550,6 @@ fn acp_tool_fallback_hint_appends_only_when_mcp_and_orchestration_are_active() {
             None
         )
     );
-    // Instructions that already name `search_tool` still get the bridge hint.
     assert_eq!(
         with_acp_tool_fallback(
             Some(orchestration.into()),
@@ -591,7 +564,6 @@ fn acp_tool_fallback_hint_appends_only_when_mcp_and_orchestration_are_active() {
         )
     );
 
-    // Custom / empty instructions without GOAT orchestration stay untouched.
     assert_eq!(
         with_acp_tool_fallback(Some("Custom rules".into()), None, true, true, true),
         (Some("Custom rules".into()), None)
@@ -630,7 +602,6 @@ fn startup_metadata_updates_allow_usage_and_session_info_during_session_load() {
         );
     }
 
-    // Explicit replay flags still suppress updates even for metadata kinds.
     for replay in [
         json!({
             "sessionId": "s-1",
@@ -656,7 +627,6 @@ fn startup_metadata_updates_allow_usage_and_session_info_during_session_load() {
         );
     }
 
-    // Non-metadata replay frames remain dropped during session/load and allowed during active turns.
     let non_metadata = [
         "agent_message_chunk",
         "agent_message",
@@ -686,7 +656,6 @@ fn startup_metadata_updates_allow_usage_and_session_info_during_session_load() {
         );
     }
 
-    // Malformed frames without update/sessionUpdate are not startup metadata.
     for malformed in [
         json!({}),
         json!({ "sessionId": "s-1" }),
@@ -757,8 +726,6 @@ fn steer_input(id: &str, text: &str) -> Vec<EngineInput> {
     }]
 }
 
-// ---- steered step boundaries (ACP `usage_update` ends each model step) ----------------------
-
 fn session_update(shared: &Arc<Shared>, update: Value) {
     shared.on_session_update(&json!({"sessionId": "sess-1", "update": update}));
 }
@@ -771,7 +738,6 @@ fn drain(rx: &mut mpsc::UnboundedReceiver<EngineEvent>) -> Vec<EngineEvent> {
     events
 }
 
-/// Every completed assistant message in `events`: its text and phase, in order.
 fn assistant_messages(
     events: &[EngineEvent],
 ) -> Vec<(String, Option<goat2_contracts::AssistantMessagePhase>)> {
@@ -825,16 +791,12 @@ fn tool_call_update(id: &str, status: &str) -> Value {
 const FINAL: Option<goat2_contracts::AssistantMessagePhase> =
     Some(goat2_contracts::AssistantMessagePhase::FinalAnswer);
 
-/// An Antigravity turn as a session starts it: its step state follows the flavor
-/// ([AcpFlavor::reply_ends_with_usage_update]).
 fn antigravity_turn(shared: &Arc<Shared>) -> ActiveTurn {
     let mut turn = active_turn(2, "initial");
     turn.steps = SteerSteps::for_flavor(shared.flavor.as_ref());
     turn
 }
 
-/// A turn on an Antigravity session whose first prompt (1) is still running when `steer`
-/// (prompt 2) is written to the agent.
 fn steered_turn_with_prompt_one_in_flight(shared: &Arc<Shared>, steer: &str) {
     let mut state = shared.state.lock().expect("state");
     state.prompt_counter = 2;

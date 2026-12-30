@@ -267,7 +267,6 @@ export const QuoteIcon = /* @__PURE__ */ solarIcon(solar.quote, "QuoteIcon");
 export const RedoIcon = /* @__PURE__ */ solarIcon(solar.undoRight, "RedoIcon");
 export const ReplyIcon = /* @__PURE__ */ solarIcon(solar.undoLeft, "ReplyIcon");
 export const RefreshCwIcon = /* @__PURE__ */ solarIcon(solar.refresh, "RefreshCwIcon");
-export const RocketIcon = /* @__PURE__ */ solarIcon(solar.squareArrowRightUp, "RocketIcon");
 export const RotateCcwIcon = /* @__PURE__ */ solarIcon(solar.restart, "RotateCcwIcon");
 export const RotateCwIcon = /* @__PURE__ */ solarIcon(solar.refresh, "RotateCwIcon");
 export const Rows3Icon = /* @__PURE__ */ solarIcon(ROWS_3_NODE, "Rows3Icon");

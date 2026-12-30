@@ -423,15 +423,7 @@ pub fn format_monitor_wake(
     msg
 }
 
-pub fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let mut iter = text.chars();
-    let taken: String = iter.by_ref().take(max_chars).collect();
-    if iter.next().is_some() {
-        format!("{taken}…")
-    } else {
-        taken
-    }
-}
+pub use crate::primitives::truncate_chars;
 
 #[cfg(test)]
 mod tests {

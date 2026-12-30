@@ -27,6 +27,20 @@ async fn turn(handle: &EngineHandle, text: &str, model: &str, mode: RuntimeMode)
     }
 }
 
+async fn start_configured(
+    run: &Run,
+    factory: &goat2_engine_claude::ClaudeEngineFactory,
+    mode: RuntimeMode,
+) -> EngineHandle {
+    goat2_engine_api::EngineFactory::start(factory, run.spec(MODEL, mode, None))
+        .await
+        .unwrap()
+}
+
+async fn approval_turn(handle: &EngineHandle, text: &str) -> String {
+    turn(handle, text, MODEL, RuntimeMode::ApprovalRequired).await
+}
+
 fn answers(events: &[EngineEvent], phase: AssistantMessagePhase) -> Vec<String> {
     events
         .iter()
@@ -62,13 +76,7 @@ fn finished(events: &[EngineEvent]) -> TurnOutcome {
 async fn ask_user_question_is_a_question_request() {
     let run = Run::new("wire/ask_user_question.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    let turn_id = turn(
-        &handle,
-        "Ask me which color.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    let turn_id = approval_turn(&handle, "Ask me which color.").await;
     let events = until(&mut handle, |e| {
         matches!(e, EngineEvent::RequestOpened { .. })
     })
@@ -149,13 +157,7 @@ async fn ask_user_question_is_a_question_request() {
 async fn exit_plan_mode_records_the_plan_and_stops() {
     let run = Run::new("wire/exit_plan_mode.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    turn(
-        &handle,
-        "Plan the fix.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    approval_turn(&handle, "Plan the fix.").await;
     let events = until_finished(&mut handle).await;
     assert_eq!(finished(&events), TurnOutcome::Done);
     let plan = events.iter().find_map(|e| match e {
@@ -250,7 +252,7 @@ async fn model_change_uses_set_model_and_mode_change_reopens() {
     let run = Run::new("wire/settings_change.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
     let session = handle.engine_ref.id.clone();
-    turn(&handle, "one", MODEL, RuntimeMode::ApprovalRequired).await;
+    approval_turn(&handle, "one").await;
     assert_eq!(
         finished(&until_finished(&mut handle).await),
         TurnOutcome::Done
@@ -301,19 +303,8 @@ async fn interrupt_withdraws_a_pending_approval() {
     let run = Run::new("wire/interrupt_pending_approval.ndjson");
     let mut factory = run.factory();
     factory.options.interrupt_settle_timeout = std::time::Duration::from_secs(30);
-    let mut handle = goat2_engine_api::EngineFactory::start(
-        &factory,
-        run.spec(MODEL, RuntimeMode::ApprovalRequired, None),
-    )
-    .await
-    .unwrap();
-    let turn_id = turn(
-        &handle,
-        "Run the tests.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    let mut handle = start_configured(&run, &factory, RuntimeMode::ApprovalRequired).await;
+    let turn_id = approval_turn(&handle, "Run the tests.").await;
     let opened = until(&mut handle, |e| {
         matches!(e, EngineEvent::RequestOpened { .. })
     })
@@ -439,13 +430,7 @@ async fn interrupt_closes_claude_so_a_later_turn_never_sees_the_stopped_turn() {
 async fn shutdown_settles_the_turn_and_its_requests_before_exited() {
     let run = Run::new("wire/interrupt_pending_approval.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    let turn_id = turn(
-        &handle,
-        "Run the tests.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    let turn_id = approval_turn(&handle, "Run the tests.").await;
     let opened = until(&mut handle, |e| {
         matches!(e, EngineEvent::RequestOpened { .. })
     })
@@ -569,12 +554,7 @@ async fn no_turn_starts_while_an_interrupt_is_still_closing_claude() {
     let mut factory = run.factory();
     // The interrupt answer comes 800 ms after the result; the stop deadline must outlast it.
     factory.options.interrupt_settle_timeout = std::time::Duration::from_secs(5);
-    let mut handle = goat2_engine_api::EngineFactory::start(
-        &factory,
-        run.spec(MODEL, RuntimeMode::FullAccess, None),
-    )
-    .await
-    .unwrap();
+    let mut handle = start_configured(&run, &factory, RuntimeMode::FullAccess).await;
     let turn_id = turn(&handle, "Work.", MODEL, RuntimeMode::FullAccess).await;
     let EngineHandle {
         session, events, ..
@@ -629,12 +609,7 @@ async fn a_result_before_a_refused_interrupt_still_completes_the_turn() {
     let run = Run::new("wire/interrupt_result_then_refused.ndjson");
     let mut factory = run.factory();
     factory.options.interrupt_settle_timeout = std::time::Duration::from_secs(5);
-    let mut handle = goat2_engine_api::EngineFactory::start(
-        &factory,
-        run.spec(MODEL, RuntimeMode::FullAccess, None),
-    )
-    .await
-    .unwrap();
+    let mut handle = start_configured(&run, &factory, RuntimeMode::FullAccess).await;
     let turn_id = turn(&handle, "Work.", MODEL, RuntimeMode::FullAccess).await;
     let refused = handle.session.interrupt(&turn_id).await;
     assert!(refused.is_err(), "{refused:?}");
@@ -654,7 +629,7 @@ async fn a_result_before_a_refused_interrupt_still_completes_the_turn() {
 async fn shutdown_during_a_reopen_starts_no_new_process() {
     let run = Run::new("wire/shutdown_during_reopen.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    turn(&handle, "one", MODEL, RuntimeMode::ApprovalRequired).await;
+    approval_turn(&handle, "one").await;
     assert_eq!(
         finished(&until_finished(&mut handle).await),
         TurnOutcome::Done
@@ -709,12 +684,7 @@ async fn a_steer_held_result_waits_for_the_interrupt_answer() {
     let run = Run::new("wire/steer_held_result_interrupt_refused.ndjson");
     let mut factory = run.factory();
     factory.options.interrupt_settle_timeout = std::time::Duration::from_secs(5);
-    let mut handle = goat2_engine_api::EngineFactory::start(
-        &factory,
-        run.spec(MODEL, RuntimeMode::FullAccess, None),
-    )
-    .await
-    .unwrap();
+    let mut handle = start_configured(&run, &factory, RuntimeMode::FullAccess).await;
     let turn_id = turn(&handle, "Count to three.", MODEL, RuntimeMode::FullAccess).await;
     let steer = handle
         .session
@@ -906,7 +876,7 @@ async fn a_steer_read_before_steer_returns_reports_before_the_turn_ends() {
 async fn a_stale_eof_does_not_settle_the_reopened_session() {
     let run = Run::new("wire/stale_eof_across_reopen.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    turn(&handle, "one", MODEL, RuntimeMode::ApprovalRequired).await;
+    approval_turn(&handle, "one").await;
     assert_eq!(
         finished(&until_finished(&mut handle).await),
         TurnOutcome::Done
@@ -1025,13 +995,8 @@ async fn an_old_frame_held_across_a_reopen_is_dropped() {
                 .recv_timeout(std::time::Duration::from_secs(10));
         }
     }));
-    let mut handle = goat2_engine_api::EngineFactory::start(
-        &factory,
-        run.spec(MODEL, RuntimeMode::ApprovalRequired, None),
-    )
-    .await
-    .unwrap();
-    turn(&handle, "one", MODEL, RuntimeMode::ApprovalRequired).await;
+    let mut handle = start_configured(&run, &factory, RuntimeMode::ApprovalRequired).await;
+    approval_turn(&handle, "one").await;
     assert_eq!(
         finished(&until_finished(&mut handle).await),
         TurnOutcome::Done
@@ -1154,13 +1119,7 @@ async fn a_written_steer_without_a_verdict_at_exit_is_unknown() {
 async fn a_reopen_is_refused_while_a_background_subagent_runs() {
     let run = Run::new("wire/background_subagent_blocks_reopen.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    turn(
-        &handle,
-        "Research in the background.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    approval_turn(&handle, "Research in the background.").await;
     assert_eq!(
         finished(&until_finished(&mut handle).await),
         TurnOutcome::Done
@@ -1204,12 +1163,7 @@ async fn a_result_before_the_start_ack_still_accepts_the_turn() {
                 .recv_timeout(std::time::Duration::from_secs(10));
         }
     }));
-    let mut handle = goat2_engine_api::EngineFactory::start(
-        &factory,
-        run.spec(MODEL, RuntimeMode::FullAccess, None),
-    )
-    .await
-    .unwrap();
+    let mut handle = start_configured(&run, &factory, RuntimeMode::FullAccess).await;
     let EngineHandle {
         session, events, ..
     } = &mut handle;
@@ -1291,19 +1245,8 @@ async fn a_background_command_blocks_a_reopen_until_it_finishes() {
             let _ = seen_tx.send(());
         }
     }));
-    let mut handle = goat2_engine_api::EngineFactory::start(
-        &factory,
-        run.spec(MODEL, RuntimeMode::ApprovalRequired, None),
-    )
-    .await
-    .unwrap();
-    turn(
-        &handle,
-        "Start the server.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    let mut handle = start_configured(&run, &factory, RuntimeMode::ApprovalRequired).await;
+    approval_turn(&handle, "Start the server.").await;
     assert_eq!(
         finished(&until_finished(&mut handle).await),
         TurnOutcome::Done
@@ -1376,12 +1319,7 @@ async fn concurrent_set_config_calls_apply_in_order() {
                 .recv_timeout(std::time::Duration::from_secs(10));
         }
     }));
-    let handle = goat2_engine_api::EngineFactory::start(
-        &factory,
-        run.spec(MODEL, RuntimeMode::ApprovalRequired, None),
-    )
-    .await
-    .unwrap();
+    let handle = start_configured(&run, &factory, RuntimeMode::ApprovalRequired).await;
     let accept_edits = settings(MODEL, RuntimeMode::AutoAcceptEdits);
     let approval = settings(MODEL, RuntimeMode::ApprovalRequired);
     let first = handle.session.set_config(&accept_edits);
@@ -1578,12 +1516,7 @@ async fn an_unconfirmed_settings_change_ends_the_session() {
     let run = Run::new("wire/set_config_unconfirmed.ndjson");
     let mut factory = run.factory();
     factory.options.control_timeout = std::time::Duration::from_millis(300);
-    let mut handle = goat2_engine_api::EngineFactory::start(
-        &factory,
-        run.spec(MODEL, RuntimeMode::ApprovalRequired, None),
-    )
-    .await
-    .unwrap();
+    let mut handle = start_configured(&run, &factory, RuntimeMode::ApprovalRequired).await;
     let result = handle
         .session
         .set_config(&settings(MODEL, RuntimeMode::AutoAcceptEdits))
@@ -1618,19 +1551,8 @@ async fn a_started_subagent_task_blocks_a_reopen_until_it_finishes() {
             let _ = seen_tx.send(());
         }
     }));
-    let mut handle = goat2_engine_api::EngineFactory::start(
-        &factory,
-        run.spec(MODEL, RuntimeMode::ApprovalRequired, None),
-    )
-    .await
-    .unwrap();
-    turn(
-        &handle,
-        "Spawn a background subagent and stop.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    let mut handle = start_configured(&run, &factory, RuntimeMode::ApprovalRequired).await;
+    approval_turn(&handle, "Spawn a background subagent and stop.").await;
     assert_eq!(
         finished(&until_finished(&mut handle).await),
         TurnOutcome::Done
@@ -1693,13 +1615,7 @@ async fn a_steer_on_a_cli_without_lifecycle_is_declined_and_not_sent() {
 async fn a_subagent_finished_before_its_start_does_not_block_a_reopen() {
     let run = Run::new("wire/subagent_finished_before_started.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    turn(
-        &handle,
-        "Spawn and stop.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    approval_turn(&handle, "Spawn and stop.").await;
     assert_eq!(
         finished(&until_finished(&mut handle).await),
         TurnOutcome::Done
@@ -1729,13 +1645,7 @@ async fn token_usage_follows_the_current_request() {
     let mut handle = goat2_engine_api::EngineFactory::start(&run.factory(), spec)
         .await
         .expect("start");
-    let turn_id = turn(
-        &handle,
-        "Count the files.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    let turn_id = approval_turn(&handle, "Count the files.").await;
     let events = until_finished(&mut handle).await;
     assert!(matches!(finished(&events), TurnOutcome::Done));
     let usages: Vec<_> = events
@@ -1789,13 +1699,7 @@ async fn token_usage_follows_the_current_request() {
 async fn thinking_streams_as_reasoning_deltas_on_the_reasoning_item() {
     let run = Run::new("wire/thinking_stream.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    let turn_id = turn(
-        &handle,
-        "Think, then answer.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    let turn_id = approval_turn(&handle, "Think, then answer.").await;
     let events = until_finished(&mut handle).await;
     assert_eq!(finished(&events), TurnOutcome::Done);
     let reasoning: Vec<(usize, String)> = events
@@ -1907,7 +1811,7 @@ async fn an_instance_home_is_the_claude_config_dir_and_stays_out_of_messages() {
 async fn a_prompt_completed_without_starting_fails_the_turn() {
     let run = Run::new("wire/prompt_completed_without_start.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    turn(&handle, "Hello.", MODEL, RuntimeMode::ApprovalRequired).await;
+    approval_turn(&handle, "Hello.").await;
     let events = until_finished(&mut handle).await;
     assert_eq!(
         finished(&events),
@@ -1920,13 +1824,7 @@ async fn a_prompt_completed_without_starting_fails_the_turn() {
 
 async fn held_wake(run: &Run) -> (EngineHandle, String) {
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    turn(
-        &handle,
-        "Start the work.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    approval_turn(&handle, "Start the work.").await;
     assert_eq!(
         finished(&until_finished(&mut handle).await),
         TurnOutcome::Done
@@ -1975,7 +1873,7 @@ async fn a_held_wake_blocks_a_reopen() {
         answers(&wake, AssistantMessagePhase::FinalAnswer),
         vec!["WAKING"]
     );
-    turn(&handle, "Next.", MODEL, RuntimeMode::ApprovalRequired).await;
+    approval_turn(&handle, "Next.").await;
     let next = until_finished(&mut handle).await;
     assert_eq!(
         answers(&next, AssistantMessagePhase::FinalAnswer),
@@ -1992,7 +1890,7 @@ async fn a_held_wake_blocks_a_reopen() {
 async fn a_result_without_evidence_ends_the_turn_even_before_started() {
     let run = Run::new("wire/result_without_evidence_while_queued.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    turn(&handle, "Hello.", MODEL, RuntimeMode::ApprovalRequired).await;
+    approval_turn(&handle, "Hello.").await;
     let events = until_finished(&mut handle).await;
     assert_eq!(finished(&events), TurnOutcome::Done);
     assert_eq!(
@@ -2053,13 +1951,7 @@ async fn a_turn_with_a_run_is_announced_before_its_events() {
 async fn a_turn_without_a_run_is_not_announced() {
     let run = Run::new("wire/thinking_stream.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    turn(
-        &handle,
-        "Think, then answer.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    approval_turn(&handle, "Think, then answer.").await;
     let events = until_finished(&mut handle).await;
     assert!(
         !events
@@ -2100,7 +1992,7 @@ async fn a_continuation_with_a_run_is_announced_before_its_replay() {
             .count(),
         1
     );
-    turn(&handle, "Next.", MODEL, RuntimeMode::ApprovalRequired).await;
+    approval_turn(&handle, "Next.").await;
     until_finished(&mut handle).await;
     handle.session.shutdown().await;
     run.assert_replayed(1);
@@ -2122,12 +2014,7 @@ async fn a_request_before_any_turn_frame_comes_after_the_announcement() {
                 .recv_timeout(std::time::Duration::from_secs(10));
         }
     }));
-    let mut handle = goat2_engine_api::EngineFactory::start(
-        &factory,
-        run.spec(MODEL, RuntimeMode::ApprovalRequired, None),
-    )
-    .await
-    .unwrap();
+    let mut handle = start_configured(&run, &factory, RuntimeMode::ApprovalRequired).await;
     let mut with_run = settings(MODEL, RuntimeMode::ApprovalRequired);
     with_run.run_id = Some(goat2_contracts::RunId::from("run-req"));
     let EngineHandle {
@@ -2174,19 +2061,8 @@ async fn a_running_tool_ends_with_its_interrupted_turn() {
     let run = Run::new("wire/interrupt_pending_approval.ndjson");
     let mut factory = run.factory();
     factory.options.interrupt_settle_timeout = std::time::Duration::from_secs(30);
-    let mut handle = goat2_engine_api::EngineFactory::start(
-        &factory,
-        run.spec(MODEL, RuntimeMode::ApprovalRequired, None),
-    )
-    .await
-    .unwrap();
-    let turn_id = turn(
-        &handle,
-        "Run the tests.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    let mut handle = start_configured(&run, &factory, RuntimeMode::ApprovalRequired).await;
+    let turn_id = approval_turn(&handle, "Run the tests.").await;
     let opened = until(&mut handle, |e| {
         matches!(e, EngineEvent::RequestOpened { .. })
     })
@@ -2339,19 +2215,8 @@ async fn a_fake_slow_to_finish_after_shutdown_is_still_replayed() {
         .launch
         .env
         .push(("GOAT2_FAKE_CLAUDE_DONE_DELAY_MS".into(), "3000".into()));
-    let mut handle = goat2_engine_api::EngineFactory::start(
-        &factory,
-        run.spec(MODEL, RuntimeMode::ApprovalRequired, None),
-    )
-    .await
-    .unwrap();
-    turn(
-        &handle,
-        "Plan the fix.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    let mut handle = start_configured(&run, &factory, RuntimeMode::ApprovalRequired).await;
+    approval_turn(&handle, "Plan the fix.").await;
     let events = until_finished(&mut handle).await;
     assert_eq!(finished(&events), TurnOutcome::Done);
     handle.session.shutdown().await;
@@ -2365,13 +2230,7 @@ async fn a_fake_slow_to_finish_after_shutdown_is_still_replayed() {
 async fn a_cua_driver_tool_is_denied_without_an_approval_card() {
     let run = Run::new("wire/cua_driver_denied.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    turn(
-        &handle,
-        "Take a screenshot.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    approval_turn(&handle, "Take a screenshot.").await;
     let events = until_finished(&mut handle).await;
     assert_eq!(finished(&events), TurnOutcome::Done);
     assert!(
@@ -2508,13 +2367,7 @@ async fn the_attachments_folder_is_an_added_directory_after_the_cwd() {
 async fn goat_mcp_read_only_auto_allows_while_write_and_screen_require_approval() {
     let run = Run::new("wire/goat_mcp_approval_boundary.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    turn(
-        &handle,
-        "Read thread, remove worktree, and run screen.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    approval_turn(&handle, "Read thread, remove worktree, and run screen.").await;
 
     // First approval opened must be `worktree.remove` (`thread.read` was auto-allowed).
     let first_events = until(&mut handle, |e| {

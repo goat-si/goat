@@ -96,6 +96,14 @@ fn dial_opts(node: &Node, relay: &str) -> PenDialOptions {
     }
 }
 
+fn dial_state() -> (Notify, AtomicBool, RelayWinnerCache) {
+    (
+        Notify::new(),
+        AtomicBool::new(false),
+        RelayWinnerCache::new(),
+    )
+}
+
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -146,11 +154,7 @@ fn a_phone_pairs_through_a_real_service_invite_and_fetches_the_room_key_framed()
     let phone = Arc::new(PenIdentity::generate().unwrap());
     let rt = runtime();
     rt.block_on(async {
-        let (cancel, flag, winners) = (
-            Notify::new(),
-            AtomicBool::new(false),
-            RelayWinnerCache::new(),
-        );
+        let (cancel, flag, winners) = dial_state();
         let opts = dial_opts(&w.node, &w.relay.url());
         let pair = ServicePair::open(
             &opts,
@@ -228,11 +232,7 @@ fn a_lost_pairing_200_is_recovered_by_a_listed_probe() {
     let phone = Arc::new(PenIdentity::generate().unwrap());
     let rt = runtime();
     rt.block_on(async {
-        let (cancel, flag, winners) = (
-            Notify::new(),
-            AtomicBool::new(false),
-            RelayWinnerCache::new(),
-        );
+        let (cancel, flag, winners) = dial_state();
         let opts = dial_opts(&w.node, &w.relay.url());
         let pair = ServicePair::open(
             &opts,
@@ -299,11 +299,7 @@ fn a_probe_needs_the_delivery_and_the_inner_upgrade_not_only_noise() {
         );
         // The program now refuses each delivery: the node confirms the Noise session and then closes it.
         program.refuse_clients.store(true, Ordering::Release);
-        let (cancel, flag, winners) = (
-            Notify::new(),
-            AtomicBool::new(false),
-            RelayWinnerCache::new(),
-        );
+        let (cancel, flag, winners) = dial_state();
         let session = PenSession::Listed {
             service: "goat2".into(),
             ask_refusal: true,
@@ -405,11 +401,7 @@ fn an_account_phone_is_admitted_after_a_device_login_and_then_reads_the_room_key
             signed.members.iter().any(|m| m.node_id == w.node.node_id),
             "the account's mesh offers the node"
         );
-        let (cancel, flag, winners) = (
-            Notify::new(),
-            AtomicBool::new(false),
-            RelayWinnerCache::new(),
-        );
+        let (cancel, flag, winners) = dial_state();
         let opts = dial_opts(&w.node, &w.relay.url());
         let request = AccountAdmitRequest {
             assertion_json: signed.assertion_json.to_string(),
@@ -683,39 +675,28 @@ fn push_registration_round_trips_through_a_real_relay() {
     let rt = runtime();
     rt.block_on(async {
         let t = Duration::from_secs(10);
-        let reg = register_push_device(
-            &phone,
-            &url,
-            acct,
-            "phone-1",
-            "ios",
-            token,
-            "",
-            &ent,
-            t,
-            &TEST_POLICY,
-        )
-        .await
-        .expect("register");
+        let register = async |entitlement: &str| {
+            register_push_device(
+                &phone,
+                &url,
+                acct,
+                "phone-1",
+                "ios",
+                token,
+                "",
+                entitlement,
+                t,
+                &TEST_POLICY,
+            )
+            .await
+        };
+        let reg = register(&ent).await.expect("register");
         assert!(
             reg.registered && (200..300).contains(&reg.status_code),
             "{reg:?}"
         );
         let forged = mint_entitlement(&PenIdentity::generate().unwrap(), "k1", acct);
-        let err = register_push_device(
-            &phone,
-            &url,
-            acct,
-            "phone-1",
-            "ios",
-            token,
-            "",
-            &forged,
-            t,
-            &TEST_POLICY,
-        )
-        .await
-        .unwrap_err();
+        let err = register(&forged).await.unwrap_err();
         assert!(
             matches!(
                 err,
@@ -728,20 +709,7 @@ fn push_registration_round_trips_through_a_real_relay() {
         );
         let text = format!("{err} {err:?}");
         assert!(!text.contains(token) && !text.contains(&forged));
-        let err = register_push_device(
-            &phone,
-            &url,
-            acct,
-            "phone-1",
-            "ios",
-            token,
-            "",
-            "",
-            t,
-            &TEST_POLICY,
-        )
-        .await
-        .unwrap_err();
+        let err = register("").await.unwrap_err();
         assert!(
             matches!(
                 err,

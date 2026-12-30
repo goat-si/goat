@@ -23,6 +23,7 @@ export interface BotChatTabBarProps {
   readonly shownTitle?: string | undefined;
   /** The live chords of New chat and Reopen, null when unbound. */
   readonly shortcuts?: { readonly newChat: string | null; readonly reopen: string | null } | undefined;
+  readonly onMount?: (bar: HTMLDivElement) => () => void;
   readonly onSelect: (threadId: string) => void;
   readonly onNew: () => void;
   readonly onClose: (threadId: string) => void;
@@ -56,7 +57,7 @@ const CLOSE = "M4.5 4.5l7 7M11.5 4.5l-7 7";
 const REOPEN = "M3.5 8a4.5 4.5 0 1 0 1.4-3.3M3.5 3v2.6h2.6";
 const LIST = "M3 4.5h10M3 8h10M3 11.5h6";
 
-export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, shownTitle, shortcuts, onSelect, onNew, onClose, onReopen, onRename, colorOf, onColor, onExport, onClosedChats, closedChatsOpen }: BotChatTabBarProps) {
+export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, shownTitle, shortcuts, onMount, onSelect, onNew, onClose, onReopen, onRename, colorOf, onColor, onExport, onClosedChats, closedChatsOpen }: BotChatTabBarProps) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [menu, setMenu] = useState<BotTabMenuTarget | null>(null);
@@ -138,8 +139,10 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, s
   const registerCommands = useStableCallback((node: HTMLDivElement | null) => {
     if (!node) return undefined;
     bar.current = node;
+    const unmount = onMount?.(node);
     const unregister = registerBotTabCommands(runCommand);
     return () => {
+      unmount?.();
       unregister();
       bar.current = null;
     };

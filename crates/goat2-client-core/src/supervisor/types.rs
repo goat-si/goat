@@ -4,6 +4,30 @@ use crate::contracts::{CoreContractError, SecretStoreError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Maximum UTF-8 byte length of a normalized `environment_id` or `display_name`.
+pub const MAX_HOST_IDENT_BYTES: usize = 128;
+
+/// Trims an optional host id. Blank reads as absent, and an id over [`MAX_HOST_IDENT_BYTES`] is refused.
+pub(crate) fn normalize_optional_host_id(
+    raw: Option<String>,
+    field: &str,
+) -> Result<Option<String>, SupervisorError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > MAX_HOST_IDENT_BYTES {
+        return Err(SupervisorError::InvalidInput {
+            field: field.into(),
+            reason: format!("exceeds {MAX_HOST_IDENT_BYTES} byte limit"),
+        });
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
 /// Hard cap on simultaneous active mobile host sockets (`mobile-socket-governor.ts`).
 pub const MAX_ACTIVE_MOBILE_SOCKETS: u32 = 2;
 /// Extra socket a resume or upgrade race may hold beside the active slot for the same host.
@@ -56,6 +80,8 @@ pub const PROBE_ANSWER_MIN_MS: u64 = 3_500;
 pub const PROBE_ANSWER_MAX_MS: u64 = 10_000;
 /// Longest wait after several sockets in a row ended in silence (30 s).
 pub const PROBE_ANSWER_REPEATED_MAX_MS: u64 = 30_000;
+/// Longest life of a check without its answer, whatever else arrives. Above the two minutes a slow stream may need (180 s).
+pub const PROBE_ANSWER_LIMIT_MS: u64 = 180_000;
 /// Wait for an answer while the uplink is busy: the answer queues behind what is being sent (30 s).
 pub const UPLINK_BUSY_ANSWER_MS: u64 = 30_000;
 /// A dial beside a socket that does not answer starts after this long, or at once after a path change (1 s).

@@ -468,7 +468,13 @@ impl ArtifactKv {
 }
 
 fn read_usage(conn: &Connection) -> Result<KvUsage, KvError> {
-    let (keys, bytes): (i64, i64) = conn.query_row("SELECT count(*), coalesce(sum(length(CAST(key AS BLOB)) + length(CAST(value AS BLOB))), 0) FROM kv", [], |row| Ok((row.get(0)?, row.get(1)?))).map_err(sql)?;
+    let (keys, bytes): (i64, i64) = conn
+        .query_row(
+            "SELECT count(*), coalesce(sum(octet_length(key) + octet_length(value)), 0) FROM kv",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(sql)?;
     Ok(KvUsage {
         keys: u64::try_from(keys)
             .map_err(|_| error(KvErrorCode::Corrupt, "invalid storage usage"))?,
@@ -537,6 +543,11 @@ mod tests {
         assert_eq!(kv.usage(&id).unwrap(), KvUsage::default());
         assert!(!dir.path().join("kv").exists());
         kv.set(&id, "é", "🌟").unwrap();
+        let db = Connection::open(kv.path(&id).unwrap()).unwrap();
+        let mode: i64 = db
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, 2);
         kv.set(&id, "a", "one").unwrap();
         assert_eq!(kv.keys(&id).unwrap(), ["a", "é"]);
         assert_eq!(kv.usage(&id).unwrap(), KvUsage { keys: 2, bytes: 10 });

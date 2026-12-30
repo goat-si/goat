@@ -5,6 +5,15 @@
 //! publishes a live `pending` handoff item, and commits a `ready` (or `failed`) `handoff` item
 //! clearing `pendingHandoff`.
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
+#[path = "support/send_input.rs"]
+mod send_input;
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
@@ -15,7 +24,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     ClientFrame, CoveredRunOrdinals, EngineDriver, HandoffStatus, InputMode, LogEvent,
-    ModelSelection, RequestId, RequestOutcome, RunId, ThreadId, ThreadKind, TurnItem, TurnItemBody,
+    ModelSelection, RequestId, RequestOutcome, RunId, ThreadId, TurnItem, TurnItemBody,
     TurnItemStatus,
 };
 use goat2_host::api::WsHost;
@@ -89,20 +98,13 @@ async fn switch_account(host: &Host, id: &ThreadId, key: &str) {
 }
 
 async fn send(host: &Host, id: &ThreadId, key: &str, text: &str) {
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "r".into(),
-        client_request_id: key.into(),
-        thread_id: id.clone(),
-        text: text.into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
+    host.command(send_input::send_input(
+        id,
+        "r",
+        key,
+        text,
+        InputMode::Followup,
+    ))
     .await
     .unwrap();
 }
@@ -119,27 +121,13 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 }
 
 async fn start_thread(host: &Host, title: &str, text: &str) -> ThreadId {
-    host.command(ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        project_id: None,
-        req_id: "r".into(),
-        client_request_id: "start".into(),
-        kind: ThreadKind::User,
-        title: Some(title.into()),
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(selection("codex", "gpt-6.1-terra")),
-        runtime_mode: None,
-        cwd: Some("/tmp".into()),
-        text: Some(text.into()),
-        mode: None,
-        workspace_strategy: None,
-    })
+    host.command(start_thread::start_thread(
+        "start",
+        serde_json::json!({
+            "reqId": "r", "title": title, "text": text,
+            "modelSelection": selection("codex", "gpt-6.1-terra")
+        }),
+    ))
     .await
     .unwrap()
     .thread_id
@@ -463,26 +451,12 @@ async fn a_native_fork_without_input_switches() {
         .create(
             &id,
             goat2_contracts::ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "fork".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
                 engine_ref: Some(goat2_contracts::EngineRef {
                     driver: goat2_contracts::EngineDriver::Codex,
                     id: "native-target".into(),
                 }),
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
                 engine,
-                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
+                ..thread_created::thread_created("fork")
             },
         )
         .unwrap();

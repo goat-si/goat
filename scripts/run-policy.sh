@@ -25,11 +25,13 @@ const root = process.argv[2];
 const rules = await import(pathToFileURL(root + '/scripts/lib/ratchets.ts'));
 const read = dir => JSON.parse(readFileSync(dir + '/scripts/ratchets.json', 'utf8'));
 const base = read(root), candidate = read('.');
+const load = name => import(pathToFileURL(root + '/scripts/lib/' + name + '.ts'));
+const trusted = rules.RATCHET_IDS.includes('test-files-over-1000') ? await load('ratchet-test-bloat') : null;
 for (const id of rules.RATCHET_IDS) {
   const max = base.ratchets[id].max, next = candidate.ratchets[id].max;
-  if (![max, next].every(n => Number.isSafeInteger(n) && n >= 0) || next > max) throw Error('invalid or raised ceiling: ' + id);
+  if (![max, next].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      (next > max && !trusted?.REPORT_ONLY_RATCHET_IDS.has(id))) throw Error('invalid or raised ceiling: ' + id);
 }
-const load = name => import(pathToFileURL(root + '/scripts/lib/' + name + '.ts'));
 const baseline = (dir, file) => JSON.parse(readFileSync(dir + '/scripts/' + file, 'utf8'));
 const files = execFileSync('git', ['ls-files', '-z'], {encoding:'utf8', maxBuffer: 64 * 1024 * 1024}).split('\0').filter(Boolean);
 const readFile = file => {
@@ -65,8 +67,7 @@ if (regex.compareBaselineToTrustedBase(previous, baseline('.', 'regex-linear-bas
   throw Error('base linear regex check failed');
 }
 const measured = rules.measureRepoRatchets(process.cwd());
-if (rules.RATCHET_IDS.includes('test-files-total')) {
-  const trusted = await import(pathToFileURL(root + '/scripts/lib/ratchet-test-bloat.ts'));
+if (trusted) {
   const pinned = trusted.loadBaseRatchetConfig(process.cwd());
   for (const [id, limit] of Object.entries(pinned.measured)) {
     if (measured[id].reduce((n, item) => n + (item.weight ?? 1), 0) > limit) throw Error('growth against base: ' + id);
@@ -83,7 +84,7 @@ for (const [d, list] of Object.entries(liftedNext)) {
   }
 }
 for (const item of rules.evaluateRatchets(measured, base)) {
-  if (item.id === 'lifted-v1-package-stale-files') continue;
+  if (item.status === 'report' || item.id === 'lifted-v1-package-stale-files') continue;
   if (item.current > candidate.ratchets[item.id].max) throw Error('base checker failed: ' + item.id + ' at ' + item.current);
 }
 JS

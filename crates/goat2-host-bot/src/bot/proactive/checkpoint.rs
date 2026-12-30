@@ -14,7 +14,6 @@
 //! 6. Re-verifies `pool_brain::output_still_valid` immediately after replication lands.
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::ThreadId;
@@ -160,28 +159,8 @@ pub fn parse_replicated_claim_log(raw: &str) -> Result<ProactiveClaimLog, String
 }
 
 pub fn write_claim_log_atomic(path: &Path, log: &ProactiveClaimLog) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("create proactive claim dir failed: {e}"))?;
-    }
-    let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
-    let bytes =
-        serde_json::to_vec_pretty(log).map_err(|e| format!("serialize claim log failed: {e}"))?;
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("write tmp claim log failed: {e}"));
-    }
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("rename claim log failed: {e}")
-    })?;
-    Ok(())
+    goat2_host_kit::durable_fs::write_json_atomic(path, log, true)
+        .map_err(|e| format!("write claim log failed: {e}"))
 }
 
 /// Serializes the local claim ledger merged with an optional base replica's claims for inclusion

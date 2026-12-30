@@ -3,7 +3,6 @@ import XCTest
 @testable import GoatMobileiOSCore
 #if canImport(GoatClientCore)
 import GoatClientCore
-#endif
 
 /// The cases that the core and the web share for the order of the shelf (crates/goat2-client-core/tests/fixtures/thread-order.json).
 final class ThreadOrderVectorTests: XCTestCase {
@@ -29,3 +28,4 @@ final class ThreadOrderVectorTests: XCTestCase {
         }
     }
 }
+#endif

@@ -859,8 +859,7 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
     roots.push(card);
   }
 
-  const rankOf = new Map<string, 0 | 1 | 2>();
-  const priority: ThreadCard[] = [];
+  const priority: { card: ThreadCard; rank: number; prompt: number }[] = [];
   const pinned: ThreadCard[] = [];
   const snoozed: ThreadCard[] = [];
   const settled: ThreadCard[] = [];
@@ -886,26 +885,19 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
         : card.unread === true;
     const ownRank: 0 | 1 | 2 | null = hasAttention ? 0 : isWorking ? 1 : unread ? 2 : null;
     const isSnoozed = cardSnoozed(card, nowMs);
-    const rank = isSnoozed ? null : ownRank;
-    const isPinned = card.pinnedAt != null;
-    const isSettled = !isPinned && !isSnoozed && (card.settledOverride === "settled" || rank === null);
-
-    if (rank !== null) rankOf.set(threadKey(card.id, card.machine), rank);
-    if (isSnoozed) snoozed.push(card);
-    else if (rank !== null) priority.push(card);
-    else if (isSettled) settled.push(card);
-    else if (isPinned) pinned.push(card);
-    else settled.push(card);
+    if (isSnoozed) {
+      if (snoozedOpen || threadKey(card.id, card.machine) === activeRootId) snoozed.push(card);
+    } else if (ownRank !== null) {
+      const prompt = Math.max(parseTimestampMs(card.createdAt ?? card.updatedAt), parseTimestampMs(card.latestUserMessageAt));
+      priority.push({ card, rank: ownRank, prompt });
+    } else if (card.pinnedAt != null) {
+      pinned.push(card);
+    } else if (foldOpen || threadKey(card.id, card.machine) === activeRootId) {
+      settled.push(card);
+    }
   }
 
-  priority.sort((a, b) => {
-    const rankDiff = (rankOf.get(threadKey(a.id, a.machine)) ?? 2) - (rankOf.get(threadKey(b.id, b.machine)) ?? 2);
-    if (rankDiff !== 0) return rankDiff;
-    const aPrompt = Math.max(parseTimestampMs(a.createdAt ?? a.updatedAt), parseTimestampMs(a.latestUserMessageAt));
-    const bPrompt = Math.max(parseTimestampMs(b.createdAt ?? b.updatedAt), parseTimestampMs(b.latestUserMessageAt));
-    if (bPrompt !== aPrompt) return bPrompt - aPrompt;
-    return a.id.localeCompare(b.id);
-  });
+  priority.sort((a, b) => a.rank - b.rank || b.prompt - a.prompt || a.card.id.localeCompare(b.card.id));
 
   const keyedPins = pinned
     .filter((card) => card.pinOrderKey != null)
@@ -916,38 +908,25 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
     });
   const keylessPins = pinned
     .filter((card) => card.pinOrderKey == null)
-    .sort((a, b) => {
-      const diff = parseTimestampMs(b.createdAt ?? b.updatedAt) - parseTimestampMs(a.createdAt ?? a.updatedAt);
-      return diff || a.id.localeCompare(b.id);
-    });
+    .map(card => ({ card, created: parseTimestampMs(card.createdAt ?? card.updatedAt) }))
+    .sort((a, b) => b.created - a.created || a.card.id.localeCompare(b.card.id))
+    .map(entry => entry.card);
   const sortedPins = [...keyedPins, ...keylessPins];
 
-  snoozed.sort((a, b) => {
-    const aWake = a.snoozedUntil ? Date.parse(a.snoozedUntil) : Number.POSITIVE_INFINITY;
-    const bWake = b.snoozedUntil ? Date.parse(b.snoozedUntil) : Number.POSITIVE_INFINITY;
-    const aMs = Number.isFinite(aWake) ? aWake : Number.POSITIVE_INFINITY;
-    const bMs = Number.isFinite(bWake) ? bWake : Number.POSITIVE_INFINITY;
-    return aMs - bMs || a.id.localeCompare(b.id);
-  });
-  const visibleSnoozed = snoozedOpen
-    ? snoozed
-    : snoozed.filter((card) => threadKey(card.id, card.machine) === activeRootId);
+  const visibleSnoozed = snoozed
+    .map(card => {
+      const wake = parseTimestampMs(card.snoozedUntil);
+      return { card, wake: Number.isFinite(wake) ? wake : Number.POSITIVE_INFINITY };
+    })
+    .sort((a, b) => a.wake - b.wake || a.card.id.localeCompare(b.card.id))
+    .map(entry => entry.card);
+  const visibleSettled = settled
+    .map(card => ({
+      card, at: parseTimestampMs(sortOrder === "created_at" ? card.createdAt ?? card.updatedAt : card.updatedAt),
+    }))
+    .sort((a, b) => b.at - a.at || b.card.updatedAt.localeCompare(a.card.updatedAt) ||
+      (a.card.id < b.card.id ? -1 : a.card.id > b.card.id ? 1 : 0))
+    .map(entry => entry.card);
 
-  settled.sort((a, b) => {
-    const aTs =
-      sortOrder === "created_at"
-        ? parseTimestampMs(a.createdAt ?? a.updatedAt)
-        : parseTimestampMs(a.updatedAt);
-    const bTs =
-      sortOrder === "created_at"
-        ? parseTimestampMs(b.createdAt ?? b.updatedAt)
-        : parseTimestampMs(b.updatedAt);
-    if (bTs !== aTs) return bTs - aTs;
-    return b.updatedAt.localeCompare(a.updatedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  });
-  const visibleSettled = foldOpen
-    ? settled
-    : settled.filter((card) => threadKey(card.id, card.machine) === activeRootId);
-
-  return [...priority, ...sortedPins, ...visibleSettled, ...visibleSnoozed].map((card) => threadKey(card.id, card.machine));
+  return [...priority.map(entry => entry.card), ...sortedPins, ...visibleSettled, ...visibleSnoozed].map((card) => threadKey(card.id, card.machine));
 }

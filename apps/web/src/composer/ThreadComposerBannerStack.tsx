@@ -398,7 +398,7 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
     <>
       {codexHooks.modal}
       <ComposerBannerStack
-        key={props.threadId}
+        key={`banner-stack-${props.threadId}`}
         className="relative z-0"
         items={stackEntries}
         attachedAbove={props.attachedAbove}

@@ -9,7 +9,7 @@ import { demoWorld, withQueue } from "./demoWorld.ts";
 import { botRows, deriveThread, workerThreads } from "./store.ts";
 import { deriveThreadCached } from "./HostProvider.tsx";
 import type { ClientFrame, CommandBody, HostFrame, ThreadCard } from "./wire.ts";
-import type { ConnectionState, Transport } from "./transport.ts";
+import { ScriptedTransport } from "./__tests__/clientFixtures.ts";
 import { setup, tick } from "./client.test-utils.ts";
 
 async function setupAndTick() {
@@ -329,21 +329,7 @@ describe("client + fake host", () => {
   });
 });
 
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "connecting";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
-  send(frame: ClientFrame) { this.sent.push(frame); }
-  onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-  onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
-  private setState(state: ConnectionState) {
-    this.state = state;
-    for (const cb of this.stateCbs) cb(state);
-  }
-  open() { this.setState("open"); }
-  emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-  close() { this.setState("closed"); }
+class ClientTransport extends ScriptedTransport {
   providersSub() {
     const sub = this.sent.findLast((f) => f.type === "subscribe_providers");
     if (!sub) throw new Error("no subscription");
@@ -357,7 +343,7 @@ class ScriptedTransport implements Transport {
 }
 
 function scriptedClient(cache: CacheStorage | null = null) {
-  const transport = new ScriptedTransport();
+  const transport = new ClientTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache, demo: null });
   return { transport, client };
 }

@@ -24,6 +24,13 @@ extension LiveGoatCoreClientFrames {
         return thread.projectID.isEmpty ? "other" : "project:\(thread.projectID)"
     }
 
+    /// The host's key of the group that counts this row. Nil when the thread was saved without its place.
+    static func mainGroupKey(_ thread: ThreadSummary) -> String? {
+        if thread.isOwnerGone { return LiveGroupsAndJobsStore.ownerThreadID(of: thread).map { "thread:\($0)" } }
+        if thread.botID != nil || !thread.projectID.isEmpty { return topLevelGroupKey(thread) }
+        return thread.place.map { $0.projectID.map { "project:\($0)" } ?? "other" }
+    }
+
     /// The rows that the phone holds of one group.
     func heldMainRows(machineID: String, group: FfiMainGroup) -> Set<String> {
         Set(quietMainRows(machineID: machineID).filter { _, thread in

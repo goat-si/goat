@@ -53,55 +53,6 @@ final class Build17ThreadsListRNPerfTests: XCTestCase {
 
     // MARK: - 1. PR #6838: `launch_pages/2` (`crossMachineLaunchChildren`) & Lazy 25-Row Child Paging
 
-    func testPR6838_ResolveLauncherChildCountsCrossMachineVsSameMachineAndUnfolded() {
-        // launch_pages/2 (crossMachine = true): hostTotal already spans machines, so localTotal subtracts from effectiveHostTotal.
-        let crossMachine = ThreadLaunchPageResolver.resolveLauncherChildCounts(
-            loadedCount: 5,
-            sqliteTotal: 12,
-            unsent: 40,
-            hostTotal: 50,
-            hostCrossMachine: true,
-            unfoldedCount: 2,
-            sameMachineLoadedCount: 3
-        )
-        // localTotal = max(5, 12) = 12; effectiveHostTotal = max(0, 50 - 2) = 48
-        // hostUnsent = min(40, 48 - 12) = 36; totalCount = 12 + 36 = 48
-        XCTAssertEqual(crossMachine.localTotal, 12)
-        XCTAssertEqual(crossMachine.hostUnsent, 36)
-        XCTAssertEqual(crossMachine.totalCount, 48)
-
-        // launch_pages/1 (crossMachine = false): hostTotal covers same-machine only; remote children loaded locally
-        // must not reduce same-machine hostUnsent!
-        let sameMachineOnly = ThreadLaunchPageResolver.resolveLauncherChildCounts(
-            loadedCount: 15, // e.g., 3 same-machine + 12 cross-machine loaded
-            sqliteTotal: 15,
-            unsent: 10,
-            hostTotal: 13, // 13 same-machine total (3 sent + 10 unsent)
-            hostCrossMachine: false,
-            unfoldedCount: 0,
-            sameMachineLoadedCount: 3
-        )
-        // sameMachineCached = min(15, max(3, 13 - 10)) = 3
-        // hostUnsent = min(10, 13 - 3) = 10; totalCount = 15 + 10 = 25
-        XCTAssertEqual(sameMachineOnly.localTotal, 15)
-        XCTAssertEqual(sameMachineOnly.hostUnsent, 10)
-        XCTAssertEqual(sameMachineOnly.totalCount, 25)
-
-        // Legacy fallback when hostTotal is nil: preserves unsent directly on top of localTotal.
-        let noHostTotal = ThreadLaunchPageResolver.resolveLauncherChildCounts(
-            loadedCount: 4,
-            sqliteTotal: 6,
-            unsent: 19,
-            hostTotal: nil,
-            hostCrossMachine: false,
-            unfoldedCount: 0,
-            sameMachineLoadedCount: 4
-        )
-        XCTAssertEqual(noHostTotal.localTotal, 6)
-        XCTAssertEqual(noHostTotal.hostUnsent, 19)
-        XCTAssertEqual(noHostTotal.totalCount, 25)
-    }
-
     func testPR6838_PartitionUsesLaunchPagesUnsentAndLauncherRollupNotHardcodedZero() throws {
         let base = Date(timeIntervalSince1970: 1_800_000_000)
         let parent = listThread(

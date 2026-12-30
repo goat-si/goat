@@ -1,10 +1,10 @@
 //! Short-lived process-local capabilities for library files.
 use goat2_contracts::{MediaKind, MediaLibraryItem};
+use goat2_host_kit::primitives::{is_sha256_lower_hex, now_ms};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileVariant {
@@ -20,14 +20,6 @@ struct Entry {
 }
 type Tokens = Arc<Mutex<HashMap<String, Entry>>>;
 static STORES: OnceLock<Mutex<HashMap<PathBuf, Tokens>>> = OnceLock::new();
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .try_into()
-        .unwrap_or(u64::MAX)
-}
 #[derive(Clone)]
 pub struct FileTokens(Tokens);
 impl FileTokens {
@@ -73,7 +65,7 @@ impl FileTokens {
         token
     }
     pub fn decorate(&self, item: &mut MediaLibraryItem) {
-        let time = now();
+        let time = now_ms();
         item.url = Some(format!(
             "/api/media-gen/file/{}",
             self.mint(&item.id, FileVariant::Full, time)
@@ -87,16 +79,12 @@ impl FileTokens {
         item.urls_expire_at_ms = Some(time.saturating_add(3_600_000));
     }
     pub fn resolve(&self, token: &str) -> Option<(String, FileVariant)> {
-        if token.len() != 64
-            || !token
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        if !is_sha256_lower_hex(token) {
             return None;
         }
         let mut entries = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let entry = entries.get(token)?.clone();
-        if entry.expires <= now() {
+        if entry.expires <= now_ms() {
             entries.remove(token);
             return None;
         }
@@ -112,7 +100,7 @@ mod tests {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
         let tokens = FileTokens::new(first.path());
-        let live = tokens.mint("ml_test", FileVariant::Full, now());
+        let live = tokens.mint("ml_test", FileVariant::Full, now_ms());
         assert_eq!(
             tokens.resolve(&live),
             Some(("ml_test".into(), FileVariant::Full))

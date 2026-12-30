@@ -6,13 +6,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::ssh::host_prepare::{SshExecOutput, SshTransport, SshTransportError};
-use goat2_contracts::{ClientFrame, RequestId, RequestOutcome, RuntimeMode, ThreadId, ThreadKind};
+use goat2_contracts::{RequestOutcome, RuntimeMode, ThreadKind};
 use serde_json::json;
 
-use super::test_support::{make_host, start_thread_with_mode};
+use super::test_support::{make_host, resolve_approval, start_thread_with_mode};
 use super::{authorize_extra_write, handle_host};
-use crate::api::{ErrorCode, SurfaceResult, WsHost};
-use crate::core::Host;
+use crate::api::{ErrorCode, SurfaceResult};
 
 struct CountingReadyTransport {
     calls: Arc<AtomicUsize>,
@@ -58,27 +57,6 @@ impl SshTransport for CountingReadyTransport {
     ) -> Result<(), SshTransportError> {
         Ok(())
     }
-}
-
-async fn resolve_approval(
-    host: &Host,
-    thread_id: &ThreadId,
-    request_id: &str,
-    outcome: RequestOutcome,
-) {
-    host.command(ClientFrame::ResolveRequest {
-        machine: None,
-        req_id: format!("res-{request_id}"),
-        client_request_id: format!("res-{request_id}"),
-        thread_id: thread_id.clone(),
-        request_id: RequestId::new(request_id),
-        outcome,
-        text: None,
-        answers: None,
-        option_id: None,
-    })
-    .await
-    .expect("resolve approval request");
 }
 
 fn needs_human_id(res: SurfaceResult) -> String {

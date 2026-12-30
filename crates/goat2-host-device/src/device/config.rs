@@ -148,43 +148,27 @@ pub(super) async fn save_persisted_config(
     config: &PersistedDeviceConfig,
 ) -> Result<(), DeviceError> {
     let path = config_file_path(data_dir);
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(|err| {
-            DeviceError::operation_failed(
-                "configure",
-                "settings_failed",
-                format!("Could not create device config dir: {err}"),
-                true,
-            )
-        })?;
-    }
-    let bytes = serde_json::to_vec_pretty(config).map_err(|err| {
+    let config = config.clone();
+    tokio::task::spawn_blocking(move || {
+        goat2_host_kit::durable_fs::write_json_atomic(&path, &config, true)
+    })
+    .await
+    .map_err(|err| {
         DeviceError::operation_failed(
-            "configure",
-            "settings_failed",
-            format!("Could not encode device config: {err}"),
-            false,
-        )
-    })?;
-    let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
-    tokio::fs::write(&tmp, bytes).await.map_err(|err| {
-        DeviceError::operation_failed(
-            "configure",
-            "settings_failed",
-            format!("Could not write temp device config: {err}"),
-            true,
-        )
-    })?;
-    if let Err(err) = tokio::fs::rename(&tmp, &path).await {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(DeviceError::operation_failed(
             "configure",
             "settings_failed",
             format!("Could not save device config: {err}"),
             true,
-        ));
-    }
-    Ok(())
+        )
+    })?
+    .map_err(|err| {
+        DeviceError::operation_failed(
+            "configure",
+            "settings_failed",
+            format!("Could not save device config: {err}"),
+            true,
+        )
+    })
 }
 
 #[cfg(test)]

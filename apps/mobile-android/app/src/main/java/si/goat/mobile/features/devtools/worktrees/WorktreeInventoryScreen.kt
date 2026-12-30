@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -197,7 +198,7 @@ fun WorktreeInventoryScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(state.visibleWorktrees, key = { it.path }) { row ->
+                    items(state.visibleWorktrees, key = { "worktree:${it.path}" }) { row ->
                         WorktreeRowCard(
                             row = row,
                             locale = locale,
@@ -216,7 +217,8 @@ fun WorktreeInventoryScreen(
                                 modifier = Modifier.padding(top = 8.dp).semantics { heading() },
                             )
                         }
-                        items(snapshots, key = { "${it.snapshot.threadId}:${it.snapshot.snapshotSha}" }) { snapRow ->
+                        // One thread can have several snapshots of one commit, and a snapshot can come without a commit.
+                        itemsIndexed(snapshots, key = { index, it -> "snapshot:$index:${it.snapshot.threadId}:${it.snapshot.snapshotSha}" }) { _, snapRow ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = colors.card,

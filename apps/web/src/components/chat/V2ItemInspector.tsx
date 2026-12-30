@@ -408,8 +408,8 @@ function FileChangeDetail({
       {failedDiff !== null ? <StructuredValue value={failedDiff} /> : null}
       {changes.length > 0 ? (
         <ul className="space-y-1 font-mono text-muted-foreground">
-          {changes.map((change) => (
-            <li key={JSON.stringify([change.operation, change.oldPath, change.path])}>
+          {changes.map((change, index) => (
+            <li key={JSON.stringify([index, change.operation, change.oldPath, change.path])}>
               {formatFileChangeLine(change, workspaceRoot)}
             </li>
           ))}

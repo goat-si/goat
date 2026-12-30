@@ -77,7 +77,7 @@ class ThreadActivityPillTest {
             assertEquals("One pill for everything", 1, screen.pillCount())
             val text = screen.texts().single { it.contains(resources.getString(R.string.w11f_remote_computer_use_active)) }
             assertTrue("The pill names the work: $text", text.contains("pnpm test") || text.contains(resources.getString(R.string.b26_line_work_count, 1)))
-            assertTrue("The pill counts the tab: $text", text.contains(resources.getQuantityString(R.plurals.b40_pill_tabs_open, 1, 1)))
+            assertTrue("The pill counts the tab: $text", text.contains(resources.getString(R.string.secondary_ux_browser_open_status, 1)))
             assertTrue("Emergency stop sits at the pill's end", screen.hasTag("thread_status_line_emergency_stop"))
             assertFalse("The line's own Stop gives way to it", screen.hasTag("thread_status_line_stop"))
             screen.clickTag("thread_status_line_emergency_stop")
@@ -95,7 +95,7 @@ class ThreadActivityPillTest {
         shown({ ThreadStatusLine(line, isStopping = false, canStop = true, onOpen = {}, onStop = { lineStops++ }, activity = ThreadLiveActivity(browserTabs = listOf(tab), deviceCount = 2)) }) { screen ->
             assertEquals(1, screen.pillCount())
             val text = screen.texts().single { it.contains(resources.getQuantityString(R.plurals.b40_pill_devices, 2, 2)) }
-            assertTrue(text, text.contains(resources.getQuantityString(R.plurals.b40_pill_tabs_open, 1, 1)))
+            assertTrue(text, text.contains(resources.getString(R.string.secondary_ux_browser_open_status, 1)))
             assertFalse(screen.hasTag("thread_status_line_emergency_stop"))
             screen.clickTag("thread_status_line_stop")
             assertEquals(1, lineStops)
@@ -122,7 +122,7 @@ class ThreadActivityPillTest {
         val order = listOf(
             resources.getString(R.string.b40_pill_not_responding),
             resources.getString(R.string.b26_live_controls_browser),
-            resources.getQuantityString(R.plurals.b40_pill_tabs_open, 1, 1),
+            resources.getString(R.string.secondary_ux_browser_open_status, 1),
         ).map { longest.indexOf(it) }
         assertTrue("Every part is there in order: $longest", order.all { it >= 0 } && order == order.sorted())
         assertTrue("Shorter forms keep the parts that need the person: $texts", texts.all { it.startsWith(resources.getString(R.string.b40_pill_not_responding)) })
@@ -130,7 +130,7 @@ class ThreadActivityPillTest {
         val quiet = threadPillTexts(line, ThreadLiveActivity(ThreadComputerUse.Active(), listOf(tab)), resources)
         assertTrue(quiet.first(), quiet.first().startsWith(resources.getString(R.string.w11f_remote_computer_use_active)))
         assertFalse(quiet.last(), quiet.last().contains(resources.getString(R.string.w11f_remote_computer_use_active)))
-        assertTrue(quiet.last(), quiet.last().contains(resources.getQuantityString(R.plurals.b40_pill_tabs_open, 1, 1)))
+        assertTrue(quiet.last(), quiet.last().contains(resources.getString(R.string.secondary_ux_browser_open_status, 1)))
     }
 
     @Test
@@ -202,7 +202,7 @@ class ThreadActivityPillTest {
         }) { screen ->
             assertEquals(1, screen.pillCount())
             val text = screen.texts().single { it.contains(resources.getString(R.string.w11f_remote_computer_use_active)) }
-            assertTrue(text, text.contains(resources.getQuantityString(R.plurals.b40_pill_tabs_open, 1, 1)))
+            assertTrue(text, text.contains(resources.getString(R.string.secondary_ux_browser_open_status, 1)))
             screen.clickTag("thread_status_line_emergency_stop")
             val stopped = resources.getString(R.string.w11f_remote_computer_use_stopped)
             screen.settleUntil { thread.stops.isNotEmpty() && screen.texts().any { it.contains(stopped) } }

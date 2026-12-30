@@ -189,6 +189,18 @@ pub(crate) fn safe_json_error_reason(error: &serde_json::Error) -> &'static str 
     }
 }
 
+fn encode_frame(
+    frame: Value,
+    max_bytes: usize,
+    error_reason: &'static str,
+) -> Result<String, RpcError> {
+    let encoded = serde_json::to_string(&frame).map_err(|_| RpcError::MalformedFrame {
+        reason: error_reason.into(),
+    })?;
+    check_size(encoded.len(), max_bytes)?;
+    Ok(encoded)
+}
+
 /// Encode an outbound request frame in either GOAT 2 `HostWs` or explicit `JsonRpc2` wire format.
 pub fn encode_request_frame(
     protocol: RpcWireProtocol,
@@ -218,11 +230,7 @@ pub fn encode_request_frame(
         RpcWireProtocol::JsonRpc2 => jsonrpc2::build_request_value(request_id, method, params)?,
     };
 
-    let encoded = serde_json::to_string(&frame).map_err(|_| RpcError::MalformedFrame {
-        reason: "failed to serialize RPC request frame".into(),
-    })?;
-    check_size(encoded.len(), max_bytes)?;
-    Ok(encoded)
+    encode_frame(frame, max_bytes, "failed to serialize RPC request frame")
 }
 
 /// Encode an outbound subscription frame in either GOAT 2 `HostWs` or explicit `JsonRpc2` wire format.
@@ -247,11 +255,7 @@ pub fn encode_subscribe_frame(
         }
     };
 
-    let encoded = serde_json::to_string(&frame).map_err(|_| RpcError::MalformedFrame {
-        reason: "failed to serialize subscribe frame".into(),
-    })?;
-    check_size(encoded.len(), max_bytes)?;
-    Ok(encoded)
+    encode_frame(frame, max_bytes, "failed to serialize subscribe frame")
 }
 
 /// Encode an outbound subscription teardown frame.
@@ -267,11 +271,7 @@ pub fn encode_unsubscribe_frame(
         RpcWireProtocol::JsonRpc2 => jsonrpc2::build_unsubscribe_value(subscription_id),
     };
 
-    let encoded = serde_json::to_string(&frame).map_err(|_| RpcError::MalformedFrame {
-        reason: "failed to serialize unsubscribe frame".into(),
-    })?;
-    check_size(encoded.len(), max_bytes)?;
-    Ok(encoded)
+    encode_frame(frame, max_bytes, "failed to serialize unsubscribe frame")
 }
 
 /// Strictly decode one raw UTF-8 inbound frame under `max_bytes` according to `protocol`.

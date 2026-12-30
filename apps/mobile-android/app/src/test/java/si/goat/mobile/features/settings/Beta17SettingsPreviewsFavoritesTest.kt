@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings
 
+import si.goat.mobile.testsupport.foregroundApplication
 import si.goat.mobile.testsupport.InMemorySecretStore
 import android.content.Context
 import android.os.Build
@@ -26,7 +27,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.FakeNativeClientBridge
 import si.goat.mobile.core.ffi.NativeChangeKind
@@ -60,7 +60,7 @@ class Beta17SettingsPreviewsFavoritesTest {
     @Before
     fun setUp() {
         Dispatchers.setMain(mainDispatcher)
-        appContext = RuntimeEnvironment.getApplication()
+        appContext = foregroundApplication()
         ModelPickerFavoritesStore.resetForTesting(appContext)
         SettingsPreviewSuppression.resetForTesting()
         LiveSettingsBeta17Registry.resetForTesting()

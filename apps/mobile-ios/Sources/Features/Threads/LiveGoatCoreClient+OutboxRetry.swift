@@ -298,16 +298,20 @@ extension LiveGoatCoreClient {
 
     /// A queued message keeps its references as links, so that it can be edited. The host gets what a direct send gives it.
     /// Nil when there is nothing to change; a new thread's message was prepared when it was queued.
-    private static func outboxWirePayload(_ payload: [String: Any], environmentID: String, entryID: String?) -> [String: Any]? {
+    private static func outboxWirePayload(_ payload: [String: Any], environmentID: String, entryID: String?) throws -> [String: Any]? {
         guard entryID.flatMap(newThreadMessageID(entryID:)) == nil, let text = payload["text"] as? String else { return nil }
         let node = (payload["machine"] as? [String: Any])?["nodeId"] as? String
-        let prepared = ComposerContextSerializer.prepareForSend(text: text, currentEnvironmentID: node ?? environmentID)
+        // The records it was queued with stay, as the text may name their targets by an address or an older marker.
+        let queued = try ComposerContextWire.records(payload["contextRecords"]).map { record in
+            var record = record
+            record.alwaysAttach = true
+            return record
+        }
+        let prepared = try ComposerContextWire.prepare(text, target: node ?? environmentID, records: queued)
         guard prepared.text != text else { return nil }
         var wire = payload
         wire["text"] = prepared.text
-        if !prepared.contextRecords.isEmpty {
-            wire["contextRecords"] = (payload["contextRecords"] as? [[String: Any]] ?? []) + prepared.wireContextRecords
-        }
+        wire["contextRecords"] = prepared.contextRecords.isEmpty ? nil : prepared.contextRecords
         return wire
     }
 
@@ -316,7 +320,7 @@ extension LiveGoatCoreClient {
         fallbackPayloadJSON queuedJSON: String, entryID: String? = nil, expectedAttachmentPathCount: Int = 0
     ) async throws -> (paramsJSON: String, attachments: [ThreadMessageAttachment]) {
         let placed = try await placedStart(queuedPayload, transportEnvironmentID: envID)
-        let wirePayload = Self.outboxWirePayload(placed ?? queuedPayload, environmentID: envID, entryID: entryID) ?? placed
+        let wirePayload = try Self.outboxWirePayload(placed ?? queuedPayload, environmentID: envID, entryID: entryID) ?? placed
         let payloadObj = wirePayload ?? queuedPayload
         let fallbackPayloadJSON = wirePayload.map { LiveGoatCoreClientProjections.encodeJSON($0) } ?? queuedJSON
         let containerRoots = ComposerDraftStore.ContainerRoots.current()

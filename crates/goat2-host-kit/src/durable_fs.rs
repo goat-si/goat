@@ -306,6 +306,58 @@ pub fn write_file_atomic_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_file_atomic_with_mode(path, bytes, 0o600)
 }
 
+fn ensure_parent_dir(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    Ok(())
+}
+
+/// Ensures the parent directory exists, then writes `bytes` atomically via [`write_file_atomic`].
+pub fn write_file_atomic_create_dirs(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    ensure_parent_dir(path)?;
+    write_file_atomic(path, bytes)
+}
+
+/// Ensures the parent directory exists, then writes `bytes` atomically with `0o600` / owner ACL via
+/// [`write_file_atomic_private`].
+pub fn write_file_atomic_private_create_dirs(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    ensure_parent_dir(path)?;
+    write_file_atomic_private(path, bytes)
+}
+
+/// Serializes `value` as JSON (pretty or compact), ensures parent dirs exist, and writes atomically.
+pub fn write_json_atomic<T: serde::Serialize>(
+    path: &Path,
+    value: &T,
+    pretty: bool,
+) -> io::Result<()> {
+    let body = if pretty {
+        serde_json::to_vec_pretty(value)
+    } else {
+        serde_json::to_vec(value)
+    }
+    .map_err(io::Error::other)?;
+    write_file_atomic_create_dirs(path, &body)
+}
+
+/// Like [`write_json_atomic`], with `0o600` / owner-only ACL via [`write_file_atomic_private`].
+pub fn write_json_atomic_private<T: serde::Serialize>(
+    path: &Path,
+    value: &T,
+    pretty: bool,
+) -> io::Result<()> {
+    let body = if pretty {
+        serde_json::to_vec_pretty(value)
+    } else {
+        serde_json::to_vec(value)
+    }
+    .map_err(io::Error::other)?;
+    write_file_atomic_private_create_dirs(path, &body)
+}
+
 /// Like [`write_file_atomic_private`], publishing `path` via atomic hard link only when `path`
 /// does not already exist. Returns `Ok(true)` if written, `Ok(false)` if `path` already existed.
 /// Once the hard link succeeds, a post-publish parent-directory sync failure is logged and does

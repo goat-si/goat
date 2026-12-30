@@ -7,8 +7,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import si.goat.mobile.core.auth.NewTaskContextWireCodec
-import si.goat.mobile.core.auth.NewTaskContextWireRecord
+import si.goat.mobile.core.ffi.RustComposerSendPath
+import si.goat.mobile.core.rpc.MobileWireFfi
+import si.goat.mobile.features.threads.detail.ComposerContextWire
+import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
+import si.goat.mobile.features.threads.detail.ComposerMachineRef
+import si.goat.mobile.features.threads.detail.PreparedComposerWirePayload
 import si.goat.mobile.core.ffi.DirectCrossThreadUniFfi
 import si.goat.mobile.core.ffi.RustAddressableBot
 import si.goat.mobile.core.ffi.RustTypedBotAddress
@@ -150,7 +154,7 @@ data class GoatBotSuggestionRow(
     val insertText: String? = null,
     val action: GoatBotSuggestionAction? = null,
     val botTarget: GoatBotComposerTarget? = null,
-    val threadRecord: NewTaskContextWireRecord.Thread? = null,
+    val threadRecord: ComposerContextWireRecord.Thread? = null,
     val face: CrossThreadBot? = null,
 )
 
@@ -310,20 +314,17 @@ object GoatBotTriggerEngine {
                 val title = t.title.trim().ifEmpty { t.threadId }
                 val safeTitle = title.replace("[", "&#91;").replace("]", "&#93;")
                 val link = "[$safeTitle](goat-thread://v1/${t.threadId})"
-                val remoteNodeId = t.machine?.let { t.environmentId }
-                    ?.takeIf { NewTaskContextWireCodec.isValidMachineNodeId(it) }
                 GoatBotSuggestionRow(
                     id = "thread:${t.environmentId}:${t.threadId}",
                     kind = GoatBotSuggestionKind.THREAD,
                     title = title,
                     description = t.machine?.let { "Thread · $it" } ?: "Thread",
                     insertText = if (t.machine == null) link else "$link (on ${t.machine})",
-                    threadRecord = NewTaskContextWireRecord.Thread(
-                        mentionId = NewTaskContextWireCodec.sanitizeMentionId("thr_${t.threadId}"),
+                    threadRecord = ComposerContextWireRecord.Thread(
+                        mentionId = ComposerContextWire.mentionId("thr", t.threadId),
                         threadId = t.threadId,
                         title = title,
-                        machineNodeId = remoteNodeId,
-                        machineName = if (remoteNodeId != null) t.machine else null,
+                        machine = t.machine?.takeIf { MobileWireFfi.isValidHostEnvironmentId(t.environmentId) }?.let { ComposerMachineRef(t.environmentId, it) },
                     ),
                 )
             }
@@ -351,15 +352,7 @@ object GoatBotTriggerEngine {
             session == null -> row.copy(insertText = "@$handle")
             else -> row.copy(
                 insertText = "[${name.replace("[", "&#91;").replace("]", "&#93;")}](goat-thread://v1/$session)",
-                threadRecord = DirectCrossThreadUniFfi.botChatContextRecord(bot.botId, name, session).let {
-                    NewTaskContextWireRecord.Thread(
-                        mentionId = NewTaskContextWireCodec.sanitizeMentionId(it.mentionId),
-                        threadId = it.primaryId,
-                        title = it.label,
-                        botId = it.botId,
-                        botName = it.botName,
-                    )
-                },
+                threadRecord = ComposerContextWire.recordOf(DirectCrossThreadUniFfi.botChatContextRecord(bot.botId, name, session)) as? ComposerContextWireRecord.Thread,
             )
         }
     }
@@ -434,29 +427,14 @@ object GoatBotTriggerEngine {
 }
 
 /**
- * Builds canonical Rust `ComposerContextRecord[]` JSON for bot chat `send_input` (`W5-P1-1`):
- * - `kind: "bot"` (`mentionId: "bot-target"`, `botId`, `name`) when addressing another bot
- * - `kind: "thread"` for any mentioned threads referenced in [text].
+ * The text and records of a message in a bot's chat on [environmentId]: a record for [targetBot] when it goes to another bot, and one
+ * for each thread the text links to. Null when the message must not be sent.
  */
-fun buildBotSendContextRecords(
-    targetBot: GoatBotComposerTarget?,
-    text: String,
-    stagedThreads: List<NewTaskContextWireRecord.Thread> = emptyList(),
-): JSONArray {
-    val records = ArrayList<NewTaskContextWireRecord>()
-    if (targetBot != null && targetBot.botId.isNotBlank()) {
-        val recipient = DirectCrossThreadUniFfi.botRecipientContextRecord(targetBot.botId, targetBot.name)
-        records += NewTaskContextWireRecord.Bot(mentionId = recipient.mentionId, botId = recipient.primaryId, name = recipient.label)
-    }
-    val inlineThreads = NewTaskContextWireCodec.extractThreadContextRecordsFromText(text)
-    val stagedById = stagedThreads.associateBy { it.threadId }
-    val seen = HashSet<String>()
-    for (inline in inlineThreads) {
-        if (seen.add(inline.threadId)) {
-            records += stagedById[inline.threadId] ?: inline
-        }
-    }
-    return NewTaskContextWireCodec.encodeContextRecordsJson(records)
+internal fun prepareBotSend(
+    targetBot: GoatBotComposerTarget?, text: String, stagedThreads: List<ComposerContextWireRecord.Thread> = emptyList(), environmentId: String? = null,
+): PreparedComposerWirePayload? {
+    val recipient = targetBot?.takeIf { it.botId.isNotBlank() }?.let { ComposerContextWire.recordOf(DirectCrossThreadUniFfi.botRecipientContextRecord(it.botId, it.name)) }
+    return ComposerContextWire.prepare(text, listOfNotNull(recipient) + stagedThreads, RustComposerSendPath.GOAT_BOT_SEND, environmentId)
 }
 
 /** A computer passes a message only between its own bots, so a chat offers the ones it lives with. */

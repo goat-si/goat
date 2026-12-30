@@ -37,7 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.core.auth.NewTaskContextWireRecord
+import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NEW_TASK_PLAN_MODE_ENABLED
 import si.goat.mobile.core.models.NewTaskInteractionMode
@@ -98,7 +98,7 @@ internal fun NewTaskDraftComposerBar(
     isFleetTarget: Boolean = false,
     uploadEnvironmentId: String = environmentId,
     draftCwd: String? = null,
-    onStageContextRecord: ((NewTaskContextWireRecord) -> Unit)? = null,
+    onStageContextRecord: ((ComposerContextWireRecord) -> Unit)? = null,
     onSetInteractionMode: ((NewTaskInteractionMode) -> Unit)? = null,
     onPasteImageUris: ((List<Uri>) -> Unit)? = null,
     voiceTranscriber: VoiceTranscriber? = remember(coreClient) {

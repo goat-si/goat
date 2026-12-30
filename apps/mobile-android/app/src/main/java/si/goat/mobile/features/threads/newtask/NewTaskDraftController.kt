@@ -9,8 +9,8 @@ import java.util.UUID
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.NEW_TASK_UPLOAD_FAILED
 import si.goat.mobile.core.auth.NewTaskContextRecordsBridge
-import si.goat.mobile.core.auth.NewTaskContextWireCodec
-import si.goat.mobile.core.auth.NewTaskContextWireRecord
+import si.goat.mobile.features.threads.detail.ComposerContextWire
+import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -43,10 +43,10 @@ class NewTaskDraftController(
     /** Makes every file of a draft this app's own before its message is queued; the name of one that cannot be read, or null. */
     private val keepFiles: suspend (requestId: String) -> String? = { null },
 ) {
-    fun addContextRecord(requestId: String, record: NewTaskContextWireRecord) {
+    fun addContextRecord(requestId: String, record: ComposerContextWireRecord) {
         store.update(requestId) { draft ->
             val others = draft.contextRecords.filterNot { it.mentionId == record.mentionId }
-            draft.copy(contextRecords = (others + record).takeLast(NewTaskContextWireCodec.MAX_COMPOSER_CONTEXT_RECORDS))
+            draft.copy(contextRecords = (others + record).takeLast(ComposerContextWire.MAX_RECORDS))
         }
     }
 

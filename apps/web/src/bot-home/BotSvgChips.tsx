@@ -200,18 +200,3 @@ export function BotActionChip({ variant = "ghost", icon, children, className, ..
     </button>
   );
 }
-
-export interface BotMetaChipProps {
-  readonly kind: string;
-  readonly icon?: ReactNode;
-  readonly children: ReactNode;
-}
-
-export function BotMetaChip({ kind, icon, children }: BotMetaChipProps) {
-  return (
-    <span className="bot-meta-chip" data-bot-meta-chip={kind}>
-      {icon ? <span className="bot-chip-icon">{icon}</span> : null}
-      <span>{children}</span>
-    </span>
-  );
-}

@@ -97,6 +97,8 @@ function GuardBar() {
   const deadline = Date.parse(review.expiresAt);
   const seconds = Number.isFinite(deadline) ? Math.max(0, Math.min(15, Math.ceil((deadline - now) / 1000))) : 0;
   const theme = appearance.environmentTheme;
+  // Saving the same theme again replaces its preset. The agent theme's own id and presets with another name stay theirs.
+  const unusable = new Set([theme?.id, ...appearance.customThemes.flatMap(({ id, label }) => (label === theme?.label ? [] : [id]))]);
   const name = theme && review.applied.themeId === theme.id ? theme.label : webT("themeGuard.layoutChange");
   const act = (action: Parameters<typeof sendAppearanceThemeAction>[0]) => {
     setBusy(true);
@@ -118,7 +120,7 @@ function GuardBar() {
           <button type="button" data-guard-action="save" disabled={busy} onClick={() => act({
             kind: "keep",
             generation: review.generation,
-            saveAs: { id: presetId(theme.id), label: theme.label },
+            saveAs: { id: presetId(theme.id, unusable), label: theme.label },
           })}>
             {webT("themeGuard.savePreset")}
           </button>
@@ -131,10 +133,14 @@ function GuardBar() {
   );
 }
 
-/** A custom theme id for a saved copy of an agent theme: `custom-<id>` cut to the host's 128-byte id limit. */
-export function presetId(themeId: string): string {
+/** A custom theme id for a saved copy of an agent theme: `custom-<id>` cut to the host's 128-byte id limit, numbered past unusable ids. */
+export function presetId(themeId: string, unusable: ReadonlySet<string | undefined> = new Set()): string {
   const safe = themeId.replace(/[^A-Za-z0-9_-]/g, "-").replace(/^custom-/, "");
-  return ("custom-" + (safe || "theme")).slice(0, 128);
+  for (let copy = 1; ; copy += 1) {
+    const suffix = copy === 1 ? "" : "-" + copy;
+    const id = ("custom-" + (safe || "theme")).slice(0, 128 - suffix.length) + suffix;
+    if (!unusable.has(id)) return id;
+  }
 }
 
 let mounted: { readonly element: HTMLElement; readonly root: Root; readonly shadow: ShadowRoot } | null = null;

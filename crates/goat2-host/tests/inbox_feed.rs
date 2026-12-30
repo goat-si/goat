@@ -2,6 +2,12 @@
 //! inbox once per change and publishes it to every subscribe_inbox; card churn outside the inbox
 //! fields never recomputes it, and an unchanged list is never published.
 
+#[path = "support/send_input.rs"]
+mod send_input;
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
@@ -106,20 +112,13 @@ async fn start_bot(t: &T, key: &str, text: &str) -> ThreadId {
         .unwrap()
         .session_thread_id;
     t.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            thread_id: id.clone(),
-            text: text.into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input::send_input(
+            &id,
+            &format!("r-{key}"),
+            key,
+            text,
+            InputMode::Followup,
+        ))
         .await
         .unwrap();
     eventually("running", || t.fake.active_turn(&id).is_some()).await;
@@ -210,36 +209,9 @@ fn decision_args(summary: &str) -> goat2_host::api::RequestAskArgs {
 
 /// A user thread's creation, written straight to the store (no run, no engine).
 fn quiet_thread(title: &str) -> goat2_contracts::ThreadCreated {
-    goat2_contracts::ThreadCreated {
-        capability_ceiling: None,
-        kind: goat2_contracts::ThreadKind::User,
-        title: title.into(),
-        project_id: None,
-        bot_id: None,
-        parent: None,
-        engine: goat2_contracts::EngineConfig {
-            additional_workspace_roots: None,
-            interaction_mode: None,
-            provider_instance_id: "codex".into(),
-            model_selection: goat2_contracts::ModelSelection {
-                instance_id: "codex".into(),
-                model: "m".into(),
-                options: None,
-            },
-            runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
-            cwd: "/tmp".into(),
-        },
-        follow_up_mode: goat2_contracts::FollowUpMode::Steer,
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
-    }
+    let mut thread = thread_created::thread_created(title);
+    thread.engine.model_selection.model = "m".into();
+    thread
 }
 
 /// An open request of `kind` as the store records it.

@@ -229,7 +229,7 @@ public struct ThreadsTabView: View {
             onToggleTerminals: { viewModel.toggleTerminals() },
             onSelectProject: { viewModel.selectProject($0) },
             onReset: { viewModel.resetFilters() },
-            sort: viewModel.showsTerminalsRoster(terminalRouteAvailable: terminalRoute) ? nil : $viewModel.sort, byProject: Binding($viewModel.byProject)
+            sort: viewModel.showsTerminalsRoster(terminalRouteAvailable: terminalRoute) ? nil : $viewModel.sort, byProject: $viewModel.byProject
         )
     }
 
@@ -442,7 +442,7 @@ public struct ThreadsTabView: View {
                 onClearRead: {
                     Task { await viewModel.clearReadThreads(threads: resolvedThreads, client: workspace.client, refresh: refreshAll) }
                 },
-                sort: $viewModel.sort, byProject: Binding($viewModel.byProject)
+                sort: $viewModel.sort, byProject: $viewModel.byProject
             )
         case .threadsDivider:
             ThreadListSectionLabel(label: GoatL10n.string(.threadsTitle, locale: effectiveLocale))

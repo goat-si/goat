@@ -1,13 +1,14 @@
-//! Links a composer draft holds to threads and apps: `goat-thread://v1/<id>`, `goat-context://v1/app/<app id>` and the
-//! `app_<hex>` context ids of desktop chips. Reads them into records and writes them for a picked row.
+//! Links a composer draft holds: `goat-thread://v1/<id>`, `goat-context://v1/<kind>/<id>`, `capability:<name>`, the `app_<hex>`
+//! ids of desktop chips, and the `thread:` and `app:` references of a sent message. Reads them into records and writes them for a picked row.
 //!
 //! A link that could name the wrong thread or app is never resolved: it stays text.
 
 use goat2_client_markdown::{LinkTarget, classify_link};
-use goat2_contracts::context::MAX_CONTEXT_FIELD_CHARS;
+use goat2_contracts::context::{MAX_CONTEXT_FIELD_CHARS, MAX_CONTEXT_ID_CHARS};
 
 use super::context_serializer::{
-    ComposerContextRecordInput, ComposerContextRecordKind, valid_machine_id,
+    ComposerCapabilityKind, ComposerContextRecordInput, ComposerContextRecordKind, derived_input,
+    valid_machine_id,
 };
 use crate::indexes::{decode_remote_machine_thread_id, decode_uri_component, encode_uri_component};
 
@@ -29,10 +30,16 @@ pub(super) enum ComposerLinkTarget {
     Thread { written_id: String },
     /// `goat-context://v1/app/<app id>`, the id decoded.
     App { app_id: String },
+    /// `thread:<id>` or `thread:<machine>:<id>` in a sent message.
+    SentThread { thread: ThreadRef, is_bot: bool },
+    /// `app:<app id>:<window id>` in a sent message.
+    Window { app_id: String, window_id: String },
+    /// A context link this version cannot read.
+    Unreadable,
 }
 
 /// The thread a link or record names: its machine when that is another one, and its id there.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct ThreadRef {
     pub(super) node_id: Option<String>,
     pub(super) thread_id: String,
@@ -86,13 +93,8 @@ impl ThreadRef {
 pub(super) enum LinkResolution {
     /// The caller's record at this index.
     Record(usize),
-    /// No caller record: this thread, under this mention id.
-    Thread {
-        target: ThreadRef,
-        mention_id: String,
-    },
-    /// No caller record: this app, under this mention id.
-    App { app_id: String, mention_id: String },
+    /// No caller record: what the link itself says.
+    Derived(Box<ComposerContextRecordInput>),
     /// Names nothing certain. The link stays text.
     Text,
 }
@@ -115,10 +117,114 @@ fn is_app_id(id: &str) -> bool {
         && !id.chars().any(char::is_control)
 }
 
-/// The thread or app a link destination points at, for the ones that are not a plain context id.
-pub(super) fn parse_direct_link(href: &str) -> Option<ComposerLinkTarget> {
+const CONTEXT_LINK_SCHEMES: [&str; 2] = ["goat-context://", "t3-context://"];
+
+fn parse_context_href(href: &str) -> Option<ComposerLinkTarget> {
+    let rest = CONTEXT_LINK_SCHEMES
+        .iter()
+        .find_map(|scheme| href.strip_prefix(scheme))?
+        .strip_prefix("v1/")?;
+    let (kind, context_id) = rest.split_once('/')?;
+    let valid_kind = kind.len() <= 40
+        && kind.starts_with(|c: char| c.is_ascii_lowercase())
+        && kind
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let valid_id = (1..=MAX_CONTEXT_ID_CHARS).contains(&context_id.len())
+        && context_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    (valid_kind && valid_id).then(|| ComposerLinkTarget::Context {
+        kind: kind.to_owned(),
+        context_id: context_id.to_owned(),
+    })
+}
+
+/// A link label as the title it was written from.
+fn unescape_link_label(label: &str) -> String {
+    let label = label.replace("&#91;", "[").replace("&#93;", "]");
+    let mut out = String::with_capacity(label.len());
+    let mut chars = label.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escaped = chars.next_if(|next| c == '\\' && "\\[]*_~&".contains(*next));
+        out.push(escaped.unwrap_or(c));
+    }
+    out
+}
+
+/// The target of a link and the name its label gives it.
+pub(super) fn parse_context_link(label: &str, href: &str) -> Option<(ComposerLinkTarget, String)> {
+    let target = parse_context_href(href)
+        .or_else(|| parse_direct_link(label, href))
+        .or_else(|| {
+            let is_context = CONTEXT_LINK_SCHEMES.iter().any(|s| href.starts_with(s));
+            is_context.then_some(ComposerLinkTarget::Unreadable)
+        })?;
+    let name = match &target {
+        ComposerLinkTarget::SentThread { .. } => sent_thread_title(label)?,
+        ComposerLinkTarget::App { .. } | ComposerLinkTarget::Window { .. } => {
+            label.strip_prefix('@').unwrap_or(label)
+        }
+        _ => label,
+    };
+    Some((target, unescape_link_label(name)))
+}
+
+fn sent_thread_title(label: &str) -> Option<&str> {
+    ["Thread:", "Bot:"]
+        .iter()
+        .find_map(|noun| label.strip_prefix(noun))
+        .map(str::trim_start)
+}
+
+/// One part of a `thread:` or `app:` reference. The writer percent-encodes it, so `app:https://…` is no reference.
+fn decode_sent_part(part: &str) -> Option<String> {
+    let is_encoded = !part.contains(|c: char| c.is_whitespace() || "/?#\\".contains(c));
+    decode_uri_component(part).filter(|id| is_encoded && is_app_id(id))
+}
+
+fn parse_sent_reference(label: &str, href: &str) -> Option<ComposerLinkTarget> {
+    if let Some(rest) = href.strip_prefix("thread:") {
+        sent_thread_title(label)?;
+        let thread = match rest.split_once(':') {
+            Some((node, id)) => ThreadRef {
+                node_id: Some(decode_sent_part(node)?),
+                thread_id: decode_sent_part(id)?,
+            },
+            None => ThreadRef::parse(&decode_sent_part(rest)?),
+        };
+        let id = thread.thread_id.as_str();
+        let is_safe = !id.contains(['/', '?', '#', '\\']) && !matches!(id, "." | "..");
+        let is_bot = label.starts_with("Bot:");
+        return is_safe.then_some(ComposerLinkTarget::SentThread { thread, is_bot });
+    }
+    let rest = href
+        .strip_prefix("app:")
+        .filter(|_| label.starts_with('@'))?;
+    Some(match rest.split_once(':') {
+        Some((app, window)) => ComposerLinkTarget::Window {
+            app_id: decode_sent_part(app)?,
+            window_id: decode_sent_part(window)?,
+        },
+        None => ComposerLinkTarget::App {
+            app_id: decode_sent_part(rest)?,
+        },
+    })
+}
+
+/// What a link destination points at, for the ones that are not a plain context id.
+fn parse_direct_link(label: &str, href: &str) -> Option<ComposerLinkTarget> {
     if let Some(written_id) = thread_link_id(href) {
         return Some(ComposerLinkTarget::Thread { written_id });
+    }
+    if let Some(name) = href.strip_prefix("capability:") {
+        let context_id = format!("capability_{name}");
+        ComposerCapabilityKind::from_context_id(&context_id)?;
+        let kind = "capability".to_owned();
+        return Some(ComposerLinkTarget::Context { kind, context_id });
+    }
+    if let Some(target) = parse_sent_reference(label, href) {
+        return Some(target);
     }
     let encoded = href
         .strip_prefix(APP_LINK_PREFIX)
@@ -131,8 +237,17 @@ pub(super) fn parse_direct_link(href: &str) -> Option<ComposerLinkTarget> {
     is_app_id(&app_id).then_some(ComposerLinkTarget::App { app_id })
 }
 
+/// The `app_<hex>` context id of an app, or `None` for one too long to fit (`contextIdForAppId`).
+pub fn app_context_id(app_id: &str) -> Option<String> {
+    let id = app_id.trim();
+    (is_app_id(id) && id.len() <= APP_CONTEXT_ID_MAX_BYTES).then(|| {
+        let hex: String = id.bytes().map(|byte| format!("{byte:02x}")).collect();
+        format!("{APP_CONTEXT_PREFIX}{hex}")
+    })
+}
+
 /// The app id an `app_<hex>` context id carries (`appIdForContextId`).
-fn app_id_of_context_id(context_id: &str) -> Option<String> {
+pub fn app_id_of_context_id(context_id: &str) -> Option<String> {
     let hex = context_id.strip_prefix(APP_CONTEXT_PREFIX)?.as_bytes();
     if hex.is_empty() || hex.len() % 2 != 0 || hex.len() > APP_CONTEXT_ID_MAX_BYTES * 2 {
         return None;
@@ -217,6 +332,7 @@ fn find_thread_record(
 fn resolve_thread(
     records: &[ComposerContextRecordInput],
     written_id: &str,
+    label: &str,
     target_environment_id: Option<&str>,
 ) -> LinkResolution {
     let written = ThreadRef::parse(written_id).seen_from(target_environment_id);
@@ -242,38 +358,110 @@ fn resolve_thread(
         Some(decoded) if hides_scope => decoded,
         _ => written,
     };
-    if !target.has_usable_machine() {
+    derived_thread(target, label)
+}
+
+fn derived(record: ComposerContextRecordInput, label: &str) -> LinkResolution {
+    LinkResolution::Derived(Box::new(ComposerContextRecordInput {
+        label: Some(label.to_owned()),
+        ..record
+    }))
+}
+
+fn derived_thread(thread: ThreadRef, label: &str) -> LinkResolution {
+    if !thread.has_usable_machine() {
         return LinkResolution::Text;
     }
-    let mention_id = format!("thread_{}", target.thread_id);
-    LinkResolution::Thread { target, mention_id }
+    let mention_id = format!("thread_{}", thread.thread_id);
+    let record = derived_input(
+        ComposerContextRecordKind::Thread,
+        thread.thread_id,
+        mention_id,
+    );
+    derived(
+        ComposerContextRecordInput {
+            machine_node_id: thread.node_id,
+            ..record
+        },
+        label,
+    )
 }
 
 fn resolve_app(
     records: &[ComposerContextRecordInput],
-    app_id: String,
+    app_id: &str,
     mention_id: String,
+    label: &str,
 ) -> LinkResolution {
-    match find_app_record(records, &app_id) {
-        Some(idx) => LinkResolution::Record(idx),
-        None => LinkResolution::App { app_id, mention_id },
+    if let Some(idx) = find_app_record(records, app_id) {
+        return LinkResolution::Record(idx);
     }
+    let record = derived_input(
+        ComposerContextRecordKind::App,
+        app_id.to_owned(),
+        mention_id,
+    );
+    derived(record, label.strip_prefix('@').unwrap_or(label))
+}
+
+fn resolve_window(
+    records: &[ComposerContextRecordInput],
+    app_id: &str,
+    window_id: &str,
+    label: &str,
+) -> LinkResolution {
+    let known = records.iter().position(|r| {
+        r.kind == ComposerContextRecordKind::Window
+            && r.primary_id.trim() == window_id
+            && r.secondary_id.as_deref().map(str::trim) == Some(app_id)
+    });
+    if let Some(idx) = known {
+        return LinkResolution::Record(idx);
+    }
+    let (app_name, title) = label.split_once(" · ").unwrap_or((label, ""));
+    let mention_id = format!("window_{app_id}:{window_id}");
+    let record = derived_input(
+        ComposerContextRecordKind::Window,
+        window_id.to_owned(),
+        mention_id,
+    );
+    derived(
+        ComposerContextRecordInput {
+            secondary_id: Some(app_id.to_owned()),
+            secondary_label: Some(app_name.to_owned()),
+            ..record
+        },
+        title,
+    )
 }
 
 /// Finds the record a link stands for: the caller's own by context id, then by the thread or app it names, then one
 /// read from the link itself.
 pub(super) fn resolve_link(
     target: &ComposerLinkTarget,
+    label: &str,
     records: &[ComposerContextRecordInput],
     target_environment_id: Option<&str>,
 ) -> LinkResolution {
     match target {
         ComposerLinkTarget::Thread { written_id } => {
-            resolve_thread(records, written_id, target_environment_id)
+            resolve_thread(records, written_id, label, target_environment_id)
+        }
+        ComposerLinkTarget::SentThread { thread, .. } => {
+            let thread = thread.clone().seen_from(target_environment_id);
+            match find_thread_record(records, &thread, target_environment_id) {
+                Ok(Some(idx)) => LinkResolution::Record(idx),
+                Ok(None) => derived_thread(thread, label),
+                Err(()) => LinkResolution::Text,
+            }
         }
         ComposerLinkTarget::App { app_id } => {
-            resolve_app(records, app_id.clone(), format!("app_{app_id}"))
+            resolve_app(records, app_id, format!("app_{app_id}"), label)
         }
+        ComposerLinkTarget::Window { app_id, window_id } => {
+            resolve_window(records, app_id, window_id, label)
+        }
+        ComposerLinkTarget::Unreadable => LinkResolution::Text,
         ComposerLinkTarget::Context { kind, context_id } => {
             if let Some(idx) = records.iter().position(|r| r.mention_id == *context_id) {
                 return LinkResolution::Record(idx);
@@ -281,21 +469,18 @@ pub(super) fn resolve_link(
             match kind.as_str() {
                 "app" | "capability" => {
                     if let Some(app_id) = app_id_of_context_id(context_id) {
-                        return resolve_app(records, app_id, context_id.clone());
+                        return resolve_app(records, &app_id, context_id.clone(), label);
                     }
                     // An app without a dot in its id ("firefox"). `app_…` is a context id whose record is gone.
                     if kind == "app" && !context_id.starts_with(APP_CONTEXT_PREFIX) {
-                        return resolve_app(
-                            records,
-                            context_id.clone(),
-                            format!("app_{context_id}"),
-                        );
+                        let mention_id = format!("app_{context_id}");
+                        return resolve_app(records, context_id, mention_id, label);
                     }
                     LinkResolution::Text
                 }
                 "thread" => match context_id.strip_prefix("thread_") {
                     Some(id) if is_minted_thread_id(id) => {
-                        resolve_thread(records, id, target_environment_id)
+                        resolve_thread(records, id, label, target_environment_id)
                     }
                     _ => LinkResolution::Text,
                 },

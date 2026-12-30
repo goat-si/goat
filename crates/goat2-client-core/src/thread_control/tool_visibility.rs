@@ -8,8 +8,7 @@ use serde_json::{Map, Value};
 use super::resend_fold_types::json_str_trimmed;
 use super::tool_failure::item_indicates_failure;
 use super::{
-    MAX_FOLD_EVENTS_PER_BATCH, MAX_THREAD_CONTROL_FOLD_JSON_BYTES, ThreadControlError,
-    check_json_size,
+    MAX_FOLD_EVENTS_PER_BATCH, MAX_THREAD_CONTROL_FOLD_JSON_BYTES, ThreadControlError, parse_json,
 };
 
 /// The person's choice. A value a newer client saved reads as Show all.
@@ -216,21 +215,14 @@ fn read_item(item: &Map<String, Value>) -> ToolVisibilityItem {
     }
 }
 
-fn parse<T: serde::de::DeserializeOwned>(raw: &str, field: &str) -> Result<T, ThreadControlError> {
-    check_json_size(raw, MAX_THREAD_CONTROL_FOLD_JSON_BYTES)?;
-    serde_json::from_str(raw).map_err(|err| ThreadControlError::InvalidJson {
-        field: field.to_owned(),
-        reason: err.to_string(),
-    })
-}
-
 /// [tool_visibility] for a turn item as the host sent it. A question counts as answered when the
 /// item carries questionAnswer.
 pub fn tool_visibility_json(
     item_json: &str,
     visibility: ToolCallVisibility,
 ) -> Result<ToolVisibilityDecision, ThreadControlError> {
-    let item: Map<String, Value> = parse(item_json, "item_json")?;
+    let item: Map<String, Value> =
+        parse_json(item_json, "item_json", MAX_THREAD_CONTROL_FOLD_JSON_BYTES)?;
     Ok(tool_visibility(&read_item(&item), visibility))
 }
 
@@ -240,7 +232,8 @@ pub fn tool_visibilities_json(
     items_json: &str,
     visibility: ToolCallVisibility,
 ) -> Result<Vec<ToolVisibilityDecision>, ThreadControlError> {
-    let items: Vec<Value> = parse(items_json, "items_json")?;
+    let items: Vec<Value> =
+        parse_json(items_json, "items_json", MAX_THREAD_CONTROL_FOLD_JSON_BYTES)?;
     if items.len() > MAX_FOLD_EVENTS_PER_BATCH {
         return Err(ThreadControlError::LimitExceeded {
             field: "items_json".to_owned(),

@@ -40,7 +40,7 @@ import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsCrashStat
 import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsViewModel
 import si.goat.mobile.features.settings.diagnostics.SettingsStartupCrashLogStatus
 import si.goat.mobile.features.threads.LiveThreadCardParser
-import si.goat.mobile.features.threads.list.ThreadsBotVisibility
+import si.goat.mobile.features.threads.list.threadsHiddenUnderBots
 import java.io.File
 import java.nio.file.Files
 import java.util.Locale
@@ -327,11 +327,7 @@ class Beta17SilentWireCardsDiagTest {
         )
         assertTrue("Canonical kind == \"bot\" must set isBotSession = true", botMeta.isBotSession)
 
-        val hidden = ThreadsBotVisibility.computeHiddenBotThreadIds(
-            threads = listOf(botSummary),
-            metaMap = mapOf(botSummary.id to botMeta),
-            knownBotSessions = emptySet(),
-        )
+        val hidden = threadsHiddenUnderBots(listOf(botSummary), mapOf(botSummary.id to botMeta), bots = emptyList())
         assertTrue("Canonical kind == \"bot\" thread must be hidden from regular thread list", botSummary.id in hidden)
 
         // Canonical kind == "user" must NOT be treated as a bot session even if stray botSession=true appears.

@@ -22,12 +22,14 @@ private const val OPERATE_SCOPE = "orchestration:operate"
  * - [runsCloudAgents]: the host starts cloud agents with its own accounts, as the shared core reads `host_status`.
  * - [markReadMany]: `host_status.markReadMany`. One command marks many threads of one machine read.
  * - [remoteDeleteArchive]: `host_status.remoteDeleteArchive`. The host forwards archive and delete there too.
+ * - [remoteSideChatFork]: `host_status.remoteSideChatFork`. The host forwards a fork there. One without it refuses the request.
  */
 internal data class ThreadHostAccess(
     val canOperate: Boolean? = null,
     val softDeleteReceipts: Boolean? = null,
     val remoteThreadCommands: Boolean? = null,
     val remoteDeleteArchive: Boolean = false,
+    val remoteSideChatFork: Boolean = false,
     val runsCloudAgents: Boolean = false,
     val markReadMany: Boolean = false,
     /** `phone_hello.hello.capabilities`: the host moves threads between projects for a phone, here and on computers behind it. */
@@ -94,6 +96,7 @@ internal object ThreadHostAccessStore {
                     softDeleteReceipts = frame.opt("softDeleteReceipts") as? Boolean,
                     remoteThreadCommands = frame.opt("remoteThreadCommands") == true,
                     remoteDeleteArchive = frame.opt("remoteDeleteArchive") == true,
+                    remoteSideChatFork = frame.opt("remoteSideChatFork") == true,
                     markReadMany = frame.opt("markReadMany") == true,
                     runsCloudAgents = CloudAgentsRules.core.isAvailable(frame.toString()),
                 )

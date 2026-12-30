@@ -1,4 +1,5 @@
 import Foundation
+import XCTest
 @testable import GoatMobileiOSCore
 
 /// Deterministic GoatBotFullServicing double: calls can be held at named gates and released by the test, every call is
@@ -45,10 +46,16 @@ actor ScriptedGoatBotService: GoatBotFullServicing {
     func setError(_ name: String, _ error: (any Error)?) { errors[name] = error }
     func count(_ name: String) -> Int { calls[name, default: 0] }
 
-    /// Returns once `name` has been called at least `times` times.
-    func arrived(_ name: String, times: Int = 1) async {
+    /// Returns once `name` has been called at least `times` times. A call that never comes fails the test and does not hang the run.
+    func arrived(_ name: String, times: Int = 1, file: StaticString = #filePath, line: UInt = #line) async {
         if calls[name, default: 0] >= times { return }
+        let giveUp = Task {
+            try await Task.sleep(for: .seconds(10)) // discipline-allow: test-fixed-sleep ends a wait that nobody answers
+            arrivalWaiters.removeValue(forKey: name)?.forEach { $0.1.resume() }
+        }
         await withCheckedContinuation { arrivalWaiters[name, default: []].append((times, $0)) }
+        giveUp.cancel()
+        XCTAssertGreaterThanOrEqual(calls[name, default: 0], times, "calls of \(name)", file: file, line: line)
     }
 
     func yield(_ event: GoatBotStreamEvent, chatID: String) { continuations[chatID]?.yield(event) }

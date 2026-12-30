@@ -405,8 +405,6 @@ impl DeviceService {
         project_id: Option<&str>,
         token: &str,
     ) -> Result<PathBuf, DeviceError> {
-        use tokio::io::AsyncWriteExt;
-
         let dir = physical_ios_agent_configs_dir(&self.data_dir);
         tokio::fs::create_dir_all(&dir).await.map_err(|err| {
             DeviceError::operation_failed(
@@ -432,13 +430,8 @@ impl DeviceService {
                     )
                 })?;
         }
-        let session = agent_device_session(thread_id, host, udid);
         let scope = project_id.unwrap_or("default");
         let path = physical_ios_agent_config_path(&self.data_dir, thread_id, host, udid);
-        let tmp = dir.join(format!(
-            "physical-ios-{session}.{}.tmp",
-            uuid::Uuid::new_v4().simple()
-        ));
         let base_url = self.local_host_base_url();
         let mut config_obj = serde_json::json!({
             "udid": udid,
@@ -454,75 +447,27 @@ impl DeviceService {
         {
             map.insert("baseUrl".to_owned(), serde_json::Value::String(base_url));
         }
-        let payload = serde_json::to_vec_pretty(&config_obj).map_err(|err| {
+        let write_path = path.clone();
+        tokio::task::spawn_blocking(move || {
+            goat2_host_kit::durable_fs::write_json_atomic_private(&write_path, &config_obj, true)
+        })
+        .await
+        .map_err(|err| {
             DeviceError::operation_failed(
-                "agent_target",
-                "config_failed",
-                format!("Could not encode physical iOS agent config: {err}"),
-                false,
-            )
-        })?;
-        let mut opts = tokio::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(&tmp).await.map_err(|err| {
-            DeviceError::operation_failed(
-                "agent_target",
-                "config_failed",
-                format!("Could not create physical iOS agent config: {err}"),
-                true,
-            )
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Err(err) = file
-                .set_permissions(std::fs::Permissions::from_mode(0o600))
-                .await
-            {
-                drop(file);
-                let _ = tokio::fs::remove_file(&tmp).await;
-                return Err(DeviceError::operation_failed(
-                    "agent_target",
-                    "config_failed",
-                    format!("Could not set permissions on physical iOS agent config: {err}"),
-                    true,
-                ));
-            }
-        }
-        if let Err(err) = file.write_all(&payload).await {
-            drop(file);
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(DeviceError::operation_failed(
-                "agent_target",
-                "config_failed",
-                format!("Could not write physical iOS agent config: {err}"),
-                true,
-            ));
-        }
-        if let Err(err) = file.sync_all().await {
-            drop(file);
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(DeviceError::operation_failed(
-                "agent_target",
-                "config_failed",
-                format!("Could not sync physical iOS agent config: {err}"),
-                true,
-            ));
-        }
-        drop(file);
-        if let Err(err) = tokio::fs::rename(&tmp, &path).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(DeviceError::operation_failed(
                 "agent_target",
                 "config_failed",
                 format!("Could not persist physical iOS agent config: {err}"),
                 true,
-            ));
-        }
+            )
+        })?
+        .map_err(|err| {
+            DeviceError::operation_failed(
+                "agent_target",
+                "config_failed",
+                format!("Could not persist physical iOS agent config: {err}"),
+                true,
+            )
+        })?;
         Ok(path)
     }
 

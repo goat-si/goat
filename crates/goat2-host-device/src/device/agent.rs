@@ -6,19 +6,12 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::{DeviceError, DevicePlatform, DeviceSession, DeviceSummary};
 
 fn sha256_prefix_24(input: &str) -> String {
-    let digest = Sha256::digest(input.as_bytes());
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex[..24].to_owned()
+    goat2_host_kit::primitives::sha256_hex(input.as_bytes())[..24].to_owned()
 }
 
 /// Deterministic session id: `goat2-<sha256(threadId + "\0" + hostId + "\0" + deviceId)[..24]>`.

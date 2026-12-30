@@ -3,6 +3,7 @@
 //! Split out of `extra_dispatch.rs` (PART_HOT W3 slice 5); items keep their `extra_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 #[derive(Clone, Copy)]
 pub(super) enum PrDetailMode {
@@ -138,11 +139,9 @@ pub(super) async fn resolve_pr_target(
         None => match crate::worktree::wiring::resolve_thread_cwd(card).await {
             Ok(path) => PathBuf::from(path),
             Err(err) => {
-                return Err(Box::new(SurfaceResult::err(
-                    ErrorCode::Unavailable,
+                return Err(Box::new(refusal::unavailable(
                     "worktree_missing",
                     err.to_string(),
-                    false,
                 )));
             }
         },
@@ -186,11 +185,9 @@ pub(super) async fn resolve_pr_target(
             number: summary.number,
         }
     } else {
-        return Err(Box::new(SurfaceResult::err(
-            ErrorCode::NotFound,
+        return Err(Box::new(refusal::not_found(
             "pull_request_not_found",
             "No pull request is linked to this thread; pass url or repository and number.",
-            false,
         )));
     };
 
@@ -383,19 +380,15 @@ pub(super) fn pr_action_error(err: ForgeHostError) -> SurfaceResult {
         );
     }
     if ForgeHost::is_pull_request_head_changed(&err) {
-        return SurfaceResult::err(
-            ErrorCode::Conflict,
+        return refusal::conflict(
             "head_changed",
             "The pull request head moved since the headSha you passed; nothing was written. Read it again and decide on the new head.",
-            false,
         );
     }
     if ForgeHost::is_pull_request_write_not_permitted(&err) {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return refusal::denied(
             "not_allowed",
             "This forge or the signed-in account may not do this to the pull request; nothing was written.",
-            false,
         );
     }
     forge_error_to_surface(err)
@@ -434,11 +427,9 @@ pub(super) async fn handle_pr_action(host: &Host, caller: &Caller, args: Value) 
         match explicit_pr_target(&input) {
             Ok(named) if named == pr_ref => {}
             Ok(_) | Err(_) => {
-                return SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
+                return refusal::precondition(
                     "precondition_failed",
                     "The pull request to change could not be pinned to the one named in the call; nothing was written.",
-                    false,
                 );
             }
         }

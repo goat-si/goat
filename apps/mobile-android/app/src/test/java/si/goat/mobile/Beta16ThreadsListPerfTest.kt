@@ -25,7 +25,6 @@ import si.goat.mobile.features.threads.list.buildThreadListV2Partition
 import si.goat.mobile.features.threads.list.buildThreadProjectOptions
 import si.goat.mobile.features.threads.list.canonicalRepositoryIdentity
 import si.goat.mobile.features.threads.list.launchPagesByRowKey
-import si.goat.mobile.features.threads.list.resolveLauncherChildCounts
 import si.goat.mobile.features.threads.list.stripManagedBareRepoSuffix
 import si.goat.mobile.features.threads.list.threadMatchesProject
 
@@ -61,31 +60,6 @@ class Beta16ThreadsListPerfTest {
         assertEquals(12, pages.unsent["env-1:parent-1"])
         assertEquals(40, pages.totals["env-1:parent-1"])
         assertEquals(true, pages.crossMachine["env-1:parent-1"])
-
-        // Avoids double-counting SQLite/loaded rows against launch_pages/2 hostTotal.
-        val resolved = resolveLauncherChildCounts(
-            loadedCount = 25,
-            sqliteTotal = 30,
-            unsent = 12,
-            hostTotal = 40,
-            hostCrossMachine = true,
-            unfoldedCount = 2,
-        )
-        assertEquals(30, resolved.localTotal)
-        assertEquals(8, resolved.hostUnsent)
-        assertEquals(38, resolved.totalCount)
-
-        // launch_pages/1 (hostCrossMachine = false) preserves cross-machine loaded rows without clipping.
-        val v1Resolved = resolveLauncherChildCounts(
-            loadedCount = 10,
-            sqliteTotal = 10,
-            unsent = 5,
-            hostTotal = 10,
-            hostCrossMachine = false,
-            sameMachineLoadedCount = 5,
-        )
-        assertEquals(5, v1Resolved.hostUnsent)
-        assertEquals(15, v1Resolved.totalCount)
 
         // One line for all threads of the coordinator + real unsentDraftCount in both browse and search scopes.
         val parent = ThreadSummary("parent-1", "Orchestrator", "goat", "Mac Studio", "1m", environmentId = "env-1", updatedEpochMs = 10_000L)

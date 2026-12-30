@@ -58,24 +58,4 @@ protocol FillPlannerHandleProtocol: AnyObject, Sendable {
     func status() -> FfiFillStatus
     func groupStates() -> [FfiFillGroupState]
 }
-
-enum FfiThreadOrder: Sendable, Equatable, Hashable { case lastActivity, created }
-struct FfiOrderedThread: Sendable, Equatable, Hashable { var id: String, createdMs, updatedMs: Int64? }
-
-/// ThreadOrderVectorTests replays the cases that the core and the web share.
-func orderThreads(threads: [FfiOrderedThread], order: FfiThreadOrder) -> [UInt32] {
-    func time(_ thread: FfiOrderedThread) -> Int64? { order == .created ? thread.createdMs ?? thread.updatedMs : thread.updatedMs }
-    return threads.indices.sorted { left, right in
-        let (a, b) = (threads[left], threads[right])
-        switch (time(a), time(b)) {
-        case (nil, nil): return left < right
-        case (nil, _): return false
-        case (_, nil): return true
-        case (let x?, let y?):
-            if x != y { return x > y }
-            if a.updatedMs != b.updatedMs { return (a.updatedMs ?? .min) > (b.updatedMs ?? .min) }
-            return a.id == b.id ? left < right : a.id < b.id
-        }
-    }.map(UInt32.init)
-}
 #endif

@@ -1,6 +1,12 @@
 //! Host thread actions end to end on the fake engine: settle / unsettle, snooze and its wake,
 //! the auto-settle sweep, and all of it across a host restart.
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
@@ -18,9 +24,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    BlobRef, CardCursor, ClientFrame, Epoch, Fold, InputMode, LogEvent, LogLine, ModelSelection,
-    RequestKind, SettledOverride, ThreadCard, ThreadChanged, ThreadCreated, ThreadCursor,
-    ThreadDeleteReceipt, ThreadId, ThreadKind, ThreadStatus, ThreadWorkspace,
+    BlobRef, CardCursor, ClientFrame, Epoch, Fold, InputMode, LogEvent, LogLine, RequestKind,
+    SettledOverride, ThreadCard, ThreadChanged, ThreadCreated, ThreadCursor, ThreadDeleteReceipt,
+    ThreadId, ThreadKind, ThreadStatus, ThreadWorkspace,
 };
 use goat2_host::api::{CommandReply, WsHost};
 use goat2_host::core::{Host, HostOptions};
@@ -841,16 +847,13 @@ async fn open(path: &std::path::Path, generation: u64, auto_settle_after: Option
     t
 }
 
-type Body<R> =
-    Box<dyn FnOnce(T) -> std::pin::Pin<Box<dyn std::future::Future<Output = R> + Send>> + Send>;
-
 /// One host generation on its own runtime: dropping the runtime drops the host and releases
 /// the data folder lock, as a quit does.
-fn generation<R: Send + 'static>(
+fn generation<R: Send + 'static, F: Future<Output = R>>(
     path: &std::path::Path,
     n: u64,
     auto_settle_after: Option<Duration>,
-    body: Body<R>,
+    body: impl FnOnce(T) -> F + Send + 'static,
 ) -> R {
     let path = path.to_path_buf();
     std::thread::spawn(move || {
@@ -890,35 +893,13 @@ async fn launch(
     text: Option<&str>,
     parent: Option<&ThreadId>,
 ) -> ThreadId {
-    host.command(ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        req_id: req.into(),
-        client_request_id: key.into(),
-        kind: if parent.is_some() {
-            ThreadKind::Worker
-        } else {
-            ThreadKind::User
-        },
-        title: Some(title.into()),
-        bot_id: None,
-        parent: parent.cloned(),
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "test-model".into(),
-            options: None,
+    host.command(start_thread::start_thread(
+        key,
+        serde_json::json!({
+            "reqId": req, "title": title, "text": text, "parent": parent,
+            "kind": if parent.is_some() {ThreadKind::Worker} else {ThreadKind::User}
         }),
-        runtime_mode: None,
-        cwd: Some("/tmp".into()),
-        text: text.map(str::to_owned),
-        mode: None,
-        side_chat_of: None,
-        workspace_strategy: None,
-        project_id: None,
-    })
+    ))
     .await
     .unwrap()
     .thread_id
@@ -1154,23 +1135,9 @@ async fn writes_landing_between_a_decision_and_its_commit() {
     let store = t.host.store();
     store.delete(&id).unwrap();
     let created = ThreadCreated {
-        capability_ceiling: None,
-        kind: ThreadKind::User,
-        title: "remade".into(),
-        project_id: None,
-        bot_id: None,
-        parent: None,
         engine: old.engine.clone(),
         follow_up_mode: old.follow_up_mode.clone(),
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..thread_created::thread_created("remade")
     };
     let remade = store.create(&id, created).unwrap().card;
     assert_eq!(remade.applied_seq, old.applied_seq);
@@ -1202,69 +1169,56 @@ fn snooze_settle_and_auto_settle_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     // Generation 1: automatic settlement off; leave a snoozed thread, a settled one and a quiet one.
-    let (snoozed, settled, quiet, wake) = generation(
-        &path,
-        1,
-        None,
-        Box::new(|t: T| {
-            Box::pin(async move {
-                let snoozed = start_thread(&t, "g1-snoozed", None).await;
-                let settled = start_thread(&t, "g1-settled", None).await;
-                let quiet = start_thread(&t, "g1-quiet", None).await;
-                let wake = now_ms() + 60 * 60 * 1_000;
-                t.host
-                    .organize(
-                        &snoozed,
-                        OrganizeOp::Snooze {
-                            snoozed_until: format_ms(wake),
-                        },
-                    )
-                    .await
-                    .unwrap();
-                t.host.organize(&settled, settle()).await.unwrap();
-                let updated = parse_ms(&card(&t, &quiet).updated_at).unwrap();
-                eventually("quiet thread becomes eligible", || now_ms() > updated).await;
-                (snoozed, settled, quiet, wake)
-            })
-        }),
-    );
+    let (snoozed, settled, quiet, wake) = generation(&path, 1, None, |t| async move {
+        let snoozed = start_thread(&t, "g1-snoozed", None).await;
+        let settled = start_thread(&t, "g1-settled", None).await;
+        let quiet = start_thread(&t, "g1-quiet", None).await;
+        let wake = now_ms() + 60 * 60 * 1_000;
+        t.host
+            .organize(
+                &snoozed,
+                OrganizeOp::Snooze {
+                    snoozed_until: format_ms(wake),
+                },
+            )
+            .await
+            .unwrap();
+        t.host.organize(&settled, settle()).await.unwrap();
+        let updated = parse_ms(&card(&t, &quiet).updated_at).unwrap();
+        eventually("quiet thread becomes eligible", || now_ms() > updated).await;
+        (snoozed, settled, quiet, wake)
+    });
     let ids = [snoozed.clone(), settled.clone(), quiet.clone()];
     // Generation 2: the startup sweep settles the quiet thread and leaves the snoozed one (a
     // snoozed thread is never a candidate) and the settled one as they were.
-    let (snoozed_card, settled_card, quiet_card, every_card, started, probe) = generation(
-        &path,
-        2,
-        Some(Duration::ZERO),
-        Box::new(move |t: T| {
-            Box::pin(async move {
-                let started = now_ms();
-                // Startup dedupe reads one bounded tail page of each changed thread and never a
-                // whole log. Attention may concurrently page unread history, which is a separate
-                // store operation.
-                assert_eq!(
-                    *t.full_log_reads.lock().unwrap(),
-                    std::collections::HashMap::new(),
-                );
-                assert_eq!(
-                    *t.cursor_page_reads.lock().unwrap(),
-                    std::collections::HashMap::from([(snoozed.clone(), 1), (settled.clone(), 1)]),
-                );
-                eventually("startup sweep", || {
-                    card(&t, &quiet).settled_override == Some(SettledOverride::Settled)
-                })
-                .await;
-                assert_eq!(t.host.sweep_auto_settle().await, 0);
-                let every_card: Vec<ThreadId> =
-                    t.host.store().cards().into_iter().map(|c| c.id).collect();
-                let cards = (card(&t, &snoozed), card(&t, &settled), card(&t, &quiet));
-                // Leave a quiet candidate for an isolated sweep on the reopened store.
-                let probe = start_thread(&t, "sweep-read-probe", None).await;
-                let updated = parse_ms(&card(&t, &probe).updated_at).unwrap();
-                eventually("probe becomes quiet", || now_ms() > updated).await;
-                (cards.0, cards.1, cards.2, every_card, started, probe)
+    let (snoozed_card, settled_card, quiet_card, every_card, started, probe) =
+        generation(&path, 2, Some(Duration::ZERO), move |t| async move {
+            let started = now_ms();
+            // Startup dedupe reads one bounded tail page of each changed thread and never a
+            // whole log. Attention may concurrently page unread history, which is a separate
+            // store operation.
+            assert_eq!(
+                *t.full_log_reads.lock().unwrap(),
+                std::collections::HashMap::new(),
+            );
+            assert_eq!(
+                *t.cursor_page_reads.lock().unwrap(),
+                std::collections::HashMap::from([(snoozed.clone(), 1), (settled.clone(), 1)]),
+            );
+            eventually("startup sweep", || {
+                card(&t, &quiet).settled_override == Some(SettledOverride::Settled)
             })
-        }),
-    );
+            .await;
+            assert_eq!(t.host.sweep_auto_settle().await, 0);
+            let every_card: Vec<ThreadId> =
+                t.host.store().cards().into_iter().map(|c| c.id).collect();
+            let cards = (card(&t, &snoozed), card(&t, &settled), card(&t, &quiet));
+            // Leave a quiet candidate for an isolated sweep on the reopened store.
+            let probe = start_thread(&t, "sweep-read-probe", None).await;
+            let updated = parse_ms(&card(&t, &probe).updated_at).unwrap();
+            eventually("probe becomes quiet", || now_ms() > updated).await;
+            (cards.0, cards.1, cards.2, every_card, started, probe)
+        });
     assert_eq!(snoozed_card.snoozed_until, Some(format_ms(wake)));
     assert!(effective_snoozed(&snoozed_card, now_ms()));
     assert_eq!(snoozed_card.settled_override, None);
@@ -2013,20 +1967,13 @@ async fn a_settle_and_an_automatic_settle_stop_the_idle_engine_session() {
 fn a_settle_finds_its_run_past_a_page_of_unknown_lines_and_a_failed_read_is_not_stale() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
-    let (id, run_id, head) = generation(
-        &path,
-        1,
-        None,
-        Box::new(|t: T| {
-            Box::pin(async move {
-                let id = start_thread(&t, "paged", Some("go")).await;
-                finish_turn(&t, &id, "done").await;
-                let run_id = active_run(&t, &id);
-                let head = t.host.store().last_seq(&id).unwrap();
-                (id, run_id, head)
-            })
-        }),
-    );
+    let (id, run_id, head) = generation(&path, 1, None, |t| async move {
+        let id = start_thread(&t, "paged", Some("go")).await;
+        finish_turn(&t, &id, "done").await;
+        let run_id = active_run(&t, &id);
+        let head = t.host.store().last_seq(&id).unwrap();
+        (id, run_id, head)
+    });
     // A newer build's event types after the run, more than one 512-line page of them: this
     // build skips them, so the newest page decodes to no lines at all.
     let mut raw = String::new();
@@ -2044,49 +1991,42 @@ fn a_settle_finds_its_run_past_a_page_of_unknown_lines_and_a_failed_read_is_not_
             .write_all(raw.as_bytes())
             .unwrap();
     }
-    let (stale, failed, settled) = generation(
-        &path,
-        2,
-        None,
-        Box::new(move |t: T| {
-            Box::pin(async move {
-                assert_eq!(t.host.store().last_seq(&id), Some(head + 600));
-                let stale = action(
-                    &t,
-                    &id,
-                    "settle_thread",
-                    "p-stale",
-                    serde_json::json!({"expectedLatestRunId": "run_other"}),
-                )
-                .await
-                .unwrap_err();
-                t.fail_run_lookup
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                let failed = action(
-                    &t,
-                    &id,
-                    "settle_thread",
-                    "p-failed",
-                    serde_json::json!({"expectedLatestRunId": run_id}),
-                )
-                .await
-                .unwrap_err();
-                assert_eq!(card(&t, &id).settled_override, None);
-                t.fail_run_lookup
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
-                action(
-                    &t,
-                    &id,
-                    "settle_thread",
-                    "p-settle",
-                    serde_json::json!({"expectedLatestRunId": run_id}),
-                )
-                .await
-                .unwrap();
-                (stale.reason, failed.reason, card(&t, &id).settled_override)
-            })
-        }),
-    );
+    let (stale, failed, settled) = generation(&path, 2, None, move |t| async move {
+        assert_eq!(t.host.store().last_seq(&id), Some(head + 600));
+        let stale = action(
+            &t,
+            &id,
+            "settle_thread",
+            "p-stale",
+            serde_json::json!({"expectedLatestRunId": "run_other"}),
+        )
+        .await
+        .unwrap_err();
+        t.fail_run_lookup
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let failed = action(
+            &t,
+            &id,
+            "settle_thread",
+            "p-failed",
+            serde_json::json!({"expectedLatestRunId": run_id}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(card(&t, &id).settled_override, None);
+        t.fail_run_lookup
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        action(
+            &t,
+            &id,
+            "settle_thread",
+            "p-settle",
+            serde_json::json!({"expectedLatestRunId": run_id}),
+        )
+        .await
+        .unwrap();
+        (stale.reason, failed.reason, card(&t, &id).settled_override)
+    });
     assert_eq!(stale, "stale_run");
     // A read that failed proves nothing about the run: internal, never stale_run.
     assert_eq!(failed, "internal");
@@ -2731,33 +2671,19 @@ async fn a_write_landing_before_the_wake_commits_wins() {
 fn a_snooze_that_runs_out_while_the_host_is_down_wakes_at_the_next_start() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
-    let (id, until) = generation(
-        &path,
-        1,
-        None,
-        Box::new(|t: T| {
-            Box::pin(async move {
-                let id = start_thread(&t, "restart-wake", None).await;
-                let until = snooze_for(&t, &id, 400).await;
-                (id, until)
-            })
-        }),
-    );
+    let (id, until) = generation(&path, 1, None, |t| async move {
+        let id = start_thread(&t, "restart-wake", None).await;
+        let until = snooze_for(&t, &id, 400).await;
+        (id, until)
+    });
     std::thread::sleep(Duration::from_millis(500));
-    let woke = generation(
-        &path,
-        2,
-        None,
-        Box::new(move |t: T| {
-            Box::pin(async move {
-                eventually("woken after the restart", || {
-                    card(&t, &id).snoozed_until.is_none()
-                })
-                .await;
-                card(&t, &id)
-            })
-        }),
-    );
+    let woke = generation(&path, 2, None, move |t| async move {
+        eventually("woken after the restart", || {
+            card(&t, &id).snoozed_until.is_none()
+        })
+        .await;
+        card(&t, &id)
+    });
     assert_eq!(woke.last_snooze_wake_at.as_deref(), Some(until.as_str()));
 }
 

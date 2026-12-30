@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Localized copy & dispatching-bot resolution for RN's collapsible `> Bots · N running` row
+/// Localized copy for RN's collapsible `> Bots · N running` row
 /// (`apps/mobile/src/features/threads/ThreadListBotsFold.tsx` & `threadListBotsFoldRows.ts`).
 public enum ThreadListBotsFold {
     public static func headerTitle(count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
@@ -16,71 +16,13 @@ public enum ThreadListBotsFold {
             ? GoatL10n.sourceText("Collapses the coding threads bots are running.", locale: locale)
             : GoatL10n.sourceText("Expands the coding threads bots are running.", locale: locale)
     }
+}
 
-    /// Every thread by ID and by machine and raw ID. Built once for all the rows of an open fold.
-    struct ThreadIndex {
-        fileprivate var byID: [String: ThreadSummary] = [:]
-        fileprivate var byMachineRaw: [String: ThreadSummary] = [:]
-
-        init(_ threads: [ThreadSummary]) {
-            byID.reserveCapacity(threads.count)
-            byMachineRaw.reserveCapacity(threads.count)
-            for item in threads {
-                byID[item.id] = item
-                byMachineRaw["\(item.machineID)\u{0000}\(ThreadGoatBotVisibility.rawThreadID(item.id))"] = item
-            }
-        }
-    }
-
-    /// Resolves the dispatching bot for a folded bot coding thread by walking its launch / parent
-    /// lineage against `allThreads` and matching `bots` (`threadListBotsFoldRows.ts:69-99`).
-    public static func dispatchingBot(
-        for thread: ThreadSummary,
-        allThreads: [ThreadSummary],
-        bots: [BotRosterItem]
-    ) -> BotRosterItem? {
-        bots.isEmpty ? nil : dispatchingBot(for: thread, index: ThreadIndex(allThreads), bots: bots)
-    }
-
-    static func dispatchingBot(for thread: ThreadSummary, index: ThreadIndex, bots: [BotRosterItem]) -> BotRosterItem? {
-        guard !bots.isEmpty else { return nil }
-
-        var seen = Set<String>()
-        var queue: [(machineID: String, threadID: String)] = [(thread.machineID, thread.id)]
-        var cursor = 0
-        while cursor < queue.count && cursor < 32 {
-            let (machineID, candidateID) = queue[cursor]
-            cursor += 1
-            let raw = ThreadGoatBotVisibility.rawThreadID(candidateID)
-            let visitKey = "\(machineID)\u{0000}\(raw)"
-            guard seen.insert(visitKey).inserted else { continue }
-
-            if let matched = bots.first(where: { bot in
-                guard let session = bot.activeThreadID, !session.isEmpty else { return false }
-                let sessionRaw = ThreadGoatBotVisibility.rawThreadID(session)
-                return (bot.machineID == machineID || bot.machineID.isEmpty)
-                    && (session == candidateID || sessionRaw == raw)
-            }) {
-                return matched
-            }
-
-            let current = index.byID[candidateID] ?? index.byMachineRaw[visitKey] ?? (cursor == 1 ? thread : nil)
-            guard let current else { continue }
-            if let origin = current.launchOrigin, !origin.threadID.isEmpty {
-                queue.append((origin.environmentID ?? current.machineID, origin.threadID))
-            }
-            if let parent = current.parentThreadID, !parent.isEmpty {
-                queue.append((current.machineID, parent))
-            }
-            if let lineageParent = current.lineageParentThreadID,
-               !lineageParent.isEmpty,
-               lineageParent != current.parentThreadID,
-               current.lineageRelationship == "subagent" {
-                queue.append((current.machineID, lineageParent))
-            }
-        }
-        return bots.first(where: { $0.id == "bot-main" || $0.id == "goat" }) ?? bots.first
-    }
+/// The bot that a thread in the fold works for.
+struct ThreadListDispatchingBot: Equatable {
+    /// Nil when the roster does not have it.
+    let bot: BotRosterItem?
+    let name: String
 }
 
 /// Keeps a bot's coding thread in the fold for a moment after its run ends, so the fold neither blinks nor closes
@@ -89,33 +31,26 @@ public enum ThreadListBotsFold {
 struct ThreadBotsFoldHold: Equatable {
     static let duration: TimeInterval = 2.5
 
-    private struct Entry: Equatable {
+    struct Entry: Equatable {
         let id: String
         /// Nil while the run is on.
-        let until: Date?
+        let untilMs: Int64?
     }
 
-    private var entries: [Entry] = []
+    private var entries: [Entry] = [] {
+        didSet { nextExpiry = ThreadListPartition.nextExpiryOfBotsFold(entries) }
+    }
 
     var isEmpty: Bool { entries.isEmpty }
     var ids: [String] { entries.map(\.id) }
     /// When the next ended thread leaves.
-    var nextExpiry: Date? { entries.compactMap(\.until).min() }
+    private(set) var nextExpiry: Date?
 
     mutating func note(running: [String], now: Date) {
-        let ids = Set(running)
-        let ended = entries.compactMap { entry -> Entry? in
-            guard !ids.contains(entry.id) else { return nil }
-            let until = entry.until ?? now.addingTimeInterval(Self.duration)
-            return until > now ? Entry(id: entry.id, until: until) : nil
-        }
-        entries = running.map { Entry(id: $0, until: nil) } + ended
+        entries = ThreadListPartition.noteBotsFold(entries, running: running, now: now, duration: Self.duration)
     }
 
-    mutating func expire(now: Date) {
-        // Some iOS 27.2 betas lack Foundation's Date <= and >=, and calling one crashes. < and > are safe.
-        entries.removeAll { $0.until.map { !(now < $0) } ?? false }
-    }
+    mutating func expire(now: Date) { entries = ThreadListPartition.expireBotsFold(entries, now: now) }
 }
 
 extension ThreadsViewModel {
@@ -123,23 +58,18 @@ extension ThreadsViewModel {
         isSearchPresented && !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// The bots fold's threads for a layout: those running, then those that ended just now. One that is gone, archived or
-    /// no longer a bot's coding work leaves at once (`threadListBotsFoldAtom.ts:33-37`). `threads` is every thread the phone
+    /// The bots fold's threads for a layout: those running, then those that ended just now. `threads` is every thread the phone
     /// knows: the drawn list leaves out a launched thread once its run ends.
     func botsFoldThreads(_ layout: ThreadListLayout, threads: [ThreadSummary]) -> [ThreadSummary] {
         let running = layout.runningBotThreads
-        let runningIDs = Set(running.map(\.id))
-        var ended = Set(botsFoldHold.ids).subtracting(runningIDs)
-        guard !ended.isEmpty, !isSearchingThreads else { return running }
-        // With bot threads shown in Threads, one that ended is a row there already.
-        for row in layout.rows { ended.remove(row.id) }
-        let machineID = selectedMachineID
-        return running + threads.filter { thread in
-            ended.remove(thread.id) != nil && !thread.isArchived && thread.botWorkKind == "coding"
-                && !ThreadGoatBotVisibility.isPromoted(thread) && (machineID == nil || machineID == thread.machineID)
-        }
+        let held = Set(botsFoldHold.ids).subtracting(running.map(\.id))
+        guard !held.isEmpty, !isSearchingThreads else { return running }
+        return running + ThreadListPartition.heldBotThreads(
+            held, in: threads, lifecycle: lifecycle, machineID: selectedMachineID, hidesGoatBotThreads: hidesGoatBotThreads, now: now()
+        )
     }
 
+    /// Takes only threads whose run is on. A held one that came back here would never leave.
     func noteRunningBotThreads(_ ids: [String]) {
         var hold = botsFoldHold
         // A search takes the fold away at once.
@@ -235,17 +165,17 @@ struct ThreadListBotsFoldView: View {
             .accessibilityIdentifier("threads-bots-fold-header")
 
             if isExpanded {
-                let index = ThreadListBotsFold.ThreadIndex(bots.isEmpty ? [] : allThreads)
+                let dispatchers = ThreadListPartition.dispatchingBots(for: running, among: allThreads, bots: bots)
                 ForEach(running, id: \.id) { thread in
-                    botCodingRow(thread, index: index)
+                    botCodingRow(thread, dispatcher: dispatchers[thread.id])
                 }
             }
         }
     }
 
-    private func botCodingRow(_ thread: ThreadSummary, index: ThreadListBotsFold.ThreadIndex) -> some View {
-        let bot = ThreadListBotsFold.dispatchingBot(for: thread, index: index, bots: bots)
-        let botName = bot?.name ?? "GOAT"
+    private func botCodingRow(_ thread: ThreadSummary, dispatcher: ThreadListDispatchingBot?) -> some View {
+        let bot = dispatcher?.bot
+        let botName = dispatcher?.name ?? "GOAT"
         let trimmedTitle = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = trimmedTitle.isEmpty || trimmedTitle == "Untitled thread"
             ? MobileFeatureL10n.string(.threadsUntitled, locale: effectiveLocale)

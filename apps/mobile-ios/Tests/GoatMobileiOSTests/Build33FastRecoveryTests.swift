@@ -2,18 +2,85 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Build 33, lane 10: the limits around the fast recovery. What the person sees is in `Build33DeadSocketTests`.
+extension SlowNetBridge: NativeNetworkPathBridge {
+    func syncSupervisorNetworkPathChanged(nowMs: UInt64) {
+        NotificationCenter.default.post(name: .init("SlowNetPathReset"), object: self)
+    }
+}
+
 @MainActor
 final class Build33FastRecoveryTests: XCTestCase {
-    private func probes(_ host: SlowNetHost) -> Int {
-        host.bridge.inner.rawFramesSent.filter { $0.text.contains("subscribe_host_status") && $0.text.contains("probe-fg-") }.count
+    private func probes(_ host: SlowNetHost) -> [String] {
+        host.bridge.rawTexts.compactMap { LiveGoatCoreClientProjections.parseJSONObject($0) }
+            .filter { $0["type"] as? String == "subscribe_host_status" }
+            .compactMap { $0["subId"] as? String }.filter { $0.hasPrefix("probe-fg-") }
     }
 
-    private func quiet(_ host: SlowNetHost) async {
-        for _ in 0..<3 { await host.client.waitForDrainIdle() }
+    private func quiet(_ host: SlowNetHost) async { for _ in 0..<3 { await host.client.waitForDrainIdle() } }
+
+    func testThreeHourWakeOnUnchangedWiFi() async throws {
+        for answers in [false, true] {
+            let host = try await SlowNetHost(), client = host.client, bridge = host.bridge.inner
+            let reset = Build24Box<Int?>(nil)
+            let observer = NotificationCenter.default.addObserver(forName: .init("SlowNetPathReset"), object: host.bridge, queue: nil) { _ in
+                reset.value = bridge.openedSockets.count
+            }
+            defer { NotificationCenter.default.removeObserver(observer); client.handleSceneDidEnterBackground() }
+            client.setForegroundProbeTimeoutForTesting(60)
+            client.handleSceneDidEnterBackground(at: Date().addingTimeInterval(-10_800))
+            client.handleSceneDidBecomeActive()
+            await quiet(host)
+            let id = try XCTUnwrap(probes(host).first)
+            host.emit(["type": "host_status", "subId": "unrelated"])
+            host.emit(["type": "inbox"])
+            XCTAssertTrue(client.hasActiveForegroundProbeForTesting)
+            if answers { host.emit(["type": "host_status", "subId": id]) }
+            client.reconnectQueue.sync { client.handleForegroundProbeTimeout(environmentID: "env-1", socketID: host.socketID, subID: id) }
+            await quiet(host)
+            XCTAssertEqual(reset.value, answers ? nil : 1)
+            XCTAssertEqual(bridge.closedSockets, answers ? [] : [host.socketID])
+            XCTAssertEqual(bridge.openedSockets.count, answers ? 1 : 2)
+            XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-1"] }, bridge.openedSockets.last?.socketID)
+        }
     }
 
-    // MARK: Probes of a slow socket
+    func testLeavingEndsTheProbeOnItsOwnSocket() async throws {
+        func ended(_ host: SlowNetHost) -> [String] {
+            host.bridge.inner.rawFramesSent.filter { $0.socketID == host.socketID }
+                .compactMap { LiveGoatCoreClientProjections.parseJSONObject($0.text) }
+                .filter { $0["type"] as? String == "unsubscribe" }.compactMap { $0["subId"] as? String }
+        }
+        for closes in [false, true] {
+            let host = try await SlowNetHost(), client = host.client
+            client.setForegroundProbeTimeoutForTesting(60)
+            client.handleNetworkPathSatisfied(isExpensive: true)
+            await quiet(host)
+            let sent = probes(host)
+            XCTAssertEqual(sent.count, 1)
+            if closes { await host.socketState("disconnected") }
+            client.handleSceneDidEnterBackground()
+            await quiet(host)
+            XCTAssertEqual(ended(host), closes ? [] : sent)
+        }
+        let host = try await SlowNetHost(), client = host.client
+        client.setForegroundProbeTimeoutForTesting(60)
+        client.handleNetworkPathSatisfied(isExpensive: true)
+        await quiet(host)
+        let id = try XCTUnwrap(probes(host).first)
+        client.updateClientPresence(ClientPresenceState(focused: false, visible: false, mode: "bots"))
+        client.reconnectQueue.sync { client.handleForegroundProbeTimeout(environmentID: "env-1", socketID: host.socketID, subID: id) }
+        XCTAssertEqual(ended(host), [id], "A hidden window keeps the socket and ends the probe")
+        XCTAssertEqual(host.bridge.inner.closedSockets, [])
+        client.handleSceneDidEnterBackground()
+    }
+
+    func testRepeatedRefreshKeepsTheFirstProbe() async throws {
+        let host = try await SlowNetHost(), client = host.client
+        client.connectionRecovery.updateIntervals { $0.settleDeadline = 0 }
+        for _ in 0..<3 { await client.forceReconnectAndRefresh() }
+        XCTAssertEqual(probes(host).count, 1)
+        client.handleSceneDidEnterBackground()
+    }
 
     func testTheDefaultsOfTheWatchdog() {
         XCTAssertEqual(LiveFastRecovery.watchdogInterval, 5)
@@ -23,41 +90,35 @@ final class Build33FastRecoveryTests: XCTestCase {
     }
 
     func testManySlowReadsAskTheSocketOnce() async throws {
-        let host = try await SlowNetHost()
-        host.client.connectionRecovery.updateIntervals { $0.slowProbeSpacing = 60; $0.slowProbeTimeout = 60 }
-        for _ in 0..<5 { host.client.probeIfSlow(environmentID: "env-1") }
-        await quiet(host)
-        XCTAssertEqual(probes(host), 1)
+        let host = try await SlowNetHost(), client = host.client
+        client.connectionRecovery.updateIntervals { $0.slowProbeSpacing = 60; $0.slowProbeTimeout = 60 }
+        func ask(_ env: String, times: Int = 1, expected: Int) async {
+            for _ in 0..<times { client.probeIfSlow(environmentID: env) }
+            await quiet(host)
+            XCTAssertEqual(probes(host).count, expected)
+        }
+        await ask("env-other", expected: 0)
+        await ask("env-1", times: 5, expected: 1)
         host.emit(["type": "host_status", "status": [:]])
-        await eventually("The probe ends") { !host.client.hasActiveForegroundProbeForTesting }
-        host.client.probeIfSlow(environmentID: "env-1")
-        await quiet(host)
-        XCTAssertEqual(probes(host), 1, "Not again within the spacing")
-
-        host.client.connectionRecovery.updateIntervals { $0.slowProbeSpacing = 0 }
-        host.client.probeIfSlow(environmentID: "env-1")
-        await quiet(host)
-        XCTAssertEqual(probes(host), 2)
+        XCTAssertFalse(client.hasActiveForegroundProbeForTesting)
+        await ask("env-1", expected: 1)
+        client.connectionRecovery.updateIntervals { $0.slowProbeSpacing = 0 }
+        await ask("env-1", expected: 2)
         XCTAssertFalse(host.bridge.inner.closedSockets.contains(host.socketID))
-        host.client.handleSceneDidEnterBackground()
+        client.handleSceneDidEnterBackground()
+        await ask("env-1", expected: 2)
+        XCTAssertFalse(client.hasConnectionHeartbeatForTesting)
+        XCTAssertFalse(client.hasActiveForegroundWatchdogForTesting)
     }
 
-    func testAnotherMachineIsNotAsked() async throws {
-        let host = try await SlowNetHost()
-        host.client.probeIfSlow(environmentID: "env-other")
-        await quiet(host)
-        XCTAssertEqual(probes(host), 0)
-    }
-
-    /// A large page on a slow link holds the answer back. Closing the socket again after the same time would never let it through.
-    /// A small page that arrives says nothing about the large one behind it.
     func testAProbeWaitsLongerAfterAClosureAlsoWhenAPageArrives() async throws {
         let host = try await SlowNetHost(), state = host.client.connectionRecovery
         func wait() -> TimeInterval { state.probeTimeout(3, environmentID: "env-1") }
         XCTAssertEqual(wait(), 3)
-        var waits: [TimeInterval] = []
-        for _ in 0..<5 { state.noteProbeClosure(environmentID: "env-1"); waits.append(wait()) }
-        XCTAssertEqual(waits, [6, 12, 24, 30, 30])
+        for expected: TimeInterval in [6, 12, 24, 30, 30] {
+            state.noteProbeClosure(environmentID: "env-1")
+            XCTAssertEqual(wait(), expected)
+        }
         XCTAssertEqual(state.probeTimeout(3, environmentID: "env-2"), 3, "Another machine's link is its own")
         host.bridge.setLog(SlowNetHost.messages(1...2))
         await host.screen().load()
@@ -83,37 +144,23 @@ final class Build33FastRecoveryTests: XCTestCase {
         func evicted(after seconds: TimeInterval) -> [String] {
             client.evictStalledPendingDials(nowMs: 0, now: Date().addingTimeInterval(seconds)).map(\.environmentID)
         }
-        func isDialing() -> Bool { client.lock.withLock { client.pendingSocketIDByEnv["env-1"] != nil } }
-        await eventually("It dials") { isDialing() }
         XCTAssertEqual(evicted(after: 9), ["env-1"])
         await client.forceReconnectAndRefresh()
-        await eventually("It dials again") { isDialing() }
         XCTAssertEqual(evicted(after: 9), [])
         XCTAssertEqual(evicted(after: 17), ["env-1"])
         client.handleSceneDidEnterBackground()
     }
 
-    /// Regression (C-Gate P1-1): when the foreground watchdog evicts the sole offline host's
-    /// stalled pending dial, it must schedule exponential backoff instead of treating the host as
-    /// stranded and immediately resetting backoff into a reconnect storm.
     func testForegroundWatchdogStalledDialEvictionSchedulesBackoffWithoutStorm() async throws {
         let host = try await SlowNetHost(connected: false), client = host.client
-        client.connectionRecovery.updateIntervals { $0.settleDeadline = 0.05 }
-        func isDialing() -> Bool { client.lock.withLock { client.pendingSocketIDByEnv["env-1"] != nil } }
-        await eventually("It dials") { isDialing() }
-
         client.runForegroundReconnectWatchdogTickForTesting(now: Date().addingTimeInterval(9))
-
-        let state = client.lock.withLock {
-            (
-                hasPending: client.pendingSocketIDByEnv["env-1"] != nil,
-                hasBackoffTimer: client.reconnectWorkItemByEnv["env-1"] != nil,
-                attempts: client.reconnectAttemptByEnv["env-1"] ?? 0
-            )
-        }
-        XCTAssertFalse(state.hasPending, "Stalled pending dial must be evicted without an immediate storm redial")
-        XCTAssertTrue(state.hasBackoffTimer, "Evicted offline host must enter scheduled reconnect backoff")
-        XCTAssertGreaterThanOrEqual(state.attempts, 1, "Backoff attempt counter must not be reset to zero")
+        let retry = try XCTUnwrap(client.lock.withLock { client.reconnectTokenByEnv["env-1"] })
+        XCTAssertNil(client.lock.withLock { client.pendingSocketIDByEnv["env-1"] })
+        XCTAssertGreaterThanOrEqual(client.lock.withLock { client.reconnectAttemptByEnv["env-1"] ?? 0 }, 1)
+        await host.socketState("connected")
+        XCTAssertNil(client.lock.withLock { client.socketIDByEnv["env-1"] })
+        XCTAssertEqual(client.lock.withLock { client.reconnectTokenByEnv["env-1"] }, retry)
+        XCTAssertTrue(client.hasPendingReconnectTimerForTesting)
         client.handleSceneDidEnterBackground()
     }
 
@@ -152,31 +199,11 @@ final class Build33FastRecoveryTests: XCTestCase {
         await eventually("The silent socket is closed") { host.bridge.inner.closedSockets.contains(host.socketID) }
         host.bridge.holdsOlderPages = false
         await eventually("Another one is up") { client.lock.withLock { client.socketIDByEnv["env-1"].map { $0 != host.socketID } ?? false } }
+        XCTAssertEqual(client.connectionRecovery.probeTimeout(3, environmentID: "env-1"), 6)
         vm.syncSocketStatus()
         await eventually("All lines are there") { numbers(vm) == Array(501...1_500) }
         XCTAssertEqual(asked().filter { $0 > 100 }, [500], "The large page is not asked for again")
         client.handleSceneDidEnterBackground()
-    }
-
-    /// The closure itself makes the next probe wait longer.
-    func testAClosedSocketMakesTheNextProbePatient() async throws {
-        let host = try await SlowNetHost()
-        host.client.connectionRecovery.updateIntervals { $0.slowProbeTimeout = 0.1 }
-        host.client.probeIfSlow(environmentID: "env-1")
-        await eventually("The silent socket is closed") { host.bridge.inner.closedSockets.contains(host.socketID) }
-        await quiet(host)
-        XCTAssertEqual(host.client.connectionRecovery.probeTimeout(3, environmentID: "env-1"), 6)
-        host.client.handleSceneDidEnterBackground()
-    }
-
-    func testNothingIsAskedInTheBackground() async throws {
-        let host = try await SlowNetHost()
-        host.client.handleSceneDidEnterBackground()
-        host.client.probeIfSlow(environmentID: "env-1")
-        await quiet(host)
-        XCTAssertEqual(probes(host), 0)
-        XCTAssertFalse(host.client.hasConnectionHeartbeatForTesting)
-        XCTAssertFalse(host.client.hasActiveForegroundWatchdogForTesting)
     }
 
     func testAReadThatEndsInTimeAsksNothing() async throws {
@@ -186,7 +213,7 @@ final class Build33FastRecoveryTests: XCTestCase {
         let late = host.client.watchForStall(environmentID: "env-1")
         await late.value
         await quiet(host)
-        XCTAssertEqual(probes(host), 1, "Only the read that still waits")
+        XCTAssertEqual(probes(host).count, 1, "Only the read that still waits")
         host.client.handleSceneDidEnterBackground()
     }
 
@@ -405,7 +432,10 @@ final class Build33FastRecoveryTests: XCTestCase {
         host.bridge.rpcResponder = nil
         let load = Task { await model.loadChat(generation: model.generation) }
         await eventually("The computer is asked") { host.bridge.rawFramesSent.contains { $0.text.contains("probe-fg-") } }
-        await eventually("It answered") { !client.hasActiveForegroundProbeForTesting }
+        let request = try XCTUnwrap(host.bridge.rawFramesSent.first { $0.text.contains("probe-fg-") })
+        let id = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(request.text)?["subId"] as? String)
+        host.bridge.emitInboundFrame(environmentID: "env-hub", socketID: socket, rawJSON: #"{"type":"host_status","subId":"\#(id)"}"#)
+        XCTAssertFalse(client.hasActiveForegroundProbeForTesting)
         XCTAssertFalse(host.bridge.closedSockets.contains(socket))
         host.bridge.rpcResponder = answers
         load.cancel()

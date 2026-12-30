@@ -27,6 +27,18 @@ use super::*;
 const START_MS: u64 = 1_764_624_000_000;
 const SECRET: &str = "PORTABLE_WEBHOOK_PLAINTEXT_SECRET_CANARY_7f4e19";
 
+fn pending(gateway: &GatewayStore) -> Vec<goat2_host_core::gateway::store::PendingWebhook> {
+    gateway.pending_webhooks(64).unwrap()
+}
+
+fn fence(gateway: &GatewayStore) -> Option<(String, String)> {
+    gateway.webhook_transfer_fence("hook").unwrap()
+}
+
+fn hook_endpoint(gateway: &GatewayStore) -> Option<WebhookEndpoint> {
+    gateway.load_webhook_endpoint("hook").unwrap()
+}
+
 struct FakeRelay {
     state: Mutex<FakeRelayState>,
 }
@@ -302,6 +314,27 @@ impl World {
         world
     }
 
+    fn with_pending_delivery() -> Self {
+        let world = Self::new();
+        world
+            .source_ingress
+            .verify_delivery(&world.request("github-delivery-1"))
+            .unwrap();
+        world
+    }
+
+    fn bind_target(&self) {
+        self.relay.set_binding(
+            "hook",
+            RelayBinding {
+                hub_epoch: 8,
+                active_hub_node_id: Some(self.target.node_id()),
+                state: PublicWebhookBindingState::Active,
+                expired: false,
+            },
+        );
+    }
+
     fn request(&self, delivery_id: &str) -> InboundWebhookRequest {
         github_request("hook", &self.secret, delivery_id)
     }
@@ -526,13 +559,7 @@ fn full_six_part_transfer_serves_target_preserves_replay_and_retires_source() {
             .task
             .enabled
     );
-    assert!(
-        world
-            .target_gateway
-            .pending_webhooks(64)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(pending(&world.target_gateway).is_empty());
 
     let journal = world.activate("transfer-full").unwrap();
     assert_eq!(journal.state, TransferJournalState::Activated);
@@ -550,12 +577,9 @@ fn full_six_part_transfer_serves_target_preserves_replay_and_retires_source() {
     assert!(target_task.task.enabled);
     assert_eq!(target_task.admissions, bundle.task.admissions);
     assert_eq!(target_task.deliveries, bundle.task.deliveries);
-    assert_eq!(world.target_gateway.pending_webhooks(64).unwrap().len(), 1);
+    assert_eq!(pending(&world.target_gateway).len(), 1);
     assert_eq!(
-        world
-            .target_gateway
-            .load_webhook_endpoint("hook")
-            .unwrap()
+        hook_endpoint(&world.target_gateway)
             .unwrap()
             .secret
             .as_bytes(),
@@ -579,13 +603,7 @@ fn full_six_part_transfer_serves_target_preserves_replay_and_retires_source() {
     );
 
     retire_source_after_activation(&world.source_dir, &world.source_gateway, &journal).unwrap();
-    assert!(
-        world
-            .source_gateway
-            .load_webhook_endpoint("hook")
-            .unwrap()
-            .is_none()
-    );
+    assert!(hook_endpoint(&world.source_gateway).is_none());
     assert!(
         snapshot_webhook_task(&world.source_dir, "hook")
             .unwrap()
@@ -610,11 +628,7 @@ fn full_six_part_transfer_serves_target_preserves_replay_and_retires_source() {
 
 #[test]
 fn consumer_sees_no_staged_rows_until_promotion() {
-    let world = World::new();
-    world
-        .source_ingress
-        .verify_delivery(&world.request("github-delivery-1"))
-        .unwrap();
+    let world = World::with_pending_delivery();
     let bundle = world.export("transfer-race", true).unwrap();
 
     // Stop after the task transaction first (taken under the transfer's import fence, as staging does): even its
@@ -628,13 +642,7 @@ fn consumer_sees_no_staged_rows_until_promotion() {
     journal.state = TransferJournalState::TasksImported;
     journal.save(&world.target_dir).unwrap();
     for _ in 0..100 {
-        assert!(
-            world
-                .target_gateway
-                .pending_webhooks(64)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(pending(&world.target_gateway).is_empty());
     }
     assert!(
         !snapshot_webhook_task(&world.target_dir, "hook")
@@ -715,22 +723,10 @@ fn consumer_sees_no_staged_rows_until_promotion() {
 
 #[test]
 fn boot_recovery_promotes_when_remote_epoch_is_already_active_here() {
-    let world = World::new();
-    world
-        .source_ingress
-        .verify_delivery(&world.request("github-delivery-1"))
-        .unwrap();
+    let world = World::with_pending_delivery();
     let bundle = world.export("transfer-recover-active", true).unwrap();
     world.stage(&bundle, true).unwrap();
-    world.relay.set_binding(
-        "hook",
-        RelayBinding {
-            hub_epoch: 8,
-            active_hub_node_id: Some(world.target.node_id()),
-            state: PublicWebhookBindingState::Active,
-            expired: false,
-        },
-    );
+    world.bind_target();
     let report = world.recover().unwrap();
     assert_eq!(report.activated, 1);
     assert_eq!(
@@ -739,7 +735,7 @@ fn boot_recovery_promotes_when_remote_epoch_is_already_active_here() {
             .state,
         TransferJournalState::Activated
     );
-    assert_eq!(world.target_gateway.pending_webhooks(64).unwrap().len(), 1);
+    assert_eq!(pending(&world.target_gateway).len(), 1);
     assert!(
         snapshot_webhook_task(&world.target_dir, "hook")
             .unwrap()
@@ -934,13 +930,7 @@ fn pre_quarantine_journals_roll_back_without_asking_the_relay() {
                 .state,
             TransferJournalState::RolledBack
         );
-        assert!(
-            world
-                .target_gateway
-                .webhook_transfer_fence("hook")
-                .unwrap()
-                .is_none()
-        );
+        assert!(fence(&world.target_gateway).is_none());
     }
 }
 
@@ -1168,21 +1158,11 @@ fn relay_expired_epoch_fence_allows_a_departed_old_hub() {
 /// (a retryable 503) until it retires; an abort hands the rows back to the source consumer.
 #[test]
 fn source_fence_blocks_source_consumer_and_ingress_until_abort_or_retire() {
-    let world = World::new();
-    world
-        .source_ingress
-        .verify_delivery(&world.request("github-delivery-1"))
-        .unwrap();
-    assert_eq!(world.source_gateway.pending_webhooks(64).unwrap().len(), 1);
+    let world = World::with_pending_delivery();
+    assert_eq!(pending(&world.source_gateway).len(), 1);
     let bundle = world.export("transfer-fence", true).unwrap();
     assert_eq!(bundle.outbox.len(), 1);
-    assert!(
-        world
-            .source_gateway
-            .pending_webhooks(64)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(pending(&world.source_gateway).is_empty());
     let late = world
         .source_ingress
         .verify_delivery(&world.request("github-delivery-late"));
@@ -1207,13 +1187,7 @@ fn source_fence_blocks_source_consumer_and_ingress_until_abort_or_retire() {
         .unwrap_err(),
         TransferError::RelayUnavailable
     );
-    assert!(
-        world
-            .source_gateway
-            .pending_webhooks(64)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(pending(&world.source_gateway).is_empty());
     world.relay.set_release_fails(false);
     assert!(
         abort_portable_export(
@@ -1225,7 +1199,7 @@ fn source_fence_blocks_source_consumer_and_ingress_until_abort_or_retire() {
         )
         .unwrap()
     );
-    assert_eq!(world.source_gateway.pending_webhooks(64).unwrap().len(), 1);
+    assert_eq!(pending(&world.source_gateway).len(), 1);
     // Without its fence the source copy is never retired.
     let journal = TransferJournal {
         state: TransferJournalState::Activated,
@@ -1234,13 +1208,7 @@ fn source_fence_blocks_source_consumer_and_ingress_until_abort_or_retire() {
     assert!(
         retire_source_after_activation(&world.source_dir, &world.source_gateway, &journal).is_err()
     );
-    assert!(
-        world
-            .source_gateway
-            .load_webhook_endpoint("hook")
-            .unwrap()
-            .is_some()
-    );
+    assert!(hook_endpoint(&world.source_gateway).is_some());
 }
 
 /// A delivery the source consumer took before the fence (a pending admission) must finish before the export.
@@ -1256,7 +1224,7 @@ fn export_waits_for_an_in_flight_source_delivery() {
         .verify_delivery(&world.request("github-delivery-unstarted"))
         .unwrap();
     // The consumer read both rows in one batch and started the first one (a retryable failure left it unfinished).
-    let batch = world.source_gateway.pending_webhooks(64).unwrap();
+    let batch = pending(&world.source_gateway);
     assert_eq!(batch.len(), 2);
     assert!(
         world
@@ -1270,7 +1238,7 @@ fn export_waits_for_an_in_flight_source_delivery() {
     );
     // Under the fence the started row stays visible for its retry; the unstarted row of the same batch can no
     // longer be started here (it belongs to the transfer), and new deliveries are a retryable 503.
-    let visible = world.source_gateway.pending_webhooks(64).unwrap();
+    let visible = pending(&world.source_gateway);
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].delivery_id, batch[0].delivery_id);
     assert!(
@@ -1315,19 +1283,9 @@ fn export_waits_for_an_in_flight_source_delivery() {
 #[test]
 fn source_exports_are_reconciled_at_boot() {
     // Back at the old epoch, out of the hold: abort and hand the rows back.
-    let world = World::new();
-    world
-        .source_ingress
-        .verify_delivery(&world.request("github-delivery-1"))
-        .unwrap();
+    let world = World::with_pending_delivery();
     world.export("transfer-src-abort", true).unwrap();
-    assert!(
-        world
-            .source_gateway
-            .pending_webhooks(64)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(pending(&world.source_gateway).is_empty());
     world.relay.set_binding(
         "hook",
         RelayBinding {
@@ -1339,7 +1297,7 @@ fn source_exports_are_reconciled_at_boot() {
     );
     let report = world.recover_source().unwrap();
     assert_eq!(report.aborted, 1);
-    assert_eq!(world.source_gateway.pending_webhooks(64).unwrap().len(), 1);
+    assert_eq!(pending(&world.source_gateway).len(), 1);
     assert_eq!(
         ExportJournal::load(&world.source_dir, "transfer-src-abort")
             .unwrap()
@@ -1353,26 +1311,12 @@ fn source_exports_are_reconciled_at_boot() {
     world.relay.set_unreachable(true);
     let report = world.recover_source().unwrap();
     assert_eq!(report.deferred, 1);
-    assert!(
-        world
-            .source_gateway
-            .webhook_transfer_fence("hook")
-            .unwrap()
-            .is_some()
-    );
+    assert!(fence(&world.source_gateway).is_some());
 
     // Target live at old + 1: retire both databases; a crash after the gateway part is finished at boot.
     let world = World::new();
     world.export("transfer-src-retire", true).unwrap();
-    world.relay.set_binding(
-        "hook",
-        RelayBinding {
-            hub_epoch: 8,
-            active_hub_node_id: Some(world.target.node_id()),
-            state: PublicWebhookBindingState::Active,
-            expired: false,
-        },
-    );
+    world.bind_target();
     let mut journal = ExportJournal::load(&world.source_dir, "transfer-src-retire").unwrap();
     journal.state = ExportJournalState::Retiring;
     journal.save(&world.source_dir).unwrap();
@@ -1392,13 +1336,7 @@ fn source_exports_are_reconciled_at_boot() {
             .unwrap()
             .is_none()
     );
-    assert!(
-        world
-            .source_gateway
-            .load_webhook_endpoint("hook")
-            .unwrap()
-            .is_none()
-    );
+    assert!(hook_endpoint(&world.source_gateway).is_none());
     assert_eq!(
         ExportJournal::load(&world.source_dir, "transfer-src-retire")
             .unwrap()
@@ -1437,10 +1375,7 @@ fn disabled_task_is_not_exported() {
         world.export("transfer-disabled", true).unwrap_err(),
         TransferError::TaskDisabled
     );
-    assert_eq!(
-        world.source_gateway.webhook_transfer_fence("hook").unwrap(),
-        None
-    );
+    assert_eq!(fence(&world.source_gateway), None);
 }
 
 /// Only the old epoch proves the transfer never activated remotely; a newer epoch or the next epoch on another
@@ -1483,22 +1418,12 @@ fn boot_recovery_defers_ambiguous_epochs() {
 /// row back to the source consumer: the target may activate it.
 #[test]
 fn reexport_hold_failure_keeps_the_exported_fence() {
-    let world = World::new();
-    world
-        .source_ingress
-        .verify_delivery(&world.request("github-delivery-1"))
-        .unwrap();
+    let world = World::with_pending_delivery();
     let bundle = world.export("transfer-rehold", true).unwrap();
     world.stage(&bundle, true).unwrap();
     world.relay.set_hold_fails(true);
     assert!(world.export("transfer-rehold", true).is_err());
-    assert!(
-        world
-            .source_gateway
-            .pending_webhooks(64)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(pending(&world.source_gateway).is_empty());
     assert_eq!(
         ExportJournal::load(&world.source_dir, "transfer-rehold")
             .unwrap()
@@ -1507,13 +1432,9 @@ fn reexport_hold_failure_keeps_the_exported_fence() {
     );
     world.relay.set_hold_fails(false);
     world.activate("transfer-rehold").unwrap();
-    assert_eq!(world.target_gateway.pending_webhooks(64).unwrap().len(), 1);
+    assert_eq!(pending(&world.target_gateway).len(), 1);
     assert!(
-        world
-            .source_gateway
-            .pending_webhooks(64)
-            .unwrap()
-            .is_empty(),
+        pending(&world.source_gateway).is_empty(),
         "the same delivery is pending on both Hubs"
     );
 }
@@ -1521,15 +1442,11 @@ fn reexport_hold_failure_keeps_the_exported_fence() {
 /// #6402 probe 2: an abort after the target activated (before the source retired) is refused and keeps the fence.
 #[test]
 fn late_abort_after_target_activation_is_refused() {
-    let world = World::new();
-    world
-        .source_ingress
-        .verify_delivery(&world.request("github-delivery-1"))
-        .unwrap();
+    let world = World::with_pending_delivery();
     let bundle = world.export("transfer-late-abort", true).unwrap();
     world.stage(&bundle, true).unwrap();
     world.activate("transfer-late-abort").unwrap();
-    assert_eq!(world.target_gateway.pending_webhooks(64).unwrap().len(), 1);
+    assert_eq!(pending(&world.target_gateway).len(), 1);
     assert_eq!(
         abort_portable_export(
             &world.source_dir,
@@ -1541,13 +1458,7 @@ fn late_abort_after_target_activation_is_refused() {
         .unwrap_err(),
         TransferError::RelayState
     );
-    assert!(
-        world
-            .source_gateway
-            .pending_webhooks(64)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(pending(&world.source_gateway).is_empty());
     assert_eq!(
         ExportJournal::load(&world.source_dir, "transfer-late-abort")
             .unwrap()
@@ -1560,33 +1471,17 @@ fn late_abort_after_target_activation_is_refused() {
 /// keeps the fence.
 #[test]
 fn recovery_does_not_abort_for_another_node_at_the_old_epoch() {
-    let world = World::new();
-    world
-        .source_ingress
-        .verify_delivery(&world.request("github-delivery-1"))
-        .unwrap();
+    let world = World::with_pending_delivery();
     world.export("transfer-other-node", true).unwrap();
     world.relay.back_on("hook", &world.target, 7);
     let report = world.recover_source().unwrap();
     assert_eq!((report.aborted, report.deferred), (0, 1));
-    assert!(
-        world
-            .source_gateway
-            .webhook_transfer_fence("hook")
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        world
-            .source_gateway
-            .pending_webhooks(64)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(fence(&world.source_gateway).is_some());
+    assert!(pending(&world.source_gateway).is_empty());
     // Back on the source itself: now the abort is proven.
     world.relay.back_on("hook", &world.old, 7);
     assert_eq!(world.recover_source().unwrap().aborted, 1);
-    assert_eq!(world.source_gateway.pending_webhooks(64).unwrap().len(), 1);
+    assert_eq!(pending(&world.source_gateway).len(), 1);
 }
 
 /// #6402 probe 4: a row the source already admitted (e.g. from before claims existed) is never exported, even when
@@ -1598,7 +1493,7 @@ fn export_never_carries_a_row_with_a_source_admission() {
         .source_ingress
         .verify_delivery(&world.request("github-delivery-legacy"))
         .unwrap();
-    let row = world.source_gateway.pending_webhooks(64).unwrap().remove(0);
+    let row = pending(&world.source_gateway).remove(0);
     assert_eq!(
         world.source_gateway.claimed_webhook_rows("hook").unwrap(),
         0
@@ -1624,11 +1519,7 @@ fn export_never_carries_a_row_with_a_source_admission() {
 /// no endpoint for the inert imported task, so activation is not refused as "live outside this transfer".
 #[test]
 fn routine_sync_leaves_an_importing_webhook_to_the_transfer() {
-    let world = World::new();
-    world
-        .source_ingress
-        .verify_delivery(&world.request("github-delivery-1"))
-        .unwrap();
+    let world = World::with_pending_delivery();
     let bundle = world.export("transfer-sync", true).unwrap();
     world.stage(&bundle, true).unwrap();
     let now = Arc::clone(&world.now);
@@ -1650,18 +1541,12 @@ fn routine_sync_leaves_an_importing_webhook_to_the_transfer() {
         None,
     )
     .unwrap();
-    assert!(
-        world
-            .target_gateway
-            .load_webhook_endpoint("hook")
-            .unwrap()
-            .is_none()
-    );
+    assert!(hook_endpoint(&world.target_gateway).is_none());
     assert_eq!(
         world.activate("transfer-sync").unwrap().state,
         TransferJournalState::Activated
     );
-    assert_eq!(world.target_gateway.pending_webhooks(64).unwrap().len(), 1);
+    assert_eq!(pending(&world.target_gateway).len(), 1);
 }
 
 #[path = "ownership_tests.rs"]
@@ -1677,13 +1562,7 @@ fn an_abandoned_export_stays_open_until_the_relay_released_its_hold() {
         .unwrap();
     // The endpoint does not match the routine, so the export gives up after the hold.
     let relay = &world.relay;
-    let fenced = || {
-        world
-            .source_gateway
-            .webhook_transfer_fence("hook")
-            .unwrap()
-            .is_some()
-    };
+    let fenced = || fence(&world.source_gateway).is_some();
     let journal = || ExportJournal::load(&world.source_dir, "transfer-hold").unwrap();
     relay.set_release_fails(true);
     assert_eq!(

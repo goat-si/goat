@@ -38,12 +38,7 @@ extension ThreadsViewModel {
     /// RN `selectPriorityMarkReadTargets` (`threadListPriority.ts:228-248`): every Priority row, whatever its rank, with an
     /// unseen completion or a wake (or folded unseen descendants) that this connection may operate; each is released.
     public func priorityMarkAllPlan(threads: [ThreadSummary]) -> ThreadsPriorityClearPlan {
-        guard lifecycle.calls.contains(.markRead) else { return ThreadsPriorityClearPlan(releaseIDs: [], markReadIDs: []) }
-        let currentLayout = layout(threads: threads, selectedThreadID: nil)
-        let threadsByID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var plan = PriorityReadPlanBuilder(layout: currentLayout, lifecycle: lifecycle, threadsByID: threadsByID)
-        for thread in currentLayout.everyPriorityThreadID.compactMap({ threadsByID[$0] }) { plan.add(thread) }
-        return addingUnloadedProjects(to: plan.plan, threads: threads)
+        addingUnloadedProjects(to: layout(threads: threads, selectedThreadID: nil).markAllReadPlan, threads: threads)
     }
 
     /// Adds the projects whose unread threads the phone does not all hold. The host reads every unread thread of such a project,

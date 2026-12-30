@@ -357,8 +357,6 @@
     <string name="diagnostics_no_recent_logs">暂无近期诊断日志。</string>
     <string name="adaptive_rail_navigation">导航</string>
     <string name="adaptive_rail_close">关闭</string>
-    <string name="adaptive_sidebar_maximize">全屏查看</string>
-    <string name="adaptive_sidebar_show">显示侧边栏</string>
     <string name="adaptive_pending_badge">%1$d 项待处理</string>
     <string name="adaptive_connect_hub_title">连接你的电脑</string>
     <string name="adaptive_connect_hub_detail">扫描电脑上显示的二维码即可在此查看其会话。</string>

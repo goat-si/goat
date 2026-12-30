@@ -35,7 +35,7 @@ extension LiveGoatCoreClient {
             }
             let consent = Self.parseFallbackConsent(entry["consent"] as? [String: Any], catalog: choices)
             return SettingsBotFallback(selection: sel, consent: consent)
-        }
+        }.uniqued { $0.selection.sameSelection(as: $1.selection) }
 
         let connected = botSettingsMachineSnapshot().statuses[envID] == .online
         let latestSnap = frames.botSettings.snapshot(for: envID)

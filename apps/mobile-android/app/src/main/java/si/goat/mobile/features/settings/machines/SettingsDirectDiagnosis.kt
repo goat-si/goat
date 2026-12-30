@@ -2,10 +2,15 @@ package si.goat.mobile.features.settings.machines
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.NetworkInterface
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import org.json.JSONObject
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.core.rpc.optNullableString
@@ -252,6 +257,16 @@ internal object PhoneNetworkProbe {
     fun isOnline(context: Context?): Boolean? = context?.let { ctx ->
         runCatching { ctx.getSystemService(ConnectivityManager::class.java)?.let { it.activeNetwork != null } }.getOrNull()
     }
+
+    fun changes(context: Context?): Flow<Boolean> = callbackFlow {
+        val manager = runCatching { context?.getSystemService(ConnectivityManager::class.java) }.getOrNull()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { trySend(true) }
+            override fun onLost(network: Network) { trySend(false) }
+        }
+        val isRegistered = runCatching { manager?.registerDefaultNetworkCallback(callback) }.getOrNull() != null
+        awaitClose { if (isRegistered) runCatching { manager?.unregisterNetworkCallback(callback) } }
+    }.conflate()
 
     fun hasTailnetAddress(): Boolean? = runCatching {
         NetworkInterface.getNetworkInterfaces()?.asSequence().orEmpty()

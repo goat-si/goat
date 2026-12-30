@@ -9,13 +9,13 @@
 use std::cell::RefCell;
 use std::io::Write as _;
 
+use goat2_host_kit::primitives::sha256_hex;
 use goat2_secret_redaction::identifiers::singular;
 use goat2_secret_redaction::{
     Pseudonyms, redact_exact_needles, redact_live_values, redact_text, replacement,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
@@ -363,7 +363,7 @@ pub fn build_support_share(
         .map(|(path, bytes)| SupportShareEntryDigest {
             path: path.clone(),
             bytes: bytes.len(),
-            sha256: hex_sha256(bytes),
+            sha256: sha256_hex(bytes),
         })
         .collect();
 
@@ -532,11 +532,6 @@ fn serialize_pretty(value: &impl Serialize) -> Result<Vec<u8>, SupportShareError
         .map_err(|e| SupportShareError::ArchiveWriteFailed(e.to_string()))?;
     bytes.push(b'\n');
     Ok(bytes)
-}
-
-fn hex_sha256(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn write_support_share_zip(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, SupportShareError> {

@@ -112,18 +112,13 @@ pub async fn wait_for_http_ready(
 }
 
 pub async fn write_hub_state_record(path: &Path, record: &HubStateRecord) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    let bytes = serde_json::to_vec_pretty(record)
-        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-    let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
-    tokio::fs::write(&tmp, bytes).await?;
-    if let Err(err) = tokio::fs::rename(&tmp, path).await {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(err);
-    }
-    Ok(())
+    let path = path.to_path_buf();
+    let record = record.clone();
+    tokio::task::spawn_blocking(move || {
+        goat2_host_kit::durable_fs::write_json_atomic(&path, &record, true)
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
 pub async fn read_hub_state_record(path: &Path) -> Option<HubStateRecord> {

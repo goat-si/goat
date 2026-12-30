@@ -54,7 +54,7 @@ pub fn open(host: &dyn WsHost, data_dir: &Path) -> Result<Arc<ExternalJobStore>,
 }
 
 pub fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    goat2_host_kit::primitives::now_ms_i64()
 }
 
 fn wire_time(ms: i64) -> String {

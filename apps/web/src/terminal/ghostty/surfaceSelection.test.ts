@@ -136,6 +136,20 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(surface.getSelection()).toBe("row 6\nrow 7\nrow 8");
   });
 
+  it("stops extending the selection when another element takes pointer capture", async () => {
+    const harness = createHarness();
+    const onSelectionChange = vi.fn();
+    startRowDrag(harness, await harness.create({ onSelectionChange }));
+    harness.pointer("pointermove", 45, 1, {}, 0, -10);
+    onSelectionChange.mockClear();
+    vi.advanceTimersByTime(80);
+    expect(onSelectionChange).toHaveBeenCalledOnce();
+    harness.canvas.releasePointerCapture(1);
+    harness.pointer("lostpointercapture", 45, 1);
+    vi.advanceTimersByTime(800);
+    expect(onSelectionChange).toHaveBeenCalledOnce();
+  });
+
   it("does not activate a link replaced before pointer release", async () => {
     const harness = createHarness();
     const onLinkActivate = vi.fn();
@@ -477,15 +491,8 @@ describe("terminalWheelDeltaRows", () => {
 // regression: #19492 drag selection scrolled one row per tick however far past the edge
 describe("terminalSelectionAutoscrollRows", () => {
   it("scrolls more rows per tick the farther the pointer is past an edge", () => {
-    const top = 100;
-    const bottom = 500;
-    expect(terminalSelectionAutoscrollRows(300, top, bottom)).toBe(0);
-    expect(terminalSelectionAutoscrollRows(99, top, bottom)).toBe(-1);
-    expect(terminalSelectionAutoscrollRows(75, top, bottom)).toBe(-8);
-    expect(terminalSelectionAutoscrollRows(501, top, bottom)).toBe(1);
-    expect(terminalSelectionAutoscrollRows(525, top, bottom)).toBe(8);
-    expect(terminalSelectionAutoscrollRows(550, top, bottom)).toBe(15);
-    expect(terminalSelectionAutoscrollRows(2_000, top, bottom)).toBe(15);
+    const positions = [300, 99, 75, 501, 525, 550, 2_000];
+    expect(positions.map(y => terminalSelectionAutoscrollRows(y, 100, 500))).toEqual([0, -1, -8, 1, 8, 15, 15]);
   });
 });
 

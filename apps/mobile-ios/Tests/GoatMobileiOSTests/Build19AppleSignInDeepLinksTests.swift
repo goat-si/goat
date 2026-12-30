@@ -399,7 +399,7 @@ final class Build19AppleSignInDeepLinksTests: XCTestCase {
                 "requestId": "req-7",
                 "repo": "goat-si/goat",
             ]),
-            .tab(.inbox)
+            .route(.decisions)
         )
     }
 

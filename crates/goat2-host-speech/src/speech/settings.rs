@@ -1,7 +1,7 @@
 //! Persist model and provider choices here. API keys belong only in `ManagedSecretsVault`.
 use goat2_contracts::LiveVoiceSettings;
 use serde::{Deserialize, Serialize};
-use std::{io::Write, path::Path};
+use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,27 +50,11 @@ impl SpeechSettings {
     }
 
     pub fn save(&self, data_dir: &Path) -> Result<(), std::io::Error> {
-        let dir = data_dir.join("speech");
-        std::fs::create_dir_all(&dir)?;
-        let temp = dir.join(format!(".settings-{}.tmp", uuid::Uuid::new_v4()));
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let result = (|| {
-            let mut file = options.open(&temp)?;
-            serde_json::to_writer(&mut file, self)?;
-            file.flush()?;
-            file.sync_all()?;
-            std::fs::rename(&temp, dir.join("settings.json"))
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(temp);
-        }
-        result
+        goat2_host_kit::durable_fs::write_json_atomic_private(
+            &data_dir.join("speech/settings.json"),
+            self,
+            false,
+        )
     }
 }
 

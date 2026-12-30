@@ -4,10 +4,6 @@ use std::collections::HashMap;
 
 use goat2_client_core::composer_subagent as core;
 
-// ============================================================================
-// R-20C UniFFI Types
-// ============================================================================
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiThreadChildKind {
     Root,

@@ -453,7 +453,7 @@ fn search_ranking_tiers_pinned_active_sorting_and_r5_07_disjoint_scope() {
     msg.settled = true;
 
     let search_pool = [msg.clone(), sub.clone(), prefix.clone(), exact.clone()];
-    let ranked = rank_search_threads(&search_pool, "Deploy");
+    let ranked = rank_search_threads(&search_pool, "Deploy", true);
     let ids: Vec<&str> = ranked.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(ids, vec!["m1::exact", "m1::prefix", "m1::sub", "m1::msg"]);
 
@@ -488,8 +488,14 @@ fn search_ranking_tiers_pinned_active_sorting_and_r5_07_disjoint_scope() {
     old_run.updated_at_ms = Some(10);
     let mut recent = base_thread("m1::recent", "m1");
     recent.updated_at_ms = Some(1000);
-    let kept = retain_page_one_needs_you_and_running(&[old_run, recent], 1, false);
-    assert_eq!(kept.len(), 2);
+    let mut old_pin = base_thread("m1::old_pin", "m1");
+    old_pin.is_pinned = true;
+    let old_idle = base_thread("m1::old_idle", "m1");
+    let page = [old_run, recent, old_pin, old_idle];
+    let kept = retain_page_one_needs_you_and_running(&page, 1, false);
+    let mut ids: Vec<&str> = kept.iter().map(|t| t.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["m1::old_pin", "m1::old_run", "m1::recent"]);
 }
 
 #[test]
@@ -563,16 +569,15 @@ fn pinned_active_sort_and_priority_read_plans_and_fold_helpers() {
     });
     assert_eq!(
         layout.mark_all_read_plan.mark_read_thread_ids,
-        vec!["m1::r1", "m1::c1"]
-    );
-    assert_eq!(
-        layout.mark_all_read_plan.group_coordinator_ids,
         vec!["m1::r1"]
     );
+    // The group read of the coordinator covers its child.
+    assert_eq!(layout.mark_all_read_plan.groups[0].coordinator_id, "m1::r1");
     assert_eq!(
-        layout.clear_read_plan.mark_read_thread_ids,
-        vec!["m1::r1", "m1::c1"]
+        layout.mark_all_read_plan.groups[0].unseen_child_ids,
+        vec!["m1::c1"]
     );
+    assert_eq!(layout.clear_read_plan.mark_read_thread_ids, vec!["m1::r1"]);
 
     // Ensure OrganizedParentMode::Detached stays top-level.
     let mut detached = base_thread("m1::det", "m1");

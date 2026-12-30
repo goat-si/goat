@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 6); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 use goat2_host_peer::rpc::remote_partition;
 
 // discipline-allow: suppression-reason moved unchanged out of remote_dispatch.rs (PART_HOT W3 slice 6); the peer report carries this many fields.
@@ -22,31 +23,16 @@ pub async fn handle_deliver_origin_report(
     full_peer: bool,
 ) -> SurfaceResult {
     if !valid_id_token(&correlation_id) || !valid_id_token(remote_thread_id.as_str()) {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "invalid correlationId or remoteThreadId",
-            false,
-        );
+        return refusal::invalid_params("invalid correlationId or remoteThreadId");
     }
     if idempotency_key
         .as_deref()
         .is_some_and(|k| !valid_id_token(k))
     {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "idempotencyKey must be 1 to 256 non-control characters",
-            false,
-        );
+        return refusal::invalid_params("idempotencyKey must be 1 to 256 non-control characters");
     }
     if run_id.as_ref().is_some_and(|r| !valid_id_token(r.as_str())) {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "invalid runId",
-            false,
-        );
+        return refusal::invalid_params("invalid runId");
     }
 
     // Strictly verify correlation_id + authenticated Pen peer.node_id + remote_thread_id against
@@ -59,29 +45,20 @@ pub async fn handle_deliver_origin_report(
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let Some(entry) = guard.persisted.dispatched.get_mut(&correlation_id) else {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
-                "not_authorized",
-                "Unknown remote report correlation",
-                false,
-            );
+            return refusal::denied("not_authorized", "Unknown remote report correlation");
         };
         if entry.remote_peer_node_id != peer.node_id {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "not_authorized",
                 "Remote peer is not authorized for this correlation",
-                false,
             );
         }
         let mut pinned = false;
         match &entry.remote_thread_id {
             Some(bound) if bound != &remote_thread_id => {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return refusal::denied(
                     "not_authorized",
                     "Remote thread does not match this correlation",
-                    false,
                 );
             }
             None => {
@@ -113,11 +90,9 @@ pub async fn handle_deliver_origin_report(
         };
         let granted = match report_key.as_deref() {
             Some(key) => granted_files(host, peer, &remote_thread_id, &op, Some(key), &files),
-            None => Err(SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            None => Err(refusal::denied(
                 "attachment_not_granted",
                 "these attachments were not prepared for this call; send it again",
-                false,
             )),
         };
         match granted {
@@ -127,11 +102,9 @@ pub async fn handle_deliver_origin_report(
                 Some(id)
             }
             Ok(_) => {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return refusal::denied(
                     "attachment_not_granted",
                     "these attachments were not prepared for this call; send it again",
-                    false,
                 );
             }
             Err(refusal) => return refusal,
@@ -143,12 +116,7 @@ pub async fn handle_deliver_origin_report(
     crate::bot::work_ledger::remote_reported(host, &correlation_id, &remote_thread_id, status);
 
     if host.store().card(&dispatched.origin_thread_id).is_none() {
-        return SurfaceResult::err(
-            ErrorCode::NotFound,
-            "thread_not_found",
-            "origin thread no longer exists",
-            false,
-        );
+        return refusal::not_found("thread_not_found", "origin thread no longer exists");
     }
     let req_key = if let Some(k) = idempotency_key {
         format!("remote-report:{correlation_id}:key:{k}")

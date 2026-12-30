@@ -194,14 +194,13 @@ export const subscribeDeleteReceiptsChanged: typeof Api.subscribeDeleteReceiptsC
 
 import { ComposerQueuedMessages as ComposerQueuedMessagesComp } from "./composer/ComposerQueuedMessages.tsx";
 import { ThreadComposerBannerStack as ThreadComposerBannerStackComp } from "./composer/ThreadComposerBannerStack.tsx";
-import { deriveStopAgentsTargetsForChildren as deriveStopAgentsTargetsForChildrenFn, pendingBackgroundWorkHoldsTurn as pendingBackgroundWorkHoldsTurnFn, stopParentBackgroundWork as stopParentBackgroundWorkFn } from "./composer/threadComposerBanners.ts";
+import { pendingBackgroundWorkHoldsTurn as pendingBackgroundWorkHoldsTurnFn, stopParentBackgroundWork as stopParentBackgroundWorkFn } from "./composer/threadComposerBanners.ts";
 import { cardActiveRun as cardActiveRunFn } from "./timeline/timelineHelpers.tsx";
 // Eager on purpose (about 5 KB gzip): the queue banner must show in the same render as the queue it lists. Behind
 // lazy() + Suspense it appeared a chunk load later, so a queued steer or a queue already waiting when a thread opens
 // left no banner and no Steer button (owner 2026-12-04 steer flash, steerFlash.test.tsx, imeGuards.test.tsx).
 export const V1QueuedMessagesBanner: typeof Api.V1QueuedMessagesBanner = ComposerQueuedMessagesComp;
 export const V1ThreadComposerBannerStack: typeof Api.V1ThreadComposerBannerStack = ThreadComposerBannerStackComp;
-export const deriveStopAgentsTargetsForChildren: typeof Api.deriveStopAgentsTargetsForChildren = deriveStopAgentsTargetsForChildrenFn;
 export const pendingBackgroundWorkHoldsTurn: typeof Api.pendingBackgroundWorkHoldsTurn = pendingBackgroundWorkHoldsTurnFn;
 export const stopParentBackgroundWork: typeof Api.stopParentBackgroundWork = stopParentBackgroundWorkFn;
 export const cardActiveRun: typeof Api.cardActiveRun = cardActiveRunFn;
@@ -215,20 +214,13 @@ import { CHAT_LANE_PADDING as CHAT_LANE_PADDING_VALUE } from "./timeline/chatLan
 import { parseStandaloneComposerSlashCommand as parseStandaloneComposerSlashCommandFn } from "./composer-logic.ts";
 import { formatCloneFailureMessage as formatCloneFailureMessageFn } from "./projectCloneFormatting.ts";
 import {
-  getAgentCursorSettings as getAgentCursorSettingsFn,
-  getHostAgentCursorSettings as getHostAgentCursorSettingsFn,
   resetAgentCursorSettingsForTests as resetAgentCursorSettingsForTestsFn,
   syncHostAgentCursorSettings as syncHostAgentCursorSettingsFn,
 } from "./browser/agentCursorSettings.ts";
 import { useCuaCopy as useCuaCopyFn } from "./cua/cuaCopy.ts";
-import { deriveThreadComputerUseStatus as deriveThreadComputerUseStatusFn } from "./cua/ThreadComputerUseStrip.tsx";
 import {
-  noteBrowserOwner as noteBrowserOwnerFn,
-  notePersonInput as notePersonInputFn,
   reloadPersonHoldsForTests as reloadPersonHoldsForTestsFn,
-  usePersonHeldBrowserTabs as usePersonHeldBrowserTabsStore,
 } from "./browser/personHold.ts";
-import { countFleetUpdateMachines as countFleetUpdateMachinesFn } from "./updates/updateEverything.logic.ts";
 import { useNavigate as useV1NavigateFn } from "./npm-shims/tanstack-react-router";
 export const useFleetLoad: typeof Api.useFleetLoad = useFleetLoadFn;
 export const machineSample: typeof Api.machineSample = machineSampleFn;
@@ -237,14 +229,7 @@ export const CHAT_LANE_PADDING: typeof Api.CHAT_LANE_PADDING = CHAT_LANE_PADDING
 export const parseStandaloneComposerSlashCommand: typeof Api.parseStandaloneComposerSlashCommand = parseStandaloneComposerSlashCommandFn;
 export const formatCloneFailureMessage: typeof Api.formatCloneFailureMessage = formatCloneFailureMessageFn;
 export const syncHostAgentCursorSettings: typeof Api.syncHostAgentCursorSettings = syncHostAgentCursorSettingsFn;
-export const getHostAgentCursorSettings: typeof Api.getHostAgentCursorSettings = getHostAgentCursorSettingsFn;
-export const getAgentCursorSettings: typeof Api.getAgentCursorSettings = getAgentCursorSettingsFn;
 export const resetAgentCursorSettingsForTests: typeof Api.resetAgentCursorSettingsForTests = resetAgentCursorSettingsForTestsFn;
 export const useCuaCopy: typeof Api.useCuaCopy = useCuaCopyFn;
-export const deriveThreadComputerUseStatus: typeof Api.deriveThreadComputerUseStatus = deriveThreadComputerUseStatusFn;
-export const usePersonHeldBrowserTabs: typeof Api.usePersonHeldBrowserTabs = usePersonHeldBrowserTabsStore;
-export const noteBrowserOwner: typeof Api.noteBrowserOwner = noteBrowserOwnerFn;
-export const notePersonInput: typeof Api.notePersonInput = notePersonInputFn;
 export const reloadPersonHoldsForTests: typeof Api.reloadPersonHoldsForTests = reloadPersonHoldsForTestsFn;
-export const countFleetUpdateMachines: typeof Api.countFleetUpdateMachines = countFleetUpdateMachinesFn;
 export const useV1Navigate: typeof Api.useV1Navigate = useV1NavigateFn;

@@ -11,68 +11,35 @@
 //! path here through one line below. A module that also has a part here (a router and a host half, or
 //! tests that need the facade) is a local `pub mod` holding both.
 
-pub use goat2_host_core::api;
-pub use goat2_host_core::appearance;
-pub use goat2_host_core::artifacts;
-pub use goat2_host_core::assets;
-pub mod auth;
 pub use goat2_host_bot::bot;
-pub use goat2_host_core::channels;
-pub use goat2_host_core::checkpoint;
-pub mod cli;
+pub use goat2_host_cli::{cli, connect};
 pub use goat2_host_cloud::cloud;
-pub use goat2_host_core::config;
-pub mod connect;
 pub use goat2_host_control_runtime::control;
-pub use goat2_host_core::control_plane;
+pub use goat2_host_core::{
+    api, appearance, artifacts, assets, channels, checkpoint, config, control_plane, cursor,
+    dev_import, device, diagnostics, engine, files, forge, gateway, grants, html_render, identity,
+    keep_awake, lifecycle, mcp_servers, memory, phones, pressure, projects, providers,
+    remote_links, sandbox, scheduled_tasks, screen, secrets, service, settings, skills, speech,
+    ssh, stall, store, terminal, thread_actions, update, util, vcs_refs,
+};
+pub use goat2_host_mesh::{pen_lan, pen_links, pen_supervisor};
+pub use goat2_host_worktree_runtime::worktree;
+pub use goat2_host_ws::phone_pairing;
+
+pub mod auth;
 pub mod core;
 pub mod cua;
-pub use goat2_host_core::cursor;
-pub use goat2_host_core::dev_import;
-pub use goat2_host_core::device;
-pub use goat2_host_core::diagnostics;
-pub use goat2_host_core::engine;
-pub use goat2_host_core::files;
-pub use goat2_host_core::forge;
-pub use goat2_host_core::gateway;
-pub use goat2_host_core::grants;
-pub use goat2_host_core::html_render;
-pub use goat2_host_core::identity;
 pub mod http_guard;
-pub use goat2_host_core::keep_awake;
-pub use goat2_host_core::lifecycle;
 pub mod logging;
 pub mod mcp;
-pub use goat2_host_core::mcp_servers;
-pub use goat2_host_core::memory;
-pub use goat2_host_mesh::pen_lan;
-pub mod pen_links;
 pub mod pen_service;
-pub use goat2_host_mesh::pen_supervisor;
-pub mod phone_pairing;
-pub use goat2_host_core::phones;
-pub use goat2_host_core::pressure;
-pub use goat2_host_core::projects;
-pub use goat2_host_core::providers;
-pub use goat2_host_core::remote_links;
-pub use goat2_host_core::sandbox;
-pub use goat2_host_core::scheduled_tasks;
-pub use goat2_host_core::screen;
-pub mod search;
-pub use goat2_host_core::secrets;
+pub mod search {
+    pub use goat2_host_core::search::*;
+    pub use goat2_host_ws::search::ws;
+}
 pub mod server;
-pub use goat2_host_core::service;
-pub use goat2_host_core::settings;
-pub use goat2_host_core::skills;
-pub use goat2_host_core::speech;
-pub use goat2_host_core::ssh;
-pub use goat2_host_core::stall;
-pub use goat2_host_core::store;
-pub use goat2_host_core::terminal;
-pub use goat2_host_core::thread_actions;
-pub use goat2_host_core::update;
-pub use goat2_host_core::util;
-pub use goat2_host_core::vcs_refs;
-pub use goat2_host_worktree_runtime::worktree;
 mod version;
-pub mod ws;
+pub mod ws {
+    pub use goat2_host_core::ws::remote_panel;
+    pub use goat2_host_ws::ws::*;
+}
