@@ -67,68 +67,6 @@ final class Build20BotsCrossProviderTests: XCTestCase {
         return (client, bridge)
     }
 
-    private static func buildSamplePenQrV2Base64URL(nodeByte: UInt8, pubByte: UInt8) -> String {
-        let expiresAt: UInt32 = 1_900_000_000
-        var bytes: [UInt8] = [2]
-        bytes.append(contentsOf: Array(repeating: nodeByte, count: 16))
-        bytes.append(contentsOf: Array(repeating: pubByte, count: 32))
-        bytes.append(contentsOf: Array(repeating: 0x33, count: 32))
-        bytes.append(UInt8((expiresAt >> 24) & 0xFF))
-        bytes.append(UInt8((expiresAt >> 16) & 0xFF))
-        bytes.append(UInt8((expiresAt >> 8) & 0xFF))
-        bytes.append(UInt8(expiresAt & 0xFF))
-        let relayASCII = Array("wss://158-180-76-7.sslip.io".utf8)
-        bytes.append(1)
-        bytes.append(UInt8(relayASCII.count))
-        bytes.append(contentsOf: relayASCII)
-        bytes.append(0)
-        return Data(bytes).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
-
-    @discardableResult
-    private static func pairHost(
-        client: LiveGoatCoreClient,
-        bridge: FakeNativeClientBridge,
-        environmentID: String,
-        label: String,
-        seedByte: UInt8,
-        scopes: [String] = ["orchestration:read", "orchestration:operate", "settings:write", "filesystem:read"],
-        capabilities: [String] = ["host_memory", "bot_chat_tabs/1", "artifacts/1", "mobile_routine_crud/1"]
-    ) async throws -> String {
-        let b64url = buildSamplePenQrV2Base64URL(nodeByte: seedByte, pubByte: seedByte &+ 1)
-        bridge.pairHttpResponder = { method, path, _ in
-            if method == "POST", path == "/api/pen/pair" {
-                return PenPairingHttpResponse(status: 202, bodyText: #"{"status":"pending"}"#)
-            }
-            let bodyObj: [String: Any] = [
-                "environmentId": environmentID,
-                "label": label,
-                "relays": ["wss://158-180-76-7.sslip.io"],
-            ]
-            return PenPairingHttpResponse(status: 200, bodyText: LiveGoatCoreClientProjections.encodeJSON(bodyObj))
-        }
-        _ = try await client.pairMachine(input: .pairingURI("goat2://pair?pen=\(b64url)"))
-        await client.waitForDrainIdle()
-        let req = try XCTUnwrap(bridge.openedSockets.last(where: { $0.socketID.contains(environmentID) }))
-        let helloObj: [String: Any] = [
-            "type": "phone_hello",
-            "environmentId": environmentID,
-            "label": label,
-            "trustLevel": "owner",
-            "scopes": scopes,
-            "capabilities": capabilities,
-        ]
-        bridge.emitInboundFrame(
-            environmentID: environmentID,
-            socketID: req.socketID,
-            rawJSON: LiveGoatCoreClientProjections.encodeJSON(helloObj)
-        )
-        await client.waitForDrainIdle()
-        return req.socketID
-    }
 
     private static func emitCatalogAndBot(
         bridge: FakeNativeClientBridge,
@@ -198,7 +136,7 @@ final class Build20BotsCrossProviderTests: XCTestCase {
         sessionThreadID: String = "thr-hub-main",
         secondaryTabThreadID: String = "thr-hub-tab-2"
     ) async throws -> String {
-        let sock = try await pairHost(
+        let sock = try await LiveTestFixtures.pairHost(
             client: client,
             bridge: bridge,
             environmentID: secondaryEnvID,
@@ -289,7 +227,7 @@ final class Build20BotsCrossProviderTests: XCTestCase {
 
     func testS1P0_2_CrossProviderSwitchSendsTargetInstanceIDAndPopulatesModelOptionInstanceID() async throws {
         let (client, bridge) = Self.makeClient()
-        let sock = try await Self.pairHost(
+        let sock = try await LiveTestFixtures.pairHost(
             client: client,
             bridge: bridge,
             environmentID: "env-local",

@@ -1,4 +1,5 @@
 import Foundation
+import XCTest
 @testable import GoatMobileiOSCore
 
 enum LiveTestFixtures {
@@ -68,7 +69,8 @@ enum LiveTestFixtures {
         relay: String = "wss://158-180-76-7.sslip.io",
         directIPv4: [UInt8] = [100, 64, 1, 9],
         directPort: UInt16 = 47021,
-        expiresAt: UInt32 = UInt32(Date().timeIntervalSince1970) + 600
+        expiresAt: UInt32 = UInt32(Date().timeIntervalSince1970) + 600,
+        includeDirect: Bool = true
     ) -> String {
         var bytes: [UInt8] = [2] // v2
         bytes.append(contentsOf: Array(repeating: nodeByte, count: 16))
@@ -82,14 +84,65 @@ enum LiveTestFixtures {
         bytes.append(1)
         bytes.append(UInt8(relayASCII.count))
         bytes.append(contentsOf: relayASCII)
-        bytes.append(1)
-        bytes.append(4)
-        bytes.append(contentsOf: directIPv4)
-        bytes.append(UInt8((directPort >> 8) & 0xFF))
-        bytes.append(UInt8(directPort & 0xFF))
+        if includeDirect {
+            bytes.append(1)
+            bytes.append(4)
+            bytes.append(contentsOf: directIPv4)
+            bytes.append(UInt8((directPort >> 8) & 0xFF))
+            bytes.append(UInt8(directPort & 0xFF))
+        } else {
+            bytes.append(0)
+        }
         return Data(bytes).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
+    }
+}
+
+
+extension LiveTestFixtures {
+    @discardableResult
+    static func pairHost(
+        client: LiveGoatCoreClient,
+        bridge: FakeNativeClientBridge,
+        environmentID: String,
+        label: String,
+        seedByte: UInt8,
+        scopes: [String] = ["orchestration:read", "orchestration:operate", "settings:write", "filesystem:read"],
+        capabilities: [String] = ["host_memory", "bot_chat_tabs/1", "artifacts/1", "mobile_routine_crud/1"]
+    ) async throws -> String {
+        let b64url = buildSamplePenQrV2Base64URL(
+            nodeByte: seedByte, pubByte: seedByte &+ 1, expiresAt: 1_900_000_000, includeDirect: false
+        )
+        bridge.pairHttpResponder = { method, path, _ in
+            if method == "POST", path == "/api/pen/pair" {
+                return PenPairingHttpResponse(status: 202, bodyText: #"{"status":"pending"}"#)
+            }
+            let bodyObj: [String: Any] = [
+                "environmentId": environmentID,
+                "label": label,
+                "relays": ["wss://158-180-76-7.sslip.io"],
+            ]
+            return PenPairingHttpResponse(status: 200, bodyText: LiveGoatCoreClientProjections.encodeJSON(bodyObj))
+        }
+        _ = try await client.pairMachine(input: .pairingURI("goat2://pair?pen=\(b64url)"))
+        await client.waitForDrainIdle()
+        let req = try XCTUnwrap(bridge.openedSockets.last(where: { $0.socketID.contains(environmentID) }))
+        let helloObj: [String: Any] = [
+            "type": "phone_hello",
+            "environmentId": environmentID,
+            "label": label,
+            "trustLevel": "owner",
+            "scopes": scopes,
+            "capabilities": capabilities,
+        ]
+        bridge.emitInboundFrame(
+            environmentID: environmentID,
+            socketID: req.socketID,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON(helloObj)
+        )
+        await client.waitForDrainIdle()
+        return req.socketID
     }
 }

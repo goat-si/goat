@@ -231,6 +231,19 @@ extension UnattachedTestClient {
         throw unusedOperation("answerDecision", function: #function)
     }
 
+    func snoozeInboxItem(itemID: String, durationLabel: String) async throws {
+        throw unusedOperation("snoozeInboxItem", function: #function)
+    }
+    func unsnoozeInboxItem(itemID: String) async throws {
+        throw unusedOperation("unsnoozeInboxItem", function: #function)
+    }
+    func markInboxItemRead(itemID: String) async throws {
+        throw unusedOperation("markInboxItemRead", function: #function)
+    }
+    func markAllInboxRead() async throws {
+        throw unusedOperation("markAllInboxRead", function: #function)
+    }
+
     func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
         throw unusedOperation("loadThreadDetail", function: #function)
     }

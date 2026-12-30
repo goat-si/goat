@@ -56,7 +56,6 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
             lock.withLock { _sentRawTexts.append((socketID, text)) }
             try inner.sendRawText(socketID: socketID, text: text)
         }
-        func cancelRpcRequest(requestID: String) { inner.cancelRpcRequest(requestID: requestID) }
         func subscribeTopic(
             socketID: String, environmentID: String, topic: String,
             paramsJSON: String?, cursor: String?
@@ -66,14 +65,6 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
                 socketID: socketID, environmentID: environmentID, topic: topic,
                 paramsJSON: paramsJSON, cursor: cursor
             )
-        }
-        func compiledRelays() -> [String] { inner.compiledRelays() }
-        func shellSummary() -> NativeShellSummaryRecord? { inner.shellSummary() }
-        func setInboundFrameHandler(_ handler: (@Sendable (String, String, String) -> Void)?) {
-            inner.setInboundFrameHandler(handler)
-        }
-        func setSocketCloseDetailHandler(_ handler: (@Sendable (String, String, UInt16, String, String?) -> Void)?) {
-            inner.setSocketCloseDetailHandler(handler)
         }
     }
 

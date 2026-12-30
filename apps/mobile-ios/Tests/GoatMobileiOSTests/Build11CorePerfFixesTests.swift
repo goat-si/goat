@@ -39,8 +39,6 @@ final class Build11CorePerfFixesTests: XCTestCase {
                 _subscribeTopicAttempts.removeAll()
             }
         }
-
-        func cancelRpcRequest(requestID: String) { inner.cancelRpcRequest(requestID: requestID) }
         func subscribeTopic(
             socketID: String, environmentID: String, topic: String,
             paramsJSON: String?, cursor: String?
@@ -69,7 +67,6 @@ final class Build11CorePerfFixesTests: XCTestCase {
             hook?(environmentID)
             return try inner.listOutbox(environmentID: environmentID, scopeID: scopeID)
         }
-        func compiledRelays() -> [String] { inner.compiledRelays() }
         func shellSummary() -> NativeShellSummaryRecord? {
             let onMain = Thread.isMainThread
             lock.withLock {
@@ -77,27 +74,6 @@ final class Build11CorePerfFixesTests: XCTestCase {
                 if onMain { _shellSummaryOnMainThreadCalls += 1 }
             }
             return inner.shellSummary()
-        }
-        func setInboundFrameHandler(_ handler: (@Sendable (String, String, String) -> Void)?) {
-            inner.setInboundFrameHandler(handler)
-        }
-        func setSocketCloseDetailHandler(_ handler: (@Sendable (String, String, UInt16, String, String?) -> Void)?) {
-            inner.setSocketCloseDetailHandler(handler)
-        }
-        func penHttpUpload(
-            request: PenHttpUploadRequest,
-            progress: @escaping @Sendable (UInt64, UInt64) -> Void
-        ) async throws -> PenHttpUploadResponse {
-            try await inner.penHttpUpload(request: request, progress: progress)
-        }
-        func penHttpRequest(request: PenHttpRequest) async throws -> PenHttpUploadResponse {
-            try await inner.penHttpRequest(request: request)
-        }
-        func penHttpUploadBytes(request: PenHttpRequest, body: Data) async throws -> PenHttpUploadResponse {
-            try await inner.penHttpUploadBytes(request: request, body: body)
-        }
-        func penHttpFetchData(request: PenHttpRequest, maxBytes: UInt64) async throws -> PenHttpBinaryResponse {
-            try await inner.penHttpFetchData(request: request, maxBytes: maxBytes)
         }
         func registerPushDevice(
             noiseKeyB64: String, baseUrl: String, accountId: String, deviceId: String,

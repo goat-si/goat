@@ -45,7 +45,6 @@ final class Build19RemoteSubthreadAndRPCsTests: XCTestCase {
                 subs.removeAll()
             }
         }
-
         func sendRpcRequest(
             socketID: String,
             environmentID: String,
@@ -97,12 +96,6 @@ final class Build19RemoteSubthreadAndRPCsTests: XCTestCase {
                 paramsJSON: paramsJSON,
                 cursor: cursor
             )
-        }
-        func setInboundFrameHandler(_ handler: (@Sendable (String, String, String) -> Void)?) {
-            inner.setInboundFrameHandler(handler)
-        }
-        func penHttpRequest(request: PenHttpRequest) async throws -> PenHttpUploadResponse {
-            try await inner.penHttpRequest(request: request)
         }
     }
 

@@ -107,15 +107,6 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
             }
             try inner.sendRawText(socketID: socketID, text: text)
         }
-        func cancelRpcRequest(requestID: String) { inner.cancelRpcRequest(requestID: requestID) }
-        func setInboundFrameHandler(_ handler: (@Sendable (String, String, String) -> Void)?) {
-            inner.setInboundFrameHandler(handler)
-        }
-        func setSocketCloseDetailHandler(
-            _ handler: (@Sendable (String, String, UInt16, String, String?) -> Void)?
-        ) {
-            inner.setSocketCloseDetailHandler(handler)
-        }
     }
 
     private func makeStore(envID: String = "env-roam-1", nodeID: String = "node-roam-1") -> NativePairedMachineStore {

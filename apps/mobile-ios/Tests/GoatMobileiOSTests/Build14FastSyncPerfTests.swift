@@ -22,8 +22,6 @@ final class Build14FastSyncPerfTests: XCTestCase {
         func clearSubscriptions() {
             lock.withLock { _subscriptions.removeAll() }
         }
-
-        func cancelRpcRequest(requestID: String) { inner.cancelRpcRequest(requestID: requestID) }
         func subscribeTopic(
             socketID: String, environmentID: String, topic: String,
             paramsJSON: String?, cursor: String?
@@ -40,14 +38,6 @@ final class Build14FastSyncPerfTests: XCTestCase {
             let seeded = lock.withLock { _shellCards }
             let filtered = environmentID.map { env in seeded.filter { $0.environmentID == env } } ?? seeded
             return Array(filtered.prefix(Int(limit)))
-        }
-        func compiledRelays() -> [String] { inner.compiledRelays() }
-        func shellSummary() -> NativeShellSummaryRecord? { inner.shellSummary() }
-        func setInboundFrameHandler(_ handler: (@Sendable (String, String, String) -> Void)?) {
-            inner.setInboundFrameHandler(handler)
-        }
-        func setSocketCloseDetailHandler(_ handler: (@Sendable (String, String, UInt16, String, String?) -> Void)?) {
-            inner.setSocketCloseDetailHandler(handler)
         }
     }
 

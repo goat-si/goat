@@ -6,7 +6,7 @@ import XCTest
 final class Build13RealPoolBotsP0FixesTests: XCTestCase {
     // MARK: - Helpers
 
-    private final class P0BridgeProxy: NativeClientBridgeProtocol, @unchecked Sendable {
+    private final class P0BridgeProxy: BaseForwardingTestBridge, @unchecked Sendable {
         let base = FakeNativeClientBridge()
         private let lock = NSLock()
         private var _timeouts: [(method: String, paramsJSON: String, timeoutMs: UInt64?)] = []
@@ -19,16 +19,6 @@ final class Build13RealPoolBotsP0FixesTests: XCTestCase {
             get { lock.withLock { _subscribeInterceptor } }
             set { lock.withLock { _subscribeInterceptor = newValue } }
         }
-
-        func subscribeWake(_ onWake: @escaping @Sendable () -> Void) throws -> UInt64 { try base.subscribeWake(onWake) }
-        func unsubscribeWake(token: UInt64) { base.unsubscribeWake(token: token) }
-        func drainChanges(maxItems: UInt32) -> NativeChangeBatch { base.drainChanges(maxItems: maxItems) }
-        func setActiveSurface(_ surface: NativeClientSurface) { base.setActiveSurface(surface) }
-        func metricsSnapshot() -> FfiBoundaryMetricsSnapshot { base.metricsSnapshot() }
-        func canonicalMethodName(_ method: String) -> String { base.canonicalMethodName(method) }
-        func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws { try base.openManagedSocket(environmentID: environmentID, request: request) }
-        func closeManagedSocket(socketID: String, reason: String) { base.closeManagedSocket(socketID: socketID, reason: reason) }
-        func sendRawText(socketID: String, text: String) throws { try base.sendRawText(socketID: socketID, text: text) }
         func sendRpcRequest(
             socketID: String,
             environmentID: String,
@@ -47,39 +37,12 @@ final class Build13RealPoolBotsP0FixesTests: XCTestCase {
                 timeoutMs: timeoutMs
             )
         }
-        func cancelRpcRequest(requestID: String) { base.cancelRpcRequest(requestID: requestID) }
         func subscribeTopic(socketID: String, environmentID: String, topic: String, paramsJSON: String?, cursor: String?) throws {
             if let interceptor = lock.withLock({ _subscribeInterceptor }) {
                 try interceptor(socketID, environmentID, topic, paramsJSON)
             }
             try base.subscribeTopic(socketID: socketID, environmentID: environmentID, topic: topic, paramsJSON: paramsJSON, cursor: cursor)
         }
-        func newPhoneIdentity() throws -> PenPhoneIdentityRecord { try base.newPhoneIdentity() }
-        func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord { try base.phoneIdentity(fromNoiseKeyB64: noiseKeyB64) }
-        func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord { try base.pairOpen(request: request) }
-        func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {
-            try base.pairHttp(handleID: handleID, method: method, path: path, bodyText: bodyText, timeoutMs: timeoutMs)
-        }
-        func pairClose(handleID: String) { base.pairClose(handleID: handleID) }
-        func shellSummary() -> NativeShellSummaryRecord? { base.shellSummary() }
-        func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord] { try base.queryShellCards(environmentID: environmentID, limit: limit) }
-        func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] { try base.listActivityItems(environmentID: environmentID) }
-        func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? { base.activeMarkdownSnapshot(environmentID: environmentID, threadID: threadID) }
-        func enqueueOutbox(entryID: String, clientRequestID: String, environmentID: String, scopeID: String, kind: NativeOutboxKind, payloadJSON: String, attachmentPaths: [String]) throws -> NativeOutboxEntryRecord {
-            try base.enqueueOutbox(entryID: entryID, clientRequestID: clientRequestID, environmentID: environmentID, scopeID: scopeID, kind: kind, payloadJSON: payloadJSON, attachmentPaths: attachmentPaths)
-        }
-        func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] { try base.listOutbox(environmentID: environmentID, scopeID: scopeID) }
-        func ackOutboxDelivered(clientRequestID: String) throws { try base.ackOutboxDelivered(clientRequestID: clientRequestID) }
-        func cancelOutbox(entryID: String) throws -> Bool { try base.cancelOutbox(entryID: entryID) }
-        func retryOutbox(entryID: String) throws -> Bool { try base.retryOutbox(entryID: entryID) }
-        func pauseWrites() -> NativeLifecycleReport { base.pauseWrites() }
-        func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport { try base.quiesceAndClose(generation: generation, deadlineMs: deadlineMs) }
-        func willEnterForeground() -> NativeLifecycleReport { base.willEnterForeground() }
-        func didBecomeActive() -> NativeLifecycleReport { base.didBecomeActive() }
-        func trimMemory() -> NativeTrimReport { base.trimMemory() }
-        func compiledRelays() -> [String] { base.compiledRelays() }
-        func setInboundFrameHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String) -> Void)?) { base.setInboundFrameHandler(handler) }
-        func setSocketCloseDetailHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ code: UInt16, _ reason: String, _ refusalReason: String?) -> Void)?) { base.setSocketCloseDetailHandler(handler) }
     }
 
     private final class AtomicIntBox: @unchecked Sendable {
