@@ -126,6 +126,16 @@ async fn login(s: &Setup<'_>, home: &Home, args: &[&str], input: &str) -> Ran {
     }
 }
 
+async fn login_yes(s: &Setup<'_>, home: &Home, svc: &LoginTest) -> Ran {
+    login(
+        s,
+        home,
+        &["--login-url", &svc.url, "--name", "node-t", "--yes"],
+        "",
+    )
+    .await
+}
+
 /// A dialer that finds every member offline; with `end`, it ends the login (Go's Ctrl-C) on its second account dial,
 /// so a retry has happened first.
 #[derive(Default)]
@@ -260,6 +270,21 @@ impl Drop for FakeDaemon {
             let _ = w.join();
         }
     }
+}
+
+#[cfg(unix)]
+fn binding_daemon(home: &Home, allow_reconnect: bool) -> FakeDaemon {
+    let h = home.clone();
+    FakeDaemon::start(home, true, move |v| match str_of(v, "op") {
+        "status" => r#"{"name":"node-t","uplink":"","relays":[]}"#.into(),
+        "reconnect" if allow_reconnect => "{}".into(),
+        "login-bind" => {
+            let mesh = MeshFile::load(&h).unwrap().unwrap().set.mesh_id;
+            format!(r#"{{"status":{{"meshId":"{mesh}"}}}}"#)
+        }
+        "entitlement.set" => "{}".into(),
+        op => format!(r#"{{"error":"unknown op \"{op}\""}}"#),
+    })
 }
 
 fn sign_in_lines(out: &str, svc_url: &str) -> Vec<String> {
@@ -433,24 +458,9 @@ async fn found_and_bind_through_a_rust_daemon_registers_and_saves_login_json() {
     let svc = login_service();
     let s = setup(Arc::new(Offline::default()));
     let (_d, home) = scratch();
-    let h = home.clone();
-    let fake = FakeDaemon::start(&home, true, move |v| match str_of(v, "op") {
-        "status" => r#"{"name":"node-t","uplink":"","relays":[]}"#.into(),
-        "login-bind" => {
-            let mesh = MeshFile::load(&h).unwrap().unwrap().set.mesh_id;
-            format!(r#"{{"status":{{"meshId":"{mesh}"}}}}"#)
-        }
-        "entitlement.set" => "{}".into(),
-        op => format!(r#"{{"error":"unknown op \"{op}\""}}"#),
-    });
+    let fake = binding_daemon(&home, false);
     std::fs::write(home.path("down"), b"").unwrap();
-    let r = login(
-        &s,
-        &home,
-        &["--login-url", &svc.url, "--name", "node-t", "--yes"],
-        "",
-    )
-    .await;
+    let r = login_yes(&s, &home, &svc).await;
     assert_eq!(r.code, 0, "{} {}", r.out, r.err);
     assert!(r.err.is_empty(), "{}", r.err);
     let mesh = MeshFile::load(&home).unwrap().unwrap().set.mesh_id;
@@ -537,24 +547,8 @@ async fn the_up_pass_honours_default_relays() {
             c.relays_off = true;
             home.save_config(&c).unwrap();
         }
-        let h = home.clone();
-        let fake = FakeDaemon::start(&home, true, move |v| match str_of(v, "op") {
-            "status" => r#"{"name":"node-t","uplink":"","relays":[]}"#.into(),
-            "reconnect" => "{}".into(),
-            "login-bind" => {
-                let mesh = MeshFile::load(&h).unwrap().unwrap().set.mesh_id;
-                format!(r#"{{"status":{{"meshId":"{mesh}"}}}}"#)
-            }
-            "entitlement.set" => "{}".into(),
-            op => format!(r#"{{"error":"unknown op \"{op}\""}}"#),
-        });
-        let r = login(
-            &s,
-            &home,
-            &["--login-url", &svc.url, "--name", "node-t", "--yes"],
-            "",
-        )
-        .await;
+        let fake = binding_daemon(&home, true);
+        let r = login_yes(&s, &home, &svc).await;
         let case = format!("default_relays={default_relays} relays_off={relays_off}");
         assert_eq!(r.code, 0, "{case}: {} {}", r.out, r.err);
         let ops = fake.ops();
@@ -573,13 +567,7 @@ async fn a_go_daemon_is_refused_before_it_gets_a_request() {
     let s = setup(Arc::new(Offline::default()));
     let (_d, home) = scratch();
     let fake = FakeDaemon::start(&home, false, |_| "{}".into());
-    let r = login(
-        &s,
-        &home,
-        &["--login-url", &svc.url, "--name", "node-t", "--yes"],
-        "",
-    )
-    .await;
+    let r = login_yes(&s, &home, &svc).await;
     assert_eq!(r.code, 1);
     let lines: Vec<&str> = r.err.lines().collect();
     assert!(
@@ -681,13 +669,7 @@ async fn a_mesh_with_no_machines_listed_explains_the_ways_on() {
         .unwrap();
     let s = setup(Arc::new(Offline::default()));
     let (_d, home) = scratch();
-    let r = login(
-        &s,
-        &home,
-        &["--login-url", &svc.url, "--name", "node-t", "--yes"],
-        "",
-    )
-    .await;
+    let r = login_yes(&s, &home, &svc).await;
     assert_eq!(r.code, 1);
     let lines = sign_in_lines(&r.out, &svc.url);
     assert_eq!(
@@ -785,8 +767,7 @@ async fn a_start_refused_after_the_sign_in_dials_no_member() {
         _ => Err("another service runs this node".into()),
     });
     let (_d, home) = scratch();
-    let args = ["--login-url", &svc.url, "--name", "node-t", "--yes"];
-    let r = login(&s, &home, &args, "").await;
+    let r = login_yes(&s, &home, &svc).await;
     assert_eq!(
         (r.code, r.err.as_str()),
         (1, "pen: another service runs this node\n"),

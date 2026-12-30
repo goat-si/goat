@@ -18,6 +18,27 @@ use goat2_pen_node::runtime::relays::halt;
 use goat2_pen_node::{Core, Daemon, Install, Lane, StopReason};
 use goat2_pen_proto::mesh::record::{RecordFields, TYPE_LOCK};
 use goat2_pen_store::account_state::{ACCOUNT_STATE_FILE, PRESENCE_FILES};
+use goat2_pen_store::mesh_file::MeshFile;
+
+fn append_lock(s: &Scratch, m: &mut MeshFile) -> Result<(), String> {
+    let fields = RecordFields {
+        on: true,
+        ..RecordFields::default()
+    };
+    m.set
+        .append(&s.id, TYPE_LOCK, 1_700_000_000_002, &fields)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+async fn stop(d: Running) {
+    d.core.stop(StopReason::Stopped);
+    tokio::time::timeout(WAIT, d.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
 
 /// A gate whose decision the test sets, counting reconciles and sign-out checks.
 #[derive(Default)]
@@ -137,36 +158,17 @@ async fn honouring_accounts_lifts_the_start_refusal_and_the_commit_check() {
     let mut o = s.options();
     o.honour_accounts = true;
     let d = start(&s, o, &[&lane]).await;
-    let id = &s.id;
-    let committed = d
-        .core
-        .commit_mesh(|m: &mut goat2_pen_store::mesh_file::MeshFile| {
-            let f = RecordFields {
-                on: true,
-                ..RecordFields::default()
-            };
-            m.set
-                .append(id, TYPE_LOCK, 1_700_000_000_002, &f)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        });
+    let committed = d.core.commit_mesh(|m| append_lock(&s, m));
     assert!(committed.unwrap().save_error.is_none());
     assert!(d.core.view().explicit_lock);
     assert!(d.core.fail_closed().is_none());
-    let saved = goat2_pen_store::mesh_file::MeshFile::load(&s.home)
-        .unwrap()
-        .unwrap();
+    let saved = MeshFile::load(&s.home).unwrap().unwrap();
     assert!(
         saved.set.compute_view().explicit_lock,
         "mesh.json holds the lock"
     );
     // and the home that now holds a lock starts again
-    d.core.stop(StopReason::Stopped);
-    tokio::time::timeout(WAIT, d.task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    stop(d).await;
     let mut o = s.options();
     o.honour_accounts = true;
     let again = Attach {
@@ -175,12 +177,7 @@ async fn honouring_accounts_lifts_the_start_refusal_and_the_commit_check() {
     };
     let d = start(&s, o, &[&again]).await;
     assert!(d.core.view().explicit_lock);
-    d.core.stop(StopReason::Stopped);
-    tokio::time::timeout(WAIT, d.task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    stop(d).await;
 }
 
 #[tokio::test]
@@ -223,12 +220,7 @@ async fn the_account_gate_decides_the_uplink_start_in_gos_order() {
     // the reach loop reconciles through the gate
     let before = gate.reconciles.load(Ordering::SeqCst);
     until(|| gate.reconciles.load(Ordering::SeqCst) > before).await;
-    d.core.stop(StopReason::Stopped);
-    tokio::time::timeout(WAIT, d.task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    stop(d).await;
 }
 
 #[tokio::test]
@@ -251,12 +243,7 @@ async fn a_pending_sign_out_is_the_account_gates_to_honour() {
         d.core.fail_closed().is_none(),
         "the node did not fail closed"
     );
-    d.core.stop(StopReason::Stopped);
-    tokio::time::timeout(WAIT, d.task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    stop(d).await;
 }
 
 #[test]
@@ -290,19 +277,8 @@ async fn a_gate_without_the_flag_keeps_d7a() {
     o.signout_every = Duration::from_millis(20);
     let d = start(&s, o, &[&lane]).await;
     assert!(!d.core.honours_accounts());
-    let id = &s.id;
-    let lock = |m: &mut goat2_pen_store::mesh_file::MeshFile| {
-        let f = RecordFields {
-            on: true,
-            ..RecordFields::default()
-        };
-        m.set
-            .append(id, TYPE_LOCK, 1_700_000_000_002, &f)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    };
     assert!(matches!(
-        d.core.commit_mesh(lock),
+        d.core.commit_mesh(|m| append_lock(&s, m)),
         Err(goat2_pen_node::runtime::CommitError::Refused(_))
     ));
     assert!(
@@ -326,12 +302,7 @@ async fn a_gate_without_the_flag_keeps_d7a() {
         "the gate was not asked"
     );
     for d in [d, d2] {
-        d.core.stop(StopReason::Stopped);
-        tokio::time::timeout(WAIT, d.task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        stop(d).await;
     }
 }
 
@@ -344,19 +315,7 @@ async fn the_flag_without_a_gate_keeps_the_commit_check() {
     o.honour_accounts = true;
     let d = Daemon::new(o).unwrap();
     assert!(!d.core().honours_accounts());
-    let id = &s.id;
-    let refused = d
-        .core()
-        .commit_mesh(|m: &mut goat2_pen_store::mesh_file::MeshFile| {
-            let f = RecordFields {
-                on: true,
-                ..RecordFields::default()
-            };
-            m.set
-                .append(id, TYPE_LOCK, 1_700_000_000_002, &f)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        });
+    let refused = d.core().commit_mesh(|m| append_lock(&s, m));
     assert!(matches!(
         refused,
         Err(goat2_pen_node::runtime::CommitError::Refused(_))
