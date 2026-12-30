@@ -7,27 +7,13 @@ import { defaultFakeHostSettings } from "../host/fake-host/helpers.ts";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { OutboxEntry } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
+import { ScriptedTransport } from "../host/__tests__/clientFixtures.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
 import { MachinesSettingsMain, type MachinesSettingsMainProps } from "./MachinesSettingsPage.tsx";
 import { SourceControlSettingsMain } from "./SourceControlSettingsPage.tsx";
 import { prefetchAddMachineDialog } from "../fleet/useAddMachine";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "connecting";
-  sent: ClientFrame[] = [];
-  private frames = new Set<(f: HostFrame) => void>();
-  private states = new Set<(s: ConnectionState) => void>();
-  send(f: ClientFrame) { this.sent.push(f); }
-  onFrame(cb: (f: HostFrame) => void) { this.frames.add(cb); return () => this.frames.delete(cb); }
-  onState(cb: (s: ConnectionState) => void) { this.states.add(cb); return () => this.states.delete(cb); }
-  close() { this.setState("closed"); }
-  open() { this.setState("open"); }
-  setState(next: ConnectionState) { this.state = next; for (const cb of this.states) cb(next); }
-  emit(f: HostFrame) { for (const cb of this.frames) cb(f); }
-}
 
 const memoryOutbox = () => {
   let entries: OutboxEntry[] = [];
@@ -443,11 +429,11 @@ describe("Settings › Machines", () => {
     expect(ghText).toContain("Authenticated");
     const accountPicker = container.querySelector<HTMLSelectElement>('[data-github-account-host="github.com"]')!;
     expect(Array.from(accountPicker.options).map((o) => o.value)).toEqual(["", "octocat", "other"]);
-    transport.sent = [];
+    transport.sent.length = 0;
     act(() => { accountPicker.value = "other"; accountPicker.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(framesOf("update_settings")[0]?.githubAccountChoicePatch).toEqual({ "github.com": "other" });
 
-    transport.sent = [];
+    transport.sent.length = 0;
     act(() => container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Start new worktrees from remote by default"]')!.click());
     expect(framesOf("update_settings")[0]?.newWorktreesStartFromOrigin).toBe(false);
   });
@@ -503,7 +489,7 @@ describe("Settings › Machines", () => {
     expect(initialOpens).toHaveLength(1);
     expect(initialOpens[0]?.machine).toEqual({ nodeId: "remote-unlinked", name: "Build Studio" });
 
-    transport.sent = [];
+    transport.sent.length = 0;
     const connectBtn = container.querySelector<HTMLButtonElement>('[data-peer-connect="remote-unlinked"]');
     expect(connectBtn?.textContent).toBe("Connect");
     act(() => connectBtn?.click());
@@ -527,7 +513,7 @@ describe("Settings › Machines", () => {
     expect(errorAlert?.getAttribute("role")).toBe("alert");
     expect(errorAlert?.textContent).toContain("the remote machine could not be reached over Pen 2");
 
-    transport.sent = [];
+    transport.sent.length = 0;
     act(() => connectBtn?.click());
     const retryOpen = framesOf("open_machine")[0];
     expect(retryOpen).toBeDefined();

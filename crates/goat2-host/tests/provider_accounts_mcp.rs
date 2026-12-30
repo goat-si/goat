@@ -11,8 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{ClientFrame, HostFrame, HostSettings, MachineRef, MeshHello, ThreadId};
+use goat2_contracts::{ClientFrame, HostSettings, MachineRef, ThreadId};
 use goat2_host::api::{McpHost as _, WsHost as _};
 use goat2_host::core::Host;
 use goat2_host::engine::fake::{FakeCall, FakeScript};
@@ -25,7 +24,6 @@ use goat2_host::ws::peer::{
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message;
 
 mod remote_settings_support;
 use remote_settings_support::{BoundHost, TestHost, open_test_host};
@@ -162,23 +160,11 @@ impl PeerDialer for Fleet {
                     node_id: device.clone(),
                     name: name_of(&device),
                 };
-                tokio::spawn(async move {
-                    let Ok(mut ws) = tokio_tungstenite::accept_async(server).await else {
-                        return;
-                    };
-                    let hello = HostFrame::MeshHello {
-                        hello: MeshHello {
-                            protocol_version: 1,
-                            min_protocol_version: 1,
-                            capabilities: vec![MESH_CAP_REMOTE_DISPATCH.into()],
-                            host_version: "0.1.0".into(),
-                        },
-                        machine,
-                    };
-                    let hello = serde_json::to_string(&hello).unwrap();
-                    let _ = ws.send(Message::Text(hello.into())).await;
-                    let _ = ws.next().await;
-                });
+                remote_settings_support::serve_old_peer(
+                    server,
+                    machine,
+                    vec![MESH_CAP_REMOTE_DISPATCH.into()],
+                );
             }
         }
         Ok(OpenedPeerStream {

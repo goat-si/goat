@@ -126,15 +126,30 @@ async fn stop(host: Host) {
     cp.shutdown().await;
 }
 
-async fn assign(first: &Host, second: &Host) -> Assignment {
-    let n = node(second).unwrap();
-    let record = Assignment {
+fn assignment(cluster: String) -> Assignment {
+    Assignment {
         mesh: "fixture".into(),
         founder: "first".into(),
         origin: "second".into(),
-        cluster: n.lineage().id.clone(),
+        cluster,
         operation: Uuid::new_v4().to_string(),
-    };
+    }
+}
+
+async fn assigned_pair(
+    first_has_member: bool,
+) -> (tempfile::TempDir, tempfile::TempDir, Host, Host, Assignment) {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let first = solo(a.path(), "first", first_has_member).await;
+    let second = solo(b.path(), "second", false).await;
+    let record = assign(&first, &second).await;
+    (a, b, first, second, record)
+}
+
+async fn assign(first: &Host, second: &Host) -> Assignment {
+    let n = node(second).unwrap();
+    let record = assignment(n.lineage().id.clone());
     for host in [first, second] {
         pin(host, "first", record.clone()).unwrap();
     }
@@ -165,11 +180,7 @@ fn mesh(first: &Host, second: &Host) -> Mesh {
 
 #[tokio::test]
 async fn busy_drain_and_failed_fresh_seal_leave_admission_open() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let first = solo(a.path(), "first", true).await;
-    let second = solo(b.path(), "second", false).await;
-    let record = assign(&first, &second).await;
+    let (a, _b, first, second, record) = assigned_pair(true).await;
     let link = mesh(&first, &second);
     let ticket = first.bot_admission().enter(a.path()).unwrap();
     let err = join(&first, &link, &record, "second").await.unwrap_err();
@@ -207,11 +218,7 @@ async fn busy_drain_and_failed_fresh_seal_leave_admission_open() {
 
 #[tokio::test]
 async fn cancelling_before_retirement_rolls_back_only_a_fresh_drain() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let first = solo(a.path(), "first", false).await;
-    let second = solo(b.path(), "second", false).await;
-    let record = assign(&first, &second).await;
+    let (a, _b, first, second, record) = assigned_pair(false).await;
     let link = mesh(&first, &second);
     // Equal ranks select a plain retirement. Block its last await before cutover.
     let lock = first.bot_services().pool_join.lock().await;
@@ -234,11 +241,7 @@ async fn cancelling_before_retirement_rolls_back_only_a_fresh_drain() {
 
 #[tokio::test]
 async fn startup_recovers_an_unsealed_drain_before_unreachable_discovery() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let first = solo(a.path(), "first", true).await;
-    let second = solo(b.path(), "second", false).await;
-    assign(&first, &second).await;
+    let (a, _b, first, second, _) = assigned_pair(true).await;
     let ticket = first.bot_admission().enter(a.path()).unwrap();
     // The prior release wrote a durable marker before discovering the active ticket.
     assert!(barrier::freeze(&first).await.is_err());
@@ -283,18 +286,7 @@ async fn startup_recovers_an_unsealed_drain_before_unreachable_discovery() {
 async fn unreadable_adoption_history_cannot_prove_an_old_drain_safe() {
     let dir = tempfile::tempdir().unwrap();
     let first = solo(dir.path(), "first", false).await;
-    pin(
-        &first,
-        "first",
-        Assignment {
-            mesh: "fixture".into(),
-            founder: "first".into(),
-            origin: "second".into(),
-            cluster: Uuid::new_v4().to_string(),
-            operation: Uuid::new_v4().to_string(),
-        },
-    )
-    .unwrap();
+    pin(&first, "first", assignment(Uuid::new_v4().to_string())).unwrap();
     barrier::freeze(&first).await.unwrap();
     let db = dir.path().join("hub-transfer.sqlite");
     std::fs::write(&db, b"damaged").unwrap();
@@ -307,11 +299,7 @@ async fn unreadable_adoption_history_cannot_prove_an_old_drain_safe() {
 
 #[tokio::test]
 async fn lost_grant_reply_survives_restart_and_a_failed_seal_retry() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let first = solo(a.path(), "first", true).await;
-    let second = solo(b.path(), "second", false).await;
-    let record = assign(&first, &second).await;
+    let (a, _b, first, second, record) = assigned_pair(true).await;
     *first.bot_services().auto_hub.lose_reply.lock().unwrap() = Some("grant");
     let err = join(&first, &mesh(&first, &second), &record, "second")
         .await
@@ -379,11 +367,7 @@ fn person_writes(host: &Host, id: &str) {
 /// holds the only copy of its bots under a live lease, so they keep answering.
 #[tokio::test]
 async fn owner_keeps_writing_while_a_granted_desktop_never_joins() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let first = solo(a.path(), "first", true).await;
-    let second = solo(b.path(), "second", false).await;
-    let record = assign(&first, &second).await;
+    let (_a, _b, first, second, record) = assigned_pair(true).await;
     pool_brain::keep_auto(&second, node(&second).unwrap()).await;
     *first.bot_services().auto_hub.lose_reply.lock().unwrap() = Some("grant");
     let err = join(&first, &mesh(&first, &second), &record, "second")
@@ -420,11 +404,7 @@ async fn owner_keeps_writing_while_a_granted_desktop_never_joins() {
 /// but the grant is committed: the desktop still finishes joining and opens again.
 #[tokio::test]
 async fn a_committed_grant_is_finished_after_the_owner_became_more_active() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let first = solo(a.path(), "first", true).await;
-    let second = solo(b.path(), "second", false).await;
-    let record = assign(&first, &second).await;
+    let (_a, _b, first, second, record) = assigned_pair(true).await;
     let link = mesh(&first, &second);
     pool_brain::keep_auto(&second, node(&second).unwrap()).await;
     *first.bot_services().auto_hub.lose_reply.lock().unwrap() = Some("grant");
@@ -456,11 +436,7 @@ fn clears(host: &Host, by: goat2_contracts::Actor) {
 /// desktop then comes back and joins, but its older bots do not replace what happened since.
 #[tokio::test]
 async fn an_older_seal_never_replaces_what_the_owner_accepted_and_cleared_since() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let first = solo(a.path(), "first", true).await;
-    let second = solo(b.path(), "second", false).await;
-    let record = assign(&first, &second).await;
+    let (_a, _b, first, second, record) = assigned_pair(true).await;
     let link = mesh(&first, &second);
     let hosts = BTreeMap::from([
         ("first".to_owned(), first.clone()),
@@ -525,11 +501,7 @@ async fn an_older_seal_never_replaces_what_the_owner_accepted_and_cleared_since(
 /// message the owner accepted after the grant. The order of the owner's own log decides.
 #[tokio::test]
 async fn what_a_person_does_after_a_grant_outranks_its_bots_whatever_the_clocks_say() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let first = solo(a.path(), "first", true).await;
-    let second = solo(b.path(), "second", false).await;
-    let record = assign(&first, &second).await;
+    let (_a, _b, first, second, record) = assigned_pair(true).await;
     pool_brain::keep_auto(&second, node(&second).unwrap()).await;
     person_writes(&second, "before the grant");
     clears(&second, goat2_contracts::Actor::User);
@@ -569,11 +541,7 @@ async fn what_a_person_does_after_a_grant_outranks_its_bots_whatever_the_clocks_
 /// late, when the leader's own bots were cleared and rank lower again.
 #[tokio::test]
 async fn a_grant_that_arrives_after_its_refusal_is_not_committed() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let first = solo(a.path(), "first", true).await;
-    let second = solo(b.path(), "second", false).await;
-    let record = assign(&first, &second).await;
+    let (_a, _b, first, second, record) = assigned_pair(true).await;
     let link = mesh(&first, &second);
     pool_brain::keep_auto(&first, node(&first).unwrap()).await;
     let invite = async || {
@@ -621,11 +589,7 @@ async fn a_grant_that_arrives_after_its_refusal_is_not_committed() {
 /// leader that says so lets this computer join as any other. An older one cannot, so it stays shut.
 #[tokio::test]
 async fn a_seal_without_a_grant_joins_plainly_only_if_the_leader_can_tell() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let first = solo(a.path(), "first", true).await;
-    let second = solo(b.path(), "second", false).await;
-    let record = assign(&first, &second).await;
+    let (_a, _b, first, second, record) = assigned_pair(true).await;
     let link = mesh(&first, &second);
     pool_brain::keep_auto(&first, node(&first).unwrap()).await;
     pool_brain::keep_auto(&second, node(&second).unwrap()).await;
@@ -676,18 +640,7 @@ async fn a_refused_recovery_is_tried_again_on_the_next_pass() {
         first.bot_runtime().bot_writes_frozen(&first),
         "nothing proves yet that the bots were not handed over"
     );
-    pin(
-        &first,
-        "first",
-        Assignment {
-            mesh: "fixture".into(),
-            founder: "first".into(),
-            origin: "second".into(),
-            cluster: Uuid::new_v4().to_string(),
-            operation: Uuid::new_v4().to_string(),
-        },
-    )
-    .unwrap();
+    pin(&first, "first", assignment(Uuid::new_v4().to_string())).unwrap();
     refresh_owner(&first, &n, &hub, true, &mut previous)
         .await
         .unwrap();
@@ -846,23 +799,17 @@ async fn multi_chunk_send_copy_reuses_single_session_and_single_store_for_capabl
     }
     drop(write);
 
+    let dials = &owner.bot_services().auto_hub.transfer_dials;
+    let receiver = &learner.bot_services().auto_hub;
+    let reset_counts = || {
+        dials.store(0, Ordering::SeqCst);
+        receiver.received_encoded_blocks.store(0, Ordering::SeqCst);
+        receiver.received_legacy_blocks.store(0, Ordering::SeqCst);
+        transfer::store::reset_open_count(b.path());
+    };
+
     // 1. Capable peer: 1 dial, <=1 Store::open on receiver, BlockEncoded used (>0), legacy 0.
-    owner
-        .bot_services()
-        .auto_hub
-        .transfer_dials
-        .store(0, Ordering::SeqCst);
-    learner
-        .bot_services()
-        .auto_hub
-        .received_encoded_blocks
-        .store(0, Ordering::SeqCst);
-    learner
-        .bot_services()
-        .auto_hub
-        .received_legacy_blocks
-        .store(0, Ordering::SeqCst);
-    transfer::store::reset_open_count(b.path());
+    reset_counts();
 
     let receipt = tests::clean(owner).await;
     let body_capable = transfer::replica_bytes(learner, &receipt).await;
@@ -872,11 +819,7 @@ async fn multi_chunk_send_copy_reuses_single_session_and_single_store_for_capabl
         body_capable.len()
     );
     assert_eq!(
-        owner
-            .bot_services()
-            .auto_hub
-            .transfer_dials
-            .load(Ordering::SeqCst),
+        dials.load(Ordering::SeqCst),
         1,
         "multi-chunk send_copy must open exactly 1 transfer session"
     );
@@ -885,29 +828,11 @@ async fn multi_chunk_send_copy_reuses_single_session_and_single_store_for_capabl
         "receiver must reuse one open Store across all chunks (opens={})",
         transfer::store::open_count(b.path())
     );
-    assert!(
-        learner
-            .bot_services()
-            .auto_hub
-            .received_encoded_blocks
-            .load(Ordering::SeqCst)
-            >= 4
-    );
-    assert_eq!(
-        learner
-            .bot_services()
-            .auto_hub
-            .received_legacy_blocks
-            .load(Ordering::SeqCst),
-        0
-    );
+    assert!(receiver.received_encoded_blocks.load(Ordering::SeqCst) >= 4);
+    assert_eq!(receiver.received_legacy_blocks.load(Ordering::SeqCst), 0);
 
     // 2. Legacy peer (no transfer_zstd): still reuses 1 dial and 0 new Store::opens, sends legacy Block.
-    learner
-        .bot_services()
-        .auto_hub
-        .legacy_archive
-        .store(true, Ordering::SeqCst);
+    receiver.legacy_archive.store(true, Ordering::SeqCst);
     let write2 = transfer::begin(owner).await.unwrap();
     owner
         .store()
@@ -925,22 +850,7 @@ async fn multi_chunk_send_copy_reuses_single_session_and_single_store_for_capabl
         )
         .unwrap();
     drop(write2);
-    owner
-        .bot_services()
-        .auto_hub
-        .transfer_dials
-        .store(0, Ordering::SeqCst);
-    learner
-        .bot_services()
-        .auto_hub
-        .received_encoded_blocks
-        .store(0, Ordering::SeqCst);
-    learner
-        .bot_services()
-        .auto_hub
-        .received_legacy_blocks
-        .store(0, Ordering::SeqCst);
-    transfer::store::reset_open_count(b.path());
+    reset_counts();
 
     let receipt2 = tests::clean(owner).await;
     let body_legacy = transfer::replica_bytes(learner, &receipt2).await;
@@ -950,11 +860,7 @@ async fn multi_chunk_send_copy_reuses_single_session_and_single_store_for_capabl
             .contains("legacy-extra-")
     );
     assert_eq!(
-        owner
-            .bot_services()
-            .auto_hub
-            .transfer_dials
-            .load(Ordering::SeqCst),
+        dials.load(Ordering::SeqCst),
         1,
         "legacy multi-chunk send_copy must also reuse 1 transfer session"
     );
@@ -963,22 +869,8 @@ async fn multi_chunk_send_copy_reuses_single_session_and_single_store_for_capabl
         0,
         "receiver Store must stay open and reused across revisions"
     );
-    assert_eq!(
-        learner
-            .bot_services()
-            .auto_hub
-            .received_encoded_blocks
-            .load(Ordering::SeqCst),
-        0
-    );
-    assert!(
-        learner
-            .bot_services()
-            .auto_hub
-            .received_legacy_blocks
-            .load(Ordering::SeqCst)
-            >= 1
-    );
+    assert_eq!(receiver.received_encoded_blocks.load(Ordering::SeqCst), 0);
+    assert!(receiver.received_legacy_blocks.load(Ordering::SeqCst) >= 1);
 
     drop(locks);
     for host in hosts.into_values() {

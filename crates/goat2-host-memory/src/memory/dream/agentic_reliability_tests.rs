@@ -78,13 +78,7 @@ async fn zero_edit_agentic_run_with_rejections_logs_history_and_preserves_cursor
         }
     }
     let engine = svc.dream_engine();
-    engine.set_provider_pool(Arc::new(StaticCandidates(vec![cand(
-        "codex",
-        "codex",
-        &["gpt-6-luna"],
-    )])));
-    engine.set_agentic_runner(Arc::new(RejectingZeroEditRunner));
-    svc.sync_dream_authorized_providers(&["codex".into()]);
+    install_codex_runner(&svc, Arc::new(RejectingZeroEditRunner));
 
     let out = svc
         .run_transactional_dream_now(TransactionalDreamOptions {
@@ -138,13 +132,7 @@ async fn clean_verified_noop_agentic_run_logs_history_and_marks_consumed() {
         }
     }
     let engine = svc.dream_engine();
-    engine.set_provider_pool(Arc::new(StaticCandidates(vec![cand(
-        "codex",
-        "codex",
-        &["gpt-6-luna"],
-    )])));
-    engine.set_agentic_runner(Arc::new(CleanNoopRunner));
-    svc.sync_dream_authorized_providers(&["codex".into()]);
+    install_codex_runner(&svc, Arc::new(CleanNoopRunner));
 
     let out = svc
         .run_transactional_dream_now(TransactionalDreamOptions {
@@ -215,6 +203,17 @@ fn live_candidates() -> Vec<DreamProviderCandidate> {
         cand("claudeAgent", "claudeAgent", &["claude-haiku-5-5"]),
         cand("antigravity", "antigravity", &["gemini-4-hydrogen"]),
     ]
+}
+
+fn install_codex_runner(svc: &MemoryService, runner: Arc<dyn DreamAgenticRunner>) {
+    svc.dream_engine()
+        .set_provider_pool(Arc::new(StaticCandidates(vec![cand(
+            "codex",
+            "codex",
+            &["gpt-6-luna"],
+        )])));
+    svc.dream_engine().set_agentic_runner(runner);
+    svc.sync_dream_authorized_providers(&["codex".into()]);
 }
 
 struct RetryRunner {

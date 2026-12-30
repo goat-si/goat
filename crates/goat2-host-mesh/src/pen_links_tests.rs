@@ -103,7 +103,61 @@ fn d(bindings: &Bindings, alerts: &IdentityAlerts, node: &str, device: &str) -> 
     })
 }
 
+fn fresh_identity() -> (Arc<Bindings>, Arc<IdentityAlerts>) {
+    (Arc::new(Bindings::in_memory()), Arc::default())
+}
+
+fn bound_device_a() -> Arc<Bindings> {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    bindings
+}
+
+fn transport_links(
+    transport: Arc<dyn PeerTransport>,
+    remote: Arc<RemoteLinks>,
+    bindings: Arc<Bindings>,
+) -> Arc<PenLinks> {
+    PenLinks::with_transport(
+        transport,
+        "self".into(),
+        remote,
+        bindings,
+        Arc::default(),
+        None,
+    )
+}
+
+fn disconnected_links(
+    remote: Arc<RemoteLinks>,
+    bindings: Arc<Bindings>,
+    alerts: Arc<IdentityAlerts>,
+) -> Arc<PenLinks> {
+    PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self".into(),
+        remote,
+        bindings,
+        alerts,
+        None,
+    )
+}
+
+fn online_device_a(transport: Arc<dyn PeerTransport>, remote: Arc<RemoteLinks>) -> Arc<PenLinks> {
+    let pen = transport_links(transport, remote, bound_device_a());
+    pen.sync(&[member(A)]);
+    pen
+}
+
 fn links(bindings: Arc<Bindings>, alerts: Arc<IdentityAlerts>) -> Arc<PenLinks> {
+    links_to(RemoteLinks::new(), bindings, alerts)
+}
+
+fn links_to(
+    remote: Arc<RemoteLinks>,
+    bindings: Arc<Bindings>,
+    alerts: Arc<IdentityAlerts>,
+) -> Arc<PenLinks> {
     PenLinks::new(
         PenNode::locate(
             Some("/nonexistent/pen"),
@@ -113,7 +167,7 @@ fn links(bindings: Arc<Bindings>, alerts: Arc<IdentityAlerts>) -> Arc<PenLinks> 
         ),
         PathBuf::from("/nonexistent/goat2-dev-pen"),
         "self".into(),
-        RemoteLinks::new(),
+        remote,
         bindings,
         alerts,
     )
@@ -146,22 +200,9 @@ async fn cached_member_is_not_purged_before_first_pen_snapshot() {
         .unwrap();
     drop(cache);
     let remote = RemoteLinks::with_cache(&path).unwrap();
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
+    let bindings = bound_device_a();
     bindings.check_and_bind("device-b", B, T).unwrap();
-    let pen = PenLinks::new(
-        PenNode::locate(
-            Some("/nonexistent/pen"),
-            Path::new("/"),
-            Path::new("/"),
-            PenChannel::Dev,
-        ),
-        PathBuf::from("/nonexistent/goat2-dev-pen"),
-        "self".into(),
-        remote.clone(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-    );
+    let pen = links_to(remote.clone(), bindings, Arc::default());
     pen.reconcile_links();
     assert_eq!(remote.hub().answer(None).machines.len(), 2);
     // A snapshot that lacks a member takes it out of memory but keeps its disk cache (Pen may report it late).
@@ -195,23 +236,10 @@ async fn cached_member_is_not_purged_before_first_pen_snapshot() {
 
     // Forgetting a device (its binding gone) is the explicit decision that purges its disk cache at the next
     // snapshot after a restart; the still-bound machine keeps its cache and resumes.
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
+    let bindings = bound_device_a();
     let remote = RemoteLinks::with_cache(&path).unwrap();
     assert_eq!(remote.hub().answer(None).machines.len(), 2);
-    let pen = PenLinks::new(
-        PenNode::locate(
-            Some("/nonexistent/pen"),
-            Path::new("/"),
-            Path::new("/"),
-            PenChannel::Dev,
-        ),
-        PathBuf::from("/nonexistent/goat2-dev-pen"),
-        "self".into(),
-        remote.clone(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-    );
+    let pen = links_to(remote.clone(), bindings, Arc::default());
     pen.sync(&[member(A), member(B)]);
     pen.stop();
     remote.stop_all();
@@ -277,10 +305,7 @@ fn a_device_id_held_by_another_node_is_refused_with_an_identity_alert() {
 /// may take it back during the hold. forget never moves a device id; a refused node id is not a device id.
 #[tokio::test]
 async fn forget_then_the_next_hello_pairs_again() {
-    let (bindings, alerts) = (
-        Arc::new(Bindings::in_memory()),
-        Arc::new(IdentityAlerts::default()),
-    );
+    let (bindings, alerts) = fresh_identity();
     let pen = links(bindings.clone(), alerts.clone());
     d(&bindings, &alerts, A, "device-x");
     d(&bindings, &alerts, B, "device-x");
@@ -303,10 +328,7 @@ async fn forget_then_the_next_hello_pairs_again() {
 /// claims and another node still holds it; the former holder is refused afterwards.
 #[tokio::test]
 async fn trust_moves_the_device_only_on_current_information() {
-    let (bindings, alerts) = (
-        Arc::new(Bindings::in_memory()),
-        Arc::new(IdentityAlerts::default()),
-    );
+    let (bindings, alerts) = fresh_identity();
     let pen = links(bindings.clone(), alerts.clone());
     d(&bindings, &alerts, A, "device-x");
     d(&bindings, &alerts, B, "device-x");
@@ -389,10 +411,7 @@ async fn relay_samples_follow_current_bindings_and_keep_the_last_sample_on_failu
             completed.send(()).unwrap();
         }
     });
-    let (bindings, alerts) = (
-        Arc::new(Bindings::in_memory()),
-        Arc::new(IdentityAlerts::default()),
-    );
+    let (bindings, alerts) = fresh_identity();
     d(&bindings, &alerts, A, "device-a");
     d(&bindings, &alerts, B, "device-b");
     let (changed, mut changes) = watch::channel(0u64);
@@ -536,10 +555,7 @@ async fn relay_samples_follow_current_bindings_and_keep_the_last_sample_on_failu
 #[tokio::test]
 async fn a_member_leaving_keeps_its_binding_and_loses_its_alert() {
     const C: &str = "cccccccccccccccccccccccccc";
-    let (bindings, alerts) = (
-        Arc::new(Bindings::in_memory()),
-        Arc::new(IdentityAlerts::default()),
-    );
+    let (bindings, alerts) = fresh_identity();
     let pen = links(bindings.clone(), alerts.clone());
     pen.sync(&[member(A), member(B)]);
     d(&bindings, &alerts, A, "device-x");
@@ -622,10 +638,7 @@ fn a_binding_that_cannot_be_written_is_not_made() {
 
 #[tokio::test]
 async fn relay_counters_drain_state_and_fleet_telemetry_projection() {
-    let (bindings, alerts) = (
-        Arc::new(Bindings::in_memory()),
-        Arc::new(IdentityAlerts::default()),
-    );
+    let (bindings, alerts) = fresh_identity();
     let pen = links(bindings.clone(), alerts.clone());
     pen.sync(&[member(A), member(B)]);
     assert_eq!(
@@ -699,10 +712,7 @@ async fn relay_counters_drain_state_and_fleet_telemetry_projection() {
 
 #[tokio::test]
 async fn relay_telemetry_tracks_active_links_without_reconnect_inflation_or_unverified_override() {
-    let (bindings, alerts) = (
-        Arc::new(Bindings::in_memory()),
-        Arc::new(IdentityAlerts::default()),
-    );
+    let (bindings, alerts) = fresh_identity();
     let pen = links(bindings.clone(), alerts.clone());
     pen.sync(&[member(A), member(B)]);
     assert_eq!(
@@ -810,10 +820,7 @@ async fn unlinked_fleet_machines_state_reflects_pen_online_flag() {
         DEFAULT_IDLE_EVICT_AFTER
     );
 
-    let (bindings, alerts) = (
-        Arc::new(Bindings::in_memory()),
-        Arc::new(IdentityAlerts::default()),
-    );
+    let (bindings, alerts) = fresh_identity();
     bindings.check_and_bind("device-a", A, T).unwrap();
     bindings.check_and_bind("device-b", B, T).unwrap();
     let pen = links(bindings, alerts);
@@ -909,20 +916,10 @@ async fn concurrent_reconcile_links_never_collides_or_drops_wanted_link() {
     const PEER_NODE: &str = "dbxre3aaqcxl6mfhqcmbyq3r7e";
     const PEER_DEVICE: &str = "device-peer-concurrent";
 
-    let (bindings, alerts) = (
-        Arc::new(Bindings::in_memory()),
-        Arc::new(IdentityAlerts::default()),
-    );
+    let (bindings, alerts) = fresh_identity();
     bindings.check_and_bind(PEER_DEVICE, PEER_NODE, T).unwrap();
     let remote_links = RemoteLinks::new();
-    let pen = PenLinks::with_transport(
-        Arc::new(NeverConnectTransport),
-        "self".into(),
-        remote_links.clone(),
-        bindings,
-        alerts,
-        None,
-    );
+    let pen = disconnected_links(remote_links.clone(), bindings, alerts);
     pen.sync(&[member(PEER_NODE)]);
 
     let handle = tokio::runtime::Handle::current();
@@ -1005,20 +1002,10 @@ async fn concurrent_reconcile_links_never_collides_or_drops_wanted_link() {
 
 #[tokio::test]
 async fn stopped_pen_links_never_attaches_late_links() {
-    let (bindings, alerts) = (
-        Arc::new(Bindings::in_memory()),
-        Arc::new(IdentityAlerts::default()),
-    );
+    let (bindings, alerts) = fresh_identity();
     bindings.check_and_bind("device-a", A, T).unwrap();
     let remote_links = RemoteLinks::new();
-    let pen = PenLinks::with_transport(
-        Arc::new(NeverConnectTransport),
-        "self".into(),
-        remote_links.clone(),
-        bindings,
-        alerts,
-        None,
-    );
+    let pen = disconnected_links(remote_links.clone(), bindings, alerts);
     pen.sync(&[member(A)]);
     pen.stop();
 
@@ -1038,20 +1025,10 @@ async fn stopped_pen_links_never_attaches_late_links() {
 /// - `PenLinks::stop()` clears this session's members from shared `IdentityAlerts`.
 #[tokio::test]
 async fn stale_link_gen_callbacks_are_ignored_and_stop_clears_alerts() {
-    let (bindings, alerts) = (
-        Arc::new(Bindings::in_memory()),
-        Arc::new(IdentityAlerts::default()),
-    );
+    let (bindings, alerts) = fresh_identity();
     bindings.check_and_bind("device-a", A, T).unwrap();
     let remote_links = RemoteLinks::new();
-    let pen = PenLinks::with_transport(
-        Arc::new(NeverConnectTransport),
-        "self".into(),
-        remote_links.clone(),
-        bindings,
-        alerts.clone(),
-        None,
-    );
+    let pen = disconnected_links(remote_links.clone(), bindings, alerts.clone());
     pen.sync(&[member(A), member(B)]);
     pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
         .unwrap();
@@ -1113,25 +1090,11 @@ async fn stopped_session_forget_and_trust_never_mutate_successor_state() {
     let alerts = Arc::new(IdentityAlerts::default());
     let remote_links = RemoteLinks::new();
 
-    let old_session = PenLinks::with_transport(
-        Arc::new(NeverConnectTransport),
-        "self".into(),
-        remote_links.clone(),
-        bindings.clone(),
-        alerts.clone(),
-        None,
-    );
+    let old_session = disconnected_links(remote_links.clone(), bindings.clone(), alerts.clone());
     old_session.sync(&[member(A), member(B)]);
     old_session.stop();
 
-    let new_session = PenLinks::with_transport(
-        Arc::new(NeverConnectTransport),
-        "self".into(),
-        remote_links.clone(),
-        bindings.clone(),
-        alerts.clone(),
-        None,
-    );
+    let new_session = disconnected_links(remote_links.clone(), bindings.clone(), alerts.clone());
     bindings.check_and_bind("device-a", A, T).unwrap();
     new_session.sync(&[member(A), member(B)]);
     new_session
@@ -1170,14 +1133,7 @@ async fn leave_rejoin_allocates_monotonic_generations_and_fences_stale_card_and_
     let alerts = Arc::new(IdentityAlerts::default());
     bindings.check_and_bind("device-a", A, T).unwrap();
     let remote_links = RemoteLinks::new();
-    let pen = PenLinks::with_transport(
-        Arc::new(NeverConnectTransport),
-        "self".into(),
-        remote_links.clone(),
-        bindings.clone(),
-        alerts.clone(),
-        None,
-    );
+    let pen = disconnected_links(remote_links.clone(), bindings.clone(), alerts.clone());
 
     // Incarnation 1.
     pen.sync(&[member(A)]);
@@ -1495,17 +1451,7 @@ async fn stale_ok_status_cannot_clear_newer_link_disconnect_after_detach() {
         }])),
         fallback_outcome: None,
     });
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
-    let pen = PenLinks::with_transport(
-        transport,
-        "self".into(),
-        RemoteLinks::new(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-    );
-    pen.sync(&[member(A)]);
+    let pen = online_device_a(transport, RemoteLinks::new());
     // Force legacy single-shot status path so the call hits `ScriptedStatusTransport::open` once.
     pen.mux_pool
         .lock()
@@ -1564,17 +1510,7 @@ async fn stale_unreachable_status_cannot_override_newer_link_connect_and_clean_d
         }])),
         fallback_outcome: Some(sample_peer_status("device-a", "2026-12-04T00:00:02Z")),
     });
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
-    let pen = PenLinks::with_transport(
-        transport,
-        "self".into(),
-        RemoteLinks::new(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-    );
-    pen.sync(&[member(A)]);
+    let pen = online_device_a(transport, RemoteLinks::new());
     pen.mux_pool
         .lock()
         .unwrap()
@@ -1666,17 +1602,7 @@ async fn out_of_order_concurrent_status_rpcs_keep_newer_observation() {
         ])),
         fallback_outcome: None,
     });
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
-    let pen = PenLinks::with_transport(
-        transport,
-        "self".into(),
-        RemoteLinks::new(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-    );
-    pen.sync(&[member(A)]);
+    let pen = online_device_a(transport, RemoteLinks::new());
     pen.mux_pool
         .lock()
         .unwrap()
@@ -1750,19 +1676,12 @@ async fn saturated_dial_gate_does_not_poison_healthy_unlinked_peer_to_goat_off()
 
     let opens = Arc::new(AtomicU64::new(0));
     let remote_links = RemoteLinks::new();
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
-    let pen = PenLinks::with_transport(
+    let pen = online_device_a(
         Arc::new(CountingRefusingTransport {
             opens: opens.clone(),
         }),
-        "self".into(),
         remote_links.clone(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
     );
-    pen.sync(&[member(A)]);
     pen.mux_pool
         .lock()
         .unwrap()
@@ -1867,17 +1786,14 @@ async fn reboot_rechecks_coalesce_and_stay_bounded_to_four_concurrent_probes() {
 
     let remote_links = RemoteLinks::new();
     let _sub = remote_links.hub().subscribe();
-    let pen = PenLinks::with_transport(
+    let pen = transport_links(
         Arc::new(ConcurrencyTrackingTransport {
             in_flight: in_flight.clone(),
             max_in_flight: max_in_flight.clone(),
             total_opens: total_opens.clone(),
         }),
-        "self".into(),
         remote_links,
         bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
     );
     pen.sync(&online_members);
     // Mark all 8 members unreachable so offline -> online triggers reboot rechecks.
@@ -1926,17 +1842,7 @@ async fn delayed_gate_release_before_deadline_does_not_mark_healthy_remote_goat_
         fallback_outcome: None,
     });
     let remote_links = RemoteLinks::new();
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
-    let pen = PenLinks::with_transport(
-        transport,
-        "self".into(),
-        remote_links.clone(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-    );
-    pen.sync(&[member(A)]);
+    let pen = online_device_a(transport, remote_links.clone());
     pen.mux_pool
         .lock()
         .unwrap()
@@ -1982,34 +1888,18 @@ fn fleet_node(i: usize) -> String {
     format!("kid{hi}{lo}aaaaaaaaaaaaaaaaaaaaa")
 }
 
-fn fleet_dev(i: usize) -> String {
-    format!("fleet-dev-{i:02}")
-}
-
-/// A 20-machine fleet (all bound and online, links never connect) under the default caps.
-fn child_fleet() -> (Arc<PenLinks>, Arc<RemoteLinks>) {
+fn fleet_bindings(n: usize) -> Arc<Bindings> {
     let bindings = Arc::new(Bindings::in_memory());
-    for i in 1..=FLEET {
+    for i in 1..=n {
         bindings
             .check_and_bind(&fleet_dev(i), &fleet_node(i), T)
             .unwrap();
     }
-    let remote_links = RemoteLinks::new();
-    let pen = PenLinks::with_transport_and_config(
-        Arc::new(NeverConnectTransport),
-        "self".into(),
-        remote_links.clone(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-        PenLinksConfig::default(),
-    );
-    pen.sync(
-        &(1..=FLEET)
-            .map(|i| member(&fleet_node(i)))
-            .collect::<Vec<_>>(),
-    );
-    (pen, remote_links)
+    bindings
+}
+
+fn fleet_dev(i: usize) -> String {
+    format!("fleet-dev-{i:02}")
 }
 
 fn fleet_linked(remote_links: &RemoteLinks) -> HashSet<usize> {
@@ -2035,7 +1925,7 @@ async fn launched_child_machines_of_open_threads_stay_linked_past_the_cap_and_id
         (DEFAULT_MAX_ACTIVE_LINKS, DEFAULT_MAX_CHILD_LINKS)
     );
     assert_eq!((config.max_active_links, config.max_child_links), (8, 8));
-    let (pen, remote_links) = child_fleet();
+    let (pen, remote_links) = fleet_of(FLEET);
     let linked = || fleet_linked(&remote_links);
 
     // Week-old dispatch holds on machines 1..=8 fill the 8 slots; nobody looks at them (idle).
@@ -2101,7 +1991,7 @@ async fn launched_child_machines_of_open_threads_stay_linked_past_the_cap_and_id
 /// race to 8 more recently active visible machines, still takes an extra child link.
 #[tokio::test]
 async fn a_child_machine_the_ui_also_shows_takes_an_extra_link_when_it_misses_the_base_slots() {
-    let (pen, remote_links) = child_fleet();
+    let (pen, remote_links) = fleet_of(FLEET);
     // Machine 1 first, so it is the least recently active of nine visible machines.
     for i in 1..=9 {
         pen.set_machine_interest(1, None, &fleet_dev(i), MachineInterest::Visible)
@@ -2122,7 +2012,7 @@ async fn a_child_machine_the_ui_also_shows_takes_an_extra_link_when_it_misses_th
 /// launches win the child links even when the machines of old launches were active more recently.
 #[tokio::test]
 async fn the_newest_launches_win_the_child_links_over_more_recently_active_old_ones() {
-    let (pen, remote_links) = child_fleet();
+    let (pen, remote_links) = fleet_of(FLEET);
     for i in 13..=20 {
         pen.set_machine_interest(1, None, &fleet_dev(i), MachineInterest::Visible)
             .unwrap();
@@ -2150,22 +2040,9 @@ async fn the_newest_launches_win_the_child_links_over_more_recently_active_old_o
 
 /// A fleet of n machines (all bound and online, links never connect) under the default caps.
 fn fleet_of(n: usize) -> (Arc<PenLinks>, Arc<RemoteLinks>) {
-    let bindings = Arc::new(Bindings::in_memory());
-    for i in 1..=n {
-        bindings
-            .check_and_bind(&fleet_dev(i), &fleet_node(i), T)
-            .unwrap();
-    }
+    let bindings = fleet_bindings(n);
     let remote_links = RemoteLinks::new();
-    let pen = PenLinks::with_transport_and_config(
-        Arc::new(NeverConnectTransport),
-        "self".into(),
-        remote_links.clone(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-        PenLinksConfig::default(),
-    );
+    let pen = disconnected_links(remote_links.clone(), bindings, Arc::default());
     pen.sync(&(1..=n).map(|i| member(&fleet_node(i))).collect::<Vec<_>>());
     (pen, remote_links)
 }
@@ -2352,26 +2229,17 @@ impl PeerTransport for FleetStatusTransport {
 #[tokio::test(start_paused = true)]
 async fn at_100_machines_a_machine_that_starts_work_is_linked_within_one_interval_plus_one_sweep() {
     let busy = Arc::new(Mutex::new(HashSet::new()));
-    let bindings = Arc::new(Bindings::in_memory());
-    for i in 1..=100 {
-        bindings
-            .check_and_bind(&fleet_dev(i), &fleet_node(i), T)
-            .unwrap();
-    }
+    let bindings = fleet_bindings(100);
     let remote_links = RemoteLinks::new();
     let _sub = remote_links.hub().subscribe();
-    let pen = PenLinks::with_transport_and_config(
+    let pen = transport_links(
         Arc::new(FleetStatusTransport {
             delay: Duration::from_millis(300),
             busy: busy.clone(),
             dials: Arc::default(),
         }),
-        "self".into(),
         remote_links.clone(),
         bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-        PenLinksConfig::default(),
     );
     pen.sync(
         &(1..=100)
@@ -2402,19 +2270,9 @@ async fn at_100_machines_a_machine_that_starts_work_is_linked_within_one_interva
 /// disconnect clears it (Part 10 #4b; GOAT 1 "route not confirmed", HubLinkLines.tsx:26 @ 916b5ccc1b2).
 #[tokio::test]
 async fn the_fleet_path_is_what_the_links_pipe_named_and_unknown_without_a_path_line() {
-    let (bindings, alerts) = (
-        Arc::new(Bindings::in_memory()),
-        Arc::new(IdentityAlerts::default()),
-    );
+    let (bindings, alerts) = fresh_identity();
     bindings.check_and_bind("device-a", A, T).unwrap();
-    let pen = PenLinks::with_transport(
-        Arc::new(NeverConnectTransport),
-        "self".into(),
-        RemoteLinks::new(),
-        bindings,
-        alerts,
-        None,
-    );
+    let pen = disconnected_links(RemoteLinks::new(), bindings, alerts);
     pen.sync(&[member(A)]);
     pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
         .unwrap();
@@ -2536,17 +2394,9 @@ fn machine_enabled_persists_and_failed_write_does_not_publish() {
 
 #[tokio::test]
 async fn disabled_machine_detaches_and_cannot_be_relinked_by_interest_or_work() {
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
+    let bindings = bound_device_a();
     let remote = RemoteLinks::new();
-    let pen = PenLinks::with_transport(
-        Arc::new(NeverConnectTransport),
-        "self".into(),
-        remote.clone(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-    );
+    let pen = disconnected_links(remote.clone(), bindings, Arc::default());
     pen.sync(&[member(A)]);
     pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
         .unwrap();
@@ -2579,8 +2429,7 @@ async fn disabled_machine_detaches_and_cannot_be_relinked_by_interest_or_work() 
 
 #[tokio::test]
 async fn retry_link_status_is_fenced_by_binding_and_generation() {
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
+    let bindings = bound_device_a();
     let pen = links(bindings, Arc::new(IdentityAlerts::default()));
     pen.sync(&[member(A)]);
     let (member_gen, link_gen) = {
@@ -2614,18 +2463,8 @@ async fn retry_unlinked_coalesces_while_probe_is_running() {
         }
     }
     let opens = Arc::new(AtomicU64::new(0));
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
     let remote = RemoteLinks::new();
-    let pen = PenLinks::with_transport(
-        Arc::new(HoldingTransport(opens.clone())),
-        "self".into(),
-        remote.clone(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-    );
-    pen.sync(&[member(A)]);
+    let pen = online_device_a(Arc::new(HoldingTransport(opens.clone())), remote.clone());
     pen.retry_machine("device-a").unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while opens.load(Ordering::SeqCst) == 0 {
@@ -2705,14 +2544,7 @@ async fn restarting_probe_worker_releases_aborted_reservations() {
     }
     let remote_links = RemoteLinks::new();
     let _sub = remote_links.hub().subscribe();
-    let pen = PenLinks::with_transport(
-        Arc::new(NeverConnectTransport),
-        "self".into(),
-        remote_links,
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-    );
+    let pen = disconnected_links(remote_links, bindings, Arc::default());
     pen.sync(&members);
     pen.set_unlinked_probe_interval(Duration::from_millis(10));
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -2771,8 +2603,7 @@ async fn stale_sweep_cleanup_preserves_replacement_reservations() {
 
 #[tokio::test]
 async fn card_link_status_ignores_stale_generation() {
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
+    let bindings = bound_device_a();
     let pen = links(bindings, Arc::new(IdentityAlerts::default()));
     pen.sync(&[member(A)]);
     let generation = pen.members.lock().unwrap().get(A).unwrap().link_gen;
@@ -2817,15 +2648,11 @@ async fn enabling_idle_machine_wakes_probe() {
         }
     }
     let entered = Arc::new(tokio::sync::Notify::new());
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
-    let pen = PenLinks::with_transport(
+    let bindings = bound_device_a();
+    let pen = transport_links(
         Arc::new(CountingTransport(entered.clone())),
-        "self".into(),
         RemoteLinks::new(),
         bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
     );
     pen.set_machine_enabled("device-a", false).unwrap();
     pen.sync(&[member(A)]);
@@ -2854,17 +2681,7 @@ async fn disabling_revokes_resolved_outbound_streams_but_preserves_inbound_autho
             Box::pin(async move { Ok(Box::pin(client) as PeerIo) })
         }
     }
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
-    let pen = PenLinks::with_transport(
-        Arc::new(EchoTransport),
-        "self".into(),
-        RemoteLinks::new(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-    );
-    pen.sync(&[member(A)]);
+    let pen = online_device_a(Arc::new(EchoTransport), RemoteLinks::new());
     let peer = pen.resolve_peer("device-a").unwrap();
     let mut socket = peer.transport.open(peer.target.clone()).await.unwrap();
     socket.write_all(b"a").await.unwrap();
@@ -2886,40 +2703,31 @@ async fn disabling_revokes_resolved_outbound_streams_but_preserves_inbound_autho
     pen.stop();
 }
 
+struct HeldPeers {
+    opened: Arc<AtomicU64>,
+    peers: Mutex<Vec<tokio::io::DuplexStream>>,
+}
+impl PeerTransport for HeldPeers {
+    fn open(&self, _: ServiceTarget) -> TransportFuture {
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        let (client, peer) = tokio::io::duplex(4096);
+        self.peers.lock().unwrap().push(peer);
+        Box::pin(async move { Ok(Box::pin(client) as PeerIo) })
+    }
+}
+
 #[tokio::test]
 async fn disabling_cancels_queued_and_open_status_and_usage_rpcs() {
-    struct HoldingTransport {
-        opened: Arc<AtomicU64>,
-        peers: Mutex<Vec<tokio::io::DuplexStream>>,
-    }
-    impl PeerTransport for HoldingTransport {
-        fn open(&self, _: ServiceTarget) -> TransportFuture {
-            self.opened.fetch_add(1, Ordering::SeqCst);
-            let (client, peer) = tokio::io::duplex(4096);
-            self.peers.lock().unwrap().push(peer);
-            Box::pin(async move { Ok(Box::pin(client) as PeerIo) })
-        }
-    }
     let mut failures = Vec::new();
     for path in ["usage", "legacy", "mux"] {
         for queued in [true, false] {
             let opened = Arc::new(AtomicU64::new(0));
-            let transport = Arc::new(HoldingTransport {
+            let transport = Arc::new(HeldPeers {
                 opened: opened.clone(),
                 peers: Mutex::new(Vec::new()),
             });
-            let bindings = Arc::new(Bindings::in_memory());
-            bindings.check_and_bind("device-a", A, T).unwrap();
             let remote = RemoteLinks::new();
-            let pen = PenLinks::with_transport(
-                transport,
-                "self".into(),
-                remote.clone(),
-                bindings,
-                Arc::new(IdentityAlerts::default()),
-                None,
-            );
-            pen.sync(&[member(A)]);
+            let pen = online_device_a(transport, remote.clone());
             if path == "legacy" {
                 pen.mux_pool.lock().unwrap().legacy_no_mux.insert(A.into());
             }
@@ -2975,33 +2783,14 @@ async fn disabling_cancels_queued_and_open_status_and_usage_rpcs() {
 
 #[tokio::test]
 async fn disabling_cancels_open_unlinked_probe_without_marking_unreachable() {
-    struct HoldingTransport {
-        opened: Arc<AtomicU64>,
-        peers: Mutex<Vec<tokio::io::DuplexStream>>,
-    }
-    impl PeerTransport for HoldingTransport {
-        fn open(&self, _: ServiceTarget) -> TransportFuture {
-            self.opened.fetch_add(1, Ordering::SeqCst);
-            let (client, peer) = tokio::io::duplex(4096);
-            self.peers.lock().unwrap().push(peer);
-            Box::pin(async move { Ok(Box::pin(client) as PeerIo) })
-        }
-    }
     let opened = Arc::new(AtomicU64::new(0));
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
-    let pen = PenLinks::with_transport(
-        Arc::new(HoldingTransport {
+    let pen = online_device_a(
+        Arc::new(HeldPeers {
             opened: opened.clone(),
             peers: Mutex::new(Vec::new()),
         }),
-        "self".into(),
         RemoteLinks::new(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
     );
-    pen.sync(&[member(A)]);
     let probe = pen.probe_unlinked_host_status(A, "device-a");
     tokio::pin!(probe);
     assert!(futures_util::poll!(&mut probe).is_pending());
@@ -3017,17 +2806,7 @@ async fn disabling_cancels_open_unlinked_probe_without_marking_unreachable() {
 
 #[tokio::test]
 async fn rpc_guard_preserves_own_identity_refusal_but_fences_disabled_result() {
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
-    let pen = PenLinks::with_transport(
-        Arc::new(NeverConnectTransport),
-        "self".into(),
-        RemoteLinks::new(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-    );
-    pen.sync(&[member(A)]);
+    let pen = online_device_a(Arc::new(NeverConnectTransport), RemoteLinks::new());
     let generation = pen.members.lock().unwrap().get(A).unwrap().member_gen;
     let result: Result<(), PeerStatusError> = pen
         .guard_peer_rpc(A, "device-a", generation, async {
@@ -3051,25 +2830,16 @@ async fn rpc_guard_preserves_own_identity_refusal_but_fences_disabled_result() {
 async fn headless_host_with_zero_subscribers_skips_probes_and_work_links_until_subscribed() {
     let busy = Arc::new(Mutex::new(HashSet::from([1usize, 2usize])));
     let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let bindings = Arc::new(Bindings::in_memory());
-    for i in 1..=4 {
-        bindings
-            .check_and_bind(&fleet_dev(i), &fleet_node(i), T)
-            .unwrap();
-    }
+    let bindings = fleet_bindings(4);
     let remote_links = RemoteLinks::new();
-    let pen = PenLinks::with_transport_and_config(
+    let pen = transport_links(
         Arc::new(FleetStatusTransport {
             delay: Duration::from_millis(20),
             busy: busy.clone(),
             dials: dials.clone(),
         }),
-        "self".into(),
         remote_links.clone(),
         bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-        PenLinksConfig::default(),
     );
     pen.sync(
         &(1..=4)
@@ -3139,20 +2909,8 @@ async fn sync_resizes_dial_gate_for_100_machine_fleet_and_shrinks_back() {
         remote_links.gate().capacity(),
         goat2_mesh::connect::DIAL_SLOTS
     );
-    let bindings = Arc::new(Bindings::in_memory());
-    for i in 1..=100 {
-        bindings
-            .check_and_bind(&fleet_dev(i), &fleet_node(i), T)
-            .unwrap();
-    }
-    let pen = PenLinks::with_transport(
-        Arc::new(NeverConnectTransport),
-        "self".into(),
-        remote_links.clone(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-    );
+    let bindings = fleet_bindings(100);
+    let pen = disconnected_links(remote_links.clone(), bindings, Arc::default());
 
     let fleet_100: Vec<SnapshotMember> = (1..=100).map(|i| member(&fleet_node(i))).collect();
     pen.sync(&fleet_100);
@@ -3209,16 +2967,13 @@ async fn member_probe_ranks_known_relayed_peer_behind_direct_peer() {
     let opened = Arc::new(Mutex::new(Vec::new()));
     let notify = Arc::new(tokio::sync::Notify::new());
     let remote_links = RemoteLinks::new();
-    let pen = PenLinks::with_transport(
+    let pen = transport_links(
         Arc::new(RecordingOpenTransport {
             opened: opened.clone(),
             notify: notify.clone(),
         }),
-        "self".into(),
         remote_links.clone(),
         Arc::new(Bindings::in_memory()),
-        Arc::new(IdentityAlerts::default()),
-        None,
     );
 
     // Record A as relayed, then disconnect it: its relayed rank hint must survive disconnect.
@@ -3315,17 +3070,14 @@ async fn member_probe_times_out_on_hung_dial_and_hung_read_hello() {
     ] {
         let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let bindings = Arc::new(Bindings::in_memory());
-        let pen = PenLinks::with_transport(
+        let pen = transport_links(
             Arc::new(HangOnceThenHelloTransport {
                 mode,
                 attempts: attempts.clone(),
                 device: dev.to_owned(),
             }),
-            "self".into(),
             RemoteLinks::new(),
             bindings.clone(),
-            Arc::new(IdentityAlerts::default()),
-            None,
         );
         pen.sync(&[member(A)]);
 
@@ -3376,13 +3128,10 @@ async fn member_probe_initial_jitter_is_bounded_and_interruptible_on_stop() {
         }
     }
 
-    let pen = PenLinks::with_transport(
+    let pen = transport_links(
         Arc::new(CountingTransport(attempts.clone())),
-        "self".into(),
         RemoteLinks::new(),
         Arc::new(Bindings::in_memory()),
-        Arc::new(IdentityAlerts::default()),
-        None,
     );
     let fleet_64: Vec<SnapshotMember> = (1..=64).map(|i| member(&fleet_node(i))).collect();
     pen.sync(&fleet_64);
@@ -3528,18 +3277,7 @@ fn status_refusing_links() -> Arc<PenLinks> {
         calls: Mutex::new(std::collections::VecDeque::new()),
         fallback_outcome: None,
     });
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
-    let pen = PenLinks::with_transport(
-        transport,
-        "self".into(),
-        RemoteLinks::new(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-    );
-    pen.sync(&[member(A)]);
-    pen
+    online_device_a(transport, RemoteLinks::new())
 }
 
 fn current_link_gen(pen: &PenLinks) -> u64 {
@@ -3704,10 +3442,7 @@ struct DirectFixture {
 
 /// Device A's card link connected through a relay; its source opens direct candidates through `DirectPeerTransport`.
 fn direct_fixture(hello_device: &str, path: PenPath) -> DirectFixture {
-    let (bindings, alerts) = (
-        Arc::new(Bindings::in_memory()),
-        Arc::new(IdentityAlerts::default()),
-    );
+    let (bindings, alerts) = fresh_identity();
     bindings.check_and_bind("device-a", A, T).unwrap();
     let (tx, subscribed) = tokio::sync::mpsc::unbounded_channel();
     let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -4021,8 +3756,7 @@ async fn cached_peer_usage_is_refused_once_the_machine_is_disabled_flagged_or_re
         }))
         .unwrap()
     }
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
+    let bindings = bound_device_a();
     let alerts = Arc::new(IdentityAlerts::default());
     let pen = links(bindings, alerts.clone());
     pen.sync(&[member(A)]);
@@ -4106,15 +3840,11 @@ async fn an_offline_peer_usage_read_fails_at_once_without_dialing() {
         }
     }
     let opened = Arc::new(AtomicU64::new(0));
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
-    let pen = PenLinks::with_transport(
+    let bindings = bound_device_a();
+    let pen = transport_links(
         Arc::new(CountingTransport(opened.clone())),
-        "self".into(),
         RemoteLinks::new(),
         bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
     );
     pen.sync(&[SnapshotMember {
         node_id: A.into(),
@@ -4186,17 +3916,7 @@ async fn a_relayed_cold_peer_is_read_within_the_per_peer_and_fleet_budgets() {
             })
         }
     }
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings.check_and_bind("device-a", A, T).unwrap();
-    let pen = PenLinks::with_transport(
-        Arc::new(SlowRelayPeer),
-        "self".into(),
-        RemoteLinks::new(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
-    );
-    pen.sync(&[member(A)]);
+    let pen = online_device_a(Arc::new(SlowRelayPeer), RemoteLinks::new());
 
     let started = tokio::time::Instant::now();
     let single = pen.fetch_host_usage_for_member(A, "device-a").await;

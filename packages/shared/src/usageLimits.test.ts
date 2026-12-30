@@ -1,14 +1,12 @@
 import {
-  EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
-  type UsageLimitSourceAccount,
   UsageLimitSourceId,
 } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { collectLimitAccounts, collectProviderUsageLimits } from "./usageLimits.ts";
+import { collectProviderUsageLimits } from "./usageLimits.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 const checkedAt = "2026-09-03T11:00:00.000Z";
@@ -27,7 +25,7 @@ const source = {
   label: "hub",
   checkedAt,
 };
-const laptop = { entry: { target: { label: "Laptop" } } };
+const limits = { checkedAt, windows: [window] } as const;
 
 function provider(overrides: Partial<ServerProvider>): ServerProvider {
   return {
@@ -46,12 +44,19 @@ function provider(overrides: Partial<ServerProvider>): ServerProvider {
   };
 }
 
+function selectedProvider() {
+  return provider({
+    usageLimits: limits,
+    auth: { status: "authenticated", email: "same@example.com" },
+  });
+}
+
 describe("usage account isolation and credit redemption", () => {
   it("keeps one email in two workspaces apart and never assigns an ambiguous hub credit to a native row", () => {
     const workspaces = ["ws-a", "ws-b"].map((workspaceId) =>
       provider({
         instanceId: ProviderInstanceId.make(workspaceId),
-        usageLimits: { checkedAt, windows: [window] },
+        usageLimits: limits,
         auth: { status: "authenticated", email: "same@example.com", workspaceId },
       }),
     );
@@ -80,93 +85,57 @@ describe("usage account isolation and credit redemption", () => {
     ]);
   });
 
-  it.each([
-    ["remote hub under environment-local ids", "http://hub.example:8317", "laptop-hub", "http://hub.example:8317"],
-    ["two paths of one origin", "https://proxy.example/team-a", "hub-b", "https://proxy.example/team-b"],
-    ["IPv6 loopback", "http://[::1]:8317", "hub", "http://[::1]:8317"],
-    ["mapped IPv4 loopback", "http://[::ffff:7f00:1]:8317", "hub", "http://[::ffff:7f00:1]:8317"],
-    ["private address", "http://192.168.1.3", "hub", "http://192.168.1.3"],
-    ["no endpoint", undefined, "hub", undefined],
-  ] as const)(
-    "keeps anonymous hub accounts separate across environments: %s",
-    (_, firstEndpoint, secondId, secondEndpoint) => {
-      const seat: UsageLimitSourceAccount = {
-        id: "claude-team-seat.json",
-        driver: claude,
-        usageLimits: { checkedAt, windows: [window] },
-      };
-      const hubAt = (id: string, endpoint: string | undefined) => ({
+  it("does not offer redemption when the chosen hub credit has no id", () => {
+    const selected = selectedProvider();
+    const hub = [
+      {
         ...source,
-        id: UsageLimitSourceId.make(id),
-        ...(endpoint ? { origin: new URL(endpoint).origin, endpoint } : {}),
-        accounts: [seat],
-      });
-      const input = new Map([
-        [
-          EnvironmentId.make("env-a"),
+        accounts: [
           {
-            ...laptop,
-            serverConfig: { providers: [], usageLimitSources: [hubAt("hub", firstEndpoint)] },
+            id: "duplicate",
+            driver: selected.driver,
+            email: "same@example.com",
+            usageLimits: { ...limits, resetCredits: { availableCount: 2 } },
           },
         ],
-        [
-          EnvironmentId.make("env-b"),
-          {
-            entry: { target: { label: "Desktop" } },
-            serverConfig: { providers: [], usageLimitSources: [hubAt(secondId, secondEndpoint)] },
-          },
-        ],
-      ]);
-      expect(collectLimitAccounts(input)).toHaveLength(2);
-    },
-  );
-
-  it("redeems through the hub when it holds a credit even with a fresher native read", () => {
-    const email = "same@example.com";
-    const native = provider({
-      driver: claude,
-      instanceId: ProviderInstanceId.make("claude"),
-      auth: { status: "authenticated", email },
-      usageLimits: {
-        checkedAt: "2026-09-03T11:30:00.000Z",
-        windows: [window],
-        resetCredits: { availableCount: 3, nextCreditId: "native-credit" },
       },
+    ];
+    const report = collectProviderUsageLimits(selected.instanceId, [selected], hub, now);
+    expect(report?.accounts[0]?.limits.resetCredits?.availableCount).toBe(2);
+    expect(report?.accounts[0]?.redeemable).toBe(false);
+    expect(report?.accounts[0]?.resetCreditInput).toBeUndefined();
+  });
+
+  it("routes a proxied instance only to hub accounts on its matching origin without leaking unrelated logins", () => {
+    const selected = selectedProvider();
+    const proxy = provider({
+      instanceId: ProviderInstanceId.make("claudex"),
+      driver: claude,
+      auth: { status: "authenticated", type: "customEndpoint", endpoint: "http://hub:8317" },
     });
-    const [account] = collectLimitAccounts(
-      new Map([
-        [
-          EnvironmentId.make("env-a"),
-          {
-            ...laptop,
-            serverConfig: {
-              providers: [native],
-              usageLimitSources: [
-                {
-                  ...source,
-                  accounts: [
-                    {
-                      id: "claude-same@example.com.json",
-                      driver: claude,
-                      email,
-                      usageLimits: {
-                        checkedAt,
-                        windows: [{ ...window, usedPercent: 55 }],
-                        resetCredits: { availableCount: 2, nextCreditId: "hub-credit" },
-                      },
-                    },
-                  ],
-                },
-              ],
-            },
-          },
+    const unrelated = provider({
+      instanceId: ProviderInstanceId.make("codex-personal"),
+      usageLimits: limits,
+      auth: { status: "authenticated", email: "personal@example.com" },
+    });
+    const routed = [
+      {
+        ...source,
+        label: "Accounts",
+        origin: "http://hub:8317",
+        accounts: [
+          { id: "duplicate", driver: selected.driver, email: "SAME@example.com", usageLimits: limits },
+          { id: "oss", driver: selected.driver, models: ["gpt-5.6-sol"], usageLimits: limits },
         ],
-      ]),
-    );
-    expect(account?.redeem).toEqual({
-      environmentId: "env-a",
-      input: { sourceId: "hub", accountId: "claude-same@example.com.json", creditId: "hub-credit" },
-    });
-    expect(account?.limits.resetCredits?.availableCount).toBe(3);
+      },
+    ];
+    expect(
+      collectProviderUsageLimits(proxy.instanceId, [selected, proxy, unrelated], routed, now, "gpt-5.6-sol[1m]")
+        ?.accounts.map((a) => a.id),
+    ).toEqual(["codex", "hub:oss"]);
+    const elsewhere = { ...proxy, auth: { ...proxy.auth, endpoint: "http://other:8317" } };
+    expect(
+      collectProviderUsageLimits(proxy.instanceId, [selected, elsewhere], routed, now, "gpt-5.6-sol"),
+    ).toBeNull();
   });
 });

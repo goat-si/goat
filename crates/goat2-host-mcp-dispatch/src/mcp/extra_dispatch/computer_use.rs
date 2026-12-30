@@ -3,6 +3,7 @@
 //! Split out of `extra_dispatch.rs` (PART_HOT W3 slice 5); items keep their `extra_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 pub(super) async fn handle_computer_use_request(
     host: &Host,
@@ -92,11 +93,9 @@ pub(super) async fn handle_computer_use_request(
     for app in &requested_apps {
         match current_app_answer(host, caller, &app.app).await {
             Some(AppAnswer::Deny) => {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return refusal::denied(
                     "app_denied",
                     format!("Computer use for '{}' was declined in this run.", app.app),
-                    false,
                 );
             }
             Some(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => {}
@@ -133,11 +132,9 @@ pub(super) async fn handle_computer_use_request(
                 current_app_answer(host, caller, &app.app).await,
                 Some(AppAnswer::Deny)
             ) {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return refusal::denied(
                     "app_denied",
                     format!("Computer use for '{}' was declined in this run.", app.app),
-                    false,
                 );
             }
         }
@@ -184,11 +181,9 @@ pub(super) async fn handle_computer_use_request(
                 current_app_answer(host, caller, &app.app).await,
                 Some(AppAnswer::Deny)
             ) {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return refusal::denied(
                     "app_denied",
                     format!("Computer use for '{}' was declined in this run.", app.app),
-                    false,
                 );
             }
         }
@@ -337,11 +332,9 @@ pub(super) async fn handle_computer_use_foreground_request(
         needs_foreground_human(id, title, expires_at.clone())
     };
     match cua_request_state_in(events.iter(), &base, None) {
-        CuaRequestState::Decided(AppAnswer::Deny) => SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        CuaRequestState::Decided(AppAnswer::Deny) => refusal::denied(
             "foreground_denied",
             "Foreground computer use was declined in this run.",
-            false,
         ),
         CuaRequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => granted_ok(),
         state @ (CuaRequestState::None
@@ -394,11 +387,9 @@ pub(super) async fn handle_computer_use_update(
         Err(err) => return invalid_params(err.to_string()),
     };
     if args.enabled.is_some() {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return refusal::denied(
             "not_allowed",
             "Thread callers cannot enable or disable host-wide computer use; ask a person in Settings.",
-            false,
         );
     }
     let requested_apps = match clean_cua_apps(args.apps) {
@@ -436,11 +427,9 @@ pub(super) async fn handle_computer_use_update(
             current_app_answer(host, caller, &app.app).await,
             Some(AppAnswer::Deny)
         ) {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "app_denied",
                 format!("Computer use for '{}' was declined in this run.", app.app),
-                false,
             );
         }
     }
@@ -548,11 +537,9 @@ pub(super) async fn handle_computer_use_update(
                 current_app_answer(host, caller, &app.app).await,
                 Some(AppAnswer::Deny)
             ) {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return refusal::denied(
                     "app_denied",
                     format!("Computer use for '{}' was declined in this run.", app.app),
-                    false,
                 );
             }
         }
@@ -575,11 +562,9 @@ pub(super) async fn handle_computer_use_update(
     for app in &requested_apps {
         match current_app_answer(host, caller, &app.app).await {
             Some(AppAnswer::Deny) => {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return refusal::denied(
                     "app_denied",
                     format!("Computer use for '{}' was declined in this run.", app.app),
-                    false,
                 );
             }
             Some(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => {}
@@ -611,11 +596,9 @@ pub(super) async fn handle_computer_use_update(
                 current_app_answer(host, caller, &app.app).await,
                 Some(AppAnswer::Deny)
             ) {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return refusal::denied(
                     "app_denied",
                     format!("Computer use for '{}' was declined in this run.", app.app),
-                    false,
                 );
             }
         }

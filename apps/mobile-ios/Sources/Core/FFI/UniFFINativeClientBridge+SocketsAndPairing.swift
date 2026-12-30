@@ -8,12 +8,15 @@ public protocol PenRoamingBridgeProtocol: AnyObject, Sendable {
     func penForgetPaths()
     @discardableResult func penRetireTunnels() -> UInt32
     func noteDirectHintNetworkChanged()
+    /// The phone is on another network. Idle HTTP sessions close, a running transfer ends on its own and is not reused.
+    func evictIdleHttpSessions()
     @discardableResult func cancelPendingSocketOpen(socketID: String, generation: UInt64) -> Bool
     func isSocketOnRelay(socketID: String) -> Bool
 }
 
 public extension PenRoamingBridgeProtocol {
     func isSocketOnRelay(socketID: String) -> Bool { false }
+    func evictIdleHttpSessions() {}
 }
 
 #if canImport(GoatClientCore)
@@ -384,6 +387,7 @@ extension UniFFINativeClientBridge {
 extension UniFFINativeClientBridge: PenRoamingBridgeProtocol {
     public func penForgetPaths() { GoatClientCore.penForgetPaths() }
     @discardableResult public func penRetireTunnels() -> UInt32 { GoatClientCore.penRetireTunnels() }
+    public func evictIdleHttpSessions() { _ = lock.withLock { penHttpMediaStorage }?.evict() }
     public func noteDirectHintNetworkChanged() { handle.penTransport().directHintCache()?.noteNetworkChanged() }
 
     @discardableResult

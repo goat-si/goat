@@ -52,6 +52,26 @@ fn files_containing(dir: &std::path::Path, needle: &str) -> Vec<std::path::PathB
     found
 }
 
+fn fail_staging(world: &World) -> std::path::PathBuf {
+    let gateway_db = world.target_dir.join("gateway.sqlite");
+    exec_sql(
+        gateway_db.clone(),
+        "CREATE TRIGGER fail_staging BEFORE INSERT ON webhook_transfer_staging \
+         BEGIN SELECT RAISE(ABORT, 'injected crash'); END;",
+    );
+    gateway_db
+}
+
+fn save_again(service: &ScheduledTaskService) {
+    service
+        .update_task(UpdateTaskRequest {
+            id: "hook".into(),
+            title: Some("Saved again".into()),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
 fn enable(id: &str) -> UpdateTaskRequest {
     UpdateTaskRequest {
         id: id.into(),
@@ -97,12 +117,7 @@ fn the_url_token_travels_only_sealed_and_is_restored_on_the_target() {
 fn a_target_crash_between_task_import_and_gateway_staging_is_left_to_recovery() {
     let world = World::with_url_token_routine();
     let bundle = world.export("transfer-crash-import", true).unwrap();
-    let gateway_db = world.target_dir.join("gateway.sqlite");
-    exec_sql(
-        gateway_db.clone(),
-        "CREATE TRIGGER fail_staging BEFORE INSERT ON webhook_transfer_staging \
-         BEGIN SELECT RAISE(ABORT, 'injected crash'); END;",
-    );
+    let gateway_db = fail_staging(&world);
     assert_eq!(
         world.stage(&bundle, true).unwrap_err(),
         TransferError::Gateway
@@ -117,11 +132,7 @@ fn a_target_crash_between_task_import_and_gateway_staging_is_left_to_recovery() 
 
     let (service, ingress) = booted_service(&world.target_dir, &world.target_gateway, &world.now);
     assert!(
-        world
-            .target_gateway
-            .load_webhook_endpoint("hook")
-            .unwrap()
-            .is_none(),
+        hook_endpoint(&world.target_gateway).is_none(),
         "boot reconcile registered an endpoint for an inert import"
     );
     assert!(ingress.get_scheme("hook").is_none());
@@ -137,13 +148,7 @@ fn a_target_crash_between_task_import_and_gateway_staging_is_left_to_recovery() 
         ),
         "the inert import was enabled during the transfer"
     );
-    assert!(
-        world
-            .target_gateway
-            .pending_webhooks(64)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(pending(&world.target_gateway).is_empty());
 
     let report = world.recover().unwrap();
     assert_eq!((report.rolled_back, report.deferred), (1, 0));
@@ -152,20 +157,8 @@ fn a_target_crash_between_task_import_and_gateway_staging_is_left_to_recovery() 
             .unwrap()
             .is_none()
     );
-    assert!(
-        world
-            .target_gateway
-            .webhook_transfer_fence("hook")
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        world
-            .target_gateway
-            .load_webhook_endpoint("hook")
-            .unwrap()
-            .is_none()
-    );
+    assert!(fence(&world.target_gateway).is_none());
+    assert!(hook_endpoint(&world.target_gateway).is_none());
 }
 
 /// Crash on the source after the gateway retired the webhook and before the task was deleted: the boot routine
@@ -193,11 +186,7 @@ fn a_source_crash_between_gateway_retirement_and_task_deletion_recreates_nothing
 
     let (service, ingress) = booted_service(&world.source_dir, &world.source_gateway, &world.now);
     assert!(
-        world
-            .source_gateway
-            .load_webhook_endpoint("hook")
-            .unwrap()
-            .is_none(),
+        hook_endpoint(&world.source_gateway).is_none(),
         "boot reconcile registered the retired endpoint again"
     );
     assert!(ingress.get_scheme("hook").is_none());
@@ -206,13 +195,7 @@ fn a_source_crash_between_gateway_retirement_and_task_deletion_recreates_nothing
             .send_owner_webhook("hook", None, None, None)
             .is_err()
     );
-    assert!(
-        world
-            .source_gateway
-            .pending_webhooks(64)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(pending(&world.source_gateway).is_empty());
 
     let report = world.recover_source().unwrap();
     assert_eq!((report.retired, report.deferred), (1, 0));
@@ -266,13 +249,7 @@ fn owner_writes_and_requests_are_refused_while_a_transfer_owns_the_webhook() {
         ScheduleError::Conflict(_)
     ));
     assert!(target.send_owner_webhook("hook", None, None, None).is_err());
-    assert!(
-        world
-            .target_gateway
-            .pending_webhooks(64)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(pending(&world.target_gateway).is_empty());
 
     let journal = world.activate("transfer-owned").unwrap();
     target.update_task(retitle).unwrap();
@@ -302,13 +279,7 @@ fn an_aborted_export_releases_the_task_for_owner_writes() {
             ..Default::default()
         })
         .unwrap();
-    assert!(
-        world
-            .source_gateway
-            .webhook_transfer_fence("hook")
-            .unwrap()
-            .is_none()
-    );
+    assert!(fence(&world.source_gateway).is_none());
 }
 
 /// A gateway that cached an endpoint before a transfer changed the store (activation on the target, retirement on
@@ -343,13 +314,7 @@ fn cached_endpoints_follow_the_store_after_activation_and_retirement() {
             .verify_delivery(&world.request("after-retirement")),
         Err(WebhookGatewayError::UnknownEndpoint)
     ));
-    assert!(
-        world
-            .source_gateway
-            .pending_webhooks(64)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(pending(&world.source_gateway).is_empty());
 }
 
 /// A webhook can come back: a later transfer imports it onto the node it was retired from.
@@ -396,13 +361,7 @@ fn a_sealed_url_token_and_the_sealed_secret_are_not_interchangeable() {
             .unwrap()
             .is_none()
     );
-    assert!(
-        world
-            .target_gateway
-            .webhook_transfer_fence("hook")
-            .unwrap()
-            .is_none()
-    );
+    assert!(fence(&world.target_gateway).is_none());
 }
 
 /// Round 2, finding 1: a crash after the task was enabled and before gateway promotion leaves the transfer owning
@@ -466,11 +425,7 @@ fn rollback_keeps_the_fence_until_the_imported_task_is_gone() {
     exec_sql(tasks_db, "DROP TRIGGER keep_import;");
     let (_target, ingress) = booted_service(&world.target_dir, &world.target_gateway, &world.now);
     assert!(
-        world
-            .target_gateway
-            .load_webhook_endpoint("hook")
-            .unwrap()
-            .is_none(),
+        hook_endpoint(&world.target_gateway).is_none(),
         "boot reconcile registered an endpoint for a half rolled back import"
     );
     assert!(ingress.get_scheme("hook").is_none());
@@ -480,13 +435,7 @@ fn rollback_keeps_the_fence_until_the_imported_task_is_gone() {
             .unwrap()
             .is_none()
     );
-    assert!(
-        world
-            .target_gateway
-            .webhook_transfer_fence("hook")
-            .unwrap()
-            .is_none()
-    );
+    assert!(fence(&world.target_gateway).is_none());
 }
 
 /// Round 2, finding 4: retrying a transfer whose earlier attempt already imported the task, with a snapshot that
@@ -495,12 +444,7 @@ fn rollback_keeps_the_fence_until_the_imported_task_is_gone() {
 fn a_conflicting_retry_cleans_up_this_transfers_own_import() {
     let world = World::new();
     let bundle = world.export("transfer-retry", true).unwrap();
-    let gateway_db = world.target_dir.join("gateway.sqlite");
-    exec_sql(
-        gateway_db.clone(),
-        "CREATE TRIGGER fail_staging BEFORE INSERT ON webhook_transfer_staging \
-         BEGIN SELECT RAISE(ABORT, 'injected crash'); END;",
-    );
+    let gateway_db = fail_staging(&world);
     assert_eq!(
         world.stage(&bundle, true).unwrap_err(),
         TransferError::Gateway
@@ -515,13 +459,7 @@ fn a_conflicting_retry_cleans_up_this_transfers_own_import() {
             .is_none(),
         "the first attempt's import was left behind"
     );
-    assert!(
-        world
-            .target_gateway
-            .webhook_transfer_fence("hook")
-            .unwrap()
-            .is_none()
-    );
+    assert!(fence(&world.target_gateway).is_none());
     let (target, _) = booted_service(&world.target_dir, &world.target_gateway, &world.now);
     assert!(target.get_task("hook").unwrap().is_none());
 }
@@ -659,11 +597,7 @@ fn an_export_refuses_a_url_token_routine_whose_endpoint_is_out_of_sync() {
     let world = World::with_url_token_routine();
     // The boot routine sync gives the URL-token routine its own endpoint (credential = the token).
     let (service, _) = booted_service(&world.source_dir, &world.source_gateway, &world.now);
-    let endpoint = world
-        .source_gateway
-        .load_webhook_endpoint("hook")
-        .unwrap()
-        .unwrap();
+    let endpoint = hook_endpoint(&world.source_gateway).unwrap();
     assert_eq!(endpoint.secret.as_bytes(), TOKEN.as_bytes());
     let gateway_db = world.source_dir.join("gateway.sqlite");
     exec_sql(
@@ -681,10 +615,7 @@ fn an_export_refuses_a_url_token_routine_whose_endpoint_is_out_of_sync() {
         .unwrap();
     assert_ne!(rotated, TOKEN);
     assert_eq!(
-        world
-            .source_gateway
-            .load_webhook_endpoint("hook")
-            .unwrap()
+        hook_endpoint(&world.source_gateway)
             .unwrap()
             .secret
             .as_bytes(),
@@ -695,20 +626,8 @@ fn an_export_refuses_a_url_token_routine_whose_endpoint_is_out_of_sync() {
         world.export("transfer-out-of-sync", true).is_err(),
         "the export paired the rotated URL token with the old endpoint credential"
     );
-    assert!(
-        world
-            .source_gateway
-            .webhook_transfer_fence("hook")
-            .unwrap()
-            .is_none()
-    );
-    service
-        .update_task(UpdateTaskRequest {
-            id: "hook".into(),
-            title: Some("Saved again".into()),
-            ..Default::default()
-        })
-        .unwrap();
+    assert!(fence(&world.source_gateway).is_none());
+    save_again(&service);
 
     let bundle = world.export("transfer-in-sync", true).unwrap();
     let own = *world.target.noise_priv();
@@ -768,12 +687,7 @@ fn an_export_refuses_a_routine_switched_to_a_url_token_whose_endpoint_is_still_s
             .is_none()
     );
     assert_eq!(
-        world
-            .source_gateway
-            .load_webhook_endpoint("hook")
-            .unwrap()
-            .unwrap()
-            .scheme,
+        hook_endpoint(&world.source_gateway).unwrap().scheme,
         goat2_host_core::gateway::webhooks::WebhookAuthScheme::GitHub
     );
 
@@ -787,13 +701,7 @@ fn an_export_refuses_a_routine_switched_to_a_url_token_whose_endpoint_is_still_s
             .state,
         ExportJournalState::Aborted
     );
-    assert!(
-        world
-            .source_gateway
-            .webhook_transfer_fence("hook")
-            .unwrap()
-            .is_none()
-    );
+    assert!(fence(&world.source_gateway).is_none());
     assert_eq!(
         goat2_host_ports::scheduled_tasks::webhook_transfer::webhook_task_transfer_lock(
             &world.source_dir,
@@ -803,13 +711,7 @@ fn an_export_refuses_a_routine_switched_to_a_url_token_whose_endpoint_is_still_s
         None
     );
 
-    service
-        .update_task(UpdateTaskRequest {
-            id: "hook".into(),
-            title: Some("Saved again".into()),
-            ..Default::default()
-        })
-        .unwrap();
+    save_again(&service);
     let bundle = world.export("transfer-switched-again", true).unwrap();
     assert_eq!(bundle.scheme, WebhookSchemeTransfer::BearerOrPathSecret);
     let own = *world.target.noise_priv();

@@ -817,24 +817,10 @@ while True:
     let _ = child3.wait();
 }
 
-/// Antigravity run on Nightly 3e6d0dcfa68e: an older helper generation (GOAT 1's, hello
-/// features watch/frames/captureCheck/sessions, bare fd-3 acks) is refused at start with a reason that
-/// names what it lacks, instead of failing every screenshot later.
 #[cfg(unix)]
-#[tokio::test]
-async fn an_older_helper_generation_is_refused_at_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let exe = dir.path().join("fake-goat1-helper");
-    let bundle_id = "si.goat.goat2.dev.computer-use";
-    let version = pin::DRIVER_VERSION;
-    let script = format!(
-        r#"#!/usr/bin/env python3
-import json, os, sys
-
-sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["watch", "frames", "captureCheck", "sessions"]}}) + "\n")
-sys.stderr.flush()
-
-for raw in sys.stdin:
+fn mcp_initialize_loop() -> String {
+    format!(
+        r#"for raw in sys.stdin:
     req = json.loads(raw)
     if req.get("method") == "initialize":
         resp = {{
@@ -847,7 +833,29 @@ for raw in sys.stdin:
             }},
         }}
         sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
+        sys.stdout.flush()"#,
+        version = pin::DRIVER_VERSION
+    )
+}
+
+/// Antigravity run on Nightly 3e6d0dcfa68e: an older helper generation (GOAT 1's, hello
+/// features watch/frames/captureCheck/sessions, bare fd-3 acks) is refused at start with a reason that
+/// names what it lacks, instead of failing every screenshot later.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_older_helper_generation_is_refused_at_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("fake-goat1-helper");
+    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let initialize = mcp_initialize_loop();
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["watch", "frames", "captureCheck", "sessions"]}}) + "\n")
+sys.stderr.flush()
+
+{initialize}
 "#,
     );
     write_fake_executable(&exe, script);
@@ -880,7 +888,7 @@ async fn fd3_overlay_ack_human_input_and_channel_close() {
     let ready_file = dir.path().join("fd3.ready");
     let exe = dir.path().join("fake-helper-fd3");
     let bundle_id = "si.goat.goat2.dev.computer-use";
-    let version = pin::DRIVER_VERSION;
+    let initialize = mcp_initialize_loop();
     let script = format!(
         r#"#!/usr/bin/env python3
 import json, os, sys, threading
@@ -923,27 +931,11 @@ def fd3_loop():
 
 threading.Thread(target=fd3_loop, daemon=True).start()
 
-for raw in sys.stdin:
-    req = json.loads(raw)
-    method = req.get("method")
-    req_id = req.get("id")
-    if method == "initialize":
-        resp = {{
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": {{
-                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
-                "capabilities": {{"tools": {{}}}},
-                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
-            }},
-        }}
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
+{initialize}
 "#,
         bundle_id = bundle_id,
         ready_file = ready_file.display().to_string(),
         tag = DRIVER_EVENT_USER_DATA_TAG,
-        version = version,
     );
     write_fake_executable(&exe, script);
 
@@ -1406,7 +1398,7 @@ async fn goat2_helper_passes_explicit_overlay_fd_and_inherits_only_that_socket()
     let meta_file = dir.path().join("explicit-fd.meta.json");
     let exe = dir.path().join("fake-helper-explicit-fd");
     let bundle_id = "si.goat.goat2.dev.computer-use";
-    let version = pin::DRIVER_VERSION;
+    let initialize = mcp_initialize_loop();
 
     // Open a CLOEXEC sentinel file in the parent so we prove the child never inherits
     // unrelated parent descriptors, and also occupy low fds so child_fd > 3.
@@ -1473,22 +1465,7 @@ def overlay_loop():
 
 threading.Thread(target=overlay_loop, daemon=True).start()
 
-for raw in sys.stdin:
-    req = json.loads(raw)
-    method = req.get("method")
-    req_id = req.get("id")
-    if method == "initialize":
-        resp = {{
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": {{
-                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
-                "capabilities": {{"tools": {{}}}},
-                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
-            }},
-        }}
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
+{initialize}
 "#,
         bundle_id = bundle_id,
         overlay_flag = OVERLAY_FD_ARG,
@@ -1497,7 +1474,6 @@ for raw in sys.stdin:
         sentinel_ino = sentinel_ino,
         meta_file = meta_file.display().to_string(),
         ready_file = ready_file.display().to_string(),
-        version = version,
     );
     write_fake_executable(&exe, script);
 
@@ -1577,7 +1553,7 @@ async fn older_installed_goat2_helper_without_overlay_fd_flag_support_keeps_safe
     let ready_file = dir.path().join("old-installed.ready");
     let exe = dir.path().join("fake-older-installed-goat2-helper");
     let bundle_id = "si.goat.goat2.computer-use";
-    let version = pin::DRIVER_VERSION;
+    let initialize = mcp_initialize_loop();
 
     let script = format!(
         r#"#!/usr/bin/env python3
@@ -1608,26 +1584,10 @@ def legacy_fd3_loop():
 
 threading.Thread(target=legacy_fd3_loop, daemon=True).start()
 
-for raw in sys.stdin:
-    req = json.loads(raw)
-    method = req.get("method")
-    req_id = req.get("id")
-    if method == "initialize":
-        resp = {{
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": {{
-                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
-                "capabilities": {{"tools": {{}}}},
-                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
-            }},
-        }}
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
+{initialize}
 "#,
         bundle_id = bundle_id,
         ready_file = ready_file.display().to_string(),
-        version = version,
     );
     write_fake_executable(&exe, script);
 
@@ -1756,7 +1716,7 @@ if leaked:
 
     let helper_exe = dir.path().join("fake-helper-concurrent");
     let bundle_id = "si.goat.goat2.dev.computer-use";
-    let version = pin::DRIVER_VERSION;
+    let initialize = mcp_initialize_loop();
     write_fake_executable(
         &helper_exe,
         format!(
@@ -1778,23 +1738,9 @@ def loop():
 
 threading.Thread(target=loop, daemon=True).start()
 
-for raw in sys.stdin:
-    req = json.loads(raw)
-    if req.get("method") == "initialize":
-        resp = {{
-            "jsonrpc": "2.0",
-            "id": req.get("id"),
-            "result": {{
-                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
-                "capabilities": {{"tools": {{}}}},
-                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
-            }},
-        }}
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
+{initialize}
 "#,
             bundle_id = bundle_id,
-            version = version,
         ),
     );
 
@@ -3113,6 +3059,39 @@ fn prepare_unix_daemon_endpoint_falls_back_when_sun_path_exceeds_limit() {
 }
 
 #[cfg(unix)]
+async fn shared_drivers(
+    dir: &Path,
+    helper: HelperApp,
+    manager: &super::super::helper::HelperServiceManager,
+) -> (CuaDriver, CuaDriver) {
+    let launch_a = DriverLaunch::through(helper.clone(), dir.join("state-a"));
+    let launch_b = DriverLaunch::through(helper, dir.join("state-b"));
+    let manifest_text =
+        super::super::manifest::capability_manifest(&[], Some(&["check_permissions"]));
+
+    let driver_a = CuaDriver::start_shared_helper_session(
+        &launch_a,
+        &manifest_text,
+        DriverCallbacks::default(),
+        &[],
+        manager,
+    )
+    .await
+    .expect("start shared session A");
+    let driver_b = CuaDriver::start_shared_helper_session(
+        &launch_b,
+        &manifest_text,
+        DriverCallbacks::default(),
+        &[],
+        manager,
+    )
+    .await
+    .expect("start shared session B");
+
+    (driver_a, driver_b)
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn shared_helper_session_driver_tracks_liveness_and_stops_on_kill_now() {
     let dir = tempfile::tempdir().unwrap();
@@ -3283,29 +3262,7 @@ srv.close()
         source: super::super::helper::HelperSource::Bundled,
     };
     let manager = super::super::helper::HelperServiceManager::new();
-    let launch_a = DriverLaunch::through(helper.clone(), dir.path().join("state-a"));
-    let launch_b = DriverLaunch::through(helper, dir.path().join("state-b"));
-    let manifest_text =
-        super::super::manifest::capability_manifest(&[], Some(&["check_permissions"]));
-
-    let driver_a = CuaDriver::start_shared_helper_session(
-        &launch_a,
-        &manifest_text,
-        DriverCallbacks::default(),
-        &[],
-        &manager,
-    )
-    .await
-    .expect("start shared session A");
-    let driver_b = CuaDriver::start_shared_helper_session(
-        &launch_b,
-        &manifest_text,
-        DriverCallbacks::default(),
-        &[],
-        &manager,
-    )
-    .await
-    .expect("start shared session B");
+    let (driver_a, driver_b) = shared_drivers(dir.path(), helper, &manager).await;
 
     // C-Gate P1: Shared-session driver with grandchild PID MUST report live (not ECHILD!).
     assert!(
@@ -3572,29 +3529,7 @@ srv.close()
         source: super::super::helper::HelperSource::Bundled,
     };
     let manager = super::super::helper::HelperServiceManager::new();
-    let launch_a = DriverLaunch::through(helper.clone(), dir.path().join("state-a"));
-    let launch_b = DriverLaunch::through(helper, dir.path().join("state-b"));
-    let manifest_text =
-        super::super::manifest::capability_manifest(&[], Some(&["check_permissions"]));
-
-    let driver_a = CuaDriver::start_shared_helper_session(
-        &launch_a,
-        &manifest_text,
-        DriverCallbacks::default(),
-        &[],
-        &manager,
-    )
-    .await
-    .expect("start shared session A");
-    let driver_b = CuaDriver::start_shared_helper_session(
-        &launch_b,
-        &manifest_text,
-        DriverCallbacks::default(),
-        &[],
-        &manager,
-    )
-    .await
-    .expect("start shared session B");
+    let (driver_a, driver_b) = shared_drivers(dir.path(), helper, &manager).await;
 
     let kill_a = driver_a.kill_handle();
     // P1 invariant: shared helper sessions must NEVER report a directly-owned process handle

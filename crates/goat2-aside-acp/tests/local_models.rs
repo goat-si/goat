@@ -79,6 +79,15 @@ esac
             .collect()
     }
 
+    async fn start_session(&self) -> (Client, String) {
+        let mut client = Client::start(&self.config);
+        let session = client.new_session().await["sessionId"]
+            .as_str()
+            .expect("id")
+            .to_owned();
+        (client, session)
+    }
+
     /// The model option of a new session.
     async fn model_option(&self) -> Value {
         option(&Client::start(&self.config).new_session().await, "model")
@@ -439,11 +448,7 @@ async fn every_option_change_starts_a_new_run_with_the_conversation() {
         "[[models]]\nid = \"custom/quick\"\nspeeds = [\"standard\", \"fast\"]\n",
     )
     .expect("write toml");
-    let mut client = Client::start(&fx.config);
-    let session = client.new_session().await["sessionId"]
-        .as_str()
-        .expect("id")
-        .to_owned();
+    let (mut client, session) = fx.start_session().await;
     client.prompt(&session, "remember the blue door").await;
     for (option, value, flag) in [
         ("serviceTier", "fast", "--speed fast"),
@@ -483,11 +488,7 @@ async fn every_option_change_starts_a_new_run_with_the_conversation() {
 #[tokio::test]
 async fn a_change_made_before_a_restart_still_takes_effect() {
     let fx = Fixture::new();
-    let mut client = Client::start(&fx.config);
-    let session = client.new_session().await["sessionId"]
-        .as_str()
-        .expect("id")
-        .to_owned();
+    let (mut client, session) = fx.start_session().await;
     client.prompt(&session, "remember the blue door").await;
     client.set(&session, "model", "aside/instant").await;
     client.stop().await;
@@ -508,11 +509,7 @@ async fn a_change_made_before_a_restart_still_takes_effect() {
 #[tokio::test]
 async fn a_change_after_a_failed_first_run_does_not_resume_the_old_model() {
     let fx = Fixture::new();
-    let mut client = Client::start(&fx.config);
-    let session = client.new_session().await["sessionId"]
-        .as_str()
-        .expect("id")
-        .to_owned();
+    let (mut client, session) = fx.start_session().await;
     let failed = client.prompt(&session, "FAIL_PLEASE").await;
     assert!(failed.get("error").is_some(), "{failed}");
     client.set(&session, "model", "aside/instant").await;
@@ -525,11 +522,7 @@ async fn a_change_after_a_failed_first_run_does_not_resume_the_old_model() {
 #[tokio::test]
 async fn a_change_whose_first_run_is_cancelled_early_does_not_resume_the_old_permission() {
     let fx = Fixture::new();
-    let mut client = Client::start(&fx.config);
-    let session = client.new_session().await["sessionId"]
-        .as_str()
-        .expect("id")
-        .to_owned();
+    let (mut client, session) = fx.start_session().await;
     client.prompt(&session, "remember the blue door").await;
     client
         .call(

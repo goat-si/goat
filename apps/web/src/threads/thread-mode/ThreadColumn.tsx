@@ -636,7 +636,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const queuedBanner =
     queued.length > 0 && card ? (
       <QueuedMessages
-        key={card.id}
+        key={`queued-${card.id}`}
         queued={queued}
         threadId={card.id}
         machine={card.machine}

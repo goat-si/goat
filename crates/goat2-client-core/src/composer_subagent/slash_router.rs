@@ -10,10 +10,6 @@ use super::composer_triggers::{
 use super::skill_ranking::{SkillRankContext, SkillRankInput};
 use super::slash_ranking::{rank_commands, rank_slash_menu};
 
-// ============================================================================
-// Typed `/slash` Menu Builder & Send-Intercept Router
-// ============================================================================
-
 const BOT_CHAT_CODING_ONLY_COMMANDS: &[&str] = &[
     "plan",
     "default",

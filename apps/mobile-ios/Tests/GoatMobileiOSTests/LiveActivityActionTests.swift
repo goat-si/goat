@@ -264,6 +264,17 @@ final class LiveActivityActionTests: XCTestCase {
         XCTAssertEqual(phone.sent("resolve_request").count, 0)
     }
 
+    func testATapReplacesAConnectionThatDiedWhileTheAppWasAway() async throws {
+        let phone = try await phone(asked: nil), client = phone.client
+        let started = LiveGoatCoreClientProjections.encodeJSON(["page": ["lines": [["type": "run.started", "seq": 3, "runId": "r1"]]]])
+        phone.bridge.rpcStructuredResponder = { method, _ in (true, method == "read_page" ? started : "{}", nil, nil) }
+        client.handleSceneDidEnterBackground()
+        await runtime(client).perform(.stop(environmentID: Self.env, threadID: Self.thread, runID: "r1"))
+        XCTAssertEqual(phone.bridge.closedSockets, [phone.socket])
+        XCTAssertEqual(phone.bridge.openedSockets.count, 2)
+        XCTAssertEqual(phone.bridge.recordedRPCs.filter { $0.method == "stop_thread" }.map(\.socketID), [phone.bridge.openedSockets.last?.socketID])
+    }
+
     func testACardWhoseComputerCannotBeReachedStaysWithoutButtons() async throws {
         let phone = try await phone(asked: nil, connected: false)
         let driver = CardDriver(try build([row(Self.thread, approvals: true, approval: AgentActivityApproval(itemID: "i", text: "make"))]))

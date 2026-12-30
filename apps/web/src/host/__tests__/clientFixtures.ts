@@ -26,7 +26,7 @@ export class ScriptedTransport implements Transport {
   private readonly frames;
   private readonly states;
 
-  constructor(initial: "closed" | "connecting" = "connecting", mode: "single" | "multiple" = "multiple") {
+  constructor(initial: ConnectionState = "connecting", mode: "single" | "multiple" = "multiple") {
     this.state = initial;
     this.frames = listeners<HostFrame>(mode);
     this.states = listeners<ConnectionState>(mode);

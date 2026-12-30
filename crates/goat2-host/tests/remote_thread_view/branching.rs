@@ -21,23 +21,10 @@ fn create_in(host: &TestHost, id: &str, cwd: &Path, workspace: Option<Value>) ->
         .create(
             &id,
             ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "Branches".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
                 workspace: workspace.map(|w| serde_json::from_value(w).unwrap()),
-                client_request_id: None,
-                request_hash: None,
                 engine: card.engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Followup,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
+                ..thread_created::thread_created("Branches")
             },
         )
         .unwrap();

@@ -4,15 +4,10 @@ import { describe, expect, it } from "vitest";
 
 import { makeThreadFixture } from "../../test-fixtures";
 import {
-  canOpenSideChat,
   findSideChatThread,
   parseSideChatCommand,
-  resolveSideChatOpen,
   sideChatParentStatus,
 } from "./sideChat.logic";
-import { selectActiveRightPanelSurface, useRightPanelStore } from "../../rightPanelStore";
-import { useSideChatStore } from "./sideChatStore";
-import { scopedThreadKey } from "@goat2/client/scoped-refs";
 
 describe("parseSideChatCommand", () => {
   it("reads the question after /side", () => {
@@ -51,20 +46,6 @@ describe("findSideChatThread", () => {
     expect(findSideChatThread([parent, older, newer], parentRef, older.id)?.id).toBe(older.id);
   });
 
-  it("routes a side chat to its owner and selects the requested side chat", () => {
-    useRightPanelStore.setState(useRightPanelStore.getInitialState());
-    const target = side("requested", "2026-10-13T01:00:00.000Z");
-    const ref = scopeThreadRef(target.environmentId, target.id);
-    expect(resolveSideChatOpen(ref, target)).toEqual(parentRef);
-    expect(
-      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, parentRef)?.kind,
-    ).toBe("side-chat");
-    expect(useSideChatStore.getState().selectedSideChats[scopedThreadKey(parentRef)]).toBe(
-      target.id,
-    );
-    expect(resolveSideChatOpen(parentRef, parent)).toBe(parentRef);
-  });
-
   it("picks the newest live side chat of the parent", () => {
     const older = side("older", "2026-10-13T01:00:00.000Z");
     const newer = side("newer", "2026-10-13T02:00:00.000Z");
@@ -77,12 +58,6 @@ describe("findSideChatThread", () => {
   it("finds nothing for a thread without a side chat", () => {
     const other = { ...side("other", "2026-10-13T01:00:00.000Z"), sideChatOf: ThreadId.make("x") };
     expect(findSideChatThread([parent, other], parentRef)).toBeNull();
-  });
-
-  it("does not offer a side chat inside a side chat", () => {
-    expect(canOpenSideChat(parent)).toBe(true);
-    expect(canOpenSideChat(side("nested", "2026-10-13T01:00:00.000Z"))).toBe(false);
-    expect(canOpenSideChat(null)).toBe(false);
   });
 });
 

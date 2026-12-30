@@ -123,6 +123,7 @@ afterEach(() => {
   __resetHostedWorkspaceStoreForTests();
   document.body.innerHTML = "";
   setWebLocaleForTest(null);
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -293,12 +294,7 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
 
   it("drops an in-flight exchange when the user signs out first (no session resurrection)", async () => {
     let resolveFetch: (res: Response) => void = () => undefined;
-    const fetchMock = vi.fn(
-      () =>
-        new Promise<Response>((resolve) => {
-          resolveFetch = resolve;
-        }),
-    );
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => { resolveFetch = resolve; }));
     __resetHostedAuthStoreForTests({ fetchImpl: fetchMock, random: deterministicRandom(31), navigate: () => undefined });
     startHostedProviderSignIn("google");
     const pending = bootstrapCode("g2w_inflight_code_123456789");
@@ -320,15 +316,7 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
   it("transitions to tier_gated when browserWorkspace is false", async () => {
     const fetchMock = vi.fn(async () =>
       exchangeResponse({
-        user: {
-          accountId: "acct_pro_1",
-          email: "pro@example.com",
-          name: "Pro User",
-          tier: "pro",
-          browserWorkspace: false,
-          relayAllowed: true,
-          maxHosts: 15,
-        },
+        user: { ...account("acct_pro_1", "pro@example.com", "Pro User"), tier: "pro", browserWorkspace: false, maxHosts: 15 },
         hosts: [],
       }),
     );
@@ -364,33 +352,17 @@ describe("M6-LIVE hosted CloudAuthGate (no local skip, direct Google web-start)"
       skippedLocal: false,
     };
     const onHostedSignIn = vi.fn();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
+    const container = document.body.appendChild(document.createElement("div"));
     const root: Root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
-
-    act(() => {
-      root.render(
-        <CloudAuthGate
-          forceVisible
-          hideLocalSkip
-          snapshotOverride={hostedSnap}
-          onHostedSignIn={onHostedSignIn}
-        />,
-      );
-    });
+    cleanups.push(() => act(() => root.unmount()));
+    act(() => root.render(<CloudAuthGate forceVisible hideLocalSkip snapshotOverride={hostedSnap} onHostedSignIn={onHostedSignIn} />));
 
     expect(container.querySelector("[data-goat-emblem]")).not.toBeNull();
     expect(container.querySelector("[data-auth-gate-skip-local]")).toBeNull();
     expect(container.querySelector("[data-auth-gate-skip-caption]")).toBeNull();
     const googleBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-google]");
     expect(googleBtn).not.toBeNull();
-    act(() => {
-      googleBtn?.click();
-    });
+    act(() => googleBtn?.click());
     expect(onHostedSignIn).toHaveBeenCalledWith("google");
   });
 });
@@ -442,6 +414,8 @@ function ticketResponse(now: number, tunnelPath = `/v2/tunnel/${MBP_HUB_NODE_ID}
   return jsonResponse({ ticket: "tick_0123456789abcdef01234567", expiresAtMs: now + 30_000, tunnelPath });
 }
 
+const frozenClock = (now: () => number) => ({ now, setTimer: () => ({ cancel: () => undefined }) });
+
 function tunnelSocket(readyState: number, close: TunnelSocketLike["close"] = () => undefined) {
   type Listener = Parameters<TunnelSocketLike["addEventListener"]>[1];
   const listeners = new Map<string, Listener[]>();
@@ -468,7 +442,6 @@ function tunnelSocket(readyState: number, close: TunnelSocketLike["close"] = () 
 
 describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowlist", () => {
   it("enforces 256B cap without assertion and allows up to 2048B with same-account login.Assertion", () => {
-    // Non-assertion payload keeps strict 256B cap.
     expect(() => encodePayloadLine({ v: 1, stream: "service", name: "a".repeat(MAX_PAYLOAD) })).toThrow(
       /256 bytes/,
     );
@@ -493,15 +466,7 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
     expect(encoded.length).toBeGreaterThan(MAX_PAYLOAD);
     expect(encoded.length).toBeLessThanOrEqual(MAX_ASSERTION_PAYLOAD);
 
-    // Over 2048 bytes is still rejected.
-    expect(() =>
-      encodePayloadLine({
-        v: 1,
-        stream: "service",
-        name: "goat2",
-        assertion: { body: "A".repeat(MAX_ASSERTION_PAYLOAD), sig: "B".repeat(86) },
-      }),
-    ).toThrow(/2048 bytes/);
+    expect(() => encodePayloadLine({ ...payload, assertion: { body: "A".repeat(MAX_ASSERTION_PAYLOAD), sig: "B".repeat(86) } })).toThrow(/2048 bytes/);
   });
 
   it("dials POST /v2/ws-ticket and opens /v2/tunnel/<nodeId> with pen-ticket subprotocol when authenticated", async () => {
@@ -509,11 +474,7 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
     const dialCalls: Array<{ url: string; protocols: ReadonlyArray<string> }> = [];
     const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
-      ticketCalls.push({
-        url: input,
-        auth: headers.get("Authorization"),
-        body: String(init?.body ?? ""),
-      });
+      ticketCalls.push({ url: input, auth: headers.get("Authorization"), body: String(init?.body ?? "") });
       return ticketResponse(Date.now());
     });
 
@@ -534,13 +495,11 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
 
     await new Promise((r) => setTimeout(r, 0));
 
-    expect(ticketCalls).toEqual([
-      {
-        url: "https://158-180-76-7.sslip.io/v2/ws-ticket",
-        auth: "Bearer ent_jwt_live_token",
-        body: JSON.stringify({ nodeId: MBP_HUB_NODE_ID }),
-      },
-    ]);
+    expect(ticketCalls).toEqual([{
+      url: "https://158-180-76-7.sslip.io/v2/ws-ticket",
+      auth: "Bearer ent_jwt_live_token",
+      body: JSON.stringify({ nodeId: MBP_HUB_NODE_ID }),
+    }]);
     expect(dialCalls).toEqual([
       {
         url: `wss://158-180-76-7.sslip.io/v2/tunnel/${MBP_HUB_NODE_ID}`,
@@ -578,7 +537,7 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
     reconnectWorkspace(makeSession(now - 1_000));
     const expiredTransport = new HostedPenTransport({
       fetch: expiredFetch,
-      clock: { now: () => now, setTimer: () => ({ cancel: () => undefined }) },
+      clock: frozenClock(() => now),
       random: deterministicRandom(41),
     });
     expiredTransport.onRefusal((r) => refusals.push(r));
@@ -604,12 +563,10 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
         queueMicrotask(() => emit("close", { code: 4404 }));
         return socket;
       },
-      clock: { now: () => now, setTimer: () => ({ cancel: () => undefined }) },
+      clock: frozenClock(() => now),
       random: deterministicRandom(43),
     });
-    await vi.waitFor(() => {
-      expect(getHostedWorkspaceSnapshot().path).toBe("offline");
-    });
+    await vi.waitFor(() => expect(getHostedWorkspaceSnapshot().path).toBe("offline"));
 
     let wsSnap = getHostedWorkspaceSnapshot();
     expect(wsSnap.gate).toBe("ready");
@@ -619,9 +576,7 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
 
     // 3. Switching to second host which also fails with 4404 -> transitions to all_offline; forceReconnect resets all hosts to online: true.
     selectHostedAuthNode(STUDIO_NODE_ID);
-    await vi.waitFor(() => {
-      expect(getHostedWorkspaceSnapshot().gate).toBe("all_offline");
-    });
+    await vi.waitFor(() => expect(getHostedWorkspaceSnapshot().gate).toBe("all_offline"));
     wsSnap = getHostedWorkspaceSnapshot();
     expect(wsSnap.gate).toBe("all_offline");
     expect(wsSnap.path).toBe("offline");
@@ -639,17 +594,9 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
     const now = 1_700_000_000_000;
     const revoked: string[] = [];
     vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:https://nightly.app.trygoat.ai/4404-blob");
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation((url: string) => {
-      revoked.push(url);
-    });
-    setHostedHttpSource(
-      () =>
-        (async () =>
-          new Response(new Uint8Array([1, 2, 3]), {
-            status: 200,
-            headers: { "Content-Type": "image/png" },
-          })) as unknown as typeof fetch,
-    );
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation((url) => void revoked.push(url));
+    const png = async () => new Response(new Uint8Array([1, 2, 3]), { headers: { "Content-Type": "image/png" } });
+    setHostedHttpSource(() => png as unknown as typeof fetch);
     expect(await fetchHostedAssetBlobUrl("/api/assets/t1/icon.png")).toBe("blob:https://nightly.app.trygoat.ai/4404-blob");
 
     const closeSpy = vi.fn();
@@ -668,22 +615,17 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
         });
         return socket;
       },
-      clock: { now: () => now, setTimer: () => ({ cancel: () => undefined }) },
+      clock: frozenClock(() => now),
       random: deterministicRandom(79),
     });
 
     // Wait for first openSession failure: open tunnel socket must be closed and blob revoked.
-    await vi.waitFor(() => {
-      expect(closeSpy).toHaveBeenCalledTimes(1);
-    });
+    await vi.waitFor(() => expect(closeSpy).toHaveBeenCalledTimes(1));
     expect(attempt).toBe(1);
     expect(revoked).toContain("blob:https://nightly.app.trygoat.ai/4404-blob");
 
-    // Second openSession failure closes socket #2 as well.
     transport.forceReconnect();
-    await vi.waitFor(() => {
-      expect(closeSpy).toHaveBeenCalledTimes(2);
-    });
+    await vi.waitFor(() => expect(closeSpy).toHaveBeenCalledTimes(2));
     expect(attempt).toBe(2);
     transport.close();
     setHostedHttpSource(null);
@@ -716,6 +658,54 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
     expect(getHostedWorkspaceSnapshot().gate).toBe("session_revoked");
     expect(getHostedWorkspaceSnapshot().path).toBe("offline");
     controller.dispose();
+  });
+
+  it("backs off and dials again when a ticket takes 15 s", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const signals: AbortSignal[] = [];
+    reconnectWorkspace(makeSession(Date.now() + 3600_000));
+    const controller = createHostedSessionController({
+      fetch: (_url, init) => new Promise((_resolve, reject) => {
+        signals.push(init!.signal!);
+        init!.signal!.addEventListener("abort", () => reject(new Error("aborted")));
+      }),
+    });
+    const { rawTransport } = controller.getSnapshot();
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(rawTransport.state).toBe("connecting");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(rawTransport.state).toBe("closed");
+    expect(getHostedWorkspaceSnapshot().path).toBe("reconnecting");
+    await vi.advanceTimersByTimeAsync(499);
+    expect(signals).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+    controller.dispose();
+    expect(signals[1]!.aborted).toBe(true);
+  });
+
+  it("the banner's Reconnect dials at once, but not over an open tunnel, an expired session or a retired host", async () => {
+    const expiresAt = 1_700_000_000_000;
+    let now = expiresAt - 1;
+    const fetchMock = vi.fn(async () => Promise.reject(new Error("offline")));
+    reconnectWorkspace(makeSession(expiresAt));
+    const controller = createHostedSessionController({ fetch: fetchMock, clock: frozenClock(() => now) });
+    const { client, rawTransport } = controller.getSnapshot();
+    await vi.waitFor(() => expect(rawTransport.state).toBe("closed"));
+    client.reconnectNow();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    rawTransport.state = "open";
+    client.reconnectNow();
+    expect(rawTransport.state).toBe("open");
+    rawTransport.state = "closed";
+    now = expiresAt;
+    client.reconnectNow();
+    expect(getHostedWorkspaceSnapshot().gate).toBe("session_revoked");
+    now = expiresAt - 1;
+    controller.dispose();
+    rawTransport.reconnectNow();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("isolates HostClient instances across hosted host switches via createHostedSessionController", () => {

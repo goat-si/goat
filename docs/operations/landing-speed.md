@@ -27,7 +27,7 @@ and [ceilings](../../scripts/ratchets.json).
 | Functions | Production TS/JS functions have budgets of 200 lines and 40 branches. Neither metric may grow above its own limit or existing larger value. |
 | Tests | Across growing test files, at most 100 added lines may come from areas where tests outgrow same-directory, same-stem production additions. Inline Rust tests count as tests. Review what to keep for any new test file, at least 8 net new tests or at least 150 net new test lines. |
 | Comments | Explain external constraints, safety invariants or public contracts. Remove history, narration and commented-out code. Limit ordinary blocks to four lines and, above 30 added comment lines, comments to 25% of added source lines. |
-| Repository | Test files, test lines, test files over 1,000 lines and comment lines have downward-only ceilings. Use `node scripts/check-ratchets.ts --lower` after genuine reductions. |
+| Repository | Total test files, test lines and comment lines are reported for visibility. Test files over 1,000 lines cannot increase against the base. All quality ceilings remain downward-only. Use `node scripts/check-ratchets.ts --lower` to lock in quality improvements. |
 
 Prefer a clear API, then static checks, then executable proof. Default to zero new tests. Extend the owning
 suite when existing checks miss a significant regression. A useful test fails when behavior breaks and

@@ -314,6 +314,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
             active: application.applicationState == .active,
             visible: !inBackground
         )
+        ForegroundPresenceStore.shared.noteLaunch(inBackground: inBackground)
         bootstrap.suspensionDriver.handleDidFinishLaunching(inBackground: inBackground)
         BackgroundAppRefreshCoordinator.shared.registerIfAvailable(bootstrap: bootstrap)
         LiveActivityActionCenter.shared.install(bootstrap: bootstrap)

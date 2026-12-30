@@ -3,6 +3,9 @@
 //! field keeps its value, an empty list stays empty, everything survives reopening the data
 //! folder, and a stored day from a newer build reads back and survives an unrelated update.
 
+#[path = "support/settings_ws.rs"]
+pub mod settings_ws;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
@@ -10,30 +13,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
-use goat2_host::config::{EngineChoice, HostConfig};
+use futures_util::SinkExt;
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-type Ws =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+use settings_ws::{Ws, until};
 
 async fn start(dir: &Path) -> (goat2_host::server::Running, Ws) {
-    let cfg = HostConfig {
-        data_dir: dir.to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
+    let cfg = settings_ws::fake_config(dir);
     // After a stop, connection tasks wind down once the client closed and take the store lock
     // with them (as end_to_end.rs restarts): retry a bounded while.
     let started = std::time::Instant::now();
@@ -53,27 +41,8 @@ async fn start(dir: &Path) -> (goat2_host::server::Running, Ws) {
             Err(err) => panic!("{err}"),
         }
     };
-    let (ws, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
-            .await
-            .unwrap();
+    let ws = settings_ws::connect(&running).await;
     (running, ws)
-}
-
-async fn until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(30), ws.next())
-            .await
-            .expect("frame in time")
-            .expect("open")
-            .expect("ok");
-        if let Message::Text(text) = msg {
-            let frame: Value = serde_json::from_str(&text).unwrap();
-            if pred(&frame) {
-                return frame;
-            }
-        }
-    }
 }
 
 async fn subscribe(ws: &mut Ws, sub: &str) -> Value {

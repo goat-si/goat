@@ -41,7 +41,7 @@ impl MemoryService {
         }
         for thread in since.keys() {
             let thread = ThreadId::from(thread.as_str());
-            self.receipts.clear_thread(&thread);
+            self.receipts.clear_thread(&thread)?;
             super::super::context::remove_session_memory_state(self.memory_root(), &thread)?;
         }
         Ok(entries.len())

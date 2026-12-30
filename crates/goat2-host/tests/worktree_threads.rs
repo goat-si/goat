@@ -2,6 +2,9 @@
 //! a thread started in a new worktree (Part 5 criterion 2) and a preparation failure with Retry
 //! (criterion 3).
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 use goat2_host_mcp_dispatch::HostMcp as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,8 +12,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    ClientFrame, LogEvent, ModelSelection, PreparationFailureReason, ThreadId, ThreadKind,
-    TurnItemBody, WorkspaceStrategy, WorktreePreparation,
+    ClientFrame, LogEvent, PreparationFailureReason, ThreadId, ThreadKind, TurnItemBody,
+    WorkspaceStrategy, WorktreePreparation,
 };
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
@@ -230,31 +233,13 @@ fn thread_frame(
         }
         StartAt::Project(id) => (ThreadKind::User, None, None, id),
     };
-    ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        req_id: format!("r-{key}"),
-        client_request_id: key.into(),
-        kind,
-        title: Some(key.into()),
-        bot_id: None,
-        parent,
-        side_chat_of: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "test-model".into(),
-            options: None,
+    start_thread::start_thread(
+        key,
+        serde_json::json!({
+            "reqId": format!("r-{key}"), "kind": kind, "parent": parent, "projectId": project_id,
+            "cwd": cwd.map(|path| path.to_string_lossy()), "text": text, "workspaceStrategy": workspace_strategy
         }),
-        runtime_mode: None,
-        cwd: cwd.map(|path| path.to_string_lossy().into_owned()),
-        text: text.map(str::to_owned),
-        mode: None,
-        workspace_strategy,
-        machine: None,
-        project_id,
-    }
+    )
 }
 
 async fn launch(t: &T, frame: ClientFrame) -> ThreadId {

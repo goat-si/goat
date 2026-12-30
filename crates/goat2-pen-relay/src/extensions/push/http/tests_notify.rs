@@ -1,6 +1,8 @@
 //! Handler tests for notify (`push_test.go`): authorization, coalescing, rate limits, pruning, targets, dedupe
 //! capacity, the delivery queue and the pre-auth source limit.
 
+use super::tests::ios_registration;
+use goat2_pen_proto::identity::PenIdentity;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,9 +12,18 @@ use crate::extensions::push::provider::{
     PUSH_PLATFORM_IOS, PushOutcome, PushProvider,
 };
 use crate::extensions::push::service::testutil::{
-    ACCT, BlockingProvider, Env, IOS_TOKEN, ident, sign_notify, signed_notify, signed_reg, wait_for,
+    ACCT, BlockingProvider, Env, IOS_TOKEN, ident, sign_notify, signed_notify, wait_for,
 };
 use crate::extensions::push::service::{DEFAULT_PUSH_HOST_BURST, PushConfig, PushNotifyResult};
+
+pub(super) fn broadcast(
+    signer: &PenIdentity,
+    event: &str,
+    kind: &str,
+    ts: i64,
+) -> PushNotifyRequest {
+    signed_notify(signer, ACCT, event, kind, None, None, None, ts)
+}
 
 fn ids(n: usize) -> Vec<String> {
     (0..n).map(|i| format!("d{i}")).collect()
@@ -24,29 +35,11 @@ async fn p3d_notify_authorization() {
     let (phone, host) = (ident(), ident());
     e.register_device(&phone, "dev-1", "ios", IOS_TOKEN).await;
     let host_ent = e.gate.ent(ACCT, &host.node_id(), &["uplink", "control"]);
-    let q = signed_notify(
-        &host,
-        ACCT,
-        "ev-1",
-        PUSH_KIND_NEEDS_YOU,
-        None,
-        None,
-        None,
-        e.now_ms(),
-    );
+    let q = broadcast(&host, "ev-1", PUSH_KIND_NEEDS_YOU, e.now_ms());
 
     assert_eq!(e.notify(&q, "").await.0, 401, "no entitlement");
     // A phone-scoped token cannot ring the doorbell, even signed by the phone.
-    let pq = signed_notify(
-        &phone,
-        ACCT,
-        "ev-1",
-        PUSH_KIND_NEEDS_YOU,
-        None,
-        None,
-        None,
-        e.now_ms(),
-    );
+    let pq = broadcast(&phone, "ev-1", PUSH_KIND_NEEDS_YOU, e.now_ms());
     let phone_ent = e.gate.ent(ACCT, &phone.node_id(), &["client", "control"]);
     assert_eq!(
         e.notify_raw(pq.to_json(), &phone_ent).await,
@@ -77,14 +70,10 @@ async fn p3d_notify_authorization() {
         e.notify_raw(tampered.to_json(), &host_ent).await,
         (401, "bad signature\n".into())
     );
-    let stale = signed_notify(
+    let stale = broadcast(
         &host,
-        ACCT,
         "ev-1",
         PUSH_KIND_NEEDS_YOU,
-        None,
-        None,
-        None,
         e.now_ms() - 6 * 60 * 1000,
     );
     assert_eq!(
@@ -288,16 +277,7 @@ async fn p3d_needs_you_is_never_coalesced() {
     // A bot_reply opens an hour-long coalescing window...
     let (code, res) = e
         .notify(
-            &signed_notify(
-                &host,
-                ACCT,
-                "r-1",
-                PUSH_KIND_BOT_REPLY,
-                None,
-                None,
-                None,
-                e.now_ms(),
-            ),
+            &broadcast(&host, "r-1", PUSH_KIND_BOT_REPLY, e.now_ms()),
             &host_ent,
         )
         .await;
@@ -315,16 +295,7 @@ async fn p3d_needs_you_is_never_coalesced() {
         let ev = format!("ny-{i}");
         let (code, res) = e
             .notify(
-                &signed_notify(
-                    &host,
-                    ACCT,
-                    &ev,
-                    PUSH_KIND_NEEDS_YOU,
-                    None,
-                    None,
-                    None,
-                    e.now_ms(),
-                ),
+                &broadcast(&host, &ev, PUSH_KIND_NEEDS_YOU, e.now_ms()),
                 &host_ent,
             )
             .await;
@@ -354,16 +325,7 @@ async fn p3d_bot_reply_burst_is_coalesced() {
     e.register_device(&phone, "dev-1", "ios", IOS_TOKEN).await;
     let host_ent = e.gate.ent(ACCT, &host.node_id(), &["uplink"]);
     for i in 0..6 {
-        let q = signed_notify(
-            &host,
-            ACCT,
-            &format!("r-{i}"),
-            PUSH_KIND_BOT_REPLY,
-            None,
-            None,
-            None,
-            e.now_ms(),
-        );
+        let q = broadcast(&host, &format!("r-{i}"), PUSH_KIND_BOT_REPLY, e.now_ms());
         let (code, res) = e.notify(&q, &host_ent).await;
         assert_eq!(code, 202, "bot_reply {i}");
         let want = if i == 0 {
@@ -412,16 +374,7 @@ async fn p3d_rate_limits_host_and_device() {
     for i in 0..4 {
         let (code, res) = e
             .notify(
-                &signed_notify(
-                    &host,
-                    ACCT,
-                    &format!("n-{i}"),
-                    PUSH_KIND_NEEDS_YOU,
-                    None,
-                    None,
-                    None,
-                    e.now_ms(),
-                ),
+                &broadcast(&host, &format!("n-{i}"), PUSH_KIND_NEEDS_YOU, e.now_ms()),
                 &host_ent,
             )
             .await;
@@ -442,16 +395,7 @@ async fn p3d_token_gone_is_pruned() {
     let host_ent = e.gate.ent(ACCT, &host.node_id(), &["uplink"]);
     let (code, res) = e
         .notify(
-            &signed_notify(
-                &host,
-                ACCT,
-                "n-1",
-                PUSH_KIND_NEEDS_YOU,
-                None,
-                None,
-                None,
-                e.now_ms(),
-            ),
+            &broadcast(&host, "n-1", PUSH_KIND_NEEDS_YOU, e.now_ms()),
             &host_ent,
         )
         .await;
@@ -477,15 +421,7 @@ async fn p3d_token_gone_is_pruned() {
     assert_eq!(e.push.stats().pruned, 1);
     // The prune left a tombstone: the old register stays refused.
     let ent = e.gate.ent(ACCT, "", &["client"]);
-    let old = signed_reg(
-        &phone,
-        ACCT,
-        "dev-1",
-        "ios",
-        IOS_TOKEN,
-        "production",
-        e.now_ms(),
-    );
+    let old = ios_registration(&phone, "dev-1", e.now_ms());
     assert_eq!(e.put(&old, &ent).await.0, 409);
 }
 
@@ -505,16 +441,7 @@ async fn p3d_targets_and_unconfigured_platform() {
     let host_ent = e.gate.ent(ACCT, &host.node_id(), &["uplink"]);
     let (code, res) = e
         .notify(
-            &signed_notify(
-                &host,
-                ACCT,
-                "n-1",
-                PUSH_KIND_NEEDS_YOU,
-                None,
-                None,
-                None,
-                e.now_ms(),
-            ),
+            &broadcast(&host, "n-1", PUSH_KIND_NEEDS_YOU, e.now_ms()),
             &host_ent,
         )
         .await;
@@ -554,26 +481,8 @@ async fn p3d_dedupe_full_refuses_instead_of_evicting() {
     let (phone, host) = (ident(), ident());
     e.register_device(&phone, "dev-1", "ios", IOS_TOKEN).await;
     let host_ent = e.gate.ent(ACCT, &host.node_id(), &["uplink"]);
-    let first = signed_notify(
-        &host,
-        ACCT,
-        "ev-1",
-        PUSH_KIND_NEEDS_YOU,
-        None,
-        None,
-        None,
-        e.now_ms(),
-    );
-    let second = signed_notify(
-        &host,
-        ACCT,
-        "ev-2",
-        PUSH_KIND_NEEDS_YOU,
-        None,
-        None,
-        None,
-        e.now_ms(),
-    );
+    let first = broadcast(&host, "ev-1", PUSH_KIND_NEEDS_YOU, e.now_ms());
+    let second = broadcast(&host, "ev-2", PUSH_KIND_NEEDS_YOU, e.now_ms());
     for (i, q) in [&first, &second].into_iter().enumerate() {
         let (code, res) = e.notify(q, &host_ent).await;
         assert!(
@@ -582,16 +491,7 @@ async fn p3d_dedupe_full_refuses_instead_of_evicting() {
         );
         e.ios.next().await;
     }
-    let third = signed_notify(
-        &host,
-        ACCT,
-        "ev-3",
-        PUSH_KIND_NEEDS_YOU,
-        None,
-        None,
-        None,
-        e.now_ms(),
-    );
+    let third = broadcast(&host, "ev-3", PUSH_KIND_NEEDS_YOU, e.now_ms());
     assert_eq!(
         e.notify_raw(third.to_json(), &host_ent).await,
         (503, "push unavailable\n".into())
@@ -604,16 +504,7 @@ async fn p3d_dedupe_full_refuses_instead_of_evicting() {
     e.ios.none();
     // Entries expire after 2*skew+1m; then the table has room again.
     e.clock.advance(Duration::from_secs(11 * 60 + 1));
-    let fourth = signed_notify(
-        &host,
-        ACCT,
-        "ev-4",
-        PUSH_KIND_NEEDS_YOU,
-        None,
-        None,
-        None,
-        e.now_ms(),
-    );
+    let fourth = broadcast(&host, "ev-4", PUSH_KIND_NEEDS_YOU, e.now_ms());
     assert_eq!(e.notify(&fourth, &host_ent).await.1.accepted, 1);
 }
 
@@ -634,16 +525,7 @@ async fn p3d_queue_full_does_not_poison_retry() {
     e.register_device(&phone, "dev-1", "ios", IOS_TOKEN).await;
     let host_ent = e.gate.ent(ACCT, &host.node_id(), &["uplink"]);
     let send = |ev: &'static str| {
-        let q = signed_notify(
-            &host,
-            ACCT,
-            ev,
-            PUSH_KIND_NEEDS_YOU,
-            None,
-            None,
-            None,
-            e.now_ms(),
-        );
+        let q = broadcast(&host, ev, PUSH_KIND_NEEDS_YOU, e.now_ms());
         let e = &e;
         let host_ent = host_ent.clone();
         async move {
@@ -682,23 +564,14 @@ async fn p3d_prune_keeps_device_when_tombstones_full() {
     let (phone, host) = (ident(), ident());
     let ent = e.gate.ent(ACCT, "", &["client"]);
     let ts = e.now_ms();
-    let r = signed_reg(&phone, ACCT, "dev-1", "ios", IOS_TOKEN, "production", ts);
+    let r = ios_registration(&phone, "dev-1", ts);
     assert_eq!(e.put(&r, &ent).await.0, 200);
     assert_eq!(e.del(&phone, ACCT, "dev-1", ts + 1, &ent).await.0, 204);
     e.register_device(&phone, "dev-2", "ios", IOS_TOKEN).await;
     let host_ent = e.gate.ent(ACCT, &host.node_id(), &["uplink"]);
     let (code, res) = e
         .notify(
-            &signed_notify(
-                &host,
-                ACCT,
-                "n-1",
-                PUSH_KIND_NEEDS_YOU,
-                None,
-                None,
-                None,
-                e.now_ms(),
-            ),
+            &broadcast(&host, "n-1", PUSH_KIND_NEEDS_YOU, e.now_ms()),
             &host_ent,
         )
         .await;
@@ -749,14 +622,10 @@ async fn p3d_notify_pre_auth_source_rate_limit() {
         .await;
     let host_ent = e2.gate.ent(ACCT, &host.node_id(), &["uplink"]);
     for i in 0..DEFAULT_PUSH_HOST_BURST as usize {
-        let q = signed_notify(
+        let q = broadcast(
             &host,
-            ACCT,
             &format!("burst-ev-{i}"),
             PUSH_KIND_NEEDS_YOU,
-            None,
-            None,
-            None,
             e2.now_ms(),
         );
         let (code, res) = e2.notify(&q, &host_ent).await;

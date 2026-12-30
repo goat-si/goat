@@ -182,6 +182,7 @@ class SettingsBeta16Controller(
                             liveVoiceBusy = false,
                             liveVoiceLoading = false,
                             liveVoiceEditingProvider = null,
+                            liveVoiceExtraVoices = it.liveVoiceExtraVoices - provider,
                             liveVoiceDraftKey = "",
                             liveVoiceProviderErrors = it.liveVoiceProviderErrors - provider,
                         )
@@ -273,18 +274,15 @@ class SettingsBeta16Controller(
         val svc = beta16Service ?: return
         val envGen = voiceEnvGen
         val mutGen = ++voiceMutationGen
-        _state.update { it.copy(liveVoiceBusy = true, liveVoiceError = null) }
+        _state.update { it.copy(liveVoiceBusy = true, liveVoiceError = null, liveVoiceExtraVoices = it.liveVoiceExtraVoices - provider) }
         scope.launch {
             when (val res = svc.fetchLiveVoiceByokProviderVoices(envId, provider)) {
                 is M4CResult.Success -> if (envGen == voiceEnvGen && mutGen == voiceMutationGen) {
                     _state.update {
                         it.copy(
                             liveVoiceBusy = false,
-                            liveVoiceExtraVoices = if (res.value.isNotEmpty()) {
-                                it.liveVoiceExtraVoices + (provider to res.value)
-                            } else {
-                                it.liveVoiceExtraVoices
-                            },
+                            liveVoiceExtraVoices = it.liveVoiceExtraVoices + (provider to res.value),
+                            liveVoiceError = if (res.value.isEmpty()) "Could not load voices." else null,
                         )
                     }
                 }

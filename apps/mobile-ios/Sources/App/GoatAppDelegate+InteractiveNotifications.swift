@@ -51,15 +51,20 @@ public final class ForegroundPresenceStore: @unchecked Sendable {
 
     private let lock = NSLock()
     private var current = ForegroundPresenceSnapshot()
+    private var isLaunchHidden = false
 
     public init() {}
+
+    /// iOS started the app without a window, and none has been on screen since.
+    public var wasLaunchedInBackground: Bool { lock.withLock { isLaunchHidden } }
+    public func noteLaunch(inBackground: Bool) { lock.withLock { isLaunchHidden = inBackground } }
 
     public var snapshot: ForegroundPresenceSnapshot {
         lock.withLock { current }
     }
 
     public func update(_ next: ForegroundPresenceSnapshot) {
-        lock.withLock { current = next }
+        lock.withLock { current = next; if next.isVisible { isLaunchHidden = false } }
     }
 
     @discardableResult
@@ -74,12 +79,13 @@ public final class ForegroundPresenceStore: @unchecked Sendable {
                 activeEnvironmentID: current.activeEnvironmentID
             )
             current = next
+            if visible { isLaunchHidden = false }
             return next
         }
     }
 
     public func reset() {
-        lock.withLock { current = ForegroundPresenceSnapshot() }
+        lock.withLock { current = ForegroundPresenceSnapshot(); isLaunchHidden = false }
     }
 }
 
@@ -600,7 +606,7 @@ public enum InteractiveNotificationActionCoordinator {
                 do {
                     if let live = liveClient, let envID = payload.environmentID, !envID.isEmpty {
                         let connected = await live.ensureConnectedForExplicitTarget(envID, timeout: .seconds(dialBudgetSeconds))
-                        guard connected else {
+                        guard connected == .ready else {
                             return .failed(GoatCoreError.environmentOffline(environmentID: envID).localizedDescription)
                         }
                     }
@@ -618,6 +624,7 @@ public enum InteractiveNotificationActionCoordinator {
                             return .rejected(refusal)
                         }
                     }
+                    guard !Task.isCancelled else { return .timedOut }
                     // Step 2: Atomically consume the single-use receipt immediately before sending the decision.
                     if let delivery {
                         guard case .verified = NotificationActionSecurityGuard.claimDeliveryReceipt(
@@ -650,18 +657,23 @@ public enum InteractiveNotificationActionCoordinator {
         }
         return await runWithTimeout(seconds: clampedTimeout) { [payload] in
             if let live = liveClient, let envID = payload.environmentID, !envID.isEmpty {
-                _ = await live.ensureConnectedForExplicitTarget(envID, timeout: .seconds(dialBudgetSeconds))
+                // Without a connection the reply waits in the outbox. One that is open and does not answer gets nothing.
+                if await live.ensureConnectedForExplicitTarget(envID, timeout: .seconds(dialBudgetSeconds)) == .unproven {
+                    return Task.isCancelled ? .timedOut : .failed(GoatCoreError.environmentOffline(environmentID: envID).localizedDescription)
+                }
             }
             // Nor can it ask about the AI provider that would get the words.
             guard await agreedToAIProvider(of: payload, client: client) else {
                 consentRefusals.insert(recoveryID(payload))
                 return .rejected("Open the thread to agree to the AI provider first.")
             }
+            guard !Task.isCancelled else { return .timedOut }
             do {
                 if let requestID = payload.requestID {
                     let decisionID = await InboxAnswerRef.decisionID(
                         environmentID: payload.environmentID, threadID: payload.threadID, requestID: requestID, for: client
                     )
+                    try Task.checkCancellation()
                     try await client.answerDecision(decisionID: decisionID, answer: cleanReply)
                     return .accepted
                 }

@@ -409,6 +409,13 @@ fn devices_with_physical_ios(
     (devices, phys_service)
 }
 
+async fn enable_agent_access(devices: &DeviceService) {
+    devices
+        .configure(configure_input(Some(true), Some(true), None))
+        .await
+        .unwrap();
+}
+
 fn configure_input(
     enabled: Option<bool>,
     agent_access_enabled: Option<bool>,
@@ -603,10 +610,7 @@ async fn device_service_watcher_propagates_pause_control_disabled_disable_and_sh
     let watcher = spawn_device_event_watcher(&devices, &engine).expect("tokio runtime active");
 
     // Enable device support & list physical device (starts with allow_control = false -> revoke_device_control).
-    devices
-        .configure(configure_input(Some(true), Some(true), None))
-        .await
-        .unwrap();
+    enable_agent_access(&devices).await;
     devices.list(false, None).await.unwrap();
     spy.wait_revoked_contains(PHYS_UDID).await;
 
@@ -634,10 +638,7 @@ async fn device_service_watcher_propagates_pause_control_disabled_disable_and_sh
 
     // Re-enable then shutdown_all -> another emergency_stop_all propagated via media revocation watch.
     let before_shutdown = spy.estop_calls.load(Ordering::SeqCst);
-    devices
-        .configure(configure_input(Some(true), Some(true), None))
-        .await
-        .unwrap();
+    enable_agent_access(&devices).await;
     devices.shutdown_all().await;
     spy.wait_estop_at_least(before_shutdown + 1).await;
 
@@ -656,10 +657,7 @@ async fn sim14_watcher_bridge_propagates_resume_device_and_resume_all_on_reenabl
     let engine: Arc<dyn PhoneEngine> = spy.clone();
     let watcher = spawn_device_event_watcher(&devices, &engine).expect("tokio runtime active");
 
-    devices
-        .configure(configure_input(Some(true), Some(true), None))
-        .await
-        .unwrap();
+    enable_agent_access(&devices).await;
     devices.list(false, None).await.unwrap();
 
     // Pause physical iPhone -> watcher pauses engine; resume -> watcher resumes engine.
@@ -704,10 +702,7 @@ async fn sim14_watcher_bridge_propagates_resume_device_and_resume_all_on_reenabl
         .await
         .unwrap();
     spy.wait_estop_at_least(1).await;
-    devices
-        .configure(configure_input(Some(true), Some(true), None))
-        .await
-        .unwrap();
+    enable_agent_access(&devices).await;
     spy.wait_resume_all_at_least(before_resume_all + 1).await;
 
     devices.shutdown_all().await;
@@ -856,10 +851,7 @@ async fn host_phone_access_policy_gates_physical_android_on_operator_grant() {
         policy.check_mutation(&thread, SERIAL).await,
         "device_support_disabled",
     );
-    devices
-        .configure(configure_input(Some(true), Some(true), None))
-        .await
-        .unwrap();
+    enable_agent_access(&devices).await;
     devices.list(false, None).await.unwrap();
     expect_denied(
         policy.check_mutation(&thread, SERIAL).await,
@@ -1121,10 +1113,7 @@ async fn a_virtual_device_that_comes_back_is_not_left_paused() {
     );
     let spy = Arc::new(SpyPhoneEngine::new());
     let engine: Arc<dyn PhoneEngine> = spy.clone();
-    devices
-        .configure(configure_input(Some(true), Some(true), None))
-        .await
-        .unwrap();
+    enable_agent_access(&devices).await;
     devices.attach_phone_bridge(Arc::new(super::DevicePhoneBridge {
         engine: Arc::downgrade(&engine),
     }));

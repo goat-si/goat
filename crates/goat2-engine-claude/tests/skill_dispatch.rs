@@ -1,9 +1,22 @@
 //! Claude native skill dispatch through the real driver and fake CLI.
 mod support;
 use goat2_contracts::RuntimeMode;
-use goat2_engine_api::{EngineFactory, EngineInput, TurnStartResult};
+use goat2_engine_api::{EngineFactory, EngineInput, NativeSkillSnapshot, TurnStartResult};
 use serde_json::{Value, json};
 use support::{Run, settings};
+
+fn skill_prompt(text: &str, snapshot: Option<std::sync::Arc<NativeSkillSnapshot>>) -> EngineInput {
+    EngineInput {
+        kind: goat2_engine_api::EngineInputKind::Prompt,
+        input_id: "one".into(),
+        text: text.into(),
+        authored_text: Some(text.into()),
+        authored_range: Some(0..text.len()),
+        source_range: None,
+        native_skills: snapshot,
+        attachments: vec![],
+    }
+}
 
 fn set_offer(run: &mut Run, path: &str, label: &str, expected: &Value) {
     let original = std::fs::read_to_string(&run.script).unwrap();
@@ -70,16 +83,7 @@ async fn private_instance_skill_is_sent_as_native_command() {
     let result = handle
         .session
         .start_turn(
-            vec![EngineInput {
-                kind: goat2_engine_api::EngineInputKind::Prompt,
-                input_id: "one".into(),
-                text: "$review".into(),
-                authored_text: Some("$review".into()),
-                authored_range: Some(0..7),
-                source_range: None,
-                native_skills: snapshot,
-                attachments: vec![],
-            }],
+            vec![skill_prompt("$review", snapshot)],
             &settings("claude-sonnet-5-5", RuntimeMode::ApprovalRequired),
         )
         .await;
@@ -245,13 +249,6 @@ async fn native_skill_keeps_attachment_context_on_wire() {
         .session
         .start_turn(
             vec![EngineInput {
-                kind: goat2_engine_api::EngineInputKind::Prompt,
-                input_id: "one".into(),
-                text: "$review".into(),
-                authored_text: Some("$review".into()),
-                authored_range: Some(0..7),
-                source_range: None,
-                native_skills: snapshot,
                 attachments: vec![ChatAttachment {
                     kind: ChatAttachmentType::File,
                     id: "attachment".into(),
@@ -263,6 +260,7 @@ async fn native_skill_keeps_attachment_context_on_wire() {
                     width: None,
                     height: None,
                 }],
+                ..skill_prompt("$review", snapshot)
             }],
             &settings("claude-sonnet-5-5", RuntimeMode::ApprovalRequired),
         )
@@ -301,19 +299,7 @@ async fn native_skill_preserves_prompt_effort_on_wire() {
     let text = "Please $review";
     let result = handle
         .session
-        .start_turn(
-            vec![EngineInput {
-                kind: goat2_engine_api::EngineInputKind::Prompt,
-                input_id: "one".into(),
-                text: text.into(),
-                authored_text: Some(text.into()),
-                authored_range: Some(0..text.len()),
-                source_range: None,
-                native_skills: snapshot,
-                attachments: vec![],
-            }],
-            &turn_settings,
-        )
+        .start_turn(vec![skill_prompt(text, snapshot)], &turn_settings)
         .await;
     assert!(matches!(result, TurnStartResult::Accepted { .. }));
     let received = user_content(&run).await;
@@ -341,16 +327,7 @@ async fn goal_with_a_skill_mention_stays_one_leading_block() {
     let result = handle
         .session
         .start_turn(
-            vec![EngineInput {
-                kind: goat2_engine_api::EngineInputKind::Prompt,
-                input_id: "one".into(),
-                text: authored.into(),
-                authored_text: Some(authored.into()),
-                authored_range: Some(0..authored.len()),
-                source_range: None,
-                native_skills: snapshot,
-                attachments: vec![],
-            }],
+            vec![skill_prompt(authored, snapshot)],
             &settings("claude-sonnet-5-5", RuntimeMode::ApprovalRequired),
         )
         .await;

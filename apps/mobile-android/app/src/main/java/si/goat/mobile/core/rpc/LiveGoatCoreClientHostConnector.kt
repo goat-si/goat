@@ -44,6 +44,7 @@ import si.goat.mobile.features.bots.LiveBotAvatarCache
 import si.goat.mobile.features.devtools.LiveThreadsTerminalsStore
 import si.goat.mobile.features.media.studio.UnifiedMediaCache
 import si.goat.mobile.features.pairing.pairing.LivePairingHost
+import si.goat.mobile.features.settings.machines.PhoneNetworkProbe
 import si.goat.mobile.features.pairing.pairing.PairingHost
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
@@ -573,6 +574,8 @@ internal class LiveGoatCoreClientHostConnector(
         fleetDependentsProvider = ::dependentPeerLabelsForHub,
         supervisorStateFor = runtime::connectionStateFor,
         clockMs = clockMs,
+        phoneOnline = { PhoneNetworkProbe.isOnline(application()) },
+        phoneOnlineChanges = PhoneNetworkProbe.changes(application()),
     )
 
     companion object {

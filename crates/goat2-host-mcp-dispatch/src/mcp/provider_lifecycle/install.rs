@@ -1,6 +1,7 @@
 //! `provider.install` handler (`start | status | cancel | update | remove`) across local and Pen 2
 //! remote hosts, supporting all built-in 3-OS install recipes and `acpRegistry` managed agents.
 
+use crate::mcp::refusal;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
@@ -63,11 +64,9 @@ fn find_entry<'a>(
         .iter()
         .find(|e| e.instance_id.as_str() == instance_id)
         .ok_or_else(|| {
-            SurfaceResult::err(
-                ErrorCode::NotFound,
+            refusal::not_found(
                 "provider_not_found",
                 format!("Provider instance '{instance_id}' was not found."),
-                false,
             )
         })
 }
@@ -121,12 +120,7 @@ pub(super) async fn handle_install(host: &Host, caller: &Caller, args: Value) ->
     let decoded: ProviderInstallArgs = match serde_json::from_value(args) {
         Ok(v) => v,
         Err(err) => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                err.to_string(),
-                false,
-            );
+            return refusal::invalid_params(err.to_string());
         }
     };
     let action = decoded.action.as_deref().unwrap_or("start");
@@ -206,11 +200,9 @@ pub(super) async fn handle_install(host: &Host, caller: &Caller, args: Value) ->
     let key = crate::control::command_key(caller, PATH, &decoded.client_request_id);
     let frame = if entry.driver == "acpRegistry" {
         let Some(agent_id) = entry.acp_agent_id.clone() else {
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
+            return refusal::precondition(
                 "missing_acp_agent_id",
                 "ACP Registry instance has no acpAgentId.",
-                false,
             );
         };
         match action {
@@ -227,11 +219,9 @@ pub(super) async fn handle_install(host: &Host, caller: &Caller, args: Value) ->
                 machine: None,
             },
             _ => {
-                return SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
+                return refusal::invalid(
                     "unsupported_action",
                     "ACP Registry agents support start, status, update, and remove.",
-                    false,
                 );
             }
         }
@@ -264,11 +254,9 @@ pub(super) async fn handle_install(host: &Host, caller: &Caller, args: Value) ->
                 machine: None,
             },
             _ => {
-                return SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
+                return refusal::invalid(
                     "invalid_action",
                     "action must be start, status, cancel, update, or remove",
-                    false,
                 );
             }
         }

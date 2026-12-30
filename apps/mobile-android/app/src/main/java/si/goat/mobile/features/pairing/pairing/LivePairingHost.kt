@@ -7,6 +7,7 @@ import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,7 +77,11 @@ internal class LivePairingHost(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     /** Whether this phone has any network. Null while Android does not say. */
     private val phoneOnline: () -> Boolean? = { PhoneNetworkProbe.isOnline(LiveSettingsSuiteRuntimeBindings.appContext) },
+    phoneOnlineChanges: Flow<Boolean> = PhoneNetworkProbe.changes(LiveSettingsSuiteRuntimeBindings.appContext),
 ) : PairingHost {
+
+    @Volatile
+    private var isPhoneOnline: Boolean? = null
 
     @Volatile
     private var rememberedHubId: String? = null
@@ -120,6 +125,15 @@ internal class LivePairingHost(
 
     private fun isAnyMachineDialing(): Boolean =
         pairingController.allHosts().any { it.isEnabled && supervisorStateFor(it.environmentId) is SupervisorHostState.Connecting }
+
+    init {
+        scope.launch {
+            phoneOnlineChanges.collect { isOnline ->
+                isPhoneOnline = isOnline
+                snapshotRevision.update { it + 1L }
+            }
+        }
+    }
 
     override suspend fun connectHub(
         pairingUrl: String,
@@ -403,7 +417,7 @@ internal class LivePairingHost(
             storedHubId = snapshot.hosts.firstOrNull { it.isActive }?.id
                 ?: rememberedHubId?.takeIf { id -> envs.any { it.environmentId == id } }
                 ?: envs.singleOrNull()?.environmentId,
-            networkOffline = snapshot.isOffline,
+            networkOffline = (isPhoneOnline ?: phoneOnline()) == false,
         )
     }
 

@@ -13,6 +13,7 @@ internal class TrackedMonitor(
     @Volatile var activeProbeSubId: String? = null
     @Volatile var awaitingPongDeadlineMs: Long? = null
     @Volatile var askedAtMs: Long = 0L
+    @Volatile var deadline: AnswerDeadline? = null
 }
 
 /** The connected sockets of [LiveGoatCoreClientReconnect] and the question each quiet one still has to answer. */
@@ -26,7 +27,17 @@ internal class KeepaliveMonitors(
 ) {
     val sockets = ConcurrentHashMap<String, TrackedMonitor>()
 
-    fun forgetQuestions() = sockets.values.forEach { it.awaitingPongDeadlineMs = null; it.activeProbeSubId = null }
+    fun forgetQuestions() = sockets.values.forEach(::endQuestion)
+    fun forget(environmentId: String): TrackedMonitor? = sockets.remove(environmentId)?.also(::endQuestion)
+    fun watch(tracked: TrackedMonitor) { sockets.put(tracked.monitor.environmentId, tracked)?.let(::endQuestion) }
+
+    private fun endQuestion(tracked: TrackedMonitor) {
+        tracked.awaitingPongDeadlineMs = null
+        tracked.deadline = null
+        val question = tracked.activeProbeSubId ?: return
+        tracked.activeProbeSubId = null
+        tracked.monitor.onPongReceived(question)
+    }
 
     /** The id the supervisor knows the connection of [environmentId] by. It is not the id of the Pen socket. */
     fun linkSocketId(environmentId: String): String = (supervisor.hostState(environmentId) as? SupervisorHostState.Connected)?.socketId ?: environmentId
@@ -57,6 +68,7 @@ internal class KeepaliveMonitors(
         }
         tracked.activeProbeSubId = probeSubId
         tracked.askedAtMs = nowMs
+        tracked.deadline?.askedAgain(nowMs) ?: run { tracked.deadline = AnswerDeadline(nowMs) }
         tracked.awaitingPongDeadlineMs = if (link.ownsKeepaliveDeadline) Long.MAX_VALUE else nowMs + pongTimeoutFor(envId)
     }
 
@@ -69,9 +81,7 @@ internal class KeepaliveMonitors(
             val hasNews = latestInbound > tracked.lastSyncedInboundMs
             val question = tracked.activeProbeSubId
             if (question != null && (monitor.isAnswered?.invoke(question) ?: hasNews)) {
-                tracked.activeProbeSubId = null
-                tracked.awaitingPongDeadlineMs = null
-                monitor.onPongReceived(question)
+                endQuestion(tracked)
             }
             if (!hasNews) continue
             tracked.lastSyncedInboundMs = latestInbound
@@ -89,14 +99,24 @@ internal class KeepaliveMonitors(
         }
     }
 
+    fun nextCheckMs(tracked: TrackedMonitor, nowMs: Long): Long? {
+        val silentAt = tracked.awaitingPongDeadlineMs ?: return null
+        val limitAt = tracked.deadline?.limitAtMs(pongTimeoutFor(tracked.monitor.environmentId)) ?: return silentAt
+        return minOf(silentAt, if (limitAt > nowMs) limitAt else nowMs + HELD_CHECK_MS)
+    }
+
     fun replaceSilent(nowMs: Long) {
         for ((envId, tracked) in sockets.entries.copyWhileShared()) {
-            if (nowMs < (tracked.awaitingPongDeadlineMs ?: continue)) continue
-            // An upload that began after the question makes its answer late, and what still arrives is ahead of the answer.
+            val silentAt = tracked.awaitingPongDeadlineMs ?: continue
             val patience = pongTimeoutFor(envId)
-            val heardAt = progressOf(envId)?.let { nowMs - it.idleMs } ?: tracked.askedAtMs
-            val later = maxOf(tracked.askedAtMs, heardAt) + patience
-            if (nowMs < later) { tracked.awaitingPongDeadlineMs = later; continue }
+            val progress = progressOf(envId)
+            if (tracked.deadline?.isOver(nowMs, patience, progress?.transfer) != true) {
+                if (nowMs < silentAt) continue
+                // An upload that began after the question makes its answer late, and what still arrives is ahead of the answer.
+                val heardAt = progress?.let { nowMs - it.idleMs } ?: tracked.askedAtMs
+                val later = maxOf(tracked.askedAtMs, heardAt) + patience
+                if (nowMs < later) { tracked.awaitingPongDeadlineMs = later; continue }
+            }
             unregister(envId)
             tracked.monitor.onKeepaliveTimeout()
         }
@@ -111,5 +131,9 @@ internal class KeepaliveMonitors(
             supervisor.requestDisconnect(envId)
             tracked.monitor.onDirectEvicted(SupervisorEvictionKind.IDLE)
         }
+    }
+
+    private companion object {
+        const val HELD_CHECK_MS = 1_000L
     }
 }

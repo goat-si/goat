@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{
-    ClientFrame, EngineConfig, InputMode, ItemId, LogEvent, ModelSelection, ParentRef, RunFinished,
-    RunId, RunOutcome, RuntimeMode, ThreadId, ThreadKind,
+    ClientFrame, EngineConfig, InputMode, ItemId, LogEvent, ParentRef, RunFinished, RunId,
+    RunOutcome, RuntimeMode, ThreadId, ThreadKind,
 };
 use serde_json::json;
 
@@ -19,9 +19,10 @@ use crate::api::{Caller, McpHost, SurfaceResult, TaskCancelArgs, ThreadStopArgs}
 use crate::core::actor::{CancelTaskOutcome, Msg};
 use crate::core::commands::{NewThread, ask, create_thread};
 use crate::core::{Host, HostOptions, StartDispatchHook};
-use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
-use crate::stall::StallRecorder;
-use crate::store::{LaneAStore, ThreadStore};
+use crate::engine::fake::{FakeCall, FakeEngine};
+use crate::mcp::extra_dispatch::test_support::{
+    codex_engine, host_options, manual_engine, open_fake_host, thread_spec,
+};
 
 /// Only a hang guard: the clock is paused, so it fires as soon as nothing else can run.
 pub(crate) const HANG_GUARD: Duration = Duration::from_secs(600);
@@ -38,55 +39,23 @@ pub(crate) struct Fixture {
 }
 
 fn engine(dir: &tempfile::TempDir, kind_model: &str) -> EngineConfig {
-    EngineConfig {
-        additional_workspace_roots: None,
-        interaction_mode: None,
-        provider_instance_id: "codex".into(),
-        model_selection: ModelSelection {
-            instance_id: "codex".into(),
-            model: kind_model.into(),
-            options: None,
-        },
-        runtime_mode: RuntimeMode::FullAccess,
-        cwd: dir.path().display().to_string(),
-    }
+    codex_engine(
+        kind_model,
+        RuntimeMode::FullAccess,
+        dir.path().display().to_string(),
+    )
 }
 
 pub(crate) async fn fixture(configure: impl FnOnce(&mut HostOptions)) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
-    let mut opts = HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "ui-token".into(),
-        dir.path().display().to_string(),
-    );
+    let mut opts = host_options(dir.path(), "ui-token");
     opts.bot_watchdog = false;
     configure(&mut opts);
-    let fake = Arc::new(FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    }));
-    let stall = StallRecorder::open(dir.path()).unwrap();
-    let host = Host::open(opts, store, fake.clone(), stall).unwrap();
+    let fake = Arc::new(manual_engine());
+    let host = open_fake_host(opts, fake.clone());
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    let parent = create_thread(
-        &host,
-        None,
-        NewThread {
-            project_id: None,
-            kind: ThreadKind::User,
-            side_chat_of: None,
-            title: "Parent".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            engine: engine(&dir, "gpt-5"),
-            bot_work_kind: None,
-        },
-    )
-    .unwrap();
+    let parent = create_thread(&host, None, thread_spec("Parent", engine(&dir, "gpt-5"))).unwrap();
     let parent_run = RunId::new("run_parent_cancel");
     host.runtime_update(&parent.id, |rt| {
         rt.kind = Some(ThreadKind::User);
@@ -122,19 +91,13 @@ pub(crate) fn worker_of(
         host,
         None,
         NewThread {
-            project_id: None,
             kind: ThreadKind::Worker,
-            side_chat_of: None,
-            title: title.into(),
-            bot_id: None,
             parent: Some(ParentRef {
                 thread_id: parent.clone(),
                 by_item_id: ItemId::new(format!("item-{title}")),
                 wake_policy: Default::default(),
             }),
-            launched_by: None,
-            engine: engine(dir, "gpt-5"),
-            bot_work_kind: None,
+            ..thread_spec(title, engine(dir, "gpt-5"))
         },
     )
     .unwrap()

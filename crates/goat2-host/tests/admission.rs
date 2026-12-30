@@ -4,13 +4,16 @@
 //! once the engine accepts that run's turn, or its start ends without one); they show why and
 //! start when the slot frees or pressure clears; running work is never stopped.
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind, ThreadStatus};
+use goat2_contracts::{ClientFrame, ThreadId, ThreadStatus};
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::TurnStartResult;
@@ -784,31 +787,12 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 
 async fn start_thread(t: &T, key: &str) -> ThreadId {
     t.host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            kind: ThreadKind::User,
-            title: Some(key.into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
+        .command(start_thread::start_thread(
+            key,
+            serde_json::json!({
+                "reqId": format!("r-{key}"), "text": "go"
             }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("go".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        ))
         .await
         .unwrap()
         .thread_id

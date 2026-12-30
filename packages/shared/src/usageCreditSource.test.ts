@@ -1,13 +1,7 @@
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  UsageLimitSourceId,
-  type ServerProvider,
-} from "@goat2/contracts";
+import { EnvironmentId, ProviderDriverKind, ProviderInstanceId, UsageLimitSourceId, type ServerProvider } from "@goat2/contracts";
 import { expect, it } from "vite-plus/test";
-import { collectProviderUsageLimits } from "./usageLimits.ts";
+import { collectLimitAccounts } from "./usageLimits.ts";
 
-const now = Date.parse("2026-09-03T12:00:00.000Z");
 const checkedAt = "2026-09-03T11:00:00.000Z";
 const window = {
   id: "five_hour",
@@ -17,51 +11,53 @@ const window = {
   windowDurationMins: 300,
   resetsAt: "2026-09-03T14:00:00.000Z",
 } as const;
+const claude = ProviderDriverKind.make("claudeAgent");
 const source = {
   id: UsageLimitSourceId.make("hub"),
   kind: "cliproxy" as const,
   label: "hub",
   checkedAt,
 };
+const laptop = { entry: { target: { label: "Laptop" } } };
 
-function provider(overrides: Partial<ServerProvider>): ServerProvider {
-  return {
-    instanceId: ProviderInstanceId.make("codex"),
-    driver: ProviderDriverKind.make("codex"),
+it("redeems through the hub when it holds a credit even with a fresher native read", () => {
+  const email = "same@example.com";
+  const native: ServerProvider = {
     enabled: true,
     installed: true,
     version: null,
     status: "ready",
-    auth: { status: "authenticated" },
     checkedAt,
     models: [],
     slashCommands: [],
     skills: [],
-    ...overrides,
-  };
-}
-
-it("does not offer redemption when the chosen hub credit has no id", () => {
-  const limits = { checkedAt, windows: [window] };
-  const selected = provider({
-    usageLimits: limits,
-    auth: { status: "authenticated", email: "same@example.com" },
-  });
-  const hub = [
-    {
-      ...source,
-      accounts: [
-        {
-          id: "duplicate",
-          driver: selected.driver,
-          email: "same@example.com",
-          usageLimits: { ...limits, resetCredits: { availableCount: 2 } },
-        },
-      ],
+    driver: claude,
+    instanceId: ProviderInstanceId.make("claude"),
+    auth: { status: "authenticated", email },
+    usageLimits: {
+      checkedAt: "2026-09-03T11:30:00.000Z",
+      windows: [window],
+      resetCredits: { availableCount: 3, nextCreditId: "native-credit" },
     },
-  ];
-  const report = collectProviderUsageLimits(selected.instanceId, [selected], hub, now);
-  expect(report?.accounts[0]?.limits.resetCredits?.availableCount).toBe(2);
-  expect(report?.accounts[0]?.redeemable).toBe(false);
-  expect(report?.accounts[0]?.resetCreditInput).toBeUndefined();
+  };
+  const hub = {
+    ...source,
+    accounts: [{
+      id: "claude-same@example.com.json",
+      driver: claude,
+      email,
+      usageLimits: {
+        checkedAt,
+        windows: [{ ...window, usedPercent: 55 }],
+        resetCredits: { availableCount: 2, nextCreditId: "hub-credit" },
+      },
+    }],
+  };
+  const serverConfig = { providers: [native], usageLimitSources: [hub] };
+  const [account] = collectLimitAccounts(new Map([[EnvironmentId.make("env-a"), { ...laptop, serverConfig }]]));
+  expect(account?.redeem).toEqual({
+    environmentId: "env-a",
+    input: { sourceId: "hub", accountId: "claude-same@example.com.json", creditId: "hub-credit" },
+  });
+  expect(account?.limits.resetCredits?.availableCount).toBe(3);
 });

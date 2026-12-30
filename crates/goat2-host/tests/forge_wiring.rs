@@ -4,6 +4,9 @@
 //! Zero network calls, deterministic synchronization (no fixed sleeps), real temporary Git
 //! repositories with local bare remotes, and real local WebSocket server.
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -11,12 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
-use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{
-    ClientFrame, ModelSelection, PullRequestChecksState, PullRequestState, PullRequestSummary,
-    ThreadKind,
-};
+use goat2_contracts::{ClientFrame, PullRequestChecksState, PullRequestState, PullRequestSummary};
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
@@ -25,12 +25,12 @@ use goat2_host::forge::credentials::{
 };
 use goat2_host::forge::git_actions::PublishRepositoryLookup;
 use goat2_host::forge::git_actions::{CreatePrInput, ForgePrDriver, GitActionError};
+use goat2_host::forge::host::ForgeHostConfig;
 #[cfg(unix)]
 use goat2_host::forge::host::GhCliPrDriver;
-use goat2_host::forge::host::{ForgeHostConfig, ForgePollCadence};
 use goat2_host::forge::protocol::{
     ForgeProviderStatus as ProtoProviderStatus, ProviderAuth as ProtoProviderAuth,
-    PullRequestCheck as ProtoCheck, PullRequestDetail as ProtoDetail,
+    PullRequestDetail as ProtoDetail,
 };
 use goat2_host::forge::{
     DispatchFence, ExecutionContext, ForgeBackend, ForgeBackendError, ForgeOperation, ForgeRead,
@@ -39,10 +39,8 @@ use goat2_host::forge::{
 use goat2_host::secrets::SecretValue;
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
-use goat2_host::ws;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
 // The isolated trace child enables Git tracing before the test harness starts any threads.
@@ -66,8 +64,9 @@ extern "C" fn r2_trace_before_main() {
 #[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
 static R2_TRACE_BEFORE_MAIN: extern "C" fn() = r2_trace_before_main;
 
-type Ws =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+#[path = "support/vcs_ready.rs"]
+pub mod vcs_ready;
+use vcs_ready::{Socket as Ws, send_json, slow_poll};
 
 #[tokio::test]
 async fn cwd_only_git_writes_require_explicit_intent() {
@@ -564,28 +563,12 @@ impl ForgePrDriver for MockPrDriver {
         let summary = PullRequestSummary {
             host: host.into(),
             repository: repository.into(),
-            number: NonZeroU32::new(42).unwrap(),
             url: format!("https://{target}/pull/42"),
             state: PullRequestState::Open,
-            title: input.title,
-            head_branch: input.head_branch,
             base_branch: input.base_branch,
             is_draft: input.draft,
-            updated_at: Some("2026-12-01T08:00:00Z".into()),
-            synced_at: "2026-12-01T08:00:00Z".into(),
-            author: None,
-            additions: None,
-            deletions: None,
-            changed_files: None,
-            review_decision: None,
             checks_state: Some(PullRequestChecksState::Pending),
-            mergeability: None,
-            rebase_required: None,
-            labels: None,
-            viewer_review_requested: None,
-            merged_at: None,
-            closed_at: None,
-            watching: None,
+            ..vcs_ready::open_pr(42, &input.title, &input.head_branch, "2026-12-01T08:00:00Z")
         };
         *self.existing.lock().unwrap() = Some(summary.clone());
         Ok(summary)
@@ -593,53 +576,14 @@ impl ForgePrDriver for MockPrDriver {
 }
 
 fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> ProtoDetail {
-    ProtoDetail {
-        merge_queue: None,
-        merge_queue_removal: None,
-        closing_issues: None,
-        maintainer_can_modify: None,
-        can_edit_maintainer_edits: None,
-        summary: PullRequestSummary {
-            host: "github.com".into(),
-            repository: "owner/repo".into(),
-            number: NonZeroU32::new(42).unwrap(),
-            url: "https://github.com/owner/repo/pull/42".into(),
-            state: PullRequestState::Open,
-            title: "Wire forge host".into(),
-            head_branch: "feat/s12".into(),
-            base_branch: "main".into(),
-            is_draft: false,
-            updated_at: Some("2026-12-01T08:00:00Z".into()),
-            synced_at: "2026-12-01T08:00:00Z".into(),
-            author: None,
-            additions: Some(12),
-            deletions: Some(2),
-            changed_files: Some(1),
-            review_decision: None,
-            checks_state: Some(checks_state),
-            mergeability: None,
-            rebase_required: None,
-            labels: None,
-            viewer_review_requested: None,
-            merged_at: None,
-            closed_at: None,
-            watching: None,
-        },
-        body: Some("PR description".into()),
-        head_sha: Some("deadbeef".into()),
-        reviewers: None,
-        checks: Some(vec![ProtoCheck {
-            name: "ci/rust".into(),
-            status: check_status.into(),
-            description: Some("tests".into()),
-            url: Some("https://github.com/owner/repo/runs/1".into()),
-            required: Some(true),
-            placeholder: None,
-        }]),
-        merge_state_status: None,
-        behind_by: None,
-        merge_capabilities: None,
-    }
+    vcs_ready::checked_pr(
+        vcs_ready::open_pr(42, "Wire forge host", "feat/s12", "2026-12-01T08:00:00Z"),
+        checks_state,
+        check_status,
+        "tests",
+        "PR description",
+        (12, 2),
+    )
 }
 
 fn run_git(cwd: &Path, args: &[&str]) -> String {
@@ -925,24 +869,7 @@ async fn start_ws_host_with_config(
     forge_cfg: Option<ForgeHostConfig>,
 ) -> WsHostParts {
     let host = open_host(data_dir, forge_cfg).await;
-    let app = ws::router(Arc::new(host.clone()));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-secret"))
-        .await
-        .unwrap();
-    (host, ws, server)
-}
-
-fn slow_poll() -> ForgePollCadence {
-    ForgePollCadence {
-        open_interval: Duration::from_secs(600),
-        checks_pending_interval: Duration::from_secs(600),
-        merged_interval: Duration::from_secs(600),
-    }
+    vcs_ready::serve(host).await
 }
 
 async fn start_ws_host(
@@ -964,12 +891,6 @@ async fn start_ws_host(
 
 async fn passing_host(data: &TempDir, driver: Arc<MockPrDriver>) -> WsHostParts {
     start_ws_host(data.path(), MockForgeBackend::passing(), driver).await
-}
-
-async fn send_json(ws: &mut Ws, value: Value) {
-    ws.send(Message::Text(value.to_string().into()))
-        .await
-        .unwrap();
 }
 
 // A request may emit progress before its final result. Only skip it when the test
@@ -1074,31 +995,12 @@ async fn start_named_thread(
     project_id: Option<goat2_contracts::ProjectId>,
 ) -> goat2_contracts::ThreadId {
     let val = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: key.into(),
-            client_request_id: key.into(),
-            kind: ThreadKind::User,
-            title: Some(title),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
+        .command(start_thread::start_thread(
+            key,
+            serde_json::json!({
+                "reqId": key, "title": title, "cwd": cwd.to_string_lossy(), "projectId": project_id
             }),
-            runtime_mode: None,
-            cwd: Some(cwd.to_string_lossy().into_owned()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id,
-        })
+        ))
         .await
         .unwrap();
     val.thread_id.unwrap()
@@ -5168,9 +5070,6 @@ async fn git_status_refresh_upstream_branch_changes_provider_and_fetch_interval_
     host.shutdown().await;
     server.abort();
 }
-
-#[path = "support/vcs_ready.rs"]
-mod vcs_ready;
 
 #[tokio::test]
 async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval() {

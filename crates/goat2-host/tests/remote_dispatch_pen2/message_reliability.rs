@@ -231,7 +231,7 @@ struct ReceiptPeer(Option<serde_json::Value>, Option<Host>);
 impl PeerDialer for ReceiptPeer {
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
         use futures_util::{SinkExt, StreamExt};
-        use goat2_contracts::{HostFrame, MeshHello};
+
         use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE};
         use tokio_tungstenite::tungstenite::Message;
         let (client, server) = tokio::io::duplex(1 << 16);
@@ -239,23 +239,17 @@ impl PeerDialer for ReceiptPeer {
         let origin = self.1.clone();
         let node = host.to_owned();
         tokio::spawn(async move {
-            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-            let hello = HostFrame::MeshHello {
-                hello: MeshHello {
-                    protocol_version: 1,
-                    min_protocol_version: 1,
-                    capabilities: vec![
-                        MESH_CAP_REMOTE_DISPATCH.into(),
-                        MESH_CAP_REMOTE_SEND_MODE.into(),
-                    ],
-                    host_version: "test".into(),
-                },
-                machine: serde_json::from_value(serde_json::json!({"nodeId":node,"name":node}))
-                    .unwrap(),
-            };
-            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                .await
-                .unwrap();
+            let mut ws = accept_peer(
+                server,
+                &node,
+                &node,
+                "test",
+                vec![
+                    MESH_CAP_REMOTE_DISPATCH.into(),
+                    MESH_CAP_REMOTE_SEND_MODE.into(),
+                ],
+            )
+            .await;
             let frame = ws.next().await.unwrap().unwrap();
             let request: PeerRpcRequest = serde_json::from_str(frame.to_text().unwrap()).unwrap();
             assert!(matches!(
@@ -281,12 +275,7 @@ impl PeerDialer for ReceiptPeer {
             }
             ws.close(None).await.unwrap();
         });
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: host.into(),
-            peer_name: host.into(),
-            expect_device: Some(host.into()),
-        })
+        Ok(scripted_stream(client, host))
     }
 }
 

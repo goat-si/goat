@@ -49,6 +49,8 @@ const PROXY_CODES = /PROXY|_PROXIES|TUNNEL|SOCKS|PAC_/u;
 const REACH_CODES = /^ERR_(?:EMPTY_RESPONSE$|TIMED_OUT$|CONNECTION_|ADDRESS_|NAME_)/u;
 /** How long a failed request waits to learn whether this computer's settings name a proxy. */
 export const ROUTE_ANSWER_MS = 1_000;
+/** How long a session's own proxy settings may take, whatever the caller's timeout. */
+const SESSION_SETUP_MS = 10_000;
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
 
 const ROUTE_LOG: Readonly<Record<UpdateProxyRoute["kind"], string>> = {
@@ -82,13 +84,16 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+/** Settles like `work`, or like `late()` once `ms` have passed. */
+async function within<T>(work: Promise<T>, ms: number, late: () => T | Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<T>((resolve) => { timer = setTimeout(() => resolve(late()), ms); });
+  return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+}
+
 /** Whether this computer's settings send `target` through a proxy. A PAC file that never arrives is a proxy problem too. */
 async function systemUsesProxy(session: UpdateSession, target: string): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ROUTE_ANSWER_MS); });
-  const answer = await Promise.race([session.resolveProxy(target).catch(() => "DIRECT"), late]);
-  clearTimeout(timer);
-  return answer !== "DIRECT";
+  return (await within<string | null>(session.resolveProxy(target).catch(() => "DIRECT"), ROUTE_ANSWER_MS, () => null)) !== "DIRECT";
 }
 
 export function createUpdateFetch(deps: UpdateFetchDeps): UpdateFetch {
@@ -126,11 +131,12 @@ export function createUpdateFetch(deps: UpdateFetchDeps): UpdateFetch {
         system.setSpellCheckerEnabled(false);
         session = Promise.resolve(system);
       } else {
-        session = openSession(partition, route, target);
+        session = within(openSession(partition, route, target), SESSION_SETUP_MS, () => Promise.reject(new UpdateNetworkError("ERR_TIMED_OUT")));
       }
+      const setup = session;
       sessions.set(key, session);
       // A setup that failed is tried again by the next request.
-      session.catch(() => sessions.delete(key));
+      setup.catch(() => { if (sessions.get(key) === setup) sessions.delete(key); });
     }
     return session;
   }

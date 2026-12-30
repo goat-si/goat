@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    ClientFrame, LogEvent, MachineInterest, MachineRef, ModelSelection, ProviderProbeResult,
-    RequestKind, RequestOrigin, RequestOutcome, RuntimeMode, ServerProviderAuth,
-    ServerProviderAuthStatus, ServerProviderModel, ServerProviderState, ThreadId, ThreadKind,
+    ClientFrame, LogEvent, MachineInterest, ModelSelection, ProviderProbeResult, RequestKind,
+    RequestOrigin, RequestOutcome, RuntimeMode, ServerProviderAuth, ServerProviderAuthStatus,
+    ServerProviderModel, ServerProviderState, ThreadId, ThreadKind,
 };
 use serde_json::{Map, Value, json};
 
@@ -19,10 +19,11 @@ use crate::api::{
     ProviderCheckArgs, ProviderSetDefaultArgs, ProviderSetEnabledArgs, ProviderUseArgs,
     SurfaceResult, WsHost,
 };
-use crate::core::{Host, HostOptions};
-use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
-use crate::stall::StallRecorder;
-use crate::store::LaneAStore;
+use crate::core::Host;
+use crate::engine::fake::{FakeCall, FakeEngine};
+use crate::mcp::extra_dispatch::test_support::{
+    make_provider_host, start_person_thread, thread_spec,
+};
 
 mod control_approval;
 mod control_plane;
@@ -146,91 +147,20 @@ fn sample_model(slug: &str, legacy: Option<bool>) -> ServerProviderModel {
 }
 
 async fn make_host(probe: ProviderProbeResult) -> (Host, FakeEngine, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    let opts = HostOptions {
-        memory_sample: Duration::from_secs(3600),
-        grant_wait: Duration::ZERO,
-        // Plan's read-only enforcement is tested here behind the host switch (off by default, owner 2026-12-05).
-        plan_mode_enabled: true,
-        ..HostOptions::new(
-            path.clone(),
-            1,
-            "ui-token".into(),
-            path.display().to_string(),
-        )
-        .with_peer_tools(Arc::new(crate::McpDispatch))
-    };
-    let (store, _) = LaneAStore::open(&path).unwrap();
-    let stall = StallRecorder::open(&path).unwrap();
-    let codex = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    codex.set_probe(Ok(probe));
-    let factories: std::collections::BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> = [(
-        "codex".to_owned(),
-        Arc::new(codex.clone()) as Arc<dyn crate::engine::EngineFactory>,
-    )]
-    .into();
-    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.set_machine(MachineRef {
-        node_id: "local-dev".to_owned(),
-        name: "Local Dev".to_owned(),
-    });
-    host.start(&[]).await.unwrap();
-    host.command(ClientFrame::RefreshProviders {
-        cwd: None,
-        req_id: "init".to_owned(),
-        client_request_id: "init-refresh".to_owned(),
-        instance_id: None,
-        refresh_models: Some(true),
-        machine: None,
+    make_provider_host(tempfile::tempdir().unwrap(), probe, &[], |opts| {
+        opts.peer_tools = Some(Arc::new(crate::McpDispatch));
     })
     .await
-    .unwrap();
-    (host, codex, dir)
 }
 
-async fn start_person_run(
+pub(crate) async fn start_person_run(
     host: &Host,
     codex: &FakeEngine,
     key: &str,
     mode: RuntimeMode,
     cwd: &str,
 ) -> (ThreadId, Caller) {
-    let id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: key.into(),
-            kind: ThreadKind::User,
-            title: Some(key.into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(mode),
-            cwd: Some(cwd.into()),
-            text: Some("hello".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-
+    let id = start_person_thread(host, key, cwd, mode).await;
     let start = Instant::now();
     let token = loop {
         let token = codex.calls().into_iter().rev().find_map(|c| match c {
@@ -267,39 +197,11 @@ async fn start_person_run(
 /// A run that no person started, with the engine of `like`.
 pub(crate) async fn unattended_run(host: &Host, like: &ThreadId) -> Caller {
     use crate::core::actor::{Msg, NewInput};
-    use crate::core::commands::{NewThread, ask, create_thread};
+    use crate::core::commands::{ask, create_thread};
     let person = host.store().card(like).unwrap();
-    let thread = NewThread {
-        kind: goat2_contracts::ThreadKind::User,
-        title: "scheduled".into(),
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        bot_work_kind: None,
-        side_chat_of: None,
-        engine: person.engine,
-        project_id: None,
-    };
+    let thread = thread_spec("scheduled", person.engine);
     let id = create_thread(host, None, thread).unwrap().id;
-    let input = NewInput {
-        caller_run: None,
-        from: goat2_contracts::InputSource::System,
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        text: "scheduled".into(),
-        attachments: Vec::new(),
-        context_records: Vec::new(),
-        mode: None,
-        client_request_id: "fire_cloud".into(),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
-    };
+    let input = NewInput::system("scheduled".into(), "fire_cloud".into());
     ask(host, &id, |tx| Msg::Input(input, tx)).await.unwrap();
     let limit = std::time::Duration::from_secs(10);
     let live = async {
@@ -323,7 +225,7 @@ pub(crate) async fn unattended_run(host: &Host, like: &ThreadId) -> Caller {
         .expect("the run starts")
 }
 
-async fn resolve_request(
+pub(crate) async fn resolve_request(
     host: &Host,
     thread_id: &ThreadId,
     request_id: &str,
@@ -344,7 +246,7 @@ async fn resolve_request(
     .unwrap();
 }
 
-fn ok_val(result: SurfaceResult) -> Value {
+pub(crate) fn ok_val(result: SurfaceResult) -> Value {
     match result {
         SurfaceResult::Ok { value, .. } => value,
         other => panic!("expected ok, got: {other:?}"),

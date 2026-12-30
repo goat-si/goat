@@ -115,6 +115,20 @@ impl WorkspaceHandle {
         Ok(())
     }
 
+    /// As the `publish_lifecycle` of the supervisor: `is_current` is checked under the lock that publishes.
+    pub(crate) fn set_foreground_if(
+        &self,
+        foreground: bool,
+        is_current: impl FnOnce() -> bool,
+    ) -> Result<(), FfiWorkspaceError> {
+        self.mutate(|core| {
+            if is_current() {
+                core.set_foreground(foreground);
+            }
+            Ok(())
+        })
+    }
+
     /// Crate-internal streaming activity upsert that preserves existing user/host metadata
     /// (`project_id`, `pinned`, `folder_key`, `archived`, `machine_id`, `created_at_ms`, etc.)
     /// when updating a thread already tracked in `WorkspaceCore`.
@@ -256,10 +270,7 @@ impl WorkspaceHandle {
     }
 
     pub fn set_foreground(&self, foreground: bool) -> Result<(), FfiWorkspaceError> {
-        self.mutate(|core| {
-            core.set_foreground(foreground);
-            Ok(())
-        })
+        self.set_foreground_if(foreground, || true)
     }
 
     pub fn reset_workspace(

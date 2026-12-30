@@ -1,10 +1,16 @@
 //! UI-to-peer thread subscriptions across two in-process hosts.
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,20 +19,17 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    ClientFrame, HostFrame, LogEvent, MachineRef, MeshHello, ModelSelection, RequestSecretDelivery,
-    RequestSecretInput, SecretRequestKindKnown, ThreadId, ThreadKind, TurnItem,
+    ClientFrame, HostFrame, LogEvent, MachineRef, MeshHello, RequestSecretDelivery,
+    RequestSecretInput, SecretRequestKindKnown, ThreadId, ThreadKind,
 };
-use goat2_host::api::{
-    BotProfile, Caller, CardUpdate, Command, CommandReply, McpHost, StreamingItem, SurfaceResult,
-    ThreadLive, WsHost,
-};
+use goat2_host::api::{Caller, Command, CommandReply, McpHost, SurfaceResult, WsHost};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::mcp::remote_dispatch::{
     OpenedPeerStream, PeerDialer, PeerRpcRequest, PeerRpcResponse, RemoteDialError,
 };
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::{LaneAStore, ThreadStore};
+use goat2_host::store::LaneAStore;
 use goat2_host::ws::peer::{
     PEER_THREAD_PATH, Peer, PeerAccess, PeerIo, PeerRole, peer_io, peer_router, serve_peers,
 };
@@ -34,9 +37,9 @@ use goat2_host::ws::{WsOptions, router};
 use serde_json::{Value, json};
 use tokio::io::DuplexStream;
 use tokio::sync::{broadcast, mpsc};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+use tokio_tungstenite::tungstenite::Message;
 
-type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+use remote_pair::{UiSocket, send_json as send};
 
 #[path = "remote_thread_view/branching.rs"]
 mod branching;
@@ -81,32 +84,12 @@ impl BoundHost {
     }
 }
 
+#[path = "support/remote_pair.rs"]
+pub mod remote_pair;
+
 #[async_trait]
 impl WsHost for BoundHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_attention(&self.host)
-    }
-
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_host_status(&self.host)
-    }
-
-    fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
-        WsHost::watch_settings(&self.host)
-    }
-
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        WsHost::watch_project_clones(&self.host)
-    }
-
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        WsHost::watch_projects(&self.host)
-    }
-
+    remote_pair::host_views!();
     fn live_access(&self) -> Option<goat2_host_kit::live_access::LiveAccessFence> {
         WsHost::live_access(&self.host)
     }
@@ -125,15 +108,6 @@ impl WsHost for BoundHost {
             .cloned()
             .collect()
     }
-    fn ui_token(&self) -> String {
-        self.host.ui_token()
-    }
-    fn store(&self) -> Arc<dyn ThreadStore> {
-        self.host.store().clone()
-    }
-    fn bots(&self) -> Vec<BotProfile> {
-        self.host.bots()
-    }
     fn watch_artifacts(
         &self,
     ) -> Option<broadcast::Receiver<goat2_host_ports::api::ArtifactUpdate>> {
@@ -142,21 +116,6 @@ impl WsHost for BoundHost {
             self.artifact_subscribed.notify_one();
         }
         rx
-    }
-    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
-        self.host.watch_cards()
-    }
-    fn watch_thread(&self, id: &ThreadId) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
-        self.host.watch_thread(id)
-    }
-    fn live_streams(&self, id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
-        WsHost::live_streams(&self.host, id, streams)
-    }
-    fn running_items(&self, id: &ThreadId) -> Vec<Arc<TurnItem>> {
-        self.host.running_items(id)
-    }
-    fn item_is_running(&self, id: &ThreadId, item: &Arc<TurnItem>) -> bool {
-        self.host.item_is_running(id, item)
     }
     fn prompt_suggestion(&self, id: &ThreadId) -> Option<goat2_contracts::PromptSuggestion> {
         WsHost::prompt_suggestion(&self.host, id)
@@ -178,9 +137,6 @@ impl WsHost for BoundHost {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_host_ports::core::inbox_feed::InboxState>> {
         WsHost::watch_inbox(&self.host)
-    }
-    fn this_machine(&self) -> Option<MachineRef> {
-        self.host.this_machine()
     }
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
         Some(self.cards.clone())
@@ -563,8 +519,6 @@ impl Mesh {
         ));
         let dialer = LoopbackDialer::new(streams);
         a.host.set_peer_dialer(dialer.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
         let ui_host: Arc<dyn WsHost> = if locate {
             Arc::new(BoundHost::new(
                 &a.host,
@@ -575,8 +529,7 @@ impl Mesh {
         } else {
             Arc::new(a.host.clone())
         };
-        let app = router(ui_host);
-        let ui_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (url, ui_server) = remote_pair::serve_ui(ui_host).await;
         Self {
             a,
             b,
@@ -626,35 +579,13 @@ async fn start_on(
     text: Option<&str>,
     parent: Option<&ThreadId>,
 ) -> ThreadId {
-    host.command(ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        attachments: None,
-        context_records: None,
-        interaction_mode: None,
-        machine: None,
-        req_id: key.into(),
-        client_request_id: key.into(),
-        kind: if parent.is_some() {
-            ThreadKind::Worker
-        } else {
-            ThreadKind::User
-        },
-        title: Some(title.into()),
-        bot_id: None,
-        parent: parent.cloned(),
-        side_chat_of: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "test-model".into(),
-            options: None,
+    host.command(start_thread::start_thread(
+        key,
+        serde_json::json!({
+            "reqId": key, "title": title, "cwd": cwd, "text": text, "parent": parent,
+            "kind": if parent.is_some() {ThreadKind::Worker} else {ThreadKind::User}
         }),
-        runtime_mode: None,
-        cwd: Some(cwd.into()),
-        text: text.map(Into::into),
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-    })
+    ))
     .await
     .unwrap()
     .thread_id
@@ -671,12 +602,6 @@ async fn rename(host: &Host, id: &ThreadId, title: &str, key: &str) {
     })
     .await
     .unwrap();
-}
-
-async fn send(ws: &mut UiSocket, frame: Value) {
-    ws.send(Message::Text(frame.to_string().into()))
-        .await
-        .unwrap();
 }
 
 async fn receive(ws: &mut UiSocket) -> Value {
@@ -1808,36 +1733,7 @@ async fn workspace_controls_apply_and_replay_on_the_owner() {
         .store()
         .create(
             &id,
-            goat2_contracts::ThreadCreated {
-                capability_ceiling: None,
-                title: "Colliding local thread".into(),
-                kind: ThreadKind::User,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                project_id: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
-                engine: goat2_contracts::EngineConfig {
-                    additional_workspace_roots: None,
-                    interaction_mode: None,
-                    provider_instance_id: "codex".into(),
-                    model_selection: ModelSelection {
-                        instance_id: "codex".into(),
-                        model: "test-model".into(),
-                        options: None,
-                    },
-                    runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
-                    cwd: "/tmp".into(),
-                },
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
+            thread_created::thread_created("Colliding local thread"),
         )
         .unwrap();
     // A's own repository-identity sync may probe this card's folder at any point of the test and persist what it reads
@@ -3427,10 +3323,7 @@ async fn remote_cards_survive_hub_restart_and_resume_without_reset() {
 
     let owner = host_full("device-a", None, false).await;
     let id = finished_thread(&owner).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
-    let app = router(Arc::new(owner.host.clone()));
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = remote_pair::serve_ui(Arc::new(owner.host.clone())).await;
     let hub_host = host_full("device-b", None, false).await;
     let cache_path = hub_host._dir.path().join("remote_cards.sqlite");
     let links = RemoteLinks::with_cache(&cache_path).unwrap();
@@ -4438,10 +4331,7 @@ async fn cold_card_refill(locate_first: bool) {
     let mesh = Mesh::new_with_fleet_cap(true, 1).await;
     let first = start_thread(&mesh.b.host).await;
     let second = start_remote_child(&mesh.b.host, &first).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
-    let app = router(Arc::new(mesh.b.host.clone()));
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = remote_pair::serve_ui(Arc::new(mesh.b.host.clone())).await;
     let source = goat2_host::remote_links::WsCardSource::new(&url, "ui-token").unwrap();
     let feed = mesh
         .cards

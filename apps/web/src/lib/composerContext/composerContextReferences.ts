@@ -8,7 +8,6 @@ import {
   type ComposerContextKind,
   type ComposerContextRecord,
   type ElementContextDetails,
-  type EnvironmentId,
   type KnownComposerContextRecord,
   type TurnCapability,
 } from "@goat2/contracts";
@@ -434,8 +433,3 @@ export function composerContextProviderTextForDisplay(text: string): string {
   parts.push(text.slice(cursor));
   return parts.join("");
 }
-
-export type VerifiedThreadHosts = ReadonlyMap<EnvironmentId, string> & {
-  readonly allows?: (environmentId: EnvironmentId, host: string) => boolean;
-};
-

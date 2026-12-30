@@ -1,6 +1,7 @@
 //! Host-backed MCP handlers for `device.list`, `device.open`, `device.screenshot`, and
 //! `device.close` (GOAT 1 parity `apps/server/src/mcp/toolkits/device/handlers.ts` @ `916b5ccc1b2`).
 
+use crate::mcp::refusal;
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
@@ -156,12 +157,7 @@ pub(crate) async fn authorize_device_access(
 }
 
 fn device_access_disabled_error() -> SurfaceResult {
-    SurfaceResult::err(
-        ErrorCode::PermissionDenied,
-        "device_access_disabled",
-        AGENT_DEVICE_ACCESS_OFF,
-        false,
-    )
+    refusal::denied("device_access_disabled", AGENT_DEVICE_ACCESS_OFF)
 }
 
 /// True when the phone-use built-in skill is turned off in Settings. Agents then cannot list,
@@ -176,11 +172,9 @@ fn phone_use_skill_disabled(host: &Host) -> bool {
 }
 
 fn phone_use_disabled_error() -> SurfaceResult {
-    SurfaceResult::err(
-        ErrorCode::PermissionDenied,
+    refusal::denied(
         "skill_disabled",
         "Phone Use is off: the phone-use built-in skill is turned off in Settings. Turn it back on in Settings > Skills to list, open or screenshot devices.",
-        false,
     )
 }
 
@@ -200,23 +194,11 @@ async fn access_refusal<B: DeviceBackend + ?Sized>(backend: &B) -> Option<Surfac
 }
 
 fn device_support_disabled_error() -> SurfaceResult {
-    SurfaceResult::err(
-        ErrorCode::FailedPrecondition,
-        "device_support_disabled",
-        DEVICE_SUPPORT_OFF,
-        false,
-    )
+    refusal::precondition("device_support_disabled", DEVICE_SUPPORT_OFF)
 }
 
 fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T, Box<SurfaceResult>> {
-    serde_json::from_value(args).map_err(|err| {
-        Box::new(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            err.to_string(),
-            false,
-        ))
-    })
+    serde_json::from_value(args).map_err(|err| Box::new(refusal::invalid_params(err.to_string())))
 }
 
 mod paused;
@@ -555,13 +537,11 @@ fn pick_device_with_alias(
             return Ok(found.clone());
         }
         let detail = failure.map(|f| format!("{f} ")).unwrap_or_default();
-        return Err(Box::new(SurfaceResult::err(
-            ErrorCode::NotFound,
+        return Err(Box::new(refusal::not_found(
             "device_not_found",
             format!(
                 "No device {device_id} on host {host_id}. {detail}Call goat_device_list for current ids."
             ),
-            false,
         )));
     }
     for session in state.sessions.iter().rev() {
@@ -590,11 +570,9 @@ fn pick_device_with_alias(
                 p.as_str()
             ),
         });
-        return Err(Box::new(SurfaceResult::err(
-            ErrorCode::Unavailable,
+        return Err(Box::new(refusal::unavailable(
             "no_devices_available",
             message,
-            false,
         )));
     }
     let virtual_cands: Vec<&DeviceSummary> =
@@ -649,11 +627,9 @@ async fn handle_with_backend<B: DeviceBackend + ?Sized>(
         "device.open" => handle_open(backend, caller, args).await,
         "device.screenshot" => handle_screenshot(backend, caller, args).await,
         "device.close" => handle_close(backend, caller, args).await,
-        _ => Err(Box::new(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
+        _ => Err(Box::new(refusal::invalid(
             "unknown_path",
             "Unknown device path",
-            false,
         ))),
     };
     res.unwrap_or_else(|err| *err)
@@ -922,12 +898,7 @@ async fn handle_screenshot<B: DeviceBackend + ?Sized>(
                 host_id.as_deref().unwrap_or(LOCAL_DEVICE_HOST_ID)
             ),
         };
-        return Err(Box::new(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "device_not_open",
-            message,
-            false,
-        )));
+        return Err(Box::new(refusal::precondition("device_not_open", message)));
     };
     let shot = backend
         .screenshot(Some(&target.host_id), &target.device_id)

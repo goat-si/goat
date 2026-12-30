@@ -1,15 +1,15 @@
 //! Deterministic zero-sleep tests for ConnectionGovernor, OPT-4, OPT-8, route racing,
 //! sticky winner hysteresis, fast failover, 1:1 socket_id fencing, and circuit breaker.
 
+use super::tests_regressions::{host, lan, relay};
 use crate::contracts::{AppLifecyclePhase, ClientSurface};
 
 use super::{
     CatalogHostInput, ConnectionStatus, ConnectionSupervisor, DIRECT_HEAD_START_MS,
     DIRECT_SOCKET_BACKGROUND_CLOSE_MS, DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS,
-    DIRECT_SOCKET_SWITCH_GRACE_MS, DirectAddressHint, DrainState, GovernorHostState, HostRole,
-    KEEPALIVE_MOBILE_QUIET_INTERVAL_MS, MOBILE_RESUME_SETTLE_MS, MachineConnectionKind,
-    NetworkConnectivity, PEN_OVER_CAP_BACKOFF_MS, PEN_OVER_CAP_CLOSE_CODE, PeerReachability,
-    RouteCandidate, RouteKind, RoutePreference, STICKY_WINNER_HYSTERESIS_MS,
+    DIRECT_SOCKET_SWITCH_GRACE_MS, DirectAddressHint, GovernorHostState,
+    KEEPALIVE_MOBILE_QUIET_INTERVAL_MS, MOBILE_RESUME_SETTLE_MS, NetworkConnectivity,
+    PEN_OVER_CAP_BACKOFF_MS, PEN_OVER_CAP_CLOSE_CODE, RouteKind, STICKY_WINNER_HYSTERESIS_MS,
     SocketEventDisposition, SocketEvictionReason, SubscriptionFreezeReason, SupervisorCommand,
     SupervisorConfig, SupervisorEvent,
 };
@@ -26,18 +26,8 @@ fn seed_host(sup: &mut ConnectionSupervisor, id: &str, with_direct: bool) {
         vec![]
     };
     sup.upsert_host(CatalogHostInput {
-        environment_id: id.into(),
-        display_name: format!("Host {id}"),
-        role: HostRole::Linked,
-        connection_kind: MachineConnectionKind::Pen,
-        is_hub: id == "home",
-        enabled: true,
-        reachability: PeerReachability::Reachable,
-        server_version: Some("0.2.0".into()),
-        drain_state: DrainState::Active,
-        route_preference: RoutePreference::Auto,
         direct_addresses,
-        last_seen_ms: Some(1_000),
+        ..host(id)
     })
     .expect("upsert host");
 }
@@ -160,20 +150,7 @@ fn route_racing_sticky_hysteresis_fast_failover_and_socket_id_fencing() {
     let mut sup = ConnectionSupervisor::with_default_config();
     seed_host(&mut sup, "env-1", true);
 
-    let candidates = vec![
-        RouteCandidate {
-            route_id: "lan-1".into(),
-            route_kind: RouteKind::DirectLan,
-            endpoint: "192.168.1.25:8443".into(),
-            rtt_estimate_ms: Some(12),
-        },
-        RouteCandidate {
-            route_id: "relay-1".into(),
-            route_kind: RouteKind::PenRelay,
-            endpoint: "wss://relay.goat.si".into(),
-            rtt_estimate_ms: Some(80),
-        },
-    ];
+    let candidates = vec![lan("lan-1", "192.168.1.25:8443", 12), relay("relay-1", 80)];
 
     let sock_ids = sup
         .request_connect("env-1", candidates.clone(), 1_000)

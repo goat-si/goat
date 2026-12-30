@@ -56,8 +56,6 @@ fn prompt_errors_say_what_happened_to_the_account() {
     );
 }
 
-/// Antigravity's own words for spent AI credits and an ended sign-in reach the host as such, also
-/// when no HTTP status comes with them; a bare 401 or 403 stays a passing refusal.
 #[test]
 fn antigravity_credits_and_ended_sign_ins_are_named_in_the_signal() {
     use crate::flavor::AcpFlavor;
@@ -107,7 +105,6 @@ fn antigravity_credits_and_ended_sign_ins_are_named_in_the_signal() {
     );
 }
 
-/// Beside a full model only the error's own fields can still close the account, not a request it repeats.
 #[test]
 fn a_full_models_error_closes_the_account_only_by_its_own_words() {
     use goat2_engine_api::AccountErrorCode as C;
@@ -134,7 +131,6 @@ fn a_full_models_error_closes_the_account_only_by_its_own_words() {
         code("oauth2: invalid_grant", ""),
         Some(Some(C::CredentialsRevoked))
     );
-    // Its causes and details are the error's own words too.
     for data in [
         json!({"error": {"cause": {"message": "oauth2: invalid_grant"}}}),
         json!({"error": {"cause": "oauth2: invalid_grant"}}),
@@ -154,7 +150,6 @@ fn a_full_models_error_closes_the_account_only_by_its_own_words() {
             error.data
         );
     }
-    // A required sign-in comes before any other reading of the error.
     let signed_out = PromptError {
         code: AUTH_REQUIRED_CODE,
         message: "Authentication required".into(),
@@ -164,8 +159,6 @@ fn a_full_models_error_closes_the_account_only_by_its_own_words() {
     assert_eq!(signal.and_then(|signal| signal.http_status), Some(401));
 }
 
-/// A prompt error can carry a tool's own refusal. Grok and Cursor also look for such words anywhere in the
-/// text, so their verdict alone closes nothing.
 #[test]
 fn a_refusal_a_tool_met_does_not_close_the_account() {
     let read = |driver, code, message: &str, data, auth| {
@@ -191,7 +184,6 @@ fn a_refusal_a_tool_met_does_not_close_the_account() {
             assert_eq!(read(driver, -32603, "Internal error", data, true), None);
         }
     }
-    // The agent's own refusals still count.
     let refused =
         |code, message, data| read("grok", code, message, data, true).and_then(|s| s.http_status);
     assert_eq!(refused(-32000, "Authentication required", None), Some(401));
@@ -201,7 +193,6 @@ fn a_refusal_a_tool_met_does_not_close_the_account() {
         refused(-32603, "x", Some(json!({"status": 403}))),
         Some(403)
     );
-    // Antigravity states a passing refusal only in its text.
     let agy = read("antigravity", -32603, "HTTP 403 forbidden", None, false);
     assert_eq!(agy.unwrap().http_status, Some(403));
 }
@@ -226,7 +217,6 @@ fn extracts_explicit_utc_and_offset_timestamps_and_rejects_naive() {
         .as_deref(),
         Some("2026-12-21T20:00:00+09:00")
     );
-    // Naive timestamp without explicit UTC/offset must be rejected.
     assert_eq!(
         extract_reset_at("resets at 2026-12-21T15:30:00", None, &[]),
         None
@@ -259,8 +249,6 @@ fn classifies_quota_and_rate_limit_errors_without_false_positives() {
 #[test]
 fn aside_quota_billing_and_auth_signals_classify_cleanly() {
     use goat2_engine_api::AccountErrorCode as C;
-    // Aside-specific markers stay out of shared is_rate_limit_or_quota while classifying cleanly
-    // through Aside's dedicated prompt usage-limit classifier.
     for msg in [
         "out of weekly credits",
         "credit limit reached",
@@ -278,9 +266,7 @@ fn aside_quota_billing_and_auth_signals_classify_cleanly() {
             "{msg}"
         );
     }
-    // Pre-existing shared "credits exhausted" still matches, and Aside maps weekly credits to CreditsDepleted.
     assert!(is_rate_limit_or_quota(-32603, "weekly credits exhausted"));
-    // Shared rate-limit detector must not false-positive on tool 402 or bare "weekly credits".
     assert!(!is_rate_limit_or_quota(
         -32603,
         "mcp server stripe failed: http 402 payment required"
@@ -322,7 +308,6 @@ fn aside_quota_billing_and_auth_signals_classify_cleanly() {
 fn classify_aside_prompt_auth_and_usage_helpers_cover_codes_messages_and_negatives() {
     use goat2_engine_api::AccountErrorCode as C;
 
-    // Aside's own auth errors: -32000 signed_out / auth_required, HTTP 401, and -32002 with auth wording.
     for err in [
         PromptError {
             code: ASIDE_AUTH_REQUIRED_CODE,
@@ -358,7 +343,6 @@ fn classify_aside_prompt_auth_and_usage_helpers_cover_codes_messages_and_negativ
         assert_eq!(sig.http_status, Some(401), "{err:?}");
     }
 
-    // Quota / credit / billing errors with reset_at extraction and secret redaction.
     let secret = "aside_secret_tok_987654321";
     let quota_err = PromptError {
         code: ASIDE_RATE_LIMITED_CODE,
@@ -422,7 +406,6 @@ fn classify_aside_prompt_auth_and_usage_helpers_cover_codes_messages_and_negativ
         }
     }
 
-    // Confirmed Aside auth error (-32000) supersedes weaker rate/usage limit text.
     let auth_with_429 = PromptError {
         code: ASIDE_AUTH_REQUIRED_CODE,
         message: "HTTP 429 quota exceeded while verifying sign-in".into(),
@@ -432,8 +415,6 @@ fn classify_aside_prompt_auth_and_usage_helpers_cover_codes_messages_and_negativ
     assert_eq!(auth_429_sig.http_status, Some(401));
     assert_eq!(auth_429_sig.code, None);
 
-    // Negative cases: closed browser (ASCII & curly apostrophe), tool 401/402/403 refusals,
-    // non-account kinds carrying limit keywords, and benign errors must NOT trigger auth or usage limits.
     for err in [
         PromptError {
             code: -32603,
@@ -513,8 +494,6 @@ fn classify_aside_prompt_auth_and_usage_helpers_cover_codes_messages_and_negativ
 fn aside_classifier_hardening_blocks_tool_prose_non_aside_broadening_and_bare_32002() {
     use goat2_engine_api::AccountErrorCode as C;
 
-    // P2-1: Tool/MCP error prose must never trigger account-level CreditsDepleted,
-    // UsageLimited, RateLimit, BillingRequired, or AuthRequired quarantine.
     for err in [
         PromptError {
             code: -32603,
@@ -584,7 +563,6 @@ fn aside_classifier_hardening_blocks_tool_prose_non_aside_broadening_and_bare_32
         );
     }
 
-    // Shared classify_prompt_usage_limit must also ignore tool/MCP error prose.
     let mcp_credits = PromptError {
         code: -32603,
         message: "MCP server stripe failed: insufficient credits".into(),
@@ -592,9 +570,6 @@ fn aside_classifier_hardening_blocks_tool_prose_non_aside_broadening_and_bare_32
     };
     assert_eq!(classify_prompt_usage_limit("Grok", &mcp_credits, &[]), None);
 
-    // P2-2: Keep Aside-specific markers ("credit limit", "too_many_requests",
-    // "insufficient-credits", "out of weekly credits", "fast mode requires usage credits")
-    // out of shared is_rate_limit_or_quota so non-Aside drivers are not broadened.
     for aside_only in [
         "credit limit reached",
         "too_many_requests",
@@ -626,8 +601,6 @@ fn aside_classifier_hardening_blocks_tool_prose_non_aside_broadening_and_bare_32
         );
     }
 
-    // P2-3: RPC code -32002 (ACP RESOURCE_NOT_FOUND) must require kind == "rate_limited"
-    // or matching rate-limit/credit text, never treating arbitrary -32002 as rate-limited.
     for not_rate_limited in [
         PromptError {
             code: ASIDE_RATE_LIMITED_CODE,
@@ -662,7 +635,6 @@ fn aside_classifier_hardening_blocks_tool_prose_non_aside_broadening_and_bare_32
         );
     }
 
-    // Positive -32002 cases: explicit kind == "rate_limited" OR matching rate-limit/credit text.
     for (message, data, want_code) in [
         (
             "Slow down",
@@ -693,8 +665,6 @@ fn aside_round2_hardening_covers_compound_tools_multiline_paths_billing_priority
  {
     use goat2_engine_api::AccountErrorCode as C;
 
-    // P1-1 & P2-3: Compound tool/MCP/connector/plugin/OS-path errors and joined stderr
-    // where the final error is unrelated must never trigger auth, usage limit, or account signal.
     for err in [
         PromptError {
             code: ASIDE_AUTH_REQUIRED_CODE,
@@ -774,7 +744,6 @@ fn aside_round2_hardening_covers_compound_tools_multiline_paths_billing_priority
         );
     }
 
-    // P2-1: Real Aside errors that mention tools or follow an earlier tool failure line must still recover.
     let multi_line_credits = PromptError {
         code: ASIDE_RATE_LIMITED_CODE,
         message: "MCP server linear failed to start\nWeekly credits exhausted".into(),
@@ -809,7 +778,6 @@ fn aside_round2_hardening_covers_compound_tools_multiline_paths_billing_priority
         Some(401)
     );
 
-    // P2-2: Shared Grok limits mentioning tool use or tool metadata in error.data must NOT be dropped.
     let grok_tool_rate = PromptError {
         code: -32603,
         message: "Rate limit exceeded for tool use".into(),
@@ -824,7 +792,6 @@ fn aside_round2_hardening_covers_compound_tools_multiline_paths_billing_priority
     };
     assert!(classify_prompt_usage_limit("Grok", &grok_tool_data, &[]).is_some());
 
-    // P2-4: Weekly credits exhausted mentioning Upgrade to Pro must stay CreditsDepleted with reset_at.
     let credits_with_upsell = PromptError {
         code: ASIDE_RATE_LIMITED_CODE,
         message: "Weekly credits exhausted. Upgrade to Pro for more, or try again after 2026-12-30T00:00:00Z".into(),
@@ -841,8 +808,6 @@ fn aside_round2_hardening_covers_compound_tools_multiline_paths_billing_priority
     assert_eq!(upsell_sig.code, Some(C::CreditsDepleted));
     assert!(upsell_sig.reset_at_ms.is_some());
 
-    // P2-5: Connected provider sign-in expiry names the provider in AuthRequired and does NOT
-    // emit an account-wide 401 quarantine for Aside itself.
     let connected_expired = PromptError {
         code: ASIDE_AUTH_REQUIRED_CODE,
         message: "The openai-codex sign-in has expired.".into(),
@@ -862,7 +827,6 @@ fn aside_round2_hardening_covers_compound_tools_multiline_paths_billing_priority
         None
     );
 
-    // Aside's own sign-in expiry still emits a 401 account signal.
     let aside_expired = PromptError {
         code: ASIDE_AUTH_REQUIRED_CODE,
         message: "The aside sign-in has expired.".into(),
@@ -879,7 +843,6 @@ fn aside_round2_hardening_covers_compound_tools_multiline_paths_billing_priority
 fn aside_round3_hardening_closes_loose_auth_grok_failed_prefix_trailing_lines_and_scoped_reset() {
     use goat2_engine_api::AccountErrorCode as C;
 
-    // P1-1: Unrelated errors containing 401/token/auth/unauthorized must NEVER emit AuthRequired or 401.
     for err in [
         PromptError {
             code: ASIDE_AUTH_REQUIRED_CODE,
@@ -911,7 +874,6 @@ fn aside_round3_hardening_closes_loose_auth_grok_failed_prefix_trailing_lines_an
             message: "browser_navigate: HTTP 401 Unauthorized".into(),
             data: Some(json!({"kind": "auth_required"})),
         },
-        // P3-1: Scoped npm packages, file:line:col, MCPServerError, and third-party server prose.
         PromptError {
             code: -32603,
             message: "Cannot find package '@upstash/ratelimit'".into(),
@@ -950,7 +912,6 @@ fn aside_round3_hardening_closes_loose_auth_grok_failed_prefix_trailing_lines_an
         );
     }
 
-    // P2-1: Provider/request/model/turn "failed:" and "Tool use rate limit exceeded" must NOT be dropped.
     for (msg, want_code) in [
         ("Request failed: 429 Too Many Requests", C::RateLimit),
         (
@@ -991,7 +952,6 @@ fn aside_round3_hardening_closes_loose_auth_grok_failed_prefix_trailing_lines_an
         );
     }
 
-    // P2-2: Multi-line trailing upgrade / request-ID / resets lines keep CreditsDepleted.
     for msg in [
         "Weekly credits exhausted\nUpgrade to Pro for more",
         "Weekly credits exhausted\nRequest ID: req_123",
@@ -1015,8 +975,6 @@ fn aside_round3_hardening_closes_loose_auth_grok_failed_prefix_trailing_lines_an
         );
     }
 
-    // P2-3: Reset timestamp must come only from the selected line + trailing detail lines,
-    // never from an earlier leaked stderr line.
     let leaked_ts = PromptError {
         code: ASIDE_RATE_LIMITED_CODE,
         message: "session token expired 2031-01-01T00:00:00Z\nWeekly credits exhausted".into(),
@@ -1031,7 +989,6 @@ fn aside_round3_hardening_closes_loose_auth_grok_failed_prefix_trailing_lines_an
     assert_eq!(sig.code, Some(C::CreditsDepleted));
     assert_eq!(sig.reset_at_ms, None);
 
-    // Trailing detail line timestamp IS still extracted.
     let trailing_ts = PromptError {
         code: ASIDE_RATE_LIMITED_CODE,
         message: "Weekly credits exhausted\nResets at 2026-12-30T00:00:00Z\nRequest ID: req_123"
@@ -1044,7 +1001,6 @@ fn aside_round3_hardening_closes_loose_auth_grok_failed_prefix_trailing_lines_an
     assert_eq!(trailing_sig.code, Some(C::CreditsDepleted));
     assert!(trailing_sig.reset_at_ms.is_some());
 
-    // P3-2: Multi-word connected provider names & bare "The sign-in has expired.".
     let spaced_provider = PromptError {
         code: ASIDE_AUTH_REQUIRED_CODE,
         message: "The OpenAI Codex sign-in has expired.".into(),
@@ -1076,7 +1032,6 @@ fn aside_round3_hardening_closes_loose_auth_grok_failed_prefix_trailing_lines_an
         Some(401)
     );
 
-    // P3-3: "Open Aside and sign in first" (without browser-closed prefix) must not be dropped as file open.
     let open_aside_sign_in = PromptError {
         code: ASIDE_AUTH_REQUIRED_CODE,
         message: "Open Aside and sign in first".into(),
@@ -1171,7 +1126,6 @@ fn rate_limit_429_matching_enforces_word_boundaries_and_collect_prompt_error_tex
         );
     }
 
-    // Shared collect_prompt_error_texts enforces node budget (64) and skips blank strings.
     let items: Vec<Value> = (0..100).map(|i| json!(format!("item-{i}"))).collect();
     let err = PromptError {
         code: -32603,
@@ -1193,8 +1147,6 @@ fn grok_quoted_tool_errors_never_emit_quarantine_account_signal() {
     use goat2_engine_api::AccountErrorCode as C;
 
     let grok = crate::agents::grok::Grok::default();
-    // P1-1 / P1-2 / P1-A: quoted tool, MCP, plugin, and connector failures must never emit
-    // Grok auth requests or quarantine account signals.
     for err in [
         PromptError {
             code: 401,
@@ -1305,8 +1257,6 @@ fn grok_quoted_tool_errors_never_emit_quarantine_account_signal() {
         );
     }
 
-    // P1-B: Genuine Grok sign-in errors must NEVER be hidden by incidental tool metadata,
-    // false/empty attribution keys, or trailing warnings.
     for err in [
         PromptError {
             code: -32000,
@@ -1355,8 +1305,6 @@ fn grok_quoted_tool_errors_never_emit_quarantine_account_signal() {
         );
     }
 
-    // P1-B: Genuine Grok 429 / usage-limit signals must still be recorded even alongside tool
-    // metadata or a trailing tool-abort line, and -32003 must continue emitting RateLimit.
     let limit_with_tool_data = PromptError {
         code: 429,
         message: "Too Many Requests".into(),

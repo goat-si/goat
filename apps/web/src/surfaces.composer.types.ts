@@ -204,13 +204,6 @@ export declare const V1QueuedMessagesBanner: ComponentType<{
   readonly queueRevision?: number | undefined;
 }>;
 
-/** Collects active direct same-machine child thread targets for stopping pending background subagents. */
-export declare function deriveStopAgentsTargetsForChildren(
-  parentThreadId: string,
-  cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>,
-  parentScope?: import("@goat2/contracts-rs").ThreadCard | { readonly nodeId: string } | null,
-): ReadonlyArray<import("@goat2/contracts-rs").StopAgentTarget>;
-
 /** Whether provider work an idle turn left running holds the turn open (GOAT 1 backgroundWorkHoldsCompletion over the
  * background-work banner's tasks). The turn stays parked at idle: the banner shows the work, the timeline no live row. */
 export declare function pendingBackgroundWorkHoldsTurn(input: {

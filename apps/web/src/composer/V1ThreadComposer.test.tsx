@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { createTestDom, installComposerMedia } from "../test/virtualListLayout.ts";
 import { Profiler, act, createElement, useRef, useState, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeMode } from "@goat2/contracts";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
@@ -25,6 +26,7 @@ import { toastManager } from "../components/ui/toast";
 
 let host: HTMLDivElement;
 let root: Root;
+const dom = createTestDom();
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -33,31 +35,13 @@ beforeEach(() => {
   __resetPromptStashForTests();
   __resetComposerStatusSheetForTests();
 
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      configurable: true,
-      value: (query: string) => ({
-        matches: false,
-        media: query,
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }),
-    });
-  }
+  installComposerMedia();
 
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
+  ({ host, root } = dom.mount());
 });
 
 afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
+  dom.cleanup();
   vi.restoreAllMocks();
 });
 

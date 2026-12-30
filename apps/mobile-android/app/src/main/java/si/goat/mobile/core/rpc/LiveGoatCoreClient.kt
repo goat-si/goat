@@ -10,10 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import si.goat.mobile.app.GoatBridgeLifecycleParticipant
 import si.goat.mobile.app.GoatMemoryTrimParticipant
@@ -726,14 +724,9 @@ class LiveGoatCoreClient private constructor(
     internal suspend fun <T> withConnectionForAnswer(environmentId: String, timeoutMs: Long, answer: suspend () -> T): T {
         // A machine behind a hub is answered over the hub, which is known also while it is not connected.
         val carrier = runtime.resolveRouteTarget(environmentId)?.transportEnvironmentId ?: environmentId
-        return backgroundClose.holding(carrier) {
-            withTimeoutOrNull(timeoutMs) {
-                if (!runtime.isConnected(carrier)) dialInBackground(carrier)
-                runtime.fastRecovery.connections.first { runtime.isConnected(carrier) }
-            }
-            answer()
-        }
+        return backgroundClose.holding(carrier) { answerConnection.whileConnected(carrier, timeoutMs, answer) }
     }
+    private val answerConnection = LiveAnswerConnection(runtime, ::dialInBackground)
 
     /** Leaves the hub role and a computer that the person disconnected alone, unlike [LiveGoatCoreClientHostConnector.reconnectHostById]. */
     private fun dialInBackground(environmentId: String) {
@@ -747,6 +740,7 @@ class LiveGoatCoreClient private constructor(
      * second one is dialled beside each. Without [isPathChange] this is the first network the app sees, which replaces nothing.
      */
     fun onNetworkAvailable(isPathChange: Boolean = true) {
+        if (isPathChange) runCatching { bridge.noteNetworkChanged() } // Before any dial asks for direct addresses again.
         runtime.fastRecovery.onNetworkChanged()
         if (visible && isPathChange) runtime.linkHealth.onNetworkPathChange()
         runtime.retryOfflineHostsImmediately(reason = "network", supersedePending = false)

@@ -10,10 +10,6 @@ use serde_json::{Map, Value};
 use super::child_kind::trim_opt;
 use crate::diagnostics::redact_text;
 
-// ============================================================================
-// TurnThreadCards: Target Extraction & Cross-Machine Placement
-// ============================================================================
-
 /// Kind of GOAT tool call that spawned or messaged another thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

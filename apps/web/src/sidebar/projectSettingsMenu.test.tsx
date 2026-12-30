@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement, type ReactNode } from "react";
-import { createRoot } from "react-dom/client";
+import { installSidebarDom, offlineSidebarClient, sidebarListProps, sidebarRoot, sidebarTree } from "./__tests__/sidebarFixtures.tsx";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { preloadWorkspaceRoutes } from "../app/workspaceRoutes.tsx";
 import type { ClientFrame, HostFrame, Project as WireProject, ThreadCard } from "@goat2/contracts-rs";
@@ -8,12 +8,11 @@ import { App } from "../App.tsx";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
-import { OfflineTransport, type ConnectionState, type Transport } from "../host/transport.ts";
+import { type ConnectionState, type Transport } from "../host/transport.ts";
 import { ThreadMode } from "../threads/ThreadMode.tsx";
 import { DEFAULT_UI, UiStore } from "../ui-state/uiState.ts";
 import { dismissContextMenu } from "../contextMenuFallback.ts";
 import { setGoat2Navigator, type NavigateOptions } from "../npm-shims/tanstack-react-router";
-import { V1I18n } from "../i18n.tsx";
 import { makeCard as projectCard } from "./testing/projectViewFixtures.ts";
 import { ThreadSidebarList } from "./ThreadSidebarList.tsx";
 
@@ -100,34 +99,7 @@ beforeAll(() =>
 beforeEach(() => {
   navigated.length = 0;
   setGoat2Navigator((opts) => navigated.push(opts));
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      value: () => ({
-        matches: false,
-        media: "",
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }),
-    });
-  }
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
-  if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
-    Element.prototype.getAnimations = () => [];
-  }
-  if (typeof Element !== "undefined" && typeof Element.prototype.scrollIntoView !== "function") {
-    Element.prototype.scrollIntoView = () => {};
-  }
+  installSidebarDom();
 });
 
 afterEach(() => {
@@ -187,19 +159,13 @@ function projectClient(projects: WireProject[], card: ThreadCard) {
 }
 
 function mount(client: HostClient, children: ReactNode, { i18n = false } = {}) {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  const provider = createElement(HostProvider, {
-    value: { client, now: () => new Date("2026-11-30T12:10:00.000Z"), desktop: false, build: null },
-    children,
-  });
-  act(() => root.render(i18n ? createElement(V1I18n, null, provider) : provider));
-  cleanup = () => {
-    act(() => root.unmount());
-    client.close();
-    container.remove();
-  };
+  const { container, render, unmount } = sidebarRoot();
+  render(i18n ? sidebarTree(client, children) : (
+    <HostProvider value={{ client, now: () => new Date("2026-11-30T12:10:00.000Z"), desktop: false, build: null }}>
+      {children}
+    </HostProvider>
+  ));
+  cleanup = () => unmount(() => client.close());
   return container;
 }
 
@@ -264,33 +230,9 @@ describe("W8-5b: sidebar thread menu 'project-settings' wired to live Settings â
 
   it("falls back to the v1 router navigator when ThreadSidebarList has no explicit onOpenProjectSettings prop", async () => {
     const betaCard = makeCard("t-standalone", "Standalone thread", "proj-beta", "/Users/dev/beta");
-    const hostClient = createClient(new OfflineTransport());
-    const noop = () => {};
-    const list = createElement(ThreadSidebarList, {
-      cards: { [betaCard.id]: betaCard },
-      activeThreadId: betaCard.id,
-      providers: null,
-      projects: [],
-      foldOpen: true,
-      onFoldOpenChange: noop,
-      snoozedOpen: false,
-      onSnoozedOpenChange: noop,
-      onOpenThread: noop,
-      onPin: noop,
-      onUnpin: noop,
-      onReorderPinned: async () => true,
-      onRename: noop,
-      onSettle: noop,
-      onUnsettle: noop,
-      onSnooze: noop,
-      onUnsnooze: noop,
-      onSetAutoSettle: noop,
-      onArchive: noop,
-      onRegenerateTitle: noop,
-      onDelete: noop,
-      onError: noop,
-      onMarkThreadsRead: async () => new Set<string>(),
-    });
+    const hostClient = offlineSidebarClient();
+    const props = sidebarListProps({ cards: { [betaCard.id]: betaCard }, activeThreadId: betaCard.id, projects: [] });
+    const list = <ThreadSidebarList {...props} />;
     const container = mount(hostClient, list, { i18n: true });
 
     await openProjectSettings(container, betaCard.id);

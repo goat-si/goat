@@ -29,6 +29,8 @@ export const TUNNEL_LIMITS = Object.freeze({
   /** Largest Noise record payload that fits inside one tunnel FrameData (1 MiB - 5B mux header). */
   maxFramePayload: 1024 * 1024 - WireLimits.FRAME_HEADER,
   ackEvery: 64 * 1024,
+  /** POST /v2/ws-ticket, its body included. */
+  ticketMs: 15_000,
   dialMs: 15_000,
   pingMs: 30_000,
   /** Closes 4408 after this long with no pong or valid inbound tunnel frame (2 * pingMs). */
@@ -262,28 +264,26 @@ export function dialTunnel(options: TunnelDialOptions): Promise<PenTunnelClient>
 
 /**
  * Full browser handshake: `POST /v2/ws-ticket` -> `/v2/tunnel/<nodeId>` WebSocket with
- * `Sec-WebSocket-Protocol: pen-v2, pen-ticket.<opaque>`.
+ * `Sec-WebSocket-Protocol: pen-v2, pen-ticket.<opaque>`. A late ticket rejects without aborting `options.signal`.
  */
-export async function connectTunnelWithTicket(
-  options: ConnectTunnelWithTicketOptions,
-): Promise<PenTunnelClient> {
-  const minted = await requestWsTicket({
-    relay: options.relay,
-    nodeId: options.nodeId,
-    entitlementToken: options.entitlementToken,
-    fetch: options.fetch,
-    signal: options.signal,
+export async function connectTunnelWithTicket(options: ConnectTunnelWithTicketOptions): Promise<PenTunnelClient> {
+  const { clock, signal } = options;
+  if (signal?.aborted) throw new PenError("dial-abandoned", "the tunnel dial was abandoned");
+  const request = new AbortController();
+  const abandon = (): void => request.abort();
+  signal?.addEventListener("abort", abandon, { once: true });
+  let timer: Timer | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = clock.setTimer(TUNNEL_LIMITS.ticketMs, () => {
+      reject(new PenError("dial-timeout", "the relay did not answer the ws-ticket request in time", { closeCode: 4408 }));
+      request.abort();
+    });
   });
-  return dialTunnel({
-    relay: options.relay,
-    nodeId: options.nodeId,
-    ticket: minted.ticket,
-    factory: options.factory,
-    clock: options.clock,
-    control: options.control,
-    signal: options.signal,
-    dialTimeoutMs: options.dialTimeoutMs,
+  const minted = await Promise.race([requestWsTicket({ ...options, signal: request.signal }), late]).finally(() => {
+    timer?.cancel();
+    signal?.removeEventListener("abort", abandon);
   });
+  return dialTunnel({ ...options, ticket: minted.ticket });
 }
 
 class TunnelMux implements PenTunnelClient {

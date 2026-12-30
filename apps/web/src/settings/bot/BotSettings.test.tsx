@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../../test/virtualListLayout.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotProfile } from "@goat2/contracts-rs";
 import { HostProvider } from "../../host/HostProvider.tsx";
@@ -20,7 +20,7 @@ import { loadWebLocale, setWebLocaleForTest } from "../../i18n/index.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
+const { cleanup, mount: mountRoot } = createTestDom();
 const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
 const DEFAULT_MODEL = { instanceId: "codex", model: "gpt-6.1-sol" };
 const card = (id: string, botId: string, title: string, archivedAt: string | null = null) => ({
@@ -64,9 +64,7 @@ async function flush(times = 6) {
 function mount(transport: Transport, props: Partial<Parameters<typeof BotSettingsMain>[0]> = {}) {
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const onSelectBot = vi.fn(), onOpenSettings = vi.fn(), onBotDeleted = vi.fn();
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
+  const { host, root } = mountRoot();
   const rerender = (botId: string | null) => act(() => root.render(
     <HostProvider value={{ client, now: () => new Date(0), desktop: false, build: null }}>
       <ProvidersProvider port={makePort(demoProviderEntries("2026-12-01T10:00:00.000Z"))}>
@@ -75,7 +73,6 @@ function mount(transport: Transport, props: Partial<Parameters<typeof BotSetting
     </HostProvider>,
   ));
   rerender(props.botId ?? null);
-  cleanup = () => { act(() => root.unmount()); host.remove(); };
   return { host, client, onSelectBot, onOpenSettings, onBotDeleted, rerender, away: () => act(() => root.render(null)) };
 }
 
@@ -169,8 +166,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   HTMLElement.prototype.scrollIntoView = origScrollIntoView;
   setWebLocaleForTest(null);
   vi.unstubAllGlobals();
@@ -622,8 +618,7 @@ describe("Settings > Bots main bot model settings", () => {
     expect(cardOf(first.host, "Model").textContent).toContain("Choose a model");
     expect(cardOf(first.host, "Model").textContent).not.toContain("gpt-6.1-sol");
     expect(commands(first.sent, "update_bot")).toHaveLength(0);
-    cleanup?.();
-    cleanup = null;
+    cleanup();
 
     const { host, sent } = await mountFake();
     const model = cardOf(host, "Model");

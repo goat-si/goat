@@ -2,7 +2,7 @@
 //! knows the thread's job.
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{Epoch, ExternalJobId, HostFrame, MeshHello, ThreadCard};
+use goat2_contracts::{Epoch, ExternalJobId, ThreadCard};
 use goat2_host::auth::{ACTIVE_OUTSIDE_CLIENT, ClientTokenMode, CreateClientTokenRequest};
 use goat2_host::mcp::remote_dispatch::PeerRpcResponse;
 use goat2_host::ws::peer::MESH_CAP_REMOTE_DISPATCH;
@@ -42,20 +42,14 @@ impl PeerDialer for OldPeer {
         let (client, server) = tokio::io::duplex(1 << 16);
         let seen = self.0.clone();
         tokio::spawn(async move {
-            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-            let hello = HostFrame::MeshHello {
-                hello: MeshHello {
-                    protocol_version: 1,
-                    min_protocol_version: 1,
-                    capabilities: vec!["cards".into(), MESH_CAP_REMOTE_DISPATCH.into()],
-                    host_version: "0.0.0-old".into(),
-                },
-                machine: serde_json::from_value(json!({"nodeId": "peer-old", "name": "Old Mac"}))
-                    .unwrap(),
-            };
-            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                .await
-                .unwrap();
+            let mut ws = accept_peer(
+                server,
+                "peer-old",
+                "Old Mac",
+                "0.0.0-old",
+                vec!["cards".into(), MESH_CAP_REMOTE_DISPATCH.into()],
+            )
+            .await;
             let Some(Ok(Message::Text(raw))) = ws.next().await else {
                 return;
             };

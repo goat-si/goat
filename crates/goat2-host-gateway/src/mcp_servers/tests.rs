@@ -6,6 +6,28 @@ use goat2_engine_api::ExternalMcpTransport;
 use goat2_host_secrets::ReferenceReader;
 use goat2_host_secrets::approval_values::ApprovalValues;
 
+fn stdio_and_http_drivers() -> [EngineDriver; 6] {
+    [
+        EngineDriver::Codex,
+        EngineDriver::ClaudeAgent,
+        EngineDriver::Opencode,
+        EngineDriver::Muse,
+        EngineDriver::Pi,
+        EngineDriver::Omo,
+    ]
+}
+
+fn stdio_only_drivers() -> [EngineDriver; 4] {
+    [
+        EngineDriver::Grok,
+        EngineDriver::Antigravity,
+        EngineDriver::AcpRegistry {
+            agent_id: "kimi".into(),
+        },
+        EngineDriver::Fx,
+    ]
+}
+
 fn open_stores() -> (tempfile::TempDir, SettingsStore, McpServerStore) {
     let tmp = tempfile::tempdir().unwrap();
     let settings = SettingsStore::open(tmp.path());
@@ -700,14 +722,7 @@ async fn resolve_respects_v1_driver_support_matrix() {
     let approval_values = Arc::new(ApprovalValues::default());
 
     // Drivers with both stdio and HTTP support.
-    for driver in [
-        EngineDriver::Codex,
-        EngineDriver::ClaudeAgent,
-        EngineDriver::Opencode,
-        EngineDriver::Muse,
-        EngineDriver::Pi,
-        EngineDriver::Omo,
-    ] {
+    for driver in stdio_and_http_drivers() {
         let bundle = store
             .resolve_for_session(&driver, &host_settings, None, &approval_values)
             .await;
@@ -725,14 +740,7 @@ async fn resolve_respects_v1_driver_support_matrix() {
     }
 
     // grok, antigravity, acpRegistry, fx -> stdio only
-    for driver in [
-        EngineDriver::Grok,
-        EngineDriver::Antigravity,
-        EngineDriver::AcpRegistry {
-            agent_id: "kimi".into(),
-        },
-        EngineDriver::Fx,
-    ] {
+    for driver in stdio_only_drivers() {
         let bundle = store
             .resolve_for_session(&driver, &host_settings, None, &approval_values)
             .await;
@@ -1355,14 +1363,7 @@ fn supported_transports_matrix_matches_every_driver_and_rejects_unknown() {
     assert_eq!(supported_transports_for_driver(&EngineDriver::Aside), NONE);
     assert_eq!(supported_transports_for_driver_kind("aside"), NONE);
 
-    for driver in [
-        EngineDriver::Codex,
-        EngineDriver::ClaudeAgent,
-        EngineDriver::Opencode,
-        EngineDriver::Muse,
-        EngineDriver::Pi,
-        EngineDriver::Omo,
-    ] {
+    for driver in stdio_and_http_drivers() {
         assert_eq!(
             supported_transports_for_driver(&driver),
             STDIO_AND_HTTP,
@@ -1375,14 +1376,7 @@ fn supported_transports_matrix_matches_every_driver_and_rejects_unknown() {
         );
     }
 
-    for driver in [
-        EngineDriver::Grok,
-        EngineDriver::Antigravity,
-        EngineDriver::AcpRegistry {
-            agent_id: "kimi".into(),
-        },
-        EngineDriver::Fx,
-    ] {
+    for driver in stdio_only_drivers() {
         assert_eq!(
             supported_transports_for_driver(&driver),
             STDIO_ONLY,

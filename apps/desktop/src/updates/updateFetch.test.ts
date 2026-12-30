@@ -30,7 +30,7 @@ class FakeRequest extends EventEmitter {
 
 interface FakeSession extends UpdateSession { readonly partition: string; readonly calls: string[] }
 
-function client(env: UpdateProxyEnv, act: (request: FakeRequest) => void, options: { resolved?: string; readonly pac?: () => Promise<string>; readonly ready?: () => Promise<unknown> } = {}) {
+function client(env: UpdateProxyEnv, act: (request: FakeRequest) => void, options: { resolved?: string; setup?: Promise<void>; readonly pac?: () => Promise<string>; readonly ready?: () => Promise<unknown> } = {}) {
   const requests: FakeRequest[] = [];
   const sessions: FakeSession[] = [];
   const log: string[] = [];
@@ -46,7 +46,7 @@ function client(env: UpdateProxyEnv, act: (request: FakeRequest) => void, option
         partition,
         calls,
         setSpellCheckerEnabled: (enabled) => void calls.push(`spellcheck ${enabled}`),
-        setProxy: async (next) => { config = next; calls.push(`proxy ${next.proxyRules ?? next.mode}`); },
+        setProxy: async (next) => { config = next; calls.push(`proxy ${next.proxyRules ?? next.mode}`); await options.setup; },
         forceReloadProxyConfig: async () => void calls.push("reload"),
         resolveProxy: async () => options.pac !== undefined ? options.pac() : options.resolved ??
           (config.mode === "fixed_servers" ? config.proxyRules!.replace("http://", "PROXY ") : "DIRECT"),
@@ -172,6 +172,26 @@ test("a PAC file that never arrives is a proxy problem, and holds a timed-out re
   const error = await failure;
   assert.ok(error instanceof UpdateProxyError);
   assert.equal(error.code, "ERR_TIMED_OUT");
+});
+
+test("a proxy setup that never settles is given up after 10 s, whoever waits, and the next request sets it up again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const options: { setup?: Promise<void> } = { setup: new Promise(() => undefined) };
+  const { get, sessions } = client({ HTTPS_PROXY: PROXY }, ok, options);
+  const { signal } = new AbortController();
+  const early = new AbortController();
+  const failures: Array<string | undefined> = [];
+  for (const waiting of [early.signal, signal]) void caught(get(URL_, waiting)).then((error) => failures.push(error.code));
+  early.abort(new DOMException("timed out", "TimeoutError"));
+  t.mock.timers.tick(9_999);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([failures, sessions.length], [["ERR_TIMED_OUT"], 1]);
+  t.mock.timers.tick(1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(failures, ["ERR_TIMED_OUT", "ERR_TIMED_OUT"]);
+  delete options.setup;
+  assert.equal(await (await get(URL_, signal)).text(), "hello");
+  assert.equal(sessions.length, 2);
 });
 
 test("a response header beyond Latin-1 reads as Node's fetch reads it", async () => {

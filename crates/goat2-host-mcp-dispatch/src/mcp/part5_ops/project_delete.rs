@@ -1,6 +1,7 @@
 //! `project.delete` MCP operation: the bot-thread guard, idempotency receipts and replay, the
 //! preconditions and the delete itself.
 
+use crate::mcp::refusal;
 use std::sync::Arc;
 
 use goat2_contracts::{
@@ -158,12 +159,7 @@ pub(super) async fn lookup_projects_delete_receipt(
             )
         }
         Ok(None) => None,
-        Err(err) => Some(SurfaceResult::err(
-            ErrorCode::Internal,
-            "internal",
-            err.to_string(),
-            false,
-        )),
+        Err(err) => Some(refusal::internal("internal", err.to_string())),
     }
 }
 
@@ -235,11 +231,9 @@ pub(super) async fn lookup_project_delete_replay(
         match lookup {
             Ok(Ok(DeleteKeyLookup::Replay(res))) => return Some(*res),
             Ok(Ok(DeleteKeyLookup::Mismatch)) => {
-                return Some(SurfaceResult::err(
-                    ErrorCode::Conflict,
+                return Some(refusal::conflict(
                     "idempotency_mismatch",
                     "Key already used with different arguments",
-                    false,
                 ));
             }
             Ok(Ok(DeleteKeyLookup::InProgress)) => {
@@ -411,11 +405,9 @@ pub(super) async fn handle_project_delete(
     let projects = match host.forge_state().projects() {
         Ok(p) => p.clone(),
         Err(reason) => {
-            return SurfaceResult::err(
-                ErrorCode::Unavailable,
+            return refusal::unavailable(
                 "projects_unavailable",
                 format!("Projects service unavailable: {reason}"),
-                false,
             );
         }
     };
@@ -504,11 +496,9 @@ pub(super) async fn handle_project_delete(
             Ok(Ok(super::super::keys::Found::Reserved)) => {}
             Ok(Ok(super::super::keys::Found::Replay(res))) => return *res,
             Ok(Ok(super::super::keys::Found::Mismatch)) => {
-                return SurfaceResult::err(
-                    ErrorCode::Conflict,
+                return refusal::conflict(
                     "idempotency_mismatch",
                     "Key already used with different arguments",
-                    false,
                 );
             }
             Ok(Ok(super::super::keys::Found::Unknown)) => {
@@ -557,7 +547,7 @@ pub(super) async fn handle_project_delete(
             }
             .into()
         }
-        Err(err) => SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false),
+        Err(err) => refusal::internal("internal", err.to_string()),
     };
 
     if let Some(store) = durable_store {

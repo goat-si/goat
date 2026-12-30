@@ -29,6 +29,28 @@ struct FakeCaps {
     background_observe: bool,
 }
 
+impl FakeCaps {
+    const ALL: Self = Self {
+        fg_binding: true,
+        dispatch_security_guard: true,
+        atomic_swipe: true,
+        atomic_swipe_secure_screening: true,
+        background_observe: true,
+    };
+}
+
+fn place_swipe(duration_ms: u64) -> SwipeRequest {
+    SwipeRequest {
+        start_x: 200.0,
+        start_y: 700.0,
+        end_x: 200.0,
+        end_y: 250.0,
+        duration_ms,
+        motion: SwipeMotion::Place,
+        edge: DigitizerEdge::None,
+    }
+}
+
 struct FakeSidecarState {
     caps: Mutex<FakeCaps>,
     /// When `false`, simulates an older daemon that ignores `background: true` and advances
@@ -664,16 +686,7 @@ fn spawn_fake_sidecar(caps: FakeCaps, honor_background_flag: bool) -> FakeSideca
 
 #[tokio::test]
 async fn place_swipe_routes_atomically_when_sidecar_advertises_atomic_swipe_and_fg_binding() {
-    let srv = spawn_fake_sidecar(
-        FakeCaps {
-            fg_binding: true,
-            dispatch_security_guard: true,
-            atomic_swipe: true,
-            atomic_swipe_secure_screening: true,
-            background_observe: true,
-        },
-        true,
-    );
+    let srv = spawn_fake_sidecar(FakeCaps::ALL, true);
     let adapter = Goat2PhoneAdapter::with_sidecar_socket(&srv.sock);
     let target = CommandTarget::with_epoch(DEVICE, 7);
 
@@ -732,11 +745,8 @@ async fn fg_binding_skips_per_move_observes_while_legacy_revalidates_every_move(
     //    relies on daemon atomic per-TouchMove checks with zero per-TouchMove client observe calls.
     let srv_fg = spawn_fake_sidecar(
         FakeCaps {
-            fg_binding: true,
-            dispatch_security_guard: true,
             atomic_swipe: false,
-            atomic_swipe_secure_screening: true,
-            background_observe: true,
+            ..FakeCaps::ALL
         },
         true,
     );
@@ -748,18 +758,7 @@ async fn fg_binding_skips_per_move_observes_while_legacy_revalidates_every_move(
         CommandVerdict::Confirmed
     );
     let receipt = adapter_fg
-        .swipe_with_options(
-            target.clone(),
-            SwipeRequest {
-                start_x: 200.0,
-                start_y: 700.0,
-                end_x: 200.0,
-                end_y: 250.0,
-                duration_ms: 400,
-                motion: SwipeMotion::Place,
-                edge: DigitizerEdge::None,
-            },
-        )
+        .swipe_with_options(target.clone(), place_swipe(400))
         .await;
     assert_eq!(receipt.verdict, CommandVerdict::Confirmed);
     let obs_calls = srv_fg.state.observe_calls.lock().unwrap().clone();
@@ -799,18 +798,7 @@ async fn fg_binding_skips_per_move_observes_while_legacy_revalidates_every_move(
         CommandVerdict::Confirmed
     );
     let locked_mid = adapter_fg_only
-        .swipe_with_options(
-            target.clone(),
-            SwipeRequest {
-                start_x: 200.0,
-                start_y: 700.0,
-                end_x: 200.0,
-                end_y: 250.0,
-                duration_ms: 120,
-                motion: SwipeMotion::Place,
-                edge: DigitizerEdge::None,
-            },
-        )
+        .swipe_with_options(target.clone(), place_swipe(120))
         .await;
     assert_eq!(locked_mid.verdict, CommandVerdict::Unverifiable);
     assert!(adapter_fg_only.is_tainted(DEVICE).await.unwrap());
@@ -849,11 +837,8 @@ async fn fg_binding_skips_per_move_observes_while_legacy_revalidates_every_move(
     let flipped = Arc::new(AtomicBool::new(false));
     let srv_dyn = spawn_fake_sidecar(
         FakeCaps {
-            fg_binding: true,
-            dispatch_security_guard: true,
             atomic_swipe: false,
-            atomic_swipe_secure_screening: true,
-            background_observe: true,
+            ..FakeCaps::ALL
         },
         true,
     );
@@ -867,18 +852,7 @@ async fn fg_binding_skips_per_move_observes_while_legacy_revalidates_every_move(
         CommandVerdict::Confirmed
     );
     let dyn_aborted = adapter_dyn
-        .swipe_with_options(
-            target.clone(),
-            SwipeRequest {
-                start_x: 200.0,
-                start_y: 700.0,
-                end_x: 200.0,
-                end_y: 250.0,
-                duration_ms: 120,
-                motion: SwipeMotion::Place,
-                edge: DigitizerEdge::None,
-            },
-        )
+        .swipe_with_options(target.clone(), place_swipe(120))
         .await;
     assert_eq!(dyn_aborted.verdict, CommandVerdict::Unverifiable);
     assert!(adapter_dyn.is_tainted(DEVICE).await.unwrap());
@@ -906,18 +880,7 @@ async fn fg_binding_skips_per_move_observes_while_legacy_revalidates_every_move(
         CommandVerdict::Confirmed
     );
     let aborted = adapter_legacy
-        .swipe_with_options(
-            target,
-            SwipeRequest {
-                start_x: 200.0,
-                start_y: 700.0,
-                end_x: 200.0,
-                end_y: 250.0,
-                duration_ms: 120,
-                motion: SwipeMotion::Place,
-                edge: DigitizerEdge::None,
-            },
-        )
+        .swipe_with_options(target, place_swipe(120))
         .await;
     assert_eq!(aborted.verdict, CommandVerdict::Unverifiable);
     assert!(adapter_legacy.is_tainted(DEVICE).await.unwrap());

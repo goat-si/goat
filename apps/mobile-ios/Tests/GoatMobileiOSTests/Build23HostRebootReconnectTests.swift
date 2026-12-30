@@ -28,17 +28,17 @@ final class Build23HostRebootReconnectTests: XCTestCase {
     }
 
     private func makeClient(
-        bridge: FakeNativeClientBridge, host: HostSwitch, backoff: TimeInterval = 60
+        bridge: FakeNativeClientBridge, host: HostSwitch, backoff: TimeInterval = 60, others: [String] = []
     ) -> LiveGoatCoreClient {
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        store.savePairedMachines([
+        store.savePairedMachines(([Self.hub] + others).map {
             PersistedPairedMachineRecord(
-                environmentID: Self.hub, nodeID: Self.hubNode, displayName: "Hub",
+                environmentID: $0, nodeID: $0 == Self.hub ? Self.hubNode : "node-\($0)", displayName: "Hub",
                 remoteNoisePubB64: Data(repeating: 0x23, count: 32).base64EncodedString(),
                 relays: ["https://relay.example.test"], direct: ["100.64.0.23:8787"],
                 hostAddress: "100.64.0.23:8787", routeKindRaw: ConnectionRouteKind.penRelay.rawValue
-            ),
-        ])
+            )
+        })
         bridge.openSocketHandler = { envID, request, _ in host.reply(environmentID: envID, request: request) }
         return LiveGoatCoreClient(
             bridge: bridge, identity: .preview, machineStore: store,
@@ -46,10 +46,10 @@ final class Build23HostRebootReconnectTests: XCTestCase {
         )
     }
 
-    private func drop(_ bridge: FakeNativeClientBridge, socketID: String, code: UInt16, refusal: String? = nil) {
+    private func drop(_ bridge: FakeNativeClientBridge, _ environmentID: String = hub, socketID: String, code: UInt16, refusal: String? = nil) {
         let detail = "closeCode=\(code)" + (refusal.map { " refusalReason=\($0)" } ?? "")
         bridge.triggerWake(with: NativeChangeBatch(
-            changes: [.socketStateChanged(environmentID: Self.hub, socketID: socketID, state: "disconnected", detail: detail)],
+            changes: [.socketStateChanged(environmentID: environmentID, socketID: socketID, state: "disconnected", detail: detail)],
             hasMore: false
         ))
     }
@@ -285,6 +285,103 @@ final class Build23HostRebootReconnectTests: XCTestCase {
         await settle(client)
         await client.forceReconnectAndRefresh()
         XCTAssertEqual(cleared.withValue { $0 }, [0, 1], "Cleared before each of the two dials")
+    }
+
+    // MARK: - 4430, the relay's data cap
+
+    func testNoRetryDialsWithinAMinuteOfTheDataCap() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host, backoff: 0.01)
+        client.setConnectionRecoveryIntervalsForTesting(settleDeadline: 0.05)
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        drop(bridge, socketID: try XCTUnwrap(socketID(client)), code: 4430)
+        await settle(client)
+        await client.forceReconnectAndRefresh()
+        client.handleNetworkPathSatisfied(isExpensive: false)
+        client.handleSceneDidEnterBackground()
+        client.handleSceneDidBecomeActive()
+        _ = try await client.reconnectMachine(id: Self.hub)
+        client.runForegroundReconnectWatchdogTickForTesting()
+        client.explicitDialPairedMachineIfNeeded(environmentID: Self.hub)
+        await settle(client)
+        XCTAssertEqual(bridge.openedSockets.count, 1)
+        XCTAssertEqual(client.lock.withLock { client.reconnectWorkItemByEnv.count }, 1, "One wake")
+        XCTAssertEqual(client.lock.withLock { client.connectionStatusByEnv[Self.hub] }, .offline)
+        client.handleSceneDidEnterBackground()
+    }
+
+    func testTheDataCapEndsWithOneDialAlsoForAMachineThatIsNotTheHome() async throws {
+        let other = "env-other-23"
+        for (environmentID, asksAgain, leaves) in [(Self.hub, false, false), (other, false, false), (other, true, true)] {
+            let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering), name = "\(environmentID) leaves \(leaves)", floor = leaves ? 2 : 0.6
+            let client = makeClient(bridge: bridge, host: host, others: [other])
+            client.connectionRecovery.updateIntervals { $0.dataCapFloor = floor }
+            _ = try await client.loadWorkspaceSnapshot()
+            await settle(client)
+            client.explicitDialPairedMachineIfNeeded(environmentID: environmentID)
+            await settle(client)
+            if !asksAgain { client.focusThreadSurface(threadID: HostScopedThreadID.format(environmentID: environmentID, threadID: Self.thread), machineID: environmentID) }
+            let closed = ContinuousClock.now
+            drop(bridge, environmentID, socketID: try XCTUnwrap(client.lock.withLock { client.socketIDByEnv[environmentID] }), code: 4430)
+            await settle(client)
+            if asksAgain { client.explicitDialPairedMachineIfNeeded(environmentID: environmentID) }
+            if leaves {
+                client.handleSceneDidEnterBackground()
+                await waitUntil("The wait ends while the app is away") { client.connectionRecovery.dataCapRemaining(environmentID: environmentID) == nil }
+                client.handleSceneDidBecomeActive()
+            }
+            await waitUntil("\(name): it is dialed") { client.lock.withLock { client.socketIDByEnv[environmentID] != nil } }
+            XCTAssertGreaterThanOrEqual((ContinuousClock.now - closed) / .seconds(1), floor, name)
+            await settle(client)
+            XCTAssertEqual(bridge.openedSockets.filter { $0.nodeID == (environmentID == other ? "node-\(other)" : Self.hubNode) }.count, 2, name)
+            client.handleSceneDidEnterBackground()
+        }
+    }
+
+    func testTheEndOfTheDataCapLeavesTheSlotToTheMachineInUse() async throws {
+        let capped = "env-capped-23", other = "env-other-23"
+        for (isFocused, isOtherOpen) in [(false, false), (true, true)] {
+            let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+            let client = makeClient(bridge: bridge, host: host, others: [capped, other])
+            client.connectionRecovery.updateIntervals { $0.dataCapFloor = 0.3 }
+            func socket(_ id: String) -> String? { client.lock.withLock { client.socketIDByEnv[id] } }
+            _ = try await client.loadWorkspaceSnapshot()
+            client.explicitDialPairedMachineIfNeeded(environmentID: capped)
+            await settle(client)
+            if isFocused { client.socketGovernor.focusMachine(capped) }
+            drop(bridge, capped, socketID: try XCTUnwrap(socket(capped)), code: 4430)
+            await settle(client)
+            if isOtherOpen { client.explicitDialPairedMachineIfNeeded(environmentID: other) }
+            await settle(client)
+            let kept = socket(other)
+            XCTAssertEqual(kept != nil, isOtherOpen)
+            await waitUntil("The timer fires") { !client.hasPendingReconnectTimerForTesting }
+            await settle(client)
+            XCTAssertEqual(socket(other), kept)
+            XCTAssertNil(socket(capped), "Nobody looks at it")
+            client.handleSceneDidEnterBackground()
+        }
+    }
+
+    func testTheDataCapOfAnOldSocketOrAnotherMachineHoldsNothing() async throws {
+        let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        let client = makeClient(bridge: bridge, host: host, others: ["env-other-23"])
+        client.connectionRecovery.updateIntervals { $0.settleDeadline = 0.05 }
+        _ = try await client.loadWorkspaceSnapshot()
+        await settle(client)
+        let old = try XCTUnwrap(socketID(client))
+        drop(bridge, "env-other-23", socketID: "gone", code: 4430)
+        for (count, code) in [(2, 1006), (3, 1006)] as [(Int, UInt16)] {
+            drop(bridge, socketID: try XCTUnwrap(socketID(client)), code: code)
+            await settle(client)
+            drop(bridge, socketID: old, code: 4430)
+            await settle(client)
+            await client.forceReconnectAndRefresh()
+            await settle(client)
+            XCTAssertEqual(bridge.openedSockets.count, count)
+        }
+        client.handleSceneDidEnterBackground()
     }
 
     // MARK: - Relayed machine restart

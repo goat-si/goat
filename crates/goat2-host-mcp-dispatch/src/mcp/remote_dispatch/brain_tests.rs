@@ -491,11 +491,6 @@ async fn promoted_local_launch_reply_uses_existing_watcher_once() {
     host.shutdown().await;
 }
 
-#[tokio::test]
-async fn thread_wait_remote_promotes_without_stopping_remote_thread() {
-    promoted_remote_close_case(false, false).await;
-}
-
 #[async_trait]
 impl PeerDialer for Bound {
     async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {

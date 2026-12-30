@@ -71,7 +71,7 @@ public final class LiveVoiceByokViewModel {
     public func selectedVoiceID(for entry: LiveVoiceProviderStatus) -> String {
         let catalog = voices(for: entry)
         if let saved = settings.voices[entry.provider.rawValue],
-           catalog.contains(where: { $0.id == saved }) {
+           entry.provider == .elevenlabs || catalog.contains(where: { $0.id == saved }) {
             return saved
         }
         return entry.defaultVoice
@@ -119,9 +119,9 @@ public final class LiveVoiceByokViewModel {
 
     public func selectVoice(provider: LiveVoiceByokProvider, voiceID: String) async {
         let trimmed = voiceID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard canChangeSettings, LiveVoiceV2Wire.isSafeVoiceIdentifier(trimmed) else { return }
+        guard canChangeSettings, trimmed.isEmpty || LiveVoiceV2Wire.isSafeVoiceIdentifier(trimmed) else { return }
         var next = settings
-        next.voices[provider.rawValue] = trimmed
+        next.voices[provider.rawValue] = trimmed.isEmpty ? nil : trimmed
         await persistSettings(next)
     }
 
@@ -138,14 +138,15 @@ public final class LiveVoiceByokViewModel {
         isBusy = true
         defer { isBusy = false }
 
+        rowErrorsByProvider[provider] = nil
+        extraVoicesByProvider[provider] = nil
         do {
             let options = try await client.fetchLiveVoiceByokProviderVoices(
                 environmentID: environmentID,
                 provider: provider
             )
-            if !options.isEmpty {
-                extraVoicesByProvider[provider] = options
-            }
+            extraVoicesByProvider[provider] = options
+            if options.isEmpty { rowErrorsByProvider[provider] = GoatL10n.sourceText("Could not load voices.") }
         } catch {
             rowErrorsByProvider[provider] = error.localizedDescription
         }
@@ -200,6 +201,7 @@ public final class LiveVoiceByokViewModel {
                 apiKey: trimmed
             )
             applySnapshot(snapshot)
+            extraVoicesByProvider[provider] = nil
             editingProviders.remove(provider)
             return true
         } catch {

@@ -6,16 +6,12 @@
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use goat2_contracts::{
-    HostSettings, LiveAccessMode, MachineRef, RemoteAppCommand, RemoteAppOutcome, TurnItem,
-};
-use goat2_host::api::{
-    BotProfile, CardUpdate, Command, CommandReply, StreamingItem, ThreadLive, WsHost,
-};
+use goat2_contracts::{LiveAccessMode, RemoteAppCommand, RemoteAppOutcome};
+use goat2_host::api::{Command, CommandReply, WsHost};
 use goat2_host::core::Host;
 use goat2_host::mcp::remote_dispatch::{PeerRpcRequest, PeerRpcResponse};
 use goat2_host::providers::ProviderList;
@@ -24,12 +20,11 @@ use goat2_host::screen::app_port::{
     AppBinding, AppCallCtx, AppEngine, AppLimits, AppMethod, Effect,
 };
 use goat2_host::screen::remote_app::{RemoteAppSendError, RemoteAppTransport};
-use goat2_host::store::ThreadStore;
 use goat2_host::ws::WsOptions;
 use goat2_host::ws::peer::{Peer, PeerAccess, PeerRole, peer_router, serve_peers};
 use goat2_host::ws::remote_app::PenRemoteAppTransport;
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 
 mod remote_settings_support;
 use remote_settings_support::{LoopbackDialer, TestHost, open_test_host_configured};
@@ -41,64 +36,12 @@ struct OwnerHost {
 
 #[async_trait]
 impl WsHost for OwnerHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_attention(&self.host)
-    }
-
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_host_status(&self.host)
-    }
-
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        WsHost::watch_project_clones(&self.host)
-    }
-
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        WsHost::watch_projects(&self.host)
-    }
-
-    fn ui_token(&self) -> String {
-        self.host.ui_token()
-    }
-    fn store(&self) -> Arc<dyn ThreadStore> {
-        self.host.store().clone()
-    }
-    fn bots(&self) -> Vec<BotProfile> {
-        self.host.bots()
-    }
-    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
-        self.host.watch_cards()
-    }
-    fn watch_thread(
-        &self,
-        id: &goat2_contracts::ThreadId,
-    ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
-        self.host.watch_thread(id)
-    }
-    fn live_streams(&self, id: &goat2_contracts::ThreadId, streams: &[u64]) -> HashSet<u64> {
-        WsHost::live_streams(&self.host, id, streams)
-    }
-    fn running_items(&self, id: &goat2_contracts::ThreadId) -> Vec<Arc<TurnItem>> {
-        self.host.running_items(id)
-    }
-    fn item_is_running(&self, id: &goat2_contracts::ThreadId, item: &Arc<TurnItem>) -> bool {
-        self.host.item_is_running(id, item)
-    }
+    remote_settings_support::remote_pair::host_views!();
     async fn command(&self, command: Command) -> CommandReply {
         self.host.command(command).await
     }
-    fn this_machine(&self) -> Option<MachineRef> {
-        self.host.this_machine()
-    }
     fn peer_device_id(&self, node: &str) -> Option<String> {
         (node == "node-a").then(|| "device-a".to_owned())
-    }
-    fn watch_settings(&self) -> watch::Receiver<HostSettings> {
-        WsHost::watch_settings(&self.host)
     }
     fn watch_providers(&self) -> watch::Receiver<ProviderList> {
         WsHost::watch_providers(&self.host)

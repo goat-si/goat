@@ -322,8 +322,3 @@ export function useComposerSkillCatalogFeed(
 export function __resetComposerSkillCatalogFeedForTests(): void {
   stores.clear();
 }
-
-/** The catalog kept for a folder or scope, if any. */
-export function composerSkillCatalogFeedForTest(client: HostClient, cwd: string | null, scope?: string): ComposerSkillCatalogStore | undefined {
-  return stores.peek(client, storeKey(cwd, scope));
-}

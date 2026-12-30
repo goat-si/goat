@@ -6,6 +6,7 @@ export {
   deliveryOf,
   firstNewSeq,
   groupEvents,
+  resolveMemberCard,
   splitSeqRefs,
   type AttentionItem,
   type BoardView,

@@ -35,8 +35,7 @@ pub use goat2_host_ports::bot::reply_sink::{
 };
 
 use super::super::receipt_lang::ReceiptLang;
-use super::Guards;
-use crate::bot::HostBots as _;
+use super::{Guards, guards};
 use crate::core::Host;
 use crate::core::actor::{Msg, NewInput};
 
@@ -69,13 +68,6 @@ pub(super) enum Reply {
     None,
     /// A result is being written again after a failed write ([late_reply] settles it).
     Pending,
-}
-
-fn guards(host: &Host) -> std::sync::MutexGuard<'_, Guards> {
-    host.bot_services()
-        .guards
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub(super) trait Book: Default {

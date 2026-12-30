@@ -2,6 +2,9 @@
 
 #[path = "support/send_input.rs"]
 mod send_input;
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 use send_input::send_input;
 
 use goat2_host_testkit as _;
@@ -9,8 +12,8 @@ use goat2_host_testkit as _;
 use std::sync::Arc;
 
 use goat2_contracts::{
-    ClientFrame, EngineItemLocator, InputMode, ItemCompleted, LogEvent, ModelSelection, ThreadId,
-    ThreadKind, TurnItem, TurnItemBody, TurnItemStatus,
+    ClientFrame, EngineItemLocator, InputMode, ItemCompleted, LogEvent, ThreadId, TurnItem,
+    TurnItemBody, TurnItemStatus,
 };
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
@@ -57,31 +60,12 @@ impl Fixture {
         .unwrap();
         host.start(&[]).await.unwrap();
         let thread = host
-            .command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                context_records: None,
-                interaction_mode: None,
-                attachments: None,
-                machine: None,
-                req_id: "start".into(),
-                client_request_id: "start".into(),
-                kind: ThreadKind::User,
-                title: Some("detail test".into()),
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                model_selection: Some(ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "test-model".into(),
-                    options: None,
+            .command(start_thread::start_thread(
+                "start",
+                serde_json::json!({
+                    "title": "detail test"
                 }),
-                runtime_mode: None,
-                cwd: Some("/tmp".into()),
-                text: None,
-                mode: None,
-                workspace_strategy: None,
-                project_id: None,
-            })
+            ))
             .await
             .unwrap()
             .thread_id

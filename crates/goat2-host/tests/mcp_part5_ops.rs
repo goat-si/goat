@@ -2,6 +2,9 @@
 //! `worktree.status`, `worktree.handoff`, `worktree.restore`, `project.clone`, `project.delete`,
 //! `thread.diff`, `thread.delete`, and `queue.promote_to_steer`.
 
+#[path = "support/send_input.rs"]
+mod send_input;
+
 use goat2_host_mcp_dispatch::HostMcp as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -158,20 +161,13 @@ fn followup(
     client_request_id: &str,
     text: &str,
 ) -> ClientFrame {
-    ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: req_id.into(),
-        client_request_id: client_request_id.into(),
-        thread_id: thread_id.clone(),
-        text: text.into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    }
+    send_input::send_input(
+        thread_id,
+        req_id,
+        client_request_id,
+        text,
+        InputMode::Followup,
+    )
 }
 
 async fn try_resolve_approval_request(

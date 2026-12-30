@@ -2,15 +2,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { act, createElement, Profiler } from "react";
-import { createRoot } from "react-dom/client";
+import { cardsById as localCards, installSidebarDom, offlineSidebarClient, sidebarListProps, sidebarRoot, sidebarTree } from "./__tests__/sidebarFixtures.tsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "../host/client.ts";
-import { HostProvider } from "../host/HostProvider.tsx";
-import { memoryStorage } from "../host/outbox.ts";
-import { OfflineTransport } from "../host/transport.ts";
 import { knowLocalNode } from "../test/localFleet.ts";
 import * as SidebarLogic from "../components/Sidebar.logic.ts";
-import { V1I18n } from "../i18n.tsx";
 import { clearThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
 import { ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
 import { type Goat2SidebarCard } from "./cardShell.ts";
@@ -41,94 +36,27 @@ function launchOf(parent: Goat2SidebarCard, environmentId: string | null = null)
   return { kind: "launch", threadId: parent.id, environmentId, threadTitle: parent.title, via: "thread_launch" };
 }
 
-function localCards(...cards: Goat2SidebarCard[]): Record<string, Goat2SidebarCard> {
-  return Object.fromEntries(cards.map((card) => [card.id, card]));
-}
-
 let cleanup: (() => void) | null = null;
-
-function installJsdomMocks() {
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: () => ({
-      matches: false,
-      media: "",
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }),
-  });
-  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  };
-  Element.prototype.getAnimations = () => [];
-  Element.prototype.scrollIntoView = () => {};
-}
 
 function mountSidebar(
   initialProps: Partial<ThreadSidebarListProps> & { readonly cards: Record<string, Goat2SidebarCard> },
   onProfile?: (id: string, phase: "mount" | "update" | "nested-update", actualDuration: number) => void,
 ) {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  const noop = () => {};
-  const hostClient = new HostClient(new OfflineTransport(), {
-    outbox: memoryStorage(),
-    cache: null,
-    demo: null,
-  });
+  const { container, render, unmount } = sidebarRoot();
+  const hostClient = offlineSidebarClient();
   // "origin-mac" is this machine: a remote launched child below names it as its launcher's machine.
   knowLocalNode(hostClient, "origin-mac");
-  let currentProps: ThreadSidebarListProps = {
-    activeThreadId: null,
-    foldOpen: true,
-    onFoldOpenChange: noop,
-    snoozedOpen: false,
-    onSnoozedOpenChange: noop,
-    onOpenThread: noop,
-    onPin: noop,
-    onUnpin: noop,
-    onReorderPinned: async () => true,
-    onRename: noop,
-    onSettle: noop,
-    onUnsettle: noop,
-    onSnooze: noop,
-    onUnsnooze: noop,
-    onSetAutoSettle: noop,
-    onArchive: noop,
-    onRegenerateTitle: noop,
-    onDelete: noop,
-    onError: noop,
-    onMarkThreadsRead: async () => new Set<string>(),
-    providers: null,
-    ...initialProps,
-  };
-
+  let currentProps = sidebarListProps(initialProps);
   const draw = (props: ThreadSidebarListProps) => {
     const listEl = createElement(ThreadSidebarList, props);
     const wrapped = onProfile
       ? createElement(Profiler, { id: "sidebar", onRender: (id, phase, actual) => onProfile(id, phase, actual) }, listEl)
       : listEl;
-    const provider = createElement(HostProvider, {
-      value: { client: hostClient, now: () => new Date(), desktop: false, build: null },
-      children: wrapped,
-    });
-    act(() => root.render(createElement(V1I18n, null, provider)));
+    render(sidebarTree(hostClient, wrapped, () => new Date()));
   };
 
   draw(currentProps);
-  cleanup = () => {
-    act(() => root.unmount());
-    hostClient.close();
-    container.remove();
-  };
+  cleanup = () => unmount(() => hostClient.close());
 
   return {
     container,
@@ -147,7 +75,7 @@ function rowIdsInOrder(container: HTMLElement, selector = "[data-sidebar-row]"):
 
 describe("Sidebar Priority sorting, child group status order/dots, worktree indicators, and perf", () => {
   beforeEach(() => {
-    installJsdomMocks();
+    installSidebarDom("replace");
     window.localStorage.clear();
     clearThreadSidebarSearch();
     setSidebarRowLayout("two-line");

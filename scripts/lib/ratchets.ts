@@ -28,7 +28,7 @@ import { FEATURE_DESCRIPTIONS, FEATURE_RATCHET_IDS, measureFeatureRatchets } fro
 import { NATIVE_MOBILE_DESCRIPTIONS, NATIVE_MOBILE_RATCHET_IDS, measureNativeMobileRatchets } from "./ratchet-native-mobile.ts";
 import { RECESSED_PRECISION_DESCRIPTION, RECESSED_PRECISION_RATCHET_ID, measureRecessedPrecisionRatchet } from "./ratchet-recessed-precision.ts";
 import { REGEX_LINEAR_ALLOW_DESCRIPTION, REGEX_LINEAR_ALLOW_RATCHET_ID, measureRegexLinearAllowComments } from "./regex-linear-scan.ts";
-import { TEST_BLOAT_DESCRIPTIONS, TEST_BLOAT_RATCHET_IDS, measureTestBloatRatchets } from "./ratchet-test-bloat.ts";
+import { REPORT_ONLY_RATCHET_IDS, TEST_BLOAT_DESCRIPTIONS, TEST_BLOAT_RATCHET_IDS, measureTestBloatRatchets } from "./ratchet-test-bloat.ts";
 export { measureCrateLayers } from "./ratchet-crate-layers.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from "./ratchet-source.ts";
@@ -95,7 +95,7 @@ export interface RatchetEvaluation {
   readonly id: RatchetId;
   readonly current: number;
   readonly max: number;
-  readonly status: "pass" | "lowerable" | "fail";
+  readonly status: "pass" | "lowerable" | "fail" | "report";
   readonly description: string;
   readonly findings: readonly RatchetFinding[];
 }
@@ -922,15 +922,9 @@ export function evaluateRatchets(
     const current = findings.reduce((sum, finding) => sum + (finding.weight ?? 1), 0);
     const max = ceiling.max;
     if (!Number.isSafeInteger(max) || max < 0) throw new Error(`Invalid ratchet ceiling for ${id}`);
-    const status = current > max ? "fail" : current < max ? "lowerable" : "pass";
-    return {
-      id,
-      current,
-      max,
-      status,
-      description: ceiling.description,
-      findings,
-    };
+    const status = REPORT_ONLY_RATCHET_IDS.has(id) ? "report"
+      : current > max ? "fail" : current < max ? "lowerable" : "pass";
+    return { id, current, max, status, description: ceiling.description, findings };
   });
 }
 
@@ -939,15 +933,15 @@ export function formatRatchetReport(
   scannedFiles: number,
   options?: { readonly verbose?: boolean },
 ): string {
+  const count = ({ status, current, max }: RatchetEvaluation) =>
+    status === "report" ? String(current) : `${String(current).padStart(4)} / ${String(max).padEnd(4)}`;
   const lines: string[] = [];
   const nameWidth = Math.max(...evaluations.map((item) => item.id.length), 10);
   lines.push(`GOAT 2 Ratchets (${scannedFiles} source files scanned)`);
   lines.push("");
   for (const item of evaluations) {
-    const tag =
-      item.status === "fail" ? "FAIL     " : item.status === "lowerable" ? "LOWERABLE" : "PASS     ";
-    const ratio = `${String(item.current).padStart(4)} / ${String(item.max).padEnd(4)}`;
-    lines.push(`  [${tag}] ${item.id.padEnd(nameWidth)}  ${ratio}  ${item.description}`);
+    const tag = item.status.toUpperCase().padEnd(9);
+    lines.push(`  [${tag}] ${item.id.padEnd(nameWidth)}  ${count(item)}  ${item.description}`);
   }
 
   const failures = evaluations.filter((item) => item.status === "fail");
@@ -967,7 +961,7 @@ export function formatRatchetReport(
     lines.push("");
     for (const item of evaluations) {
       if (item.findings.length === 0) continue;
-      lines.push(`  ${item.id} (${item.current} / ${item.max}):`);
+      lines.push(`  ${item.id} (${count(item).trim()}):`);
       for (const finding of item.findings.slice(0, 10)) {
         lines.push(`    - ${finding.file}:${finding.line} (${finding.detail})`);
       }

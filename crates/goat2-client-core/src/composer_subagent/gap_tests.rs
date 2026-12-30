@@ -1,42 +1,35 @@
 //! Wave 21-R R2 regressions reachable through the Wave 20-R API: thread links, dotted app ids, turn card ids and
 //! titles, and search scores. The tests that keep something as text or out of a list guard what already held.
 
+use super::context_serializer::derived_input;
 use super::tests::base_fold_node;
 use super::*;
 
 fn thread_record(mention_id: &str, thread_id: &str, title: &str) -> ComposerContextRecordInput {
+    let kind = ComposerContextRecordKind::Thread;
     ComposerContextRecordInput {
-        kind: ComposerContextRecordKind::Thread,
-        mention_id: mention_id.to_owned(),
-        primary_id: thread_id.to_owned(),
-        secondary_id: None,
         label: Some(title.to_owned()),
-        secondary_label: None,
-        url: None,
-        browser_instance_id: None,
-        machine_node_id: None,
-        machine_name: None,
-        bot_id: None,
-        bot_name: None,
-        always_attach: false,
+        ..derived_input(kind, thread_id.to_owned(), mention_id.to_owned())
     }
 }
 
-fn send(text: &str, records: &[ComposerContextRecordInput]) -> PreparedComposerMessage {
-    prepare_composer_message_for_send(
-        ComposerSendPath::SendInput,
-        text,
-        records,
-        ComposerSendSerializeOptions::default(),
-    )
-    .unwrap()
+pub(super) fn send_on(
+    path: ComposerSendPath,
+    text: &str,
+    records: &[ComposerContextRecordInput],
+) -> PreparedComposerMessage {
+    prepare_composer_message_for_send(path, text, records, Default::default()).unwrap()
+}
+
+pub(super) fn send(text: &str, records: &[ComposerContextRecordInput]) -> PreparedComposerMessage {
+    send_on(ComposerSendPath::SendInput, text, records)
 }
 
 fn records_of(prepared: &PreparedComposerMessage) -> serde_json::Value {
     serde_json::from_str(&prepared.context_records_json).unwrap()
 }
 
-fn tool_item(tool: &str, input: &str, output: &str) -> TurnThreadItemInput {
+pub(super) fn tool_item(tool: &str, input: &str, output: &str) -> TurnThreadItemInput {
     TurnThreadItemInput {
         run_id: Some("run".to_owned()),
         item_id: "item".to_owned(),
@@ -49,15 +42,13 @@ fn tool_item(tool: &str, input: &str, output: &str) -> TurnThreadItemInput {
     }
 }
 
-fn mention_at_end(text: &str) -> Option<ComposerTriggerMatch> {
+pub(super) fn mention_at_end(text: &str) -> Option<ComposerTriggerMatch> {
     detect_composer_trigger(
         text,
         text.encode_utf16().count() as u32,
         ComposerSurface::Thread,
     )
 }
-
-// ---- Links ----
 
 #[test]
 fn thread_links_become_thread_records() {
@@ -165,15 +156,6 @@ fn dotted_and_encoded_app_links_become_app_records() {
 }
 
 #[test]
-fn an_app_link_may_leave_a_path_unescaped() {
-    let prepared = send("[Editor](goat-context://v1/app//opt/editor.desktop)", &[]);
-    assert_eq!(
-        records_of(&prepared)[0]["appBundleId"],
-        "/opt/editor.desktop"
-    );
-}
-
-#[test]
 fn an_app_link_without_a_readable_id_stays_text() {
     let text = "[Gone](goat-context://v1/app/app_1) [Bad](goat-context://v1/app/%zz)";
     let prepared = send(text, &[]);
@@ -197,8 +179,6 @@ fn a_long_korean_title_is_still_a_link() {
     let prepared = send(&format!("[{title}](goat-thread://v1/thr_a)"), &[]);
     assert_eq!(records_of(&prepared)[0]["title"], title);
 }
-
-// ---- Mentions and triggers ----
 
 #[test]
 fn mention_queries_accept_thread_links() {
@@ -236,10 +216,6 @@ fn long_app_ids_and_thread_links_keep_the_trigger_open() {
     assert_eq!(mention_at_end(&format!("@app:{}", "a".repeat(600))), None);
 }
 
-// ---- Turn cards ----
-
-// ---- Scores ----
-
 #[test]
 fn decomposed_hangul_matches_composed_text() {
     let decomposed = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.txt"; // 한글.txt as macOS names it
@@ -252,8 +228,6 @@ fn decomposed_hangul_matches_composed_text() {
         Some(0.84)
     );
 }
-
-// ---- New API: link options and serializers ----
 
 const MINTED: &str = "thr_0123456789abcdef0123456789abcdef";
 
@@ -425,8 +399,6 @@ fn written_links_read_back_as_the_same_target() {
     assert_eq!(serialize_composer_app_link("x", "a\u{7}b"), None);
 }
 
-// ---- New API: turn card labels ----
-
 fn created(node: Option<&str>, name: Option<&str>) -> TurnThreadItemInput {
     TurnThreadItemInput {
         run_id: Some("run".to_owned()),
@@ -528,8 +500,6 @@ fn unplaced_mentions_keep_the_machine_either_names() {
     );
 }
 
-// ---- New API: launch fold ----
-
 fn launched(id: &str, by: &str, updated_at_ms: i64) -> ThreadFoldNodeInput {
     let mut node = base_fold_node(id, "local", updated_at_ms);
     node.classification.launched_by_kind = Some("launch".to_owned());
@@ -560,8 +530,6 @@ fn threads_on_a_launch_loop_are_unfolded_but_not_escaped() {
     );
 }
 
-// ---- New API: weighted fields and ranking ----
-
 #[test]
 fn latin_marks_fold_to_their_letters() {
     for (query, text) in [
@@ -573,18 +541,265 @@ fn latin_marks_fold_to_their_letters() {
     }
 }
 
-// ---- Bot cross-thread cards ----
+pub(super) fn record(
+    kind: ComposerContextRecordKind,
+    id: &str,
+    label: &str,
+) -> ComposerContextRecordInput {
+    ComposerContextRecordInput {
+        kind,
+        ..thread_record("m1", id, label)
+    }
+}
 
 #[test]
-fn a_thread_mention_picked_as_a_bot_keeps_the_bot() {
-    let text = "Ask [GOAT](goat-context://v1/thread/thread_1)";
-    let mut record = thread_record("thread_1", "thr_bot", "GOAT");
-    record.bot_id = Some("bot_1".to_owned());
-    record.bot_name = Some("GOAT".to_owned());
-    let wire = records_of(&send(text, &[record]));
-    assert_eq!(wire[0]["kind"], "thread");
-    assert_eq!(wire[0]["botId"], "bot_1");
-    assert_eq!(wire[0]["botName"], "GOAT");
-    let plain = records_of(&send(text, &[thread_record("thread_1", "thr_bot", "GOAT")]));
-    assert_eq!(plain[0].get("botId"), None);
+fn every_kind_reads_back_from_json_and_from_its_reference() {
+    use ComposerContextRecordKind::{App, Bot, Tab, Thread, Window};
+    let window = ComposerContextRecordInput {
+        secondary_id: Some("com.a(b)".to_owned()),
+        secondary_label: Some("편집기 [1]".to_owned()),
+        ..record(Window, "w:42", "메모 · 초안")
+    };
+    let remote = ComposerContextRecordInput {
+        machine_node_id: Some("node-1".to_owned()),
+        machine_name: Some("서재 Mac 🚀".to_owned()),
+        bot_id: Some("bot_1".to_owned()),
+        bot_name: Some("셔플".to_owned()),
+        ..record(Thread, "thr_a", "C:\\x [\\_] 🚀")
+    };
+    let tab = ComposerContextRecordInput {
+        url: Some("https://e.x/a (1)?q=한".to_owned()),
+        secondary_id: Some("env".to_owned()),
+        browser_instance_id: Some("b1".to_owned()),
+        ..record(Tab, "t1", "Docs `v2`")
+    };
+    let rows = [
+        (
+            window,
+            "[@편집기 &#91;1&#93; · 메모 · 초안](app:com.a%28b%29:w%3A42)",
+        ),
+        (
+            remote,
+            "[Bot: C:\\\\x &#91;\\\\_&#93; 🚀](thread:node-1:thr_a)",
+        ),
+        (
+            record(App, "/opt/에디터", "에디터"),
+            "[@에디터](app:%2Fopt%2F%EC%97%90%EB%94%94%ED%84%B0)",
+        ),
+        (tab, "[Docs 'v2'](https://e.x/a%20%281%29?q=한)"),
+        (bot_recipient_context_record("bot_1", "셔플"), "@셔플"),
+    ];
+    for (row, reference) in rows {
+        let json = encode_context_records(std::slice::from_ref(&row)).unwrap();
+        assert_eq!(validate_context_records(&json), Ok(1), "{json}");
+        assert_eq!(
+            decode_context_records(&json).unwrap(),
+            std::slice::from_ref(&row)
+        );
+        assert_eq!(format_context_reference(&row).unwrap(), reference);
+        if row.kind != Bot {
+            let by_id = send("[x](goat-context://v1/app/m1)", std::slice::from_ref(&row));
+            assert_eq!(
+                (by_id.text.as_str(), by_id.context_records_json),
+                (reference, json)
+            );
+        }
+        if matches!(row.kind, Tab | Bot) {
+            continue;
+        }
+        let read = context_draft_links(reference).remove(0).record.unwrap();
+        assert_eq!((read.kind, &read.primary_id), (row.kind, &row.primary_id));
+        assert_eq!(
+            (&read.label, &read.secondary_label),
+            (&row.label, &row.secondary_label)
+        );
+        assert_eq!(
+            (&read.secondary_id, &read.machine_node_id),
+            (&row.secondary_id, &row.machine_node_id)
+        );
+        let sent = send(reference, &[]);
+        assert_eq!(
+            (sent.text.as_str(), sent.context_record_count),
+            (reference, 1)
+        );
+        assert_eq!(send(reference, &[row]).text, reference);
+    }
+}
+
+#[test]
+fn record_lists_reject_or_drop_what_the_host_refuses() {
+    let app = |i: usize| format!(r#"{{"kind":"app","mentionId":"m{i}","appBundleId":"a{i}"}}"#);
+    let bot = r#"{"kind":"bot","mentionId":"b","botId":"1"}"#;
+    let list = |rows: &[String]| format!("[{}]", rows.join(","));
+    let many = list(&(0..33).map(app).collect::<Vec<_>>());
+    let too_many = ComposerContextError::TooManyRecords { count: 33, max: 32 };
+    assert_eq!(validate_context_records(&many), Err(too_many));
+    assert_eq!(decode_context_records(&many).unwrap().len(), 32);
+    let bots = list(&[bot.to_owned(), bot.replace("1", "2")]);
+    assert_eq!(
+        validate_context_records(&bots),
+        Err(ComposerContextError::MultipleBotTargets)
+    );
+    assert_eq!(
+        validate_context_records(&list(&[bot.to_owned(), app(0)])),
+        Ok(2)
+    );
+    let shared = list(&[bot.replace("\"b\"", "\"m0\""), app(0)]);
+    assert_eq!(validate_context_records(&shared), Ok(2));
+    for bad in [
+        r#"{"kind":"bot","mentionId":"m","botId":" "}"#,
+        r#"{"kind":"terminal","mentionId":"m"}"#,
+        r#"{"kind":"app","mentionId":"m"}"#,
+        r#"{"kind":"app","mentionId":"m","appBundleId":" "}"#,
+        r#"{"kind":"thread","mentionId":"m","threadId":"t","machine":{"nodeId":"no de","name":"N"}}"#,
+    ] {
+        assert!(
+            validate_context_records(&list(&[bad.to_owned()])).is_err(),
+            "{bad}"
+        );
+        let kept = decode_context_records(&list(&[bad.to_owned(), app(1)])).unwrap();
+        assert_eq!(kept.len(), 1, "{bad}");
+    }
+    for text in ["", "{}", "[1", "null"] {
+        assert!(decode_context_records(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn sent_text_follows_the_rules_both_phones_had() {
+    use ComposerContextRecordKind::{App, Tab};
+    let bad_node = ComposerContextRecordInput {
+        machine_node_id: Some("no\nde".to_owned()),
+        ..thread_record("t", "thr_a", "T")
+    };
+    let safari = record(App, "com.apple.Safari", "Safari");
+    let kept = |text: &'static str| (text, None, text, 0);
+    let rows = [
+        (
+            "[E](goat-context://v1/app//opt/e.app)",
+            None,
+            "[@E](app:%2Fopt%2Fe.app)",
+            1,
+        ),
+        (
+            "[`fix` it](goat-thread://v1/thr_a)",
+            None,
+            "[Thread: 'fix' it](thread:thr_a)",
+            1,
+        ),
+        (
+            "[Bot: Ops](thread:thr_a)",
+            None,
+            "[Bot: Ops](thread:thr_a)",
+            1,
+        ),
+        (
+            "[x](goat-thread://v1/thr_a)",
+            Some(bad_node),
+            "[x](goat-thread://v1/thr_a)",
+            0,
+        ),
+        (
+            "[@Safari](goat-context://v1/app/com.apple.Safari)",
+            None,
+            "[@Safari](app:com.apple.Safari)",
+            1,
+        ),
+        ("[Docs](goat-context://v1/tab/m1)", None, "Docs", 0),
+        (
+            "[Docs](goat-context://v1/tab/m1)",
+            Some(record(Tab, "t1", " ")),
+            "Docs",
+            1,
+        ),
+        (
+            "[L](goat-context://v1/window/m1)",
+            Some(record(App, &"가".repeat(3000), "L")),
+            "[L](goat-context://v1/window/m1)",
+            0,
+        ),
+        kept("[a](thread:thr_a) [b](app:com.b)"),
+        kept("[@L](app:https://e.x) [@M](app:a:)"),
+        kept("[Thread: x](thread:a%2Fb) [Thread: y](thread:n%20o:c)"),
+        kept("`[@S](app:s)` [@x ` y](app:s) `"),
+    ];
+    for (text, known, expected, count) in rows {
+        let sent = send(text, known.as_slice());
+        assert_eq!(
+            (sent.text.as_str(), sent.context_record_count),
+            (expected, count)
+        );
+    }
+
+    let mut other = safari.clone();
+    other.mention_id = "m2".to_owned();
+    let twice = "[a](goat-context://v1/app/m1) [b](goat-context://v1/app/m2)";
+    assert_eq!(send(twice, &[safari, other]).context_record_count, 1);
+
+    let gone =
+        "[A](goat-context://v1/app/app_1) [B](goat-context://v1/x/%zz) [C](goat-context://v2)";
+    assert_eq!(
+        send_on(ComposerSendPath::StartThread, gone, &[]).text,
+        "A B C"
+    );
+    assert_eq!(send(gone, &[]).text, gone);
+
+    // The recipient of a bot message stays when the limit drops other records.
+    let mut full: Vec<_> = (0..40)
+        .map(|i| record(App, &format!("a{i}"), "A"))
+        .collect();
+    full.push(bot_recipient_context_record("bot_1", "Ops"));
+    full.iter_mut().for_each(|r| r.always_attach = true);
+    let sent = send_on(ComposerSendPath::GoatBotSend, "hi", &full);
+    assert_eq!(
+        (sent.context_record_count, sent.bot_target_id.as_deref()),
+        (32, Some("bot_1"))
+    );
+    assert!(sent.context_records_json.contains(r#""kind":"bot""#));
+    assert_eq!(sent.stripped_record_count, 9);
+
+    let once = send("[go](capability:browser) 한글", &[]).text;
+    assert_eq!(send(&once, &[]).text, once);
+    let block = "<goat_context version=\"1\">\n<context kind=\"bot\" id=\"b\">\nx\n</context>\n</goat_context>";
+    let joined = send(&format!("[@Phone](capability:phone)\n\n{block}"), &[]).text;
+    assert_eq!(joined.matches("<goat_context").count(), 1);
+    assert!(joined.contains("id=\"b\"") && joined.contains("id=\"capability_phone\""));
+}
+
+#[test]
+fn draft_helpers_count_utf16_and_leave_quoted_text_alone() {
+    let text = "🚀 `코드` [@Phone](capability:phone) [창](goat-context://v1/thread/thread_1)";
+    assert_eq!(closed_code_ranges_utf16(text), [(3, 7)]);
+    let links = context_draft_links(text);
+    assert_eq!(
+        (links[0].range_start_utf16, links[0].range_end_utf16),
+        (8, 34)
+    );
+    assert_eq!(links[0].capability, Some(ComposerCapabilityKind::Phone));
+    assert_eq!(links[1].record.as_ref().unwrap().mention_id, "thread_1");
+    assert_eq!(context_plain_text(text), "🚀 `코드` @Phone 창");
+
+    let apps = ["Code", "Code Insiders"].map(|n| record(ComposerContextRecordKind::App, n, n));
+    let plain = "@code insiders와 @Code에서 (@BROWSER) `@phone` [a @phone](http://x) a@phone !@phone @browser.com @phones";
+    assert_eq!(
+        link_plain_mentions(plain, &apps),
+        "[@Code Insiders](app:Code%20Insiders)와 [@Code](app:Code)에서 ([@Browser](capability:browser)) `@phone` [a @phone](http://x) a@phone !@phone @browser.com @phones"
+    );
+
+    assert_eq!(context_mention_id("tab", "t_1"), "tab_t_1");
+    assert_ne!(
+        context_mention_id("tab", "탭/1"),
+        context_mention_id("tab", "창/1")
+    );
+    let id = context_mention_id("tab", &"가".repeat(500));
+    let link = serialize_composer_tab_link("[a]", &id).unwrap();
+    assert_eq!(context_draft_links(&link)[0].label, "[a]");
+    assert_eq!(serialize_composer_tab_link("a", "b c"), None);
+
+    let app = app_context_id("com.apple.Safari").unwrap();
+    assert_eq!(
+        app_id_of_context_id(&app).as_deref(),
+        Some("com.apple.Safari")
+    );
+    assert_eq!(app_context_id(&"a".repeat(62)), None);
 }

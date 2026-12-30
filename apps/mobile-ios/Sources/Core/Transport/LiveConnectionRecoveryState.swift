@@ -21,6 +21,7 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
         /// Sooner than RN REMOTE_THREAD_RETRY_POLICY (packages/goat2-client/src/remoteThreadRecovery.ts), which doubles 1 s to 30 s.
         var threadRetryBase: TimeInterval = LiveFastRecovery.threadRetryBase
         var threadRetryMax: TimeInterval = LiveFastRecovery.threadRetryMax
+        var dataCapFloor: TimeInterval = 60
     }
 
     private struct Heard { let socketID: String, atNs: UInt64 }
@@ -46,6 +47,10 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
     private var threadRetriesByEnv: [String: [String: ThreadRetry]] = [:]
     /// environment -> thread key -> its machine: feeds the host refused in a way that asking again does not change.
     private var refusedThreadsByEnv: [String: [String: String]] = [:]
+    /// Until when the relay's data cap holds a machine, and whether a person asked for it meanwhile.
+    private var dataCapByEnv: [String: (until: ContinuousClock.Instant, isAsked: Bool)] = [:]
+    private var explicitDials: Set<String> = []
+    private var actionProbes: [String: (socketID: String, waiter: CheckedContinuation<Bool, Never>)] = [:]
 
     func claimHookInstall() -> Bool { lock.withLock { defer { hooksInstalled = true }; return !hooksInstalled } }
     var currentIntervals: Intervals { lock.withLock { intervals } }
@@ -137,6 +142,49 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
     }
 
     func lastClose(environmentID: String) -> CloseRecord? { lock.withLock { closeByEnv[environmentID] } }
+
+    // MARK: The relay's data cap
+
+    func noteDataCap(environmentID: String) {
+        lock.withLock { dataCapByEnv[environmentID] = (.now + .seconds(intervals.dataCapFloor), false) }
+    }
+
+    func dataCapRemaining(environmentID: String) -> TimeInterval? {
+        lock.withLock { dataCapByEnv[environmentID].flatMap { $0.until > .now ? ($0.until - .now) / .seconds(1) : nil } }
+    }
+
+    /// The newest request replaces the one for another machine.
+    func noteAskedDuringDataCap(environmentID: String) {
+        lock.withLock { for known in dataCapByEnv.keys { dataCapByEnv[known]?.isAsked = known == environmentID } }
+    }
+
+    /// Ends a wait that is over. Whether a person asked during it counts for as long again. Nil when there was no wait.
+    func takeEndedDataCap(environmentID: String) -> Bool? {
+        lock.withLock {
+            dataCapByEnv.removeValue(forKey: environmentID).map { $0.isAsked && $0.until + .seconds(intervals.dataCapFloor) > .now }
+        }
+    }
+
+    /// Two actions that wake together must not both dial. The claim lasts until the dial is registered as pending.
+    func claimExplicitDial(environmentID: String) -> Bool { lock.withLock { explicitDials.insert(environmentID).inserted } }
+    func endExplicitDial(environmentID: String) { lock.withLock { _ = explicitDials.remove(environmentID) } }
+    func isDialingExplicitly(environmentID: String) -> Bool { lock.withLock { explicitDials.contains(environmentID) } }
+
+    func addActionProbe(subID: String, socketID: String, waiter: CheckedContinuation<Bool, Never>) {
+        lock.withLock { actionProbes[subID] = (socketID, waiter) }
+    }
+
+    func endActionProbe(subID: String, socketID: String, answered: Bool) {
+        lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+            guard actionProbes[subID]?.socketID == socketID else { return nil }
+            return actionProbes.removeValue(forKey: subID)?.waiter
+        }?.resume(returning: answered)
+    }
+
+    func endActionProbes(ofClosedSocket socketID: String) {
+        let waiting = lock.withLock { actionProbes.filter { $0.value.socketID == socketID }.map(\.key) }
+        waiting.forEach { endActionProbe(subID: $0, socketID: socketID, answered: false) }
+    }
 
     // MARK: Manual refresh
 

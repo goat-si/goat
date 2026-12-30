@@ -4,6 +4,9 @@
 //! (cli/domains/provider_cmd_tests.rs).
 #![cfg(unix)]
 
+#[path = "support/fake_config.rs"]
+mod fake_config;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
@@ -21,7 +24,7 @@ use goat2_contracts::{
 };
 use goat2_engine_api::{EngineError, EngineFactory, ProviderTarget};
 use goat2_host::api::WsHost;
-use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_host::config::HostConfig;
 use goat2_host::core::Host;
 use goat2_host::pen_links::{Bindings, PeerTransport, PenLinks, PenLinksConfig, TransportFuture};
 use goat2_host::remote_links::RemoteLinks;
@@ -226,18 +229,8 @@ async fn here() -> Here {
     accounts.sign_in("codex", ANA);
     accounts.sign_in("codex-2", BEA);
     let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
         ui_token: Some(TOKEN.into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
+        ..fake_config::fake_config(dir.path())
     };
     let running = goat2_host::server::start_with_engine(cfg, Some(accounts.clone()))
         .await

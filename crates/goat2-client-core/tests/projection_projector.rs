@@ -466,14 +466,19 @@ fn seeding_needs_a_drained_core_and_resumes_exactly() {
     assert_eq!(w.text_of(&id("a1")), "already streaming and more lost next");
 }
 
-#[test]
-fn unlisted_replies_show_until_a_row_takes_them() {
+fn unlisted_replies() -> World {
     let opts = ProjectorOptions {
         show_unlisted_replies: true,
         ..Default::default()
     };
     let mut w = World::new(thread_scope("t1"), opts);
     w.run_started("t1", "run1");
+    w
+}
+
+#[test]
+fn unlisted_replies_show_until_a_row_takes_them() {
+    let mut w = unlisted_replies();
     w.set(vec![user("u", "hi")]);
     w.say("t1", "r1", "  ");
     w.pump();
@@ -858,12 +863,7 @@ fn an_append_never_lands_on_text_from_another_source() {
 
 #[test]
 fn an_unlisted_reply_survives_its_completion_until_a_row_adopts_it() {
-    let opts = ProjectorOptions {
-        show_unlisted_replies: true,
-        ..Default::default()
-    };
-    let mut w = World::new(thread_scope("t1"), opts);
-    w.run_started("t1", "run1");
+    let mut w = unlisted_replies();
     w.set(vec![user("u", "hi")]);
     w.pump();
     // The first text and the completion in one core batch.
@@ -1180,12 +1180,7 @@ fn a_projector_opened_mid_stream_must_seed_first() {
 
 #[test]
 fn seeding_mid_stream_shows_live_and_hidden_rows_and_recovers_from_a_mismatch() {
-    let opts = ProjectorOptions {
-        show_unlisted_replies: true,
-        ..Default::default()
-    };
-    let mut w = World::new(thread_scope("t1"), opts);
-    w.run_started("t1", "run1");
+    let mut w = unlisted_replies();
     w.say("t1", "r1", "visible reply");
     w.say("t1", "r2", "   ");
     while w.core.drain_changes(1 << 20).has_more {}
@@ -1315,12 +1310,7 @@ fn replaced_indexes_clear_the_card_rows_they_no_longer_hold() {
 
 #[test]
 fn a_reseed_keeps_text_the_core_no_longer_holds() {
-    let opts = ProjectorOptions {
-        show_unlisted_replies: true,
-        ..Default::default()
-    };
-    let mut w = World::new(thread_scope("t1"), opts);
-    w.run_started("t1", "run1");
+    let mut w = unlisted_replies();
     w.say("t1", "r1", "the whole answer");
     w.item_completed("t1", "run1", "r1");
     w.pump();

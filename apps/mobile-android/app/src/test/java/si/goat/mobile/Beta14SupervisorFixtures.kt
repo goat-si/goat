@@ -25,7 +25,6 @@ import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.PenChannel
@@ -39,21 +38,10 @@ import si.goat.mobile.features.threads.detail.MarkdownBlock
 import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
 import si.goat.mobile.features.threads.detail.buildInlineMarkdownPresentation
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
+import si.goat.mobile.testsupport.InMemorySecretStore
 
 @OptIn(ExperimentalCoroutinesApi::class)
 abstract class Beta14SupervisorFixtures {
-
-    protected class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     protected val mainDispatcher = UnconfinedTestDispatcher()
 
@@ -79,7 +67,7 @@ abstract class Beta14SupervisorFixtures {
         routeKind = ConnectionRouteKind.PEN_RELAY,
     )
 
-    protected fun seedHosts(store: InMemorySecretStore, ids: List<String>) {
+    internal fun seedHosts(store: InMemorySecretStore, ids: List<String>) {
         val arr = JSONArray()
         for (id in ids) {
             arr.put(

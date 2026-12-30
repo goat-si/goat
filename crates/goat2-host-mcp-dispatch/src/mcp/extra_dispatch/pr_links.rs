@@ -3,6 +3,7 @@
 //! Split out of `extra_dispatch.rs` (PART_HOT W3 slice 5); items keep their `extra_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 // ------------------------------------------------------------------ Pull Requests
 
@@ -301,12 +302,7 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
     let thread_cwd = match crate::worktree::wiring::resolve_thread_cwd(&card).await {
         Ok(path) => PathBuf::from(path),
         Err(err) => {
-            return SurfaceResult::err(
-                ErrorCode::Unavailable,
-                "worktree_missing",
-                err.to_string(),
-                false,
-            );
+            return refusal::unavailable("worktree_missing", err.to_string());
         }
     };
     // A link stores only a folder on this host: a thread folder from another machine (empty,
@@ -352,11 +348,9 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
                     ..summary
                 },
                 None => {
-                    return SurfaceResult::err(
-                        ErrorCode::NotFound,
+                    return refusal::not_found(
                         "pull_request_not_found",
                         "No open pull request was found for this thread's branch; pass url explicitly to link one.",
-                        false,
                     );
                 }
             },
@@ -595,14 +589,12 @@ pub(super) async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -
         Err(err) => return (*err).into(),
     };
     if !crate::core::pr_watch::eligible(Some(&card)) {
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return refusal::precondition(
             "precondition_failed",
             format!(
                 "Thread {} is settled or archived and cannot watch pull requests.",
                 card.id
             ),
-            false,
         );
     }
     // GOAT 1 PullRequestWatchService.ts:51: children leave watching to their parent.
@@ -612,11 +604,9 @@ pub(super) async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -
             .card(&caller.thread_id)
             .is_some_and(|caller_card| caller_card.parent.is_some())
     {
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return refusal::precondition(
             "precondition_failed",
             "This thread is a subagent, so it cannot watch pull requests. Its parent thread owns the pull request: finish your task and report back instead.",
-            false,
         );
     }
     let linked = match lookup_linked_pr(host, &card.id).await {
@@ -656,12 +646,7 @@ pub(super) async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -
                 None => match crate::worktree::wiring::resolve_thread_cwd(&card).await {
                     Ok(path) => (PathBuf::from(path), fallback_pr_summary(&parsed)),
                     Err(err) => {
-                        return SurfaceResult::err(
-                            ErrorCode::Unavailable,
-                            "worktree_missing",
-                            err.to_string(),
-                            false,
-                        );
+                        return refusal::unavailable("worktree_missing", err.to_string());
                     }
                 },
             },
@@ -670,11 +655,9 @@ pub(super) async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -
         None => match linked {
             Some(linked) => linked,
             None => {
-                return SurfaceResult::err(
-                    ErrorCode::NotFound,
+                return refusal::not_found(
                     "pull_request_not_found",
                     "No pull request is linked to this thread; pass url.",
-                    false,
                 );
             }
         },

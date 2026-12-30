@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@goat2/client/scoped-refs";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -6,15 +6,15 @@ import {
   BROWSER_HISTORY_MAX_ENTRIES_PER_THREAD,
   migratePersistedBrowserHistoryState,
   normalizeHistoryUrl,
-  readThreadRecentHistory,
-  recordTitleForThread,
   recordVisitForThread,
-  removeUrlForThread,
   resetBrowserHistoryForTests,
+  useBrowserHistoryStore,
 } from "./browserHistoryStore";
 
 const threadA = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-a"));
 const threadB = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-b"));
+const historyFor = (ref: typeof threadA) =>
+  useBrowserHistoryStore.getState().byThreadKey[scopedThreadKey(ref)] ?? [];
 
 afterEach(() => {
   resetBrowserHistoryForTests();
@@ -30,24 +30,18 @@ describe("browserHistoryStore", () => {
     expect(normalizeHistoryUrl(`https://example.com/${"a".repeat(2100)}`)).toBeNull();
   });
 
-  it("records visits per thread in most-recent-first order, deduplicates, and preserves titles", () => {
+  it("records visits per thread in most-recent-first order and deduplicates", () => {
     recordVisitForThread(threadA, "https://one.test/page", 100);
     recordVisitForThread(threadA, "https://two.test/", 200);
-    recordTitleForThread(threadA, "https://one.test/page/", "Page One");
     recordVisitForThread(threadA, "https://one.test/page", 300);
     recordVisitForThread(threadB, "https://other.test/", 150);
 
-    expect(readThreadRecentHistory(threadA)).toEqual([
-      { url: "https://one.test/page", lastVisitedAt: 300, title: "Page One" },
+    expect(historyFor(threadA)).toEqual([
+      { url: "https://one.test/page", lastVisitedAt: 300 },
       { url: "https://two.test/", lastVisitedAt: 200 },
     ]);
-    expect(readThreadRecentHistory(threadB)).toEqual([
+    expect(historyFor(threadB)).toEqual([
       { url: "https://other.test/", lastVisitedAt: 150 },
-    ]);
-
-    removeUrlForThread(threadA, "https://two.test/");
-    expect(readThreadRecentHistory(threadA)).toEqual([
-      { url: "https://one.test/page", lastVisitedAt: 300, title: "Page One" },
     ]);
   });
 
@@ -55,7 +49,7 @@ describe("browserHistoryStore", () => {
     for (let i = 0; i < BROWSER_HISTORY_MAX_ENTRIES_PER_THREAD + 10; i += 1) {
       recordVisitForThread(threadA, `https://site-${i}.test/`, 1_000 + i);
     }
-    const entries = readThreadRecentHistory(threadA, 100);
+    const entries = historyFor(threadA);
     expect(entries).toHaveLength(BROWSER_HISTORY_MAX_ENTRIES_PER_THREAD);
     expect(entries[0]?.url).toBe(`https://site-${BROWSER_HISTORY_MAX_ENTRIES_PER_THREAD + 9}.test/`);
   });

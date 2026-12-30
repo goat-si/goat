@@ -238,6 +238,7 @@ impl KeyStore {
         let journal = Journal::prepare(&db, "mcp-keys")?;
         configure_auto_vacuum(&db)?;
         journal.apply(&db, "FULL")?;
+        db.pragma_update(None, "journal_size_limit", 4 * 1024 * 1024)?;
         db.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value BLOB NOT NULL);

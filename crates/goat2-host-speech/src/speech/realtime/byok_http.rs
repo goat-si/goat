@@ -199,7 +199,9 @@ pub async fn fetch_provider_voices(
     let provider = parse_provider_slug(provider_raw).ok_or_else(|| {
         LiveVoiceError::InvalidRequest(format!("Unknown Live Voice provider '{provider_raw}'."))
     })?;
-    Ok(list_provider_voices(provider, service.data_dir()).await)
+    list_provider_voices(provider, service.data_dir())
+        .await
+        .map_err(|err| LiveVoiceError::Unavailable(err.to_string()))
 }
 
 fn resolve_tts_provider(
@@ -393,6 +395,11 @@ fn tts_error(err: ModularTtsError) -> Response {
         ModularTtsError::Auth(err) => json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "tts_auth_unavailable",
+            err.to_string(),
+        ),
+        ModularTtsError::VoiceUnavailable => json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "tts_voice_unavailable",
             err.to_string(),
         ),
         ModularTtsError::InvalidText
