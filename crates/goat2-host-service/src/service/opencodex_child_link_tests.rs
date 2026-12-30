@@ -210,6 +210,16 @@ esac
     }
 }
 
+async fn attached_child() -> (Fake, ChildLinkSupervisor, u16) {
+    let fake = Fake::new();
+    let sup = fake.supervisor("host");
+    let port = free_port();
+    sup.attach(owner(), attach_request(port), &fake.programs, allow())
+        .await
+        .unwrap();
+    (fake, sup, port)
+}
+
 fn attach_request(tunnel_port: u16) -> AttachRequest {
     AttachRequest {
         link_id: LINK.into(),
@@ -592,12 +602,7 @@ async fn the_forward_restarts_after_it_dies_and_stops_with_the_host_and_the_owne
 /// id), not `detached` before the record was picked up.
 #[tokio::test]
 async fn a_restarted_childs_status_names_its_recorded_link() {
-    let fake = Fake::new();
-    let sup = fake.supervisor("host");
-    let port = free_port();
-    sup.attach(owner(), attach_request(port), &fake.programs, allow())
-        .await
-        .unwrap();
+    let (fake, sup, _port) = attached_child().await;
     sup.shutdown().await;
     fake.set("ocx.connect", r#"{"state":"disconnected"}"#);
     let next = fake.supervisor("host");
@@ -616,12 +621,7 @@ async fn a_restarted_childs_status_names_its_recorded_link() {
 #[tokio::test]
 async fn a_restart_keeps_a_link_ocx_child_does_not_report_uncertain_and_gives_up_on_a_failing_forward()
  {
-    let fake = Fake::new();
-    let sup = fake.supervisor("host");
-    let port = free_port();
-    sup.attach(owner(), attach_request(port), &fake.programs, allow())
-        .await
-        .unwrap();
+    let (fake, sup, port) = attached_child().await;
     sup.shutdown().await;
 
     // ocx-child no longer reports the link (an interrupted detach may still need OpenCodex's recovery): the record
@@ -884,12 +884,7 @@ async fn an_owner_that_loses_its_place_before_the_key_is_handed_on_gets_nothing(
 
 #[tokio::test]
 async fn a_detach_that_does_not_finish_stops_the_forward_and_keeps_the_record() {
-    let fake = Fake::new();
-    let sup = fake.supervisor("host");
-    let port = free_port();
-    sup.attach(owner(), attach_request(port), &fake.programs, allow())
-        .await
-        .unwrap();
+    let (fake, sup, port) = attached_child().await;
     let pid = fake.pen_pid().unwrap();
     for (code, refusal) in [
         ("5", Refusal::LinkMismatch),
@@ -959,12 +954,7 @@ async fn status_details_go_only_to_the_exact_owner_identity() {
 
 #[tokio::test]
 async fn a_detach_from_an_owner_that_lost_its_place_changes_nothing() {
-    let fake = Fake::new();
-    let sup = fake.supervisor("host");
-    let port = free_port();
-    sup.attach(owner(), attach_request(port), &fake.programs, allow())
-        .await
-        .unwrap();
+    let (fake, sup, _port) = attached_child().await;
     let gone = Arc::new(Allow(AtomicBool::new(false)));
     assert_eq!(
         sup.detach(&owner(), LINK, &fake.programs, gone).await,

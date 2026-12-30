@@ -193,22 +193,10 @@ fn stopped_update_fixture() -> (
     std::fs::write(&new, b"new").unwrap();
     spec.exe = std::fs::canonicalize(old).unwrap();
     owned(&agents, &spec);
-    let mut runner = fake(&spec);
-    let stopped = runner
-        .job
-        .borrow()
-        .as_ref()
-        .unwrap()
-        .replace("state = running", "state = not running")
-        .replace("\tpid = 42\n", "");
-    *runner.job.borrow_mut() = Some(stopped);
-    *runner.host.borrow_mut() = json!({"running": false});
     let mut updated = spec.clone();
     // The updated service runs from its stable copy (stable_install.rs), not versions/new.
     updated.exe = stable(&prefix, &dir).exe();
-    runner.bootstrap_job = fake(&updated).bootstrap_job;
-    runner.bootstrap_host =
-        Some(json!({"running":true,"owner":"service","pid":42,"dataDir":dir,"version":"new"}));
+    let runner = stopped_runner(&spec, &dir, &updated, "new");
     (tmp, dir, agents, prefix, new, spec, runner)
 }
 fn stable(prefix: &Path, dir: &Path) -> crate::service::stable_install::Layout {
@@ -291,6 +279,16 @@ impl ManagerRunner for RollbackRunner {
     }
 }
 impl LaunchdRunner for RollbackRunner {}
+fn stopped_rollback(inner: Fake, foreign_on_failure: bool) -> RollbackRunner {
+    RollbackRunner {
+        inner,
+        old_job: String::new(),
+        old_host: json!({}),
+        bootstraps: RefCell::new(0),
+        foreign_on_failure,
+    }
+}
+
 fn running_rollback_fixture(
     foreign_on_failure: bool,
 ) -> (
@@ -342,13 +340,7 @@ fn status_reports_owned_registration_executable() {
 fn failed_stopped_update_restores_bytes_and_stays_stopped() {
     let (_tmp, dir, agents, prefix, new, spec, inner) = stopped_update_fixture();
     let original = std::fs::read(plist(&agents, &spec)).unwrap();
-    let runner = RollbackRunner {
-        inner,
-        old_job: String::new(),
-        old_host: json!({}),
-        bootstraps: RefCell::new(0),
-        foreign_on_failure: false,
-    };
+    let runner = stopped_rollback(inner, false);
     let error = update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
     assert!(error.contains("scripted bootstrap failure"));
     assert!(error.contains("rolled back to old"));
@@ -361,13 +353,7 @@ fn failed_stopped_update_restores_bytes_and_stays_stopped() {
 #[test]
 fn failed_stopped_rollback_reports_both_errors_and_commands() {
     let (_tmp, dir, agents, prefix, new, _spec, inner) = stopped_update_fixture();
-    let runner = RollbackRunner {
-        inner,
-        old_job: String::new(),
-        old_host: json!({}),
-        bootstraps: RefCell::new(0),
-        foreign_on_failure: true,
-    };
+    let runner = stopped_rollback(inner, true);
     let error = update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
     assert!(error.contains("scripted bootstrap failure"));
     assert!(error.contains("rollback failed"));
@@ -609,13 +595,7 @@ fn failed_update_puts_the_old_stable_copy_back() {
     let (_tmp, dir, agents, prefix, newer, spec) = stable_update_fixture();
     let layout = stable(&prefix, &dir);
     let original = std::fs::read(plist(&agents, &spec)).unwrap();
-    let runner = RollbackRunner {
-        inner: stopped_runner(&spec, &dir, &spec, "newer"),
-        old_job: String::new(),
-        old_host: json!({}),
-        bootstraps: RefCell::new(0),
-        foreign_on_failure: false,
-    };
+    let runner = stopped_rollback(stopped_runner(&spec, &dir, &spec, "newer"), false);
     let error = update_with(&runner, &dir, &agents, &prefix, &newer, "newer", 501).unwrap_err();
     assert!(error.contains("scripted bootstrap failure"), "{error}");
     assert!(error.contains("rolled back to new"), "{error}");
@@ -666,13 +646,7 @@ fn an_update_killed_after_the_swap_keeps_the_known_good_copy() {
     assert!(killed.is_err());
     assert_eq!(std::fs::read(layout.exe()).unwrap(), b"newer");
 
-    let retry = RollbackRunner {
-        inner: stopped_runner(&spec, &dir, &spec, "newer"),
-        old_job: String::new(),
-        old_host: json!({}),
-        bootstraps: RefCell::new(0),
-        foreign_on_failure: false,
-    };
+    let retry = stopped_rollback(stopped_runner(&spec, &dir, &spec, "newer"), false);
     let error = update_with(&retry, &dir, &agents, &prefix, &newer, "newer", 501).unwrap_err();
     assert!(error.contains("rolled back to newer"), "{error}");
     assert!(error.contains("had replaced version new"), "{error}");
