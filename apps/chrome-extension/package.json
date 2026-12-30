@@ -14,6 +14,10 @@
     "package:safari": "node scripts/package-extension.mjs --target safari",
     "test:e2e": "node e2e/run-e2e.ts"
   },
+  "dependencies": {
+    "@goat2/browser-core": "workspace:*",
+    "@goat2/secret-redaction": "workspace:*"
+  },
   "devDependencies": {
     "@types/node": "catalog:",
     "typescript": "catalog:",
