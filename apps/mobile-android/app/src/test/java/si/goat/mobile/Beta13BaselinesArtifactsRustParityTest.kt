@@ -380,8 +380,6 @@ class Beta13BaselinesArtifactsRustParityTest {
         assertEquals(beforeStubArtifactTouches, secretStore.totalTouches())
     }
 
-    // ---- Wave B3: FleetProjectorHandle, UsageAndQueueOpsHandle ----
-
     @Test
     fun waveB3_fleetFramesDelegateToRustFleetProjectorHandleAndSuppressNoOpDeltas() {
         var resetCount = 0
