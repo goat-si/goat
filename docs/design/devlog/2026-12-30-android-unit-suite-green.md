@@ -50,7 +50,8 @@ taking one side of each, and removed an import that two test files then had twic
 
 ## Open Gaps
 
-1. #7944 has to land for the last 120 tests. It conflicts with `goat2` in four files on its own.
+1. The last 120 tests are fixed by #7944. `goat2` is merged into it, its own foreground helper is replaced by `foregroundApplication()`,
+   and its pull request has the results. This gap closes when it lands.
 2. With the Rust library most of the suite was never a gate. 295 of the 405 failures share one cause: the library keeps its vault
    for the whole process and refuses the state folder of the next Robolectric test (`cloud_auth_ffi.rs`).
    `Beta22BotsAndNotesTest` never ends there, because the bot face animates without a stop.

@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import si.goat.mobile.testsupport.rootViews
 import android.app.Application
 import android.content.ContentProvider
@@ -72,7 +73,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowChoreographer
-import org.robolectric.util.ReflectionHelpers
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
@@ -85,7 +85,6 @@ import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.OutboxAttachmentUploadHelper
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -120,7 +119,6 @@ import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
@@ -600,14 +598,6 @@ class Beta23NewTaskPushTerminalChromeTest {
 
     // ---- The phone and its paired computer ----
 
-    private class MemoryStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean { map[key] = value; return true }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
-
     private inner class Phone(val scope: TestScope, ids: List<String>) {
         val bridge = FakeNativeClientBridge()
         private var revision = 0L
@@ -699,7 +689,7 @@ class Beta23NewTaskPushTerminalChromeTest {
         }
     }
 
-    private fun pairedStore(ids: List<String>) = MemoryStore().apply {
+    private fun pairedStore(ids: List<String>) = InMemorySecretStore().apply {
         putString(
             LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
             JSONArray(ids.map { id ->

@@ -1,35 +1,18 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.ThemedScreen
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
-import androidx.activity.ComponentActivity
-import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Recomposer
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.IntSize
 import androidx.test.core.app.ApplicationProvider
-import java.io.File
-import java.time.Duration
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -39,7 +22,6 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -50,7 +32,6 @@ import si.goat.mobile.core.media.ArtifactVersionRecord
 import si.goat.mobile.core.media.EnvironmentLinkPhase
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallResult
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.artifacts.ArtifactCacheEpochStore
 import si.goat.mobile.features.artifacts.ArtifactFullBody
@@ -89,7 +70,6 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
 
 /** Beta .25, lane A9: HTML artifacts up to 1 MiB, never cut, shown as a page that scrolls by itself. */
-@OptIn(ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class Beta25ArtifactHtml1MiBTest {
@@ -274,8 +254,9 @@ class Beta25ArtifactHtml1MiBTest {
         assertNull(body("markdown", null))
         assertNull("explained below the details", body("html", "<html>" + "x".repeat(MIB)))
         assertNull("한 is three bytes", body("html", "한".repeat(MIB / 3 + 1)))
-        assertEquals(ArtifactFullBody.Page("<svg/>", asWritten = false), body("svg", "<svg/>"))
-        assertEquals(ArtifactFullBody.Page("<html>1</html>", asWritten = true), body("html", "<html>1</html>"))
+        for ((kind, text, asWritten) in listOf(Triple("svg", "<svg/>", false), Triple("html", "<html>1</html>", true))) {
+            assertEquals(ArtifactFullBody.Page(text, asWritten = asWritten), body(kind, text))
+        }
         assertNull(body("html", "<html>short</html>", showSource = true))
         assertTrue(body("code", "x".repeat(70_000)) is ArtifactFullBody.Source)
         val theme = createGoatVizThemePayload(mobileHtmlRenderTheme(GoatTokens.LightColors))
@@ -378,43 +359,12 @@ class Beta25ArtifactHtml1MiBTest {
         return shadow.lastLoadDataWithBaseURL.data + shadow.lastEvaluatedJavascript.orEmpty()
     }
 
-    /** Own recomposer: the default one stays bound to the first Robolectric test (Beta25A4SurfacesTest). */
-    private class Ui(content: @Composable () -> Unit) {
-        private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        private val clock = BroadcastFrameClock()
-        private val main = Handler(Looper.getMainLooper()).asCoroutineDispatcher() + clock
-        private val recomposer = Recomposer(main)
-        private val job = CoroutineScope(main).launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
-        private var frameNanos = 0L
-        private val view = ComposeView(controller.get())
+    private class Ui(content: @Composable () -> Unit) : ThemedScreen(content, singleWindow = true) {
         val width: Int get() = view.width
         val height: Int get() = view.height
 
-        init {
-            view.setParentCompositionContext(recomposer)
-            view.setContent { GoatNativeTheme { content() } }
-            controller.get().setContentView(view)
-            settle()
-        }
-
         private fun views(root: View): List<View> =
             listOf(root) + ((root as? ViewGroup)?.let { group -> (0 until group.childCount).flatMap { views(group.getChildAt(it)) } }.orEmpty())
-
-        private fun roots(): List<ViewRootForTest> = views(view).filterIsInstance<ViewRootForTest>()
-
-        private fun nodes(): List<SemanticsNode> = roots().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
-
-        private fun texts(node: SemanticsNode) = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
-            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
-
-        fun settle() = repeat(8) {
-            Snapshot.sendApplyNotifications()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-            frameNanos += 50_000_000L
-            clock.sendFrame(frameNanos)
-            roots().forEach { it.measureAndLayoutForTest() }
-            shadowOf(Looper.getMainLooper()).idle()
-        }
 
         fun webViews(): List<WebView> = views(view).filterIsInstance<WebView>()
 
@@ -422,36 +372,13 @@ class Beta25ArtifactHtml1MiBTest {
         fun boundsOfDescribed(label: String): IntSize =
             nodes().single { label in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }.size
 
-        fun longestText(): Int = nodes().flatMap(::texts).maxOf { it.length }
+        override fun timeoutTexts() = texts().map { it.take(80) }
 
-        fun has(text: String) = nodes().any { node -> texts(node).any { text in it } }
+        fun longestText(): Int = texts().maxOf { it.length }
 
         fun awaitWebView(): WebView {
             await("the page") { webViews().singleOrNull()?.let { shadowOf(it).lastLoadDataWithBaseURL } != null }
             return webViews().single()
-        }
-
-        fun await(what: String, ready: () -> Boolean) {
-            val deadline = System.nanoTime() + 10_000_000_000L
-            while (!ready()) {
-                if (System.nanoTime() > deadline) throw AssertionError("Timed out waiting for $what in ${nodes().flatMap(::texts).map { it.take(80) }}")
-                Thread.sleep(20) // discipline-allow: test-fixed-sleep one tick of a bounded 10 s poll
-                settle()
-            }
-        }
-
-        fun click(label: String) {
-            val node = nodes().last { node -> label in texts(node) && node.config.getOrNull(SemanticsActions.OnClick) != null }
-            node.config[SemanticsActions.OnClick].action?.invoke()
-            settle()
-        }
-
-        fun close() {
-            view.disposeComposition()
-            shadowOf(Looper.getMainLooper()).idle()
-            recomposer.cancel()
-            job.cancel()
-            controller.pause().stop().destroy()
         }
     }
 

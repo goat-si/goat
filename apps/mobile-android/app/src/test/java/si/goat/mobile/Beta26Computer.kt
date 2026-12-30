@@ -1,37 +1,19 @@
 package si.goat.mobile
 
-import android.os.Handler
-import android.os.Looper
-import androidx.activity.ComponentActivity
-import androidx.compose.runtime.BroadcastFrameClock
+import si.goat.mobile.testsupport.EnabledControlScreen
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Recomposer
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.text.AnnotatedString
 import java.io.File
-import java.time.Duration
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.android.asCoroutineDispatcher
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import org.json.JSONArray
 import org.json.JSONObject
-import org.robolectric.Robolectric
-import org.robolectric.Shadows.shadowOf
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
@@ -39,7 +21,6 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -250,75 +231,13 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
     }
 }
 
-/** One screen with its own recomposer: Compose's shared one stays bound to the looper of the first Robolectric test. */
-@OptIn(ExperimentalComposeUiApi::class)
-internal class Beta26Ui(content: @Composable () -> Unit) {
-    private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-    private val frameClock = BroadcastFrameClock()
-    private val uiContext = Handler(Looper.getMainLooper()).asCoroutineDispatcher() + frameClock
-    private val recomposer = Recomposer(uiContext)
-    private val recomposeJob = CoroutineScope(uiContext).launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
-    private var frameNanos = 0L
-    private val view = ComposeView(controller.get())
+internal class Beta26Ui(
+    navigator: GoatNavigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {}),
+    content: @Composable () -> Unit,
+) : EnabledControlScreen({ CompositionLocalProvider(LocalGoatNavigator provides navigator) { content() } }) {
+    override fun textsOf(node: SemanticsNode) = super.textsOf(node) +
+        listOfNotNull(node.config.getOrNull(SemanticsProperties.EditableText)?.text)
 
-    init {
-        view.setParentCompositionContext(recomposer)
-        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
-        view.setContent { GoatNativeTheme { CompositionLocalProvider(LocalGoatNavigator provides navigator) { content() } } }
-        controller.get().setContentView(view)
-        settle()
-    }
-
-    fun settle() = repeat(8) {
-        Snapshot.sendApplyNotifications()
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-        frameNanos += 50_000_000L
-        frameClock.sendFrame(frameNanos)
-        roots().forEach { it.measureAndLayoutForTest() }
-        shadowOf(Looper.getMainLooper()).idle()
-    }
-
-    private fun roots(): List<ViewRootForTest> = buildList {
-        fun walk(v: android.view.View) {
-            if (v is ViewRootForTest) add(v)
-            if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
-        }
-        android.view.inspector.WindowInspector.getGlobalWindowViews().forEach(::walk)
-    }
-
-    private fun nodes(): List<SemanticsNode> = roots().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
-
-    private fun textsOf(node: SemanticsNode): List<String> =
-        node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } + node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
-            listOfNotNull(node.config.getOrNull(SemanticsProperties.EditableText)?.text)
-
-    private fun clickable(label: String) =
-        nodes().filter { node -> textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.OnClick) != null }
-
-    fun texts(): List<String> = nodes().flatMap(::textsOf)
-    fun has(text: String): Boolean = texts().any { it.contains(text) }
-    fun canClick(label: String): Boolean = clickable(label).any { it.config.getOrNull(SemanticsProperties.Disabled) == null }
-    fun isSelected(label: String): Boolean = nodes().any { node -> textsOf(node).any { it == label } && node.config.getOrNull(SemanticsProperties.Selected) == true }
+    override fun canClick(label: String) = isEnabled(label)
     fun heightOf(label: String): Int = clickable(label).first().size.height
-
-    fun click(label: String) {
-        val target = clickable(label).firstOrNull { it.config.getOrNull(SemanticsProperties.Disabled) == null } ?: throw AssertionError("No enabled '$label' in ${texts()}")
-        target.config[SemanticsActions.OnClick].action?.invoke()
-        settle()
-    }
-
-    fun type(fieldLabel: String, text: String) {
-        val field = nodes().lastOrNull { node -> textsOf(node).any { it == fieldLabel } && node.config.getOrNull(SemanticsActions.SetText) != null }
-            ?: throw AssertionError("No '$fieldLabel' field in ${texts()}")
-        field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString(text))
-        settle()
-    }
-
-    fun close() {
-        view.disposeComposition()
-        shadowOf(Looper.getMainLooper()).idle()
-        recomposer.cancel()
-        recomposeJob.cancel()
-        controller.pause().stop().destroy()
-    }
 }
