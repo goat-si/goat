@@ -16831,6 +16831,24 @@
       ],
       "type": "object"
     },
+    "HandoffNeed": {
+      "anyOf": [
+        {
+          "enum": [
+            "captcha",
+            "auth_wall",
+            "oauth",
+            "two_factor",
+            "payment",
+            "custom"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "HandoffPending": {
       "description": "[ThreadCard::handoff_pending]: the pending move's handoff id.",
       "properties": {
@@ -20783,6 +20801,19 @@
             "type"
           ],
           "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SecretScrubbed",
+          "properties": {
+            "type": {
+              "const": "secret.scrubbed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -21324,6 +21355,17 @@
         },
         "source": {
           "$ref": "#/$defs/SecretSourceKind"
+        },
+        "vault": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VaultItemMetadataSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the Vault knows about the item beyond this entry. Absent on an item saved before this field, and on every item\nafter an older build rewrote the list."
         }
       },
       "required": [
@@ -32714,6 +32756,17 @@
           "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
           "type": "string"
         },
+        "need": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HandoffNeed"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when the host does not know it, and on requests written before this field."
+        },
         "target": {
           "$ref": "#/$defs/HandoffTarget"
         },
@@ -37713,6 +37766,34 @@
         "webhook"
       ],
       "type": "string"
+    },
+    "SecretScrubbed": {
+      "description": "secret.scrubbed: a secret was taken out of earlier lines of this thread. It names neither the value nor the Vault item,\nbecause agents can read a thread's log. A copy of the named items and inputs from before this line is out of date.",
+      "properties": {
+        "inputIds": {
+          "items": {
+            "$ref": "#/$defs/InputId"
+          },
+          "type": "array"
+        },
+        "itemIds": {
+          "items": {
+            "$ref": "#/$defs/ItemId"
+          },
+          "type": "array"
+        },
+        "replacements": {
+          "description": "How many places were replaced.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "replacements"
+      ],
+      "type": "object"
     },
     "SecretSourceKind": {
       "description": "Origin kind for a host-managed secret entry.",
@@ -45962,6 +46043,22 @@
       ],
       "type": "object"
     },
+    "VaultAgentAccessPolicy": {
+      "anyOf": [
+        {
+          "enum": [
+            "auto_use",
+            "ask_every_time",
+            "always_ask_once",
+            "never_share"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "VaultChoiceSummary": {
       "description": "A saved item the person can choose. It never holds the value.",
       "properties": {
@@ -46042,6 +46139,72 @@
       "required": [
         "enforced"
       ],
+      "type": "object"
+    },
+    "VaultItemKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "login",
+            "payment_card",
+            "api_key",
+            "totp_only",
+            "secret",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "VaultItemMetadataSummary": {
+      "description": "What a person sees about a Vault item. Every field can be missing.",
+      "properties": {
+        "agentAccess": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VaultAgentAccessPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allowedHosts": {
+          "description": "Hosts the value may be filled into besides [ManagedSecretEntry::domain].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "hasPreviousPassword": {
+          "description": "The Vault keeps the password this one replaced.",
+          "type": "boolean"
+        },
+        "hasTotp": {
+          "description": "The item can produce sign-in codes.",
+          "type": "boolean"
+        },
+        "itemKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VaultItemKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastUsedAt": {
+          "description": "RFC 3339. Left out inside a [ManagedSecretEntry], which has its own.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "VaultSkipReason": {

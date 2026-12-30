@@ -98,6 +98,8 @@ goat2-host-mcp = { path = "crates/goat2-host-mcp" }
 goat2-host-mcp-dispatch = { path = "crates/goat2-host-mcp-dispatch" }
 goat2-host-cli = { path = "crates/goat2-host-cli" }
 # External crates (goat2-host's versions and features).
+# goat2-host-secrets, at the version the mobile crates use.
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22.1"

@@ -928,6 +928,7 @@ fn answer_type(answer: &SecretRequestAnswer) -> &'static str {
         SecretRequestAnswer::SaveCard { .. } => "save_card",
         SecretRequestAnswer::Decline => "decline",
         SecretRequestAnswer::Reference { .. } => "reference",
+        SecretRequestAnswer::UseSavedCard { .. } => "use_saved_card",
     }
 }
 

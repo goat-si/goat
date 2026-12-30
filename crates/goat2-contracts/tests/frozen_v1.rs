@@ -40,6 +40,10 @@ const ADDED_AFTER_FREEZE: &[(&str, &str)] = &[
         "google_workspace.data",
         include_str!("fixtures/log_line/google_workspace_data.json"),
     ),
+    (
+        "secret.scrubbed",
+        include_str!("fixtures/log_line/secret_scrubbed.json"),
+    ),
 ];
 
 #[test]

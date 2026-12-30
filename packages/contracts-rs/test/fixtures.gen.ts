@@ -15049,6 +15049,17 @@ export const log_event__run_started_acp_registry = {
   "type": "run.started"
 } satisfies LogEvent;
 
+export const log_event__secret_scrubbed = {
+  "inputIds": [
+    "in-1"
+  ],
+  "itemIds": [
+    "item-1"
+  ],
+  "replacements": 2,
+  "type": "secret.scrubbed"
+} satisfies LogEvent;
+
 export const log_event__session_cleared = {
   "clearedBy": "human",
   "reason": "user_clear",
@@ -16997,6 +17008,20 @@ export const log_line__run_started_acp_registry = {
   "runId": "example",
   "seq": 1,
   "type": "run.started",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__secret_scrubbed = {
+  "at": "2026-12-30T12:00:00Z",
+  "inputIds": [
+    "in-1"
+  ],
+  "itemIds": [
+    "item-1"
+  ],
+  "replacements": 2,
+  "seq": 32,
+  "type": "secret.scrubbed",
   "v": 1
 } satisfies LogLine;
 

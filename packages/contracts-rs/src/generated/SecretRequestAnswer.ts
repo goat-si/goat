@@ -8,4 +8,4 @@ import type { SecretReference } from "./SecretReference.ts";
  * through [normalize_card_details], a reference provider is a slug (at most 64) and a reference
  * one line of at most 1024 characters. The JSON Schema states the shape only.
  */
-export type SecretRequestAnswer = { "type": "save", secret: string, } | { "type": "save_login", username: string, password: string, authenticatorSetupKey?: string, } | { "type": "save_card", number: string, expiryMonth: string, expiryYear: string, cvc: string, name: string, } | { "type": "decline" } | { "type": "reference", reference: SecretReference, };
+export type SecretRequestAnswer = { "type": "save", secret: string, } | { "type": "save_login", username: string, password: string, authenticatorSetupKey?: string, } | { "type": "save_card", number: string, expiryMonth: string, expiryYear: string, cvc: string, name: string, } | { "type": "decline" } | { "type": "reference", reference: SecretReference, } | { "type": "use_saved_card", vaultItemId: string, cvc: string, };

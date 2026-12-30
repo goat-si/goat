@@ -647,26 +647,8 @@ async fn handoff_withdraw_rejects_engine_host_and_handoff_requests() {
         start_test_thread("withdraw-guards", RuntimeMode::FullAccess).await;
     let surface = McpSurface(host.clone());
 
-    let base = |id: &str, kind: RequestKind| RequestOpened {
-        response_mode: None,
-        restart_questions: None,
-        resumed_after_restart: None,
-        computer_use_app: None,
-        opened_at: None,
-        request_id: RequestId::new(id),
-        run_id: None,
-        item_id: None,
-        kind,
-        summary: format!("req {id}"),
-        context: None,
-        options: None,
-        recommended: None,
-        item: None,
-        origin: None,
-        expires_at: None,
-        secret: None,
-        handoff: None,
-        code_cell_approval: None,
+    let base = |id: &str, kind: RequestKind| {
+        RequestOpened::new(RequestId::new(id), None, kind, format!("req {id}"))
     };
 
     // 1. In-turn engine question (run_id: Some, item_id: Some, origin: None).
@@ -699,6 +681,7 @@ async fn handoff_withdraw_rejects_engine_host_and_handoff_requests() {
         }),
         title: HandoffTitle::parse("Finish sign-in").unwrap(),
         location: HandoffLocation::parse("Browser tab").unwrap(),
+        need: None,
     });
 
     // 7. Computer use handoff (RequestKind::Handoff).
@@ -709,6 +692,7 @@ async fn handoff_withdraw_rejects_engine_host_and_handoff_requests() {
         }),
         title: HandoffTitle::parse("Approve OS dialog").unwrap(),
         location: HandoffLocation::parse("Desktop window").unwrap(),
+        need: None,
     });
 
     let all = vec![

@@ -70,6 +70,7 @@ fn managed_secrets_command_results_carry_metadata_only() {
         rotated_at: None,
         last_used_at: None,
         allow_cross_machine_auto_transfer: false,
+        vault: None,
     };
 
     let list_frame = HostFrame::command_ok(

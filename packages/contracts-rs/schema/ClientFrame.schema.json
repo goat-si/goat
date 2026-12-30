@@ -11296,6 +11296,28 @@
             "reference"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Pay with a card saved in the machine's own Vault. The Vault keeps no security code, so the person types it.",
+          "properties": {
+            "cvc": {
+              "type": "string"
+            },
+            "type": {
+              "const": "use_saved_card",
+              "type": "string"
+            },
+            "vaultItemId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "vaultItemId",
+            "cvc"
+          ],
+          "type": "object"
         }
       ]
     },

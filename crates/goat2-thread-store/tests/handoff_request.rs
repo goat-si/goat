@@ -133,12 +133,16 @@ fn a_handoff_target_of_a_newer_kind_is_never_written() {
         "the test needs a kind this build does not know: {:?}",
         unknown.target
     );
-    let error = store
-        .append(
-            &t,
-            vec![handoff_request("h", RequestKind::Handoff, Some(unknown))],
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("handoff.target.kind"), "{error}");
+    let newer_need = RequestHandoff {
+        need: Some(HandoffNeed::Unknown("retina_scan".into())),
+        ..tab()
+    };
+    for (handoff, field) in [
+        (unknown, "handoff.target.kind"),
+        (newer_need, "handoff.need"),
+    ] {
+        let line = handoff_request("h", RequestKind::Handoff, Some(handoff));
+        let error = store.append(&t, vec![line]).unwrap_err().to_string();
+        assert!(error.contains(field), "{error}");
+    }
 }

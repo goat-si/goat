@@ -2324,6 +2324,24 @@
       ],
       "type": "object"
     },
+    "HandoffNeed": {
+      "anyOf": [
+        {
+          "enum": [
+            "captcha",
+            "auth_wall",
+            "oauth",
+            "two_factor",
+            "payment",
+            "custom"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "HandoffPending": {
       "description": "[ThreadCard::handoff_pending]: the pending move's handoff id.",
       "properties": {
@@ -4713,6 +4731,17 @@
           "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
           "type": "string"
         },
+        "need": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HandoffNeed"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when the host does not know it, and on requests written before this field."
+        },
         "target": {
           "$ref": "#/$defs/HandoffTarget"
         },
@@ -5511,6 +5540,34 @@
           "type": "string"
         }
       ]
+    },
+    "SecretScrubbed": {
+      "description": "secret.scrubbed: a secret was taken out of earlier lines of this thread. It names neither the value nor the Vault item,\nbecause agents can read a thread's log. A copy of the named items and inputs from before this line is out of date.",
+      "properties": {
+        "inputIds": {
+          "items": {
+            "$ref": "#/$defs/InputId"
+          },
+          "type": "array"
+        },
+        "itemIds": {
+          "items": {
+            "$ref": "#/$defs/ItemId"
+          },
+          "type": "array"
+        },
+        "replacements": {
+          "description": "How many places were replaced.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "replacements"
+      ],
+      "type": "object"
     },
     "SessionClearReason": {
       "description": "Why a thread or bot conversation cleared its active provider context window.",
@@ -8894,6 +8951,19 @@
       "properties": {
         "type": {
           "const": "google_workspace.data",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/SecretScrubbed",
+      "properties": {
+        "type": {
+          "const": "secret.scrubbed",
           "type": "string"
         }
       },

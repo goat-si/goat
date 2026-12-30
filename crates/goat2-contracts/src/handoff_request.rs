@@ -239,6 +239,19 @@ impl<'de> Deserialize<'de> for HandoffTarget {
     }
 }
 
+crate::open_enum! {
+    /// Why only a person can do the step.
+    pub enum HandoffNeed {
+    Captcha => "captcha",
+    AuthWall => "auth_wall",
+    OAuth => "oauth",
+    TwoFactor => "two_factor",
+    Payment => "payment",
+    /// Anything else. The title says what.
+    Custom => "custom",
+    }
+}
+
 /// The value-free card of a `handoff` request: what to do, where, and what is held.
 ///
 /// The host builds `title` and `location` from v1's fixed copy (`PreviewHandoffs.ts:485-523`:
@@ -257,6 +270,10 @@ pub struct RequestHandoff {
     pub target: HandoffTarget,
     pub title: HandoffTitle,
     pub location: HandoffLocation,
+    /// Absent when the host does not know it, and on requests written before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub need: Option<HandoffNeed>,
 }
 
 #[cfg(test)]

@@ -1577,33 +1577,20 @@ async fn handoff_validation_and_withdraw_guards_match_v1() {
     }
 
     // Browser/desktop RequestKind::Handoff cannot be withdrawn via handoff.withdraw.
-    let browser_handoff = RequestOpened {
-        response_mode: None,
-        restart_questions: None,
-        resumed_after_restart: None,
-        computer_use_app: None,
-        opened_at: None,
-        request_id: RequestId::new("ho_browser_1"),
-        run_id: None,
-        item_id: None,
-        kind: RequestKind::Handoff,
-        summary: "Finish sign-in".into(),
-        context: None,
-        options: None,
-        recommended: None,
-        item: None,
-        origin: None,
-        expires_at: None,
-        secret: None,
-        handoff: Some(RequestHandoff {
-            target: HandoffTarget::Known(HandoffTargetKnown::Browser {
-                tab_id: HandoffTargetId::parse("tab-1").unwrap(),
-            }),
-            title: HandoffTitle::parse("Finish a step in Sign in").unwrap(),
-            location: HandoffLocation::parse("The agent's browser tab").unwrap(),
+    let mut browser_handoff = RequestOpened::new(
+        RequestId::new("ho_browser_1"),
+        None,
+        RequestKind::Handoff,
+        "Finish sign-in".into(),
+    );
+    browser_handoff.handoff = Some(RequestHandoff {
+        target: HandoffTarget::Known(HandoffTargetKnown::Browser {
+            tab_id: HandoffTargetId::parse("tab-1").unwrap(),
         }),
-        code_cell_approval: None,
-    };
+        title: HandoffTitle::parse("Finish a step in Sign in").unwrap(),
+        location: HandoffLocation::parse("The agent's browser tab").unwrap(),
+        need: None,
+    });
     host.append(&thread_id, vec![LogEvent::RequestOpened(browser_handoff)])
         .unwrap();
     let refused_browser = host

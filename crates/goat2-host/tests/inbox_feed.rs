@@ -356,15 +356,12 @@ async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
         store.create(&handed, quiet_thread("handed-over")).unwrap();
         let mut handoff = open_request(RequestKind::Handoff, "ho_browser_1", None);
         handoff.summary = "Finish sign-in".into();
-        handoff.handoff = Some(goat2_contracts::RequestHandoff {
-            target: goat2_contracts::HandoffTarget::Known(
-                goat2_contracts::HandoffTargetKnown::Browser {
-                    tab_id: goat2_contracts::HandoffTargetId::parse("tab-1").unwrap(),
-                },
-            ),
-            title: goat2_contracts::HandoffTitle::parse("Finish a step in Sign in").unwrap(),
-            location: goat2_contracts::HandoffLocation::parse("The agent's browser tab").unwrap(),
-        });
+        handoff.handoff = serde_json::from_value(serde_json::json!({
+            "target": {"kind": "browser", "tabId": "tab-1"},
+            "title": "Finish a step in Sign in",
+            "location": "The agent's browser tab",
+        }))
+        .unwrap();
         let card = append_request(&store, &handed, handoff);
         assert!(card.needs_you.is_some());
         store

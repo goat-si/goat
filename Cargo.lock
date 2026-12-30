@@ -3282,6 +3282,7 @@ dependencies = [
 name = "goat2-host-secrets"
 version = "0.0.0"
 dependencies = [
+ "aes-gcm",
  "argon2",
  "async-trait",
  "base64 0.22.1",

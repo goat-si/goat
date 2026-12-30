@@ -138,6 +138,7 @@ pub mod secret;
 pub mod secret_envelope;
 pub mod secret_providers;
 pub mod secret_tool;
+pub mod secret_vault_v3;
 pub mod serde_util;
 pub mod telegram_tools;
 pub mod vault_fence;

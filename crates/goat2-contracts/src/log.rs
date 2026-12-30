@@ -117,11 +117,13 @@ pub enum LogEvent {
     BranchSwitched(Box<crate::BranchSwitched>),
     #[serde(rename = "google_workspace.data")]
     GoogleWorkspaceData(GoogleWorkspaceData),
+    #[serde(rename = "secret.scrubbed")]
+    SecretScrubbed(crate::SecretScrubbed),
 }
 
 impl LogEvent {
     /// Every wire `type` tag, in declaration order.
-    pub const TYPE_TAGS: [&'static str; 22] = [
+    pub const TYPE_TAGS: [&'static str; 23] = [
         "goal.updated",
         "thread.created",
         "thread.changed",
@@ -144,6 +146,7 @@ impl LogEvent {
         "session.cleared",
         "branch.switched",
         "google_workspace.data",
+        "secret.scrubbed",
     ];
 
     /// The wire `type` tag.
@@ -171,6 +174,7 @@ impl LogEvent {
             Self::SessionCleared(_) => "session.cleared",
             Self::BranchSwitched(_) => "branch.switched",
             Self::GoogleWorkspaceData(_) => "google_workspace.data",
+            Self::SecretScrubbed(_) => "secret.scrubbed",
         }
     }
 
