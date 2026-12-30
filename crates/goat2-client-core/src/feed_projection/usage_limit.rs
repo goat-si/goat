@@ -220,11 +220,6 @@ fn recovery(mut card: ProjectedUsageLimitRecovery) -> ProjectedUsageLimitRecover
     card
 }
 
-/// Projects the usage limit card from a thread's own log lines, in any order.
-/// 1. An open `usage_limit` request; one with a reset time first, then the highest generation, then the
-/// 2. After a failed latest run, that run's newest limit request if the host withdrew it once the run had
-/// 3. After a failed latest run whose last error is a ChatGPT plan limit, the guidance alone.
-/// The lines must include the thread's newest ones: an older history page cannot know that a limit was
 pub fn project_usage_limit_recovery(lines: &[&Entry]) -> Option<ProjectedUsageLimitRecovery> {
     let mut ordered: Vec<(u64, &Entry)> = lines
         .iter()
