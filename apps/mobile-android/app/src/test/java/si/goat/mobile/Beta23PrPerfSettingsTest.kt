@@ -1,6 +1,7 @@
 package si.goat.mobile
 
 import si.goat.mobile.testsupport.LinkedSecretStore
+import si.goat.mobile.testsupport.foregroundApplication
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -434,7 +435,7 @@ class Beta23PrPerfSettingsTest {
         store.seedSettingsHost(ENV, "phone-1")
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV, bridge = bridge, secretStore = store,
-            ioDispatcher = dispatcher, applicationContext = foregroundSettingsApp(),
+            ioDispatcher = dispatcher, applicationContext = foregroundApplication(),
         )
         runCurrent()
         SettingsSuiteViewModelHolder().forClient(client, RuntimeEnvironment.getApplication())

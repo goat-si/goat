@@ -2,6 +2,7 @@ package si.goat.mobile
 
 import si.goat.mobile.testsupport.ThemedScreen
 import si.goat.mobile.testsupport.InMemorySecretStore
+import si.goat.mobile.testsupport.foregroundApplication
 import android.os.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.*
@@ -740,7 +741,7 @@ class Beta21ChannelsP0AndSettingsTest {
         store.seedSettingsHost(ENV, "phone-1")
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV, bridge = bridge, secretStore = store,
-            ioDispatcher = dispatcher, applicationContext = foregroundSettingsApp(),
+            ioDispatcher = dispatcher, applicationContext = foregroundApplication(),
         )
         runCurrent()
         SettingsSuiteViewModelHolder().forClient(client, RuntimeEnvironment.getApplication())

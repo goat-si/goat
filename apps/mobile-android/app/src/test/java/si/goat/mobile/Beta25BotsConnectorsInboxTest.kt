@@ -2,6 +2,7 @@ package si.goat.mobile
 
 import si.goat.mobile.testsupport.EnabledControlScreen
 import si.goat.mobile.testsupport.InMemorySecretStore
+import si.goat.mobile.testsupport.foregroundApplication
 import androidx.compose.foundation.layout.Column
 import si.goat.mobile.features.bots.tab.BotsInlineSearchRow
 import si.goat.mobile.features.bots.tab.BotsTabHeaderTrailing
@@ -1556,7 +1557,7 @@ class Beta25BotsConnectorsInboxTest {
 
     private fun TestScope.attachLive(vararg scopes: String = arrayOf("orchestration:read", "orchestration:operate", "settings:write")): Live {
         val live = Live(FakeNativeClientBridge())
-        val context = foregroundSettingsApp()
+        val context = foregroundApplication()
         val store = InMemorySecretStore()
         store.seedSettingsHost(ENV, "phone-dev-1")
         live.bridge.rpcResponder = { rpc ->

@@ -2,6 +2,7 @@ package si.goat.mobile
 
 import si.goat.mobile.testsupport.ThemedScreen
 import si.goat.mobile.testsupport.InMemorySecretStore
+import si.goat.mobile.testsupport.foregroundApplication
 import android.os.Looper
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.semantics.SemanticsNode
@@ -111,7 +112,7 @@ class Beta21DreamingProjectsMachinesAboutTest {
 
     private fun TestScope.attachLive(): Live {
         val bridge = FakeNativeClientBridge()
-        val context = foregroundSettingsApp()
+        val context = foregroundApplication()
         val store = InMemorySecretStore()
         store.seedSettingsHost(ENV, "phone-dev-1")
         bridge.rpcResponder = { true to "{}" }

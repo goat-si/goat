@@ -2,9 +2,8 @@ package si.goat.mobile
 
 import si.goat.mobile.testsupport.LinkedSecretStore
 import si.goat.mobile.testsupport.ThemedScreen as Ui
+import si.goat.mobile.testsupport.foregroundApplication
 import androidx.compose.runtime.Composable
-import androidx.lifecycle.ProcessLifecycleOwner
-import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.core.storage.SecureSecretStore
 import java.io.File
 import java.time.Instant
@@ -31,7 +30,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
@@ -124,7 +122,7 @@ class Beta21SettingsUsageWorktreesTest {
         dispatcher: CoroutineDispatcher,
         http: (RecordedHttp) -> Pair<Int, String>,
     ): Live {
-        val context = foregroundSettingsApp()
+        val context = foregroundApplication()
         val store = LinkedSecretStore()
         store.seedSettingsHost(ENV, "phone-dev-1")
         bridge.rpcResponder = { _ -> true to "{}" }
@@ -677,12 +675,6 @@ class Beta21SettingsUsageWorktreesTest {
             "Refused to remove /wt/old: it has 2 uncommitted changes. Pass force to remove it anyway (a snapshot is saved first)."
     }
 }
-
-// These clients dial before a test Activity exists. Saved hosts only dial when the app is in the foreground.
-internal fun foregroundSettingsApp(): GoatNativeApplication =
-    (RuntimeEnvironment.getApplication() as GoatNativeApplication).apply {
-        lifecycleDriver.onStart(ProcessLifecycleOwner.get())
-    }
 
 internal fun SecureSecretStore.seedSettingsHost(environmentId: String, deviceId: String) {
     val host = JSONObject().put("environmentId", environmentId).put("label", "Mac Studio").put("nodeId", "node-$environmentId")

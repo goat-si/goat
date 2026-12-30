@@ -2,6 +2,7 @@ package si.goat.mobile
 
 import si.goat.mobile.testsupport.LinkedSecretStore
 import si.goat.mobile.testsupport.EnabledControlScreen as Ui
+import si.goat.mobile.testsupport.foregroundApplication
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.semantics.getOrNull
 import java.io.File
@@ -319,7 +320,7 @@ class Beta24SettingsConnectorsTest {
         val live = Live(FakeNativeClientBridge())
         val envA = ENV
         val envB = "env-b24-second"
-        val context = foregroundSettingsApp()
+        val context = foregroundApplication()
         val store = LinkedSecretStore()
         store.putString(
             LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
@@ -616,7 +617,7 @@ class Beta24SettingsConnectorsTest {
 
     private fun TestScope.attachLive(vararg scopes: String = arrayOf("orchestration:read", "orchestration:operate", "settings:write")): Live {
         val live = Live(FakeNativeClientBridge())
-        val context = foregroundSettingsApp()
+        val context = foregroundApplication()
         val store = LinkedSecretStore()
         store.seedSettingsHost(ENV, "phone-dev-1")
         live.bridge.rpcResponder = { rpc -> if (rpc.method in live.refuse) false to "refused by the computer" else true to "{}" }
