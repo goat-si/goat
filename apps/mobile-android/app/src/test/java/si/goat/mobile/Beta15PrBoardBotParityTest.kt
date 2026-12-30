@@ -227,8 +227,6 @@ class Beta15PrBoardBotParityTest {
 
         assertEquals(ThreadInternalDeliveryKind.PR_WATCH, ThreadInternalDeliveryClassifier.classify(raw, isSystemRole = true)?.kind)
         assertEquals(ThreadInternalDeliveryKind.BOARD_WAKE, ThreadInternalDeliveryClassifier.classify(boardRaw, isSystemRole = true)?.kind)
-        assertTrue(ThreadInternalDeliveryClassifier.isHiddenInBotChat(raw, isSystemRole = true))
-        assertTrue(ThreadInternalDeliveryClassifier.isHiddenInBotChat(boardRaw, isSystemRole = true))
 
         val pageJson = JSONObject().put(
             "lines",

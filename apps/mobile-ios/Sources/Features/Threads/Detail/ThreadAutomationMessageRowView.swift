@@ -41,9 +41,6 @@ public enum ThreadAutomationMessageClassifier {
     private static let legacyMessageIDRegex = try? NSRegularExpression(
         pattern: #"^scheduled-task-message:(.+):\d+:(?:scheduled|manual)$"#
     )
-    private static let leadingRuntimeNoteRegex = try? NSRegularExpression(
-        pattern: #"^\[GOAT runtime note:\s*([\s\S]*?)\](?:\s|$)"#
-    )
     private static let gateScriptTagRegex = try? NSRegularExpression(
         pattern: #"</?gate-script-output-[A-Za-z0-9_-]+>"#,
         options: [.caseInsensitive]
@@ -73,7 +70,7 @@ public enum ThreadAutomationMessageClassifier {
     /// `gate_script` scheduled task wake (`[Triggered by schedule task: ...]`, `[Hourly Watchdog Tick ...]`,
     /// `[0-token gate woke]`, `[Untrusted output from gate_script pre-check`, `<gate-script-output-...>`).
     public static func matchesLegacyAutomationText(_ rawText: String) -> Bool {
-        let trimmed = stripLeadingRuntimeNotes(rawText.trimmingCharacters(in: .whitespacesAndNewlines))
+        let trimmed = ThreadInternalDeliveryClassifier.stripLeadingRuntimeNotes(rawText.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !trimmed.isEmpty else { return false }
         if ThreadInternalDeliveryClassifier.hasHostEnvelopePrefix(trimmed) {
             return false
@@ -198,7 +195,7 @@ public enum ThreadAutomationMessageClassifier {
             return nil
         }
 
-        let strippedNotes = stripLeadingRuntimeNotes(message.body.trimmingCharacters(in: .whitespacesAndNewlines))
+        let strippedNotes = ThreadInternalDeliveryClassifier.stripLeadingRuntimeNotes(message.body.trimmingCharacters(in: .whitespacesAndNewlines))
         let candidate = strippedNotes.isEmpty ? message.body : strippedNotes
         let cleanBody = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(candidate)
         let effectiveBody = cleanBody.isEmpty ? candidate : cleanBody
@@ -272,7 +269,7 @@ public enum ThreadAutomationMessageClassifier {
 
     private static func stripLegacyAutomationPrefix(from text: String) -> (body: String, title: String?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let withoutRuntimeNotes = stripLeadingRuntimeNotes(trimmed)
+        let withoutRuntimeNotes = ThreadInternalDeliveryClassifier.stripLeadingRuntimeNotes(trimmed)
         let candidate = withoutRuntimeNotes.isEmpty ? trimmed : withoutRuntimeNotes
         guard let regex = legacyPrefixRegex,
               let match = regex.firstMatch(in: candidate, range: NSRange(candidate.startIndex..., in: candidate)),
@@ -288,19 +285,6 @@ public enum ThreadAutomationMessageClassifier {
         }
         let remainder = String(candidate[fullRange.upperBound...])
         return (remainder.isEmpty ? candidate : remainder, title)
-    }
-
-    private static func stripLeadingRuntimeNotes(_ text: String) -> String {
-        var rest = text
-        for _ in 0..<6 {
-            guard let regex = leadingRuntimeNoteRegex,
-                  let match = regex.firstMatch(in: rest, range: NSRange(rest.startIndex..., in: rest)),
-                  let range = Range(match.range, in: rest) else {
-                break
-            }
-            rest = String(rest[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return rest
     }
 }
 

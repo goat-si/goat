@@ -1053,8 +1053,8 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.features.threads.detail.ThreadActivityPillTest",
     "si.goat.mobile.features.threads.detail.ThreadSideChatsScreenTest",
 )
-// Tests that make the Threads list or send composer references. Those rules are only in Rust, so in a build without the library
-// (src/uniffiStub) a list test fails and a reference test skips.
+// Tests that make the Threads list, send composer references, or read a delivery or a silent reply. Those rules are only in Rust, so in a
+// build without the library (src/uniffiStub) a reference test skips and the others fail.
 // This is the only place that says which these are: without the library the unit test tasks leave them out, and
 // testPreviewDebugRustListUnitTest runs exactly these with it, so each of them runs in one of the two. A test that needs the list and is
 // missing here fails in the run without the library and says what it needs. A name that matches no test any more fails the run with it.
@@ -1062,17 +1062,28 @@ val isolatedComposeRobolectricPatterns = listOf(
 // test runs next. A class stands here by test where its other tests fail with the library.
 val rustListTestPatterns = listOf(
     "si.goat.mobile.AndroidTF5AShellPushResilienceTest",
+    "si.goat.mobile.AndroidTF5AWireAndCoreTest.p0_06_userNotifiedClassifiedAsAssistantOrSystemAndNeverWipesStreamingOnAck",
     "si.goat.mobile.Beta10RealPhoneFixesTest",
     "si.goat.mobile.Beta12FastSyncAndParityTest.botThreadsAreExcludedFromPriorityThreadsSettledAndRunningCodingBotWorkFoldsAbovePriority",
     "si.goat.mobile.Beta14HundredMachineCpuRamTest",
+    "si.goat.mobile.Beta14RealBugParityTest.cgateR1_p1_1_sanitizerPreservesProseMentionsAndStripsMultiBlockSingleLinesAndRoleHeaders",
+    "si.goat.mobile.Beta14RealBugParityTest.cgateR1_p1_6_and_p2_3_liveMultiFrameReadAtPersistsAcrossFramesAndBotDecisionStripsRuntimeNote",
+    "si.goat.mobile.Beta14RealBugParityTest.d2_feedParserEmitsRemoteReportsAndCrossThreadEnvelopesAsSystemNotUserOrDropped",
+    "si.goat.mobile.Beta14RealBugParityTest.d2_remoteReportsParserAndSanitizerStripLeaksWhilePreservingFencedCodeBlocks",
+    "si.goat.mobile.Beta15PrBoardBotParityTest.addendum_remoteReportAndCrossThreadResolveRealTitlesAcrossMachinesAndNavigateOnTap",
+    "si.goat.mobile.Beta15PrBoardBotParityTest.d1_prWatchParserStripsBoilerplatePreservesLinksCommentsAndCodeFences",
+    "si.goat.mobile.Beta15PrBoardBotParityTest.r1_p1_5_6_remoteEncodedHubIsolationAndReactiveWorkspaceTitleUpdate",
     "si.goat.mobile.Beta16ThreadsListPerfTest",
     "si.goat.mobile.Beta17GateScriptNestedSubthreadsTest",
     "si.goat.mobile.Beta17SilentWireCardsDiagTest",
+    "si.goat.mobile.Beta18OmittedOutputsTurnCardsTest.P0-C2 and P1-C2 standing instructions split, session cleared lines, and NO_REPLY suppression",
     "si.goat.mobile.Beta18iOSParityBoardLiveQaNestedTest.nestedSubthreadsCrossMachineOmittedEnvFoldsDepth3AndSubtractsPinnedUnfolded",
     "si.goat.mobile.Beta19ComposerTriggersW5ATest.bareAtShowsCapabilitiesAndCategoriesWithoutFetchingAppsAndShowsUnavailableReason",
     "si.goat.mobile.Beta19ComposerTriggersW5ATest.sendInputAndCreateSideChatEmitContextRecordsAndGoatContextEnvelope",
     "si.goat.mobile.Beta19NewTaskBotMenusW5BTest.w5p09_capabilityExpansionPlacesPrBeforeGoatContextAndPrunesDeletedStagedRecords",
     "si.goat.mobile.Beta19SubagentVsSubthreadTest",
+    "si.goat.mobile.Beta20FfiWire3HostFramesTest.cGateR2Regressions_botChatParityGitScopeGroupsCursorBackfillAndHasMore",
+    "si.goat.mobile.Beta20FfiWire3HostFramesTest.r19C_internalDeliveryAndBotChatD3CleanViewWorkInBothRustAndHeadlessModes",
     "si.goat.mobile.Beta20LiveQaWorkingTokensTest",
     "si.goat.mobile.Beta20SubagentRnParityTest",
     "si.goat.mobile.Beta21InboxDecisionsSearchUndoTest",
@@ -1081,6 +1092,8 @@ val rustListTestPatterns = listOf(
     "si.goat.mobile.Beta22LiveVoiceParityTest",
     "si.goat.mobile.Beta22ThreadListGroupsPacerTest",
     "si.goat.mobile.Beta22ThreadListStatusAndErrorsTest",
+    "si.goat.mobile.Beta23ThreadBubblesErrorsL10nTest.ux13_childCardsNeverPreviewNoReply",
+    "si.goat.mobile.Beta23ThreadBubblesErrorsL10nTest.ux13_theCardUnderAReplySaysStartedInstead",
     "si.goat.mobile.Beta23ThreadsTopCollapseParityTest",
     "si.goat.mobile.Beta24ThreadListInboxTest",
     "si.goat.mobile.Beta25NewTaskTest.ct35_pastedAppAndThreadLinksAreSentAsRecords",
@@ -1089,6 +1102,8 @@ val rustListTestPatterns = listOf(
     "si.goat.mobile.Beta27BotRecipientSendTest",
     "si.goat.mobile.Beta27BotTargetTest.aPickAtTheStartIsTheRecipientAndAnywhereElseAReference",
     "si.goat.mobile.Beta27BotTargetTest.aThreadMessageThatNamesABotCarriesTheBot",
+    "si.goat.mobile.Beta27CrossThreadUiTest.theBotChatKeepsOtherBotsAndNobodyElse",
+    "si.goat.mobile.Beta27CrossThreadUiTest.theSharedCoreGetsTheSendingBotFromTheRosterAndTheLog",
     "si.goat.mobile.BotThreadRoutingLiveTest.aNotificationThatStartsTheAppFollowsToTheBotsChat",
     "si.goat.mobile.ComposerMentionTargetsTest.aLinkWithoutAComputerNeverTakesTheComputerOfAPickedThread",
     "si.goat.mobile.ComposerMentionTargetsTest.aMessageToAnotherBotCarriesItsRecipientAndItsThreads",
@@ -1098,11 +1113,14 @@ val rustListTestPatterns = listOf(
     "si.goat.mobile.LiveTF3AndroidMediaLiveFoldTest",
     "si.goat.mobile.MarkAllReadRenderTest",
     "si.goat.mobile.OfflineHostWorkingSpinnerRegressionTest",
+    "si.goat.mobile.WaveWireAndroid5Test.rs8_and_rs9_streamKindNoReplySuppressionCaughtUpAndLatestReadUserRowId",
     "si.goat.mobile.core.persistence.SavedFirstScreenTest",
     "si.goat.mobile.core.rpc.ExternalJobsWireTest",
     "si.goat.mobile.core.rpc.ThreadPagesTest",
     "si.goat.mobile.core.rpc.ThreadsAwaitedTest",
     "si.goat.mobile.core.transport.MarkAllReadPriorityTest",
+    "si.goat.mobile.features.bots.chat.Beta17BotChatCleanViewTest",
+    "si.goat.mobile.features.bots.chat.BotCleanChatTest",
     "si.goat.mobile.features.threads.launched.JobSheetTest",
     "si.goat.mobile.features.threads.launched.JobThreadsAndPastJobsTest",
     "si.goat.mobile.features.threads.list.SharedProjectSectionsTest",

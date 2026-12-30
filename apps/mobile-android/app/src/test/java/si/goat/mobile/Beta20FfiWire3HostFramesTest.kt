@@ -21,7 +21,6 @@ import si.goat.mobile.core.ffi.RustBotChatCleanViewDecision
 import si.goat.mobile.core.ffi.RustBotChatCleanViewInput
 import si.goat.mobile.core.ffi.RustBotChatItemKind
 import si.goat.mobile.core.ffi.RustBotChatSuppressionReason
-import si.goat.mobile.core.ffi.RustGateScriptOutputFrame
 import si.goat.mobile.core.ffi.RustHistoryBackfillApplyResult
 import si.goat.mobile.core.ffi.RustHistoryBackfillCommand
 import si.goat.mobile.core.ffi.RustInternalDeliveryClassification
@@ -82,7 +81,6 @@ class Beta20FfiWire3HostFramesTest {
         ThreadMessageParseCache.clearForTests()
         ThreadInternalDeliveryClassifier.resetTestOverrides()
         ThreadRemoteReportsParser.parseRemoteReportsOverride = null
-        ThreadRemoteReportsParser.sanitizeAssistantTextOverride = null
         LiveGoatCoreClientFeedParser.projectThreadPageOverride = null
         MobileWireBoardProjector.routeBoardFrameOverride = null
     }
@@ -96,7 +94,6 @@ class Beta20FfiWire3HostFramesTest {
         ThreadMessageParseCache.clearForTests()
         ThreadInternalDeliveryClassifier.resetTestOverrides()
         ThreadRemoteReportsParser.parseRemoteReportsOverride = null
-        ThreadRemoteReportsParser.sanitizeAssistantTextOverride = null
         LiveGoatCoreClientFeedParser.projectThreadPageOverride = null
         MobileWireBoardProjector.routeBoardFrameOverride = null
     }
@@ -503,46 +500,6 @@ class Beta20FfiWire3HostFramesTest {
         frames.handleInboundFrame("env-mac", "sock-1", """{"type":"error","reqId":"bf-err","code":"not_available","message":"unsupported"}""")
         assertTrue(waiterErr.isCompleted)
         assertNotNull(waiterErr.getCompletionExceptionOrNull())
-
-        // 2. P1-2: uniffiDirect sanitizeLeakedProtocolTags strips stray </remote_reports> even when Rust returns input unchanged
-        ThreadRemoteReportsParser.sanitizeAssistantTextOverride = { raw, _ -> raw }
-        ThreadMessageParseCache.clearForTests()
-        assertEquals("Clean answer", ThreadRemoteReportsParser.sanitizeLeakedProtocolTags("Clean answer\n</remote_reports>"))
-
-        // 3. P1-3: uniffiDirect stripEnvelope strips [0-token gate woke] & [Triggered by schedule task:] and preserves gate body + cross-thread priority
-        ThreadInternalDeliveryClassifier.stripEnvelopeOverride = { raw ->
-            RustStrippedInternalEnvelope(raw.lineSequence().firstOrNull().orEmpty(), raw, null, null, null)
-        }
-        val strippedSchedule = ThreadInternalDeliveryClassifier.stripEnvelope("[0-token gate woke] [Triggered by schedule task: Nightly CI] Run checks")
-        assertEquals("Nightly CI", strippedSchedule.senderLabel)
-        assertEquals("Run checks", strippedSchedule.body)
-
-        val crossWithGate = "[GOAT: the agent in GOAT thread \"thr-parent\" sent this message, not the user.]\n<gate-script-output-abc>\nstatus=ok\n</gate-script-output-abc>"
-        ThreadInternalDeliveryClassifier.classifyDeliveryOverride = { _ ->
-            RustInternalDeliveryClassification(
-                kind = RustInternalDeliveryKind.AUTOMATION, watchdogCode = null, scheduledTaskId = null,
-                senderLabel = null, senderThreadId = null, senderMachine = null,
-                summary = "prompt", body = "prompt",
-                gateScriptOutput = RustGateScriptOutputFrame("abc", "status=ok", "prompt"),
-                remoteReports = null, prWatch = null, boardWake = null,
-            )
-        }
-        ThreadMessageParseCache.clearForTests()
-        assertEquals(
-            ThreadInternalDeliveryKind.CROSS_THREAD,
-            ThreadInternalDeliveryClassifier.classify(crossWithGate, isSystemRole = true)?.kind,
-        )
-
-        val pureGate = "[0-token gate woke]\n[Triggered by schedule task: Nightly]\nCheck build\n<gate-script-output-abc>\nstatus=ok\n</gate-script-output-abc>"
-        ThreadMessageParseCache.clearForTests()
-        val gatePres = ThreadInternalDeliveryClassifier.classify(pureGate, isSystemRole = true)
-        assertEquals(ThreadInternalDeliveryKind.SYSTEM_NOTICE, gatePres?.kind)
-        assertEquals("Nightly", gatePres?.senderLabel)
-        assertTrue(gatePres?.body?.contains("status=ok") == true)
-
-        // 4. Plain system text is never spuriously hidden in Bot Chat even when Rust override is active
-        ThreadInternalDeliveryClassifier.isHiddenInBotChatOverride = { inp -> inp.createdBy == "system" }
-        assertFalse(ThreadInternalDeliveryClassifier.isHiddenInBotChat("Plain system info", isSystemRole = true))
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -588,11 +545,6 @@ class Beta20FfiWire3HostFramesTest {
         assertFalse(
             ThreadInternalDeliveryClassifier.evaluateBotChatCleanView(
                 RustBotChatCleanViewInput(isBotChat = false, itemKind = RustBotChatItemKind.ASSISTANT_MESSAGE, text = "NO_REPLY", streaming = true),
-            ).hidden,
-        )
-        assertFalse(
-            ThreadInternalDeliveryClassifier.evaluateBotChatCleanView(
-                RustBotChatCleanViewInput(isBotChat = true, itemKind = RustBotChatItemKind.ASSISTANT_MESSAGE, text = "</remote_reports>", streaming = true),
             ).hidden,
         )
         // Decision with leading runtime note keeps visible + strips runtime note in sanitizedText

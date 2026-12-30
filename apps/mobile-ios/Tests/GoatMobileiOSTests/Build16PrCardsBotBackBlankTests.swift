@@ -87,7 +87,7 @@ final class Build16PrCardsBotBackBlankTests: XCTestCase {
         XCTAssertEqual(boardClassified?.kind, .boardWake)
 
         let waiterBoardWake = "[board wake] Your board.wait on board brd_thr_abc has a matching event."
-        XCTAssertEqual(ThreadBoardWakeParser.boardID(from: waiterBoardWake), "brd_thr_abc")
+        XCTAssertEqual(ThreadBoardWakeParser.parse(waiterBoardWake)?.boardID, "brd_thr_abc")
 
         // Runtime notes / watchdog / work ledger / work queue stripping
         let watchdogText = "[GOAT runtime note: catchup]\n[GOAT work ledger: STALE_WORK]\nCheck stalled child."

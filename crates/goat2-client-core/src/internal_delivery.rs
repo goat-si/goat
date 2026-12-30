@@ -186,7 +186,8 @@ fn extract_bot_route_sender(text: &str) -> Option<String> {
     Some(sender.to_owned())
 }
 
-fn strip_leading_runtime_notes(text: &str) -> String {
+/// `text` without the `[GOAT runtime note: ...]` lines the host put before a message.
+pub fn strip_leading_runtime_notes(text: &str) -> String {
     let mut rest = text.trim();
     for _ in 0..6 {
         let Some((_, tail)) = match_runtime_note_prefix(rest) else {

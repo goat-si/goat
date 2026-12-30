@@ -10,7 +10,6 @@ import si.goat.mobile.core.media.MediaKind
 import si.goat.mobile.core.media.MediaOperation
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ThreadFeedCheckpoint
-import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import java.util.Locale
 
 internal data class ToolOutputLink(
@@ -508,231 +507,17 @@ internal object MediaGenItemParser {
     } ?: 0
 }
 
-/**
- * Assistant `NO_REPLY` / `[SILENT]` / leaked protocol suppression. Rust `is_suppressed_assistant_message`
- * (`crates/goat2-client-core/src/internal_delivery/assistant_sanitize.rs:548`) decides whenever the native library
- * is linked, for every caller. The Kotlin rules below run only in builds without it (`uniffiStub` JVM tests),
- * and still recognise placeholders through [MobileWireFfi.isNoReplySuppressed].
- */
+/** Which assistant replies are silent. Rust `is_suppressed_assistant_message` decides, and without the library none is. */
 internal object Beta18NoReplySuppression {
-    private val PLAINTEXT_FENCE_INFOS = setOf("text", "txt", "plain", "plaintext", "markdown", "md")
-    private val SILENT_EXACT_PREFIXES = MobileWireFfi.EXACT_SILENT_MARKERS
-    private val NO_REPLY_PHRASE_PREFIXES = listOf(
-        "no response", "no reply", "no final message", "no further response",
-        "no response needed", "no reply needed", "응답 없음", "답변 없음",
-    )
-    private const val STREAM_HOLD_MAX_CHARS = 128
-    private const val WRAP_CHARS = "()[]<>\"'*_.!…-—–。`~“”‘’"
-    private const val TRAILING_PUNCT_CHARS = "()[]<>\"'*.!…-—–。`~“”‘’"
-    private val STANDALONE_ROLE_RE = Regex("^(?:user|assistant|model|system)$", RegexOption.IGNORE_CASE)
-    private val INTERNAL_TAIL_LINE_RE = Regex(
-        "^(?:(?:user|assistant|model|system)$|<USER_REQUEST\\b|</USER_REQUEST>|<ADDITIONAL_METADATA\\b|</ADDITIONAL_METADATA>|<remote_reports\\b|</remote_reports>|\\[GOAT watchdog:|\\[GOAT work ledger:|\\[GOAT work queue\\]|\\[GOAT runtime note:|\\[GOAT: (?:the agent in GOAT thread|this message came through GOAT's tools))",
-        RegexOption.IGNORE_CASE,
-    )
-    private val STREAM_INTERNAL_TAIL_PREFIXES = listOf(
-        "user", "assistant", "model", "system",
-        "<user_request>", "</user_request>",
-        "<additional_metadata>", "</additional_metadata>",
-        "<remote_reports>", "</remote_reports>",
-        "[goat watchdog:", "[goat work ledger:", "[goat work queue]",
-        "[goat runtime note:", "[goat: the agent in goat thread",
-        "[goat: this message came through goat's tools",
-    )
-    private val ECHO_BLOCK_RE = Regex(
-        """^\s*(?:(?:user|assistant|model|system)\s*\n\s*)?<(USER_REQUEST|ADDITIONAL_METADATA|remote_reports)>[\s\S]*?</\1>""", RegexOption.IGNORE_CASE,
-    )
-    private val FENCE_START_RE = Regex("^(`{3,}|~{3,})([^\\r\\n]*)")
-    private val PROTOCOL_TAG_RE = Regex("<(?:USER_REQUEST|ADDITIONAL_METADATA|remote_reports)\\b", RegexOption.IGNORE_CASE)
-
     /** Replaces the Rust filter in JVM tests, where the native library is not linked. */
     @Volatile internal var rustFilterForTests: ((text: String, streaming: Boolean) -> Boolean?)? = null
 
-    private fun rustDecision(text: String, streaming: Boolean): Boolean? {
-        rustFilterForTests?.let { return it(text, streaming) }
-        return DirectWave19RoutingAndDeliveryUniFfi.isSuppressedAssistantMessage(text, streaming)
-    }
+    fun isSuppressedSettledAssistant(text: String): Boolean = isSuppressed(text, streaming = false)
 
-    fun isSuppressedSettledAssistant(text: String): Boolean =
-        rustDecision(text, streaming = false) ?: settledWithoutRust(text)
+    fun isSuppressedStreamingAssistant(text: String): Boolean = isSuppressed(text, streaming = true)
 
-    fun isSuppressedStreamingAssistant(text: String): Boolean =
-        rustDecision(text, streaming = true) ?: streamingWithoutRust(text)
-
-    /** The answer behind a silent marker and the closed blocks that leaked after it, or null. */
-    private fun answerAfterEcho(text: String): String? {
-        val (first, rest) = splitFirstLine(text.trimStart())
-        if (!MobileWireFfi.isNoReplySuppressed(first)) return null
-        var answer = rest
-        while (true) answer = answer.substring((ECHO_BLOCK_RE.find(answer) ?: break).range.last + 1)
-        return answer.trim().takeIf { it.isNotEmpty() && answer.length < rest.length }
-    }
-
-    /** Stands in for Rust `sanitize_assistant_reply`: what leaked before the answer or as a block, and while [streaming] the start of a block. */
-    fun visibleWithoutRust(raw: String, streaming: Boolean): String {
-        val text = LeafDirectives.strip(raw, streaming)
-        val shown = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(answerAfterEcho(text) ?: text)
-        val lines = shown.lines()
-        val last = lines.last().trim()
-        if (!streaming || last.length < 2 || !last.startsWith('<') || STREAM_INTERNAL_TAIL_PREFIXES.none { it.startsWith(last, ignoreCase = true) }) return shown
-        return lines.dropLast(1).dropLastWhile { it.isBlank() }.let { if (it.lastOrNull()?.trim() == "user") it.dropLast(1) else it }.joinToString("\n").trimEnd()
-    }
-
-    private fun settledWithoutRust(raw: String): Boolean {
-        val text = LeafDirectives.strip(raw, streaming = false)
-        if (text.isBlank() && raw.isNotBlank()) return true
-        answerAfterEcho(text)?.let { return settledWithoutRust(it) }
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return false
-        if (MobileWireFfi.isNoReplySuppressed(trimmed)) return true
-        val fencedEnd = fencedNoReplyEndIndex(trimmed)
-        if (fencedEnd != null) {
-            val tail = trimmed.substring(fencedEnd)
-            if (tail.isBlank() || isInternalTail(tail, streaming = false)) return true
-        }
-        val (firstLine, rest) = splitFirstLine(trimmed)
-        if (MobileWireFfi.isNoReplySuppressed(firstLine) &&
-            (rest.isBlank() || isInternalTail(rest, streaming = false))
-        ) {
-            return true
-        }
-        if (PROTOCOL_TAG_RE.containsMatchIn(trimmed) &&
-            ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(trimmed).isBlank()
-        ) {
-            return true
-        }
-        return false
-    }
-
-    private fun streamingWithoutRust(raw: String): Boolean {
-        val text = LeafDirectives.strip(raw, streaming = true)
-        if (text.isBlank() && raw.isNotBlank()) return true
-        answerAfterEcho(text)?.let { return streamingWithoutRust(it) }
-        val trimmed = text.trimStart()
-        if (trimmed.isEmpty()) return false
-        if (isStreamingNonPlaintextCodeFence(trimmed)) return false
-        if (settledWithoutRust(trimmed)) return true
-        val fencedEnd = fencedNoReplyEndIndex(trimmed)
-        if (fencedEnd != null) {
-            val tail = trimmed.substring(fencedEnd)
-            if (tail.isBlank() || isInternalTail(tail, streaming = true)) return true
-        }
-        val (firstLine, rest) = splitFirstLine(trimmed)
-        if (rest.isNotEmpty()) {
-            if (MobileWireFfi.isNoReplySuppressed(firstLine) && isInternalTail(rest, streaming = true)) {
-                return true
-            }
-            if (couldBeFencedNoReplyPrefix(trimmed)) return true
-            return false
-        }
-        if (trimmed.length > STREAM_HOLD_MAX_CHARS) return false
-        return couldBeSilentOrPhrasePrefix(trimmed) || couldBeFencedNoReplyPrefix(trimmed)
-    }
-
-    private fun isStreamingNonPlaintextCodeFence(trimmedStart: String): Boolean {
-        val match = FENCE_START_RE.find(trimmedStart) ?: return false
-        val info = match.groupValues[2].trim().lowercase(Locale.US)
-        if (info.isEmpty()) return false
-        return PLAINTEXT_FENCE_INFOS.none { it.startsWith(info) }
-    }
-
-    private fun fencedNoReplyEndIndex(trimmed: String): Int? {
-        val match = FENCE_START_RE.find(trimmed) ?: return null
-        val fence = match.groupValues[1]
-        val info = match.groupValues[2].trim().lowercase(Locale.US)
-        if (info.isNotEmpty() && info !in PLAINTEXT_FENCE_INFOS) return null
-        val nl = trimmed.indexOf('\n', match.range.last + 1)
-        if (nl < 0) return null
-        val afterOpen = trimmed.substring(nl + 1)
-        val closeIdx = afterOpen.indexOf("\n$fence")
-        if (closeIdx < 0) return null
-        val inner = afterOpen.substring(0, closeIdx).trim()
-        if (!MobileWireFfi.isNoReplySuppressed(inner)) return null
-        var end = nl + 1 + closeIdx + 1 + fence.length
-        while (end < trimmed.length && (trimmed[end] == ' ' || trimmed[end] == '\t')) end++
-        if (end < trimmed.length && trimmed[end] == '\r') end++
-        if (end < trimmed.length && trimmed[end] == '\n') end++
-        return end
-    }
-
-    private fun couldBeFencedNoReplyPrefix(trimmed: String): Boolean {
-        if (!trimmed.startsWith("`") && !trimmed.startsWith("~")) return false
-        val ch = trimmed[0]
-        var openLen = 0
-        while (openLen < trimmed.length && trimmed[openLen] == ch) openLen++
-        if (openLen == 1 && ch == '`') {
-            val rest = trimmed.substring(1)
-            val close = rest.indexOf('`')
-            return if (close >= 0) {
-                rest.substring(close + 1).isBlank() && MobileWireFfi.isNoReplySuppressed(rest.substring(0, close))
-            } else {
-                !rest.contains('\n') && couldBeSilentOrPhrasePrefix(rest)
-            }
-        }
-        if (openLen < 3) return openLen == trimmed.length
-        val nl = trimmed.indexOf('\n', openLen)
-        if (nl < 0) {
-            val info = trimmed.substring(openLen).trim().lowercase(Locale.US)
-            return info.isEmpty() || PLAINTEXT_FENCE_INFOS.any { it.startsWith(info) }
-        }
-        val body = trimmed.substring(nl + 1).trimStart()
-        if (body.isEmpty()) return true
-        val innerNl = body.indexOf('\n')
-        if (innerNl < 0) return couldBeSilentOrPhrasePrefix(body)
-        val innerFirst = body.substring(0, innerNl)
-        if (!MobileWireFfi.isNoReplySuppressed(innerFirst)) return false
-        val after = body.substring(innerNl + 1).trim()
-        return after.isEmpty() || after.all { it == ch }
-    }
-
-    private fun couldBeSilentOrPhrasePrefix(text: String): Boolean {
-        val lower = text.trimStart().lowercase(Locale.US)
-        if (lower.isEmpty()) return true
-        if ("[silent]".startsWith(lower)) return true
-        if (lower.startsWith("[silent]") && (lower.length == 8 || lower[8].isWhitespace())) return true
-        val stripped = lower.trimStart { it.isWhitespace() || it in WRAP_CHARS }
-        if (stripped.isEmpty()) return true
-        if (SILENT_EXACT_PREFIXES.any { it.startsWith(stripped) }) return true
-        val trailingWrapIdx = stripped.indexOfFirst { it in TRAILING_PUNCT_CHARS }
-        if (trailingWrapIdx >= 0) {
-            val body = stripped.substring(0, trailingWrapIdx).trim()
-            val tail = stripped.substring(trailingWrapIdx)
-            if (tail.any { !it.isWhitespace() && it !in WRAP_CHARS }) return false
-            return body in SILENT_EXACT_PREFIXES || body in NO_REPLY_PHRASE_PREFIXES
-        }
-        val core = stripped.trimEnd()
-        if (core.isEmpty()) return true
-        val normalized = if (stripped.length > core.length) "$core " else core
-        if (SILENT_EXACT_PREFIXES.any { (it.startsWith(core) && stripped.length == core.length) || it == core }) return true
-        if (NO_REPLY_PHRASE_PREFIXES.any { it.startsWith(normalized) || it == core }) return true
-        return false
-    }
-
-    private fun isInternalTail(rawTail: String, streaming: Boolean): Boolean {
-        val sanitized = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(rawTail).trim()
-        if (sanitized.isEmpty()) return true
-        val lines = sanitized.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        if (lines.isEmpty()) return true
-        if (lines.all { STANDALONE_ROLE_RE.matches(it) }) return true
-        val first = lines[0]
-        if (INTERNAL_TAIL_LINE_RE.containsMatchIn(first)) {
-            if (lines.size == 1 || !STANDALONE_ROLE_RE.matches(first)) return true
-            val second = lines[1]
-            if (INTERNAL_TAIL_LINE_RE.containsMatchIn(second)) return true
-            if (streaming && lines.size == 2) {
-                val lowerSecond = second.lowercase(Locale.US)
-                if (STREAM_INTERNAL_TAIL_PREFIXES.any { it.startsWith(lowerSecond) }) return true
-            }
-            return false
-        }
-        if (streaming && lines.size == 1) {
-            val lowerFirst = first.lowercase(Locale.US)
-            if (STREAM_INTERNAL_TAIL_PREFIXES.any { it.startsWith(lowerFirst) }) return true
-        }
-        return false
-    }
-
-    private fun splitFirstLine(trimmed: String): Pair<String, String> {
-        val nl = trimmed.indexOf('\n')
-        return if (nl < 0) trimmed to "" else trimmed.substring(0, nl).trimEnd('\r') to trimmed.substring(nl + 1)
+    private fun isSuppressed(text: String, streaming: Boolean): Boolean {
+        val filter = rustFilterForTests ?: DirectWave19RoutingAndDeliveryUniFfi::isSuppressedAssistantMessage
+        return filter(text, streaming) ?: false
     }
 }
