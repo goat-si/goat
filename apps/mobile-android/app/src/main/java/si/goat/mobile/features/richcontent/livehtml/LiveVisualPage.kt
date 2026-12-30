@@ -87,13 +87,8 @@ private fun isHostBootstrapScript(attrs: String, body: String): Boolean {
 }
 
 /**
- * Prepares a host-stored `html.render` attachment document for injection into Android's
- * sandboxed [LiveVisualWebViewSurface] shell:
- * - Plain HTML/SVG fragments (including ones whose JS strings mention `"<body>"` or `"<html>"`)
- *   pass through unchanged.
- * - Full host-bootstrapped documents (`<!doctype html><html>...`, with or without `<body>`) strip
- *   ONLY the host's `html_bootstrap.html` / egress-lockdown / pre-injected chart-runtime boilerplate
- *   while preserving author `<style>` and `<script>` blocks from `<head>` and all `<body>` content.
+ * What the author wrote in a page the host stored or a visual was saved as: the author's styles, scripts and body, without the
+ * boilerplate of the host. A fragment stays as it is.
  */
 fun extractHtmlRenderVisualFragment(rawHtml: String): String {
     if (rawHtml.isBlank()) return ""

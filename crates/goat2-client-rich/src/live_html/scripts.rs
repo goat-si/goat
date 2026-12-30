@@ -12,7 +12,7 @@ use super::{
 /// The network lockdown and frame guard the host and the web put in front of author code.
 pub(super) const LOCKDOWN: &str =
     include_str!("../../../goat2-host-assets/src/assets/sandbox_lockdown.js");
-pub(super) const CHART_RUNTIME: &str = include_str!("assets/chart_runtime.js");
+pub(super) const CHART_RUNTIME: &str = include_str!("assets/chart_runtime.min.js");
 
 const SVG_STAGE_OPEN: &str = r#"<div class="goat-svg-stage">"#;
 
@@ -146,7 +146,13 @@ pub(super) fn page_bridge(bridge_nonce: &str) -> String {
 
 /// Patches, themes, height and links of a [`LiveHtmlSurface::StreamShell`] (Android).
 pub(super) fn stream_runtime(bridge_nonce: &str) -> String {
-    call(include_str!("assets/stream_runtime.js"), &(bridge_nonce,))
+    let source = concat!(
+        "(function(secret){",
+        include_str!("assets/stream_runtime.js"),
+        include_str!("assets/stream_dom.js"),
+        "})"
+    );
+    call(source, &(bridge_nonce,))
 }
 
 /// Calls the function in `source` with a tuple of arguments.
