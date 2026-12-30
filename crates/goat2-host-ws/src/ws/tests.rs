@@ -31,7 +31,8 @@ use crate::{
 };
 use async_trait::async_trait;
 use goat2_contracts::{
-    EngineConfig, FollowUpMode, LogEvent, ThreadCard, ThreadChanged, ThreadCreated, ThreadKind,
+    ContentStreamKind, EngineConfig, FollowUpMode, LogEvent, ThreadCard, ThreadChanged,
+    ThreadCreated, ThreadKind,
 };
 use tokio::net::TcpStream;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message as ClientMessage};
@@ -482,12 +483,7 @@ async fn host_status_forwards_auto_hub_roster_only_changes() {
         roster: [("a/goat".into(), "mapped".into())].into(),
     });
     *host.test_host_status.lock().unwrap() = Some(status.clone());
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type": "subscribe_host_status", "subId": "s"}),
-    )
-    .await;
+    let mut ws = connect_host_status(&url).await;
     let first = read_until(&mut ws, |f| f["type"] == "host_status").await;
     assert_eq!(first["executionMachineDefaults"], true);
     assert_eq!(first["poolMain"]["botId"], "mapped");
@@ -552,12 +548,7 @@ async fn host_status_sends_a_lan_connections_change_on_its_own_watch() {
     };
     *host.lan_connections.lock().unwrap() = Some(lan(false));
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(test_fleet_snapshot(Vec::new())));
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type": "subscribe_host_status", "subId": "s"}),
-    )
-    .await;
+    let mut ws = connect_host_status(&url).await;
     let first = read_until(&mut ws, |f| f["type"] == "host_status").await;
     assert_eq!(first["executionMachineDefaults"], true);
     assert_eq!(first["lanConnections"]["enabled"], false, "{first}");
@@ -581,12 +572,7 @@ async fn host_status_announces_stall_stop_only_when_the_handler_serves_it() {
     for enabled in [false, true] {
         host.serves_stall_stop
             .store(enabled, std::sync::atomic::Ordering::SeqCst);
-        let mut ws = connect(&url).await;
-        write(
-            &mut ws,
-            json!({"type": "subscribe_host_status", "subId": "s"}),
-        )
-        .await;
+        let mut ws = connect_host_status(&url).await;
         let status = read_until(&mut ws, |f| f["type"] == "host_status").await;
         assert_eq!(
             status
@@ -595,6 +581,27 @@ async fn host_status_announces_stall_stop_only_when_the_handler_serves_it() {
                 .unwrap_or(false),
             enabled
         );
+    }
+}
+
+impl Fake {
+    fn send_delta(
+        &self,
+        stream: u64,
+        item: &str,
+        stream_kind: ContentStreamKind,
+        offset: u64,
+        text: impl Into<String>,
+    ) {
+        self.lines
+            .send(ThreadLive::Text {
+                stream,
+                item_id: ItemId::from(item),
+                stream_kind,
+                offset,
+                text: text.into(),
+            })
+            .unwrap();
     }
 }
 
@@ -660,6 +667,18 @@ fn start_fake_host(
     host
 }
 
+fn fresh_store() -> (tempfile::TempDir, Arc<LaneAStore>) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+    (dir, store)
+}
+
+async fn connected_host() -> (tempfile::TempDir, Arc<Fake>, Socket) {
+    let (dir, host, url) = setup().await;
+    let ws = connect(&url).await;
+    (dir, host, ws)
+}
+
 async fn setup() -> (tempfile::TempDir, Arc<Fake>, String) {
     setup_with(None).await
 }
@@ -672,8 +691,7 @@ async fn setup_with_pause(
     terminals: Option<Arc<crate::terminal::TerminalService>>,
     pause: Option<Arc<WriterPause>>,
 ) -> (tempfile::TempDir, Arc<Fake>, String) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+    let (dir, store) = fresh_store();
     let host = start_fake_host(store, terminals);
     let listener = super::test_listener();
     let addr = listener.local_addr().unwrap();
@@ -681,6 +699,12 @@ async fn setup_with_pause(
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (dir, host, format!("ws://{addr}/ws"))
 }
+async fn connect_host_status(url: &str) -> Socket {
+    let mut ws = connect(url).await;
+    write(&mut ws, json!({"type":"subscribe_host_status","subId":"s"})).await;
+    ws
+}
+
 async fn connect(url: &str) -> Socket {
     tokio_tungstenite::connect_async(format!("{url}?token=secret"))
         .await
@@ -842,8 +866,7 @@ async fn auth_commands_bad_frame_and_page() {
 }
 #[tokio::test]
 async fn oversized_request_id_gets_small_non_echoing_error() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
     let id = "x".repeat(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES - 128);
     write(
         &mut ws,
@@ -857,8 +880,7 @@ async fn oversized_request_id_gets_small_non_echoing_error() {
 }
 #[tokio::test]
 async fn bad_frame_preserves_valid_req_id_and_sub_id() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
     // Unknown future frame type with reqId echoes reqId so callers fail fast instead of hanging.
     write(
         &mut ws,
@@ -906,8 +928,7 @@ async fn bad_frame_preserves_valid_req_id_and_sub_id() {
 }
 #[tokio::test]
 async fn search_threads_answers_from_the_index_outside_the_command_path() {
-    let (dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (dir, host, mut ws) = connected_host().await;
     // No index on this host: not_available.
     write(
         &mut ws,
@@ -1197,8 +1218,7 @@ async fn cards_initial_live_and_epoch_reset() {
 /// second relay reset, with nothing missed past the new cursor, sends no cards_reset.
 #[tokio::test]
 async fn a_relay_reset_answers_the_client_cursor_again() {
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
     assert_eq!(read(&mut ws).await["type"], "card_changed");
     assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
@@ -1272,8 +1292,7 @@ async fn a_late_card_of_a_thread_the_answer_showed_deleted_is_not_sent() {
 #[tokio::test]
 async fn cards_caught_up_is_signalled_after_the_first_cards_frames() {
     use std::sync::atomic::Ordering::SeqCst;
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     assert_eq!(host.caught_up.load(SeqCst), 0);
     write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
     assert_eq!(read(&mut ws).await["type"], "card_changed");
@@ -1359,8 +1378,7 @@ async fn cards_created_during_wait_operational_arrive_before_cards_caught_up_wit
 /// still goes out; only an older card of the same thread is dropped.
 #[tokio::test]
 async fn a_card_published_after_another_threads_newer_card_still_goes_out() {
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
     let first = read(&mut ws).await;
     assert_eq!(first["type"], "card_changed");
@@ -1516,11 +1534,7 @@ async fn browser_owners_replay_and_stream_on_thread_subscription() {
     let (seq, key, tab) = attach_agent_tab(relay);
     let mut ws = connect(&url).await;
     subscribe_test_thread(&mut ws, "s").await;
-    loop {
-        if read(&mut ws).await["type"] == "thread_caught_up" {
-            break;
-        }
-    }
+    read_until(&mut ws, |v| v["type"] == "thread_caught_up").await;
     assert_eq!(read(&mut ws).await["text"], "hello");
     let replay = tokio::time::timeout(Duration::from_secs(1), read(&mut ws))
         .await
@@ -1718,11 +1732,7 @@ async fn agent_cursor_replays_after_caught_up_then_streams_coalesced_until_the_e
     tokio::time::sleep(Duration::from_millis(100)).await; // the held move goes out
     let mut ws = connect(&url).await;
     subscribe_test_thread(&mut ws, "s").await;
-    loop {
-        if read(&mut ws).await["type"] == "thread_caught_up" {
-            break;
-        }
-    }
+    read_until(&mut ws, |v| v["type"] == "thread_caught_up").await;
     assert_eq!(read(&mut ws).await["text"], "hello");
     // The replay: the live target's latest snapshot, with its point.
     let replay = read(&mut ws).await;
@@ -1751,11 +1761,7 @@ async fn agent_cursor_replays_after_caught_up_then_streams_coalesced_until_the_e
         })
         .unwrap();
     assert_eq!(read(&mut ws).await["type"], "thread_reset");
-    loop {
-        if read(&mut ws).await["type"] == "thread_caught_up" {
-            break;
-        }
-    }
+    read_until(&mut ws, |v| v["type"] == "thread_caught_up").await;
     assert_eq!(read(&mut ws).await["text"], "hello");
     let again_after_reset = read(&mut ws).await;
     assert_eq!(again_after_reset["type"], "agent_cursor");
@@ -1805,21 +1811,9 @@ async fn thread_replay_cursors_stream_resync_and_page() {
         (&gone["type"], &gone["suggestion"]),
         (&json!("prompt_suggestion"), &Value::Null)
     );
-    host.lines
-        .send(ThreadLive::Text {
-            stream: 1,
-            item_id: ItemId::from("item"),
-            stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-            offset: 5,
-            text: "!".into(),
-        })
-        .unwrap();
+    host.send_delta(1, "item", ContentStreamKind::AssistantText, 5, "!");
     assert_eq!(read(&mut ws).await["offset"], 5);
-    write(
-        &mut ws,
-        json!({"type":"resync_item","subId":"s","itemId":"item"}),
-    )
-    .await;
+    resync_item(&mut ws, "item").await;
     assert_eq!(read(&mut ws).await["text"], "hello!");
     write(
         &mut ws,
@@ -3128,8 +3122,7 @@ fn utf16_snapshot_deduplication() {
 }
 #[tokio::test]
 async fn slow_command_does_not_block_subscriptions() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
     write(
         &mut ws,
         json!({"type":"rename_thread","reqId":"slow","clientRequestId":"slow-key","threadId":"t","title":"x"}),
@@ -3374,15 +3367,13 @@ async fn a_queued_delta_of_a_stream_that_ended_before_the_replay_is_never_sent()
         .unwrap();
     host.ended_streams.lock().unwrap().insert(1);
     *host.on_watch.lock().unwrap() = Some(Box::new(|host: &Fake| {
-        host.lines
-            .send(ThreadLive::Text {
-                item_id: ItemId::from("a1"),
-                stream: 7,
-                offset: 0,
-                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-                text: "x".repeat(5_000),
-            })
-            .unwrap();
+        host.send_delta(
+            7,
+            "a1",
+            ContentStreamKind::AssistantText,
+            0,
+            "x".repeat(5_000),
+        );
         host.ended_streams.lock().unwrap().insert(7);
         let mut lines = live_run_end(&host.store, "run_1", Some("a1"));
         lines.extend(
@@ -3421,15 +3412,13 @@ async fn a_queued_command_output_delta_of_an_ended_run_is_never_sent() {
         .unwrap();
     host.ended_streams.lock().unwrap().insert(1);
     *host.on_watch.lock().unwrap() = Some(Box::new(|host: &Fake| {
-        host.lines
-            .send(ThreadLive::Text {
-                item_id: ItemId::from("cmd"),
-                stream: 8,
-                offset: 0,
-                stream_kind: goat2_contracts::ContentStreamKind::CommandOutput,
-                text: "y".repeat(5_000),
-            })
-            .unwrap();
+        host.send_delta(
+            8,
+            "cmd",
+            ContentStreamKind::CommandOutput,
+            0,
+            "y".repeat(5_000),
+        );
         host.ended_streams.lock().unwrap().insert(8);
         let lines = live_run_end(&host.store, "run_1", None);
         host.lines
@@ -3450,17 +3439,12 @@ async fn a_queued_command_output_delta_of_an_ended_run_is_never_sent() {
 /// resync_item for an item whose stream ended (its TextDone still queued): no text.
 #[tokio::test]
 async fn a_resync_of_a_stream_that_ended_sends_no_text() {
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     subscribe_test_thread(&mut ws, "s").await;
     read_until(&mut ws, |v| v["type"] == "thread_caught_up").await;
     assert_eq!(read(&mut ws).await["text"], "hello");
     host.ended_streams.lock().unwrap().insert(1);
-    write(
-        &mut ws,
-        json!({"type":"resync_item","subId":"s","itemId":"item"}),
-    )
-    .await;
+    resync_item(&mut ws, "item").await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     let after = next_after_a_line(&host, &mut ws).await;
     assert_eq!(after["line"]["type"], "thread.changed", "{after}");
@@ -3472,15 +3456,13 @@ async fn live_streams_and_streams_ending_in_order_are_still_sent() {
     let (_dir, host, url) = setup().await;
     host.ended_streams.lock().unwrap().insert(1);
     *host.on_watch.lock().unwrap() = Some(Box::new(|host: &Fake| {
-        host.lines
-            .send(ThreadLive::Text {
-                item_id: ItemId::from("live"),
-                stream: 9,
-                offset: 0,
-                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-                text: "still going".into(),
-            })
-            .unwrap();
+        host.send_delta(
+            9,
+            "live",
+            ContentStreamKind::AssistantText,
+            0,
+            "still going",
+        );
     }));
     let mut ws = connect(&url).await;
     subscribe_test_thread(&mut ws, "s").await;
@@ -3494,15 +3476,13 @@ async fn live_streams_and_streams_ending_in_order_are_still_sent() {
     assert_eq!(read(&mut ws).await["line"]["type"], "thread.changed");
     // Past the replay: a quick item streams and ends (its stream leaves the live set and its
     // TextDone comes before its item.completed, as the host orders them).
-    host.lines
-        .send(ThreadLive::Text {
-            item_id: ItemId::from("quick"),
-            stream: 10,
-            offset: 0,
-            stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-            text: "done fast".into(),
-        })
-        .unwrap();
+    host.send_delta(
+        10,
+        "quick",
+        ContentStreamKind::AssistantText,
+        0,
+        "done fast",
+    );
     host.ended_streams.lock().unwrap().insert(10);
     host.lines
         .send(ThreadLive::TextDone {
@@ -3538,13 +3518,8 @@ async fn workspace_watch_follows_a_retargeted_folder_link() {
     std::fs::create_dir_all(root.join("b")).unwrap();
     std::os::unix::fs::symlink(root.join("a"), root.join("link")).unwrap();
     let cwd = root.to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","link"]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &["", "link"]).await;
     let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert_eq!(watching["directories"], json!(["", "link"]));
     std::fs::remove_file(root.join("link")).unwrap();
@@ -3586,19 +3561,10 @@ async fn workspace_watch_reports_a_new_spelling_of_a_watched_folder() {
     let root = std::fs::canonicalize(work.path()).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
     let cwd = root.to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","src"]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &["", "src"]).await;
     read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","src","src/"]}),
-    )
-    .await;
+    subscribe_workspace(&mut ws, "w", &cwd, &["", "src", "src/"]).await;
     let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert_eq!(watching["directories"], json!(["src/"]), "{watching}");
 }
@@ -3617,13 +3583,8 @@ async fn workspace_watch_keeps_a_folder_asked_for_under_another_spelling() {
     std::os::unix::fs::symlink(root.join("plain"), root.join("link")).unwrap();
     let cwd = root.to_str().unwrap().to_owned();
     let detour = format!("../{}/link", root.file_name().unwrap().to_str().unwrap());
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","link/",detour]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &["", "link/", &detour]).await;
     let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert!(watching.get("failed").is_none(), "{watching}");
     let mut named: Vec<String> = serde_json::from_value(watching["directories"].clone()).unwrap();
@@ -3665,13 +3626,8 @@ async fn workspace_watch_follows_a_chained_folder_link() {
     std::os::unix::fs::symlink(root.join("a"), root.join("hidden/inner")).unwrap();
     std::os::unix::fs::symlink(root.join("hidden/inner"), root.join("link")).unwrap();
     let cwd = root.to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","link"]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &["", "link"]).await;
     read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     std::fs::remove_file(root.join("hidden/inner")).unwrap();
     std::os::unix::fs::symlink(root.join("b"), root.join("hidden/inner")).unwrap();
@@ -3694,13 +3650,8 @@ async fn workspace_watch_warns_while_the_root_is_gone_and_recovers() {
     let base = std::fs::canonicalize(work.path()).unwrap();
     std::fs::create_dir_all(base.join("top/ws")).unwrap();
     let cwd = base.join("top/ws").to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":[""]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &[""]).await;
     read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     std::fs::rename(base.join("top"), base.join("away")).unwrap();
     let warned = read_ws_until(&mut ws, |f| {
@@ -3734,13 +3685,8 @@ async fn workspace_watch_follows_a_root_link_removed_then_made_again() {
     std::fs::create_dir_all(base.join("b")).unwrap();
     std::os::unix::fs::symlink(base.join("a"), base.join("ws")).unwrap();
     let cwd = base.join("ws").to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":[""]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &[""]).await;
     read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     std::fs::remove_file(base.join("ws")).unwrap();
     let warned = read_ws_until(&mut ws, |f| {
@@ -3771,13 +3717,8 @@ async fn workspace_watch_keeps_naming_folders_still_missing() {
     let work = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(work.path()).unwrap();
     let cwd = root.to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","x","y"]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &["", "x", "y"]).await;
     let first = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert_eq!(first["failed"], json!(["x", "y"]));
     std::fs::create_dir_all(root.join("x")).unwrap();
@@ -3800,13 +3741,8 @@ async fn workspace_watch_follows_a_retargeted_root_link() {
     std::fs::create_dir_all(base.join("b")).unwrap();
     std::os::unix::fs::symlink(base.join("a"), base.join("ws")).unwrap();
     let cwd = base.join("ws").to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":[""]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &[""]).await;
     read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     std::fs::remove_file(base.join("ws")).unwrap();
     std::os::unix::fs::symlink(base.join("b"), base.join("ws")).unwrap();
@@ -3836,13 +3772,8 @@ async fn workspace_watch_starts_when_a_missing_root_appears() {
     let base = std::fs::canonicalize(work.path()).unwrap();
     let root = base.join("later");
     let cwd = root.to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":[""]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &[""]).await;
     let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert_eq!(watching["failed"], json!([""]));
     std::fs::create_dir_all(&root).unwrap();
@@ -3867,8 +3798,7 @@ async fn workspace_file_frames_read_afresh_and_mint_asset_urls() {
     let root = std::fs::canonicalize(work.path()).unwrap();
     std::fs::write(root.join("a.txt"), "one").unwrap();
     let cwd = root.to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
     let result =
         |req: &'static str| move |f: &Value| f["type"] == "command_result" && f["reqId"] == req;
     write(&mut ws, json!({"type":"workspace_read_file","reqId":"r1","clientRequestId":"k1","cwd":cwd,"relativePath":"a.txt"})).await;
@@ -3948,7 +3878,7 @@ async fn workspace_frames_list_watch_change_and_unwatch() {
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/a.rs"), "x").unwrap();
     let cwd = root.to_str().unwrap().to_owned();
-    let (_dir, host, url) = setup_with(None).await;
+    let (_dir, host, url) = setup().await;
     let files = host.files();
     let base = files.hub.watch_count();
     let mut ws = connect(&url).await;
@@ -3969,7 +3899,7 @@ async fn workspace_frames_list_watch_change_and_unwatch() {
         "{refused}"
     );
 
-    write(&mut ws, json!({"type":"subscribe_workspace","subId":"w1","cwd":cwd,"directories":["","src","nope"]})).await;
+    subscribe_workspace(&mut ws, "w1", &cwd, &["", "src", "nope"]).await;
     let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert_eq!(watching["directories"], json!(["", "src"]));
     assert_eq!(watching["failed"], json!(["nope"]));
@@ -3978,11 +3908,7 @@ async fn workspace_frames_list_watch_change_and_unwatch() {
     let changed = read_ws_until(&mut ws, |f| f["type"] == "workspace_changed").await;
     assert_eq!(changed["directories"], json!(["src"]), "{changed}");
     // Closing a folder: the same subId with a smaller set.
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w1","cwd":cwd,"directories":[""]}),
-    )
-    .await;
+    subscribe_workspace(&mut ws, "w1", &cwd, &[""]).await;
     let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert_eq!(watching["directories"], json!([]));
     assert_eq!(files.hub.watch_count(), base + 1);
@@ -3999,11 +3925,7 @@ async fn workspace_frames_list_watch_change_and_unwatch() {
         "unsubscribe drops every watch"
     );
     // A subId reused right after unsubscribe starts a new subscription.
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w1","cwd":cwd,"directories":["src"]}),
-    )
-    .await;
+    subscribe_workspace(&mut ws, "w1", &cwd, &["src"]).await;
     let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert_eq!(watching["directories"], json!(["src"]));
     write(&mut ws, json!({"type":"unsubscribe","subId":"w1"})).await;
@@ -4052,8 +3974,7 @@ async fn local_thread_guard_refuses_remote_terminal_before_start() {
 async fn local_thread_guard_refuses_workspace_reads_before_touching_files() {
     let work = tempfile::tempdir().unwrap();
     std::fs::write(work.path().join("a.txt"), b"private").unwrap();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
     write(
         &mut ws,
         json!({"type":"workspace_read_file", "reqId":"r", "clientRequestId":"k",
@@ -4477,8 +4398,7 @@ async fn setup_with_queue_cap(queue_cap_bytes: usize) -> (tempfile::TempDir, Arc
 }
 
 async fn setup_with_options(options: WsOptions) -> (tempfile::TempDir, Arc<Fake>, String) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+    let (dir, store) = fresh_store();
     setup_on(dir, store, options).await
 }
 
@@ -4493,8 +4413,7 @@ async fn setup_on(
 
 /// [setup] with every connection's socket writer under a test's [WriterPause].
 async fn setup_paused() -> (tempfile::TempDir, Arc<Fake>, String, Arc<WriterPause>) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+    let (dir, store) = fresh_store();
     let pause = Arc::new(WriterPause::default());
     let (dir, host, url) =
         setup_served(dir, store, WsOptions::default(), Some(pause.clone())).await;
@@ -4515,6 +4434,26 @@ async fn setup_served(
     (dir, host, format!("ws://{addr}/ws"))
 }
 
+async fn subscribe_workspace(ws: &mut Socket, sub: &str, cwd: &str, directories: &[&str]) {
+    write(
+        ws,
+        json!({"type":"subscribe_workspace","subId":sub,"cwd":cwd,"directories":directories}),
+    )
+    .await;
+}
+
+async fn subscribe_attention(ws: &mut Socket, sub: &str, after: Option<u64>) {
+    let mut frame = json!({"type":"subscribe_attention","subId":sub});
+    if let Some(after) = after {
+        frame["afterSequence"] = after.into();
+    }
+    write(ws, frame).await;
+}
+
+async fn resync_item(ws: &mut Socket, item: &str) {
+    write(ws, json!({"type":"resync_item","subId":"s","itemId":item})).await;
+}
+
 async fn subscribe_test_thread(ws: &mut Socket, sub: &str) {
     write(
         ws,
@@ -4526,31 +4465,17 @@ async fn subscribe_test_thread(ws: &mut Socket, sub: &str) {
 /// Subscribes to thread "t" and reads up to the streaming snapshot ("hello").
 async fn subscribe_to_snapshot(ws: &mut Socket) {
     subscribe_test_thread(ws, "s").await;
-    loop {
-        let v = read(ws).await;
-        if v["type"] == "text_append" {
-            assert_eq!(v["text"], "hello");
-            return;
-        }
-    }
+    let snapshot = read_until(ws, |v| v["type"] == "text_append").await;
+    assert_eq!(snapshot["text"], "hello");
 }
 
 #[tokio::test]
 async fn text_deltas_are_coalesced_per_item_with_utf16_offsets() {
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     subscribe_to_snapshot(&mut ws).await;
     // 100 deltas of one emoji (2 UTF-16 units each), sent at once.
     for i in 0..100u64 {
-        host.lines
-            .send(ThreadLive::Text {
-                stream: 1,
-                item_id: ItemId::from("item"),
-                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-                offset: 5 + 2 * i,
-                text: "😀".into(),
-            })
-            .unwrap();
+        host.send_delta(1, "item", ContentStreamKind::AssistantText, 5 + 2 * i, "😀");
     }
     let (mut text, mut frames, mut next) = (String::new(), 0, 5u64);
     while text.chars().count() < 100 {
@@ -4571,8 +4496,7 @@ async fn widget_html_uses_adaptive_120ms_8kib_coalescing_and_256kib_cap() {
     assert_eq!(WIDGET_COALESCE_EVERY, Duration::from_millis(120));
     assert_eq!(WIDGET_COALESCE_BYTES, 8 * 1024);
 
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     subscribe_to_snapshot(&mut ws).await;
 
     // 1. Small widget_html deltas coalesce into a single frame on the 120ms tick.
@@ -4580,15 +4504,7 @@ async fn widget_html_uses_adaptive_120ms_8kib_coalescing_and_256kib_cap() {
     let parts = ["<div class=\"card\">", "<span>Hello</span>", "</div>"];
     let mut off = 0u64;
     for part in parts {
-        host.lines
-            .send(ThreadLive::Text {
-                stream: 1,
-                item_id: ItemId::from("widget-1"),
-                stream_kind: kind,
-                offset: off,
-                text: part.into(),
-            })
-            .unwrap();
+        host.send_delta(1, "widget-1", kind, off, part);
         off += part.encode_utf16().count() as u64;
     }
     let frame = read(&mut ws).await;
@@ -4607,15 +4523,7 @@ async fn widget_html_uses_adaptive_120ms_8kib_coalescing_and_256kib_cap() {
     let chunk = "x".repeat(64 * 1024);
     let mut w_off = 0u64;
     for _ in 0..5 {
-        host.lines
-            .send(ThreadLive::Text {
-                stream: 1,
-                item_id: ItemId::from("widget-big"),
-                stream_kind: kind,
-                offset: w_off,
-                text: chunk.clone(),
-            })
-            .unwrap();
+        host.send_delta(1, "widget-big", kind, w_off, chunk.clone());
         w_off += chunk.encode_utf16().count() as u64;
     }
     let mut received = String::new();
@@ -4637,11 +4545,7 @@ async fn widget_html_uses_adaptive_120ms_8kib_coalescing_and_256kib_cap() {
     assert!(received.ends_with(WIDGET_TRUNCATED_MARKER));
 
     // 3. Requesting resync_item returns a replace:true snapshot still capped at 256 KiB.
-    write(
-        &mut ws,
-        json!({"type": "resync_item", "subId": "s", "itemId": "widget-big"}),
-    )
-    .await;
+    resync_item(&mut ws, "widget-big").await;
     let snap = read(&mut ws).await;
     assert_eq!(snap["type"], "text_append");
     assert_eq!(snap["itemId"], "widget-big");
@@ -4654,8 +4558,7 @@ async fn widget_html_uses_adaptive_120ms_8kib_coalescing_and_256kib_cap() {
 
 #[tokio::test]
 async fn widget_html_coalesces_fresh_burst_after_idle_gap() {
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     subscribe_to_snapshot(&mut ws).await;
 
     let kind = goat2_contracts::ContentStreamKind::WidgetHtml;
@@ -4669,15 +4572,7 @@ async fn widget_html_coalesces_fresh_burst_after_idle_gap() {
         let parts = ["<section>", body, "</section>"];
         let mut off = 0u64;
         for part in parts {
-            host.lines
-                .send(ThreadLive::Text {
-                    stream: 1,
-                    item_id: ItemId::from(item_id),
-                    stream_kind: kind,
-                    offset: off,
-                    text: part.into(),
-                })
-                .unwrap();
+            host.send_delta(1, item_id, kind, off, part);
             off += part.encode_utf16().count() as u64;
         }
         let frame = read(&mut ws).await;
@@ -4694,8 +4589,7 @@ async fn widget_html_coalesces_fresh_burst_after_idle_gap() {
 /// command's tail (a replace from its base) instead of every append.
 #[tokio::test]
 async fn a_command_far_behind_gets_its_tail_as_a_replace() {
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     subscribe_test_thread(&mut ws, "s").await;
     loop {
         let v = read(&mut ws).await;
@@ -4708,15 +4602,7 @@ async fn a_command_far_behind_gets_its_tail_as_a_replace() {
         }
     }
     let kind = goat2_contracts::ContentStreamKind::CommandOutput;
-    host.lines
-        .send(ThreadLive::Text {
-            stream: 1,
-            item_id: ItemId::from("cmd"),
-            stream_kind: kind,
-            offset: 0,
-            text: "start\n".into(),
-        })
-        .unwrap();
+    host.send_delta(1, "cmd", kind, 0, "start\n");
     let v = read(&mut ws).await;
     assert_eq!(
         (v["itemId"].as_str(), v["offset"].as_u64()),
@@ -4724,15 +4610,7 @@ async fn a_command_far_behind_gets_its_tail_as_a_replace() {
     );
     assert_eq!(v.get("replace"), None, "an ordinary append");
     // One delta far larger than the far-behind threshold.
-    host.lines
-        .send(ThreadLive::Text {
-            stream: 1,
-            item_id: ItemId::from("cmd"),
-            stream_kind: kind,
-            offset: 6,
-            text: "y".repeat(100_000),
-        })
-        .unwrap();
+    host.send_delta(1, "cmd", kind, 6, "y".repeat(100_000));
     let tail = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
     let base = 100_006 - tail;
     let first = read(&mut ws).await;
@@ -4751,15 +4629,7 @@ async fn a_command_far_behind_gets_its_tail_as_a_replace() {
     }
     assert_eq!(text, "y".repeat(tail as usize), "exactly the tail");
     // Appends continue from the whole stream's length.
-    host.lines
-        .send(ThreadLive::Text {
-            stream: 1,
-            item_id: ItemId::from("cmd"),
-            stream_kind: kind,
-            offset: 100_006,
-            text: "end".into(),
-        })
-        .unwrap();
+    host.send_delta(1, "cmd", kind, 100_006, "end");
     let v = read(&mut ws).await;
     assert_eq!(
         (v["offset"].as_u64(), v["text"].as_str()),
@@ -4767,11 +4637,7 @@ async fn a_command_far_behind_gets_its_tail_as_a_replace() {
     );
     assert_eq!(v.get("replace"), None);
     // resync_item answers with the tail from its base (base > 0), sliced to the limit.
-    write(
-        &mut ws,
-        json!({"type":"resync_item","subId":"s","itemId":"cmd"}),
-    )
-    .await;
+    resync_item(&mut ws, "cmd").await;
     let resync_base = 100_009 - tail;
     let first = read(&mut ws).await;
     assert_eq!(first["replace"], true);
@@ -4786,17 +4652,8 @@ async fn a_command_far_behind_gets_its_tail_as_a_replace() {
     // A repeated old delta whose overlap with the kept tail differs is a divergence: the
     // subscription resumes, which resends the host's snapshot as replace appends (this
     // fake's snapshot holds only "item").
-    host.lines
-        .send(ThreadLive::Text {
-            stream: 1,
-            item_id: ItemId::from("cmd"),
-            stream_kind: kind,
-            // Starts below the subscription's kept tail (cut at the large delta, base
-            // 100_006 - tail) and overlaps it by two units.
-            offset: 100_006 - tail - 2,
-            text: "zzzz".into(),
-        })
-        .unwrap();
+    // This delta overlaps the kept tail by two units.
+    host.send_delta(1, "cmd", kind, 100_006 - tail - 2, "zzzz");
     let resumed = loop {
         let v = read(&mut ws).await;
         if v["type"] == "text_append" {
@@ -4814,15 +4671,13 @@ async fn a_client_that_stops_reading_resumes_instead_of_an_unbounded_queue() {
     // The client stops reading while about 8 MB of text streams.
     let chunk = "y".repeat(4096);
     for i in 0..2000u64 {
-        host.lines
-            .send(ThreadLive::Text {
-                stream: 1,
-                item_id: ItemId::from("item"),
-                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-                offset: 5 + i * 4096,
-                text: chunk.clone(),
-            })
-            .unwrap();
+        host.send_delta(
+            1,
+            "item",
+            ContentStreamKind::AssistantText,
+            5 + i * 4096,
+            chunk.clone(),
+        );
         if i % 16 == 0 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -4977,8 +4832,7 @@ async fn count_replay_markers_while_streaming(
 /// so a list never arrives after a newer one: item 3 review r2 P1).
 #[tokio::test]
 async fn a_refresh_answer_comes_after_the_refreshed_list() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
     write(&mut ws, json!({"type":"subscribe_providers","subId":"p"})).await;
     for round in 0..3 {
         let req = format!("rf{round}");
@@ -5014,15 +4868,13 @@ async fn a_client_that_stops_reading_large_deltas_resumes_too() {
     subscribe_to_snapshot(&mut ws).await;
     let chunk = "y".repeat(20 * 1024);
     for i in 0..400u64 {
-        host.lines
-            .send(ThreadLive::Text {
-                stream: 1,
-                item_id: ItemId::from("item"),
-                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-                offset: 5 + i * 20 * 1024,
-                text: chunk.clone(),
-            })
-            .unwrap();
+        host.send_delta(
+            1,
+            "item",
+            ContentStreamKind::AssistantText,
+            5 + i * 20 * 1024,
+            chunk.clone(),
+        );
         // Past the 25 ms coalescing window, so every flush is one large item.
         if i % 4 == 0 {
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -5556,15 +5408,7 @@ async fn a_live_delta_larger_than_the_cap_arrives_in_pieces_without_a_reset() {
     let mut ws = connect(&url).await;
     subscribe_to_snapshot(&mut ws).await;
     let big = "é".repeat(50 * 1024);
-    host.lines
-        .send(ThreadLive::Text {
-            stream: 1,
-            item_id: ItemId::from("big"),
-            stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-            offset: 0,
-            text: big.clone(),
-        })
-        .unwrap();
+    host.send_delta(1, "big", ContentStreamKind::AssistantText, 0, big.clone());
     let (mut got, mut frames, mut next) = (String::new(), 0, 0u64);
     while got.len() < big.len() {
         let v = read(&mut ws).await;
@@ -5929,8 +5773,7 @@ async fn inbox_sends_the_list_then_each_change_once_per_subscription() {
 /// A host without an inbox refuses subscribe_inbox with its subId.
 #[tokio::test]
 async fn inbox_without_a_feed_is_refused_with_its_sub_id() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
     write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
     let err = read(&mut ws).await;
     assert_eq!(err["type"], "error", "{err}");
@@ -6951,11 +6794,7 @@ async fn a_workspace_subscription_taken_over_by_another_feed_sends_nothing_it_ha
     let (_dir, _host, url) = setup_with_pause(None, Some(pause.clone())).await;
     let mut ws = connect(&url).await;
     pause.hold(true);
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"s","cwd":cwd,"directories":[""]}),
-    )
-    .await;
+    subscribe_workspace(&mut ws, "s", &cwd, &[""]).await;
     side_past(&pause, 0).await;
     let before = pause.queued();
     write(&mut ws, json!({"type":"subscribe_cards","subId":"s"})).await;
@@ -7000,17 +6839,9 @@ async fn a_repeated_workspace_subscribe_keeps_the_frames_it_owes() {
     let (_dir, _host, url) = setup_with_pause(None, Some(pause.clone())).await;
     let mut ws = connect(&url).await;
     pause.hold(true);
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"s","cwd":cwd,"directories":[""]}),
-    )
-    .await;
+    subscribe_workspace(&mut ws, "s", &cwd, &[""]).await;
     let first = side_past(&pause, 0).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"s","cwd":cwd,"directories":["","x"]}),
-    )
-    .await;
+    subscribe_workspace(&mut ws, "s", &cwd, &["", "x"]).await;
     side_past(&pause, first).await;
     pause.hold(false);
     let mut confirmed: Vec<Value> = Vec::new();
@@ -7240,8 +7071,7 @@ async fn frames_for_before_a_command(ws: &mut Socket, sub: &str, req: &str) -> V
 /// recovery from the cursor would never tell the client (review r1 P1).
 #[tokio::test]
 async fn a_subscription_frame_over_the_cap_is_refused_and_the_subscription_goes_on() {
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
     read_until(&mut ws, |v| v["type"] == "cards_caught_up").await;
     let mut huge = retitle(&host, "t", "first");
@@ -7466,7 +7296,7 @@ async fn attention_pages_then_live_events_without_repeats() {
     let (_dir, host, url) = setup().await;
     add_attention(&host, 1, 120, "");
     let mut ws = connect(&url).await;
-    write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
+    subscribe_attention(&mut ws, "att", None).await;
     let pages: Vec<Vec<u64>> = [
         read(&mut ws).await,
         read(&mut ws).await,
@@ -7500,22 +7330,14 @@ async fn attention_pages_then_live_events_without_repeats() {
     );
 
     // From afterSequence, on a second subscription id.
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"att2","afterSequence":110}),
-    )
-    .await;
+    subscribe_attention(&mut ws, "att2", Some(110)).await;
     let from = read(&mut ws).await;
     assert_eq!(from["subId"], "att2");
     assert_eq!(sequences(&from), (111..=121).collect::<Vec<u64>>());
     write(&mut ws, json!({"type":"unsubscribe","subId":"att2"})).await;
 
     // Replacing "att" (after 121): the old one ends, the new one sends each event once.
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"att","afterSequence":121}),
-    )
-    .await;
+    subscribe_attention(&mut ws, "att", Some(121)).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     add_attention(&host, 122, 122, "");
     let frames = attention_frames_before_a_command(&mut ws, "q3").await;
@@ -7541,7 +7363,7 @@ async fn attention_pages_then_live_events_without_repeats() {
 async fn a_slow_attention_client_catches_up_without_gaps_or_repeats() {
     let (_dir, host, url) = setup_with_queue_cap(64 * 1024).await;
     let mut ws = connect_slow_reader(&url).await;
-    write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
+    subscribe_attention(&mut ws, "att", None).await;
     let pad = "x".repeat(1000);
     const EVENTS: u64 = 2000;
     for s in (1..=EVENTS).step_by(10) {
@@ -7579,7 +7401,7 @@ async fn a_failed_attention_read_ends_the_subscription_with_an_error() {
     let (_dir, host, url) = setup().await;
     add_attention(&host, 1, 3, "");
     let mut ws = connect(&url).await;
-    write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
+    subscribe_attention(&mut ws, "att", None).await;
     assert_eq!(sequences(&read(&mut ws).await), [1, 2, 3]);
     host.attention_fails
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -7609,7 +7431,7 @@ async fn attention_gaps_report_pruned_events() {
     add_attention(&host, 1, 3, "");
     let mut ws = connect(&url).await;
     // No afterSequence: every kept event, no gap.
-    write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
+    subscribe_attention(&mut ws, "att", None).await;
     let first = read(&mut ws).await;
     assert_eq!((sequences(&first), gap_of(&first)), (vec![1, 2, 3], None));
     // Nothing pruned: contiguous events, no gap.
@@ -7639,11 +7461,7 @@ async fn attention_gaps_report_pruned_events() {
     // An explicit cursor below the retention floor (0 included) gets a gap to the oldest kept.
     host.attention.lock().unwrap().retain(|e| e.sequence >= 10);
     for (sub, after) in [("two", 2u64), ("zero", 0)] {
-        write(
-            &mut ws,
-            json!({"type":"subscribe_attention","subId":sub,"afterSequence":after}),
-        )
-        .await;
+        subscribe_attention(&mut ws, sub, Some(after)).await;
         let frame = read(&mut ws).await;
         assert_eq!(frame["subId"], sub);
         assert_eq!(
@@ -7655,20 +7473,12 @@ async fn attention_gaps_report_pruned_events() {
     // ever handed out), and nothing more until a new event.
     host.attention.lock().unwrap().clear();
     host.attention_lost.lock().unwrap().push((10, 16));
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"aged","afterSequence":12}),
-    )
-    .await;
+    subscribe_attention(&mut ws, "aged", Some(12)).await;
     let aged = read(&mut ws).await;
     assert_eq!(aged["subId"], "aged");
     assert_eq!((sequences(&aged), gap_of(&aged)), (vec![], Some((13, 16))));
     // Without a cursor an emptied store sends nothing at all.
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"none"}),
-    )
-    .await;
+    subscribe_attention(&mut ws, "none", None).await;
     let quiet = attention_frames_before_a_command(&mut ws, "q2").await;
     assert!(
         !quiet
@@ -7743,11 +7553,7 @@ async fn attention_gaps_follow_lost_events_not_skipped_numbers() {
     let (_dir, host, url) = setup().await;
     add_attention(&host, 1, 1, "");
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"skip"}),
-    )
-    .await;
+    subscribe_attention(&mut ws, "skip", None).await;
     assert_eq!(sequences(&read(&mut ws).await), [1]);
     // A restart skipped 2..=128 (never events); event 1 aged out; 129 is kept.
     host.attention.lock().unwrap().clear();
@@ -7762,11 +7568,7 @@ async fn attention_gaps_follow_lost_events_not_skipped_numbers() {
     host2.attention.lock().unwrap().retain(|e| e.sequence != 2);
     host2.attention_lost.lock().unwrap().push((2, 2));
     let mut ws2 = connect(&url2).await;
-    write(
-        &mut ws2,
-        json!({"type":"subscribe_attention","subId":"drop","afterSequence":1}),
-    )
-    .await;
+    subscribe_attention(&mut ws2, "drop", Some(1)).await;
     let frame = read(&mut ws2).await;
     assert_eq!((sequences(&frame), gap_of(&frame)), (vec![3], Some((2, 2))));
 }
@@ -7782,11 +7584,7 @@ async fn attention_gaps_sit_where_events_were_lost() {
     host.attention.lock().unwrap().retain(|e| e.sequence != 2);
     host.attention_lost.lock().unwrap().push((2, 2));
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"in","afterSequence":0}),
-    )
-    .await;
+    subscribe_attention(&mut ws, "in", Some(0)).await;
     let first = read(&mut ws).await;
     assert_eq!((sequences(&first), gap_of(&first)), (vec![1], None));
     let second = read(&mut ws).await;
@@ -7805,11 +7603,7 @@ async fn attention_gaps_sit_where_events_were_lost() {
         .retain(|e| e.sequence != 130);
     host2.attention_lost.lock().unwrap().push((130, 130));
     let mut ws2 = connect(&url2).await;
-    write(
-        &mut ws2,
-        json!({"type":"subscribe_attention","subId":"skip","afterSequence":1}),
-    )
-    .await;
+    subscribe_attention(&mut ws2, "skip", Some(1)).await;
     let first = read(&mut ws2).await;
     assert_eq!((sequences(&first), gap_of(&first)), (vec![129], None));
     let second = read(&mut ws2).await;
@@ -7830,11 +7624,7 @@ async fn attention_gap_only_pages_move_the_position() {
     add_attention(&host, 1003, 1003, "");
     host.attention_lost.lock().unwrap().push((1001, 1002));
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"far","afterSequence":5}),
-    )
-    .await;
+    subscribe_attention(&mut ws, "far", Some(5)).await;
     let far = read(&mut ws).await;
     assert_eq!(
         (sequences(&far), gap_of(&far)),
@@ -7849,11 +7639,7 @@ async fn attention_gap_only_pages_move_the_position() {
         .unwrap()
         .extend([(2, 3), (10, 11)]);
     let mut ws2 = connect(&url2).await;
-    write(
-        &mut ws2,
-        json!({"type":"subscribe_attention","subId":"two","afterSequence":1}),
-    )
-    .await;
+    subscribe_attention(&mut ws2, "two", Some(1)).await;
     let frames = attention_frames_before_a_command(&mut ws2, "q").await;
     let seen: Vec<_> = frames.iter().map(|f| (sequences(f), gap_of(f))).collect();
     assert_eq!(
@@ -7882,7 +7668,7 @@ async fn attention_without_a_cursor_moves_past_a_gap_only_page() {
         .unwrap()
         .extend([(1, 1), (129, 129)]);
     let mut ws = connect(&url).await;
-    write(&mut ws, json!({"type":"subscribe_attention","subId":"all"})).await;
+    subscribe_attention(&mut ws, "all", None).await;
     let frames = attention_frames_before_a_command(&mut ws, "q").await;
     assert_eq!(frames.len(), 1, "{frames:?}");
     assert_eq!(sequences(&frames[0]), [130]);
@@ -9508,8 +9294,7 @@ mod replay_gap;
 /// numbers; machine and fleet together are refused; a plain query_usage keeps its old shape.
 #[tokio::test]
 async fn scoped_query_usage_reports_the_machines_its_ledger_covers() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
 
     write(&mut ws, json!({"type":"query_usage","reqId":"plain"})).await;
     let plain = read(&mut ws).await;

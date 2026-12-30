@@ -16,6 +16,7 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 
 use super::*;
 
+#[derive(Default)]
 struct MockSpeechBackend {
     gate: Option<watch::Receiver<bool>>,
     first_chunk_entered: Option<Arc<tokio::sync::Notify>>,
@@ -25,29 +26,21 @@ struct MockSpeechBackend {
 
 impl MockSpeechBackend {
     fn simple() -> Arc<Self> {
-        Arc::new(Self {
-            gate: None,
-            first_chunk_entered: None,
-            fail_on_gpu: false,
-            chunks_seen: AtomicUsize::new(0),
-        })
+        Arc::default()
     }
 
     fn gated(gate: watch::Receiver<bool>, entered: Arc<tokio::sync::Notify>) -> Arc<Self> {
         Arc::new(Self {
             gate: Some(gate),
             first_chunk_entered: Some(entered),
-            fail_on_gpu: false,
-            chunks_seen: AtomicUsize::new(0),
+            ..Self::default()
         })
     }
 
     fn gpu_crashing() -> Arc<Self> {
         Arc::new(Self {
-            gate: None,
-            first_chunk_entered: None,
             fail_on_gpu: true,
-            chunks_seen: AtomicUsize::new(0),
+            ..Self::default()
         })
     }
 }
@@ -115,11 +108,49 @@ async fn spawn_speech_server(service: Arc<SpeechService>) -> (u16, tokio::task::
     (port, handle)
 }
 
-async fn recv_json_event(
-    ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-) -> SpeechServerEvent {
+type SpeechSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+fn cpu_service(
+    tmp: &tempfile::TempDir,
+    token: &str,
+    backend: Arc<dyn SpeechBackend>,
+) -> Arc<SpeechService> {
+    SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        token.to_owned(),
+        backend,
+        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+    )
+}
+
+async fn connect_speech(port: u16, session: &str) -> SpeechSocket {
+    tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws/speech/{session}"))
+        .await
+        .unwrap_or_else(|e| panic!("connect {session}: {e}"))
+        .0
+}
+
+async fn assert_speech_rejected(port: u16, session: &str, status: StatusCode) {
+    let err =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws/speech/{session}"))
+            .await
+            .expect_err("speech upgrade must fail");
+    match err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            assert_eq!(resp.status(), status, "{session}");
+        }
+        other => panic!("expected HTTP {status} for {session}, got {other:?}"),
+    }
+}
+
+async fn send_control(ws: &mut SpeechSocket, frame: serde_json::Value) {
+    ws.send(ClientMsg::Text(frame.to_string().into()))
+        .await
+        .expect("send speech control");
+}
+
+async fn recv_json_event(ws: &mut SpeechSocket) -> SpeechServerEvent {
     let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
         .await
         .expect("timed out waiting for speech WS frame")
@@ -145,41 +176,18 @@ async fn speech_ws_rejects_bad_auth_invalid_session_id_and_duplicate_session() {
     let (port, server) = spawn_speech_server(service.clone()).await;
 
     // Missing token -> 401
-    let err = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws/speech/sess-1"))
-        .await
-        .expect_err("missing token must fail");
-    match err {
-        tokio_tungstenite::tungstenite::Error::Http(resp) => {
-            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        }
-        other => panic!("expected HTTP 401, got {other:?}"),
-    }
+    assert_speech_rejected(port, "sess-1", StatusCode::UNAUTHORIZED).await;
 
     // Wrong token -> 401
-    let err = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/sess-1?token=wrong"
-    ))
-    .await
-    .expect_err("wrong token must fail");
-    match err {
-        tokio_tungstenite::tungstenite::Error::Http(resp) => {
-            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        }
-        other => panic!("expected HTTP 401, got {other:?}"),
-    }
+    assert_speech_rejected(port, "sess-1?token=wrong", StatusCode::UNAUTHORIZED).await;
 
     // Invalid session id -> 400
-    let err = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/bad$id?token=secret-token-123"
-    ))
-    .await
-    .expect_err("invalid session_id must fail");
-    match err {
-        tokio_tungstenite::tungstenite::Error::Http(resp) => {
-            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        }
-        other => panic!("expected HTTP 400, got {other:?}"),
-    }
+    assert_speech_rejected(
+        port,
+        "bad$id?token=secret-token-123",
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
 
     // Valid Bearer auth opens session; duplicate session_id gets 409 Conflict
     let mut req = format!("ws://127.0.0.1:{port}/ws/speech/dup-sess")
@@ -193,17 +201,12 @@ async fn speech_ws_rejects_bad_auth_invalid_session_id_and_duplicate_session() {
         .await
         .expect("bearer auth succeeds");
 
-    let err = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/dup-sess?token=secret-token-123"
-    ))
-    .await
-    .expect_err("duplicate session must fail");
-    match err {
-        tokio_tungstenite::tungstenite::Error::Http(resp) => {
-            assert_eq!(resp.status(), StatusCode::CONFLICT);
-        }
-        other => panic!("expected HTTP 409, got {other:?}"),
-    }
+    assert_speech_rejected(
+        port,
+        "dup-sess?token=secret-token-123",
+        StatusCode::CONFLICT,
+    )
+    .await;
 
     let _ = ws1.close(None).await;
     server.abort();
@@ -220,20 +223,14 @@ async fn speech_ws_full_lifecycle_and_odd_pcm16_rejection() {
     );
     let (port, server) = spawn_speech_server(service.clone()).await;
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/session_ok-1?token=tok-live"
-    ))
-    .await
-    .expect("ws connect");
+    let mut ws = connect_speech(port, "session_ok-1?token=tok-live").await;
 
     // 1. Start session
-    ws.send(ClientMsg::Text(
-        json!({"type": "start", "sampleRateHz": 16000, "locale": "en"})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .expect("send start");
+    send_control(
+        &mut ws,
+        json!({"type": "start", "sampleRateHz": 16000, "locale": "en"}),
+    )
+    .await;
 
     assert_eq!(
         recv_json_event(&mut ws).await,
@@ -269,11 +266,7 @@ async fn speech_ws_full_lifecycle_and_odd_pcm16_rejection() {
     );
 
     // 4. Finish -> final transcript + closed
-    ws.send(ClientMsg::Text(
-        json!({"type": "finish"}).to_string().into(),
-    ))
-    .await
-    .expect("send finish");
+    send_control(&mut ws, json!({"type": "finish"})).await;
 
     assert_eq!(
         recv_json_event(&mut ws).await,
@@ -418,11 +411,7 @@ async fn speech_service_shutdown_drains_active_sessions_and_rejects_new_ones() {
     );
     let (port, server) = spawn_speech_server(service.clone()).await;
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/active-1?token=tok-sd"
-    ))
-    .await
-    .expect("ws connect");
+    let mut ws = connect_speech(port, "active-1?token=tok-sd").await;
 
     let notified = entered.notified();
     tokio::pin!(notified);
@@ -448,17 +437,12 @@ async fn speech_service_shutdown_drains_active_sessions_and_rejects_new_ones() {
     );
 
     // New connections after shutdown get 503 Service Unavailable.
-    let err = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/after-sd?token=tok-sd"
-    ))
-    .await
-    .expect_err("post-shutdown must fail");
-    match err {
-        tokio_tungstenite::tungstenite::Error::Http(resp) => {
-            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        }
-        other => panic!("expected HTTP 503, got {other:?}"),
-    }
+    assert_speech_rejected(
+        port,
+        "after-sd?token=tok-sd",
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
 
     server.abort();
 }
@@ -474,19 +458,9 @@ async fn speech_ws_gpu_crash_falls_back_to_cpu_and_transcribes() {
     );
     let (port, server) = spawn_speech_server(service.clone()).await;
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/fb-sess?token=tok-fb"
-    ))
-    .await
-    .expect("ws connect");
+    let mut ws = connect_speech(port, "fb-sess?token=tok-fb").await;
 
-    ws.send(ClientMsg::Text(
-        json!({"type": "start", "sampleRateHz": 16000})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .expect("send start");
+    send_control(&mut ws, json!({"type": "start", "sampleRateHz": 16000})).await;
     match recv_json_event(&mut ws).await {
         SpeechServerEvent::Ready { accelerator, .. } => assert_eq!(accelerator, "gpu"),
         other => panic!("expected Ready(gpu), got {other:?}"),
@@ -516,11 +490,7 @@ async fn speech_ws_gpu_crash_falls_back_to_cpu_and_transcribes() {
         }
     );
 
-    ws.send(ClientMsg::Text(
-        json!({"type": "finish"}).to_string().into(),
-    ))
-    .await
-    .expect("send finish");
+    send_control(&mut ws, json!({"type": "finish"})).await;
     match recv_json_event(&mut ws).await {
         SpeechServerEvent::Final { accelerator, .. } => assert_eq!(accelerator, "cpu"),
         other => panic!("expected Final(cpu), got {other:?}"),
@@ -665,6 +635,26 @@ impl ModelByteSource for MockModelSource {
             }),
         })
     }
+}
+
+fn install_sparse_model(service: &SpeechService, model: &catalog::CatalogModel) {
+    let dir = service.models().models_dir();
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::File::create(dir.join(&model.filename))
+        .unwrap()
+        .set_len(model.size)
+        .unwrap();
+}
+
+fn install_selected_model(service: &SpeechService) {
+    let model = service.model(&service.settings().model_id).unwrap();
+    install_sparse_model(service, &model);
+}
+
+fn service_with_model(tmp: &tempfile::TempDir) -> Arc<SpeechService> {
+    let service = SpeechService::new(tmp.path().to_owned(), "token".into());
+    install_selected_model(&service);
+    service
 }
 
 fn sample_model_entry(payload: &[u8]) -> SpeechModelEntry {
@@ -932,57 +922,25 @@ async fn speech_ws_unattached_service_returns_503_while_attached_serves() {
     let (port, server) = spawn_speech_server(unattached.clone()).await;
 
     // Auth still checked before 503.
-    let err = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws/speech/s1"))
-        .await
-        .expect_err("unauth must fail with 401");
-    match err {
-        tokio_tungstenite::tungstenite::Error::Http(resp) => {
-            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        }
-        other => panic!("expected HTTP 401, got {other:?}"),
-    }
+    assert_speech_rejected(port, "s1", StatusCode::UNAUTHORIZED).await;
 
     // Session id validation still checked before 503.
-    let err = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/bad$id?token=tok-503"
-    ))
-    .await
-    .expect_err("invalid session_id must fail with 400");
-    match err {
-        tokio_tungstenite::tungstenite::Error::Http(resp) => {
-            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        }
-        other => panic!("expected HTTP 400, got {other:?}"),
-    }
+    assert_speech_rejected(port, "bad$id?token=tok-503", StatusCode::BAD_REQUEST).await;
 
     // Valid auth + session_id fails closed with 503 Service Unavailable.
-    let err = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/valid-1?token=tok-503"
-    ))
-    .await
-    .expect_err("unattached backend must return 503");
-    match err {
-        tokio_tungstenite::tungstenite::Error::Http(resp) => {
-            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        }
-        other => panic!("expected HTTP 503, got {other:?}"),
-    }
+    assert_speech_rejected(
+        port,
+        "valid-1?token=tok-503",
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
     server.abort();
 
     // Attached service via `with_components` serves normally.
-    let attached = SpeechService::with_components(
-        tmp.path().to_path_buf(),
-        "tok-ok".to_owned(),
-        MockSpeechBackend::simple(),
-        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-    );
+    let attached = cpu_service(&tmp, "tok-ok", MockSpeechBackend::simple());
     assert!(attached.is_backend_attached());
     let (ok_port, ok_server) = spawn_speech_server(attached.clone()).await;
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{ok_port}/ws/speech/valid-ok?token=tok-ok"
-    ))
-    .await
-    .expect("attached service accepts ws");
+    let mut ws = connect_speech(ok_port, "valid-ok?token=tok-ok").await;
     let _ = ws.close(None).await;
     attached.shutdown().await;
     ok_server.abort();
@@ -1039,16 +997,8 @@ async fn speech_ws_concurrent_two_session_gpu_crash_retries_both_on_cpu() {
     );
     let (port, server) = spawn_speech_server(service.clone()).await;
 
-    let (mut ws_a, _) = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/conc-a?token=tok-conc&remoteAudio=true"
-    ))
-    .await
-    .expect("ws a");
-    let (mut ws_b, _) = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/conc-b?token=tok-conc&remoteAudio=true"
-    ))
-    .await
-    .expect("ws b");
+    let mut ws_a = connect_speech(port, "conc-a?token=tok-conc&remoteAudio=true").await;
+    let mut ws_b = connect_speech(port, "conc-b?token=tok-conc&remoteAudio=true").await;
 
     ws_a.send(ClientMsg::Binary(vec![0x11; 1024].into()))
         .await
@@ -1087,11 +1037,7 @@ async fn speech_ws_concurrent_two_session_gpu_crash_retries_both_on_cpu() {
             other => panic!("expected Partial for {expected_sid}, got {other:?}"),
         }
 
-        ws.send(ClientMsg::Text(
-            json!({"type": "finish"}).to_string().into(),
-        ))
-        .await
-        .expect("send finish");
+        send_control(ws, json!({"type": "finish"})).await;
 
         match recv_json_event(ws).await {
             SpeechServerEvent::Final {
@@ -1116,19 +1062,10 @@ async fn speech_ws_concurrent_two_session_gpu_crash_retries_both_on_cpu() {
 #[tokio::test]
 async fn speech_ws_oversized_single_frame_emits_frame_too_large_not_backpressure() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let service = SpeechService::with_components(
-        tmp.path().to_path_buf(),
-        "tok-big".to_owned(),
-        MockSpeechBackend::simple(),
-        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-    );
+    let service = cpu_service(&tmp, "tok-big", MockSpeechBackend::simple());
     let (port, server) = spawn_speech_server(service.clone()).await;
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/big-frame?token=tok-big"
-    ))
-    .await
-    .expect("ws connect");
+    let mut ws = connect_speech(port, "big-frame?token=tok-big").await;
 
     // Send a single binary frame larger than 128 KiB (within 256 KiB WS frame cap).
     ws.send(ClientMsg::Binary(
@@ -1296,13 +1233,7 @@ async fn speech_ws_accepts_single_use_ticket_and_rejects_replay_or_origin_mismat
         .await
         .expect("valid ticket must connect");
     assert_eq!(resp.status(), StatusCode::SWITCHING_PROTOCOLS);
-    ws.send(ClientMsg::Text(
-        json!({"type": "start", "sampleRateHz": 16000})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_control(&mut ws, json!({"type": "start", "sampleRateHz": 16000})).await;
     assert!(matches!(
         recv_json_event(&mut ws).await,
         SpeechServerEvent::Ready { .. }
@@ -1514,12 +1445,7 @@ async fn speech_http_status_and_models_require_auth_and_report_honest_availabili
         ready_status.reason.as_deref(),
         Some("No voice model is downloaded yet.")
     );
-    let model = service.model(&service.settings().model_id).unwrap();
-    std::fs::create_dir_all(service.models().models_dir()).unwrap();
-    std::fs::File::create(service.models().models_dir().join(&model.filename))
-        .unwrap()
-        .set_len(model.size)
-        .unwrap();
+    install_selected_model(&service);
     assert_eq!(
         service.capability_status().state,
         SpeechCapabilityState::Ready
@@ -1788,12 +1714,7 @@ async fn speech_http_transcribe_enforces_concurrency_limit_and_recovers() {
         saturated_notify: saturated_notify.clone(),
         release_rx,
     });
-    let service = SpeechService::with_components(
-        tmp.path().to_path_buf(),
-        "tok-limit".to_owned(),
-        backend.clone(),
-        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-    );
+    let service = cpu_service(&tmp, "tok-limit", backend.clone());
     let (port, server) = spawn_speech_server(service.clone()).await;
     let client = reqwest::Client::new();
     let url = format!("http://127.0.0.1:{port}{SPEECH_TRANSCRIBE_PATH}");
@@ -1879,33 +1800,17 @@ async fn speech_ws_works_end_to_end_after_dynamic_attach_and_fails_closed_after_
     let (port, server) = spawn_speech_server(service.clone()).await;
 
     // Before attach -> 503
-    let err = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/dyn-1?token=tok-dyn"
-    ))
-    .await
-    .expect_err("unattached ws must fail with 503");
-    match err {
-        tokio_tungstenite::tungstenite::Error::Http(resp) => {
-            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        }
-        other => panic!("expected HTTP 503, got {other:?}"),
-    }
+    assert_speech_rejected(port, "dyn-1?token=tok-dyn", StatusCode::SERVICE_UNAVAILABLE).await;
 
     // Dynamically attach backend -> WS works end-to-end
     service.attach_backend(MockSpeechBackend::simple());
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/dyn-2?token=tok-dyn"
-    ))
-    .await
-    .expect("ws connects after attach_backend");
+    let mut ws = connect_speech(port, "dyn-2?token=tok-dyn").await;
 
-    ws.send(ClientMsg::Text(
-        json!({"type": "start", "sampleRateHz": 16000, "locale": "en"})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .expect("send start");
+    send_control(
+        &mut ws,
+        json!({"type": "start", "sampleRateHz": 16000, "locale": "en"}),
+    )
+    .await;
     assert!(matches!(
         recv_json_event(&mut ws).await,
         SpeechServerEvent::Ready { .. }
@@ -1923,11 +1828,7 @@ async fn speech_ws_works_end_to_end_after_dynamic_attach_and_fails_closed_after_
         }
     );
 
-    ws.send(ClientMsg::Text(
-        json!({"type": "finish"}).to_string().into(),
-    ))
-    .await
-    .expect("send finish");
+    send_control(&mut ws, json!({"type": "finish"})).await;
     assert_eq!(
         recv_json_event(&mut ws).await,
         SpeechServerEvent::Final {
@@ -1947,19 +1848,16 @@ async fn speech_ws_works_end_to_end_after_dynamic_attach_and_fails_closed_after_
 
     // Detach -> subsequent WS upgrade fails closed again with 503
     service.detach_backend();
-    let err = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/dyn-3?token=tok-dyn"
-    ))
-    .await
-    .expect_err("detached ws must fail with 503");
-    match err {
-        tokio_tungstenite::tungstenite::Error::Http(resp) => {
-            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        }
-        other => panic!("expected HTTP 503, got {other:?}"),
-    }
+    assert_speech_rejected(port, "dyn-3?token=tok-dyn", StatusCode::SERVICE_UNAVAILABLE).await;
 
     server.abort();
+}
+
+#[track_caller]
+fn assert_cors_origin(response: &reqwest::Response, origin: &str) {
+    let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok());
+    assert_eq!(header("access-control-allow-origin"), Some(origin));
+    assert_eq!(header("vary"), Some("Origin"));
 }
 
 #[tokio::test]
@@ -1967,12 +1865,7 @@ async fn speech_http_cors_preflight_and_response_headers_enforce_origin_allowlis
     use base64::Engine as _;
 
     let tmp = tempfile::tempdir().expect("tempdir");
-    let service = SpeechService::with_components(
-        tmp.path().to_path_buf(),
-        "tok-cors".to_owned(),
-        MockSpeechBackend::simple(),
-        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-    );
+    let service = cpu_service(&tmp, "tok-cors", MockSpeechBackend::simple());
     let (port, server) = spawn_speech_server(service.clone()).await;
     let client = reqwest::Client::new();
     let allowed_origin = "goat2://app";
@@ -2072,17 +1965,7 @@ async fn speech_http_cors_preflight_and_response_headers_enforce_origin_allowlis
             .await
             .expect("authed get");
         assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
-        assert_eq!(
-            ok_resp
-                .headers()
-                .get("access-control-allow-origin")
-                .and_then(|v| v.to_str().ok()),
-            Some(allowed_origin)
-        );
-        assert_eq!(
-            ok_resp.headers().get("vary").and_then(|v| v.to_str().ok()),
-            Some("Origin")
-        );
+        assert_cors_origin(&ok_resp, allowed_origin);
 
         let unauth_resp = client
             .get(&url)
@@ -2091,20 +1974,7 @@ async fn speech_http_cors_preflight_and_response_headers_enforce_origin_allowlis
             .await
             .expect("unauth get");
         assert_eq!(unauth_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            unauth_resp
-                .headers()
-                .get("access-control-allow-origin")
-                .and_then(|v| v.to_str().ok()),
-            Some(allowed_origin)
-        );
-        assert_eq!(
-            unauth_resp
-                .headers()
-                .get("vary")
-                .and_then(|v| v.to_str().ok()),
-            Some("Origin")
-        );
+        assert_cors_origin(&unauth_resp, allowed_origin);
 
         let evil_get = client
             .get(&url)
@@ -2135,17 +2005,7 @@ async fn speech_http_cors_preflight_and_response_headers_enforce_origin_allowlis
         .await
         .expect("authed transcribe");
     assert_eq!(ok_post.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        ok_post
-            .headers()
-            .get("access-control-allow-origin")
-            .and_then(|v| v.to_str().ok()),
-        Some(allowed_origin)
-    );
-    assert_eq!(
-        ok_post.headers().get("vary").and_then(|v| v.to_str().ok()),
-        Some("Origin")
-    );
+    assert_cors_origin(&ok_post, allowed_origin);
 
     let unauth_post = client
         .post(&transcribe_url)
@@ -2155,20 +2015,7 @@ async fn speech_http_cors_preflight_and_response_headers_enforce_origin_allowlis
         .await
         .expect("unauth transcribe");
     assert_eq!(unauth_post.status(), reqwest::StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        unauth_post
-            .headers()
-            .get("access-control-allow-origin")
-            .and_then(|v| v.to_str().ok()),
-        Some(allowed_origin)
-    );
-    assert_eq!(
-        unauth_post
-            .headers()
-            .get("vary")
-            .and_then(|v| v.to_str().ok()),
-        Some("Origin")
-    );
+    assert_cors_origin(&unauth_post, allowed_origin);
 
     let bad_post = client
         .post(&transcribe_url)
@@ -2179,17 +2026,7 @@ async fn speech_http_cors_preflight_and_response_headers_enforce_origin_allowlis
         .await
         .expect("bad transcribe");
     assert_eq!(bad_post.status(), reqwest::StatusCode::BAD_REQUEST);
-    assert_eq!(
-        bad_post
-            .headers()
-            .get("access-control-allow-origin")
-            .and_then(|v| v.to_str().ok()),
-        Some(allowed_origin)
-    );
-    assert_eq!(
-        bad_post.headers().get("vary").and_then(|v| v.to_str().ok()),
-        Some("Origin")
-    );
+    assert_cors_origin(&bad_post, allowed_origin);
 
     let evil_post = client
         .post(&transcribe_url)
@@ -2310,12 +2147,7 @@ async fn speech_router_with_tickets_and_guard_allows_bound_port_and_dev_origins_
 #[tokio::test]
 async fn speech_http_transcribe_oversized_body_returns_clean_413_without_tcp_rst() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let service = SpeechService::with_components(
-        tmp.path().to_path_buf(),
-        "tok-oversized".to_owned(),
-        MockSpeechBackend::simple(),
-        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-    );
+    let service = cpu_service(&tmp, "tok-oversized", MockSpeechBackend::simple());
     let (port, server) = spawn_speech_server(service.clone()).await;
     let client = reqwest::Client::new();
     let url = format!("http://127.0.0.1:{port}{SPEECH_TRANSCRIBE_PATH}");
@@ -2487,13 +2319,7 @@ fn python3() -> std::path::PathBuf {
 async fn helper_round_trip_retries_cpu_and_cancels() {
     use super::helper::HelperSpeechBackend;
     let tmp = tempfile::tempdir().unwrap();
-    let service = SpeechService::new(tmp.path().to_owned(), "token".into());
-    let model = service.model(&service.settings().model_id).unwrap();
-    std::fs::create_dir_all(service.models().models_dir()).unwrap();
-    std::fs::File::create(service.models().models_dir().join(&model.filename))
-        .unwrap()
-        .set_len(model.size)
-        .unwrap();
+    let service = service_with_model(&tmp);
     let pid_file = tmp.path().join("pid");
     let trace_file = tmp.path().join("trace");
     let script = tmp.path().join("helper.py");
@@ -2582,13 +2408,7 @@ for line in sys.stdin:
 async fn non_streaming_helper_buffers_and_transcribes_once() {
     use super::helper::HelperSpeechBackend;
     let tmp = tempfile::tempdir().unwrap();
-    let service = SpeechService::new(tmp.path().to_owned(), "token".into());
-    let model = service.model(&service.settings().model_id).unwrap();
-    std::fs::create_dir_all(service.models().models_dir()).unwrap();
-    std::fs::File::create(service.models().models_dir().join(&model.filename))
-        .unwrap()
-        .set_len(model.size)
-        .unwrap();
+    let service = service_with_model(&tmp);
     let trace = tmp.path().join("trace");
     let script = tmp.path().join("helper.py");
     std::fs::write(
@@ -2709,61 +2529,35 @@ async fn model_management_http_selection_removal_and_download_progress() {
         .unwrap();
     assert_eq!(catalog["selectedModelId"], model.id);
     assert_eq!(catalog["models"][0]["installed"], false);
-    let select = format!("{base}/models/select");
     let body = json!({"modelId": model.id});
-    let response = client
-        .post(&select)
-        .bearer_auth("token")
-        .json(&body)
-        .send()
-        .await
-        .unwrap();
+    let post_model = |action: &str| {
+        client
+            .post(format!("{base}/models/{action}"))
+            .bearer_auth("token")
+            .json(&body)
+            .send()
+    };
+    let response = post_model("select").await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
     assert_eq!(
         response.json::<serde_json::Value>().await.unwrap()["code"],
         "not_installed"
     );
-    std::fs::create_dir_all(service.models().models_dir()).unwrap();
-    std::fs::File::create(service.models().models_dir().join(&model.filename))
-        .unwrap()
-        .set_len(model.size)
-        .unwrap();
+    install_sparse_model(&service, &model);
     let part = service.models().part_path(&model.download_entry()).unwrap();
     std::fs::write(&part, b"partial").unwrap();
     assert_eq!(
-        client
-            .post(&select)
-            .bearer_auth("token")
-            .json(&body)
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        post_model("select").await.unwrap().status(),
         reqwest::StatusCode::OK
     );
     let guard = service.try_register_session("busy".into()).unwrap();
-    let remove = format!("{base}/models/remove");
     assert_eq!(
-        client
-            .post(&remove)
-            .bearer_auth("token")
-            .json(&body)
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        post_model("remove").await.unwrap().status(),
         reqwest::StatusCode::CONFLICT
     );
     drop(guard);
     assert_eq!(
-        client
-            .post(&remove)
-            .bearer_auth("token")
-            .json(&body)
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        post_model("remove").await.unwrap().status(),
         reqwest::StatusCode::OK
     );
     assert!(!part.exists());
@@ -2772,14 +2566,7 @@ async fn model_management_http_selection_removal_and_download_progress() {
     });
     *service.model_source.write().unwrap() = source;
     assert_eq!(
-        client
-            .post(format!("{base}/models/download"))
-            .bearer_auth("token")
-            .json(&body)
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        post_model("download").await.unwrap().status(),
         reqwest::StatusCode::ACCEPTED
     );
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -2807,25 +2594,11 @@ async fn model_management_http_selection_removal_and_download_progress() {
     assert_eq!(status["download"]["downloadedBytes"], 4);
     assert_eq!(status["download"]["totalBytes"], model.size);
     assert_eq!(
-        client
-            .post(format!("{base}/models/download"))
-            .bearer_auth("token")
-            .json(&body)
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        post_model("download").await.unwrap().status(),
         reqwest::StatusCode::CONFLICT
     );
     assert_eq!(
-        client
-            .post(format!("{base}/models/cancel"))
-            .bearer_auth("token")
-            .json(&body)
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        post_model("cancel").await.unwrap().status(),
         reqwest::StatusCode::OK
     );
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -2855,7 +2628,7 @@ async fn model_management_http_selection_removal_and_download_progress() {
     let unknown = json!({"modelId":"unknown/model"});
     assert_eq!(
         client
-            .post(select)
+            .post(format!("{base}/models/select"))
             .bearer_auth("token")
             .json(&unknown)
             .send()
@@ -2870,37 +2643,23 @@ async fn model_management_http_selection_removal_and_download_progress() {
 #[tokio::test]
 async fn speech_ws_enforces_concurrent_session_cap_and_releases_permit_on_disconnect() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let service = SpeechService::with_components(
-        tmp.path().to_path_buf(),
-        "tok-cap".to_owned(),
-        MockSpeechBackend::simple(),
-        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-    );
+    let service = cpu_service(&tmp, "tok-cap", MockSpeechBackend::simple());
     let (port, server) = spawn_speech_server(service.clone()).await;
 
     let mut sockets = Vec::new();
     for i in 0..4 {
-        let (ws, _) = tokio_tungstenite::connect_async(format!(
-            "ws://127.0.0.1:{port}/ws/speech/cap-{i}?token=tok-cap"
-        ))
-        .await
-        .unwrap_or_else(|e| panic!("session {i} should connect: {e}"));
+        let ws = connect_speech(port, &format!("cap-{i}?token=tok-cap")).await;
         sockets.push(ws);
     }
     assert_eq!(service.active_session_count(), 4);
 
     // 5th concurrent session must be rejected cleanly with 429 Too Many Requests.
-    let err = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/cap-overflow?token=tok-cap"
-    ))
-    .await
-    .expect_err("5th concurrent speech WS session must fail with 429");
-    match err {
-        tokio_tungstenite::tungstenite::Error::Http(resp) => {
-            assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
-        }
-        other => panic!("expected HTTP 429, got {other:?}"),
-    }
+    assert_speech_rejected(
+        port,
+        "cap-overflow?token=tok-cap",
+        StatusCode::TOO_MANY_REQUESTS,
+    )
+    .await;
 
     // Closing one active session must release its permit so a new session succeeds.
     let mut first = sockets.remove(0);
@@ -2914,11 +2673,7 @@ async fn speech_ws_enforces_concurrent_session_cap_and_releases_permit_on_discon
     .await
     .expect("disconnected session releases slot");
 
-    let (mut replacement, _) = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/cap-replacement?token=tok-cap"
-    ))
-    .await
-    .expect("replacement session succeeds after permit release");
+    let mut replacement = connect_speech(port, "cap-replacement?token=tok-cap").await;
     let _ = replacement.close(None).await;
     for mut ws in sockets {
         let _ = ws.close(None).await;
@@ -2931,29 +2686,18 @@ async fn speech_ws_enforces_concurrent_session_cap_and_releases_permit_on_discon
 #[tokio::test]
 async fn speech_ws_rejects_invalid_locale_on_start() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let service = SpeechService::with_components(
-        tmp.path().to_path_buf(),
-        "tok-loc".to_owned(),
-        MockSpeechBackend::simple(),
-        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-    );
+    let service = cpu_service(&tmp, "tok-loc", MockSpeechBackend::simple());
     let (port, server) = spawn_speech_server(service.clone()).await;
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/bad-locale?token=tok-loc"
-    ))
-    .await
-    .expect("ws connect");
+    let mut ws = connect_speech(port, "bad-locale?token=tok-loc").await;
 
     let oversized = "a".repeat(65);
     for bad_locale in ["../etc/passwd", "en\r\nX-Injected: 1", oversized.as_str()] {
-        ws.send(ClientMsg::Text(
-            json!({"type": "start", "sampleRateHz": 16000, "locale": bad_locale})
-                .to_string()
-                .into(),
-        ))
-        .await
-        .expect("send bad start");
+        send_control(
+            &mut ws,
+            json!({"type": "start", "sampleRateHz": 16000, "locale": bad_locale}),
+        )
+        .await;
         match recv_json_event(&mut ws).await {
             SpeechServerEvent::Error { code, .. } => assert_eq!(
                 code, "invalid_config",
@@ -2964,13 +2708,11 @@ async fn speech_ws_rejects_invalid_locale_on_start() {
     }
 
     // Valid locale still starts cleanly afterwards.
-    ws.send(ClientMsg::Text(
-        json!({"type": "start", "sampleRateHz": 16000, "locale": "en-US"})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .expect("send valid start");
+    send_control(
+        &mut ws,
+        json!({"type": "start", "sampleRateHz": 16000, "locale": "en-US"}),
+    )
+    .await;
     match recv_json_event(&mut ws).await {
         SpeechServerEvent::Ready { locale, .. } => assert_eq!(locale.as_deref(), Some("en-US")),
         other => panic!("expected Ready, got {other:?}"),
@@ -3018,27 +2760,12 @@ async fn speech_ws_cancels_backend_and_closes_session_on_fatal_chunk_error() {
     let backend = Arc::new(FailingChunkBackend {
         cancels: AtomicUsize::new(0),
     });
-    let service = SpeechService::with_components(
-        tmp.path().to_path_buf(),
-        "tok-err".to_owned(),
-        backend.clone(),
-        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-    );
+    let service = cpu_service(&tmp, "tok-err", backend.clone());
     let (port, server) = spawn_speech_server(service.clone()).await;
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/chunk-err?token=tok-err"
-    ))
-    .await
-    .expect("ws connect");
+    let mut ws = connect_speech(port, "chunk-err?token=tok-err").await;
 
-    ws.send(ClientMsg::Text(
-        json!({"type": "start", "sampleRateHz": 16000})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .expect("send start");
+    send_control(&mut ws, json!({"type": "start", "sampleRateHz": 16000})).await;
     match recv_json_event(&mut ws).await {
         SpeechServerEvent::Ready { .. } => {}
         other => panic!("expected Ready, got {other:?}"),
@@ -3083,13 +2810,7 @@ async fn speech_ws_cancels_backend_and_closes_session_on_fatal_chunk_error() {
 async fn helper_tears_down_and_respawns_child_on_chunk_error() {
     use super::helper::HelperSpeechBackend;
     let tmp = tempfile::tempdir().unwrap();
-    let service = SpeechService::new(tmp.path().to_owned(), "token".into());
-    let model = service.model(&service.settings().model_id).unwrap();
-    std::fs::create_dir_all(service.models().models_dir()).unwrap();
-    std::fs::File::create(service.models().models_dir().join(&model.filename))
-        .unwrap()
-        .set_len(model.size)
-        .unwrap();
+    let service = service_with_model(&tmp);
     let pid_log = tmp.path().join("pids.log");
     let script = tmp.path().join("helper_err.py");
     let pid_log_json = serde_json::to_string(pid_log.to_str().unwrap()).unwrap();
@@ -3161,13 +2882,7 @@ for line in sys.stdin:
 async fn helper_tears_down_and_respawns_child_on_request_timeout() {
     use super::helper::HelperSpeechBackend;
     let tmp = tempfile::tempdir().unwrap();
-    let service = SpeechService::new(tmp.path().to_owned(), "token".into());
-    let model = service.model(&service.settings().model_id).unwrap();
-    std::fs::create_dir_all(service.models().models_dir()).unwrap();
-    std::fs::File::create(service.models().models_dir().join(&model.filename))
-        .unwrap()
-        .set_len(model.size)
-        .unwrap();
+    let service = service_with_model(&tmp);
     let pid_log = tmp.path().join("pids_timeout.log");
     let script = tmp.path().join("helper_timeout.py");
     let pid_log_json = serde_json::to_string(pid_log.to_str().unwrap()).unwrap();
@@ -3524,12 +3239,7 @@ for line in sys.stdin:
         Some(&worker),
     );
     assert!(service.is_backend_attached());
-    let model = service.model(&service.settings().model_id).unwrap();
-    std::fs::create_dir_all(service.models().models_dir()).unwrap();
-    std::fs::File::create(service.models().models_dir().join(&model.filename))
-        .unwrap()
-        .set_len(model.size)
-        .unwrap();
+    install_selected_model(&service);
     let backend = service.current_backend().expect("worker backend attached");
     let config = SpeechSessionConfig {
         sample_rate_hz: 16_000,
@@ -3556,13 +3266,7 @@ for line in sys.stdin:
 async fn shutdown_ends_stuck_speech_engines_and_their_children() {
     use super::helper::HelperSpeechBackend;
     let tmp = tempfile::tempdir().unwrap();
-    let service = SpeechService::new(tmp.path().to_owned(), "token".into());
-    let model = service.model(&service.settings().model_id).unwrap();
-    std::fs::create_dir_all(service.models().models_dir()).unwrap();
-    std::fs::File::create(service.models().models_dir().join(&model.filename))
-        .unwrap()
-        .set_len(model.size)
-        .unwrap();
+    let service = service_with_model(&tmp);
     let pids = tmp.path().join("pids");
     let script = tmp.path().join("helper_stuck.py");
     let pids_json = serde_json::to_string(pids.to_str().unwrap()).unwrap();
@@ -3721,11 +3425,7 @@ async fn catalog_http_filters_opt_in_models_preserves_auth_before_query_and_bloc
     );
 
     let nano_model = service.model(nano_id).unwrap();
-    std::fs::create_dir_all(service.models().models_dir()).unwrap();
-    std::fs::File::create(service.models().models_dir().join(&nano_model.filename))
-        .unwrap()
-        .set_len(nano_model.size)
-        .unwrap();
+    install_sparse_model(&service, &nano_model);
     let sel = client
         .post(format!("{base}/models/select"))
         .bearer_auth("token")
@@ -3759,12 +3459,7 @@ async fn catalog_http_filters_opt_in_models_preserves_auth_before_query_and_bloc
 #[tokio::test]
 async fn speech_http_transcribe_takes_m4a_and_ogg_opus_and_refuses_the_rest() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let service = SpeechService::with_components(
-        tmp.path().to_path_buf(),
-        "tok-http".to_owned(),
-        MockSpeechBackend::gpu_crashing(),
-        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-    );
+    let service = cpu_service(&tmp, "tok-http", MockSpeechBackend::gpu_crashing());
     let (port, server) = spawn_speech_server(service.clone()).await;
     let client = reqwest::Client::new();
     let post = async |content_type: &str, body: &'static [u8]| {

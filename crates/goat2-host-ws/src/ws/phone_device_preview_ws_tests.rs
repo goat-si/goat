@@ -3,13 +3,11 @@
 //! - `GET /api/device-hub/vendor/serve-emu/ws`
 //! - `GET /ws/device-stream`
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::ConnectInfo;
 use axum::extract::ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, ORIGIN};
 use axum::http::{HeaderMap, StatusCode};
@@ -18,33 +16,29 @@ use axum::routing::{any, get};
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     CommandValue, DeviceSettingsRequest, LiveAccessMode, PhoneRelayButton, PhoneRelayInput,
-    PhoneTrustLevel, RemoteLiveAccess,
+    RemoteLiveAccess,
 };
 use goat2_host_kit::live_access::LiveAccessFence;
 use goat2_host_mesh::temp_web_sessions::{TempWebAdmission, TemporaryWebSessions};
-use goat2_mesh::pen::{ServiceClient, ServiceTempWeb};
+use goat2_mesh::pen::ServiceTempWeb;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message as TungMsg;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use crate::api::{Command, WsHost};
 use crate::assets::AssetService;
 use crate::phones::Phones;
 use crate::ws::WsOptions;
 use crate::ws::phone::{
-    PhoneAddr, PhoneDeliveryClient, PhoneGate, PhoneServices, phone_router_with_services,
+    AbortOnDrop, PhoneDeliveryClient, PhoneGate, PhoneServices, phone_router_with_services,
 };
 
-const OWNER: (&str, &str) = (
-    "aaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY",
-);
-const READER: (&str, &str) = (
-    "bbbbbbbbbbbbbbbbbbbbbbbbbb",
-    "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI",
-);
-const VERIFIED_KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
+pub(super) use crate::ws::phone::scope_tests::ws_request;
+use crate::ws::phone::scope_tests::{
+    NullWsHost, OWNER, READER, VERIFIED_KEY, client, owner_and_reader, serve_phone_router,
+    with_test_phones,
+};
+
 const TEST_UI_TOKEN: &str = "test-loopback-ui-token-b19";
 
 #[derive(Debug, Clone)]
@@ -58,9 +52,7 @@ type RecordedHttp = Arc<Mutex<Vec<(String, String, Option<String>)>>>;
 type InflightGate = (Arc<Notify>, Arc<Mutex<Option<oneshot::Receiver<()>>>>);
 
 struct WsTestHost {
-    store: Arc<dyn crate::store::ThreadStore>,
-    cards_tx: tokio::sync::broadcast::Sender<crate::api::CardUpdate>,
-    thread_tx: tokio::sync::broadcast::Sender<crate::api::ThreadLive>,
+    base: NullWsHost,
     live_access: Option<LiveAccessFence>,
     recorded_inputs: Arc<Mutex<Vec<RecordedCommand>>>,
     scoped_ticket_seen: Arc<Mutex<Vec<bool>>>,
@@ -69,66 +61,32 @@ struct WsTestHost {
 
 #[async_trait::async_trait]
 impl WsHost for WsTestHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
+    crate::empty_status_feeds!();
     fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
         tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
-    }
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        tokio::sync::watch::channel(Vec::new()).1
-    }
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        Ok(tokio::sync::watch::channel(Vec::new()).1)
     }
     fn ui_token(&self) -> String {
         TEST_UI_TOKEN.to_owned()
     }
     fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
-        self.store.clone()
+        self.base.store()
     }
     fn bots(&self) -> Vec<goat2_contracts::BotProfile> {
         Vec::new()
     }
     fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<crate::api::CardUpdate> {
-        self.cards_tx.subscribe()
+        self.base.watch_cards()
     }
     fn watch_thread(
         &self,
-        _id: &goat2_contracts::ThreadId,
+        id: &goat2_contracts::ThreadId,
     ) -> (
         tokio::sync::broadcast::Receiver<crate::api::ThreadLive>,
         Vec<crate::api::StreamingItem>,
     ) {
-        (self.thread_tx.subscribe(), Vec::new())
+        self.base.watch_thread(id)
     }
-    fn live_streams(
-        &self,
-        _id: &goat2_contracts::ThreadId,
-        _streams: &[u64],
-    ) -> std::collections::HashSet<u64> {
-        std::collections::HashSet::new()
-    }
-    fn running_items(
-        &self,
-        _id: &goat2_contracts::ThreadId,
-    ) -> Vec<Arc<goat2_contracts::TurnItem>> {
-        Vec::new()
-    }
-    fn item_is_running(
-        &self,
-        _id: &goat2_contracts::ThreadId,
-        _item: &Arc<goat2_contracts::TurnItem>,
-    ) -> bool {
-        false
-    }
+    crate::no_running_items!();
     async fn command(&self, command: Command) -> crate::api::CommandReply {
         if let Command::DeviceSettings {
             request:
@@ -177,13 +135,6 @@ impl WsHost for WsTestHost {
     }
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 pub(super) struct WsHarness {
     pub(super) phone_addr: SocketAddr,
     pub(super) phones: Arc<Phones>,
@@ -200,21 +151,47 @@ pub(super) struct WsHarness {
     pub(super) upstream_ws_closed: Arc<Notify>,
 }
 
+fn device_access(devices: LiveAccessMode) -> RemoteLiveAccess {
+    RemoteLiveAccess {
+        devices,
+        desktop: LiveAccessMode::Off,
+        browser: LiveAccessMode::Off,
+    }
+}
+
+fn authorized(headers: &HeaderMap) -> bool {
+    headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok())
+        == Some(&format!("Bearer {TEST_UI_TOKEN}"))
+}
+
+async fn record_messages(socket: &mut WebSocket, tx: &mpsc::UnboundedSender<UpstreamWsMsg>) {
+    while let Some(Ok(msg)) = socket.next().await {
+        let frame = match msg {
+            AxumWsMsg::Binary(b) => UpstreamWsMsg::Binary(b.to_vec()),
+            AxumWsMsg::Text(t) => UpstreamWsMsg::Text(t.to_string()),
+            AxumWsMsg::Close(_) => break,
+            _ => continue,
+        };
+        let _ = tx.send(frame);
+    }
+}
+
+impl WsHarness {
+    async fn next_upstream(&mut self) -> UpstreamWsMsg {
+        tokio::time::timeout(Duration::from_secs(3), self.upstream_ws_rx.recv())
+            .await
+            .expect("upstream timeout")
+            .expect("upstream msg")
+    }
+}
+
 pub(super) async fn spawn_ws_harness(
     live_access: Option<LiveAccessFence>,
     inflight_gate: Option<InflightGate>,
 ) -> WsHarness {
     let tmp = tempfile::tempdir().expect("tempdir");
     let data_dir = tmp.path().to_path_buf();
-    let phones = Arc::new(Phones::in_memory());
-    phones.add_phone_for_test(OWNER.0, OWNER.1);
-    phones.add_phone_with_grant_for_test(
-        READER.0,
-        READER.1,
-        PhoneTrustLevel::Owner,
-        vec!["orchestration:read".into()],
-    );
-
+    let phones = owner_and_reader();
     let temp_web = TemporaryWebSessions::in_memory();
     let temp_session_id = "tws_b19_ws_test".to_owned();
     let temp_guard = temp_web
@@ -252,11 +229,7 @@ pub(super) async fn spawn_ws_harness(
                     let tx = sim_ws_tx.clone();
                     let queries = sim_ws_q.clone();
                     async move {
-                        if headers
-                            .get(AUTHORIZATION)
-                            .and_then(|v| v.to_str().ok())
-                            != Some(&format!("Bearer {TEST_UI_TOKEN}"))
-                        {
+                        if !authorized(&headers) {
                             return StatusCode::UNAUTHORIZED.into_response();
                         }
                         queries
@@ -271,18 +244,7 @@ pub(super) async fn spawn_ws_harness(
                             );
                             let _ = socket.send(AxumWsMsg::Binary(cfg.into())).await;
                             let _ = socket.send(AxumWsMsg::Binary(vec![0x83u8].into())).await;
-                            while let Some(Ok(msg)) = socket.next().await {
-                                match msg {
-                                    AxumWsMsg::Binary(b) => {
-                                        let _ = tx.send(UpstreamWsMsg::Binary(b.to_vec()));
-                                    }
-                                    AxumWsMsg::Text(t) => {
-                                        let _ = tx.send(UpstreamWsMsg::Text(t.to_string()));
-                                    }
-                                    AxumWsMsg::Close(_) => break,
-                                    _ => {}
-                                }
-                            }
+                            record_messages(&mut socket, &tx).await;
                         })
                     }
                 },
@@ -298,11 +260,7 @@ pub(super) async fn spawn_ws_harness(
                     let queries = emu_ws_q.clone();
                     let closed = emu_ws_closed.clone();
                     async move {
-                        if headers
-                            .get(AUTHORIZATION)
-                            .and_then(|v| v.to_str().ok())
-                            != Some(&format!("Bearer {TEST_UI_TOKEN}"))
-                        {
+                        if !authorized(&headers) {
                             return StatusCode::UNAUTHORIZED.into_response();
                         }
                         queries
@@ -316,18 +274,7 @@ pub(super) async fn spawn_ws_harness(
                                         .into(),
                                 ))
                                 .await;
-                            while let Some(Ok(msg)) = socket.next().await {
-                                match msg {
-                                    AxumWsMsg::Text(t) => {
-                                        let _ = tx.send(UpstreamWsMsg::Text(t.to_string()));
-                                    }
-                                    AxumWsMsg::Binary(b) => {
-                                        let _ = tx.send(UpstreamWsMsg::Binary(b.to_vec()));
-                                    }
-                                    AxumWsMsg::Close(_) => break,
-                                    _ => {}
-                                }
-                            }
+                            record_messages(&mut socket, &tx).await;
                             closed.notify_waiters();
                         })
                     }
@@ -339,12 +286,7 @@ pub(super) async fn spawn_ws_harness(
             any(move |req: axum::extract::Request| {
                 let recorded = http_rec.clone();
                 async move {
-                    if req
-                        .headers()
-                        .get(AUTHORIZATION)
-                        .and_then(|v| v.to_str().ok())
-                        != Some(&format!("Bearer {TEST_UI_TOKEN}"))
-                    {
+                    if !authorized(req.headers()) {
                         return StatusCode::UNAUTHORIZED.into_response();
                     }
                     let method = req.method().as_str().to_owned();
@@ -364,29 +306,15 @@ pub(super) async fn spawn_ws_harness(
             }),
         );
 
-    let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind upstream");
-    let upstream_port = upstream_listener.local_addr().expect("addr").port();
-    let upstream_srv = AbortOnDrop(tokio::spawn(async move {
-        let _ = axum::serve(upstream_listener, mock_upstream).await;
-    }));
-
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
-        crate::store::LaneAStore::open_unsynced(&data_dir)
-            .expect("store")
-            .0,
-    );
-    let assets = Arc::new(AssetService::new(data_dir.clone(), store.clone(), None));
-    let (cards_tx, _) = tokio::sync::broadcast::channel(4);
-    let (thread_tx, _) = tokio::sync::broadcast::channel(4);
+    let (upstream_addr, upstream_srv) = serve_phone_router(mock_upstream).await;
+    let upstream_srv = AbortOnDrop(upstream_srv);
+    let base = NullWsHost::open(&tmp, None);
+    let assets = Arc::new(AssetService::new(data_dir.clone(), base.store(), None));
     let recorded_inputs: Arc<Mutex<Vec<RecordedCommand>>> = Arc::default();
     let scoped_ticket_seen: Arc<Mutex<Vec<bool>>> = Arc::default();
 
     let host: Arc<dyn WsHost> = Arc::new(WsTestHost {
-        store,
-        cards_tx,
-        thread_tx,
+        base,
         live_access,
         recorded_inputs: recorded_inputs.clone(),
         scoped_ticket_seen: scoped_ticket_seen.clone(),
@@ -397,34 +325,16 @@ pub(super) async fn spawn_ws_harness(
         assets: Some(assets),
         account_data_dir: Some(data_dir.clone()),
         temp_web_sessions: Some(temp_web),
-        host_bound_port: Some(upstream_port),
+        host_bound_port: Some(upstream_addr.port()),
         ..PhoneServices::default()
     };
 
-    let clients: HashMap<&'static str, Arc<PhoneDeliveryClient>> = [
-        (
-            "owner",
-            Arc::new(PhoneDeliveryClient::Client(ServiceClient {
-                id: OWNER.0.to_owned(),
-                noise_pub: OWNER.1.to_owned(),
-                account_verified: false,
-            })),
-        ),
-        (
-            "reader",
-            Arc::new(PhoneDeliveryClient::Client(ServiceClient {
-                id: READER.0.to_owned(),
-                noise_pub: READER.1.to_owned(),
-                account_verified: false,
-            })),
-        ),
+    let clients = [
+        ("owner", client(OWNER.0, OWNER.1, false)),
+        ("reader", client(READER.0, READER.1, false)),
         (
             "verified-browser",
-            Arc::new(PhoneDeliveryClient::Client(ServiceClient {
-                id: "web-acct:0123456789abcdef".to_owned(),
-                noise_pub: VERIFIED_KEY.to_owned(),
-                account_verified: true,
-            })),
+            client("web-acct:0123456789abcdef", VERIFIED_KEY, true),
         ),
         (
             "temp-web",
@@ -440,7 +350,6 @@ pub(super) async fn spawn_ws_harness(
     ]
     .into_iter()
     .collect();
-    let clients = Arc::new(clients);
     let gate = PhoneGate::new();
 
     let router = phone_router_with_services(
@@ -449,31 +358,9 @@ pub(super) async fn spawn_ws_harness(
         gate.clone(),
         WsOptions::default(),
         services,
-    )
-    .layer(axum::middleware::from_fn(
-        move |mut req: axum::extract::Request, next: axum::middleware::Next| {
-            let clients = clients.clone();
-            async move {
-                let who = req
-                    .headers()
-                    .get("x-test-phone")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("owner")
-                    .to_owned();
-                let client = clients.get(who.as_str()).expect("test phone").clone();
-                req.extensions_mut().insert(ConnectInfo(PhoneAddr(client)));
-                next.run(req).await
-            }
-        },
-    ));
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind phone");
-    let phone_addr = listener.local_addr().expect("addr");
-    let phone_srv = AbortOnDrop(tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
-    }));
+    );
+    let (phone_addr, srv) = serve_phone_router(with_test_phones(router, clients, "owner")).await;
+    let phone_srv = AbortOnDrop(srv);
 
     WsHarness {
         phone_addr,
@@ -506,15 +393,6 @@ pub(super) fn assert_security_headers(headers: &HeaderMap) {
     assert!(headers.get("access-control-allow-origin").is_none());
 }
 
-pub(super) fn ws_request(addr: SocketAddr, path: &str, who: &str) -> axum::http::Request<()> {
-    let mut req = format!("ws://{addr}{path}")
-        .into_client_request()
-        .expect("ws req");
-    req.headers_mut()
-        .insert("x-test-phone", who.parse().expect("hdr"));
-    req
-}
-
 pub(super) async fn next_text_json<S>(ws: &mut S) -> Value
 where
     S: futures_util::Stream<Item = Result<TungMsg, tokio_tungstenite::tungstenite::Error>> + Unpin,
@@ -532,14 +410,12 @@ where
 
 #[tokio::test]
 async fn b19_post_device_input_supports_phone_relay_and_rotate_and_enforces_security() {
-    let fence = LiveAccessFence::new(RemoteLiveAccess {
-        devices: LiveAccessMode::Control,
-        desktop: LiveAccessMode::Off,
-        browser: LiveAccessMode::Off,
-    });
+    let fence = LiveAccessFence::new(device_access(LiveAccessMode::Control));
     let h = spawn_ws_harness(Some(fence.clone()), None).await;
     let client = reqwest::Client::new();
     let url = format!("http://{}/api/device/input", h.phone_addr);
+
+    let input = |who: &str| client.post(&url).header("x-test-phone", who);
 
     // All canonical PhoneRelayInput variants succeed with scoped LiveAccessTicket.
     for body in [
@@ -567,13 +443,7 @@ async fn b19_post_device_input_supports_phone_relay_and_rotate_and_enforces_secu
             "input": { "type": "releaseHid" }
         }),
     ] {
-        let resp = client
-            .post(&url)
-            .header("x-test-phone", "owner")
-            .json(&body)
-            .send()
-            .await
-            .expect("post input");
+        let resp = input("owner").json(&body).send().await.expect("post input");
         assert_eq!(resp.status(), StatusCode::OK, "body={body}");
         assert_security_headers(resp.headers());
     }
@@ -596,9 +466,7 @@ async fn b19_post_device_input_supports_phone_relay_and_rotate_and_enforces_secu
     );
 
     // Rotate payload routes to loopback POST /api/device/action with setOrientation.
-    let resp = client
-        .post(&url)
-        .header("x-test-phone", "owner")
+    let resp = input("owner")
         .json(&json!({
             "deviceId": "SIM-UUID-1",
             "hostId": "local",
@@ -628,13 +496,7 @@ async fn b19_post_device_input_supports_phone_relay_and_rotate_and_enforces_secu
         json!({"deviceId": "SIM-1", "input": {"type": "rotate", "orientation": "upside_invalid"}}),
         json!({"deviceId": "SIM-1", "input": {"type": "pressKey", "key": ""}}),
     ] {
-        let resp = client
-            .post(&url)
-            .header("x-test-phone", "owner")
-            .json(&bad)
-            .send()
-            .await
-            .expect("bad input");
+        let resp = input("owner").json(&bad).send().await.expect("bad input");
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "bad={bad}");
         assert_security_headers(resp.headers());
     }
@@ -649,18 +511,14 @@ async fn b19_post_device_input_supports_phone_relay_and_rotate_and_enforces_secu
 
     // Non-owner / Origin / View-only / Off all refused 403.
     for who in ["reader", "verified-browser", "temp-web"] {
-        let resp = client
-            .post(&url)
-            .header("x-test-phone", who)
+        let resp = input(who)
             .json(&json!({"deviceId": "SIM-1", "input": {"type": "releaseHid"}}))
             .send()
             .await
             .expect("who");
         assert_eq!(resp.status(), StatusCode::FORBIDDEN, "who={who}");
     }
-    let origin_resp = client
-        .post(&url)
-        .header("x-test-phone", "owner")
+    let origin_resp = input("owner")
         .header(ORIGIN, "https://evil.example")
         .json(&json!({"deviceId": "SIM-1", "input": {"type": "releaseHid"}}))
         .send()
@@ -668,14 +526,8 @@ async fn b19_post_device_input_supports_phone_relay_and_rotate_and_enforces_secu
         .expect("origin");
     assert_eq!(origin_resp.status(), StatusCode::FORBIDDEN);
 
-    fence.set(RemoteLiveAccess {
-        devices: LiveAccessMode::View,
-        desktop: LiveAccessMode::Off,
-        browser: LiveAccessMode::Off,
-    });
-    let view_resp = client
-        .post(&url)
-        .header("x-test-phone", "owner")
+    fence.set(device_access(LiveAccessMode::View));
+    let view_resp = input("owner")
         .json(&json!({"deviceId": "SIM-1", "input": {"type": "tap", "x": 100, "y": 100}}))
         .send()
         .await
@@ -687,11 +539,7 @@ async fn b19_post_device_input_supports_phone_relay_and_rotate_and_enforces_secu
 
 #[tokio::test]
 async fn b19_ws_device_stream_bridges_ios_binary_and_android_text_and_enforces_live_revocation() {
-    let fence = LiveAccessFence::new(RemoteLiveAccess {
-        devices: LiveAccessMode::Control,
-        desktop: LiveAccessMode::Off,
-        browser: LiveAccessMode::Off,
-    });
+    let fence = LiveAccessFence::new(device_access(LiveAccessMode::Control));
     let mut h = spawn_ws_harness(Some(fence.clone()), None).await;
 
     // 1. iOS Simulator over /ws/device-stream (text-JSON <-> serve-sim tagged binary).
@@ -730,10 +578,7 @@ async fn b19_ws_device_stream_bridges_ios_binary_and_android_text_and_enforces_l
 
     let mut received_tags = Vec::new();
     for _ in 0..4 {
-        let msg = tokio::time::timeout(Duration::from_secs(3), h.upstream_ws_rx.recv())
-            .await
-            .expect("upstream timeout")
-            .expect("upstream msg");
+        let msg = h.next_upstream().await;
         let UpstreamWsMsg::Binary(bytes) = msg else {
             panic!("expected serve-sim binary frame, got {msg:?}");
         };
@@ -743,11 +588,7 @@ async fn b19_ws_device_stream_bridges_ios_binary_and_android_text_and_enforces_l
 
     // Lower live access Control -> View: host flushes owed touch end + key up releases, emits
     // input connected=false, and drops further input.
-    fence.set(RemoteLiveAccess {
-        devices: LiveAccessMode::View,
-        desktop: LiveAccessMode::Off,
-        browser: LiveAccessMode::Off,
-    });
+    fence.set(device_access(LiveAccessMode::View));
     let v_low = next_text_json(&mut ws).await;
     assert_eq!(v_low["type"], "input");
     assert_eq!(v_low["connected"], false);
@@ -755,10 +596,7 @@ async fn b19_ws_device_stream_bridges_ios_binary_and_android_text_and_enforces_l
     // Drain the 2 owed release frames (0x03 touch end, 0x06 key up) flushed on Control -> View.
     let mut release_tags = Vec::new();
     for _ in 0..2 {
-        let msg = tokio::time::timeout(Duration::from_secs(3), h.upstream_ws_rx.recv())
-            .await
-            .expect("release timeout")
-            .expect("release msg");
+        let msg = h.next_upstream().await;
         let UpstreamWsMsg::Binary(bytes) = msg else {
             panic!("expected serve-sim binary release frame, got {msg:?}");
         };
@@ -781,20 +619,12 @@ async fn b19_ws_device_stream_bridges_ios_binary_and_android_text_and_enforces_l
     );
 
     // Lower live access View -> Off: host emits unauthorized and closes the stream.
-    fence.set(RemoteLiveAccess {
-        devices: LiveAccessMode::Off,
-        desktop: LiveAccessMode::Off,
-        browser: LiveAccessMode::Off,
-    });
+    fence.set(device_access(LiveAccessMode::Off));
     let v_unauth = next_text_json(&mut ws).await;
     assert_eq!(v_unauth["type"], "unauthorized");
 
     // Restore Control and verify Android /ws/device-stream (unified text-JSON -> serve-emu/ws).
-    fence.set(RemoteLiveAccess {
-        devices: LiveAccessMode::Control,
-        desktop: LiveAccessMode::Off,
-        browser: LiveAccessMode::Off,
-    });
+    fence.set(device_access(LiveAccessMode::Control));
     let android_req = ws_request(
         h.phone_addr,
         "/ws/device-stream?device=emulator-5554&hostId=local&platform=android",
@@ -820,10 +650,7 @@ async fn b19_ws_device_stream_bridges_ios_binary_and_android_text_and_enforces_l
 
     let mut android_up = Vec::new();
     for _ in 0..3 {
-        let msg = tokio::time::timeout(Duration::from_secs(3), h.upstream_ws_rx.recv())
-            .await
-            .expect("android upstream timeout")
-            .expect("msg");
+        let msg = h.next_upstream().await;
         let UpstreamWsMsg::Text(s) = msg else {
             panic!("expected serve-emu text frame, got {msg:?}");
         };
@@ -836,10 +663,7 @@ async fn b19_ws_device_stream_bridges_ios_binary_and_android_text_and_enforces_l
     assert_eq!(android_up[2]["text"], "hello");
     let _ = android_ws.close(None).await;
     // Closing mid-drag flushes the owed Android touch up release frame.
-    let android_up_rel = tokio::time::timeout(Duration::from_secs(3), h.upstream_ws_rx.recv())
-        .await
-        .expect("android close flush")
-        .expect("msg");
+    let android_up_rel = h.next_upstream().await;
     assert!(matches!(android_up_rel, UpstreamWsMsg::Text(ref s) if s.contains("\"up\"")));
 
     // Direct /api/device-hub/vendor/serve-emu/ws proxy + pairing revocation.
@@ -855,10 +679,7 @@ async fn b19_ws_device_stream_bridges_ios_binary_and_android_text_and_enforces_l
         .send(TungMsg::Text(r#"{"type":"home"}"#.into()))
         .await
         .expect("send home");
-    let emu_up = tokio::time::timeout(Duration::from_secs(3), h.upstream_ws_rx.recv())
-        .await
-        .expect("emu upstream timeout")
-        .expect("emu msg");
+    let emu_up = h.next_upstream().await;
     let UpstreamWsMsg::Text(emu_text) = emu_up else {
         panic!("expected serve-emu text frame, got {emu_up:?}");
     };
@@ -890,11 +711,7 @@ async fn b19_ws_device_stream_bridges_ios_binary_and_android_text_and_enforces_l
 
 #[tokio::test]
 async fn b19_ws_routes_reject_bad_queries_origin_unauthorized_and_keep_serve_sim_raw_404() {
-    let fence = LiveAccessFence::new(RemoteLiveAccess {
-        devices: LiveAccessMode::View,
-        desktop: LiveAccessMode::Off,
-        browser: LiveAccessMode::Off,
-    });
+    let fence = LiveAccessFence::new(device_access(LiveAccessMode::View));
     let h = spawn_ws_harness(Some(fence.clone()), None).await;
     let client = reqwest::Client::new();
     let base = format!("http://{}", h.phone_addr);
@@ -957,11 +774,7 @@ async fn b19_ws_routes_reject_bad_queries_origin_unauthorized_and_keep_serve_sim
     assert_eq!(origin.status(), StatusCode::FORBIDDEN);
 
     // Devices=Off refuses /ws/device-stream with 403 live_access_off.
-    fence.set(RemoteLiveAccess {
-        devices: LiveAccessMode::Off,
-        desktop: LiveAccessMode::Off,
-        browser: LiveAccessMode::Off,
-    });
+    fence.set(device_access(LiveAccessMode::Off));
     let off = client
         .get(format!("{base}/ws/device-stream?device=SIM-1&platform=ios"))
         .header("x-test-phone", "owner")
