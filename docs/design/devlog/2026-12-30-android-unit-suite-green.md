@@ -44,6 +44,10 @@ Results on the final head are in the pull request. Before the last merge of `goa
 - Without the library: 5,865 tests, 120 failed, all in files of #7944.
 - With the library, compared test by test with `43961994af`: main task 413 to 405 failed, Compose task 30 to 23. Nothing new fails.
 
+Together with #7944, on a local merge of `d47daefc28` and `71f850355b` that was not pushed: main task 4,946 tests, 0 failed, 22 skipped.
+Compose task 596 tests, 0 failed. Threads list task with the library 315 tests, 0 failed. The merge resolved the four conflicts by
+taking one side of each, and removed an import that two test files then had twice.
+
 ## Open Gaps
 
 1. #7944 has to land for the last 120 tests. It conflicts with `goat2` in four files on its own.
