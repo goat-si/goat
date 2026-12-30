@@ -233,18 +233,11 @@ class WaveArchAndroidMig06Test {
                         """{"schemaVersion":1,"ok":true,"data":{"action":"block"}}"""
                     }
                 },
-                buildLiveHtml = { fragment, opts ->
-                    assertTrue(opts.contains(""""schemaVersion":1"""))
-                    assertTrue(opts.contains(""""mode":"svg""""))
-                    val htmlJson = serializeScriptValue("""<!doctype html><div class="goat-svg-stage">$fragment</div>""")
-                    """{"schemaVersion":1,"ok":true,"data":{"html":$htmlJson,"csp":"default-src 'none'; script-src 'none'"}}"""
-                },
             ),
         )
 
         assertEquals(Wave2NavigationDecision.Allow, evaluateLiveVisualNavigationDecision("about:blank", isMainFrame = true))
-        assertTrue(capturedNavJson.contains(""""schemaVersion":1"""))
-        assertTrue(capturedNavJson.contains(""""isMainFrame":true"""))
+        assertTrue(capturedNavJson.contains(""""schemaVersion":1""") && capturedNavJson.contains(""""isMainFrame":true"""))
 
         assertEquals(
             Wave2NavigationDecision.OpenExternal("https://docs.goat.si"),

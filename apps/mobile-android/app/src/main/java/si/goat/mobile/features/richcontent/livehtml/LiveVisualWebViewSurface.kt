@@ -290,8 +290,8 @@ internal fun LiveVisualWebViewSurface(
     val latestThemeScript by rememberUpdatedState(themeScript)
     val latestVisibilityScript by rememberUpdatedState(visibilityScript)
 
-    var ready by remember { mutableStateOf(false) }
-    var overflowX by remember { mutableStateOf(false) }
+    var ready by remember(initialTheme) { mutableStateOf(false) }
+    var overflowX by remember(initialTheme) { mutableStateOf(false) }
     // The renderer ended too often. The page stays away, and the caller shows why.
     var isStopped by remember { mutableStateOf(false) }
     val webViewHolder = remember { arrayOfNulls<LiveVisualPlatformWebView>(1) }

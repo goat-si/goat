@@ -1115,7 +1115,7 @@ val rustListTestPatterns = listOf(
     "si.goat.mobile.Beta25ArtifactHtml1MiBTest.aPageGetsNoneOfGoatsStyles",
     "si.goat.mobile.Beta25ArtifactHtml1MiBTest.aPageOfExactlyOneMebibyteIsShown",
     "si.goat.mobile.Beta25ArtifactHtml1MiBTest.aPageOver256KibKeepsItsLastScript",
-    "si.goat.mobile.Beta25ArtifactHtml1MiBTest.anSvgRunsNoScript",
+    "si.goat.mobile.Beta25ArtifactHtml1MiBTest.anSvgRunsNoScriptAndIsLoadedAgainForANewTheme",
     "si.goat.mobile.Beta25ArtifactHtml1MiBTest.eachStateHasItsBody",
     "si.goat.mobile.Beta25ArtifactHtml1MiBTest.nothingOfThePageComesBeforeThePolicyAndTheLockdown",
     "si.goat.mobile.Beta25NewTaskTest.ct35_pastedAppAndThreadLinksAreSentAsRecords",

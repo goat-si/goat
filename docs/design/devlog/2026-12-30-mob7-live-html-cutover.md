@@ -72,6 +72,8 @@ Made by the lane.
   again when the theme changes. An SVG artifact gets the theme and styles any other SVG gets.
 - Left open (P3): on Android a finished visual that ends inside an emoji stays blank, because Rust cannot take half a character. On iOS an error
   banner can stay when the same artifact page gets a new text that is too large, and closing the banner without the core shows the spinner again.
+- Third round on `eb241872b4`: NO-GO with one P1 and one P2, both fixed. A reloaded SVG was shown before it had loaded, because the view kept
+  the ready state of the page before. The rule that lets a page saved on the web scroll had been removed with the SVG rules and is back.
 
 ## Verification
 The counts of the final commit are in the pull request.

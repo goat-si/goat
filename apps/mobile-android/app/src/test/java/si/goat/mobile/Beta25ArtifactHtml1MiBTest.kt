@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.IntSize
@@ -32,6 +33,7 @@ import si.goat.mobile.core.media.ArtifactVersionRecord
 import si.goat.mobile.core.media.EnvironmentLinkPhase
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.artifacts.ArtifactCacheEpochStore
 import si.goat.mobile.features.artifacts.ArtifactFullBody
@@ -139,10 +141,19 @@ class Beta25ArtifactHtml1MiBTest {
     }
 
     @Test
-    fun anSvgRunsNoScript() {
-        val received = viewer(Host("<svg onload=\"steal()\"><script>steal()</script><circle r=\"4\"/></svg>", kind = "svg")).awaitWebView().received()
-        assertTrue(received, "script-src 'none'" in received && "<circle r=\"4\"/>" in received && "goat-theme" in received)
-        assertFalse(received, "steal()" in received || "<script" in received)
+    fun anSvgRunsNoScriptAndIsLoadedAgainForANewTheme() {
+        val host = Host("<svg onload=\"steal()\"><script>steal()</script><circle r=\"4\"/></svg>", kind = "svg")
+        val dark = mutableStateOf(false)
+        val shown = render { GoatNativeTheme(darkTheme = dark.value) { ArtifactViewerScreen(artifactViewerRoute("env-1", "Studio", "art_1"), host) } }
+        for (theme in listOf("light", "dark")) {
+            dark.value = theme == "dark"
+            shown.await(theme) { shown.webViews().singleOrNull()?.let { shadowOf(it).lastLoadDataWithBaseURL?.data }.orEmpty().contains("data-theme=\"$theme\"") }
+            val web = shown.webViews().single()
+            assertEquals("hidden until it is loaded", 0f, web.alpha)
+            val received = web.received()
+            assertTrue(received, "script-src 'none'" in received && "<circle r=\"4\"/>" in received && "steal()" !in received && "<script" !in received)
+            shown.await("the picture") { web.alpha == 1f }
+        }
     }
 
     @Test

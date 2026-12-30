@@ -146,8 +146,7 @@ fn an_svg_has_the_static_script_policy_on_every_surface() {
         opts.mode = LiveHtmlRenderMode::Svg;
         opts.bridge_nonce = "nonce-1".to_owned();
         let doc = build_live_html_document(source, &opts).unwrap();
-        assert!(doc.contains(STRICT_STATIC_SVG_CSP) && doc.contains("goat-theme"));
-        assert!(doc.contains("goat-svg-stage\"><svg"));
+        assert!(doc.contains(STRICT_STATIC_SVG_CSP) && doc.contains("goat-svg-stage\"><svg"));
         assert!(!doc.contains("<script") && !doc.contains("steal()") && !doc.contains("nonce-1"));
     }
 }
