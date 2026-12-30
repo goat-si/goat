@@ -568,6 +568,13 @@ pub fn normalize_driver_effect(structured: &mut Value) {
     let Some(map) = structured.as_object_mut() else {
         return;
     };
+    if let Some(window) = windows_activation(map) {
+        // [sanitize_bring_to_front_envelope] holds this window against the bound one.
+        map.insert("window_id".into(), window.into());
+        map.insert("activated".into(), Value::Bool(true));
+        map.insert("effect".into(), Value::String("confirmed".into()));
+        return;
+    }
     if activation_proven(map) {
         map.insert("effect".into(), Value::String("confirmed".into()));
         return;
@@ -596,6 +603,22 @@ fn activation_proven(reply: &Map<String, Value>) -> bool {
         && is_true(reply.get("activated"))
         && str_of(reply.get("code"))
             .is_some_and(|code| code.starts_with("bring_to_front_") && code.ends_with("_verified"))
+}
+
+/// The window a Windows `bring_to_front` proved to be in front. That driver reads the front window
+/// after the activation and names it beside its target, in words no other reply uses.
+fn windows_activation(reply: &Map<String, Value>) -> Option<u64> {
+    let handle = |key: &str| {
+        let hex = str_of(reply.get(key))?.strip_prefix("0x")?;
+        u64::from_str_radix(hex, 16).ok().filter(|h| *h > 0)
+    };
+    let target = handle("target_hwnd")?;
+    let proven = is_true(reply.get("landed_on_target"))
+        && handle("now_fg_hwnd") == Some(target)
+        && !["effect", "code", "window_id"]
+            .iter()
+            .any(|key| reply.contains_key(*key));
+    proven.then_some(target)
 }
 
 fn active_sheet_is_well_formed(sheet: Option<&Value>) -> bool {

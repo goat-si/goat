@@ -746,6 +746,9 @@ impl CuaAppEngine {
         let envelope = self
             .send_input_raw(inner, ctx, key, tool, forwarded.clone(), app, window_point)
             .await?;
+        let delivery = forwarded.get("delivery_mode").and_then(Value::as_str);
+        let refusal = driver_refusal_code(&envelope);
+        tracing::debug!(tool, delivery, refusal, "the driver answered an input");
         if let Some(mut error) = driver_error(&envelope, Some(tool), Some(&forwarded)) {
             // Never rebind a mutation. For hidden or missing windows, suggest same-PID
             // candidates. If the window is visible but not key, list others front first to

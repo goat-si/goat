@@ -140,7 +140,7 @@ mod full_access_run_gate {
                                 json!({"windows": [{"window_id": 7001, "pid": 27016, "app_name": "Notepad", "bundle_id": "com.example.notepad", "title": "Scratchpad", "bounds": {"x": 10, "y": 10, "w": 800, "h": 600}}]})
                             }
                             "bring_to_front" => {
-                                json!({"activated": true, "window_id": 7001, "pid": 27016})
+                                json!({"landed_on_target": true, "target_hwnd": "0x1b59", "now_fg_hwnd": "0x1b59"})
                             }
                             _ => json!({"ok": true}),
                         };
@@ -234,6 +234,7 @@ mod full_access_run_gate {
             .await
             .expect("btf");
         assert_eq!(btf.value["result"]["activated"], json!(true));
+        assert_eq!(engine.inner.lock().await.foreground_window_leases.len(), 1);
         {
             let fg_args = Map::from_iter([("deliveryMode".into(), json!("foreground"))]);
             let mut inner = engine.inner.lock().await;

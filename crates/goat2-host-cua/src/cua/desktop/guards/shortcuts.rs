@@ -134,6 +134,9 @@ pub(crate) fn destructive_action_on(os: HostOs, args: &Map<String, Value>) -> Op
         {
             Some("delete selected items")
         }
+        "escape" if os == HostOs::Windows && (has("ctrl") || has("option")) => {
+            Some("open the Start menu or switch to another app")
+        }
         "q" if linux && has("ctrl") && !has("cmd") => Some("quit the app"),
         "l" if linux && has("ctrl") && has("option") => Some("lock the screen"),
         _ => None,

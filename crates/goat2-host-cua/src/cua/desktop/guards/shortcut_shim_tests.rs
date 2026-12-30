@@ -286,6 +286,8 @@ fn system_shortcuts_are_refused_on_every_os() {
             assert!(blocked_on(os, key, mods), "{os:?} {key:?} {mods:?}");
         }
     }
+    assert!(blocked_on(HostOs::Windows, "escape", &["ctrl"]));
+    assert!(blocked_on(HostOs::Windows, "escape", &["alt"]));
     for (key, mods) in [
         ("delete", &["cmd", "shift"][..]),
         ("backspace", &["command", "shift"]),

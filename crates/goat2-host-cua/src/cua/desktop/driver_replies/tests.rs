@@ -1052,19 +1052,13 @@ fn only_effect_none_proven_before_input_reads_as_refused() {
     assert_eq!(refused["driver_effect"], "none");
     let nested = normalized(json!({"refusal": {"code": "stale_element_token"}, "effect": "none"}));
     assert_eq!(nested["effect"], "refused");
-    for code in [
-        "foreground_timeout",
-        "option_not_found",
-        "set_value_unavailable",
-        "x",
-    ] {
+    for code in [json!("foreground_timeout"), json!("x"), Value::Null] {
         let value = normalized(json!({"code": code, "effect": "none"}));
         assert_eq!(value["effect"], "unverifiable", "{code}");
     }
-    assert_eq!(
-        normalized(json!({"effect": "none"}))["effect"],
-        "unverifiable"
-    );
+    // Another window in front proves no activation.
+    let elsewhere = json!({"landed_on_target": true, "target_hwnd": "0x2", "now_fg_hwnd": "0x3"});
+    assert_eq!(normalized(elsewhere.clone()), elsewhere);
     // Contract effects are untouched.
     for effect in ["refused", "partial", "confirmed", "unverifiable"] {
         let value = normalized(json!({"code": "foreground_unavailable", "effect": effect}));
