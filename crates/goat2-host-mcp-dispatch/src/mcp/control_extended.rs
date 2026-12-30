@@ -20,7 +20,7 @@ use goat2_contracts::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::api::{Caller, SurfaceError, SurfaceResult, WsHost};
+use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult, WsHost};
 use crate::core::Host;
 use crate::mcp_servers::{
     McpSecretKind, McpTransportKind, goat_mcp_provider_name, secret_store_key,
