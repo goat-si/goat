@@ -18,7 +18,7 @@ mod tests;
 #[cfg(test)]
 mod tests_failover;
 #[cfg(test)]
-mod tests_link_recovery;
+pub(crate) mod tests_link_recovery;
 
 pub use goat2_client_core::supervisor::{MAX_ACTIVE_MOBILE_SOCKETS, SupervisorError};
 pub use handle::{SupervisorChangeListener, SupervisorHandle};

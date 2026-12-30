@@ -1,14 +1,10 @@
 //! Coordinated dual-SQLite `0xdead10cc` suspension lifecycle & memory-trim orchestration (`M1-INT`).
 //!
-//! Coordinates BOTH `ConversationCache` (`conversations.sqlite`) and `CacheShellHandle`
-//! (`shell-store.sqlite`) together with `SupervisorHandle`, `WorkspaceHandle`, `ThreadSessionHandle`,
-//! `ClientCoreEngine`, `PenTransportManager`, and active `StreamingMarkdownSession`.
-//!
 //! Lock & epoch discipline (P0-2 + C-Gate):
-//! - `MegazordInner.lifecycle` ONLY serializes lightweight, non-blocking dual-pool driver/generation
-//!   transitions and monotonic `lifecycle_epoch` updates (both SQLite pools are marked backgrounded
-//!   or resumed together under one microsecond lock so concurrent `resume_writes` can NEVER split
-//!   the two pools!).
+//! - A transition bumps `lifecycle_epoch` first. Supervisor phase, link mode and workspace foreground compare it under
+//!   the lock that publishes them, so the newest transition lands last without holding `MegazordInner.lifecycle`.
+//! - `MegazordInner.lifecycle` ONLY serializes non-blocking dual-pool transitions (both SQLite pools are marked
+//!   backgrounded or resumed together, never split) and monotonic `lifecycle_epoch` updates.
 //! - NEVER hold `MegazordInner.lifecycle` across blocking SQLite drains, `PenTransportManager::shutdown()`,
 //!   or any call that can invoke foreign UniFFI listeners (`SupervisorChangeListener`, `PenSocketListener`,
 //!   `NativeClientWakeListener`).
@@ -48,11 +44,38 @@ impl MegazordInner {
         self.lifecycle_epoch.load(Ordering::SeqCst) == epoch
     }
 
-    /// Serialize non-blocking post-drain `failback_paused` / `foreground` flag flips under the
-    /// microsecond `self.lifecycle` transition mutex, atomically verifying `lifecycle_epoch`
-    /// (and optionally `!shutdown_started`) so a stale quiesce or resume can NEVER clobber a newer
-    /// lifecycle transition via TOCTOU.
-    ///
+    fn may_publish(&self, epoch: u64, phase: FfiSupervisorLifecyclePhase) -> bool {
+        self.is_epoch_current(epoch)
+            && (phase == FfiSupervisorLifecyclePhase::Background
+                || !self.shutdown_started.load(Ordering::SeqCst))
+    }
+
+    fn publish_phase(&self, epoch: u64, phase: FfiSupervisorLifecyclePhase, now_ms: u64) {
+        #[cfg(test)]
+        tests::before_publish();
+        let _ = self.supervisor.publish_lifecycle(
+            phase,
+            || self.may_publish(epoch, phase),
+            |sup| {
+                sup.set_lifecycle_phase(phase.into(), now_ms);
+                if phase == FfiSupervisorLifecyclePhase::Background {
+                    sup.on_background_quiesce(now_ms);
+                }
+            },
+        );
+    }
+
+    fn publish_workspace(&self, epoch: u64, phase: FfiSupervisorLifecyclePhase) {
+        #[cfg(test)]
+        tests::before_publish();
+        let foreground = phase == FfiSupervisorLifecyclePhase::Active;
+        let _ = self
+            .workspace
+            .set_foreground_if(foreground, || self.may_publish(epoch, phase));
+    }
+
+    /// Flips `failback_paused`, the runtime foreground and the session surface under `self.lifecycle` while
+    /// `lifecycle_epoch` (and optionally `!shutdown_started`) holds, so a stale call never clobbers a newer one.
     /// Callers MUST ONLY run lightweight, non-blocking operations inside `f` (never SQLite drains,
     /// `pen.shutdown()`, or any call that can invoke foreign UniFFI listeners).
     pub(crate) fn apply_if_epoch_current<F>(
@@ -111,11 +134,7 @@ impl MegazordInner {
         let conv = self.conversation_cache.finish_resign(conv_prep);
         let shell = self.shell_cache.finish_resign(shell_prep);
 
-        if self.is_epoch_current(epoch) && !self.shutdown_started.load(Ordering::SeqCst) {
-            let _ = self
-                .supervisor
-                .set_lifecycle_phase(FfiSupervisorLifecyclePhase::Resigning, now_ms);
-        }
+        self.publish_phase(epoch, FfiSupervisorLifecyclePhase::Resigning, now_ms);
 
         Ok(FfiNativeLifecycleReport {
             lifecycle_generation: conv.generation.max(shell.generation),
@@ -286,28 +305,16 @@ impl MegazordInner {
             .shell_write_queue()
             .wait_idle_until(wait_deadline);
 
-        // Fence every subsequent side effect by `lifecycle_epoch` so a concurrent/re-entrant
-        // `resume_writes` can NEVER be clobbered back into Background or lose its commands.
-        if self.is_epoch_current(epoch) {
-            let _ = self
-                .supervisor
-                .set_lifecycle_phase(FfiSupervisorLifecyclePhase::Background, now_ms);
-        }
-        if self.is_epoch_current(epoch) {
-            let _ = self.supervisor.on_background_quiesce(now_ms);
-        }
+        // Every step from here on is fenced by `lifecycle_epoch`: a newer `resume_writes` keeps its state and commands.
+        self.publish_phase(epoch, FfiSupervisorLifecyclePhase::Background, now_ms);
         if self.is_epoch_current(epoch) {
             let _ = pump_quiesce_close_commands_internal(self, epoch, now_ms);
         }
-        if self.is_epoch_current(epoch) {
-            let _ = self.workspace.set_foreground(false);
-        }
-        if self.is_epoch_current(epoch) {
+        self.publish_workspace(epoch, FfiSupervisorLifecyclePhase::Background);
+        self.apply_if_epoch_current(epoch, false, || {
             let _ = self
                 .thread_session
                 .set_active_surface(FfiClientSurface::Background);
-        }
-        self.apply_if_epoch_current(epoch, false, || {
             self.pen.set_failback_paused(true);
             self.set_runtime_foreground(false)
         })?;
@@ -497,10 +504,7 @@ impl MegazordInner {
             .shell_write_queue()
             .notify_lifecycle_changed();
 
-        // Call into `goat2-client-cache`, Pen failback, Supervisor, Workspace, and flush dirty
-        // shell cards completely outside `self.lifecycle` for blocking/callback steps, while
-        // serializing `failback_paused` and `runtime.foreground` flips under `self.lifecycle`
-        // checked against `lifecycle_epoch` and `!shutdown_started`.
+        // Blocking and callback steps (cache, Supervisor, Workspace, dirty shell cards) stay outside `self.lifecycle`.
         let conv = self.conversation_cache.finish_resume(conv_prep);
         let shell = self.shell_cache.finish_resume(shell_prep);
         let still_valid =
@@ -514,23 +518,16 @@ impl MegazordInner {
             guard.runtime.set_foreground(true);
             Ok(())
         })?;
-        if still_valid() {
-            let _ = self
-                .supervisor
-                .set_lifecycle_phase(FfiSupervisorLifecyclePhase::Active, now_ms);
-        }
-        if still_valid() {
-            let _ = self.workspace.set_foreground(true);
-        }
+        self.publish_phase(epoch, FfiSupervisorLifecyclePhase::Active, now_ms);
+        self.publish_workspace(epoch, FfiSupervisorLifecyclePhase::Active);
         self.apply_if_epoch_current(epoch, true, || {
             self.pen.set_failback_paused(false);
-            self.set_runtime_foreground(true)
+            self.set_runtime_foreground(true)?;
+            if let Ok(surface) = self.current_surface_ffi() {
+                let _ = self.thread_session.set_active_surface(surface);
+            }
+            Ok(())
         })?;
-        if still_valid()
-            && let Ok(surface) = self.current_surface_ffi()
-        {
-            let _ = self.thread_session.set_active_surface(surface);
-        }
         if still_valid() {
             // Reset `dirty_flush_enqueued` (in case background quiesce dropped queued jobs) and
             // offload any accumulated dirty shell cards onto `shell_write_queue` without blocking.
