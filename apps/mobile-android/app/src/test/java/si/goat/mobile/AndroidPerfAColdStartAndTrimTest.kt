@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.LinkedSecretStore
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.ContextWrapper
@@ -544,7 +545,7 @@ class AndroidPerfAColdStartAndTrimTest {
             assertEquals(CutoverSentinelState.NONE, LegacyExpoSecureStoreMigrator.readCutoverSentinel(app))
 
             // Clean completion persists COMPLETED sentinel.
-            val memoryStore = SimpleMapSecretStore()
+            val memoryStore = LinkedSecretStore()
             val lookup = object : KeyStoreLookup {
                 override fun getSecretKey(alias: String): SecretKey? =
                     if (alias == LegacyExpoSecureStoreMigrator.DEFAULT_SUFFIXED_AES_ALIAS) aesKey else null
@@ -661,18 +662,6 @@ class AndroidPerfAColdStartAndTrimTest {
             getStringCalls.incrementAndGet()
             return delegate.getString(key, defValue)
         }
-    }
-
-    private class SimpleMapSecretStore : SecureSecretStore {
-        private val map = LinkedHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
     }
 
     private class FakeLifecycleOwner : LifecycleOwner {

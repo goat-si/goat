@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.LinkedSecretStore
 import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
 import androidx.compose.ui.graphics.Color
@@ -56,7 +57,6 @@ import si.goat.mobile.features.adaptive.SplitBackRouter
 import si.goat.mobile.navigation.WorkspaceHomeBackRouter
 import si.goat.mobile.navigation.WorkspaceTab
 import si.goat.mobile.app.CutoverMigrationState
-import si.goat.mobile.testsupport.InMemorySecretStore
 
 /**
  * Red-first live-host TF2 parity suite for Android live-host defects
@@ -109,7 +109,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun bug1_fleetFramesMergeIntoWorkspaceHostsAndNewTaskCatalogWhileKeepingMultiConnect() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp", "env-studio")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -184,7 +184,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun bug2_liveBotsRenderFromSubscribeCardsSurviveRefreshAndSupportFleetHubBots() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -266,7 +266,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun bug4_fleetRelayedImageOnlySendMessageRoutesThroughHubWithMachineField() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -371,7 +371,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun bug6_liveArtifactsRpcsWiredThroughLiveAndCutoverGatedClient() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -433,7 +433,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun bug8_crossMachineThreadLinkResolvesAcrossAllPairedAndFleetMachines() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp", "env-studio")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -491,7 +491,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun bug10_loadOlderThreadHistoryPaginatesWithBeforeCursorAndDeduplicates() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -553,7 +553,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun bug5_sentPngAttachmentAndInlineWorkspaceImageDownloadViaPenHttp() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -685,7 +685,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun ceo4AndBug10_liveBotSupports64ChatTabsAndPaginatesOlderBotHistory() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -770,7 +770,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun p1AndP2_artifactJsonRpcErrorCodesTranslateAndFormattedThreadLinkLabelStripsBold() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
