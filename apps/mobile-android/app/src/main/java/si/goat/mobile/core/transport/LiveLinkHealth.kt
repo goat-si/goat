@@ -129,17 +129,21 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
 
     /** Whether the supervisor withdrew the dial that [socketId] came of. Asked under the dial lock, before that socket is used. */
     fun refuses(environmentId: String, socketId: String): Boolean {
-        val leg = legs[environmentId]?.takeIf { it.socketId == socketId && !it.isOwnDial } ?: return false
+        if (legs[environmentId]?.let { it.socketId == socketId && !it.isOwnDial } != true) return false
         if (link.ownsKeepaliveDeadline) rt.reconnect.tickSupervisor(rt.clockMs())
-        val now = legs[environmentId]
-        if (now?.id == leg.id && !now.isWithdrawn) {
-            // Another thread can have read the close before this dial was known here.
-            if (!leg.isSecond || !link.ownsKeepaliveDeadline || leg.id == rt.reconnect.trackedSocketId(environmentId)) return false
+        val now = legs[environmentId] // The tick can have given this socket a newer id.
+        if (now?.socketId == socketId && !now.isWithdrawn) {
+            // Another thread can have read the close before this dial was known here. Without an open socket the supervisor wants any dial.
+            val isWanted = !now.isSecond || !link.ownsKeepaliveDeadline || !countsOnOpenSocket(environmentId) ||
+                now.id == rt.reconnect.trackedSocketId(environmentId)
+            if (isWanted) return false
             closeSecond(environmentId, WITHDRAWN_REASON)
         }
         legs.refuse(environmentId)
         return true
     }
+
+    private fun countsOnOpenSocket(environmentId: String) = rt.reconnect.supervisorState(environmentId) is SupervisorHostState.Connected
 
     private fun hasSecond(environmentId: String) = rt.attachedSockets.containsKey(environmentId) && rt.hasPendingSocket(environmentId)
 
@@ -149,6 +153,12 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
      */
     fun dialSecond(environmentId: String, leg: String?) = synchronized(rt.dialLock(environmentId)) {
         if (leg != null && !legs.claim(environmentId, leg)) return@synchronized
+        val pending = rt.pendingSockets[environmentId]
+        // The supervisor gave the open socket up and starts over. The dial that is on its way already is the one it asks for.
+        if (leg != null && pending != null && !countsOnOpenSocket(environmentId) && legs[environmentId]?.isWithdrawn != true) {
+            legs.adopt(environmentId, leg, pending, isSecond = rt.attachedSockets.containsKey(environmentId))
+            return@synchronized
+        }
         val host = rt.hostLookup(environmentId)
         val isWelcome = host != null && rt.attachedSockets.containsKey(environmentId) && !rt.hasPendingSocket(environmentId) &&
             rt.reconnect.mayDialSecond(environmentId, rt.clockMs()) && progress(environmentId)?.uplinkBusy != true

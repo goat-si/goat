@@ -380,6 +380,7 @@ internal class LiveGoatCoreClientReconnect(
         syncCatalog()
         if (isUnannounced) keepalive.forgetDroppedSocket(environmentId)
         if (!foreground) openedInBackground += environmentId
+        supervisor.trackedSocketId(environmentId)?.let { legs.claim(environmentId, it) } // This socket is what that request was for.
         val actions = supervisor.onSocketConnected(environmentId, nowMs)
         if (managedByDial) dispatchSupervisorActions(actions, nowMs)
     }

@@ -113,6 +113,26 @@ class Beta13ZeroReflectionRoamingTest {
 
     @Test
     fun waveA6_dualModeUniFfiAdaptersExistAndStubBehavesSafelyInHeadlessCi() {
+        val appSrc = locateAppSrcDir()
+        val dualModeFiles = listOf(
+            "DirectCoreUtilityUniFfi.kt",
+            "DirectMobileWireUniFfi.kt",
+            "DirectRichMarkdownUniFfi.kt",
+            "DirectHostRpcUniFfi.kt",
+            "DirectNotesOutboxUniFfi.kt",
+            "DirectNativeClientUniFfi.kt",
+        )
+        for (fileName in dualModeFiles) {
+            assertTrue(
+                "Missing uniffiDirect/$fileName",
+                File(appSrc, "uniffiDirect/java/si/goat/mobile/core/ffi/$fileName").isFile,
+            )
+            assertTrue(
+                "Missing uniffiStub/$fileName",
+                File(appSrc, "uniffiStub/java/si/goat/mobile/core/ffi/$fileName").isFile,
+            )
+        }
+
         // All 6 dual-mode adapters must agree on compile-time mode (uniffiDirect vs uniffiStub).
         val directMode = DirectNativeClientUniFfi.IS_DIRECT_COMPILED
         assertEquals(directMode, DirectCoreUtilityUniFfi.IS_DIRECT_COMPILED)

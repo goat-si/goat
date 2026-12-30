@@ -35,6 +35,10 @@ internal class SupervisorLegs(
         dials[environmentId] = SupervisorLeg(leg, isSecond = isSecond, isReserved = isReserved)
     }
 
+    fun adopt(environmentId: String, leg: String, socketId: String, isSecond: Boolean) {
+        dials[environmentId] = SupervisorLeg(leg, socketId, isSecond)
+    }
+
     fun isReserved(environmentId: String): Boolean = dials[environmentId]?.let { it.isReserved && it.socketId == null } == true
 
     fun bind(environmentId: String, socketId: String) {

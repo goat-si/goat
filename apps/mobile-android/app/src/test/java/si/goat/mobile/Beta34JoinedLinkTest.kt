@@ -377,6 +377,30 @@ class Beta34JoinedLinkTest {
         assertEquals(p.lastDial(), p.attached())
     }
 
+    /** On a slow link Rust gives the silent socket up before the second one is open. The second one is still wanted. */
+    @Test
+    fun rustTakesASecondSocketThatOpensAfterTheOlderOneWasGivenUp() = rustPhone { p, bridge ->
+        val older = p.connect()
+        p.reconnect()
+        advanceTimeBy(8_100)
+        assertTrue("The first try stalled, so the next one gets longer", p.dials() == 2 && p.isClosed(p.lastDial()))
+        bridge.answers = false
+        p.leaveFor(20_000)
+        advanceTimeBy(15_000)
+        assertEquals(3, p.dials())
+        assertFalse("Given up", p.client.runtime.reconnect.supervisorState(Beta34Phone.HUB) is SupervisorHostState.Connected)
+        assertEquals("But it waits for the second one", older, p.attached())
+        bridge.answers = true
+        val second = p.lastDial()
+        p.opens(second)
+        assertEquals(second, p.attached())
+        assertTrue(p.isClosed(older) && !p.isClosed(second))
+        assertTrue("Rust counts on it", p.client.runtime.reconnect.supervisorState(Beta34Phone.HUB) is SupervisorHostState.Connected)
+        advanceTimeBy(30_000)
+        assertEquals(second, p.attached())
+        assertEquals("No further dial", 3, p.dials())
+    }
+
     @Test
     fun rustActionsForAnotherComputerAreNotLost() = rustSupervisor().use { sup ->
         sup.syncCatalog(listOf(ENV, OTHER).map { SupervisorHostSpec(it, it, isHub = it == ENV, enabled = true, isDirectLan = false) }, ENV)
