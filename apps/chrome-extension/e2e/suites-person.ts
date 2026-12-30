@@ -232,6 +232,69 @@ export async function runSuite8AttachedTab(harness: ChromeExtensionE2EHarness, f
   return "sign-in page read and used without its secrets, moving password covered in a screenshot, click under the bar, hand-back, back and forward";
 }
 
+/** Questions the page asks, while other commands of the tab are waiting. */
+export async function runSuite9Dialogs(harness: ChromeExtensionE2EHarness, fixtures: FixtureServers): Promise<string> {
+  const thread = "e2e:suite-9";
+  const opened = await harness.tab(thread, { op: "open", url: `${fixtures.originA}/dialogs` });
+  const tabRef = opened["tabRef"] as { readonly tabId: string };
+  const tabId = Number(tabRef.tabId.split(":").pop());
+  const act = (op: string, request: Record<string, unknown> = {}) => harness.tab(thread, { op, tabRef, ...request });
+  const title = () => read<string>(harness, tabId, "document.title");
+  const asks = (type: string) => harness.waitForEvent((frame) => frame["method"] === "Page.javascriptDialogOpening" && frame["tabId"] === tabId && isRecord(frame["params"]) && frame["params"]["type"] === type);
+  const reply = async (request: Record<string, unknown>) => {
+    const startedAt = performance.now();
+    const outcome = await act("dialog", request);
+    const took = Math.round(performance.now() - startedAt);
+    assert.equal(outcome["kind"], "ok", `dialog ${JSON.stringify(request)} after ${took} ms: ${JSON.stringify(outcome).slice(0, 300)}`);
+    assert.ok(took < 3_000, `the answer took ${took} ms`);
+  };
+  const askLater = async () => {
+    harness.clearEvents();
+    assertOkResult(await harness.cdpCall(tabId, "Runtime.evaluate", { expression: "setTimeout(() => alert('Hold on'), 0)" }), "alert");
+    await asks("alert");
+  };
+  const attached = () => harness.oracle.evalInExtensionServiceWorker<boolean>(harness.extensionId, `chrome.debugger.getTargets().then((all) => all.some((t) => t.tabId === ${tabId} && t.attached))`);
+  await waitForTabReady(harness, tabId);
+
+  // One question right after the other, each answered while the click that asked is still open.
+  harness.clearEvents();
+  await act("observe");
+  const click = act("click", { target: { kind: "selector", selector: "#ask" } });
+  await asks("confirm");
+  await reply({ accept: true });
+  await asks("prompt");
+  await reply({ accept: true, promptText: "yes" });
+  await click;
+  assert.equal(await title(), "true yes");
+
+  // A press that ran out of time while it waited is never sent afterwards.
+  const { x, y } = await read<{ x: number; y: number }>(harness, tabId, "(({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 }))(document.querySelector('#count').getBoundingClientRect())");
+  await askLater();
+  const waiting = [
+    harness.cdpCall(tabId, "Runtime.evaluate", { expression: "1" }, undefined, 2_500),
+    ...["mousePressed", "mouseReleased"].map((type) => harness.cdpCall(tabId, "Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }, undefined, 2_500)),
+  ];
+  assert.deepEqual((await Promise.all(waiting)).map((res) => res.ok), [false, false, false]);
+  await reply({ accept: true });
+  assert.equal(await title(), "true yes");
+
+  // The end of a turn leaves an open question alone, and lets go of the tab once it is answered.
+  await askLater();
+  await harness.turnEnded(thread);
+  assert.equal(await attached(), true);
+  await reply({ accept: true });
+  await harness.turnEnded(thread);
+  assert.equal(await attached(), false);
+  assert.equal((await act("observe"))["kind"], "ok", "the tab is taken up again");
+
+  // A tab with an open question closes at once.
+  await askLater();
+  const closing = performance.now();
+  assertOkValue(await harness.lifecycleReq("close_tab", { externalTabId: tabId }), "close_tab");
+  assert.ok(performance.now() - closing < 3_000, `closing took ${Math.round(performance.now() - closing)} ms`);
+  return "chained questions answered, no late press, turn end and close with an open question";
+}
+
 export async function runSuite7PersonInputAndHiddenSecrets(harness: ChromeExtensionE2EHarness, fixtures: FixtureServers): Promise<string> {
   await runPersonInput(harness, fixtures);
   await runTakeOver(harness, fixtures);

@@ -23,7 +23,7 @@ import {
   runSuite5SecurityNegativesAndLargeChunking,
   runSuite6SensitiveSurfaceRefusals,
 } from "./suites-security.ts";
-import { runSuite7PersonInputAndHiddenSecrets, runSuite8AttachedTab } from "./suites-person.ts";
+import { runSuite7PersonInputAndHiddenSecrets, runSuite8AttachedTab, runSuite9Dialogs } from "./suites-person.ts";
 
 // ---------------------------------------------------------------------------
 // Suite 1: Lifecycle & Redaction
@@ -557,6 +557,10 @@ async function main(): Promise<void> {
       {
         name: "Suite 8: The Agent in an Attached Tab",
         run: () => runSuite8AttachedTab(activeHarness, fixtures),
+      },
+      {
+        name: "Suite 9: Questions the Page Asks",
+        run: () => runSuite9Dialogs(activeHarness, fixtures),
       },
     ];
 

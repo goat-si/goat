@@ -342,6 +342,16 @@ export async function startFixtureServers(): Promise<FixtureServers> {
       return;
     }
 
+    if (pathname === "/dialogs") {
+      sendHtml(
+        res,
+        `<!doctype html><meta charset="utf-8"><title>ready</title>
+<button id="ask" onclick="const first = confirm('One?'); document.title = first + ' ' + prompt('Two?')">Ask</button>
+<button id="count" onclick="document.title = 'pressed ' + (window.pressed = (window.pressed || 0) + 1)">Count</button>`,
+      );
+      return;
+    }
+
     if (pathname === "/yield-test") {
       sendHtml(
         res,
