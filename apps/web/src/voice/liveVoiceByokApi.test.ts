@@ -12,68 +12,22 @@ import {
 import { resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
 import { speakModularLiveTts, stopModularLiveTts } from "./liveVoiceTts.ts";
 
-const sampleSnapshot = (
-  overrides?: Partial<LiveVoiceByokConfigSnapshot>,
-): LiveVoiceByokConfigSnapshot => ({
+const sampleSnapshot: LiveVoiceByokConfigSnapshot = {
   consumerOauthProxyingAllowed: false,
-  providers: [
-    {
-      provider: "elevenlabs",
-      label: "ElevenLabs",
-      hasStoredKey: true,
-      keySource: "vault",
-      ready: true,
-      supportsRealtime: false,
-      supportsStt: true,
-      supportsTts: true,
-      defaultVoice: "JBFqnCBsd6RMkjVDRZzb",
-      voices: [{ id: "JBFqnCBsd6RMkjVDRZzb", name: "George", category: "premade" }],
-    },
-    {
-      provider: "openai",
-      label: "OpenAI",
-      hasStoredKey: false,
-      keySource: "none",
-      ready: false,
-      supportsRealtime: true,
-      supportsStt: true,
-      supportsTts: true,
-      defaultVoice: "marin",
-      voices: [{ id: "marin", name: "Marin", category: "realtime" }],
-    },
-    {
-      provider: "gemini",
-      label: "Gemini",
-      hasStoredKey: false,
-      keySource: "none",
-      ready: false,
-      supportsRealtime: true,
-      supportsStt: true,
-      supportsTts: true,
-      defaultVoice: "Kore",
-      voices: [{ id: "Kore", name: "Kore", category: "prebuilt" }],
-    },
-    {
-      provider: "xai",
-      label: "Grok (xAI)",
-      hasStoredKey: false,
-      keySource: "none",
-      ready: false,
-      supportsRealtime: true,
-      supportsStt: true,
-      supportsTts: true,
-      defaultVoice: "eve",
-      voices: [{ id: "eve", name: "Eve", category: "realtime" }],
-    },
-  ],
-  settings: {
-    hearingProvider: "elevenlabs",
-    speakingProvider: "elevenlabs",
-    voices: { elevenlabs: "JBFqnCBsd6RMkjVDRZzb" },
-    models: {},
-  },
-  ...overrides,
-});
+  providers: [{
+    provider: "elevenlabs",
+    label: "ElevenLabs",
+    hasStoredKey: true,
+    keySource: "vault",
+    ready: true,
+    supportsRealtime: false,
+    supportsStt: true,
+    supportsTts: true,
+    defaultVoice: "",
+    voices: [],
+  }],
+  settings: { hearingProvider: "elevenlabs", speakingProvider: "elevenlabs", voices: {}, models: {} },
+};
 
 describe("liveVoiceByokApi", () => {
   beforeEach(() => {
@@ -101,11 +55,11 @@ describe("liveVoiceByokApi", () => {
       });
       if (url.endsWith("/voices")) {
         return new Response(
-          JSON.stringify([{ id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel", category: "premade" }]),
+          JSON.stringify([{ id: "my_voice", name: "Personal", category: "premade" }]),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
-      return new Response(JSON.stringify(sampleSnapshot()), {
+      return new Response(JSON.stringify(sampleSnapshot), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
@@ -127,7 +81,7 @@ describe("liveVoiceByokApi", () => {
 
     const voices = await fetchLiveVoiceProviderVoices("elevenlabs", mockFetch);
     expect(voices).toHaveLength(1);
-    expect(voices[0]?.name).toBe("Rachel");
+    expect(voices[0]?.name).toBe("Personal");
 
     await updateLiveVoiceHostSettings(
       {

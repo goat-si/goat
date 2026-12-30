@@ -23,6 +23,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -212,9 +215,15 @@ internal fun SettingsLiveVoiceByokSection(
                 providers.forEach { entry ->
                     HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                     val isEditing = state.liveVoiceEditingProvider == entry.provider
-                    val voices = state.liveVoiceExtraVoices[entry.provider]?.takeIf { it.isNotEmpty() } ?: entry.voices
-                    val selectedVoice = settings.voices[entry.provider.wire]?.takeIf { vid -> voices.any { it.id == vid } }
-                        ?: entry.defaultVoice
+                    val account = entry.provider == LiveVoiceByokProvider.ELEVENLABS
+                    val voices = if (account) state.liveVoiceExtraVoices[entry.provider].orEmpty() else entry.voices
+                    val saved = settings.voices[entry.provider.wire].orEmpty()
+                    val selectedVoice = if (account || voices.any { it.id == saved }) saved else entry.defaultVoice
+                    fun selectVoice(id: String) {
+                        val key = entry.provider.wire
+                        val next = if (id.isEmpty()) settings.voices - key else settings.voices + (key to id)
+                        controller.updateByokSettings(settings.copy(voices = next))
+                    }
                     val rowError = state.liveVoiceProviderErrors[entry.provider]
 
                     Column(
@@ -274,7 +283,7 @@ internal fun SettingsLiveVoiceByokSection(
                             }
                         }
 
-                        if (voices.isNotEmpty()) {
+                        if (voices.isNotEmpty() || (account && (entry.ready || saved.isNotEmpty()))) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -282,7 +291,7 @@ internal fun SettingsLiveVoiceByokSection(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(localizedSettingsText("Voice"), style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
-                                    if (entry.provider == LiveVoiceByokProvider.ELEVENLABS && entry.ready) {
+                                    if (account && entry.ready) {
                                         TextButton(
                                             onClick = { controller.refreshByokVoices(entry.provider) },
                                             enabled = !busy,
@@ -291,15 +300,30 @@ internal fun SettingsLiveVoiceByokSection(
                                         }
                                     }
                                 }
+                                if (account) {
+                                    var draft by remember(state.liveVoiceEnvironmentId, saved) { mutableStateOf(saved) }
+                                    OutlinedTextField(
+                                        value = draft,
+                                        onValueChange = { draft = it },
+                                        singleLine = true,
+                                        enabled = !busy,
+                                        label = { Text(localizedSettingsText("Voice") + " ID") },
+                                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                                        trailingIcon = {
+                                            if (draft.trim() != saved) {
+                                                TextButton(onClick = { selectVoice(draft.trim()) }, enabled = !busy) {
+                                                    Text(localizedSettingsText("Save"))
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     voices.forEach { voice ->
                                         FilterChip(
                                             selected = voice.id == selectedVoice,
-                                            onClick = {
-                                                controller.updateByokSettings(
-                                                    settings.copy(voices = settings.voices + (entry.provider.wire to voice.id)),
-                                                )
-                                            },
+                                            onClick = { selectVoice(voice.id) },
                                             enabled = !busy,
                                             label = { Text(voice.name) },
                                         )

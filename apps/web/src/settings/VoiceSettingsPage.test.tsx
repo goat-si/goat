@@ -335,7 +335,6 @@ describe("VoiceSettingsMain", () => {
       providers: [
         makeByokProvider("elevenlabs", "ElevenLabs", "JBFqnCBsd6RMkjVDRZzb", [
           { id: "JBFqnCBsd6RMkjVDRZzb", name: "George", category: "premade" },
-          { id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel", category: "premade" },
         ], { supportsRealtime: false }),
         makeByokProvider("openai", "OpenAI", "marin", [{ id: "marin", name: "Marin", category: "realtime" }], { hasStoredKey: true }),
         makeByokProvider("gemini", "Gemini", "Kore", [{ id: "Kore", name: "Kore", category: "prebuilt" }]),
@@ -361,9 +360,11 @@ describe("VoiceSettingsMain", () => {
           providers: byokConfig.providers.map((p) =>
             p.provider === "elevenlabs" ? { ...p, hasStoredKey: true, keySource: "vault", ready: true } : p,
           ),
-          settings: { ...byokConfig.settings, hearingProvider: "elevenlabs", speakingProvider: "elevenlabs" },
+          settings: { ...byokConfig.settings, voices: { elevenlabs: "my_saved_id" } },
         });
       }
+      if (url.endsWith("/live/tts")) return jsonRes({ code: "tts_voice_unavailable", message: "Select an account voice" }, 503);
+      if (url.endsWith("/elevenlabs/voices")) return jsonRes([{ id: "new_id", name: "New voice" }]);
       if (url.endsWith("/api/speech/live/providers")) return jsonRes(byokConfig);
       if (url.endsWith("/api/speech/live/capabilities")) return jsonRes(liveVoice);
       if (url.endsWith("/api/speech/live/v2/capabilities")) {
@@ -384,6 +385,8 @@ describe("VoiceSettingsMain", () => {
     }
     expect(host.querySelector("[data-voice-live-grok]")).not.toBeNull();
 
+    const voice = () => host.querySelector<HTMLInputElement>('[data-voice-byok-voice="elevenlabs"]')!;
+    expect(voice().value).toBe("");
     const addButton = host.querySelector<HTMLButtonElement>('[data-voice-byok-edit="elevenlabs"]');
     expect(addButton).not.toBeNull();
     act(() => addButton?.click());
@@ -398,6 +401,12 @@ describe("VoiceSettingsMain", () => {
     expect(savedBodies).toEqual([JSON.stringify({ apiKey: "sk_elevenlabs_ui_test_0123456789abcd" })]);
     expect(host.querySelector('[data-voice-byok-input="elevenlabs"]')).toBeNull();
     expect(host.textContent).not.toContain("sk_elevenlabs_ui_test");
+    expect(voice().value).toBe("my_saved_id");
+    await clickAndSettle(host, '[data-voice-byok-refresh-voices="elevenlabs"]');
+    expect(voice().value).toBe("my_saved_id");
+    expect(host.querySelector('option[value="new_id"]')).not.toBeNull();
+    await clickAndSettle(host, '[data-voice-byok-test="elevenlabs"]');
+    expect(host.textContent).toContain("Select an account voice");
   });
 });
 

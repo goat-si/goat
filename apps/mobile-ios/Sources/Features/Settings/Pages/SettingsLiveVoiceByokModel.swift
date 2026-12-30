@@ -78,7 +78,7 @@ public final class SettingsLiveVoiceByokModel {
     public func activeVoiceID(for entry: LiveVoiceProviderStatus) -> String {
         let candidates = voices(for: entry.provider)
         let stored = settings.voices[entry.provider.rawValue]
-        if let stored, candidates.contains(where: { $0.id == stored }) {
+        if let stored, entry.provider == .elevenlabs || candidates.contains(where: { $0.id == stored }) {
             return stored
         }
         return entry.defaultVoice
@@ -177,6 +177,7 @@ public final class SettingsLiveVoiceByokModel {
                 return
             }
             config = updated
+            extraVoices[provider] = nil
             editingProvider = nil
         } catch {
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
@@ -245,7 +246,7 @@ public final class SettingsLiveVoiceByokModel {
     public func selectVoice(provider: LiveVoiceByokProvider, voiceID: String) async {
         guard config != nil, !isBusy else { return }
         var next = settings
-        next.voices[provider.rawValue] = voiceID
+        next.voices[provider.rawValue] = voiceID.isEmpty ? nil : voiceID
         await commitSettings(next)
     }
 
@@ -295,12 +296,12 @@ public final class SettingsLiveVoiceByokModel {
         isBusy = true
         errorMessage = nil
         defer { if envGen == envGeneration { isBusy = false } }
+        extraVoices[provider] = nil
         do {
             let fetched = try await service.fetchProviderVoices(environmentID: envID, provider: provider)
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
-            if !fetched.isEmpty {
-                extraVoices[provider] = fetched
-            }
+            extraVoices[provider] = fetched
+            if fetched.isEmpty { errorMessage = GoatL10n.sourceText("Could not load voices.") }
         } catch {
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
             errorMessage = Self.readableError(error, fallback: GoatL10n.sourceText("Could not load voices."))
