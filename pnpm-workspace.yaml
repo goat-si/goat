@@ -15,15 +15,15 @@ catalog:
   "@types/react-dom": 19.3.0
   "@types/node": 24.19.5
   typescript: 5.9.3
-  vite: 8.4.4
+  vite: 8.4.5
   # apps/desktop bundles its Electron main process with rolldown (scripts/bundle-main.ts).
   rolldown: 1.5.1
-  "@vitejs/plugin-react": 6.3.1
-  electron: 45.7.0
+  "@vitejs/plugin-react": 6.4.0
+  electron: 45.8.2
   vitest: 5.1.2
-  jsdom: 31.0.1
-  "@playwright/test": 1.66.0
-  "@electron/osx-sign": 2.7.2
+  jsdom: 31.3.0
+  "@playwright/test": 1.66.1
+  "@electron/osx-sign": 2.7.3
   "@electron/fuses": 2.1.3
   # Windows desktop packages: writes the Integrity/ElectronAsar resource into the exe so the
   # EnableEmbeddedAsarIntegrityValidation fuse can be on (scripts/release/package-platform-release.ts).
@@ -36,7 +36,7 @@ catalog:
   "@effect/vitest": "4.1.2"
   "@legendapp/list": "3.3.5"
   "@noble/ciphers": "1.3.0"
-  "@noble/curves": "1.9.7"
+  "@noble/curves": "1.9.8"
   "@noble/hashes": "1.8.2"
   "@pierre/diffs": "1.7.0-beta.3"
   "@pierre/highlights": "0.7.0"
@@ -45,7 +45,7 @@ catalog:
   "pele": "^1.8.0"
   "tailwindcss": "4.3.5"
   "vite-plus": "1.11.1"
-  "ws": "8.23.3"
+  "ws": "8.23.4"
   "yaml": "^2.9.0"
   "mdast-util-directive": "3.2.1"
   "micromark-extension-directive": "4.0.0"
