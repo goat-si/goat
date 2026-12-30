@@ -4,11 +4,7 @@ import { URL, type ForgeUrl } from "./url.ts";
 
 export type SourceControlProviderInfo<Kind extends string = string> = { readonly kind: Kind; readonly name: string; readonly baseUrl: string };
 
-/**
- * The two strings are what `changeRequestHost` and the project's `repositoryIdentity` produce
- * from a git remote — lower case, no port, the full path below the host — because links are
- * matched against those. `authority` keeps the port for hosts whose identity includes it.
- */
+/** Lowercase host (no port) and canonical repo path; `authority` retains port when host identity includes it. */
 export interface ChangeRequestLink {
   readonly host: string;
   readonly repository: string;
@@ -17,13 +13,12 @@ export interface ChangeRequestLink {
 }
 
 export interface ParsedChangeRequestUrl extends ChangeRequestLink {
-  /** The repository's browser URL, without query or hash. */
   readonly repositoryUrl: string;
 }
 
 export interface ChangeRequestTerminology {
   readonly shortLabel: string;
-  /** Spelled out because the article follows how the label is said: "an MR". */
+  /** Includes article because it depends on pronunciation (e.g. "an MR"). */
   readonly shortLabelWithArticle: string;
   readonly singular: string;
   readonly plural: string;
@@ -34,7 +29,6 @@ export interface ChangeRequestUrlInput {
   readonly repository: string;
   readonly number: number;
   readonly remoteUrl?: string | undefined;
-  /** The repository's browser URL; when given, the result is this plus the host's route. */
   readonly webUrl?: string | undefined;
 }
 
@@ -57,13 +51,10 @@ export type RepositorySelectorIdentity = Pick<
   "provider" | "displayName" | "owner" | "name"
 >;
 
-/** A git remote's host, as `recognizeRemote` reads it. */
 export interface GitRemoteHost {
-  /** Trimmed. */
   readonly remoteUrl: string;
-  /** Lower case. Keeps the port of an HTTP remote, never an SSH one. */
+  /** Lowercase; keeps port for HTTP remotes, never SSH. */
   readonly host: string;
-  /** `host` without its port. */
   readonly hostname: string;
 }
 
@@ -74,41 +65,31 @@ export interface ChangeRequestCheckoutInput {
   readonly repositoryUrl?: string | null | undefined;
 }
 
-/** Media a host serves only to a request carrying a credential, as `mediaUrl` reads it. */
 export interface SourceControlMediaUrl {
-  /** The canonical URL to fetch, the same for every spelling of one file. */
   readonly fetchUrl: string;
-  /** A file name for the media, safe to put in a path or a download. */
   readonly fileName: string;
-  /** Set when the URL alone says what the media is, as an extensionless upload can. */
   readonly kind?: "image" | "video";
-  /** Set when the bytes behind `fetchUrl` can never change, so a client may cache them by it. */
+  /** True when bytes at `fetchUrl` never change and may be cached by URL. */
   readonly immutable?: true;
 }
 
 export interface ReferenceAutolink {
-  /** Where `text` starts in the string that was searched. */
   readonly index: number;
   readonly text: string;
-  /** What to show for the link, which can be shorter than `text`, as for a commit SHA. */
   readonly label: string;
   readonly url: string;
   readonly kind: "reference" | "commit" | "mention";
 }
 
-/**
- * A host's mark as data, so web and mobile draw the same artwork without React in the host's
- * package. Paths only: a circle or rectangle is written as a path.
- */
+/** Plain-data icon so web and mobile share artwork without UI runtimes; paths only. */
 export interface SourceControlIcon {
   readonly viewBox: string;
-  /** Always in user space, as `gradientUnits="userSpaceOnUse"`. */
+  /** Always `gradientUnits="userSpaceOnUse"`. */
   readonly gradients?: ReadonlyArray<SourceControlIconGradient>;
   readonly paths: ReadonlyArray<SourceControlIconPath>;
 }
 
 export interface SourceControlIconGradient {
-  /** Unique within the icon; renderers make it unique on the page. */
   readonly id: string;
   readonly x1: number;
   readonly y1: number;
@@ -122,12 +103,10 @@ export interface SourceControlIconGradient {
   }>;
 }
 
-/** A colour, `currentColor` for a mark drawn in the text colour, or one of the icon's gradients. */
 export type SourceControlIconPaint = string | { readonly gradient: string };
 
 export interface SourceControlIconPath {
   readonly d: string;
-  /** Absent means unfilled. */
   readonly fill?: SourceControlIconPaint;
   readonly fillRule?: "evenodd" | "nonzero";
   readonly fillOpacity?: number;
@@ -135,7 +114,6 @@ export interface SourceControlIconPath {
   readonly strokeWidth?: number;
 }
 
-/** Whether the mark is drawn in the text colour alone, so a client may tint it. */
 export function isMonochromeSourceControlIcon(icon: SourceControlIcon): boolean {
   return icon.paths.every(
     (path) =>
@@ -144,35 +122,20 @@ export function isMonochromeSourceControlIcon(icon: SourceControlIcon): boolean 
   );
 }
 
-/**
- * For a host whose server signs in per hostname, with a saved token or one of a CLI's logins.
- * Its `settings` include `hostCredentialSettingsFields`, and clients show controls for those
- * instead of the generic settings form.
- */
 export interface SourceControlHostCredentials {
-  /** The command name, as `gh`. */
   readonly cliName: string;
-  /** The CLI's product name, as `GitHub CLI`. */
   readonly cliLabel: string;
   readonly loginCommand: string;
-  /** The variable the server reads a token from, which a saved token takes precedence over. */
   readonly tokenEnvVar: string;
-  /** What a token must be granted, completing "Give it …". */
   readonly tokenAccess: string;
   readonly newTokenUrl: (host: string) => string;
 }
 
-/**
- * What the server and every client know about a forge. It is plain data and pure functions so
- * one copy serves both sides; a lint rule keeps UI runtimes out of `shared/`.
- */
 export interface SourceControlDefinition<Kind extends string = string> {
   readonly kind: Kind;
   readonly label: string;
   readonly pickerLabel: string;
-  /** Null for a host without a mark of its own; clients draw a generic change request glyph. */
   readonly icon: SourceControlIcon | null;
-  /** Further words settings search finds this host by, besides its label. */
   readonly searchKeywords?: ReadonlyArray<string>;
   readonly credentials?: SourceControlHostCredentials;
   readonly changeRequest: ChangeRequestTerminology;
@@ -183,60 +146,24 @@ export interface SourceControlDefinition<Kind extends string = string> {
   readonly newRepositoryOwner: (account: string | null) => { readonly owner: string | null } | null;
   readonly defaultCloneTransport: "https" | "ssh";
   readonly changeRequestUrl: (input: ChangeRequestUrlInput) => string | null;
-  /** Null when the URL is not one of this host's change requests. */
   readonly parseChangeRequestUrl: (url: ForgeUrl) => ParsedChangeRequestUrl | null;
-  /**
-   * The repository URL when `url` is a page inside one of this host's repositories. `known` is set
-   * when the caller already knows this host serves the URL's repository. Off a known host, return
-   * `url.href` when the path may already be a clone URL, so no rewrite happens.
-   */
+  /** Off a known host, return `url.href` when the path may already be a clone URL so no rewrite happens. */
   readonly repositoryUrlFromPage?: (url: ForgeUrl, known: boolean) => string | null;
-  /**
-   * The change request URL a `reference` autolink might name, such as a GitHub `#123` written
-   * through the issue route. Only a candidate: the caller must read it as a change request
-   * before treating it as one.
-   */
+  /** Candidate change request URL from a `reference` autolink (e.g. GitHub `#123` issue route); caller must verify. */
   readonly changeRequestUrlFromReferenceAutolink: (url: ForgeUrl) => string | null;
-  /**
-   * The actions this host can take on a change request, the same list its server provider
-   * declares in `capabilities.actions`.
-   */
   readonly changeRequestActions: ReadonlySet<PullRequestAction>;
   readonly checkoutCommand: (changeRequest: ChangeRequestCheckoutInput) => string | null;
-  /**
-   * Matches a shell command that merges or closes a change request with this host's CLI, which
-   * sends GOAT no notification of its own. Absent for a host with no such CLI.
-   */
   readonly changeRequestCloseCommand?: RegExp;
-  /**
-   * Matches a shell command that opens a change request with this host's CLI and prints its URL
-   * on a line of its own. Absent for a host with no such CLI.
-   */
   readonly changeRequestCreateCommand?: RegExp;
   readonly authorProfileUrl: (login: string, repositoryUrl: string) => string | null;
-  /**
-   * The references this host's own renderer links in plain text, such as `#12` or a commit SHA,
-   * resolved against `repositoryUrl`, in the order they appear. Absent for a host whose grammar
-   * GOAT does not apply.
-   */
   readonly referenceAutolinks?: (
     text: string,
     repositoryUrl: string,
   ) => ReadonlyArray<ReferenceAutolink>;
-  /** True when the host renders a single newline in change request text as a line break. */
   readonly hardLineBreaks?: boolean;
-  /** Where the host lists a change request's checks. Absent means the change request's own page. */
   readonly changeRequestChecksUrl?: (changeRequestUrl: string) => string;
-  /**
-   * The actions a server too old to report `capabilities.actions` could still take on this host's
-   * change requests. Absent means none.
-   */
   readonly changeRequestActionsWhenUnreported?: ReadonlySet<PullRequestAction>;
-  /**
-   * `host` when the server lists change requests in many repositories on this host with one read,
-   * so a page's size bounds the rows of every repository together. Absent means one read per
-   * repository.
-   */
+  /** `host` when one search reads every repository on the host (page size bounds all repos together). */
   readonly changeRequestListScope?: "host" | "repository";
   readonly reviewSummaryRequired: (verdict: PullRequestReviewVerdict) => boolean;
   readonly checkoutCommandArgument: (input: string) => string | null;
@@ -250,40 +177,14 @@ export interface SourceControlDefinition<Kind extends string = string> {
     link: ChangeRequestLink,
   ) => boolean;
   readonly checkoutChangeRequestHost: (identity: ChangeRequestProjectIdentity) => string | null;
-  /**
-   * The ref the target repository publishes change request `number`'s head under, which names the
-   * head even when it lives in a fork. Absent for a host that publishes none.
-   */
   readonly changeRequestHeadRef?: (number: number) => string;
-  /** Null when this host does not claim the remote. Asked in the registry's recognition order. */
   readonly recognizeRemote: (remote: GitRemoteHost) => SourceControlProviderInfo<Kind> | null;
-  /** The host change requests in the project are listed and keyed under. */
   readonly changeRequestHost?: (identity: ChangeRequestHostIdentity) => string;
-  /**
-   * What the host's tools take to select the project's repository. Absent means the repository
-   * path, `owner/name`.
-   */
   readonly repositorySelector?: (identity: RepositorySelectorIdentity) => string | null;
-  /**
-   * The key of a remote's lower case `host/path`, `.git` suffix kept, for a host that spells it
-   * apart from `normalizeGitRemoteUrl`: over SSH and the web, or with `.git` as part of the name.
-   * Null when the key is not this host's. Persisted keys are built with it: output must not change.
-   */
+  /** Persisted keys depend on this output; must remain stable. */
   readonly repositoryKeyFromRemote?: (key: string) => string | null;
-  /**
-   * For a host with more than one spelling of a repository key: the one every spelling compares
-   * equal under. Null when the key is not this host's.
-   */
   readonly canonicalRepositoryKey?: (key: string) => string | null;
-  /**
-   * Null when `url` is not media this host keeps behind a credential. A client cannot load such
-   * media itself, so it asks the server, whose driver for this host fetches it.
-   */
   readonly mediaUrl?: (url: ForgeUrl) => SourceControlMediaUrl | null;
-  /**
-   * A URL `mediaUrl` claims for the bytes of `path` at full commit `sha` in the repository at
-   * `repositoryUrl`. Null or absent when the host cannot serve one.
-   */
   readonly rawFileUrl?: (input: {
     readonly repositoryUrl: string;
     readonly sha: string;
@@ -291,10 +192,6 @@ export interface SourceControlDefinition<Kind extends string = string> {
   }) => string | null;
 }
 
-/**
- * Reads a change request from `url` with `route`, whose first group is the repository path and
- * second the number.
- */
 export function parseChangeRequestPath(url: ForgeUrl, route: RegExp): ParsedChangeRequestUrl | null {
   if (url.protocol !== "https:" && url.protocol !== "http:") return null;
   const match = route.exec(url.pathname);
@@ -310,7 +207,6 @@ export function parseChangeRequestPath(url: ForgeUrl, route: RegExp): ParsedChan
     : null;
 }
 
-/** Reads a repository page from `url` with `route`, whose first group is the repository path. */
 export function repositoryUrlFromPagePath(url: ForgeUrl, route: RegExp): string | null {
   const repository = route.exec(url.pathname)?.[1];
   if (!repository) return null;
@@ -326,7 +222,6 @@ export function changeRequestUrlBelow(webUrl: string, route: string): string {
   return `${webUrl.replace(/\/+$/u, "")}/${route}`;
 }
 
-/** An HTTP remote on `host` names the server's web origin, port included; SSH remotes do not. */
 export function remoteWebOrigin(host: string, remoteUrl: string | undefined): string {
   try {
     const remote = new URL(remoteUrl ?? "");
@@ -365,7 +260,6 @@ export function isChangeRequestAuthorityOfProject(
   return true;
 }
 
-/** The host of the project's repository key, or `kind` when the key has none. */
 export function projectChangeRequestHost<const Kind extends string | undefined>(
   identity: ChangeRequestHostIdentity,
   kind: Kind,
@@ -374,7 +268,6 @@ export function projectChangeRequestHost<const Kind extends string | undefined>(
   return host === undefined || host.length === 0 ? kind : host.toLowerCase();
 }
 
-/** `projectHost` is the project's `changeRequestHost`. */
 export function isChangeRequestOnProjectHost(
   projectHost: string,
   identity: ChangeRequestProjectIdentity,
@@ -424,7 +317,6 @@ function scpRemoteHost(remote: string): string | null {
   return host.trim().length > 0 ? host : null;
 }
 
-/** Null when the remote names no host, such as a local path. */
 export function parseGitRemoteHost(remoteUrl: string): GitRemoteHost | null {
   const trimmed = remoteUrl.trim();
   if (trimmed.length === 0) return null;
@@ -450,7 +342,6 @@ export function parseGitRemoteHost(remoteUrl: string): GitRemoteHost | null {
   return { remoteUrl: trimmed, host, hostname };
 }
 
-/** What a remote on a host no definition claims reads as. */
 export function unknownRemoteProvider(remote: GitRemoteHost): SourceControlProviderInfo {
   return {
     kind: "unknown",
@@ -519,28 +410,16 @@ export interface SourceControlDefinitionRegistry<D extends SourceControlDefiniti
   readonly get: (kind: string | null | undefined) => D;
   readonly find: (kind: string) => D | undefined;
   readonly findByPublicHost: (hostname: string) => D | undefined;
-  /**
-   * The host whose `publicHost` is `hostname` or a parent domain of it, such as GitHub for
-   * `gist.github.com`: which host a link is on, not one GOAT can read from.
-   */
   readonly findByPublicDomain: (hostname: string) => D | undefined;
-  /** The first host, in registry order, that reads `url` as one of its change requests. */
   readonly parseChangeRequestUrl: (url: string) => ParsedChangeRequest<D> | null;
   readonly findByChangeRequestUrl: (url: string) => D | undefined;
   readonly hostLabelForChangeRequestUrl: (url: string) => string;
   readonly isSameChangeRequest: (left: string, right: string) => boolean;
   readonly changeRequestUrlFromReferenceAutolink: (url: string) => string | null;
-  /** The repository a page URL copied from a browser is in, such as a branch or file view. */
   readonly repositoryUrlFromPage: (url: string) => string | null;
-  /**
-   * The host a remote is on, from the first definition in recognition order that claims it, or an
-   * unknown host. Null when the remote names no host.
-   */
   readonly recognizeRemote: (remoteUrl: string) => SourceControlProviderInfo<D["kind"]> | null;
-  /** `normalizeGitRemoteUrl`, in the spelling the remote's host uses on the web. */
   readonly repositoryKeyFromRemote: (remoteUrl: string) => string;
   readonly canonicalRepositoryKey: (key: string) => string;
-  /** The host that has more than one spelling of `key`, if any does. */
   readonly findByRepositoryKey: (key: string) => D | undefined;
   readonly repositorySelector: (
     identity: RepositorySelectorIdentity | null | undefined,
@@ -549,7 +428,6 @@ export interface SourceControlDefinitionRegistry<D extends SourceControlDefiniti
     identity: ChangeRequestHostIdentity,
     kind: Kind,
   ) => string | Kind;
-  /** The first host, in registry order, that keeps `url` behind a credential. */
   readonly mediaUrl: (url: string) => SourceControlMedia<D> | null;
 }
 
@@ -572,11 +450,7 @@ function inOrder<D extends SourceControlDefinition>(
   return [...first, ...definitions.filter((definition) => !first.includes(definition))];
 }
 
-/**
- * `definitions` sets display order and the fallback for repositories with an unknown host.
- * Claim host-specific URL routes before hosts that accept them on any hostname.
- * Remote recognition needs a separate order because one hostname can carry several hosts' labels.
- */
+/** Claim host-specific URL routes before any-host ones; remote recognition uses a separate order for shared host labels. */
 export function makeSourceControlDefinitionRegistry<D extends SourceControlDefinition>(
   definitions: ReadonlyArray<D>,
   options?: {

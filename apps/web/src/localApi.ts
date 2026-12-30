@@ -40,7 +40,6 @@ const api: Goat2LocalApi = {
         try {
           opened = await bridge.openExternal(safeUrl);
         } catch {
-          // Fall back to window.open if IPC bridge is unavailable.
           window.open(safeUrl, "_blank", "noopener,noreferrer");
           return;
         }

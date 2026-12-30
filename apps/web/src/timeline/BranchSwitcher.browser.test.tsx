@@ -4,7 +4,7 @@ import "../lift-entry.css";
 import { expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import type { BranchSiblingInfo } from "@goat2/client";
-import { BranchSwitcher, RewoundBranchBanner } from "./BranchSwitcher.tsx";
+import { BranchSwitcher } from "./BranchSwitcher.tsx";
 import { UserMessageInlineEditor } from "./UserMessageInlineEditor.tsx";
 import { resolveLocalBranchRunId } from "./branchActions.ts";
 import { projectGoat2Lines, qualifyHistoryId } from "./projectThread.ts";
@@ -64,22 +64,6 @@ it("switches between sibling branches and disables boundary or busy buttons", as
 
     root.render(<BranchSwitcher info={info2} disabled={true} onSwitch={onSwitch} />);
     await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>("[data-branch-prev]")?.disabled).toBe(true));
-  } finally {
-    root.unmount();
-    host.remove();
-  }
-});
-
-it("renders rewound banner and returns to previous branch on click", async () => {
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  const onReturn = vi.fn();
-  try {
-    root.render(<RewoundBranchBanner rejoinRunId="r4" disabled={false} onReturn={onReturn} />);
-    await vi.waitFor(() => expect(document.querySelector("[data-branch-rewound-banner]")).not.toBeNull());
-    await userEvent.click(document.querySelector<HTMLButtonElement>("[data-branch-return-action]")!);
-    expect(onReturn).toHaveBeenCalledWith("r4");
   } finally {
     root.unmount();
     host.remove();

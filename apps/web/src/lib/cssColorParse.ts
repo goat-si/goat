@@ -98,7 +98,6 @@ function splitFunctionalArgs(body: string): { readonly channels: string[]; reado
       alpha: parts[3],
     };
   }
-  // CSS Color 4 space-separated syntax with optional `/ alpha`.
   const slashParts = trimmed.split("/");
   if (slashParts.length > 2) return null;
   const channels = (slashParts[0] ?? "").trim().split(/\s+/).filter(Boolean);

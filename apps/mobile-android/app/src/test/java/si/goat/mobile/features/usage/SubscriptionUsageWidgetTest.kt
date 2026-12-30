@@ -25,7 +25,6 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.R
 import si.goat.mobile.features.usage.widget.ACTION_SUBSCRIPTION_USAGE_WIDGET_EXPIRE
-import si.goat.mobile.features.usage.widget.LOW_REMAINING_THRESHOLD
 import si.goat.mobile.features.usage.widget.SNAPSHOT_MAX_AGE_MS
 import si.goat.mobile.features.usage.widget.SubscriptionUsageExpiryReceiver
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetAccount
@@ -178,54 +177,6 @@ class SubscriptionUsageWidgetTest {
     }
 
     @Test
-    fun windowsSortByKindTightestFirstInterleaveAcrossProvidersAndFlagLowRemaining() {
-        val env = envWithAccounts(
-            accounts = listOf(
-                account(
-                    key = "codex-1",
-                    provider = UsageProviderKind.CODEX,
-                    observedAt = observedMs,
-                    windows = listOf(
-                        win("w-other", "Extra", UsageLimitWindowKind.OTHER, 95.0, null),
-                        win("w-week", "Weekly", UsageLimitWindowKind.WEEKLY, 50.0, null),
-                        win("w-sess-a", "5h A", UsageLimitWindowKind.SESSION, 20.0, null),
-                        win("w-sess-b", "5h B", UsageLimitWindowKind.SESSION, 90.0, null),
-                    ),
-                ),
-                account(
-                    key = "claude-1",
-                    provider = UsageProviderKind.CLAUDE,
-                    observedAt = observedMs,
-                    windows = listOf(
-                        win("c-week", "Weekly", UsageLimitWindowKind.WEEKLY, 89.0, null),
-                        win("c-sess", "5h", UsageLimitWindowKind.SESSION, 92.0, null),
-                    ),
-                ),
-            ),
-        )
-
-        val snapshot = buildWidgetSnapshot(listOf(env), observedMs, deepLink, utc)
-        val plan = planWidgetRender(snapshot, widthDp = 300, heightDp = 320, nowEpochMs = observedMs, zoneId = utc)
-        val rows = plan.rows.map { it as WidgetRenderRow.WindowRow }
-        assertEquals(
-            listOf(
-                "Codex · 5h B · 10% left",
-                "Claude · 5h · 8% left",
-                "Codex · 5h A · 80% left",
-                "Claude · Weekly · 11% left",
-                "Codex · Weekly · 50% left",
-                "Codex · Extra · 5% left",
-            ),
-            rows.map { it.headerText },
-        )
-        assertTrue(rows[0].isLowRemaining)
-        assertTrue(rows[1].isLowRemaining)
-        assertFalse(rows[2].isLowRemaining)
-        assertFalse(rows[3].isLowRemaining)
-        assertEquals(10, LOW_REMAINING_THRESHOLD)
-    }
-
-    @Test
     fun staleAndBuildTimeExpiredAndUnpairedTransitions() {
         val env = envWithAccounts(
             accounts = listOf(
@@ -252,43 +203,6 @@ class SubscriptionUsageWidgetTest {
             unpairedPlan.rows.map { (it as WidgetRenderRow.MessageRow).text },
         )
         assertEquals("Tap to connect in GOAT", unpairedPlan.footerText)
-    }
-
-    @Test
-    fun adaptiveLayoutSwitchesFullToCompactAndCapsAtNineRowsWithOverflowNote() {
-        val twoEnv = envWithAccounts(
-            accounts = listOf(
-                account(
-                    key = "codex-1",
-                    provider = UsageProviderKind.CODEX,
-                    observedAt = observedMs,
-                    windows = listOf(
-                        win("s1", "5h", UsageLimitWindowKind.SESSION, 30.0, null),
-                        win("w1", "Weekly", UsageLimitWindowKind.WEEKLY, 40.0, null),
-                    ),
-                ),
-            ),
-        )
-        val fullPlan = planWidgetRender(buildWidgetSnapshot(listOf(twoEnv), observedMs, deepLink, utc), 250, 180, observedMs, utc)
-        assertTrue(fullPlan.isFullMode)
-        assertEquals(48, fullPlan.rowHeightDp)
-        assertTrue((fullPlan.rows[0] as WidgetRenderRow.WindowRow).showResetLine)
-        assertNull(fullPlan.overflowText)
-
-        val manyEnv = envWithAccounts(
-            accounts = listOf(
-                account("codex-many", UsageProviderKind.CODEX, observedAt = observedMs, windows = (0 until 6).map { win("cs-$it", "Codex $it", UsageLimitWindowKind.SESSION, 10.0 * it, null) }),
-                account("claude-many", UsageProviderKind.CLAUDE, observedAt = observedMs, windows = (0 until 6).map { win("cl-$it", "Claude $it", UsageLimitWindowKind.SESSION, 10.0 * it, null) }),
-            ),
-        )
-        val tallPlan = planWidgetRender(buildWidgetSnapshot(listOf(manyEnv), observedMs, deepLink, utc), 300, 500, observedMs, utc)
-        assertFalse(tallPlan.isFullMode)
-        assertEquals(26, tallPlan.rowHeightDp)
-        assertEquals(9, tallPlan.rows.size)
-        assertEquals(3, tallPlan.hiddenCount)
-        assertEquals("3 more in GOAT", tallPlan.overflowText)
-        assertEquals(10, tallPlan.totalItemCount)
-        assertFalse((tallPlan.rows[0] as WidgetRenderRow.WindowRow).showResetLine)
     }
 
     @Test

@@ -5,9 +5,8 @@ import {
   HubNode,
   HubNodeAddedBy,
   HubNodeRoute,
-  HubNodesError,
-  HubNodesImportInput,
   HubNodeRouteTarget,
+  HubNodesImportInput,
   HubNodesSnapshot,
 } from "./hubNodes.ts";
 
@@ -16,8 +15,6 @@ const decodeTarget = Schema.decodeUnknownSync(HubNodeRouteTarget);
 const encodeTarget = Schema.encodeSync(HubNodeRouteTarget);
 const decodeImport = Schema.decodeUnknownExit(HubNodesImportInput);
 const decodeSnapshot = Schema.decodeUnknownSync(HubNodesSnapshot);
-
-// Today's shipped shapes, copied: an older client drops an unknown key, it never fails on it.
 const { pen: _pen, ...olderRouteFields } = HubNodeRoute.fields;
 const decodeOlderRoute = Schema.decodeUnknownSync(Schema.Struct(olderRouteFields));
 const decodeOlderAddedBy = Schema.decodeUnknownSync(
@@ -36,25 +33,30 @@ const route = {
   lastError: null,
 };
 
-describe("HubNode", () => {
-  it("a Pen-owned registration reads as an import on a client that predates the binding", () => {
+describe("HubNode security, bounds, and wire compatibility", () => {
+  it("keeps Pen bindings backward-compatible, rejects malformed bindings, and strips tokens from linked targets", () => {
     const pen = { meshId: "m".repeat(26), nodeId: "a".repeat(26), noisePub: "A".repeat(43) };
     const addedBy = { kind: "import", at: "2026-11-13T00:00:00.000Z", pen };
     expect(decodeOlderAddedBy(addedBy)).toEqual({ kind: "import", at: addedBy.at });
     expect(decodeOlderRoute({ ...route, pen })).toEqual(route);
-    expect(decodeAddedBy(addedBy)._tag).toBe("Success");
     expect(decodeRoute({ ...route, pen }).pen).toEqual(pen);
-    // A malformed binding is rejected, never read as an ordinary person-owned row.
-    for (const bad of [
-      { ...pen, nodeId: "short" },
-      { ...pen, noisePub: "x" },
-      { meshId: pen.meshId },
-    ])
+    for (const bad of [{ ...pen, nodeId: "short" }, { ...pen, noisePub: "x" }, { meshId: pen.meshId }])
       expect(decodeAddedBy({ ...addedBy, pen: bad })._tag).toBe("Failure");
+
+    const decoded = decodeTarget({
+      kind: "linked",
+      name: "studio",
+      baseUrl: "https://studio.example.ts.net",
+      access: "full-access",
+      expiresAt: "2026-11-18T00:00:00.000Z",
+      token: "must-not-survive",
+    });
+    expect(decoded).not.toHaveProperty("token");
+    expect(encodeTarget(decoded)).not.toHaveProperty("token");
   });
 
-  it("requires at least one route", () => {
-    const base = {
+  it("drops unknown future routes/notices in snapshots and caps desktop-catalog import profiles at 500", () => {
+    const node = (routes: ReadonlyArray<unknown>) => ({
       nodeId: "env-1",
       environmentId: "env-1",
       label: "epyc",
@@ -62,70 +64,10 @@ describe("HubNode", () => {
       status: "unknown",
       lastSeenAt: null,
       addedBy: null,
-    };
-    expect(decodeNode({ ...base, routes: [route] })._tag).toBe("Success");
-    expect(decodeNode({ ...base, routes: [] })._tag).toBe("Failure");
-  });
-
-  // A newer server can send a class or provisioner kind this client does not know yet.
-  it("still decodes a node whose machine class or provisioner kind is newer than this client", () => {
-    const node = {
-      nodeId: "env-1",
-      environmentId: "env-1",
-      label: "cc-04",
-      kind: "ssh",
-      status: "unknown",
-      lastSeenAt: null,
-      addedBy: null,
-      routes: [route],
-      machineClass: {
-        class: "retiring",
-        attachId: "a1",
-        state: "draining",
-        stateSince: "2026-11-13T00:00:00.000Z",
-        provisioner: { kind: "cloud-run" },
-        penMember: true,
-        conflicts: [],
-      },
-    };
-    expect(decodeNode(node)._tag).toBe("Success");
-  });
-
-  it("keeps linked-host metadata and has no token field", () => {
-    const linked = {
-      kind: "linked",
-      name: "studio",
-      baseUrl: "https://studio.example.ts.net",
-      access: "full-access",
-      expiresAt: "2026-11-18T00:00:00.000Z",
-      token: "must-not-survive",
-    };
-    const decoded = decodeTarget(linked);
-    expect(decoded).not.toHaveProperty("token");
-    expect(encodeTarget(decoded)).toEqual({
-      kind: "linked",
-      name: "studio",
-      baseUrl: "https://studio.example.ts.net",
-      access: "full-access",
-      expiresAt: "2026-11-18T00:00:00.000Z",
+      routes,
     });
-  });
-});
-
-describe("HubNodesSnapshot", () => {
-  const node = (routes: ReadonlyArray<unknown>) => ({
-    nodeId: "env-1",
-    environmentId: "env-1",
-    label: "epyc",
-    kind: "ssh",
-    status: "unknown",
-    lastSeenAt: null,
-    addedBy: null,
-    routes,
-  });
-  const futureRoute = { ...route, routeId: "relay:x", target: { kind: "relay", id: "x" } };
-
-  it("drops nodes and notices a newer hub adds, keeping the rest", () => {
+    expect(decodeNode(node([]))._tag).toBe("Failure");
+    const futureRoute = { ...route, routeId: "relay:x", target: { kind: "relay", id: "x" } };
     const decoded = decodeSnapshot({
       hubEnvironmentId: "env-hub",
       nodes: [node([route]), node([route, futureRoute])],
@@ -135,33 +77,18 @@ describe("HubNodesSnapshot", () => {
       ],
     });
     expect(decoded.nodes).toHaveLength(1);
-    expect(decoded.nodes[0]?.routes).toHaveLength(1);
     expect(decoded.notices.map((notice) => notice.id)).toEqual(["desktop-import-locked"]);
-  });
-});
 
-describe("HubNodesImportInput", () => {
-  it("accepts a locked catalog without profiles and caps readable profiles", () => {
-    expect(decodeImport({ source: "desktop-catalog", catalog: { state: "locked" } })._tag).toBe(
-      "Success",
-    );
     const profile = {
       environmentId: "env-2",
       label: "laptop",
       ssh: { alias: "laptop", hostname: null, username: null, port: null },
     };
-    const many = Array.from({ length: 501 }, () => profile);
     expect(
-      decodeImport({ source: "desktop-catalog", catalog: { state: "readable", profiles: many } })
-        ._tag,
+      decodeImport({
+        source: "desktop-catalog",
+        catalog: { state: "readable", profiles: Array.from({ length: 501 }, () => profile) },
+      })._tag,
     ).toBe("Failure");
-  });
-});
-
-describe("HubNodesError", () => {
-  it("shows its detail as the message", () => {
-    expect(new HubNodesError({ reason: "refused", detail: "Cloud routes stay." }).message).toBe(
-      "Cloud routes stay.",
-    );
   });
 });

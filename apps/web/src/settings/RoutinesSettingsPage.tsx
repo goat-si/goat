@@ -232,7 +232,6 @@ function RoutinesSettingsView({
   const computers = loadState.kind === "ready" ? loadState.computers ?? [] : [];
   const botsOf = (routine: RoutineEntry) =>
     computers.find((item) => item.computer.nodeId === routine.computer?.nodeId)?.bots ?? bots;
-  // Computers a new routine can be made on, each with its own bots.
   const formComputers = computers
     .filter((item) => item.problem === null)
     .map((item) => ({ nodeId: item.computer.nodeId, name: item.computer.name, isLocal: item.computer.isLocal, bots: item.bots ?? bots }));

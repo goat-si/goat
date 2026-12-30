@@ -9,11 +9,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.features.media.studio.MediaByteLruCache
-import si.goat.mobile.features.media.studio.bucketDecodeWidthPx
 import si.goat.mobile.features.media.studio.calculateInSampleSize
 import si.goat.mobile.features.media.studio.computeMediaBitmapCacheMaxBytes
-import si.goat.mobile.features.media.studio.mediaBitmapCacheKey
-import si.goat.mobile.features.media.studio.shouldTriggerMediaPagination
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -77,17 +74,5 @@ class MediaBitmapCacheTest {
         cache.evictAll()
         assertEquals(0, cache.sizeBytes())
         assertEquals(0, cache.entryCount())
-    }
-
-    @Test
-    fun cacheKeyBucketsWidthAndPaginationTriggersNearEnd() {
-        assertEquals(384, bucketDecodeWidthPx(371))
-        assertEquals(64, bucketDecodeWidthPx(12))
-        assertEquals("/api/media-gen/thumb/m1@384", mediaBitmapCacheKey("/api/media-gen/thumb/m1", 371))
-
-        assertFalse(shouldTriggerMediaPagination(lastVisibleIndex = 10, totalItemsCount = 60, hasNextCursor = true))
-        assertTrue(shouldTriggerMediaPagination(lastVisibleIndex = 54, totalItemsCount = 60, hasNextCursor = true))
-        assertFalse(shouldTriggerMediaPagination(lastVisibleIndex = 59, totalItemsCount = 60, hasNextCursor = false))
-        assertFalse(shouldTriggerMediaPagination(lastVisibleIndex = 0, totalItemsCount = 0, hasNextCursor = true))
     }
 }

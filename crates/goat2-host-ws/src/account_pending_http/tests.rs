@@ -41,7 +41,6 @@ impl PenAccountClient for RecordingClient {
 async fn spawn_test_server(
     client: Arc<dyn PenAccountClient>,
     data_dir: Option<PathBuf>,
-    ui_token: &str,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -51,7 +50,7 @@ async fn spawn_test_server(
         data_dir,
         None,
         AccountHttpEnv::for_test(false, false, "https://auth.trygoat.ai"),
-        ui_token.to_owned(),
+        "secret-ui-token".to_owned(),
         guard,
     );
     let handle = tokio::spawn(async move {
@@ -77,7 +76,7 @@ async fn anonymous_status_surfaces_mesh_join_and_redacts_jwt_reason() {
             }
         }))
     });
-    let (base, handle) = spawn_test_server(client.clone(), None, "secret-ui-token").await;
+    let (base, handle) = spawn_test_server(client.clone(), None).await;
     let http = reqwest::Client::new();
     let resp = http
         .get(format!("{base}/api/account/status"))
@@ -115,7 +114,7 @@ async fn pending_endpoints_require_ui_token_and_strip_raw_card_fields() {
         "account.approve" | "account.deny" | "account.join.cancel" => Ok(json!({ "ok": true })),
         other => Err(PenAccountError::Refused(format!("unknown op {other}"))),
     });
-    let (base, handle) = spawn_test_server(client.clone(), None, "secret-ui-token").await;
+    let (base, handle) = spawn_test_server(client.clone(), None).await;
     let http = reqwest::Client::new();
 
     // Unauthenticated requests are rejected with 401.
@@ -202,12 +201,7 @@ async fn login_complete_forwards_has_host_phones_from_mesh_phones_json() {
             "meshJoin": { "state": "conflict_non_solo", "blocker": "paired_devices" }
         }))
     });
-    let (base, handle) = spawn_test_server(
-        client.clone(),
-        Some(dir.path().to_path_buf()),
-        "secret-ui-token",
-    )
-    .await;
+    let (base, handle) = spawn_test_server(client.clone(), Some(dir.path().to_path_buf())).await;
     let http = reqwest::Client::new();
     let resp = http
         .post(format!("{base}/api/account/login/complete"))
@@ -225,6 +219,15 @@ async fn login_complete_forwards_has_host_phones_from_mesh_phones_json() {
         .expect("account.login.complete call");
     assert_eq!(complete_call["hasHostPhones"], true);
     handle.abort();
+}
+
+async fn approve_phone(http: &reqwest::Client, base: &str, body: Value) -> reqwest::Response {
+    http.post(format!("{base}/api/account/phone-admits/approve"))
+        .bearer_auth("secret-ui-token")
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -270,12 +273,7 @@ async fn phone_admit_endpoints_require_ui_token_and_persist_listed_phone_on_appr
         })),
         _ => Ok(json!({})),
     });
-    let (base, handle) = spawn_test_server(
-        client.clone(),
-        Some(dir.path().to_path_buf()),
-        "secret-ui-token",
-    )
-    .await;
+    let (base, handle) = spawn_test_server(client.clone(), Some(dir.path().to_path_buf())).await;
     let http = reqwest::Client::new();
 
     // Unauthenticated requests MUST fail 401.
@@ -310,14 +308,7 @@ async fn phone_admit_endpoints_require_ui_token_and_persist_listed_phone_on_appr
     assert_eq!(parsed["requests"][0]["code"], "482913");
 
     // Approve persists the phone into <data_dir>/mesh/phones.json (T6 listed client).
-    let resp = http
-        .post(format!("{base}/api/account/phone-admits/approve"))
-        .bearer_auth("secret-ui-token")
-        .header("content-type", "application/json")
-        .body(r#"{"id":"AbCdEfGhIjKlMnOp"}"#)
-        .send()
-        .await
-        .unwrap();
+    let resp = approve_phone(&http, &base, json!({"id":"AbCdEfGhIjKlMnOp"})).await;
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let approved: Value = resp.json().await.unwrap();
     assert_eq!(approved["state"], "approved");
@@ -339,24 +330,14 @@ async fn phone_admit_approve_rolls_back_phones_json_if_daemon_logs_out_or_replac
     let client = RecordingClient::new(move |req| match req["op"].as_str() {
         Some("account.status") => {
             let n = status_calls_for_client.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if n == 0 {
-                Ok(json!({
-                    "signedIn": true,
-                    "deleting": false,
-                    "meshId": "mesh_before",
-                    "acctGen": 3,
-                    "accountId": "acct_1"
-                }))
-            } else {
-                // Direct daemon logout + re-login (ABA acctGen bump) or replaceMesh happened!
-                Ok(json!({
-                    "signedIn": true,
-                    "deleting": false,
-                    "meshId": "mesh_before",
-                    "acctGen": 4,
-                    "accountId": "acct_1"
-                }))
-            }
+            // A logout and sign-in can leave the same mesh ID with a new account generation.
+            Ok(json!({
+                "signedIn": true,
+                "deleting": false,
+                "meshId": "mesh_before",
+                "acctGen": if n == 0 { 3 } else { 4 },
+                "accountId": "acct_1"
+            }))
         }
         Some("phone.account.answer") => Ok(json!({
             "id": "AbCdEfGhIjKlMnOp",
@@ -371,21 +352,9 @@ async fn phone_admit_approve_rolls_back_phones_json_if_daemon_logs_out_or_replac
         })),
         _ => Ok(json!({})),
     });
-    let (base, handle) = spawn_test_server(
-        client.clone(),
-        Some(dir.path().to_path_buf()),
-        "secret-ui-token",
-    )
-    .await;
+    let (base, handle) = spawn_test_server(client.clone(), Some(dir.path().to_path_buf())).await;
     let http = reqwest::Client::new();
-    let resp = http
-        .post(format!("{base}/api/account/phone-admits/approve"))
-        .bearer_auth("secret-ui-token")
-        .header("content-type", "application/json")
-        .body(r#"{"id":"AbCdEfGhIjKlMnOp"}"#)
-        .send()
-        .await
-        .unwrap();
+    let resp = approve_phone(&http, &base, json!({"id":"AbCdEfGhIjKlMnOp"})).await;
     assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
     let body: Value = resp.json().await.unwrap();
     assert_eq!(body["error"], "account_changed_during_approval");
@@ -412,7 +381,7 @@ async fn join_qr_refresh_preserves_desktop_request_id_and_returns_rotated_qr_req
         })),
         _ => Ok(json!({})),
     });
-    let (base, handle) = spawn_test_server(client, None, "secret-ui-token").await;
+    let (base, handle) = spawn_test_server(client, None).await;
     let http = reqwest::Client::new();
     let resp = http
         .post(format!("{base}/api/account/join/qr-refresh"))
@@ -486,50 +455,30 @@ async fn phone_admit_approve_verifies_optional_sas_code_and_rejects_mismatch_wit
     let base = format!("http://127.0.0.1:{port}");
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
 
-    // Malformed verify code -> 400 invalid_verify_code, never touches Pen.
-    let bad_fmt = http
-        .post(format!("{base}/api/account/phone-admits/approve"))
-        .bearer_auth("secret-ui-token")
-        .header("content-type", "application/json")
-        .body(r#"{"id":"AbCdEfGhIjKlMnOp","code":"12345"}"#)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(bad_fmt.status(), reqwest::StatusCode::BAD_REQUEST);
-    assert_eq!(
-        bad_fmt.json::<Value>().await.unwrap()["error"],
-        "invalid_verify_code"
-    );
-
-    // Unknown/expired request id when code is supplied -> 404 request_not_found.
-    let missing = http
-        .post(format!("{base}/api/account/phone-admits/approve"))
-        .bearer_auth("secret-ui-token")
-        .header("content-type", "application/json")
-        .body(r#"{"id":"MissingReq123456","code":"482913"}"#)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
-    assert_eq!(
-        missing.json::<Value>().await.unwrap()["error"],
-        "request_not_found"
-    );
-
-    // Mismatched code -> 409 verification_code_mismatch, NEVER calls phone.account.answer, no phones persisted.
-    let mismatch = http
-        .post(format!("{base}/api/account/phone-admits/approve"))
-        .bearer_auth("secret-ui-token")
-        .header("content-type", "application/json")
-        .body(r#"{"id":"AbCdEfGhIjKlMnOp","code":"000000"}"#)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(mismatch.status(), reqwest::StatusCode::CONFLICT);
-    assert_eq!(
-        mismatch.json::<Value>().await.unwrap()["error"],
-        "verification_code_mismatch"
-    );
+    for (id, code, status, error) in [
+        (
+            "AbCdEfGhIjKlMnOp",
+            "12345",
+            reqwest::StatusCode::BAD_REQUEST,
+            "invalid_verify_code",
+        ),
+        (
+            "MissingReq123456",
+            "482913",
+            reqwest::StatusCode::NOT_FOUND,
+            "request_not_found",
+        ),
+        (
+            "AbCdEfGhIjKlMnOp",
+            "000000",
+            reqwest::StatusCode::CONFLICT,
+            "verification_code_mismatch",
+        ),
+    ] {
+        let resp = approve_phone(&http, &base, json!({"id":id, "code":code})).await;
+        assert_eq!(resp.status(), status, "{error}");
+        assert_eq!(resp.json::<Value>().await.unwrap()["error"], error);
+    }
     assert!(
         !client
             .calls
@@ -543,14 +492,12 @@ async fn phone_admit_approve_verifies_optional_sas_code_and_rejects_mismatch_wit
     ));
 
     // Matching code (spaces tolerated) -> 200 approved and persisted.
-    let ok = http
-        .post(format!("{base}/api/account/phone-admits/approve"))
-        .bearer_auth("secret-ui-token")
-        .header("content-type", "application/json")
-        .body(r#"{"id":"AbCdEfGhIjKlMnOp","code":"482 913"}"#)
-        .send()
-        .await
-        .unwrap();
+    let ok = approve_phone(
+        &http,
+        &base,
+        json!({"id":"AbCdEfGhIjKlMnOp","code":"482 913"}),
+    )
+    .await;
     assert_eq!(ok.status(), reqwest::StatusCode::OK);
     let approved: Value = ok.json().await.unwrap();
     assert_eq!(approved["state"], "approved");

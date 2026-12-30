@@ -69,10 +69,8 @@ export function ThemeImportRow({
       ? webT("settings.appearance.import.errorCssOffline")
       : webT("settings.appearance.import.errorCssHostRefused");
 
-  // Each theme with CSS is kept only if the host accepts its CSS too (addImportedCustomThemeThroughHost), one at a time
-  // so one refusal never takes the others along; then the kept themes are selected as before. What the person did
-  // while the host answered wins: a theme removed meanwhile stays removed, and a palette chosen meanwhile stays chosen
-  // (the imported themes are then added without selecting them). Null when a newer import took over.
+  // Seek host approval for each theme's CSS separately so one refusal affects only that theme.
+  // Preserve removals and palette changes made while waiting, and return null if a newer import takes over.
   const storeImportedThemes = async (requestId: number, themes: ReadonlyArray<ImportedThemePalette>) => {
     const activeBefore = getAppearancePaletteState().activePaletteId;
     let waited = false;

@@ -28,6 +28,9 @@ internal class ListedThreads(
     val threads: Map<String, ThreadSummary>,
     val metadata: Map<String, ThreadListItemMetadata>,
     val hostCount: Int,
+    val onlineHostIds: Set<String> = emptySet(),
+    val offlineHostIds: Set<String> = emptySet(),
+    val hasHostCatalog: Boolean = false,
 )
 
 /** A row of the sheet. [groupParts] is the line of the threads that this thread started itself. */
@@ -48,12 +51,24 @@ data class ThreadSheetState(
 )
 
 /** The row a thread has in a sheet, which is the row of the thread list. */
-internal fun LaunchedThread.sheetRow(hostCount: Int): ThreadListV2Entry.ThreadRow {
+internal fun LaunchedThread.sheetRow(
+    hostCount: Int,
+    onlineHostIds: Set<String> = emptySet(),
+    offlineHostIds: Set<String> = emptySet(),
+    hasHostCatalog: Boolean = false,
+): ThreadListV2Entry.ThreadRow {
     val isSnoozed = isThreadSnoozed(thread, metadata, System.currentTimeMillis())
     return buildThreadRowEntry(
         thread = thread, meta = metadata, variant = if (isSnoozed) ThreadListV2RowVariant.SLIM else ThreadListV2RowVariant.CARD, lift = null,
         snoozedRow = isSnoozed, pinnedRow = thread.isPinned && !isSnoozed, depth = 0,
-        input = ThreadListV2Input(threads = emptyList(), hostCount = hostCount), searchMatch = null,
+        input = ThreadListV2Input(
+            threads = emptyList(),
+            hostCount = hostCount,
+            onlineHostIds = onlineHostIds,
+            offlineHostIds = offlineHostIds,
+            hasHostCatalog = hasHostCatalog,
+        ),
+        searchMatch = null,
     )
 }
 
@@ -143,7 +158,13 @@ internal class ThreadSheetModel(
             _state.value = ThreadSheetState(
                 coordinatorId = group.coordinator.id, title = group.coordinator.title, parts = rules.groupSummary(false, counts), filter = filter,
                 rows = view.threads.mapNotNull { key ->
-                    known[key]?.let(::asRead)?.let { ThreadSheetRow(it.sheetRow(listed.hostCount), it.metadata, nested(it.thread)) }
+                    known[key]?.let(::asRead)?.let {
+                        ThreadSheetRow(
+                            it.sheetRow(listed.hostCount, listed.onlineHostIds, listed.offlineHostIds, listed.hasHostCatalog),
+                            it.metadata,
+                            nested(it.thread),
+                        )
+                    }
                 },
                 hasMore = view.hasMore, isLoading = view.isLoading, loadFailed = view.loadFailed,
                 hasUnread = counts.unread > 0L || known.values.any { asRead(it).isUnread }, readFailure = readFailure,

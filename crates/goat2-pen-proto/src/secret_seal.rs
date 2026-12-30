@@ -8,7 +8,7 @@
 //! already used before it calls [open].
 //!
 //! Signed bytes: a u32 big-endian length and the purpose, then for each field its number (u8), a present flag (u8), a
-//! u32 big-endian length and the value. [Writer] is the only code that builds them.
+//! u32 big-endian length and the value. `Writer` is the only code that builds them.
 
 use crate::pen::identity::{
     IdentityError, PenIdentity, fill_random, node_id, valid_x25519_public, verify_ed25519,

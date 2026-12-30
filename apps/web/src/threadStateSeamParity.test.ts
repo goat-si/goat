@@ -1,12 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { HostClient } from "./host/client.ts";
 import { item as makeItem, line as makeLine } from "./host/fakeHost.ts";
 import { memoryStorage } from "./host/outbox.ts";
 import { threadKey } from "./host/threadIdentity.ts";
-import type { ConnectionState, Transport } from "./host/transport.ts";
-import type { ClientFrame, HostFrame, LogLine, ThreadCard, TurnItem } from "./host/wire.ts";
-import type { ServerProviderEntry } from "./providers/wire.ts";
+import { BotChatTestTransport } from "./bot-home/botChatTestHarness.tsx";
+import type { ClientFrame, LogLine, ThreadCard, TurnItem } from "./host/wire.ts";
 import {
   deriveChildInputShells,
   deriveComposerTasksPresentation,
@@ -20,74 +19,45 @@ import { openSubagent } from "./sidebar/subagentIndex.ts";
 import { stopDelegatedChildThread } from "./sidebar/threadMenu.ts";
 import { deriveHandoffTimelineRuns } from "./timeline/ThreadStatusLineBanner.tsx";
 
-class SeamTestTransport implements Transport {
-  state: ConnectionState = "open";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
-  send(frame: ClientFrame) {
-    this.sent.push(frame);
+class SeamTestTransport extends BotChatTestTransport {
+  override send(frame: ClientFrame) {
+    super.send(frame);
     if (frame.type === "stop_thread") {
       queueMicrotask(() => {
-        for (const cb of this.frameCbs) {
-          cb({ type: "command_result", reqId: frame.reqId, ok: true, value: {} } as HostFrame);
-        }
+        this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });
       });
     }
   }
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frameCbs.add(cb);
-    return () => {
-      this.frameCbs.delete(cb);
-    };
-  }
-  onState(cb: (s: ConnectionState) => void) {
-    this.stateCbs.add(cb);
-    return () => {
-      this.stateCbs.delete(cb);
-    };
-  }
-  close() {}
 }
 
-const PROVIDERS: ServerProviderEntry[] = [
-  {
-    instanceId: "claudeAgent",
-    label: "Claude Agent",
-    driver: "claudeAgent",
+type Driver = "claudeAgent" | "codex";
+
+function provider(driver: Driver, label: string, model: string, modelLabel: string) {
+  const identity = { instanceId: driver, driver, label };
+  return {
+    ...identity,
     kind: "builtin",
     enabled: true,
-    models: [{ id: "claude-opus-4-6", label: "Claude Opus 4.6", supportsReasoning: true, defaultReasoningEffort: "high" }],
+    models: [{ id: model, label: modelLabel, supportsReasoning: true, defaultReasoningEffort: "high" }],
     status: {
-      instanceId: "claudeAgent",
-      driver: "claudeAgent",
-      label: "Claude Agent",
+      ...identity,
       state: "ready",
       auth: { status: "authenticated" },
       quota: null,
       checkedAt: "2026-12-01T00:00:00Z",
       models: [],
     },
-  },
-  {
-    instanceId: "codex",
-    label: "Codex",
-    driver: "codex",
-    kind: "builtin",
-    enabled: true,
-    models: [{ id: "gpt-5", label: "GPT-5", supportsReasoning: true, defaultReasoningEffort: "high" }],
-    status: {
-      instanceId: "codex",
-      driver: "codex",
-      label: "Codex",
-      state: "ready",
-      auth: { status: "authenticated" },
-      quota: null,
-      checkedAt: "2026-12-01T00:00:00Z",
-      models: [],
-    },
-  },
-] as unknown as ServerProviderEntry[];
+  };
+}
+
+const PROVIDERS = [
+  provider("claudeAgent", "Claude Agent", "claude-opus-4-6", "Claude Opus 4.6"),
+  provider("codex", "Codex", "gpt-5", "GPT-5"),
+];
+
+function runStarted(seq: number, at: string, runId: string, engineRef: ThreadCard["engineRef"]) {
+  return makeLine(seq, at, { type: "run.started", runId, inputIds: [], generation: 1, engineRef });
+}
 
 function makeCard(id: string, patch: Partial<ThreadCard> = {}): ThreadCard {
   return {
@@ -132,38 +102,28 @@ describe("GOAT 1 seam parity helpers", () => {
       activeRunId: "r-cs",
       updatedAt: "2026-12-01T10:02:00Z",
     });
-    const remoteDelegatedFromLocal = makeCard("child-del-local", {
-      kind: "worker",
-      machine: peerStudio,
-      parent: null,
-      launchedBy: {
-        kind: "launch",
-        threadId: "t-shared",
-        threadTitle: "Local",
-        environmentId: "local-node-abc",
-        environmentLabel: null,
-        via: "delegate_task",
-      },
-      status: "running",
-      activeRunId: "r-cdl",
-      updatedAt: "2026-12-01T10:03:00Z",
-    });
-    const remoteDelegatedFromMini = makeCard("child-del-mini", {
-      kind: "worker",
-      machine: peerStudio,
-      parent: null,
-      launchedBy: {
-        kind: "launch",
-        threadId: "t-shared",
-        threadTitle: "Mini",
-        environmentId: "peer-mini",
-        environmentLabel: null,
-        via: "delegate_task",
-      },
-      status: "running",
-      activeRunId: "r-cdm",
-      updatedAt: "2026-12-01T10:04:00Z",
-    });
+    const delegated = (id: string, threadTitle: string, environmentId: string, activeRunId: string, updatedAt: string) =>
+      makeCard(id, {
+        kind: "worker",
+        machine: peerStudio,
+        launchedBy: {
+          kind: "launch",
+          threadId: "t-shared",
+          threadTitle,
+          environmentId,
+          environmentLabel: null,
+          via: "delegate_task",
+        },
+        status: "running",
+        activeRunId,
+        updatedAt,
+      });
+    const remoteDelegatedFromLocal = delegated(
+      "child-del-local", "Local", "local-node-abc", "r-cdl", "2026-12-01T10:03:00Z",
+    );
+    const remoteDelegatedFromMini = delegated(
+      "child-del-mini", "Mini", "peer-mini", "r-cdm", "2026-12-01T10:04:00Z",
+    );
     const miniOtherCard = makeCard("other-mini", { machine: peerMini });
 
     const cards: Record<string, ThreadCard> = {
@@ -181,39 +141,26 @@ describe("GOAT 1 seam parity helpers", () => {
     expect(isDirectOrDelegatedChild(remoteDelegatedFromMini, localParent.id, cards, localParent)).toBe(false);
     expect(isDirectOrDelegatedChild(collidingRemoteChildOnStudio, studioKey, cards, remoteStudioParent)).toBe(true);
 
-    expect(
-      pendingBackgroundWorkHoldsTurn({
-        parentThreadId: localParent.id,
-        cards,
-        agents: [],
-        runningItems: null,
-        isParentRunning: false,
-        fenced: false,
-        parentCard: localParent,
-      }),
-    ).toBe(true);
-
-    const localTasks = derivePendingBackgroundWorkTasks({
-      parentThreadId: localParent.id,
+    const pendingWork = (parentThreadId: string, parentCard: ThreadCard) => ({
+      parentThreadId,
       cards,
-      parentCard: localParent,
+      parentCard,
       agents: [],
       runningItems: null,
       isParentRunning: false,
       fenced: false,
     });
-    expect(localTasks.map((t) => (t as { childThreadId?: string }).childThreadId)).toEqual([threadKey("child-del-local", peerStudio)]);
+    expect(pendingBackgroundWorkHoldsTurn(pendingWork(localParent.id, localParent))).toBe(true);
 
-    const studioTasks = derivePendingBackgroundWorkTasks({
-      parentThreadId: studioKey,
-      cards,
-      parentCard: remoteStudioParent,
-      agents: [],
-      runningItems: null,
-      isParentRunning: false,
-      fenced: false,
-    });
-    expect(studioTasks.map((t) => (t as { childThreadId?: string }).childThreadId)).toEqual([threadKey("child-studio", peerStudio)]);
+    const localTasks = derivePendingBackgroundWorkTasks(pendingWork(localParent.id, localParent));
+    expect(localTasks.map((t) => (t as { childThreadId?: string }).childThreadId)).toEqual([
+      threadKey("child-del-local", peerStudio),
+    ]);
+
+    const studioTasks = derivePendingBackgroundWorkTasks(pendingWork(studioKey, remoteStudioParent));
+    expect(studioTasks.map((t) => (t as { childThreadId?: string }).childThreadId)).toEqual([
+      threadKey("child-studio", peerStudio),
+    ]);
 
     expect(deriveStopAgentsTargetsForChildren(localParent.id, cards, localParent)).toEqual([]);
     expect(deriveStopAgentsTargetsForChildren(studioKey, cards, remoteStudioParent)).toEqual([
@@ -286,54 +233,29 @@ describe("GOAT 1 seam parity helpers", () => {
         { id: "2", text: "Step B", status: "running" },
       ],
     });
-    const baseLines: LogLine[] = [
-      makeLine(1, t, {
-        type: "run.started",
-        runId: "r1",
-        inputIds: [],
-        generation: 1,
-        engineRef: { driver: "claudeAgent", id: "sess-1" },
-      }),
+    const todoLines = (driver: Driver, id: string): LogLine[] => [
+      runStarted(1, t, "r1", { driver, id }),
       makeLine(2, t, { type: "item.completed", runId: "r1", engineLocator: null, item: unfinishedTodo }),
       makeLine(3, t, { type: "run.finished", runId: "r1", outcome: "completed" }),
     ];
+    const session = (driver: Driver, id?: string) => ({
+      providerDriver: driver,
+      currentProviderInstanceId: driver,
+      ...(id === undefined ? {} : { currentProviderThreadId: id }),
+      providers: PROVIDERS,
+    });
 
-    expect(
-      deriveComposerTasksPresentation(baseLines, {}, false, {
-        providerDriver: "claudeAgent",
-        currentProviderInstanceId: "claudeAgent",
-        currentProviderThreadId: "sess-1",
-        providers: PROVIDERS,
-      })?.progress.step,
-    ).toBe("Step B");
+    const baseLines = todoLines("claudeAgent", "sess-1");
+    expect(deriveComposerTasksPresentation(baseLines, {}, false, session("claudeAgent", "sess-1"))?.progress.step)
+      .toBe("Step B");
 
-    const codexLines: LogLine[] = [
-      makeLine(1, t, {
-        type: "run.started",
-        runId: "r1",
-        inputIds: [],
-        generation: 1,
-        engineRef: { driver: "codex", id: "codex-1" },
-      }),
-      makeLine(2, t, { type: "item.completed", runId: "r1", engineLocator: null, item: unfinishedTodo }),
-      makeLine(3, t, { type: "run.finished", runId: "r1", outcome: "completed" }),
-    ];
-    expect(
-      deriveComposerTasksPresentation(codexLines, {}, false, {
-        providerDriver: "codex",
-        currentProviderInstanceId: "codex",
-        currentProviderThreadId: "codex-1",
-        providers: PROVIDERS,
-      })?.progress.step,
-    ).toBe("Step B");
-
+    const codexLines = todoLines("codex", "codex-1");
+    expect(deriveComposerTasksPresentation(codexLines, {}, false, session("codex", "codex-1"))?.progress.step)
+      .toBe("Step B");
     expect(
       deriveComposerTasksPresentation(codexLines.slice(0, 2), {}, true, {
         activeRunId: "r1",
-        providerDriver: "codex",
-        currentProviderInstanceId: "codex",
-        currentProviderThreadId: "codex-1",
-        providers: PROVIDERS,
+        ...session("codex", "codex-1"),
       })?.progress.live,
     ).toBe(true);
 
@@ -341,33 +263,14 @@ describe("GOAT 1 seam parity helpers", () => {
       ...baseLines,
       makeLine(4, t, { type: "thread.changed", modelSelection: { instanceId: "codex", model: "gpt-5" } }),
     ];
-    expect(
-      deriveComposerTasksPresentation(switchedLines, {}, false, {
-        providerDriver: "codex",
-        currentProviderInstanceId: "codex",
-        providers: PROVIDERS,
-      }),
-    ).toBeNull();
+    expect(deriveComposerTasksPresentation(switchedLines, {}, false, session("codex"))).toBeNull();
 
     const newerSessionLines: LogLine[] = [
       ...baseLines,
-      makeLine(4, t, {
-        type: "run.started",
-        runId: "r2",
-        inputIds: [],
-        generation: 1,
-        engineRef: { driver: "claudeAgent", id: "sess-2" },
-      }),
+      runStarted(4, t, "r2", { driver: "claudeAgent", id: "sess-2" }),
       makeLine(5, t, { type: "run.finished", runId: "r2", outcome: "completed" }),
     ];
-    expect(
-      deriveComposerTasksPresentation(newerSessionLines, {}, false, {
-        providerDriver: "claudeAgent",
-        currentProviderInstanceId: "claudeAgent",
-        currentProviderThreadId: "sess-2",
-        providers: PROVIDERS,
-      }),
-    ).toBeNull();
+    expect(deriveComposerTasksPresentation(newerSessionLines, {}, false, session("claudeAgent", "sess-2"))).toBeNull();
   });
 
   it("forwards needsYouAt, goal in cardShell and derives non-null HandoffTimelineRun entries", () => {
@@ -393,13 +296,7 @@ describe("GOAT 1 seam parity helpers", () => {
         { runId: "r-3", startedAt: "2026-12-01T10:02:00Z", finishedAt: null, outcome: null },
       ],
       [
-        makeLine(1, "2026-12-01T10:00:00Z", {
-          type: "run.started",
-          runId: "r-1",
-          inputIds: [],
-          generation: 1,
-          engineRef: { driver: "codex", id: "cx-1" },
-        }),
+        runStarted(1, "2026-12-01T10:00:00Z", "r-1", { driver: "codex", id: "cx-1" }),
         makeLine(2, "2026-12-01T10:00:50Z", {
           type: "provider.switched",
           contextHandoffId: "ch-1",
@@ -409,20 +306,8 @@ describe("GOAT 1 seam parity helpers", () => {
           fromModelSelection: { instanceId: "codex", model: "gpt-5" },
           strategy: "replay",
         }),
-        makeLine(3, "2026-12-01T10:01:00Z", {
-          type: "run.started",
-          runId: "r-2",
-          inputIds: [],
-          generation: 1,
-          engineRef: { driver: "claudeAgent", id: "cl-1" },
-        }),
-        makeLine(4, "2026-12-01T10:02:00Z", {
-          type: "run.started",
-          runId: "r-3",
-          inputIds: [],
-          generation: 1,
-          engineRef: null,
-        }),
+        runStarted(3, "2026-12-01T10:01:00Z", "r-2", { driver: "claudeAgent", id: "cl-1" }),
+        runStarted(4, "2026-12-01T10:02:00Z", "r-3", null),
       ],
       base.engine,
     );
@@ -434,7 +319,7 @@ describe("GOAT 1 seam parity helpers", () => {
     // Ensure modelSelection is always defined even without fallbackEngine
     const noFallback = deriveHandoffTimelineRuns(
       [{ runId: "r-x", startedAt: "2026-12-01T10:00:00Z", finishedAt: null, outcome: null }],
-      [makeLine(1, "2026-12-01T10:00:00Z", { type: "run.started", runId: "r-x", inputIds: [], generation: 1, engineRef: null })],
+      [runStarted(1, "2026-12-01T10:00:00Z", "r-x", null)],
       null,
     );
     expect(noFallback[0]?.modelSelection.instanceId).toBe("unknown");

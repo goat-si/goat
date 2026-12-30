@@ -8,7 +8,6 @@ use std::sync::Arc;
 use goat2_contracts::ClientFrame;
 use goat2_host::api::WsHost;
 use goat2_host::ws::peer::PeerCapability;
-use goat2_host::ws::router;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -152,11 +151,7 @@ async fn a_browser_that_is_somewhere_else_is_refused() {
 async fn an_older_machine_is_never_sent_the_request() {
     let a = open_test_host("device-a", "Mac A").await;
     a.host.set_peer_dialer(Arc::new(DropAfterReceiveDialer));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
-    let app_router = router(Arc::new(a.host.clone()));
-    let server = tokio::spawn(async move { axum::serve(listener, app_router).await.unwrap() });
-    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    let (mut ws, server) = connect_ui(&a.host).await;
     let old = ask(&mut ws, Some(remote_machine()), json!({"op": "list"})).await;
     assert_eq!(old["error"]["reason"], "remote_outdated", "{old}");
     a.host.shutdown().await;

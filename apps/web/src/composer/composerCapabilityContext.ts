@@ -1,7 +1,5 @@
-// Pure GOAT 2 <-> GOAT 1 turn capability context serialization, display extraction, and draft collapse.
-// Bridges readable composer markdown (`[@Browser](capability:browser)`, `[@Computer](capability:computer-use)`,
-// `[@Phone](capability:phone)`) with the canonical `<goat_context version="1">` provider envelope and
-// sent-message context chips.
+// Drafts use capability links. The provider receives inline markers backed by a
+// trailing <goat_context version="1"> envelope, which the timeline renders as chips.
 import {
   ComposerContextId,
   type CapabilityContextRecord,
@@ -219,12 +217,8 @@ function capabilityForContextId(id: string): ComposerCapabilitySlug | null {
   return null;
 }
 
-/**
- * Expands composer capability markdown chips (`[@Browser](capability:browser)`,
- * `[@Computer](capability:computer-use)`, `[@Phone](capability:phone)`) outside fenced/inline code
- * into canonical inline markers + trailing `<goat_context version="1">` envelope.
- * Returns `text` unchanged when no capability chips appear outside code.
- */
+// Expand recognized links such as [@Browser](capability:browser) only outside code.
+// Examples in code must never add capabilities to the provider envelope.
 export function expandCapabilityChipsForSend(text: string): string {
   if (!text.includes("](capability:")) return text;
 
@@ -419,11 +413,7 @@ export function extractCapabilityContextForDisplay(
   return { text: resultText, records };
 }
 
-/**
- * Collapses projected capability messages (either provider `<goat_context>` format or display
- * `goat-context://v1/capability/...` links) back into editable composer draft markdown
- * (`[@Browser](capability:browser)` / `[@Computer](capability:computer-use)`).
- */
+/** Restore editable draft links from provider envelopes or goat-context://v1/ capability links. */
 export function collapseCapabilityContextForDraft(text: string): string {
   const extracted = extractCapabilityContextForDisplay(text);
   const base = extracted ? extracted.text : text;

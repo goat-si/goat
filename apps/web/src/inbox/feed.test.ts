@@ -1,3 +1,4 @@
+import type { DecisionItem } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import {
   goat2InboxFeed,
@@ -12,8 +13,37 @@ import { threadKey } from "../host/threadIdentity.ts";
 
 type Card = Goat2InboxSource["cards"][string];
 const card = (id: string, patch: Partial<Card> = {}) => ({ id, title: "Thread " + id, updatedAt: "2026-11-29T00:00:00Z", parent: null, ...patch }) as unknown as Card;
-const approval = (requestId: string, at: string) => ({ type: "request.opened", requestId, runId: "r", itemId: null, kind: "approval", summary: "Run it?", at }) as unknown as Goat2InboxSource["threads"][string]["open"][number];
+const approval = (requestId: string, at = "2026-11-29T00:00:00Z") => ({
+  type: "request.opened", requestId, runId: "r", itemId: null, kind: "approval", summary: "Run it?", at,
+});
+const loadedThread = (...open: Goat2InboxSource["threads"][string]["open"]) => ({ open, items: {}, caughtUp: true });
+const twoApprovals = () => loadedThread(approval("req-1"), approval("req-2", "2026-11-29T00:01:00Z"));
 const count = (source: Goat2InboxSource) => goat2InboxFeed(source).items.length;
+
+function openItem(createdAt: string, updatedAt = createdAt) {
+  return {
+    source: "pending_request" as const,
+    counted: true,
+    context: "",
+    options: [],
+    recommended: null,
+    expiresAt: null,
+    status: "open" as const,
+    answer: null,
+    answeredBy: null,
+    createdAt,
+    updatedAt,
+    humanRequired: true,
+    routedTo: "person" as const,
+  };
+}
+
+function hostFeed(items: DecisionItem[], cards: Goat2InboxSource["cards"], unwatched: string[]): Goat2InboxSource {
+  return {
+    connected: true, waiting: [], unwatched, cards, threads: {},
+    inbox: { loaded: true, items, unavailable: null },
+  };
+}
 
 describe("GOAT 2 inbox feed", () => {
   it("names and links the scoped launcher when its id collides", () => {
@@ -57,14 +87,14 @@ describe("GOAT 2 inbox feed", () => {
       expect(goat2InboxFeed(cardSource("this-mac")).items[0]?.from).toMatchObject({ parentThreadId: "launcher", parentThreadTitle: "Local" });
     });
     it("never falls back to the same-id local thread from a host inbox item", () => {
-      const item = {
-        machine, id: "pending:child:req", source: "pending_request", kind: "approval", counted: true,
+      const item: DecisionItem = {
+        ...openItem("2026-12-06T02:00:00Z"),
+        machine, id: "pending:child:req", kind: "approval",
         from: { threadId: "child", threadTitle: "Child", parentThreadId: "launcher" },
-        title: "Run it?", context: "", options: [], recommended: null, expiresAt: null, status: "open", answer: null,
-        answeredBy: null, createdAt: "2026-12-06T02:00:00Z", updatedAt: "2026-12-06T02:00:00Z", humanRequired: true,
-        routedTo: "person", pending: { threadId: "child", requestId: "req", questions: [] },
+        title: "Run it?",
+        pending: { threadId: "child", requestId: "req", questions: [] },
       };
-      const source = { ...cardSource("studio"), waiting: [], inbox: { loaded: true, items: [item], unavailable: null } } as unknown as Goat2InboxSource;
+      const source = { ...cardSource("studio"), waiting: [], inbox: { loaded: true, items: [item], unavailable: null } };
       const from = goat2InboxFeed(source).items[0]?.from;
       expect(from?.parentThreadId).not.toBe("launcher");
       expect(from?.parentThreadTitle).not.toBe("Local");
@@ -78,13 +108,13 @@ describe("GOAT 2 inbox feed", () => {
     const key = threadKey("same", machine);
     const source: Goat2InboxSource = {
       connected: true, waiting: [key], cards: { [key]: card("same", { machine }) },
-      threads: { [key]: { open: [approval("req", "2026-11-29T00:00:00Z")], items: {}, caughtUp: true } },
+      threads: { [key]: loadedThread(approval("req")) },
     };
     expect(goat2InboxFeed(source).items[0]).toMatchObject({ from: { threadId: key }, pending: { threadId: key } });
   });
   it("leaves usage limits out of both the count and the rows (structure/71 §1: the needs-you strip only)", () => {
-    const limit = { ...approval("lim-1", "2026-11-29T00:02:00Z"), kind: "usage_limit", summary: "Limit reached" } as unknown as Goat2InboxSource["threads"][string]["open"][number];
-    const thread = { open: [approval("req-1", "2026-11-29T00:00:00Z"), limit], items: {}, caughtUp: true };
+    const limit = { ...approval("lim-1", "2026-11-29T00:02:00Z"), kind: "usage_limit", summary: "Limit reached" };
+    const thread = loadedThread(approval("req-1"), limit);
     expect(goat2InboxFeed({ connected: true, waiting: ["a"], cards: { a: card("a") }, threads: { a: thread } }).items.map((i) => i.pending?.requestId)).toEqual(["req-1"]);
     const rows = inboxDockRequests(thread);
     expect([...rows.approvals, ...rows.userInputs].map((r) => r.requestId)).toEqual(["req-1"]);
@@ -94,14 +124,14 @@ describe("GOAT 2 inbox feed", () => {
       connected: true,
       waiting: ["a"],
       cards: { a: card("a") },
-      threads: { a: { open: [approval("req-1", "2026-11-29T00:00:00Z"), approval("req-2", "2026-11-29T00:01:00Z")], items: {}, caughtUp: true } },
+      threads: { a: twoApprovals() },
     };
     const feed = goat2InboxFeed(source);
     expect(feed.items.map((i) => i.pending?.requestId)).toEqual(["req-1", "req-2"]);
     expect(feed.items.every((i) => i.status === "open" && i.routedTo === "person" && i.source === "pending_request")).toBe(true);
   });
   it("keeps the count per request while a thread loads: an unloaded thread counts its card's open asks", () => {
-    const loaded = { open: [approval("req-1", "2026-11-29T00:00:00Z"), approval("req-2", "2026-11-29T00:01:00Z")], items: {}, caughtUp: true };
+    const loaded = twoApprovals();
     const base: Goat2InboxSource = { connected: true, waiting: ["a"], cards: { a: card("a") }, threads: { a: loaded } };
     expect(count(base)).toBe(2);
     // A second thread starts waiting with three asks: 2 + 3 while it loads, never fewer.
@@ -124,49 +154,30 @@ describe("GOAT 2 inbox feed", () => {
     expect(goat2InboxFeed(source).items[0]?.from).toMatchObject({ threadId: "kid", parentThreadId: "dad", parentThreadTitle: "Reviewer" });
   });
   it("falls back to launchedBy threadId and threadTitle when parent is absent", () => {
-    const withLoadedOrigin: Goat2InboxSource = {
-      connected: true,
-      waiting: ["remote-kid"],
-      cards: {
-        "remote-kid": card("remote-kid", {
-          parent: null,
-          launchedBy: {
-            kind: "launch",
-            threadId: "origin-1",
-            environmentId: "peer-a",
-            environmentLabel: "Origin Host",
-            threadTitle: "Snapshot Title",
-            via: "delegate_task",
-          },
-        } as Partial<Card>),
-        "origin-1": card("origin-1", { title: "Live Coordinator Title" } as Partial<Card>),
-      },
-      threads: { "remote-kid": { open: [approval("req-1", "2026-11-29T00:00:00Z")], items: {}, caughtUp: true } },
-    };
+    function launchedSource(
+      requestId: string, threadId: string, threadTitle: string, via: "delegate_task" | "thread_launch",
+      origins: Record<string, Card> = {},
+    ): Goat2InboxSource {
+      const launchedBy = {
+        kind: "launch" as const, threadId, threadTitle, environmentId: "peer-a", environmentLabel: "Origin Host", via,
+      };
+      return {
+        connected: true,
+        waiting: ["remote-kid"],
+        cards: { "remote-kid": card("remote-kid", { launchedBy }), ...origins },
+        threads: { "remote-kid": loadedThread(approval(requestId)) },
+      };
+    }
+    const withLoadedOrigin = launchedSource("req-1", "origin-1", "Snapshot Title", "delegate_task", {
+      "origin-1": card("origin-1", { title: "Live Coordinator Title" }),
+    });
     expect(goat2InboxFeed(withLoadedOrigin).items[0]?.from).toMatchObject({
       threadId: "remote-kid",
       parentThreadId: "origin-1",
       parentThreadTitle: "Live Coordinator Title",
     });
 
-    const withoutLoadedOrigin: Goat2InboxSource = {
-      connected: true,
-      waiting: ["remote-kid"],
-      cards: {
-        "remote-kid": card("remote-kid", {
-          parent: null,
-          launchedBy: {
-            kind: "launch",
-            threadId: "origin-2",
-            environmentId: "peer-a",
-            environmentLabel: "Origin Host",
-            threadTitle: "Origin Snapshot Title",
-            via: "thread_launch",
-          },
-        } as Partial<Card>),
-      },
-      threads: { "remote-kid": { open: [approval("req-2", "2026-11-29T00:00:00Z")], items: {}, caughtUp: true } },
-    };
+    const withoutLoadedOrigin = launchedSource("req-2", "origin-2", "Origin Snapshot Title", "thread_launch");
     expect(goat2InboxFeed(withoutLoadedOrigin).items[0]?.from).toMatchObject({
       threadId: "remote-kid",
       parentThreadId: threadKey("origin-2", { nodeId: "peer-a" }),
@@ -195,42 +206,22 @@ describe("GOAT 2 inbox feed", () => {
   });
 
   it("includes computerUsePermissions and computerUseResumes so inbox list matches needs-you badge count", () => {
-    const permReq = {
-      requestId: "cua_perm_1",
-      runId: "r-1",
-      itemId: "it-perm",
-      kind: "approval" as const,
-      summary: "Grant Accessibility permission for computer use",
-      at: "2026-11-29T01:00:00Z",
-    };
-    const resumeReq = {
-      requestId: "cua_resume_1",
-      runId: "r-1",
-      itemId: "it-resume",
-      kind: "approval" as const,
-      summary: "Paused, you used the screen",
-      at: "2026-11-29T01:01:00Z",
-    };
-    const permItem = {
-      id: "it-perm",
-      threadId: "t-cua",
-      runId: "r-1",
-      type: "approval_request",
-      status: "running",
-      requestId: "cua_perm_1",
-      requestKind: "permission",
-      prompt: "Accessibility permission required",
-    } as unknown as Goat2InboxSource["threads"][string]["items"][string];
-    const resumeItem = {
-      id: "it-resume",
-      threadId: "t-cua",
-      runId: "r-1",
-      type: "approval_request",
-      status: "running",
-      requestId: "cua_resume_1",
-      requestKind: "permission",
-      prompt: "Paused, you used the screen",
-    } as unknown as Goat2InboxSource["threads"][string]["items"][string];
+    function computerUseAsk(requestId: string, itemId: string, summary: string, at: string, prompt: string) {
+      const request = { requestId, runId: "r-1", itemId, kind: "approval" as const, summary, at };
+      const item = {
+        id: itemId, threadId: "t-cua", runId: "r-1",
+        type: "approval_request", status: "running", requestId, requestKind: "permission", prompt,
+      } as unknown as Goat2InboxSource["threads"][string]["items"][string];
+      return { request, item };
+    }
+    const permission = computerUseAsk(
+      "cua_perm_1", "it-perm", "Grant Accessibility permission for computer use",
+      "2026-11-29T01:00:00Z", "Accessibility permission required",
+    );
+    const resume = computerUseAsk(
+      "cua_resume_1", "it-resume", "Paused, you used the screen",
+      "2026-11-29T01:01:00Z", "Paused, you used the screen",
+    );
 
     const source: Goat2InboxSource = {
       connected: true,
@@ -238,8 +229,8 @@ describe("GOAT 2 inbox feed", () => {
       cards: { "t-cua": card("t-cua", { openAsks: 2 } as Partial<Card>) },
       threads: {
         "t-cua": {
-          open: [permReq, resumeReq],
-          items: { "it-perm": permItem, "it-resume": resumeItem },
+          open: [permission.request, resume.request],
+          items: { "it-perm": permission.item, "it-resume": resume.item },
           caughtUp: true,
         },
       },
@@ -250,7 +241,8 @@ describe("GOAT 2 inbox feed", () => {
   });
 
   it("propagates real host routedTo (parent vs person) and escalation metadata from SubscribeInbox (B-F09)", () => {
-    const parentItem = {
+    const parentItem: DecisionItem = {
+      ...openItem("2026-12-06T01:00:00Z"),
       id: "decision:worker-1:req-p1",
       source: "decision",
       kind: "decision",
@@ -266,20 +258,13 @@ describe("GOAT 2 inbox feed", () => {
       context: "JSON vs CBOR",
       options: [{ id: "json", label: "JSON", consequence: "Readable" }],
       recommended: "json",
-      expiresAt: null,
-      status: "open",
-      answer: null,
-      answeredBy: null,
-      createdAt: "2026-12-06T01:00:00Z",
-      updatedAt: "2026-12-06T01:00:00Z",
       humanRequired: false,
       routedTo: "parent",
     };
-    const escalatedItem = {
+    const escalatedItem: DecisionItem = {
+      ...openItem("2026-12-06T01:05:00Z", "2026-12-06T01:06:00Z"),
       id: "pending:worker-2:req-e1",
-      source: "pending_request",
       kind: "question",
-      counted: true,
       dock: { threadId: "worker-2", requestId: "req-e1" },
       from: {
         threadId: "worker-2",
@@ -289,16 +274,6 @@ describe("GOAT 2 inbox feed", () => {
       },
       title: "Production DB password?",
       context: "Needs owner confirmation",
-      options: [],
-      recommended: null,
-      expiresAt: null,
-      status: "open",
-      answer: null,
-      answeredBy: null,
-      createdAt: "2026-12-06T01:05:00Z",
-      updatedAt: "2026-12-06T01:06:00Z",
-      humanRequired: true,
-      routedTo: "person",
       escalation: {
         by: "Coordinator",
         at: "2026-12-06T01:06:00Z",
@@ -318,20 +293,8 @@ describe("GOAT 2 inbox feed", () => {
       pending: { threadId: "worker-2", requestId: "req-limit", questions: [] },
     };
 
-    const source = {
-      connected: true,
-      waiting: [],
-      unwatched: ["local-unwatched-should-be-ignored"],
-      cards: {
-        "local-unwatched-should-be-ignored": card("local-unwatched-should-be-ignored", { openAsks: 1 } as Partial<Card>),
-      },
-      threads: {},
-      inbox: {
-        loaded: true,
-        items: [parentItem, escalatedItem, usageLimit],
-        unavailable: null,
-      },
-    } as unknown as Goat2InboxSource;
+    const ignored = "local-unwatched-should-be-ignored";
+    const source = hostFeed([parentItem, escalatedItem, usageLimit], { [ignored]: card(ignored, { openAsks: 1 }) }, [ignored]);
 
     const feed = goat2InboxFeed(source);
     expect(feed.items).toHaveLength(2);
@@ -355,26 +318,15 @@ describe("GOAT 2 inbox feed", () => {
   it("scopes remote SubscribeInbox items by machine and avoids duplicating them in unwatched card rows", () => {
     const machine = { nodeId: "peer-west", name: "West Studio" };
     const remoteKey = threadKey("t-remote", machine);
-    const remoteItem = {
+    const remoteItem: DecisionItem = {
+      ...openItem("2026-12-06T02:00:00Z"),
       machine,
       id: "pending:t-remote:req-r1",
-      source: "pending_request",
       kind: "approval",
-      counted: true,
       dock: { threadId: "t-remote", requestId: "req-r1" },
       from: { threadId: "t-remote", threadTitle: "Remote Deploy" },
       title: "Run production migration?",
       context: "alembic upgrade head",
-      options: [],
-      recommended: null,
-      expiresAt: null,
-      status: "open",
-      answer: null,
-      answeredBy: null,
-      createdAt: "2026-12-06T02:00:00Z",
-      updatedAt: "2026-12-06T02:00:00Z",
-      humanRequired: true,
-      routedTo: "person",
       pending: {
         threadId: "t-remote",
         requestId: "req-r1",
@@ -382,14 +334,7 @@ describe("GOAT 2 inbox feed", () => {
         approval: { kind: "command", prompt: "alembic upgrade head" },
       },
     };
-    const source = {
-      connected: true,
-      waiting: [],
-      unwatched: [remoteKey],
-      cards: { [remoteKey]: card("t-remote", { machine, openAsks: 1 } as Partial<Card>) },
-      threads: {},
-      inbox: { loaded: true, items: [remoteItem], unavailable: null },
-    } as unknown as Goat2InboxSource;
+    const source = hostFeed([remoteItem], { [remoteKey]: card("t-remote", { machine, openAsks: 1 }) }, [remoteKey]);
 
     const feed = goat2InboxFeed(source);
     expect(feed.items).toHaveLength(1);
@@ -402,11 +347,10 @@ describe("GOAT 2 inbox feed", () => {
   });
 
   it("preserves decision options, recommended badge, and context when projecting pending decision items from SubscribeInbox", () => {
-    const decisionPending = {
+    const decisionPending: DecisionItem = {
+      ...openItem("2026-12-06T03:00:00Z"),
       id: "pending:t-arch:req-dec-1",
-      source: "pending_request",
       kind: "decision",
-      counted: true,
       dock: { threadId: "t-arch", requestId: "req-dec-1" },
       from: { threadId: "t-arch", threadTitle: "Archive Strategy" },
       title: "Select archive storage backend",
@@ -416,19 +360,7 @@ describe("GOAT 2 inbox feed", () => {
         { id: "opt-b", label: "Option B", consequence: "Object storage with cold tier" },
       ],
       recommended: "opt-a",
-      expiresAt: null,
-      status: "open",
-      answer: null,
-      answeredBy: null,
-      createdAt: "2026-12-06T03:00:00Z",
-      updatedAt: "2026-12-06T03:00:00Z",
-      humanRequired: true,
-      routedTo: "person",
-      pending: {
-        threadId: "t-arch",
-        requestId: "req-dec-1",
-        questions: [],
-      },
+      pending: { threadId: "t-arch", requestId: "req-dec-1", questions: [] },
     };
     const durableDecision = {
       ...decisionPending,
@@ -465,25 +397,13 @@ describe("GOAT 2 inbox feed", () => {
     const machine = { nodeId: "node-095", name: "Machine 95" };
     const remoteKey = threadKey("t-remote-95", machine);
     const truncatedRemoteApproval = {
+      ...openItem("2026-12-18T00:01:00Z"),
       id: "pending:t-remote-95:remote-node-095-approval",
       machine,
-      source: "pending_request",
       kind: "approval",
-      counted: true,
       dock: null,
       from: { threadId: "t-remote-95", threadTitle: "Remote Deploy 95" },
       title: "Approve remote deploy",
-      context: "",
-      options: [],
-      recommended: null,
-      expiresAt: null,
-      status: "open",
-      answer: null,
-      answeredBy: null,
-      createdAt: "2026-12-18T00:01:00Z",
-      updatedAt: "2026-12-18T00:01:00Z",
-      humanRequired: true,
-      routedTo: "person",
       pending: undefined,
       truncated: true,
     };
@@ -503,11 +423,12 @@ describe("GOAT 2 inbox feed", () => {
   describe("requests the host lists without their thread loaded", () => {
     const machine = { nodeId: "peer-west", name: "West Studio" };
     const hostItem = (kind: string | undefined, patch: Record<string, unknown> = {}) => ({
-      id: "pending:t1:req-1", source: "pending_request", kind, counted: true,
+      ...openItem("2026-12-06T03:00:00Z"),
+      id: "pending:t1:req-1", kind,
       dock: { threadId: "t1", requestId: "req-1" }, from: { threadId: "t1", threadTitle: "Thread t1" },
-      title: "The engine could not start. Retry or drop?", context: "", options: [], recommended: null, expiresAt: null,
-      status: "open", answer: null, answeredBy: null, createdAt: "2026-12-06T03:00:00Z", updatedAt: "2026-12-06T03:00:00Z",
-      humanRequired: true, routedTo: "person", pending: { threadId: "t1", requestId: "req-1", questions: [] }, ...patch,
+      title: "The engine could not start. Retry or drop?",
+      pending: { threadId: "t1", requestId: "req-1", questions: [] },
+      ...patch,
     });
     // What another machine's asks look like: a summary with no request id of its own (host ws/feeds_inbox.rs).
     const remoteSummary = (kind: string) => hostItem(kind, {

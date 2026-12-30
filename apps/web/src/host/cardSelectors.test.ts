@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { botPreviewLine, botIdOfSessionThread, botRows, botSessionThreadIdOf, botTaskBucket, compareBotTasks, sortBotTasks, workerThreads, runningCardCounts } from "./cardSelectors.ts";
-import { publishCardRevision } from "./cardRevisions.ts";
+import { publishCardRevision } from "@goat2/client/card-sync";
 import { emptyState, type HostState } from "./store.ts";
 import type { ThreadCard } from "./wire.ts";
 import { threadKey } from "./threadIdentity.ts";

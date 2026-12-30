@@ -1,6 +1,5 @@
-//! One upgraded relay WebSocket: its [`WsConn`] behind the [`OutQueue`]'s writer, and the read loop that passes
-//! each message to its room (`readLoop`, `relayserver.go:1667-1697`) and then reads on until the peer's close, as
-//! coder/websocket's close handshake does.
+//! [`crate::budget::OutQueue`] owns writes while the reader forwards messages to the room and drains the
+//! close handshake (`relayserver.go:1667-1697`).
 
 use std::io;
 use std::sync::Arc;
@@ -50,9 +49,7 @@ impl WsWriter for ConnWriter {
     }
 }
 
-/// Reads `k`'s messages into its room until the room or the peer ends the socket (`readLoop`), then reads and drops
-/// the rest until the peer's close, an error or the abort (`waitCloseHandshake`). With `handle` false (a client
-/// refused when it joined) nothing reaches the room.
+/// With `handle` false, skip room delivery. After handling ends, drain until peer close, error or abort.
 pub async fn read_loop(room: &Arc<Room>, k: &Arc<Sock>, rd: &mut WsReader, handle: bool) {
     let mut handling = handle;
     while handling {
@@ -85,9 +82,7 @@ pub async fn read_loop(room: &Arc<Room>, k: &Arc<Sock>, rd: &mut WsReader, handl
                 room.peer_gone(k, code);
                 return;
             }
-            // The read failed (Go's `closeCode` of a read error is 1006). The close handshake still drains after this
-            // side's close: a reader that only lost its pong's turn at the write lock is alive, and Go's
-            // `waitCloseHandshake` reads it. A dead or aborted connection ends the drain at once.
+            // Drain even after 1006. Losing the pong write lock can leave the reader alive.
             Read::Gone => {
                 room.peer_gone(k, 1006);
                 handling = false;

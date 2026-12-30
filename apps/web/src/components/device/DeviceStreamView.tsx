@@ -1,5 +1,3 @@
-// Adapted from v1 apps/web/src/components/device/DeviceStreamView.tsx @ 916b5ccc1b2:
-// Includes Duo and Android fold controls, tablet models, and visibility reclamation.
 import type { DevicePlatform, EnvironmentId } from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
@@ -303,9 +301,8 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
     props.onYieldControl?.();
   };
 
-  // Escape on the focused preview (or its IME field, even mid-composition) belongs to this layer of
-  // the Escape coordinator: it yields keyboard capture and goes no further, so the same key never
-  // also closes the panel or stops the turn behind the preview.
+  // Escape yields capture even during composition. Consume it here so it cannot also close the
+  // panel or stop the turn behind the preview.
   useEscapeLayer({
     tier: "liveDeviceControl",
     enabled: props.escapeLayer !== false,

@@ -70,7 +70,6 @@ export function markStyleOf(theme: ImportedThemePalette | null, appearance: Them
   return theme ? readMarkStyle(theme.variantMarks?.[appearance], readMarkStyle(theme.marks)) : null;
 }
 
-/** The canvas a mark is drawn on. */
 export function markGround(theme: ImportedThemePalette | null, appearance: ThemeAppearance): string {
   const stock = appearance === "dark" ? GOAT_DARK_THEME_COLORS : GOAT_LIGHT_THEME_COLORS;
   const own: Readonly<Record<string, string | undefined>> =

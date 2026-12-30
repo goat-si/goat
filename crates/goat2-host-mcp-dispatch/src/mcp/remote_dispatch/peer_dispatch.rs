@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 6); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 /// One authenticated peer RPC request after its brain fence (if any) was confirmed.
 pub async fn handle_peer_rpc_body(
@@ -127,12 +128,7 @@ pub async fn handle_peer_rpc_body(
                     .limit
                     .is_some_and(|l| !(1..=goat2_contracts::VCS_LIST_REFS_MAX_LIMIT).contains(&l))
             {
-                SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_request",
-                    "invalid list_refs request",
-                    false,
-                )
+                refusal::invalid("invalid_request", "invalid list_refs request")
             } else if let Ok(query) = query {
                 match validate_peer_list_refs_cwd(host, cwd).await {
                     Ok(canonical_cwd) => {
@@ -154,23 +150,15 @@ pub async fn handle_peer_rpc_body(
                                 let err = crate::vcs_refs::error_reply(&error);
                                 SurfaceResult::err(err.code, err.reason, err.message, err.retryable)
                             }
-                            Err(error) => SurfaceResult::err(
-                                ErrorCode::Internal,
-                                "internal",
-                                format!("list_refs stopped: {error}"),
-                                false,
-                            ),
+                            Err(error) => {
+                                refusal::internal("internal", format!("list_refs stopped: {error}"))
+                            }
                         }
                     }
                     Err(refused) => refused,
                 }
             } else {
-                SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_request",
-                    "invalid list_refs request",
-                    false,
-                )
+                refusal::invalid("invalid_request", "invalid list_refs request")
             }
         }
         PeerRpcBody::UiStartThread { request } => {
@@ -231,20 +219,16 @@ pub async fn handle_peer_rpc_body(
             if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteUpdate)) {
                 return PeerRpcResponse::from_surface(
                     req_id,
-                    SurfaceResult::err(
-                        ErrorCode::PermissionDenied,
+                    refusal::denied(
                         "not_allowed",
                         "Only a full peer may ask this machine to sync OpenCodex",
-                        false,
                     ),
                 );
             }
             let outcome = crate::opencodex_child_sync::serve(host, &link_id).await;
             match serde_json::to_value(&outcome) {
                 Ok(value) => SurfaceResult::ok(value),
-                Err(err) => {
-                    SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
-                }
+                Err(err) => refusal::internal("internal", err.to_string()),
             }
         }
         PeerRpcBody::FleetUpdateReport {
@@ -276,11 +260,9 @@ pub async fn handle_peer_rpc_body(
             if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
                 return PeerRpcResponse::from_surface(
                     req_id,
-                    SurfaceResult::err(
-                        ErrorCode::PermissionDenied,
+                    refusal::denied(
                         "not_allowed",
                         "Only a full peer may change this machine's drain state",
-                        false,
                     ),
                 );
             }
@@ -297,11 +279,9 @@ pub async fn handle_peer_rpc_body(
         {
             return PeerRpcResponse::from_surface(
                 req_id,
-                SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                refusal::denied(
                     "not_allowed",
                     "Only a full peer may decommission this machine or change its fleet",
-                    false,
                 ),
             );
         }
@@ -686,11 +666,9 @@ pub async fn handle_peer_rpc_body(
             } else if !access
                 .is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads))
             {
-                SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                refusal::denied(
                     "not_authorized",
                     "Peer caller is not authorized for cross-machine pack handoff",
-                    false,
                 )
             } else {
                 let mut roots = vec![host.options().data_dir.join("worktrees")];
@@ -945,9 +923,7 @@ pub async fn handle_peer_rpc_body(
             match crate::bot::pool_sync::receive(host, &peer.node_id, *replica).await {
                 Ok(ack) => match serde_json::to_value(&ack) {
                     Ok(value) => SurfaceResult::ok(value),
-                    Err(err) => {
-                        SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
-                    }
+                    Err(err) => refusal::internal("internal", err.to_string()),
                 },
                 Err(refusal) => {
                     let (code, reason, retryable) = refusal.wire();

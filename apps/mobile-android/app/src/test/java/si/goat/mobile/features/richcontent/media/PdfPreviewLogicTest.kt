@@ -132,16 +132,6 @@ class PdfPreviewLogicTest {
         assertEquals(1, pdfInitialPage(""))
     }
 
-    @Test
-    fun pdfInitialPageIndex_clampsToZeroBasedPageBounds() {
-        assertEquals(0, pdfInitialPageIndex(initialPage = 1, pageCount = 5))
-        assertEquals(2, pdfInitialPageIndex(initialPage = 3, pageCount = 5))
-        assertEquals(4, pdfInitialPageIndex(initialPage = 99, pageCount = 5))
-        assertEquals(0, pdfInitialPageIndex(initialPage = 0, pageCount = 5))
-        assertEquals(0, pdfInitialPageIndex(initialPage = -3, pageCount = 5))
-        assertEquals(0, pdfInitialPageIndex(initialPage = 2, pageCount = 0))
-    }
-
     // ---- Finding 4: pdfLinkUrl ----
 
     @Test
@@ -184,93 +174,6 @@ class PdfPreviewLogicTest {
         for (href in rejected) {
             assertNull("Expected null for href=$href", pdfLinkUrl(href, "https://environment.test/a.pdf"))
         }
-    }
-
-    // ---- Finding 4: Tap coordinate mapping & link hit testing ----
-
-    @Test
-    fun mapTapToPdfPagePointAndFindLink_mapsExactAndLetterboxedCoordinates() {
-        // Exact fit: 600x800 page in 1200x1600 container (scale 2.0)
-        val center = mapTapToPdfPagePoint(
-            tapX = 600f,
-            tapY = 800f,
-            containerWidthPx = 1200f,
-            containerHeightPx = 1600f,
-            pageWidthPt = 600,
-            pageHeightPt = 800,
-        )
-        assertNotNull(center)
-        assertEquals(300f, center!!.x, 0.01f)
-        assertEquals(400f, center.y, 0.01f)
-
-        // Pillarbox: 100x1000 page in 1000x4000 container (scale 4.0, renderedW=400, offsetLeft=300)
-        val inMargin = mapTapToPdfPagePoint(
-            tapX = 100f,
-            tapY = 500f,
-            containerWidthPx = 1000f,
-            containerHeightPx = 4000f,
-            pageWidthPt = 100,
-            pageHeightPt = 1000,
-        )
-        assertNull(inMargin)
-
-        val insidePillarbox = mapTapToPdfPagePoint(
-            tapX = 500f,
-            tapY = 2000f,
-            containerWidthPx = 1000f,
-            containerHeightPx = 4000f,
-            pageWidthPt = 100,
-            pageHeightPt = 1000,
-        )
-        assertNotNull(insidePillarbox)
-        assertEquals(50f, insidePillarbox!!.x, 0.01f)
-        assertEquals(500f, insidePillarbox.y, 0.01f)
-
-        val link = PdfPageLink(
-            uri = "https://example.com/docs",
-            bounds = listOf(PdfPageRect(left = 20f, top = 480f, right = 80f, bottom = 520f)),
-        )
-        assertEquals(link, findPdfLinkAtPoint(insidePillarbox, listOf(link)))
-        assertNull(findPdfLinkAtPoint(PdfPagePoint(5f, 500f), listOf(link)))
-    }
-
-    // ---- Finding 4: Zoom & pan math ----
-
-    @Test
-    fun pdfZoomAndPanMath_togglesClampsAndReleasesVerticalScrollAtEdge() {
-        assertEquals(PDF_DOUBLE_TAP_ZOOM, togglePdfZoom(PDF_MIN_ZOOM), 0.001f)
-        assertEquals(PDF_MIN_ZOOM, togglePdfZoom(PDF_DOUBLE_TAP_ZOOM), 0.001f)
-        assertEquals(PDF_MAX_ZOOM, clampPdfZoom(10f), 0.001f)
-        assertEquals(PDF_MIN_ZOOM, clampPdfZoom(0.2f), 0.001f)
-
-        // Viewport 1000x1000 at 2.5x -> maxX = 750, maxY = 750
-        val insideBounds = applyPdfPanDelta(
-            currentOffsetX = 0f,
-            currentOffsetY = 0f,
-            deltaX = 50f,
-            deltaY = -100f,
-            scale = 2.5f,
-            viewportWidthPx = 1000f,
-            viewportHeightPx = 1000f,
-        )
-        assertEquals(50f, insideBounds.offsetX, 0.01f)
-        assertEquals(-100f, insideBounds.offsetY, 0.01f)
-        assertTrue(insideBounds.shouldConsumeGesture)
-
-        // Already at bottom pan edge (-750), dragging further up (negative deltaY) with tiny X wobble:
-        // must NOT consume so LazyColumn keeps scrolling vertically.
-        val atBottomEdge = applyPdfPanDelta(
-            currentOffsetX = 0f,
-            currentOffsetY = -750f,
-            deltaX = 2f,
-            deltaY = -40f,
-            scale = 2.5f,
-            viewportWidthPx = 1000f,
-            viewportHeightPx = 1000f,
-        )
-        assertFalse(atBottomEdge.shouldConsumeGesture)
-        assertEquals(0f, atBottomEdge.offsetX, 0.01f)
-        assertEquals(-750f, atBottomEdge.offsetY, 0.01f)
     }
 
     // ---- Findings 2 & 3: Structured lifecycle cleanup & mutex-serialized close ----

@@ -1,3 +1,4 @@
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 // GOAT 1 CuaSetupDialog.logic.ts:113-122 and CuaGrantSteps.tsx:27-80 @ 916b5ccc1b2.
 // Notification permission handling: GOAT 1 NotificationSettings.tsx:49-76 @ 916b5ccc1b2.
@@ -95,12 +96,8 @@ export function grantLabel(value: ComputerUsePermissions["accessibility"] | unde
         : "settings.permissions.grant.unknown",
   );
 }
-/**
- * This page runs only in the desktop app, where the renderer's Notification.permission comes from Electron's session
- * permission handler and never from the OS (macOS answers through UNUserNotificationCenter, which Electron 45 does not
- * expose). The row points at the system's settings instead of repeating an answer it cannot read
- * (docs/design/macos-first-run-update.md finding 5; backlog P2 "Notification permission state on macOS").
- */
+/** Electron 45 reports session permissions through Notification.permission and cannot query
+ * macOS UNUserNotificationCenter. Direct the user to OS settings for the actual grant. */
 export function notificationLabel(): string {
   return webT("settings.permissions.notification.system");
 }
@@ -116,19 +113,18 @@ export function watchVisiblePermissions(
     if (doc.visibilityState !== "hidden" && (doc.hasFocus() || pollWhileUnfocused?.() === true)) refresh();
   };
   check();
-  const timer = win.setInterval(check, 1500);
-  win.addEventListener("focus", check);
+  const stop = visibleInterval(check, 1500, { onShow: () => {} });
   doc.addEventListener("visibilitychange", check);
+  win.addEventListener("focus", check);
   const unsubWake = (win as Window & { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop?.onSystemWake?.(check);
   return () => {
-    win.clearInterval(timer);
+    stop();
     win.removeEventListener("focus", check);
     doc.removeEventListener("visibilitychange", check);
     unsubWake?.();
   };
 }
 
-/** The permissions are the rows of one card; its hairlines start at the text. */
 const ROWS_CARD = { ...CARD_SURFACE, padding: "4px 16px" } as const;
 
 const rows: ReadonlyArray<{ pane: Pane; titleKey: WebTranslationKey; descriptionKey?: WebTranslationKey }> = [

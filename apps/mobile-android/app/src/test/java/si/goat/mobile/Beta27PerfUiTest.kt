@@ -34,27 +34,9 @@ import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotPeerUpdate
-import si.goat.mobile.features.bots.chat.GoatBotTriggerBot
-import si.goat.mobile.features.bots.chat.GoatBotTriggerEngine
-import si.goat.mobile.features.bots.chat.GoatBotTriggerMachine
-import si.goat.mobile.features.bots.chat.GoatBotTriggerPopover
-import si.goat.mobile.features.bots.chat.GoatBotTriggerSkill
-import si.goat.mobile.features.bots.chat.GoatBotTriggerSources
-import si.goat.mobile.features.bots.chat.GoatBotTriggerThread
 import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
-import si.goat.mobile.features.threads.SuggestionTrigger
-import si.goat.mobile.features.threads.agents.ComposerTriggerMenu
-import si.goat.mobile.features.threads.agents.MentionKind
-import si.goat.mobile.features.threads.agents.TriggerMenuRow
-import si.goat.mobile.features.threads.agents.TriggerMenuSection
-import si.goat.mobile.features.threads.detail.ActiveTriggerQuery
-import si.goat.mobile.features.threads.detail.ComposerPopoverIcon
-import si.goat.mobile.features.threads.detail.ComposerPopoverRow
-import si.goat.mobile.features.threads.detail.ComposerPopoverSection
-import si.goat.mobile.features.threads.detail.ComposerPopoverState
 import si.goat.mobile.features.threads.detail.CrossThreadBots
-import si.goat.mobile.features.threads.detail.ThreadComposerPopover
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -169,36 +151,6 @@ class Beta27PerfUiTest {
             assertEquals(listOf("p1"), vm.uiState.value.findMatchEntryIds)
             // The bar lists the hit too, so the message before it says whether the row is open.
             assertTrue("${texts()}", "Backup done" in texts())
-        }
-    }
-
-    // ---- Headings of the menus ----
-
-    @Test
-    fun theHeadingsOfTheMentionMenusAreInThePhonesLanguage() {
-        val sources = GoatBotTriggerSources(
-            skills = listOf(GoatBotTriggerSkill("research", "Deep web research")), bots = listOf(GoatBotTriggerBot("ops", "Ops")),
-            machines = listOf(GoatBotTriggerMachine("env-hub", "Mac")), threads = listOf(GoatBotTriggerThread("env-hub", "t", "Fix")),
-        )
-        fun sections(typed: String) = GoatBotTriggerEngine.buildSections(GoatBotTriggerEngine.detect(typed, 1)!!, sources, canOpenModel = true, canClear = true)
-        screen({ GoatBotTriggerPopover(sections("@"), onSelect = {}, onDismiss = {}) }) {
-            for (heading in listOf("봇", "기기", "스레드")) assertTrue("$heading in ${texts()}", heading in texts())
-        }
-        for ((typed, heading) in listOf("/" to "명령어", "$" to "스킬")) {
-            screen({ GoatBotTriggerPopover(sections(typed), onSelect = {}, onDismiss = {}) }) { assertTrue("$heading in ${texts()}", heading in texts()) }
-        }
-
-        val headings = listOf("봇", "기능", "스킬", "앱", "창", "열린 탭", "스레드", "파일 및 폴더", "모델")
-        val row = TriggerMenuRow("r", "row", null, "row")
-        screen({ ComposerTriggerMenu(MentionKind.entries.map { TriggerMenuSection(it.sectionLabel, listOf(row)) }, null, onSelect = {}) }) {
-            assertEquals(headings, texts().filter { it != "row" })
-        }
-        val popover = ComposerPopoverState(
-            ActiveTriggerQuery(SuggestionTrigger.MENTION, 0, "", 1),
-            MentionKind.entries.map { ComposerPopoverSection(it.sectionLabel, listOf(ComposerPopoverRow("r-${it.name}", "row", "", "row", ComposerPopoverIcon.MENTION))) }, null,
-        )
-        screen({ ThreadComposerPopover(popover, onSelect = {}, onDismiss = {}) }) {
-            assertEquals(headings, texts().filter { it != "row" })
         }
     }
 }

@@ -1,4 +1,3 @@
-// The local checkout branch of a thread column and its restore action (split from ThreadMode.tsx).
 import { effectiveThreadCwd } from "../../host/threadCwd.ts";
 import { useEffect, useState } from "react";
 import type { ThreadCard } from "../../host/wire.ts";

@@ -191,10 +191,8 @@ export function armDeviceReplacement(input: ArmReplaceInput): Promise<boolean> {
   }, !input.preferMakeHub);
 }
 
-/**
- * Asks the host whether the computer this one replaced may go. It never moves the Hub. The host looks at the chat channels
- * only while the Hub is here, so where the Hub is gets read afresh first.
- */
+// Recheck the Hub location because the host checks chat channels only on the Hub.
+// This check never moves the Hub.
 export async function checkReplacedComputer(nodeId: string): Promise<void> {
   if (state.busy !== null) return;
   emit({ ...state, busy: "arm", actionError: null });
@@ -214,10 +212,7 @@ export function cancelDeviceReplacement(): Promise<boolean> {
   });
 }
 
-/**
- * Makes sure no replacement runs any more, for a step that must not carry it along (leaving the join, a fleet reset).
- * false: the host may still hold one.
- */
+/** Before leaving a join or resetting the fleet, false means the host may still have a replacement armed. */
 export async function withdrawDeviceReplacement(): Promise<boolean> {
   currentHost();
   if (state.supported === false) return true;

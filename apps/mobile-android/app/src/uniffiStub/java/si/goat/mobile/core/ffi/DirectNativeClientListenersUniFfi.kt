@@ -28,4 +28,6 @@ internal object DirectNativeClientListenersUniFfi {
         reqId: String,
         includeSchemaBinary: Boolean = false,
     ): Boolean = false
+
+    @Suppress("UNUSED_PARAMETER") fun noteNetworkChanged(penTransport: Any) = Unit
 }

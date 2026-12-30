@@ -125,10 +125,11 @@ fn start_params_follow_the_helper_initialize_rules() {
 #[test]
 fn static_answers_match_the_helper_factory() {
     let factory = OpencodeFactory::new();
-    assert_eq!(
-        factory.capabilities(),
-        goat2_engine_sdk::capabilities::opencode()
-    );
+    let capabilities = factory.capabilities();
+    assert_eq!(capabilities, goat2_engine_sdk::capabilities::opencode());
+    // Neither generation streams a running tool's output.
+    assert!(capabilities.tools.emits_tool_started);
+    assert!(!capabilities.streaming.streams_tool_output);
     assert!(factory.send_gate_support());
     assert!(factory.screen_approval_identity());
     assert!(!factory.setup().can_authenticate && !factory.setup().can_install);

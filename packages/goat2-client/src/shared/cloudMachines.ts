@@ -29,13 +29,13 @@ export interface CloudMachineStatusInput {
  * CLOUD_MACHINE_ALIAS_PREFIX in packages/contracts/src/cloudMachines.ts; a parity test in
  * packages/shared (clientContractParity.test.ts) keeps the two equal.
  */
-export const CLOUD_MACHINE_ALIAS_PREFIX = "boat-";
+const CLOUD_MACHINE_ALIAS_PREFIX = "boat-";
 
 /**
  * Whether an SSH alias falls in the reserved Boat namespace, valid or not. OpenSSH matches host
  * names without regard to case, so neither does this.
  */
-export const hasCloudMachineAliasPrefix = (alias: string): boolean =>
+const hasCloudMachineAliasPrefix = (alias: string): boolean =>
   alias.toLowerCase().startsWith(CLOUD_MACHINE_ALIAS_PREFIX);
 
 /**
@@ -65,7 +65,7 @@ export const BOAT_MACHINE_STATUS_LABEL: Record<BoatMachineStatus, string> = {
   unknown: "State unknown",
 };
 
-export function boatMachineStatus(machine: CloudMachineStatusInput): BoatMachineStatus {
+function boatMachineStatus(machine: CloudMachineStatusInput): BoatMachineStatus {
   if (machine.deletePending) return "deleting";
   if (machine.presence === "not_found") return "gone";
   if (machine.presence === "unknown" || machine.state === null) return "unknown";

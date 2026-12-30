@@ -1,13 +1,18 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import vector from "../../vectors/session.json" with { type: "json" };
-import { fromHex } from "./bytes.ts";
-import { generateX25519, type KeyPair, x25519PublicKey } from "./crypto.ts";
+import { asciiEncode, fromHex } from "./bytes.ts";
+import { generateX25519, sha256, type KeyPair, x25519PublicKey } from "./crypto.ts";
 import { Kind } from "./noise.ts";
-import { pairingCode, pairingSas, servicePairPayload } from "./pairing.ts";
 import { openSession, type SessionOptions } from "./race.ts";
 import { fakeFactory, type FakeSocket } from "./testing/fakeRelay.ts";
 import { ManualClock } from "./testing/manualClock.ts";
 import { respond } from "./testing/noiseResponder.ts";
+
+const servicePairPayload = { v: 1, stream: "service-pair", invite: "0Fh_z1uKAGoODu_-", name: "goat" };
+function pairingCode(handshakeHash: Uint8Array) {
+  const sas = sha256(asciiEncode("goat-pair/1 sas"), handshakeHash);
+  return new DataView(sas.buffer, sas.byteOffset).getBigUint64(0) % 1_000_000n;
+}
 
 const NODE = vector.responder.nodeId;
 const A = "wss://relay-a.example";
@@ -79,7 +84,7 @@ describe("handshake race (CONTRACT Several relays; Go daemon/race.go)", () => {
       {
         kind: Kind.Join,
         psk: new Uint8Array(32),
-        payload: servicePairPayload("goat", "0Fh_z1uKAGoODu_-"),
+        payload: servicePairPayload,
       },
       "message 1",
     ],
@@ -117,7 +122,7 @@ describe("handshake race (CONTRACT Several relays; Go daemon/race.go)", () => {
     const t = setup({
       kind: Kind.Join,
       psk,
-      payload: servicePairPayload("goat", "0Fh_z1uKAGoODu_-"),
+      payload: servicePairPayload,
     });
     const a = t.fake.socketFor(A);
     const b = t.fake.socketFor(B);
@@ -141,9 +146,7 @@ describe("handshake race (CONTRACT Several relays; Go daemon/race.go)", () => {
     expect(opened.handshakeHash).toEqual(replyB.handshakeHash);
     expect(a.closedWith).toBe(1000);
     expect(a.binarySent()).toHaveLength(1);
-    expect(pairingCode(pairingSas(opened.handshakeHash))).not.toBe(
-      pairingCode(pairingSas(replyA.handshakeHash)),
-    );
+    expect(pairingCode(opened.handshakeHash)).not.toBe(pairingCode(replyA.handshakeHash));
   });
 
   it("the first verified message 2 wins and alone gets the key confirmation; the other socket closes 1000 unconfirmed", async () => {

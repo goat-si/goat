@@ -52,6 +52,33 @@ enum class ThreadListV2LaunchLift {
     UNSEEN,
 }
 
+/** Fail-closed host reachability for a thread row so offline/unknown hosts never spin "Working". */
+enum class ThreadMachineReachability {
+    ONLINE,
+    CONNECTING_OR_UNKNOWN,
+    OFFLINE,
+}
+
+/**
+ * Resolves [ThreadMachineReachability] fail-closed whenever a host catalog is present:
+ * - Only hosts explicitly in [onlineHostIds] count as [ThreadMachineReachability.ONLINE].
+ * - Empty host catalog on cold start maps to [ThreadMachineReachability.CONNECTING_OR_UNKNOWN] (no spinner/tick).
+ * - Non-empty host catalog without an online match maps to [ThreadMachineReachability.OFFLINE].
+ */
+internal fun resolveThreadMachineReachability(
+    environmentId: String,
+    onlineHostIds: Set<String>,
+    offlineHostIds: Set<String>,
+    hasHostCatalog: Boolean,
+): ThreadMachineReachability {
+    val cleanEnv = environmentId.trim()
+    val hasExplicitHosts = onlineHostIds.isNotEmpty() || offlineHostIds.isNotEmpty()
+    if (!hasHostCatalog && !hasExplicitHosts) return ThreadMachineReachability.ONLINE
+    if (cleanEnv.isNotEmpty() && cleanEnv in onlineHostIds) return ThreadMachineReachability.ONLINE
+    if (cleanEnv.isNotEmpty() && cleanEnv in offlineHostIds) return ThreadMachineReachability.OFFLINE
+    return if (hasExplicitHosts) ThreadMachineReachability.OFFLINE else ThreadMachineReachability.CONNECTING_OR_UNKNOWN
+}
+
 /** Tone bucket matching RN `STATUS_LABEL_BY_STATUS` (`thread-list-v2-row-meta.tsx:23-66`). */
 enum class ThreadStatusTone {
     WARNING,
@@ -229,8 +256,13 @@ sealed interface ThreadListV2Entry {
         val autoReviewActive: Boolean = false,
         /** The message a search listed this row for. The row opens its thread there. */
         val searchMessageId: String? = null,
+        /** Fail-closed host reachability for gating spinners and live elapsed ticks. */
+        val machineReachability: ThreadMachineReachability = ThreadMachineReachability.ONLINE,
         override val key: String = "v2-thread:${thread.environmentId}:${thread.id}",
-    ) : ThreadListV2Entry
+    ) : ThreadListV2Entry {
+        val isMachineOnline: Boolean
+            get() = machineReachability == ThreadMachineReachability.ONLINE
+    }
 
     /** The line under a coordinator. A tap opens the sheet of its threads. */
     data class LaunchGroupRow(

@@ -158,6 +158,10 @@ impl Streams {
                 }
             }
             self.pending.retain(|id| id != item_id);
+            if self.texts.is_empty() {
+                self.texts.shrink_to_fit();
+                self.pending.shrink_to_fit();
+            }
         }
     }
 
@@ -683,12 +687,20 @@ pub(super) fn wire_kind(
 
 // Offsets on the wire count UTF-16 code units; an already snapshotted chunk is suppressed.
 pub(super) fn text_matches_at(buffer: &str, offset: u64, text: &str) -> bool {
-    let units: Vec<u16> = buffer.encode_utf16().collect();
-    let chunk: Vec<u16> = text.encode_utf16().collect();
     let Ok(start) = usize::try_from(offset) else {
         return false;
     };
-    units
-        .get(start..)
-        .is_some_and(|tail| tail.starts_with(&chunk))
+    let mut buf_units = buffer.encode_utf16();
+    // Advance exactly `start` UTF-16 code units without allocating.
+    for _ in 0..start {
+        if buf_units.next().is_none() {
+            return false;
+        }
+    }
+    for unit in text.encode_utf16() {
+        if buf_units.next() != Some(unit) {
+            return false;
+        }
+    }
+    true
 }

@@ -1,8 +1,4 @@
-//! Dynamic Codex default selection and legacy supersession.
-//!
-//! Avoids downgrading newer flagship models (e.g. `gpt-6.3-astra`, `gpt-6.4-astra`) to older
-//! hardcoded slugs while preserving preferred tier ordering (`astra` > `sol` > `terra`) and
-//! automatically marking superseded GPT versions as legacy.
+//! Select a default Codex model and mark superseded versions as legacy.
 
 use std::collections::{HashMap, HashSet};
 
@@ -79,13 +75,8 @@ fn parse_gpt_slug(slug: &str) -> Option<ParsedGptSlug> {
     Some(ParsedGptSlug { major, minor, tier })
 }
 
-/// Choose the default Codex model without downgrading newer flagships:
-/// 1. Rank preferred tiers (`astra` > `sol` > `terra`) within the highest GPT major version
-///    present among non-custom, non-hidden models (picking highest minor within the winning tier).
-/// 2. If Codex's own live `isDefault: true` GPT model has a strictly higher major version than
-///    that candidate (e.g. a future `gpt-7-nova` or `gpt-7-sol` flagship), keep Codex's live
-///    default regardless of tier.
-/// 3. If no preferred tier is present, keep Codex's own `isDefault: true`.
+/// Within the newest eligible GPT major, prefer astra, sol, then terra and the highest minor in that
+/// tier. Keep Codex's own default if it has a newer major or no preferred tier is available.
 pub(super) fn preferred_default(
     mut models: Vec<ServerProviderModel>,
     hidden_slugs: &HashSet<String>,

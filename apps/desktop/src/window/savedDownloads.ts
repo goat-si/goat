@@ -1,4 +1,3 @@
-// Tells the window that saved a file where the person put it, so it can offer the folder.
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 
 interface SavedItem {

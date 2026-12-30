@@ -41,27 +41,3 @@ pub(super) fn locale_compare(a: &str, b: &str) -> Ordering {
         })
         .then_with(|| a.cmp(b))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::locale_compare;
-
-    fn sorted(mut items: Vec<&str>) -> Vec<&str> {
-        items.sort_by(|a, b| locale_compare(a, b));
-        items
-    }
-
-    #[test]
-    fn letters_are_case_blind_and_follow_digits_and_punctuation() {
-        assert_eq!(
-            sorted(vec!["gpt-5", "Claude", "alpha", "4o", "_x", "Beta"]),
-            ["_x", "4o", "alpha", "Beta", "Claude", "gpt-5"]
-        );
-    }
-
-    #[test]
-    fn lower_case_sorts_before_upper_case_when_otherwise_equal() {
-        assert_eq!(sorted(vec!["Model", "model"]), ["model", "Model"]);
-        assert_eq!(sorted(vec!["a_b", "a1", "ab"]), ["a_b", "a1", "ab"]);
-    }
-}

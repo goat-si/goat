@@ -55,7 +55,19 @@ class Beta34HedgedReconnectTest {
         }
     }
 
-    // ---- The older socket stays until the second one is open ----
+    /** The open socket does not answer over the new network. One that does needs no second socket, and the supervisor withdraws that dial. */
+    private fun TestScope.changeNetworkInSilence(p: Beta34Phone) {
+        p.bridge.answersLinkQuestions = false
+        p.client.onNetworkAvailable()
+        runCurrent()
+    }
+
+    /** The computer was only slow: what it was asked gets its answer now. */
+    private fun answerLate(p: Beta34Phone) {
+        p.bridge.answersLinkQuestions = true
+        p.bridge.sentRawTextFrames.map { JSONObject(it.second) }.filter { it.optString("type") == "subscribe_host_status" }
+            .forEach { p.frame("""{"type":"host_status","subId":"${it.getString("subId")}"}""") }
+    }
 
     @Test
     fun aNewNetworkDialsASecondSocketAndKeepsTheOpenOne() = phone { p ->
@@ -63,8 +75,7 @@ class Beta34HedgedReconnectTest {
         val key = HostScopedThreadId.format(Beta34Phone.HUB, "thr-hedge")
         p.client.observeThread(key)
         p.answerThread("thr-hedge")
-        p.client.onNetworkAvailable()
-        runCurrent()
+        changeNetworkInSilence(p)
         assertEquals("At once", 2, p.dials())
         assertFalse(p.isClosed(older))
         assertEquals(older, p.attached())
@@ -73,6 +84,7 @@ class Beta34HedgedReconnectTest {
         assertFalse("What the older socket still brings counts", p.client.workspace.value.isOffline)
 
         val second = p.connect()
+        p.bridge.answersLinkQuestions = true
         assertEquals(second, p.attached())
         assertTrue(p.isClosed(older))
         assertTrue("Subscribed again over the second one", p.bridge.sentSubscriptions.any { it.scopeId == "thread:$key" && it.socketId == second })
@@ -142,10 +154,10 @@ class Beta34HedgedReconnectTest {
         p.client.observeThread(key)
         fun reads() = p.bridge.sentRpcs.count { it.method == "read_page" }
         val before = reads()
-        p.client.onNetworkAvailable()
-        runCurrent()
+        changeNetworkInSilence(p)
         assertEquals("The older socket can still bring it", before, reads())
         p.connect()
+        p.bridge.answersLinkQuestions = true
         advanceTimeBy(1_500)
         assertTrue(reads() > before)
         p.answerThread("thr-page")
@@ -172,8 +184,6 @@ class Beta34HedgedReconnectTest {
         assertEquals(second, p.attached())
         assertTrue(p.client.workspace.value.connectionState is CoreConnectionState.Connected)
     }
-
-    // ---- Coming back ----
 
     @Test
     fun comingBackDialsASecondSocketAfterASecondWithoutAnAnswer() = phone { p ->
@@ -216,15 +226,13 @@ class Beta34HedgedReconnectTest {
         assertEquals(frames, p.bridge.sentRawTextFrames.size)
     }
 
-    // ---- What must not be dialled ----
-
     @Test
     fun theRelaysLimitStopsEveryDialForAMinute() = phone { p ->
         val older = p.connect()
-        p.client.onNetworkAvailable()
-        runCurrent()
+        changeNetworkInSilence(p)
         assertEquals(2, p.dials())
         p.refuseDial(code = 4430)
+        answerLate(p)
         p.client.onNetworkAvailable()
         advanceTimeBy(10_000)
         p.leaveFor(5_000)
@@ -242,10 +250,10 @@ class Beta34HedgedReconnectTest {
     @Test
     fun aPhoneThatWasRemovedIsNotDialledAgain() = phone { p ->
         val older = p.connect()
-        p.client.onNetworkAvailable()
-        runCurrent()
+        changeNetworkInSilence(p)
         assertEquals(2, p.dials())
         p.refuseDial(code = 4401, refusal = "unlisted")
+        p.bridge.answersLinkQuestions = true
         assertTrue(p.isClosed(older))
         assertTrue(p.client.runtime.pairingFlow.value is PairingState.AuthExpired)
         p.client.onNetworkAvailable()
@@ -275,17 +283,15 @@ class Beta34HedgedReconnectTest {
         val command = async { p.client.runtime.performCanonicalRpc(Beta34Phone.HUB, "set_secret", JSONObject().put("name", "TOKEN"), "secret-1") }
         runCurrent()
         val sent = p.bridge.sentRpcs.count { it.clientRequestId == "secret-1" }
-        p.client.onNetworkAvailable()
-        runCurrent()
+        changeNetworkInSilence(p)
         assertFalse("The older socket can still bring the answer", command.isCompleted && sent > 0)
         assertEquals(2, p.dials())
         p.connect()
+        p.bridge.answersLinkQuestions = true
         assertTrue(command.isCompleted)
         advanceTimeBy(30_000)
         assertEquals(sent, p.bridge.sentRpcs.count { it.clientRequestId == "secret-1" })
     }
-
-    // ---- What ends a question ----
 
     /** Frames from before the connection died can still arrive. They say nothing about the way to the computer. */
     @Test
@@ -318,10 +324,10 @@ class Beta34HedgedReconnectTest {
     @Test
     fun theKeysOfTheOpenSocketStayUntilTheSecondIsOpen() = phone { p ->
         val older = p.connect()
-        p.client.onNetworkAvailable()
-        runCurrent()
+        changeNetworkInSilence(p)
         assertEquals(older, p.client.runtime.keysOfOpenSocket(Beta34Phone.HUB)?.socketId)
         val second = p.connect()
+        p.bridge.answersLinkQuestions = true
         assertEquals(second, p.client.runtime.keysOfOpenSocket(Beta34Phone.HUB)?.socketId)
         assertTrue(second != older)
     }

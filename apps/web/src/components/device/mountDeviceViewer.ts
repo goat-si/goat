@@ -31,11 +31,6 @@ export interface DeviceViewerReady {
   readonly dispose?: () => void;
 }
 
-/**
- * Mounts a lazily loaded 3D device viewer on a canvas and returns its teardown, for use from
- * the canvas ref callback. Owns host resizing, input cancellation, trackpad gestures, and
- * disposal shared by every viewport.
- */
 export function mountDeviceViewer<V extends MountableViewer>(
   canvas: HTMLCanvasElement,
   host: HTMLElement,

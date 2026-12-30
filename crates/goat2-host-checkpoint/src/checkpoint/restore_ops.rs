@@ -38,8 +38,7 @@ impl CheckpointService {
             )
     }
 
-    /// Detect external or shared-folder working tree edits relative to the thread's latest
-    /// checkpoint or restored commit, using a private temporary git index under `lock_for(cwd)`.
+    /// Check for external edits against the restored or latest baseline under the folder lock.
     pub async fn restore_safety(
         &self,
         thread: &ThreadId,
@@ -72,7 +71,6 @@ impl CheckpointService {
                 "Checkpoint capture is still in progress.".into(),
             ));
         }
-        // The list that asks bounds this with the baseline budget.
         let _folder = loop {
             match self.lock_for_viewer(thread, cwd).await {
                 Ok(folder) => break folder,
@@ -137,10 +135,7 @@ impl CheckpointService {
             .await
     }
 
-    /// Same as [`Self::restore_checkpoint`], re-checking `check_idle` after acquiring
-    /// `(thread_lock, lock_for(cwd))` so concurrent runs or subagents cannot race the restore.
-    /// `expected_dir` is the thread's resolved workspace root; `cwd` must equal it or be a
-    /// canonical subfolder within it.
+    /// Restore within canonical `expected_dir` after rechecking idleness under both locks.
     pub async fn restore_checkpoint_checked(
         &self,
         thread: &ThreadId,
@@ -179,9 +174,7 @@ impl CheckpointService {
         self.undo_restore_checked(thread, cwd, cwd, || Ok(())).await
     }
 
-    /// Same as [`Self::undo_restore`], re-checking `check_idle` after acquiring locks.
-    /// `expected_dir` is the thread's resolved workspace root; `cwd` must equal it or be a
-    /// canonical subfolder within it.
+    /// Swap in the undo snapshot within canonical `expected_dir` after checking idleness under lock.
     pub async fn undo_restore_checked(
         &self,
         thread: &ThreadId,
@@ -222,22 +215,16 @@ impl CheckpointService {
     ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
         let cwd = PathBuf::from(cwd);
         let expected_root = PathBuf::from(expected_dir);
-        // Fail closed before acquiring locks or writing refs if `cwd` is outside `expected_root`
-        // or the thread's workspace directory is missing. `restore_worktree_to_commit` enforces
-        // the exact same check again right before `git restore` and `git clean -fd`.
+        // Validate containment before locking or updating refs and again before restore and cleanup.
         restore::validate_restore_directory_bounded(&cwd, &expected_root).await?;
         // Wait for any pending end-of-turn seal before taking locks (lock order: thread, folder).
         self.wait_for_pending_seal(thread).await;
         let thread_lock = self.thread_lock(thread);
         let _thread_guard = thread_lock.lock().await;
 
-        // Publish the folder-level restoring mark BEFORE `check_idle()` so mutual exclusion with
-        // actor run starts (`RunStarted` -> `wait_while_restoring`) has zero race window (R2 P1-1).
-        // Run starts already under way in an overlapping folder were marked under the same lock:
-        // the restore waits for them (GOAT 1 #3703, v1 `checkpointRestoreReservation.ts:34-41`)
-        // before it takes this folder's lock, which such a start may be holding.
+        // Mark before checking idleness to block new starts. Wait for earlier overlapping
+        // starts before taking the folder lock they may hold.
         let (done_tx, done_rx) = tokio::sync::watch::channel(false);
-        // A folder that stopped answering since the check above refuses (fail closed).
         let restore_key = folder_key(&cwd).await.ok_or_else(|| {
             RestoreCheckpointError::Unsupported(
                 "Cannot restore files because this thread's workspace folder is not responding. Rewinding the conversation still works; only files are not restored."
@@ -266,14 +253,13 @@ impl CheckpointService {
         let lock = self.lock_for(&cwd).await;
         let _guard = lock.lock().await;
 
-        // GOAT 1 #3703: the folder claim keeps runs inside this folder, removals and other
-        // restores out for the whole rewrite, and refuses while one of them is there.
+        // Hold the claim throughout the rewrite to exclude nested runs, removals and restores.
         let _folder_claim = match self.folder_claim.get() {
             Some(claim) => Some(claim(&cwd).map_err(RestoreCheckpointError::Busy)?),
             None => None,
         };
 
-        // Re-check busy state under both locks to close TOCTOU races (R1 P1-2).
+        // Recheck idleness under both locks.
         check_idle()?;
 
         #[cfg(any(test, feature = "test-support"))]
@@ -289,9 +275,7 @@ impl CheckpointService {
             }
         }
 
-        // A thread the store deleted (its folder renamed to trash) restores nothing: the work
-        // tree is left as it is. A delete after this point still never brings the folder back
-        // (the revert markers below are written without creating it).
+        // Never restore a deleted thread or recreate its directory for markers after deletion.
         if !self.thread_dir(thread).is_dir() {
             return Err(RestoreCheckpointError::ThreadGone);
         }
@@ -305,7 +289,6 @@ impl CheckpointService {
             return Err(missing());
         };
 
-        // Capture the current working tree into an unpublished safety commit, then update `undo`.
         let undo_ref_name = undo_ref(thread.as_str());
         let safety = capture::capture(CaptureInput {
             cwd: &cwd,
@@ -331,8 +314,7 @@ impl CheckpointService {
         if let Err(err) =
             restore::restore_worktree_to_commit(&cwd, &expected_root, &target_commit).await
         {
-            // Best-effort automatic recovery back to the safety snapshot so a halfway error does
-            // not leave a broken tree.
+            // Attempt to recover the safety snapshot after a partial restore.
             if let Err(recovery_err) =
                 restore::restore_worktree_to_commit(&cwd, &expected_root, &safety.commit).await
             {
@@ -356,7 +338,6 @@ impl CheckpointService {
                 "checkpoint restored baseline ref write failed"
             );
         }
-        // A revert replaces what a checkpoint_restore record would bring back: the record goes.
         restore::delete_undo_ref(&cwd, &redo_ref(thread.as_str())).await;
         self.last_restored
             .lock()
@@ -373,7 +354,7 @@ impl CheckpointService {
         self.restore_seq
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
-        // backlog P1.md:318: the markers change in the same restore, after the files did.
+        // Update markers only after restoring the files.
         let last_turn = match change {
             reverts::Change::Revert { .. } => self
                 .index(thread, &cwd)

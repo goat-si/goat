@@ -4,7 +4,6 @@ export { UNKNOWN_FLEET_CONNECTION, type FleetConnection, type FleetConnectionSta
 
 export type FleetConnectionTone = "success" | "warning" | "destructive" | "muted";
 
-/** A shape that tells states apart without color. */
 export type FleetConnectionShape = "dot" | "arc" | "half" | "ring" | "square" | "alert";
 
 export interface FleetConnectionVisual {
@@ -79,7 +78,6 @@ export function fleetConnectionVisual(state: FleetConnectionState): FleetConnect
   return VISUALS[state] ?? VISUALS.unknown;
 }
 
-/** One legend entry per shape, in the order healthy, in flight, away, blocked. */
 const LEGEND: ReadonlyArray<{ readonly state: FleetConnectionState; readonly label: string }> = [
   { state: "connected", label: "Connected" },
   { state: "reconnecting", label: "Reconnecting" },
@@ -91,7 +89,6 @@ const LEGEND: ReadonlyArray<{ readonly state: FleetConnectionState; readonly lab
   { state: "attention", label: "Needs attention" },
 ];
 
-/** The legend entries for the shapes the graph shows right now. */
 export function fleetConnectionLegend(
   connections: Iterable<FleetConnection>,
 ): ReadonlyArray<{ readonly state: FleetConnectionState; readonly label: string }> {

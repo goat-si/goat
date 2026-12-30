@@ -52,8 +52,14 @@ impl PenLinks {
             } else if m.version_mismatch {
                 MachineState::UpdateNeeded
             } else if has_link {
-                // Wanted/subscribed link currently disconnected.
-                MachineState::Offline
+                // Wanted/subscribed link: stay Online during initial attach while Pen sees the
+                // machine online and no dial failure/disconnect occurred; once unreachable or
+                // Pen-offline, report Offline (avoids Online -> Offline flash on attach).
+                if m.info.online && !m.host_unreachable {
+                    MachineState::Online
+                } else {
+                    MachineState::Offline
+                }
             } else if m.host_unreachable {
                 // Unlinked peer whose GOAT host failed to answer (dropped link or failed dial/status):
                 // report `goat_off` when Pen still sees the machine online, never `online` with stale counters.
@@ -319,5 +325,83 @@ impl PenLinks {
             });
         }
         hints
+    }
+}
+
+#[cfg(test)]
+mod p1_fleet_flash_tests {
+    use super::*;
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const T: &str = "2026-12-29T00:00:00Z";
+
+    struct PendingTransport;
+    impl PeerTransport for PendingTransport {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn attaching_link_to_online_peer_does_not_flash_offline_until_dial_fails() {
+        let bindings = Arc::new(Bindings::in_memory());
+        bindings.check_and_bind("device-a", A, T).unwrap();
+        let pen = PenLinks::with_transport(
+            Arc::new(PendingTransport),
+            "self".into(),
+            RemoteLinks::new(),
+            bindings,
+            Arc::new(IdentityAlerts::default()),
+            None,
+        );
+        pen.sync(&[SnapshotMember {
+            node_id: A.into(),
+            noise_pub: "x".into(),
+            name: "Peer A".into(),
+            online: true,
+        }]);
+        assert_eq!(pen.fleet_machines()[0].status.state, MachineState::Online);
+
+        // Attaching a card link (Focus/Visible) while Pen sees the peer online and no dial
+        // failure occurred must NOT flash Online -> Offline.
+        pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+            .unwrap();
+        assert!(pen.links.has_link("device-a"));
+        assert_eq!(
+            pen.fleet_machines()[0].status.state,
+            MachineState::Online,
+            "attaching a link to an online peer must not flash Offline"
+        );
+
+        // Once an actual dial failure occurs, state transitions to Offline.
+        let link_gen = pen.members.lock().unwrap().get(A).unwrap().link_gen;
+        pen.on_card_unreachable(A, "device-a", link_gen);
+        assert_eq!(pen.fleet_machines()[0].status.state, MachineState::Offline);
+
+        // Once connected, a planned refill keeps connected=true until replacement dial fails.
+        let conn_gen = pen
+            .on_link_connected(
+                A,
+                "device-a",
+                link_gen,
+                PeerHello {
+                    hello: goat2_contracts::MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec!["cards".into()],
+                        host_version: "1".into(),
+                    },
+                    machine: MachineRef {
+                        node_id: "device-a".into(),
+                        name: "Peer A".into(),
+                    },
+                },
+            )
+            .expect("connects");
+        assert!(conn_gen > 0);
+        assert_eq!(pen.fleet_machines()[0].status.state, MachineState::Online);
+        pen.on_replacing_open_failed(A, "device-a", link_gen);
+        assert_eq!(pen.fleet_machines()[0].status.state, MachineState::Offline);
+        pen.stop();
     }
 }

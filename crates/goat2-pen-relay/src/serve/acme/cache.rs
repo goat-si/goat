@@ -1,15 +1,7 @@
-//! autocert's DirCache on disk (golang.org/x/crypto v0.58.0 acme/autocert/cache.go), so a Go relay's cache directory
-//! keeps working when the Rust relay takes over and back:
-//!
-//! - the certificate file is named by the host (certKey.String(), autocert.go:216-224; the "+rsa" variant is never
-//!   written, see the module doc) and holds one PEM private key, then the chain as CERTIFICATE blocks
-//!   (cachePut, autocert.go:517-549). Go writes the key as SEC1 "EC PRIVATE KEY" (encodeECDSAKey,
-//!   autocert.go:552-558); it reads PKCS#1, PKCS#8 and SEC1 (parsePrivateKey, autocert.go:1073-1093). Here SEC1 is
-//!   written and SEC1 and PKCS#8 P-256 keys are read.
-//! - the ACME account key is "acme_account+key", read before the legacy "acme_account.key" (accountKey,
-//!   autocert.go:933-974), a P-256 key written as SEC1.
-//! - files are written atomically: a 0600 temporary file in the directory, renamed over the name
-//!   (DirCache.Put and writeTempFile, cache.go:66-93,118-136); the directory is created 0700 (cache.go:67).
+//! Share Go's DirCache format (x/crypto v0.58.0). Host files hold a P-256 key then PEM chain
+//! (`autocert.go:216-224`, `autocert.go:517-549`). Write SEC1, read SEC1 or PKCS#8 (`autocert.go:552-558`,
+//! `autocert.go:1073-1093`). Prefer `acme_account+key` to legacy `acme_account.key` (`autocert.go:933-974`).
+//! Atomically replace 0600 files in a 0700 directory (`cache.go:66-93,118-136`, `cache.go:67`).
 
 use std::fs;
 use std::io::{self, Write as _};
@@ -142,9 +134,7 @@ pub(crate) struct ValidCert {
     pub key_pkcs8: Zeroizing<Vec<u8>>,
 }
 
-/// Parses a certificate file the way cacheGet does (autocert.go:470-515): the first PEM block must be a private
-/// key, every block after it a certificate, and nothing may follow the last block. The error says why the file is
-/// a cache miss, without its content.
+/// Require a PEM key followed only by certificates. Cache miss errors omit contents (`autocert.go:470-515`).
 pub(crate) fn parse_cert_file(data: &[u8]) -> Result<CertFile, String> {
     use rustls::pki_types::pem::SectionKind;
     if !ends_after_last_block(data) {
@@ -195,9 +185,8 @@ fn ends_after_last_block(data: &[u8]) -> bool {
     }
 }
 
-/// validCert (autocert.go:1099-1157): the leaf is valid at now, names host, and its public key is key's. The
-/// January 2022 Let's Encrypt revocation check (isRevokedLetsEncrypt) is not ported: every certificate it matched
-/// expired by May 2022, so the expiry check refuses it anyway.
+/// Check leaf validity, hostname and key (`autocert.go:1099-1157`). Expiry already excludes every certificate
+/// affected by Let's Encrypt's January 2022 revocation.
 pub(crate) fn valid_cert(
     host: &str,
     chain: Vec<CertificateDer<'static>>,

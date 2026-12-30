@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   EnvironmentId,
@@ -15,16 +15,15 @@ import {
 import * as DateTime from "effect/DateTime";
 import type { HostClient } from "../../host/client.ts";
 import type { HostSnapshot } from "@goat2/client";
-import { extractComputerUseHistory } from "./ComputerUseHistorySection.tsx";
 import { item as fakeItem, line as fakeLine } from "../../host/fakeHost.ts";
 import { HostProvider } from "../../host/HostProvider.tsx";
 import type { CommandBody, CommandResult, LogLine } from "../../host/wire.ts";
 import type { TimelineRow } from "./timelineRowContext";
 import { TimelineThreadContext } from "../../timeline/threadContext.ts";
-import { ComputerUseHistorySection } from "./ComputerUseHistorySection.tsx";
+import { ComputerUseHistorySection, extractComputerUseHistory } from "./ComputerUseHistorySection.tsx";
 import { ComputerUseRunCard } from "./ComputerUseRunCard.tsx";
-import { HandoffCard } from "./HandoffCard.tsx";
-import { SecretRequestCard, type SecretRequestTurnItem } from "./SecretRequestCard.tsx";
+import { HandoffCard, type HandoffCardProps } from "./HandoffCard.tsx";
+import { SecretRequestCard, type SecretRequestCardProps, type SecretRequestTurnItem } from "./SecretRequestCard.tsx";
 import { createTurnMemoryViewScheduler, TurnMemoryViewContext, UserMessageTurnMemory } from "./TurnMemoryDetails.tsx";
 import { recallActivity } from "./recallActivity.ts";
 import { setWebLocaleForTest, type WebLocale } from "../../i18n/index.ts";
@@ -43,7 +42,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mount(node: React.ReactElement, client: HostClient | null = null): { container: HTMLDivElement; root: Root; unmount: () => void } {
+function mount(node: React.ReactElement, client: HostClient | null = null) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -64,25 +63,21 @@ function mount(node: React.ReactElement, client: HostClient | null = null): { co
     container.remove();
   };
   cleanups.push(unmount);
-  return { container, root, unmount };
+  return { container, unmount };
 }
 
 function makeMockClient(opts: {
   capability?: boolean | null;
-  threadLines?: Record<string, ReadonlyArray<LogLine>>;
-  connection?: "open" | "closed";
+  lines?: readonly LogLine[];
 } = {}) {
   const command = vi.fn<(body: CommandBody, clientRequestId?: string) => Promise<CommandResult>>();
   const mcpAppRequest = vi.fn<
     (input: Omit<Extract<CommandBody, { type: "mcp_app_request" }>, "type">) => Promise<CommandResult>
   >();
   const capability = opts.capability ?? null;
-  const threads: Record<string, { lines: ReadonlyArray<LogLine> }> = {};
-  for (const [id, lines] of Object.entries(opts.threadLines ?? {})) {
-    threads[id] = { lines };
-  }
+  const threads = opts.lines ? { [THREAD_ID]: { lines: opts.lines } } : {};
   const snapshot = {
-    connection: opts.connection ?? "open",
+    connection: "open",
     fromCache: false,
     outbox: [],
     demo: null,
@@ -102,6 +97,14 @@ function makeMockClient(opts: {
   } as unknown as HostClient;
 
   return { client, command, mcpAppRequest };
+}
+
+function clickAction(button: HTMLElement | null | undefined) {
+  return act(async () => button?.click());
+}
+
+function toggleDisclosure(trigger: HTMLElement | null) {
+  act(() => trigger?.click());
 }
 
 function setNativeInputValue(input: HTMLInputElement, value: string) {
@@ -135,6 +138,14 @@ function makeHandoff(overrides: Partial<Handoff> = {}): Handoff {
   };
 }
 
+function mountHandoff(
+  handoff: Partial<Handoff>,
+  props: Pick<HandoffCardProps, "inherited" | "onResolve" | "offline">,
+  client?: HostClient,
+) {
+  return mount(<HandoffCard environmentId={ENV_ID} handoff={makeHandoff(handoff)} {...props} />, client);
+}
+
 function makeSecretItem(overrides: Partial<SecretRequestTurnItem> = {}): SecretRequestTurnItem {
   return {
     id: TurnItemId.make("sec-1"),
@@ -149,6 +160,17 @@ function makeSecretItem(overrides: Partial<SecretRequestTurnItem> = {}): SecretR
     secretStatus: "pending",
     ...overrides,
   } as unknown as SecretRequestTurnItem;
+}
+
+function mountSecret(
+  options: Pick<SecretRequestCardProps, "onSubmit"> & { client?: HostClient; item?: SecretRequestTurnItem },
+) {
+  const { client, item = makeSecretItem(), ...props } = options;
+  return mount(<SecretRequestCard environmentId={ENV_ID} item={item} visibility="local" {...props} />, client);
+}
+
+function mountHistory(client?: HostClient) {
+  return mount(<ComputerUseHistorySection environmentId={ENV_ID} threadId={THREAD_ID} hideWithoutPermission />, client);
 }
 
 function makeProjectedToolItem(overrides: Record<string, unknown> = {}): OrchestrationV2ProjectedTurnItem {
@@ -201,6 +223,30 @@ function makeUserRow(extra: Record<string, unknown> = {}): Extract<TimelineRow, 
   } as unknown as Extract<TimelineRow, { kind: "message" }>;
 }
 
+function memoryToolLine(seq: number, id: string, toolName: string, input: Record<string, unknown>): LogLine {
+  const at = new Date(Date.parse("2026-12-01T10:00:00.000Z") + seq * 1000).toISOString();
+  const runId = "run-mem-1";
+  return fakeLine(seq, at, {
+    type: "item.completed",
+    runId,
+    engineLocator: null,
+    item: fakeItem(THREAD_ID, runId, id, at, { type: "dynamic_tool", toolName, input, output: null }),
+  });
+}
+
+function mountThreadMemory(row: ReturnType<typeof makeUserRow>, client?: HostClient) {
+  return mount(
+    <TimelineThreadContext.Provider value={THREAD_ID}>
+      <UserMessageTurnMemory row={row} />
+    </TimelineThreadContext.Provider>,
+    client,
+  );
+}
+
+function memoryTrigger(container: HTMLElement) {
+  return container.querySelector<HTMLElement>('[data-turn-memory] [role=button]');
+}
+
 function mountVisibleMemory(client: HostClient, row: Extract<TimelineRow, { kind: "message" }>) {
   const scheduler = createTurnMemoryViewScheduler(client);
   act(() => scheduler.beginView(THREAD_ID));
@@ -219,14 +265,7 @@ function mountVisibleMemory(client: HostClient, row: Extract<TimelineRow, { kind
 describe("HandoffCard", () => {
   it("renders title, reason, pending badge, inherited note, apps, and resolves via callback", async () => {
     const onResolve = vi.fn().mockResolvedValue(undefined);
-    const { container } = mount(
-      <HandoffCard
-        environmentId={ENV_ID}
-        handoff={makeHandoff({ apps: ["Safari", "Terminal"] })}
-        inherited={true}
-        onResolve={onResolve}
-      />,
-    );
+    const { container } = mountHandoff({ apps: ["Safari", "Terminal"] }, { inherited: true, onResolve });
 
     expect(container.textContent).toContain("Approve production deploy");
     expect(container.textContent).toContain("Confirm the release notes before continuing.");
@@ -243,9 +282,7 @@ describe("HandoffCard", () => {
       expect(btn.type).toBe("button");
     }
 
-    await act(async () => {
-      buttons[0]?.click();
-    });
+    await clickAction(buttons[0]);
 
     expect(onResolve).toHaveBeenCalledWith("accept");
     expect(container.textContent).toContain("Completed");
@@ -268,17 +305,12 @@ describe("HandoffCard", () => {
         ok: true,
       });
 
-    const { container } = mount(
-      <HandoffCard environmentId={ENV_ID} handoff={makeHandoff()} inherited={false} />,
-      client,
-    );
+    const { container } = mountHandoff({}, { inherited: false }, client);
 
     const dismissBtn = [...container.querySelectorAll("button")].find(
       (b) => b.textContent?.trim() === "Dismiss",
     );
-    await act(async () => {
-      dismissBtn?.click();
-    });
+    await clickAction(dismissBtn);
 
     expect(command).toHaveBeenCalledWith({
       type: "resolve_request",
@@ -288,23 +320,13 @@ describe("HandoffCard", () => {
     });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Host busy, try again.");
 
-    await act(async () => {
-      dismissBtn?.click();
-    });
+    await clickAction(dismissBtn);
     expect(container.textContent).toContain("Dismissed");
     expect(container.textContent).toContain("Handoff dismissed.");
   });
 
   it("shows offline banner with disabled controls and renders expired state without actions", () => {
-    const { container } = mount(
-      <HandoffCard
-        environmentId={ENV_ID}
-        handoff={makeHandoff()}
-        inherited={false}
-        offline={true}
-        onResolve={vi.fn()}
-      />,
-    );
+    const { container } = mountHandoff({}, { inherited: false, offline: true, onResolve: vi.fn() });
 
     expect(container.querySelector("[data-handoff-offline]")?.textContent).toContain("Host is offline");
     const buttons = [...container.querySelectorAll("button")];
@@ -313,14 +335,7 @@ describe("HandoffCard", () => {
       expect(btn.disabled).toBe(true);
     }
 
-    const expiredView = mount(
-      <HandoffCard
-        environmentId={ENV_ID}
-        handoff={makeHandoff({ state: "expired" })}
-        inherited={false}
-        onResolve={vi.fn()}
-      />,
-    );
+    const expiredView = mountHandoff({ state: "expired" }, { inherited: false, onResolve: vi.fn() });
     expect(expiredView.container.textContent).toContain("Expired");
     expect(expiredView.container.querySelectorAll("button")).toHaveLength(0);
   });
@@ -330,14 +345,7 @@ describe("SecretRequestCard", () => {
   it("masks secret input, toggles visibility, submits securely, and transitions to saved summary", async () => {
     vi.useFakeTimers();
     const onSubmit = vi.fn().mockResolvedValue(undefined);
-    const { container } = mount(
-      <SecretRequestCard
-        environmentId={ENV_ID}
-        item={makeSecretItem()}
-        visibility="local"
-        onSubmit={onSubmit}
-      />,
-    );
+    const { container } = mountSecret({ onSubmit });
 
     expect(container.textContent).toContain("API key");
     expect(container.textContent).toContain("Needed to authenticate with the staging service.");
@@ -389,10 +397,7 @@ describe("SecretRequestCard", () => {
     const { client, command } = makeMockClient();
     command.mockResolvedValueOnce({ type: "command_result", reqId: "r-dec", ok: true });
 
-    const { container, unmount } = mount(
-      <SecretRequestCard environmentId={ENV_ID} item={makeSecretItem()} visibility="local" />,
-      client,
-    );
+    const { container, unmount } = mountSecret({ client });
 
     const input = container.querySelector("input") as HTMLInputElement;
     act(() => {
@@ -401,16 +406,11 @@ describe("SecretRequestCard", () => {
     unmount();
     expect(input.value).toBe("");
 
-    const declineView = mount(
-      <SecretRequestCard environmentId={ENV_ID} item={makeSecretItem()} visibility="local" />,
-      client,
-    );
+    const declineView = mountSecret({ client });
     const declineBtn = [...declineView.container.querySelectorAll("button")].find(
       (b) => b.textContent?.trim() === "Decline",
     );
-    await act(async () => {
-      declineBtn?.click();
-    });
+    await clickAction(declineBtn);
     expect(command).toHaveBeenCalledWith({
       type: "answer_secret_request",
       threadId: THREAD_ID,
@@ -420,13 +420,7 @@ describe("SecretRequestCard", () => {
     expect(declineView.container.textContent).toContain("Skipped");
     expect(declineView.container.querySelector("input")).toBeNull();
 
-    const resolvedView = mount(
-      <SecretRequestCard
-        environmentId={ENV_ID}
-        item={makeSecretItem({ secretStatus: "saved" })}
-        visibility="local"
-      />,
-    );
+    const resolvedView = mountSecret({ item: makeSecretItem({ secretStatus: "saved" }) });
     expect(resolvedView.container.textContent).toContain("Delivered to this device for this request.");
     expect(resolvedView.container.querySelector("input")).toBeNull();
   });
@@ -457,9 +451,7 @@ describe("ComputerUseRunCard", () => {
     const toggle = container.querySelector<HTMLButtonElement>("[data-computer-use-steps-toggle]");
     expect(toggle?.getAttribute("aria-expanded")).toBe("false");
 
-    act(() => {
-      toggle?.click();
-    });
+    toggleDisclosure(toggle);
 
     expect(toggle?.getAttribute("aria-expanded")).toBe("true");
     const stepsText = container.querySelector("[data-computer-use-steps]")?.textContent ?? "";
@@ -534,9 +526,7 @@ describe("ComputerUseRunCard", () => {
 
     const toggle = container.querySelector<HTMLButtonElement>("[data-computer-use-steps-toggle]");
     expect(toggle).not.toBeNull();
-    act(() => {
-      toggle?.click();
-    });
+    toggleDisclosure(toggle);
     const stepsText = container.querySelector("[data-computer-use-steps]")?.textContent ?? "";
     expect(stepsText).toContain("bindApp");
     expect(stepsText).toContain("observe");
@@ -558,24 +548,11 @@ describe("computer use history deduplication", () => {
 
 describe("ComputerUseHistorySection", () => {
   it("hides cleanly when hideWithoutPermission is true and no permission or history exists", () => {
-    const noClient = mount(
-      <ComputerUseHistorySection
-        environmentId={ENV_ID}
-        threadId={THREAD_ID}
-        hideWithoutPermission
-      />,
-    );
+    const noClient = mountHistory();
     expect(noClient.container.innerHTML).toBe("");
 
     const { client } = makeMockClient({ capability: false });
-    const denied = mount(
-      <ComputerUseHistorySection
-        environmentId={ENV_ID}
-        threadId={THREAD_ID}
-        hideWithoutPermission
-      />,
-      client,
-    );
+    const denied = mountHistory(client);
     expect(denied.container.innerHTML).toBe("");
   });
 
@@ -594,28 +571,15 @@ describe("ComputerUseHistorySection", () => {
       } as never),
     });
 
-    const { client } = makeMockClient({
-      capability: true,
-      threadLines: { [THREAD_ID]: [screenCellLine] },
-    });
-
-    const { container } = mount(
-      <ComputerUseHistorySection
-        environmentId={ENV_ID}
-        threadId={THREAD_ID}
-        hideWithoutPermission
-      />,
-      client,
-    );
+    const { client } = makeMockClient({ capability: true, lines: [screenCellLine] });
+    const { container } = mountHistory(client);
 
     expect(container.textContent).toContain("Computer use history");
     expect(container.textContent).toContain("1 action");
     expect(container.querySelector("[data-computer-use-history-list]")).toBeNull();
 
     const toggle = container.querySelector<HTMLButtonElement>("[data-computer-use-history-toggle]");
-    act(() => {
-      toggle?.click();
-    });
+    toggleDisclosure(toggle);
 
     const listText = container.querySelector("[data-computer-use-history-list]")?.textContent ?? "";
     expect(listText).toContain("Observe");
@@ -644,7 +608,7 @@ describe("UserMessageTurnMemory", () => {
     const run = "run-mem-1";
     act(() => recallActivity.recallStarted(THREAD_ID, run));
     act(() => recallActivity.recallFinished(THREAD_ID, run, count));
-    const fallback = mount(<TimelineThreadContext.Provider value={THREAD_ID}><UserMessageTurnMemory row={makeUserRow()} /></TimelineThreadContext.Provider>);
+    const fallback = mountThreadMemory(makeUserRow());
     expect(fallback.container.querySelector('[data-turn-memory="recalled"]')?.textContent).toBe(recalled);
     fallback.unmount();
     act(() => recallActivity.recallCancelled(THREAD_ID, run));
@@ -655,14 +619,14 @@ describe("UserMessageTurnMemory", () => {
     const run = "run-mem-1";
     const row = makeUserRow({ turnMemory: { entries: [{ id: "memory-1", kind: "recalled", excerpt: "Real memory" }] } });
     act(() => recallActivity.recallStarted(THREAD_ID, run));
-    const { container, unmount } = mount(<TimelineThreadContext.Provider value={THREAD_ID}><UserMessageTurnMemory row={row} /></TimelineThreadContext.Provider>);
+    const { container, unmount } = mountThreadMemory(row);
     act(() => vi.advanceTimersByTime(299));
     expect(container.querySelector("[data-recall-running]")).toBeNull();
     act(() => vi.advanceTimersByTime(1));
     expect(container.textContent).toContain("Searching memory");
     act(() => recallActivity.recallFinished(THREAD_ID, run, 1));
     expect(container.textContent).toContain("Recalled 1 memory");
-    act(() => container.querySelector<HTMLElement>('[data-turn-memory="recalled"] [role=button]')?.click());
+    toggleDisclosure(container.querySelector<HTMLElement>('[data-turn-memory="recalled"] [role=button]'));
     expect(container.textContent).toContain("Real memory");
     unmount();
     recallActivity.recallCancelled(THREAD_ID, run);
@@ -716,15 +680,13 @@ describe("UserMessageTurnMemory", () => {
     });
 
     const { container } = mount(<UserMessageTurnMemory row={row} />);
-    const trigger = container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]');
+    const trigger = memoryTrigger(container);
     expect(trigger).not.toBeNull();
     expect(trigger?.textContent).toContain("Recalled 2 memories");
     expect(trigger?.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelector("[data-turn-memory-panel]")).toBeNull();
 
-    act(() => {
-      trigger?.click();
-    });
+    toggleDisclosure(trigger);
 
     expect(trigger?.getAttribute("aria-expanded")).toBe("true");
     const panel = container.querySelector("[data-turn-memory-panel]");
@@ -734,54 +696,24 @@ describe("UserMessageTurnMemory", () => {
     expect(panel?.textContent).toContain("mem-101 · rev rev-4");
     expect(panel?.textContent).toContain("Prefer concise status summaries.");
 
-    act(() => {
-      trigger?.click();
-    });
+    toggleDisclosure(trigger);
     expect(container.querySelector("[data-turn-memory-panel]")).toBeNull();
   });
 
   it("reads memory dynamic_tool provenance from HostClient thread lines matching runId", () => {
-    const memToolLine = fakeLine(1, "2026-12-01T10:00:01.000Z", {
-      type: "item.completed",
-      runId: "run-mem-1",
-      engineLocator: null,
-      item: fakeItem(THREAD_ID, "run-mem-1", "mem-call-1", "2026-12-01T10:00:01.000Z", {
-        type: "dynamic_tool",
-        toolName: "memory_search",
-        input: { query: "deploy policy", scope: "project" },
-        output: null,
-      } as never),
-    });
+    const line = memoryToolLine(1, "mem-call-1", "memory_search", { query: "deploy policy", scope: "project" });
+    const { client } = makeMockClient({ lines: [line] });
+    const { container } = mountThreadMemory(makeUserRow(), client);
 
-    const { client } = makeMockClient({ threadLines: { [THREAD_ID]: [memToolLine] } });
-    const { container } = mount(
-      <TimelineThreadContext.Provider value={THREAD_ID}>
-        <UserMessageTurnMemory row={makeUserRow()} />
-      </TimelineThreadContext.Provider>,
-      client,
-    );
-
-    const trigger = container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]');
+    const trigger = memoryTrigger(container);
     expect(trigger?.textContent).toContain("Recalled 1 memory");
-    act(() => {
-      trigger?.click();
-    });
+    toggleDisclosure(trigger);
     expect(container.textContent).toContain("Query: deploy policy");
   });
 
   it.each(["null", "populated"] as const)("keeps the right memory entries after a %s receipt", async (receiptKind) => {
-    const memToolLine = fakeLine(1, "2026-12-01T10:00:01.000Z", {
-      type: "item.completed",
-      runId: "run-mem-1",
-      engineLocator: null,
-      item: fakeItem(THREAD_ID, "run-mem-1", "mem-call-1", "2026-12-01T10:00:01.000Z", {
-        type: "dynamic_tool",
-        toolName: "memory_search",
-        input: { query: "deploy policy" },
-        output: null,
-      } as never),
-    });
-    const { client, command } = makeMockClient({ threadLines: { [THREAD_ID]: [memToolLine] } });
+    const line = memoryToolLine(1, "mem-call-1", "memory_search", { query: "deploy policy" });
+    const { client, command } = makeMockClient({ lines: [line] });
     command.mockResolvedValue({
       type: "command_result", reqId: "r-receipt", ok: true,
       value: { memoryTurnReceipt: receiptKind === "null" ? null : {
@@ -793,9 +725,9 @@ describe("UserMessageTurnMemory", () => {
 
     await act(async () => {});
     expect(command).toHaveBeenCalledWith(expect.objectContaining({ type: "memory_turn_receipt", threadId: THREAD_ID, turnId: "run-mem-1" }));
-    const trigger = container.querySelector<HTMLElement>('[data-turn-memory] [role=button]');
+    const trigger = memoryTrigger(container);
     expect(trigger?.textContent).toContain("Recalled 1 memory");
-    act(() => trigger?.click());
+    toggleDisclosure(trigger);
     expect(container.textContent).toContain(receiptKind === "null" ? "Query: deploy policy" : "Receipt memory");
     if (receiptKind === "populated") expect(container.textContent).not.toContain("deploy policy");
   });
@@ -828,11 +760,13 @@ describe("UserMessageTurnMemory", () => {
         },
       };
     });
-    const mounted = mountVisibleMemory(client, makeUserRow({ turnMemory: { entries: [{ id: "local", kind: "provided", excerpt: "Local memory" }] } }));
+    const localMemoryRow = () =>
+      makeUserRow({ turnMemory: { entries: [{ id: "local", kind: "provided", excerpt: "Local memory" }] } });
+    const mounted = mountVisibleMemory(client, localMemoryRow());
     await act(async () => {});
-    act(() => mounted.container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]')?.click());
+    toggleDisclosure(memoryTrigger(mounted.container));
     await act(async () => {});
-    expect(mounted.container.querySelector('[data-turn-memory] [role=button]')?.textContent).toContain("Recalled 2 memories");
+    expect(memoryTrigger(mounted.container)?.textContent).toContain("Recalled 2 memories");
     expect(mounted.container.textContent).toContain("Likes tea");
     expect(command).toHaveBeenCalledWith(expect.objectContaining({
       type: "memory_turn_receipt",
@@ -847,9 +781,9 @@ describe("UserMessageTurnMemory", () => {
       ok: false,
       error: { code: "internal", reason: "internal", message: "Offline", retryable: true },
     });
-    const failed = mountVisibleMemory(failure.client, makeUserRow({ turnMemory: { entries: [{ id: "local", kind: "provided", excerpt: "Local memory" }] } }));
+    const failed = mountVisibleMemory(failure.client, localMemoryRow());
     await act(async () => {});
-    act(() => failed.container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]')?.click());
+    toggleDisclosure(memoryTrigger(failed.container));
     await act(async () => {});
     expect(failed.container.textContent).toContain("Local memory");
     expect(failure.command).toHaveBeenCalledWith(expect.objectContaining({ type: "memory_turn_receipt", threadId: THREAD_ID, turnId: "run-mem-1" }));
@@ -859,84 +793,38 @@ describe("UserMessageTurnMemory", () => {
     const { client, command } = makeMockClient();
     const row = makeUserRow();
     (row.message as { inputIntent?: string }).inputIntent = "steer";
-    const mounted = mount(
-      <TimelineThreadContext.Provider value={THREAD_ID}>
-        <UserMessageTurnMemory row={row} />
-      </TimelineThreadContext.Provider>,
-      client,
-    );
+    const mounted = mountThreadMemory(row, client);
     await act(async () => {});
     expect(mounted.container.innerHTML).toBe("");
     expect(command).not.toHaveBeenCalled();
   });
 
   it("recognizes goat_call and memory_recall invocations from HostClient thread lines", () => {
-    const lines: LogLine[] = [
-      fakeLine(1, "2026-12-01T10:00:01.000Z", {
-        type: "item.completed",
-        runId: "run-mem-1",
-        engineLocator: null,
-        item: fakeItem(THREAD_ID, "run-mem-1", "gc-recall", "2026-12-01T10:00:01.000Z", {
-          type: "dynamic_tool",
-          toolName: "mcp__goat__goat_call",
-          input: { path: "memory.recall", args: { query: "ship checklist", scope: "project" } },
-          output: null,
-        } as never),
+    const lines = [
+      memoryToolLine(1, "gc-recall", "mcp__goat__goat_call", {
+        path: "memory.recall",
+        args: { query: "ship checklist", scope: "project" },
       }),
-      fakeLine(2, "2026-12-01T10:00:02.000Z", {
-        type: "item.completed",
-        runId: "run-mem-1",
-        engineLocator: null,
-        item: fakeItem(THREAD_ID, "run-mem-1", "gc-read", "2026-12-01T10:00:02.000Z", {
-          type: "dynamic_tool",
-          toolName: "goat_call",
-          input: { path: "memory.read", args: { path: "MEMORY.md" } },
-          output: null,
-        } as never),
+      memoryToolLine(2, "gc-read", "goat_call", { path: "memory.read", args: { path: "MEMORY.md" } }),
+      memoryToolLine(3, "gc-write", "goat.call", {
+        path: "memory.write",
+        args: { path: "USER.md", sentence: "Prefers brief replies." },
       }),
-      fakeLine(3, "2026-12-01T10:00:03.000Z", {
-        type: "item.completed",
-        runId: "run-mem-1",
-        engineLocator: null,
-        item: fakeItem(THREAD_ID, "run-mem-1", "gc-write", "2026-12-01T10:00:03.000Z", {
-          type: "dynamic_tool",
-          toolName: "goat.call",
-          input: {
-            path: "memory.write",
-            args: { path: "USER.md", sentence: "Prefers brief replies." },
-          },
-          output: null,
-        } as never),
-      }),
-      fakeLine(4, "2026-12-01T10:00:04.000Z", {
-        type: "item.completed",
-        runId: "run-mem-1",
-        engineLocator: null,
-        item: fakeItem(THREAD_ID, "run-mem-1", "direct-recall", "2026-12-01T10:00:04.000Z", {
-          type: "dynamic_tool",
-          toolName: "memory_recall",
-          input: { query: "lint rules" },
-          output: null,
-        } as never),
-      }),
+      memoryToolLine(4, "direct-recall", "memory_recall", { query: "lint rules" }),
     ];
 
-    const { client } = makeMockClient({ threadLines: { [THREAD_ID]: lines } });
-    const { container } = mount(
-      <TimelineThreadContext.Provider value={THREAD_ID}>
-        <UserMessageTurnMemory row={makeUserRow()} />
-      </TimelineThreadContext.Provider>,
-      client,
-    );
+    const { client } = makeMockClient({ lines });
+    const { container } = mountThreadMemory(makeUserRow(), client);
 
-    const trigger = container.querySelector<HTMLButtonElement>('[data-turn-memory] [role=button]');
+    const trigger = memoryTrigger(container);
     expect(trigger?.textContent).toContain("Recalled 2 memories");
-    act(() => {
-      trigger?.click();
-    });
+    toggleDisclosure(trigger);
     const triggers = container.querySelectorAll<HTMLElement>('[data-turn-memory] [role="button"]');
     expect([...triggers].map((node) => node.textContent)).toEqual(["Recalled 2 memories", "Read 1 memory", "Saved 1 memory"]);
-    act(() => { triggers[1]?.click(); triggers[2]?.click(); });
+    act(() => {
+      triggers[1]?.click();
+      triggers[2]?.click();
+    });
     const panelText = [...container.querySelectorAll("[data-turn-memory-panel]")].map((node) => node.textContent).join(" ");
     expect(panelText).toContain("Query: ship checklist");
     expect(panelText).toContain("MEMORY.md");

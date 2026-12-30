@@ -1,4 +1,4 @@
-// Lightweight reactive undo store for sidebar thread actions (archive, delete, hide, unpin).
+import { subscribeToSet } from "../../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 
 export type SidebarUndoActionKind = "archive" | "delete" | "hide" | "unpin" | "snooze" | "settle";
@@ -42,12 +42,7 @@ export function getSidebarUndo(): SidebarUndoEntry | null {
   return currentEntry;
 }
 
-export function subscribeSidebarUndo(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const subscribeSidebarUndo = subscribeToSet(listeners);
 
 export function pushSidebarUndo(input: PushSidebarUndoInput): string {
   clearTimer();

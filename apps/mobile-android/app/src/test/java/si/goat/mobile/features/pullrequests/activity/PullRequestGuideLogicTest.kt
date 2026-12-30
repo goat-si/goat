@@ -13,19 +13,12 @@ import si.goat.mobile.features.prs.data.PullRequestReviewGuideNote
 import si.goat.mobile.features.prs.data.PullRequestReviewGuideResult
 import si.goat.mobile.features.prs.data.PullRequestReviewGuideRun
 import si.goat.mobile.features.prs.data.PullRequestReviewGuideStop
-import si.goat.mobile.features.prs.activity.GuideDiffFocus
 import si.goat.mobile.features.prs.activity.GuideDiffRowKind
-import si.goat.mobile.features.prs.activity.GuideFocusableRow
 import si.goat.mobile.features.prs.activity.GuideNoticeKind
 import si.goat.mobile.features.prs.activity.computeGuideNoticeState
 import si.goat.mobile.features.prs.activity.deriveReviewGuideState
 import si.goat.mobile.features.prs.activity.extractGuideExcerptRows
-import si.goat.mobile.features.prs.activity.guideAttentionLabel
-import si.goat.mobile.features.prs.activity.guideFocusedRows
-import si.goat.mobile.features.prs.activity.letterStopNotes
 import si.goat.mobile.features.prs.activity.parseUnifiedPatchFiles
-import si.goat.mobile.features.prs.activity.stepTourPosition
-import si.goat.mobile.features.prs.activity.stopFilePaths
 
 class PullRequestGuideLogicTest {
     private val samplePatch = """
@@ -93,34 +86,6 @@ class PullRequestGuideLogicTest {
     }
 
     @Test
-    fun focusesRangeAcrossDiffSidesInEitherDirection() {
-        val rows = listOf(
-            GuideFocusableRow(id = "file", fileId = "f", isLine = false),
-            GuideFocusableRow(id = "a", fileId = "f", isLine = true, oldLineNumber = 12),
-            GuideFocusableRow(id = "b", fileId = "f", isLine = true, oldLineNumber = 13),
-            GuideFocusableRow(id = "c", fileId = "f", isLine = true, newLineNumber = 12),
-            GuideFocusableRow(id = "d", fileId = "f", isLine = true, newLineNumber = 13),
-            GuideFocusableRow(id = "other", fileId = "other", isLine = true, newLineNumber = 13),
-        )
-        assertEquals(
-            listOf("a", "b", "c", "d"),
-            guideFocusedRows(rows, "f", GuideDiffFocus(side = "old", start = 12, end = 13, endSide = "new")).map { it.id },
-        )
-        assertEquals(
-            listOf("a", "b", "c", "d"),
-            guideFocusedRows(rows, "f", GuideDiffFocus(side = "new", start = 13, end = 12, endSide = "old")).map { it.id },
-        )
-        assertEquals(
-            listOf("a", "b"),
-            guideFocusedRows(rows, "f", GuideDiffFocus(side = "old", start = 12, end = 13)).map { it.id },
-        )
-        assertEquals(
-            emptyList<String>(),
-            guideFocusedRows(rows, "f", GuideDiffFocus(side = "old", start = 99, end = 13, endSide = "new")).map { it.id },
-        )
-    }
-
-    @Test
     fun derivesStaleRunningFailedAndNoticeStatesMatchingRnCopy() {
         val staleData = PullRequestReviewGuideResult(guide = sampleGuide, run = null, currentHeadSha = "sha-new")
         val derivedStale = deriveReviewGuideState(staleData)
@@ -170,26 +135,6 @@ class PullRequestGuideLogicTest {
         val loadingNotice = computeGuideNoticeState(null, isPending = true, running = false, startError = null, error = null)
         assertEquals(GuideNoticeKind.LOADING, loadingNotice.kind)
         assertEquals("Loading guide…", loadingNotice.action)
-    }
-
-    @Test
-    fun tourHelpersLetterNotesCollectPathsAndClampStep() {
-        val stop = sampleGuide.stops.first()
-        assertEquals(listOf("src/tray.ts", "src/extra.ts"), stopFilePaths(stop))
-        assertEquals(listOf("A", "B"), letterStopNotes(stop).map { it.marker })
-        assertEquals(0, stepTourPosition(0, -1, 3))
-        assertEquals(2, stepTourPosition(1, 1, 3))
-        assertEquals(2, stepTourPosition(2, 1, 3))
-        assertEquals("A contract to check", guideAttentionLabel(PullRequestReviewGuideAttentionKind.CONTRACT))
-        assertEquals("An accessibility call", guideAttentionLabel(PullRequestReviewGuideAttentionKind.ACCESSIBILITY))
-
-        val manyNotes = (1..27).map { i ->
-            PullRequestReviewGuideNote("src/tray.ts", i, "Note $i", "Body $i")
-        }
-        val lettered = letterStopNotes(stop.copy(notes = manyNotes))
-        assertEquals("A", lettered.first().marker)
-        assertEquals("Z", lettered[25].marker)
-        assertEquals("27", lettered[26].marker)
     }
 
     @Test

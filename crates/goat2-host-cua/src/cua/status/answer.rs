@@ -369,8 +369,7 @@ pub(super) fn grantee(
     }
 }
 
-/// Whether the probe's grants are provably the reported app's (H3b review P3-2: an
-/// identity_unverified answer names no grantee).
+/// Unverified identities must never name a grantee.
 pub(super) fn status_attributed(probe: &Probe, host: &HostTcc) -> bool {
     matches!(probe, Probe::Answered(status) if status.host_attributed(host))
 }

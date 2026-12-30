@@ -32,7 +32,6 @@ export interface TerminalPaneActions {
   readonly onDismissNotice: () => void;
 }
 
-/** The pane's UX state from its runtime facts and its machine's reach. */
 export function paneUxState(runtime: ReturnType<typeof useTerminalRuntime>, reach: TerminalHostReach): TerminalUxState {
   return terminalUxState({ spawnPending: false, hostReach: reach, status: runtime.status, everLive: runtime.everLive, exitCode: runtime.exitCode, signal: runtime.signal });
 }
@@ -49,7 +48,6 @@ function useSpinner(spawning: boolean): boolean {
   return spawning && late;
 }
 
-/** A terminal pane header's Needs-you dot and its per-terminal alert mute. */
 export function TerminalHeaderExtras({ threadId, terminalId }: { readonly threadId: string; readonly terminalId: string }) {
   const t = useWebT();
   const runtime = useTerminalRuntime(threadId, terminalId);

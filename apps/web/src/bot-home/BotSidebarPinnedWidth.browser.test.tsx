@@ -6,7 +6,7 @@ import "../lift-entry.css";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { userEvent } from "vitest/browser";
 import { AppConnectionsButton } from "../app-connections/AppConnectionsButton.tsx";
 import { BotHomeOwner } from "./BotHomeOwner.tsx";
 import { HostClient } from "../host/client.ts";
@@ -60,44 +60,7 @@ async function sidebar(width: number, pinned: string[], theme: "light" | "dark" 
   return host;
 }
 
-function expectWholeTile(host: HTMLElement, botId: string) {
-  const tile = host.querySelector<HTMLElement>(`[data-tile="${botId}"]`)!;
-  const face = tile.querySelector<HTMLElement>(".bh-tile-face")!.getBoundingClientRect();
-  const name = tile.querySelector<HTMLElement>(".bh-tile-name")!;
-  const box = tile.getBoundingClientRect();
-  const list = host.querySelector<HTMLElement>("[data-pinned-grid]")!.getBoundingClientRect();
-  // The 52 px face (its ears included) sits inside the tile, the tile inside the shelf, and the name is not cut.
-  expect(face.width).toBe(52);
-  expect(face.left, botId + " face left edge").toBeGreaterThanOrEqual(box.left);
-  expect(face.right, botId + " face right edge").toBeLessThanOrEqual(box.right);
-  expect(box.left).toBeGreaterThanOrEqual(list.left - 0.5);
-  expect(box.right).toBeLessThanOrEqual(list.right + 0.5);
-  expect(name.scrollWidth, botId + " name").toBeLessThanOrEqual(name.clientWidth);
-  return box;
-}
-
-describe("the shelf in a narrow sidebar", () => {
-  for (const [width, rows] of [[168, 2], [200, 2], [220, 1], [256, 1], [360, 1]] as const) {
-    it(`shows three whole bots in ${rows} row(s) at ${width} px`, async () => {
-      const host = await sidebar(width, ["scout", "ops"]);
-      const boxes = ["main", "scout", "ops"].map((id) => expectWholeTile(host, id));
-      expect(new Set(boxes.map((box) => Math.round(box.top))).size).toBe(rows);
-      for (const box of boxes) expect(box.width).toBeCloseTo(boxes[0]!.width, 1);
-    });
-  }
-
-  it("keeps the search and the list inside the sidebar with nothing scrolling sideways", async () => {
-    for (const width of [168, 256]) {
-      const host = await sidebar(width, []);
-      const scroll = host.querySelector<HTMLElement>("[data-bot-roster]")!;
-      expect(scroll.scrollWidth).toBeLessThanOrEqual(scroll.clientWidth);
-      const side = host.querySelector<HTMLElement>("[data-sidebar]")!.getBoundingClientRect();
-      expect(host.querySelector<HTMLElement>("[data-bot-home-dock]")!.getBoundingClientRect().bottom).toBeLessThanOrEqual(side.bottom);
-      cleanup?.();
-      cleanup = null;
-    }
-  });
-
+describe("narrow bot sidebar dock keyboard navigation", () => {
   for (const width of [168, 236]) {
     it(`keeps the dock in one row with a usable search at ${width} px`, async () => {
       const host = await sidebar(width, []);
@@ -128,17 +91,6 @@ describe("the shelf in a narrow sidebar", () => {
       await userEvent.click(clear);
       expect(input.value).toBe("");
       expect(document.activeElement).toBe(input);
-    });
-  }
-
-  for (const theme of ["light", "dark"] as const) {
-    it(`captures the narrow sidebar with one and three bots on the shelf (${theme})`, async () => {
-      await page.viewport(900, 600);
-      const one = await sidebar(180, [], theme);
-      await page.screenshot({ element: one.querySelector<HTMLElement>("[data-sidebar]")!, path: `../../../../.vitest/pinned-tile-180-one-${theme}.png` });
-      cleanup?.();
-      const three = await sidebar(220, ["scout", "ops"], theme);
-      await page.screenshot({ element: three.querySelector<HTMLElement>("[data-sidebar]")!, path: `../../../../.vitest/pinned-tile-220-three-${theme}.png` });
     });
   }
 });

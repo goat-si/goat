@@ -11,47 +11,22 @@ import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vite
 import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
 import { ThreadColumn } from "./ThreadMode.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
+import { handoffEntries, startedCard } from "../host/__tests__/fakeHostFixtures.ts";
 import { HostClient } from "../host/client.ts";
-import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { memoryStorage } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
-import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
+import { BotChatTestTransport, installTimelineDomShims } from "../bot-home/botChatTestHarness.tsx";
+import type { ClientFrame, ThreadCard } from "../host/wire.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";
-import type { ServerProviderEntry } from "../providers/wire.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const origMatchMedia = window.matchMedia;
-const origRAF = globalThis.requestAnimationFrame;
-const origCAF = globalThis.cancelAnimationFrame;
-const origRO = globalThis.ResizeObserver;
+let restoreTimeline: () => void;
 const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
 
 beforeEach(() => {
   window.localStorage.clear();
-  window.matchMedia = vi.fn((query: string) => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    dispatchEvent: vi.fn(() => false),
-  })) as unknown as typeof window.matchMedia;
-  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-    cb(0);
-    return 1;
-  }) as typeof requestAnimationFrame;
-  globalThis.cancelAnimationFrame = vi.fn() as unknown as typeof cancelAnimationFrame;
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    } as unknown as typeof ResizeObserver;
-  }
+  restoreTimeline = installTimelineDomShims();
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
 
@@ -60,106 +35,33 @@ afterEach(() => {
   cleanup?.();
   cleanup = null;
   document.body.innerHTML = "";
-  window.matchMedia = origMatchMedia;
-  globalThis.requestAnimationFrame = origRAF;
-  globalThis.cancelAnimationFrame = origCAF;
-  globalThis.ResizeObserver = origRO;
+  restoreTimeline();
   HTMLElement.prototype.scrollIntoView = origScrollIntoView;
 });
 
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "open";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
-  send(frame: ClientFrame) {
-    this.sent.push(frame);
-  }
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frameCbs.add(cb);
-    return () => {
-      this.frameCbs.delete(cb);
-    };
-  }
-  onState(cb: (s: ConnectionState) => void) {
-    this.stateCbs.add(cb);
-    return () => {
-      this.stateCbs.delete(cb);
-    };
-  }
-  emit(frame: HostFrame) {
-    for (const cb of this.frameCbs) cb(frame);
-  }
-  close() {}
-}
-
-function handoffEntries(): ServerProviderEntry[] {
-  return demoProviderEntries("2026-12-01T00:00:00Z").map((entry) => {
-    const { message: _drop, ...probeRest } = entry.probe;
-    return {
-      ...entry,
-      capabilities: {
-        ...entry.capabilities,
-        sessions: {
-          ...entry.capabilities.sessions,
-          supportsProviderSwitchingViaHandoff: true,
-        },
-      },
-      ...(entry.instanceId === "claudeAgent"
-        ? {
-            probe: {
-              ...probeRest,
-              status: "ready" as const,
-              auth: { status: "authenticated" as const },
-            },
-          }
-        : {}),
-    };
-  });
-}
-
-function startedCard(patch: Partial<ThreadCard> = {}): ThreadCard {
-  return {
-    id: "t-started",
-    kind: "user",
-    title: "Started thread",
-    projectId: null,
-    botId: null,
-    parent: null,
+function switchedCard(instanceId: string, model: string, contextHandoffId: string, cardSeq: number) {
+  return startedCard({
+    engineRef: null,
     engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+      providerInstanceId: instanceId,
+      modelSelection: { instanceId, model },
       runtimeMode: "full-access",
       cwd: "/tmp/demo",
     },
-    engineRef: { driver: "codex", id: "sess-1" },
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "Finished initial step.",
-    latestRunCompletedAt: "2026-12-01T00:00:00Z",
-    children: { running: 0, total: 0 },
-    followUpMode: "steer",
-    archivedAt: null,
-    updatedAt: "2026-12-01T00:00:01Z",
-    epoch: "e1",
-    appliedSeq: 2,
-    cardSeq: 2,
-    ...patch,
-  } as ThreadCard;
+    handoffPending: { contextHandoffId },
+    cardSeq,
+  });
 }
 
-function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard }) {
-  const transport = new ScriptedTransport();
+function mountThreadColumn(opts: { providerHandoff?: true }) {
+  const transport = new BotChatTestTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const port = hostProviderPort(client);
-  let currentCard = opts.card ?? startedCard();
-
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
 
-  const renderCard = (nextCard: ThreadCard) => {
-    currentCard = nextCard;
+  const renderCard = (card: ThreadCard) => {
     act(() => {
       root.render(
         <HostProvider
@@ -171,14 +73,14 @@ function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard }) 
           }}
         >
           <ProvidersProvider port={port}>
-            <ThreadColumn card={currentCard} onStarted={vi.fn()} />
+            <ThreadColumn card={card} onStarted={vi.fn()} />
           </ProvidersProvider>
         </HostProvider>,
       );
     });
   };
 
-  renderCard(currentCard);
+  renderCard(startedCard());
 
   const providersSub = transport.sent.find(
     (f): f is Extract<ClientFrame, { type: "subscribe_providers" }> => f.type === "subscribe_providers",
@@ -208,42 +110,50 @@ function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard }) 
       (f): f is Extract<ClientFrame, { type: "change_thread" }> => f.type === "change_thread",
     );
 
-  return { transport, client, renderCard, changeCommands };
+  const trigger = document.querySelector<HTMLButtonElement>('[data-model-chip] button[aria-haspopup="dialog"]');
+  const openPicker = () => act(() => trigger?.click());
+  return { transport, renderCard, changeCommands, trigger, openPicker };
+}
+
+function providerTab(name: string) {
+  return document.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`);
+}
+
+function modelRow(name: string) {
+  return [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((row) =>
+    row.textContent?.includes(name),
+  );
+}
+
+function pickModel(row: HTMLButtonElement | undefined) {
+  return act(async () => {
+    row?.click();
+    await Promise.resolve();
+  });
 }
 
 beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("ThreadColumn cross-provider handoff flow (G16)", () => {
   it("switches providers via change_thread with instant optimistic chip update, strict wire payload, and staged handoff ready state (no stuck spinner)", async () => {
-    const { transport, renderCard, changeCommands } = mountThreadColumn({ providerHandoff: true });
-
-    const trigger = document.querySelector<HTMLButtonElement>('[data-model-chip] button[aria-haspopup="dialog"]');
+    const { transport, renderCard, changeCommands, trigger, openPicker } = mountThreadColumn({ providerHandoff: true });
     expect(trigger).not.toBeNull();
     expect(trigger?.textContent).toContain("6.1 Sol");
 
-    act(() => {
-      trigger?.click();
-    });
+    openPicker();
 
     // Switch tab to Claude (unlocked because host advertised providerHandoff: true).
-    const claudeRail = document.querySelector<HTMLButtonElement>('button[aria-label="Claude"]');
+    const claudeRail = providerTab("Claude");
     expect(claudeRail).not.toBeNull();
     expect(claudeRail?.hasAttribute("data-locked-out")).toBe(false);
-    act(() => {
-      claudeRail?.click();
-    });
+    act(() => claudeRail?.click());
     expect(document.querySelector("[data-handoff-hint]")?.textContent).toBe("Context carries on next message");
 
     // Pick Claude Opus 5.5 -> chip updates optimistically BEFORE host replies.
-    const claudeOpusBtn = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
-      b.textContent?.includes("Claude Opus 5.5"),
-    );
+    const claudeOpusBtn = modelRow("Claude Opus 5.5");
     expect(claudeOpusBtn).not.toBeNull();
     expect(claudeOpusBtn?.disabled).toBe(false);
 
-    await act(async () => {
-      claudeOpusBtn?.click();
-      await Promise.resolve();
-    });
+    await pickModel(claudeOpusBtn);
 
     expect(trigger?.textContent).toContain("Opus 5.5");
     expect(document.body.textContent).toContain("Applying model…");
@@ -264,19 +174,7 @@ describe("ThreadColumn cross-provider handoff flow (G16)", () => {
     expect(trigger?.textContent).toContain("Opus 5.5");
 
     // Host updates card with provider.switched result (engine moved, engineRef cleared, handoffPending staged).
-    renderCard(
-      startedCard({
-        engineRef: null,
-        engine: {
-          providerInstanceId: "claudeAgent",
-          modelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
-          runtimeMode: "full-access",
-          cwd: "/tmp/demo",
-        },
-        handoffPending: { contextHandoffId: "handoff-1" },
-        cardSeq: 3,
-      }),
-    );
+    renderCard(switchedCard("claudeAgent", "claude-opus-5-5", "handoff-1", 3));
 
     expect(trigger?.textContent).toContain("Opus 5.5");
     expect(document.body.textContent).not.toContain("Applying model…");
@@ -284,38 +182,19 @@ describe("ThreadColumn cross-provider handoff flow (G16)", () => {
   });
 
   it("handles rapid consecutive A -> B -> C switches without flashing intermediate provider or leaving stuck pending state", async () => {
-    const { transport, renderCard, changeCommands } = mountThreadColumn({ providerHandoff: true });
-
-    const trigger = document.querySelector<HTMLButtonElement>('[data-model-chip] button[aria-haspopup="dialog"]');
-    act(() => {
-      trigger?.click();
-    });
+    const { transport, renderCard, changeCommands, trigger, openPicker } = mountThreadColumn({ providerHandoff: true });
+    openPicker();
 
     // Pick B (Claude Opus 5.5).
-    act(() => {
-      document.querySelector<HTMLButtonElement>('button[aria-label="Claude"]')?.click();
-    });
-    const claudeBtn = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
-      b.textContent?.includes("Claude Opus 5.5"),
-    );
-    await act(async () => {
-      claudeBtn?.click();
-      await Promise.resolve();
-    });
+    act(() => providerTab("Claude")?.click());
+    await pickModel(modelRow("Claude Opus 5.5"));
     expect(trigger?.textContent).toContain("Opus 5.5");
 
     // Immediately pick C (OpenCode -> Big Pickle) while B is still in flight.
-    act(() => {
-      document.querySelector<HTMLButtonElement>('button[aria-label="OpenCode"]')?.click();
-    });
-    const openCodeBtn = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
-      b.textContent?.includes("Big Pickle"),
-    );
+    act(() => providerTab("OpenCode")?.click());
+    const openCodeBtn = modelRow("Big Pickle");
     expect(openCodeBtn).not.toBeNull();
-    await act(async () => {
-      openCodeBtn?.click();
-      await Promise.resolve();
-    });
+    await pickModel(openCodeBtn);
 
     // Chip immediately shows C (Big Pickle).
     expect(trigger?.textContent).toContain("Big Pickle");
@@ -328,19 +207,7 @@ describe("ThreadColumn cross-provider handoff flow (G16)", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    renderCard(
-      startedCard({
-        engineRef: null,
-        engine: {
-          providerInstanceId: "claudeAgent",
-          modelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
-          runtimeMode: "full-access",
-          cwd: "/tmp/demo",
-        },
-        handoffPending: { contextHandoffId: "handoff-b" },
-        cardSeq: 3,
-      }),
-    );
+    renderCard(switchedCard("claudeAgent", "claude-opus-5-5", "handoff-b", 3));
     expect(trigger?.textContent).toContain("Big Pickle");
 
     // Now C was sent in order; resolve C and update card to C.
@@ -352,19 +219,7 @@ describe("ThreadColumn cross-provider handoff flow (G16)", () => {
       transport.emit({ type: "command_result", reqId: cmdsAfterB[1]!.reqId, ok: true, value: { threadId: "t-started" } });
       await Promise.resolve();
     });
-    renderCard(
-      startedCard({
-        engineRef: null,
-        engine: {
-          providerInstanceId: "opencode",
-          modelSelection: { instanceId: "opencode", model: "opencode/big-pickle" },
-          runtimeMode: "full-access",
-          cwd: "/tmp/demo",
-        },
-        handoffPending: { contextHandoffId: "handoff-c" },
-        cardSeq: 4,
-      }),
-    );
+    renderCard(switchedCard("opencode", "opencode/big-pickle", "handoff-c", 4));
 
     expect(trigger?.textContent).toContain("Big Pickle");
     expect(document.body.textContent).not.toContain("Applying model…");
@@ -372,22 +227,10 @@ describe("ThreadColumn cross-provider handoff flow (G16)", () => {
   });
 
   it("rolls back optimistically updated chip with clear error notice when host rejects change_thread", async () => {
-    const { transport, changeCommands } = mountThreadColumn({ providerHandoff: true });
-
-    const trigger = document.querySelector<HTMLButtonElement>('[data-model-chip] button[aria-haspopup="dialog"]');
-    act(() => {
-      trigger?.click();
-    });
-    act(() => {
-      document.querySelector<HTMLButtonElement>('button[aria-label="Claude"]')?.click();
-    });
-    const claudeBtn = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
-      b.textContent?.includes("Claude Opus 5.5"),
-    );
-    await act(async () => {
-      claudeBtn?.click();
-      await Promise.resolve();
-    });
+    const { transport, changeCommands, trigger, openPicker } = mountThreadColumn({ providerHandoff: true });
+    openPicker();
+    act(() => providerTab("Claude")?.click());
+    await pickModel(modelRow("Claude Opus 5.5"));
 
     expect(trigger?.textContent).toContain("Opus 5.5");
     const cmd = changeCommands()[0]!;
@@ -415,12 +258,8 @@ describe("ThreadColumn cross-provider handoff flow (G16)", () => {
   });
 
   it("preserves the hard provider lock when connected to a host that does not advertise providerHandoff", () => {
-    mountThreadColumn({});
-
-    const trigger = document.querySelector<HTMLButtonElement>('[data-model-chip] button[aria-haspopup="dialog"]');
-    act(() => {
-      trigger?.click();
-    });
+    const { openPicker } = mountThreadColumn({});
+    openPicker();
 
     const claudeLocked = document.querySelector<HTMLButtonElement>('button[data-locked-out][aria-label*="Claude"]');
     expect(claudeLocked).not.toBeNull();

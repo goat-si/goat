@@ -35,11 +35,7 @@ const PAGE_DESCRIPTION_KEYS: Readonly<Record<string, WebTranslationKey | null>> 
 };
 const settingsPaletteIcon = createElement(SettingsIcon, { className: ITEM_ICON_CLASS });
 
-/**
- * Every setting as a palette row, so settings get the palette's word starts and typo
- * tolerance. Its own hook so the compiler keeps the rows across keystrokes. Only a search
- * lists settings, so opening the palette does not translate them.
- */
+/** Defer translation until search starts and cache setting rows across keystrokes. */
 export function useCommandPaletteSettingsItems(
   searching: boolean,
 ): ReadonlyArray<CommandPaletteActionItem> {

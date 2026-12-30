@@ -27,10 +27,7 @@ function storedWidth(): number {
   }
 }
 
-/**
- * `resizable` false (the panel is an overlay sheet, or shows content that sizes itself) renders the children in place
- * with no box of its own, so the panel stays mounted in one place across the docked / sheet breakpoint (App.tsx).
- */
+/** Keep the panel mounted as the layout switches between dock and sheet. */
 export function BotPanelDock({ resizable, children }: { readonly resizable: boolean; readonly children: ReactNode }) {
   const t = useWebT();
   const dock = useRef<HTMLDivElement>(null);

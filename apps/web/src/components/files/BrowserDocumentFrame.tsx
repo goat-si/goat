@@ -70,11 +70,7 @@ import type { PdfReadingPosition } from "./pdf/usePdfViewState";
 
 const PdfFilePreview = lazy(() => import("./pdf/PdfFilePreview"));
 
-/**
- * The page reports the keys, and a page script can report any key it likes,
- * so only commands that change what the reader sees are here, never one that
- * changes a thread.
- */
+/** Page scripts can forge keystrokes. Allow only view changes and exclude thread mutations. */
 const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "commandPalette.toggle",
   "filePicker.toggle",
@@ -125,12 +121,8 @@ function sameDocumentIdentity(
   );
 }
 
-/**
- * Renders an HTML or PDF document from its URL. A document from disk or an attachment goes to the zero-exfiltration
- * viewer (DocumentViewerFrame): shown, never run, and nothing it names is fetched. An agent's HTML render runs its own
- * script in a sandboxed frame with an opaque origin and wears the app theme. PDFs are rendered on demand by GOAT's
- * PDF.js viewer without an unsandboxed frame.
- */
+/** Disk and attachment HTML must never run scripts or fetch resources. Agent HTML runs
+ * in an opaque-origin sandbox. PDF.js renders PDFs on demand without an unsandboxed frame. */
 export function BrowserDocumentFrame(props: {
   readonly src: string;
   readonly title: string;
@@ -257,8 +249,7 @@ export function HtmlRenderDocument(props: {
       port.postMessage(message);
   };
   useEffect(postShortcuts, [blocked, shortcuts]);
-  // Pages can forge key/code pairs; reject pairs matching other bindings and require named keys to match the
-  // shortcut.
+  // Reject forged key/code pairs that match other bindings or mismatch the named shortcut.
   const isShortcut = useEffectEvent(
     (key: NonNullable<ReturnType<typeof readHtmlRenderKeyDown>>) => {
       const matches = (shortcut: HtmlRenderShortcut) =>

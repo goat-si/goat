@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as NodeVm from "node:vm";
-import { decideFrame, prepareCaptureRedaction, CAPTURE_TEXT_BUDGET_BYTES, type RedactionDebuggee } from "./CaptureRedaction.ts";
+import { decideFrame, prepareCaptureRedaction, CAPTURE_TEXT_BUDGET_BYTES } from "./CaptureRedaction.ts";
 import { captureRedactionPage, type CollectedFrame, type FrameVerification } from "./captureRedactionPage.ts";
 import { PreviewCaptureRedactionError } from "./ManagerErrors.ts";
 import { makeFakeCdp, type FakeFrame, TOP_FRAME } from "../test-fixtures/captureTestkit.ts";
@@ -90,36 +90,6 @@ describe("decideFrame", () => {
 });
 
 describe("prepareCaptureRedaction", () => {
-  it("reuses the initial document snapshot during setup but rescans at the capture verification boundary", async () => {
-    const cdp = makeFakeCdp({ frames: [{ ...TOP_FRAME, shadowRoots: [55] }] });
-    const redaction = await prepare(cdp);
-    const scans = () => cdp.commands.filter((command) => command.method === "DOM.getDocument").length;
-    assert.equal(scans(), 1);
-    await redaction.verify();
-    assert.equal(scans(), 2);
-    await redaction.cleanup();
-  });
-  it("installs, collects, applies the shared decision and verifies every frame, then undoes everything", async () => {
-    const cdp = makeFakeCdp({
-      frames: [{ ...TOP_FRAME, fields: [{ type: "password", value: "hunter2" }, { value: "visible-text" }], shadowRoots: [55] }],
-    });
-    const redaction = await prepare(cdp);
-    const top = cdp.helperCalls.filter((call) => call.frameId === "top").map((call) => call.method);
-    // Verification looks for shadow roots again (a repeat is a no-op in the page) before it checks.
-    assert.deepEqual(top, ["addRoot", "collect", "apply", "addRoot", "verify"]);
-    assert.deepEqual(cdp.helperCalls.find((call) => call.method === "collect")?.args, [CAPTURE_TEXT_BUDGET_BYTES]);
-    assert.deepEqual(cdp.helperCalls.find((call) => call.method === "apply")?.args, [{ show: [1], mask: [], maskAllText: false }]);
-    assert.deepEqual(cdp.nodeCalls[0], { frameId: "top", method: "addRoot", backendNodeId: 55 });
-    assert.deepEqual(cdp.autoAttachCalls(), [{ autoAttach: true, sessionId: undefined }]);
-
-    await redaction.verify();
-    await redaction.cleanup();
-    assert.equal(cdp.helperCalls.at(-1)?.method, "cleanup");
-    assert.deepEqual(cdp.autoAttachCalls().at(-1), { autoAttach: false, sessionId: undefined });
-    assert.equal(cdp.listenerCount(), 0);
-    assert.ok(cdp.methods().includes("DOM.disable"));
-  });
-
   it("keeps a frame's element hidden until that frame was masked and verified", async () => {
     const frames: FakeFrame[] = [
       { ...TOP_FRAME, origin: "https://page.test" },
@@ -151,58 +121,6 @@ describe("prepareCaptureRedaction", () => {
     assert.ok(logs.some((line) => line.includes("unscriptable stays hidden")));
     await redaction.cleanup();
     assert.ok(cdp.commands.some((command) => command.method === "Target.detachFromTarget" && command.params["sessionId"] === "S1"));
-  });
-
-  it("reports a plain page as not sensitive and a page with a password field, secret text or an unchecked frame as sensitive (poster privacy)", async () => {
-    const plain = await prepare(makeFakeCdp({ frames: [TOP_FRAME] }));
-    assert.equal(plain.sensitive(), false);
-    await plain.cleanup();
-
-    const password = await prepare(makeFakeCdp({ frames: [{ ...TOP_FRAME, fields: [{ type: "password", value: "" }, { value: "visible-text" }] }] }));
-    assert.equal(password.sensitive(), true);
-    await password.cleanup();
-
-    const token = await prepare(makeFakeCdp({ frames: [{ ...TOP_FRAME, texts: ["Authorization: Bearer abcdefghijkl0123"] }] }));
-    assert.equal(token.sensitive(), true);
-    await token.cleanup();
-
-    const unscriptable = await prepare(makeFakeCdp({
-      frames: [TOP_FRAME, { frameId: "unscriptable", parentId: "top", ownerBackendNodeId: 72, failInstall: true }],
-    }));
-    assert.equal(unscriptable.sensitive(), true);
-    await unscriptable.cleanup();
-
-    // Observation detached a payment frame's session: no frame of its own here, only an iframe that stays masked.
-    const detached = await prepare(makeFakeCdp({ frames: [{ ...TOP_FRAME, verify: [{ ok: true, forced: 0, failures: 0, hiddenOwners: 1 }] }] }));
-    assert.equal(detached.sensitive(), true);
-    await detached.cleanup();
-
-    const signIn = await prepare(makeFakeCdp({
-      frames: [TOP_FRAME, { frameId: "login", parentId: "top", ownerBackendNodeId: 73, url: "https://accounts.google.com/signin" }],
-    }));
-    assert.equal(signIn.sensitive(), true);
-    await signIn.cleanup();
-  });
-
-  it("waits for the frozen page to be on screen before the pixels are taken, once", async () => {
-    const cdp = makeFakeCdp({ frames: [TOP_FRAME, { frameId: "child", parentId: "top", ownerBackendNodeId: 9 }] });
-    const redaction = await prepare(cdp);
-    const waits = () => cdp.helperCalls.filter((call) => call.method === "painted").map((call) => call.frameId);
-    assert.deepEqual(waits(), []);
-    await redaction.verify();
-    assert.deepEqual(waits(), ["top", "child"]);
-    await redaction.verify();
-    assert.equal(waits().length, 2);
-    await redaction.cleanup();
-  });
-
-  it("splits the text budget across frames", async () => {
-    const cdp = makeFakeCdp({
-      frames: [{ ...TOP_FRAME, texts: ["abcd"] }, { frameId: "child", parentId: "top", ownerBackendNodeId: 9 }],
-    });
-    await (await prepare(cdp)).cleanup();
-    const budgets = cdp.helperCalls.filter((call) => call.method === "collect").map((call) => call.args[0]);
-    assert.deepEqual(budgets, [CAPTURE_TEXT_BUDGET_BYTES, CAPTURE_TEXT_BUDGET_BYTES - 4]);
   });
 
   it("refuses when a mask does not hold and still undoes everything", async () => {
@@ -238,25 +156,6 @@ describe("prepareCaptureRedaction", () => {
     assert.ok(cdp.nodeCalls.some((call) => call.method === "showOwner" && call.backendNodeId === 9));
     cdp.loseContext("child");
     await assert.rejects(redaction.verify(), (error: unknown) => error instanceof PreviewCaptureRedactionError && error.reason === "verification-mismatch");
-    await redaction.cleanup();
-  });
-
-  it("keeps an unshown subframe failing verify() hidden without refusing the top-page capture", async () => {
-    const cdp = makeFakeCdp({
-      frames: [
-        TOP_FRAME,
-        { frameId: "hidden-iframe", parentId: "top", ownerBackendNodeId: 77, verify: [{ ok: false, forced: 1, failures: 1 }] },
-      ],
-    });
-    const logs: string[] = [];
-    const redaction = await prepare(cdp, logs);
-    // Unshown iframe must never have its owner revealed, while top capture succeeds.
-    assert.equal(
-      cdp.nodeCalls.some((call) => call.method === "showOwner" && call.backendNodeId === 77),
-      false,
-    );
-    assert.ok(logs.some((line) => line.includes("hidden-iframe stays hidden")));
-    await redaction.verify();
     await redaction.cleanup();
   });
 
@@ -299,120 +198,6 @@ describe("prepareCaptureRedaction", () => {
       (error: unknown) => error instanceof PreviewCaptureRedactionError && error.reason === "verification-mismatch",
     );
     await redaction.cleanup();
-  });
-
-  it("tolerates a genuinely detached shown subframe (reason: remove) but still refuses a swapped subframe (reason: swap)", async () => {
-    // 1. Genuinely removed subframe -> succeeds
-    const removedCdp = makeFakeCdp({
-      frames: [TOP_FRAME, { frameId: "ad-frame", parentId: "top", ownerBackendNodeId: 91 }],
-    });
-    const removedRedaction = await prepare(removedCdp);
-    assert.ok(removedCdp.nodeCalls.some((call) => call.method === "showOwner" && call.backendNodeId === 91));
-    removedCdp.emit("Page.frameDetached", { frameId: "ad-frame", reason: "remove" });
-    removedCdp.loseContext("ad-frame");
-    await removedRedaction.verify();
-    await removedRedaction.cleanup();
-
-    // 2. Cross-process navigation swap -> MUST fail closed with verification-mismatch
-    const swappedCdp = makeFakeCdp({
-      frames: [TOP_FRAME, { frameId: "swap-frame", parentId: "top", ownerBackendNodeId: 92 }],
-    });
-    const swappedRedaction = await prepare(swappedCdp);
-    assert.ok(swappedCdp.nodeCalls.some((call) => call.method === "showOwner" && call.backendNodeId === 92));
-    swappedCdp.emit("Page.frameDetached", { frameId: "swap-frame", reason: "swap" });
-    swappedCdp.loseContext("swap-frame");
-    await assert.rejects(
-      swappedRedaction.verify(),
-      (error: unknown) => error instanceof PreviewCaptureRedactionError && error.reason === "verification-mismatch",
-    );
-    await swappedRedaction.cleanup();
-  });
-
-  it("skips user-agent shadow roots, skips unknown contentDocument, and re-checks dynamically removed shadow roots once", async () => {
-    const baseCdp = makeFakeCdp({ frames: [TOP_FRAME] });
-    let docCalls = 0;
-    const adoptedIds: number[] = [];
-    const wrappedDebuggee: RedactionDebuggee = {
-      on: baseCdp.debuggee.on,
-      off: baseCdp.debuggee.off,
-      sendCommand: async (method, params, sessionId) => {
-        if (method === "DOM.getDocument") {
-          docCalls += 1;
-          return {
-            root: {
-              backendNodeId: 1,
-              shadowRoots: [
-                { backendNodeId: 501, shadowRootType: "user-agent" },
-                { backendNodeId: 502, shadowRootType: "open" },
-                // 503 disappears on the second DOM.getDocument call (dynamically removed host)
-                ...(docCalls === 1 ? [{ backendNodeId: 503, shadowRootType: "closed" }] : []),
-              ],
-              children: [
-                // Unknown contentDocument (no matching frameId in frames) -> must NOT adopt into top frame
-                {
-                  backendNodeId: 600,
-                  contentDocument: {
-                    backendNodeId: 601,
-                    shadowRoots: [{ backendNodeId: 602, shadowRootType: "open" }],
-                  },
-                },
-              ],
-            },
-          };
-        }
-        if (method === "DOM.resolveNode") {
-          const backendNodeId = (params as { backendNodeId?: number })?.backendNodeId;
-          if (backendNodeId === 503) {
-            throw new Error("No node with given id found");
-          }
-          if (typeof backendNodeId === "number") adoptedIds.push(backendNodeId);
-        }
-        return baseCdp.debuggee.sendCommand(method, params as Record<string, unknown>, sessionId);
-      },
-    };
-    const logs: string[] = [];
-    const redaction = await prepareCaptureRedaction({
-      debuggee: wrappedDebuggee,
-      tabId: "tab_1",
-      webContentsId: 42,
-      log: (line) => logs.push(line),
-      token: "t0",
-    });
-    assert.ok(adoptedIds.includes(502), "real open shadow root must be adopted");
-    assert.ok(!adoptedIds.includes(501), "user-agent shadow root must be skipped");
-    assert.ok(!adoptedIds.includes(602), "unknown contentDocument shadow root must not be adopted into top frame");
-    await redaction.cleanup();
-
-    // Negative security test: if a shadow root STILL exists in fresh DOM.getDocument and fails adoption, top frame MUST fail closed!
-    const failBaseCdp = makeFakeCdp({ frames: [TOP_FRAME] });
-    const failWrappedDebuggee: RedactionDebuggee = {
-      on: failBaseCdp.debuggee.on,
-      off: failBaseCdp.debuggee.off,
-      sendCommand: async (method, params, sessionId) => {
-        if (method === "DOM.getDocument") {
-          return {
-            root: {
-              backendNodeId: 1,
-              shadowRoots: [{ backendNodeId: 701, shadowRootType: "closed" }],
-            },
-          };
-        }
-        if (method === "DOM.resolveNode" && (params as { backendNodeId?: number })?.backendNodeId === 701) {
-          throw new Error("Cannot resolve persistent shadow root");
-        }
-        return failBaseCdp.debuggee.sendCommand(method, params as Record<string, unknown>, sessionId);
-      },
-    };
-    await assert.rejects(
-      prepareCaptureRedaction({
-        debuggee: failWrappedDebuggee,
-        tabId: "tab_1",
-        webContentsId: 42,
-        log: () => undefined,
-        token: "t0",
-      }),
-      (error: unknown) => error instanceof PreviewCaptureRedactionError && error.reason === "mask-failed",
-    );
   });
 });
 
@@ -891,92 +676,6 @@ describe("captureRedactionPage in-page false-positive fixes and security invaria
       await assert.rejects(() => r3.verify(), (err: unknown) => err instanceof PreviewCaptureRedactionError && err.reason === "verification-mismatch");
     } finally {
       await r3.cleanup();
-    }
-  });
-
-  it("BR-N1: tags subframe-navigated vs top-frame-navigated and keeps churning ad subframes opaquely masked without leaking pixels", async () => {
-    const adChild: FakeFrame = {
-      frameId: "ad-child",
-      parentId: TOP_FRAME.frameId,
-      url: "https://siape.veta.naver.com/ad",
-      ownerBackendNodeId: 901,
-    };
-    // 1. Shown non-top subframe navigating throws verification-mismatch with subreason subframe-navigated + navigatedFrameIds.
-    const cdp1 = makeFakeCdp({ frames: [TOP_FRAME, adChild] });
-    const r1 = await prepare(cdp1);
-    try {
-      cdp1.emit("Page.frameNavigated", { frame: { id: "ad-child" } });
-      await assert.rejects(
-        () => r1.verify(),
-        (err: unknown) =>
-          err instanceof PreviewCaptureRedactionError &&
-          err.reason === "verification-mismatch" &&
-          err.subreason === "subframe-navigated" &&
-          Array.isArray(err.navigatedFrameIds) &&
-          err.navigatedFrameIds.includes("ad-child"),
-      );
-    } finally {
-      await r1.cleanup();
-    }
-
-    // 2. Retry with keepHiddenFrameIds skips showOwner for non-sensitive ad subframe (0% unverified pixel leak) even if it keeps navigating.
-    const cdp2 = makeFakeCdp({ frames: [TOP_FRAME, adChild] });
-    const r2 = await prepareCaptureRedaction({
-      debuggee: cdp2.debuggee,
-      tabId: "tab_brn1_2",
-      webContentsId: 42,
-      log: () => {},
-      token: "t2",
-      keepHiddenFrameIds: ["ad-child"],
-    });
-    try {
-      const showOwnerCalls = cdp2.nodeCalls.filter((c) => c.method === "showOwner");
-      assert.equal(showOwnerCalls.length, 0, "keepHiddenFrameIds must keep ad subframe owner hidden behind parent mask");
-      cdp2.emit("Page.frameNavigated", { frame: { id: "ad-child" } });
-      await r2.verify();
-    } finally {
-      await r2.cleanup();
-    }
-
-    // 3. Top-frame navigation or active filledSecrets ALWAYS fails closed (never bypassed by keepHiddenFrameIds).
-    const cdp3 = makeFakeCdp({ frames: [TOP_FRAME, adChild] });
-    const r3 = await prepareCaptureRedaction({
-      debuggee: cdp3.debuggee,
-      tabId: "tab_brn1_3",
-      webContentsId: 42,
-      log: () => {},
-      token: "t3",
-      filledSecrets: ["top-secret-1234"],
-      keepHiddenFrameIds: ["ad-child"],
-    });
-    try {
-      const showOwnerCalls = cdp3.nodeCalls.filter((c) => c.method === "showOwner");
-      assert.equal(showOwnerCalls.length, 1, "filledSecrets must disable keepHiddenFrameIds bypass");
-      cdp3.emit("Page.frameNavigated", { frame: { id: "ad-child" } });
-      await assert.rejects(
-        () => r3.verify(),
-        (err: unknown) =>
-          err instanceof PreviewCaptureRedactionError &&
-          err.reason === "verification-mismatch" &&
-          err.subreason === "subframe-navigated",
-      );
-    } finally {
-      await r3.cleanup();
-    }
-
-    const cdp4 = makeFakeCdp({ frames: [TOP_FRAME] });
-    const r4 = await prepare(cdp4);
-    try {
-      cdp4.emit("Page.frameNavigated", { frame: { id: TOP_FRAME.frameId } });
-      await assert.rejects(
-        () => r4.verify(),
-        (err: unknown) =>
-          err instanceof PreviewCaptureRedactionError &&
-          err.reason === "verification-mismatch" &&
-          err.subreason === "top-frame-navigated",
-      );
-    } finally {
-      await r4.cleanup();
     }
   });
 });

@@ -122,10 +122,6 @@ export function formatPlatformShortcutParts(
   return tokens.map((token) => formatToken(token, isMac));
 }
 
-/**
- * Formats an accelerator into a display string for the target platform:
- * compact symbols on macOS (`"⌘⇧2"`, `"⌘⌥S"`) and `+`-joined labels on Windows/Linux (`"Ctrl+Shift+2"`, `"Ctrl+Alt+S"`).
- */
 export function formatPlatformShortcutLabel(
   accelerator: string,
   platform?: HostOs | DocumentPlatform | string,

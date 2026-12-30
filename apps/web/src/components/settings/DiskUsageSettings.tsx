@@ -44,10 +44,7 @@ import { localizeHostError } from "../../i18n/hostErrors.ts";
 const failureText = (failure: unknown) =>
   localizeHostError(failure instanceof Error && failure.message.length > 0 ? failure.message : String(failure));
 
-/**
- * Free disk space and what GOAT's own folders hold on each selected machine, with the cleanup a
- * person confirms item by item. Machines whose server predates it show nothing here.
- */
+/** Hide cleanup on older hosts and require separate confirmation for each item. */
 export function DiskUsageSection() {
   const gt = useGT();
   const { connectedEnvironments } = useSettingsScope();

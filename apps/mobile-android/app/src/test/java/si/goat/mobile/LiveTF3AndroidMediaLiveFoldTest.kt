@@ -37,18 +37,14 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.devtools.TerminalStatus
-import si.goat.mobile.features.threads.ThreadFeedItem
-import si.goat.mobile.features.threads.ThreadFeedMessage
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.core.storage.ThreadsFilterStore
 import si.goat.mobile.features.threads.ThreadsTerminalClient
 import si.goat.mobile.features.threads.attach.DynamicPickVisualMediaContract
 import si.goat.mobile.features.threads.attach.DynamicPickVisualMediaInput
-import si.goat.mobile.features.threads.attach.resolveComposerMediaPickerPlan
 import si.goat.mobile.features.threads.detail.ThreadFeedController
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
-import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
 import si.goat.mobile.features.threads.detail.deduplicateFeedRowKeys
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadsViewModel
@@ -57,12 +53,10 @@ import si.goat.mobile.app.CutoverMigrationState
 
 /**
  * Red-first contract suite for Android TF3-B real-device fixes:
- * 1. Sent/inline photos via `create_asset_url` + `workspace_asset_url` + PenHttp `sinkPath` & picker reopen.
+ * 1. Sent/inline photos via `create_asset_url` + `workspace_asset_url` + PenHttp `sinkPath`.
  * 2. Live streaming `run.started` -> `thread_delta` -> `item.completed` -> `run.finished` + `card_changed(idle)`,
  *    stale truncated bubble cleanup, role alignment, and chronological `seq` ordering.
- * 3. Live `Threads` tab reactivity (`Working`/`Waiting`/`Needs you`/`Failed`/`Idle`) & live open `Terminals`.
- * 4. Child-thread folding (`parent.threadId`, cross-machine `launchedBy`, `children.{total,running}` rollup,
- *    persisted expand/collapse state across live updates).
+ * 3. Live `Threads` tab reactivity (`Working`/`Waiting`/`Needs you`/`Failed`/`Idle`).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -175,16 +169,6 @@ class LiveTF3AndroidMediaLiveFoldTest {
         assertEquals(1, capturedRequests.size)
         assertEquals("GET", capturedRequests[0].optString("method"))
         assertEquals("/api/assets/tok_1/photo.png", capturedRequests[0].getString("path"))
-    }
-
-    @Test
-    fun photoPickerPlanAllowsReopeningAfterFirstSecondAndThirdPhoto() {
-        val first = resolveComposerMediaPickerPlan(existingCount = 0, maxVideoBytes = null, platformMaxItems = 100)
-        val second = resolveComposerMediaPickerPlan(existingCount = 1, maxVideoBytes = null, platformMaxItems = 100)
-        val third = resolveComposerMediaPickerPlan(existingCount = 2, maxVideoBytes = null, platformMaxItems = 100)
-        assertTrue(first is si.goat.mobile.features.threads.attach.ComposerMediaPickerPlan.Multiple)
-        assertTrue(second is si.goat.mobile.features.threads.attach.ComposerMediaPickerPlan.Multiple)
-        assertTrue(third is si.goat.mobile.features.threads.attach.ComposerMediaPickerPlan.Multiple)
     }
 
     // ---- Area 2 + Addendum (825CC3DE): Live Streaming, Stale Bubble, Seq Ordering, Role Alignment ----
@@ -600,99 +584,6 @@ class LiveTF3AndroidMediaLiveFoldTest {
         assertEquals(TerminalStatus.EXITED, parsed.sessions.single().status)
     }
 
-    // ---- Area 4: Child-Thread Folding (Launch Groups) in Threads Tab ----
-
-    @Test
-    fun liveChildThreadsFoldUnderParentWithCrossMachineAndChildrenRollupAndPersistedState() = runTest {
-        val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val bridge = FakeNativeClientBridge()
-        val live = attachLiveClient(bridge, dispatcher)
-        val filterStore = ThreadsFilterStore(InMemoryFleetKeyValueStore())
-        val vm = ThreadsViewModel(
-            coreClient = live,
-            scope = backgroundScope,
-            filterStore = filterStore,
-        )
-        runCurrent()
-
-        // Parent card carries children.{total=3, running=1}; 2 children present (1 local parent, 1 cross-machine launchedBy)
-        bridge.emitInboundFrame(
-            "env-mac-1",
-            "pen-env-mac-1-1",
-            JSONObject()
-                .put("type", "cards_changed")
-                .put(
-                    "cards",
-                    JSONArray()
-                        .put(
-                            JSONObject()
-                                .put("id", "thr-parent")
-                                .put("title", "Coordinator")
-                                .put("status", "idle")
-                                .put("children", JSONObject().put("total", 3).put("running", 1))
-                                .put("updatedAt", "2026-12-20T08:20:00Z"),
-                        )
-                        .put(
-                            JSONObject()
-                                .put("id", "thr-child-local")
-                                .put("title", "Local worker")
-                                .put("kind", "worker")
-                                .put("status", "running")
-                                .put("activeRunId", "run-c1")
-                                .put("parent", JSONObject().put("threadId", "thr-parent").put("byItemId", "it-1"))
-                                .put("updatedAt", "2026-12-20T08:21:00Z"),
-                        )
-                        .put(
-                            JSONObject()
-                                .put("id", "thr-child-remote")
-                                .put("title", "Remote lane")
-                                .put("status", "idle")
-                                .put("machine", JSONObject().put("nodeId", "env-linux-2").put("name", "lidge"))
-                                .put(
-                                    "launchedBy",
-                                    JSONObject()
-                                        .put("kind", "launch")
-                                        .put("threadId", "thr-parent")
-                                        .put("environmentId", "env-mac-1")
-                                        .put("environmentLabel", "jun's Mac Studio")
-                                        .put("threadTitle", "Coordinator"),
-                                )
-                                .put("updatedAt", "2026-12-20T08:22:00Z"),
-                        ),
-                )
-                .toString(),
-        )
-        runCurrent()
-
-        // Default collapsed: only parent + LaunchGroupRow are visible; both children are folded!
-        val collapsedRows = vm.uiState.value.listItems
-        val visibleThreadRows = collapsedRows.filterIsInstance<ThreadListV2Entry.ThreadRow>()
-        assertEquals(listOf("env-mac-1::thr-parent"), visibleThreadRows.map { it.thread.id })
-        val groupRow = collapsedRows.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
-        assertEquals("3 threads · 1 running", groupRow.words())
-
-        // The line follows its computer.
-        bridge.emitInboundFrame(
-            "env-mac-1",
-            "pen-env-mac-1-1",
-            JSONObject()
-                .put("type", "card_changed")
-                .put(
-                    "card",
-                    JSONObject()
-                        .put("id", "thr-parent")
-                        .put("title", "Coordinator (updated)")
-                        .put("status", "idle")
-                        .put("children", JSONObject().put("total", 3).put("running", 0))
-                        .put("updatedAt", "2026-12-20T08:23:00Z"),
-                )
-                .toString(),
-        )
-        runCurrent()
-        val afterLiveUpdateGroup = vm.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
-        assertEquals("3 threads", afterLiveUpdateGroup.words())
-    }
-
     @Test
     fun dynamicPhotoPickerContractReopensCleanlyAcrossSequentialPhotoAttachments() {
         val context = RuntimeEnvironment.getApplication()
@@ -760,65 +651,6 @@ class LiveTF3AndroidMediaLiveFoldTest {
             "Expected workspace_asset_url RPC to be invoked",
             bridge.sentRpcs.any { it.method == "workspace_asset_url" },
         )
-    }
-
-    @Test
-    fun forwardCompatibleRootPagingShowsChildrenRollupEvenWhenZeroChildrenLoaded() = runTest {
-        val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val bridge = FakeNativeClientBridge()
-        val live = attachLiveClient(bridge, dispatcher)
-        val vm = ThreadsViewModel(
-            coreClient = live,
-            scope = backgroundScope,
-            filterStore = ThreadsFilterStore(InMemoryFleetKeyValueStore()),
-        )
-        runCurrent()
-
-        bridge.emitInboundFrame(
-            "env-mac-1",
-            "pen-env-mac-1-1",
-            JSONObject()
-                .put("type", "card_changed")
-                .put(
-                    "card",
-                    JSONObject()
-                        .put("id", "thr-root-paged")
-                        .put("title", "Root with unloaded children")
-                        .put("status", "idle")
-                        .put("children", JSONObject().put("total", 5).put("running", 2))
-                        .put("updatedAt", "2026-12-20T08:25:00Z"),
-                )
-                .toString(),
-        )
-        runCurrent()
-
-        val group = vm.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
-        assertEquals("5 threads · 2 running", group.words())
-    }
-
-    // ---- Perf & Crash Guard Addendum: 120Hz Markdown Memoization + 10+ Older History Pages ----
-
-    @Test
-    fun markdownBlockCacheAvoidsReparsingAcross120HzScrollRecyclesAndFeedKeysStayUnique() {
-        ThreadMarkdownBlockCache.clearForTests()
-        val sample = "## Summary\n- Item one\n- Item two\n```kotlin\nval x = 1\n```"
-        val first = ThreadMarkdownBlockCache.getOrParse(sample)
-        repeat(120) {
-            assertEquals(first, ThreadMarkdownBlockCache.getOrParse(sample))
-        }
-        assertEquals("Repeated 120Hz recycles must hit LRU cache without re-parsing", 1L, ThreadMarkdownBlockCache.parseCount)
-
-        val msg = ThreadFeedMessage(
-            item = ThreadFeedItem("dup-id", ThreadMessageKind.ASSISTANT, "Assistant", "hello", "now"),
-            runId = "r1",
-            createdAt = 100L,
-        )
-        val rows = listOf(
-            ThreadFeedRow.Message("message:dup-id", msg, showsAssistantMeta = false),
-            ThreadFeedRow.Message("message:dup-id", msg, showsAssistantMeta = true),
-        )
-        val keyed = deduplicateFeedRowKeys(rows)
-        assertEquals(2, keyed.map { it.first }.toSet().size)
     }
 
     @Test

@@ -634,23 +634,13 @@ pub(crate) fn account_folder(home: &Path, selector: Option<&str>) -> Option<Stri
         .map(str::trim)
         .filter(|account| !account.is_empty() && *account != "default");
     let id = match selected {
-        Some(account) => selected_account_id(account)?,
+        Some(account) => goat2_engine_api::aside_skills::selected_account_id(account)?,
         None => read_metadata::<AccountsFile>(home, &["accounts.json"])
             .and_then(|file| file.current_account_id)
+            .map(u64::from)
             .unwrap_or(0),
     };
     Some(id.to_string())
-}
-
-/// The number in "u1" or "u1:<profile>".
-fn selected_account_id(selector: &str) -> Option<u32> {
-    let account = selector.split_once(':').map_or(selector, |(id, _)| id);
-    let digits = account.strip_prefix('u').unwrap_or(account);
-    digits
-        .bytes()
-        .all(|byte| byte.is_ascii_digit())
-        .then(|| digits.parse().ok())
-        .flatten()
 }
 
 fn read_metadata<T: DeserializeOwned>(home: &Path, below: &[&str]) -> Option<T> {
@@ -672,38 +662,41 @@ fn read_metadata<T: DeserializeOwned>(home: &Path, below: &[&str]) -> Option<T> 
     serde_json::from_slice(&content).ok()
 }
 
-/// Opens a file below the home folder, following no symbolic link there. Every step starts from the
-/// folder already open, so a folder swapped for a link meanwhile is refused too.
+/// Opens a file below `home` without following symlinks below `home`. Canonicalizing `home`
+/// preserves macOS `/var` -> `/private/var` tolerance and opening it directly keeps search-only
+/// (`0711`) parent directories working, while `tool_media::anchored` walks every step below.
 #[cfg(unix)]
 pub(crate) fn open_below(home: &Path, below: &[&str]) -> Option<File> {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    let mut open = File::open(home).ok()?;
-    for (index, name) in below.iter().enumerate() {
-        let folder = if index + 1 < below.len() {
-            libc::O_DIRECTORY
-        } else {
-            0
-        };
-        let name = std::ffi::CString::new(*name).ok()?;
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | folder;
-        // SAFETY: the folder and the name outlive the call, and a returned descriptor is ours alone.
-        open = unsafe {
-            let descriptor = libc::openat(open.as_raw_fd(), name.as_ptr(), flags);
-            if descriptor < 0 {
-                return None;
-            }
-            File::from_raw_fd(descriptor)
-        };
+    use goat2_engine_api::tool_media::anchored;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let (file_name, dirs) = below.split_last()?;
+    let real_home = std::fs::canonicalize(home).ok()?;
+    let home_dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&real_home)
+        .ok()?;
+    let mut dir = OwnedFd::from(home_dir);
+    for segment in dirs {
+        dir = anchored::open_dir_at(&dir, segment).ok()?;
     }
-    Some(open)
+    anchored::open_file_at(&dir, file_name).ok()
 }
 
 #[cfg(not(unix))]
 pub(crate) fn open_below(home: &Path, below: &[&str]) -> Option<File> {
+    if below.is_empty() {
+        return None;
+    }
     let mut path = home.to_path_buf();
     for name in below {
+        if matches!(*name, "" | "." | "..") || name.contains(['/', '\\', '\0']) {
+            return None;
+        }
         path.push(name);
-        if path.symlink_metadata().ok()?.is_symlink() {
+        let meta = path.symlink_metadata().ok()?;
+        if goat2_engine_api::private_fs::is_link_or_reparse_point(&meta) {
             return None;
         }
     }
@@ -977,4 +970,23 @@ fn preferred_model(default: DefaultModel) -> Option<PreferredModel> {
         effort: normalize_effort(default.thinking_level.as_deref()),
         speed: normalize_speed(default.speed.as_deref()),
     })
+}
+
+#[cfg(all(test, unix))]
+mod open_below_tests {
+    use super::open_below;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn open_below_succeeds_under_search_only_parent_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("restricted");
+        let home = parent.join("aside-home");
+        std::fs::create_dir_all(home.join("u/0")).unwrap();
+        std::fs::write(home.join("u/0/settings.json"), b"{}").unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o311)).unwrap();
+        let opened = open_below(&home, &["u", "0", "settings.json"]);
+        let _ = std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755));
+        assert!(opened.is_some());
+    }
 }

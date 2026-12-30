@@ -1,7 +1,4 @@
-// Help › Copy Diagnostics (#5631): what a first-day bug report needs, and nothing secret. Versions, the build, the
-// operating system, the host's state and the redacted tail of desktop.log, all passed through
-// @goat2/secret-redaction's diagnostic profile; pairing links (whose ?pen= value is a bearer secret) are removed too,
-// the home folder shows as ~, and the host endpoint (its token) is never read.
+// Pairing links carry a bearer secret in the pen parameter. Only include endpoint status in reports.
 import { redactDiagnosticText } from "@goat2/secret-redaction";
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 
@@ -25,7 +22,6 @@ export interface DesktopDiagnosticsInput {
 
 const PAIRING_LINK = /\b[a-z][a-z0-9+.-]*:\/\/pair\?\S*/gi;
 const PEN_PARAM = /([?&]pen=)[^&\s"']+/gi;
-// What may follow the home folder for it to be the whole folder: a separator, a delimiter or the end.
 const HOME_END = String.raw`(?=$|[\s\\/"':;,()[\]{}<>])`;
 
 /** The home folder as ~ in every spelling a log may hold (as is, JSON-escaped, with forward slashes), whole folder names
@@ -37,7 +33,6 @@ function maskHome(text: string, homeDir: string): string {
   return text.replace(new RegExp("(?:" + spellings.join("|") + ")" + HOME_END, "g"), "~");
 }
 
-/** Removes what must never leave the machine in a report: secrets, pairing links, the home folder's name. */
 export function redactForDiagnostics(text: string, homeDir: string): string {
   let out = text.replace(PAIRING_LINK, "[pairing link removed]").replace(PEN_PARAM, "$1[removed]");
   out = redactDiagnosticText(out);
@@ -61,7 +56,6 @@ export function buildDesktopDiagnostics(input: DesktopDiagnosticsInput): string 
   return redactForDiagnostics(lines.join("\n"), input.homeDir);
 }
 
-/** The last lines of a log file, reading at most maxBytes from its end; null when it cannot be read. */
 export function readLogTail(
   read: (start: number, length: number) => string | null,
   size: number | null,
@@ -77,7 +71,6 @@ export function readLogTail(
   return lines.slice(-limits.maxLines).join("\n");
 }
 
-/** readLogTail over a file on disk (null when it is missing or unreadable). */
 export function readLogFileTail(path: string): string | null {
   let size: number | null;
   try {
@@ -101,7 +94,6 @@ export function readLogFileTail(path: string): string | null {
   }, size);
 }
 
-/** Minidumps in the crash folder and its Crashpad subfolders (completed, pending, new); null when it cannot be read. */
 export function countCrashReports(dir: string): number | null {
   try {
     return readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".dmp")).length;

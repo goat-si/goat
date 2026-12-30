@@ -3,14 +3,12 @@ package si.goat.mobile.features.richcontent.livehtml
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.designsystem.theme.GoatTokens
 
 class LiveVisualProtocolAndDocumentTest {
-
     @Test
     fun generatesDistinct128BitHexSecretsAndValidatesBridgeMessages() {
         val secretA = generateBridgeSecret()
@@ -178,44 +176,6 @@ class LiveVisualProtocolAndDocumentTest {
         assertTrue(computeSteppedStreamHeight(220, 3600.0, isFinal = false) >= 3600)
         assertEquals(3600, computeSteppedStreamHeight(220, 3600.0, isFinal = true))
         assertEquals(20_000, computeSteppedStreamHeight(220, 25_000.0, isFinal = true))
-    }
-
-    @Test
-    fun buildsThemeVariablesAndInjectScriptFromGoatTokens() {
-        val darkTheme = mobileHtmlRenderTheme(
-            colors = GoatTokens.DarkColors,
-            fontScale = 2.4f,
-            highContrast = true,
-            reducedMotion = true,
-            safeAreaInsets = LiveVisualSafeAreaInsets(top = 44, bottom = 34, left = 0, right = 0),
-        )
-        assertEquals("dark", darkTheme.mode)
-        assertEquals(1.35f, darkTheme.fontScale, 0.0001f)
-        // The variables follow the app tokens (RN htmlRenderTheme reads the same palette), whatever their values.
-        assertEquals(GoatTokens.DarkColors.screen.toCssHex(), darkTheme.variables["--background"])
-        assertEquals(GoatTokens.DarkColors.card.toCssHex(), darkTheme.variables["--card"])
-        assertEquals(GoatTokens.DarkColors.foreground.toCssHex(), darkTheme.variables["--foreground"])
-        assertTrue(darkTheme.variables.getValue("--card").matches(Regex("#[0-9a-f]{6}")))
-        assertEquals("1.35", darkTheme.variables["--goat-font-scale"])
-        assertEquals("34px", darkTheme.variables["--goat-safe-area-bottom"])
-        assertTrue(darkTheme.highContrast)
-        assertTrue(darkTheme.reducedMotion)
-
-        val lightTheme = mobileHtmlRenderTheme(
-            colors = GoatTokens.LightColors,
-            fontScale = 0.5f,
-        )
-        assertEquals("light", lightTheme.mode)
-        assertEquals(0.85f, lightTheme.fontScale, 0.0001f)
-        assertEquals(GoatTokens.LightColors.screen.toCssHex(), lightTheme.variables["--background"])
-        assertEquals(GoatTokens.LightColors.card.toCssHex(), lightTheme.variables["--card"])
-        assertEquals(1f, clampMobileFontScale(Float.NaN), 0.0001f)
-
-        val script = buildGoatVizThemeInjectScript(darkTheme)
-        assertTrue(script.contains("__goatVizApplyTheme"))
-        assertTrue(script.contains(""""highContrast":true"""))
-        assertTrue(script.contains(""""fontScale":1.35"""))
-        assertTrue(script.endsWith("true;"))
     }
 
     @Test

@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 /// Peer side of `thread_organize_remote`: the remote-send rule picks the thread and its ceiling
 /// ([remote_write_target]); the change runs through the same ceiling-checked paths an outside MCP
@@ -29,11 +30,8 @@ pub(super) async fn handle_remote_organize(
             .filter(|k| valid_id_token(k)),
         input.host(),
     ) else {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
+        return refusal::invalid_params(
             "a peer organize names its thread and a valid clientRequestId, and no other host",
-            false,
         );
     };
     // Resolve each endpoint independently. Workers need both launch bindings, which
@@ -56,12 +54,7 @@ pub(super) async fn handle_remote_organize(
     let fingerprint = match serde_json::to_vec(&input) {
         Ok(bytes) => format!("{:x}", Sha256::digest(bytes)),
         Err(_) => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                "invalid organize request",
-                false,
-            );
+            return refusal::invalid_params("invalid organize request");
         }
     };
     // mark_unread changes nothing here, so it needs no key.
@@ -93,11 +86,9 @@ pub(super) async fn handle_remote_organize(
         }),
         In::Unsnooze { .. } => Act::Op(OrganizeOp::Unsnooze),
         In::MarkUnread { .. } => {
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
+            return refusal::precondition(
                 "not_available",
                 "mark_unread is not available in this host build yet",
-                false,
             );
         }
         other => Act::Direct(other),
@@ -175,12 +166,7 @@ pub(super) async fn handle_remote_resend(
         return e;
     }
     if !valid_id_token(&client_request_id) {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "a peer resend names a valid clientRequestId",
-            false,
-        );
+        return refusal::invalid_params("a peer resend names a valid clientRequestId");
     }
     let (card, ceiling, _launcher) = match remote_write_target(
         host,
@@ -258,11 +244,9 @@ pub(super) fn reserve_organize_receipt(
     let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(receipt) = state.persisted.organize_receipts.get(key) {
         if receipt.fingerprint != fingerprint {
-            return Err(Box::new(SurfaceResult::err(
-                ErrorCode::Conflict,
+            return Err(Box::new(refusal::conflict(
                 "idempotency_mismatch",
                 "clientRequestId already used with a different organize action",
-                false,
             )));
         }
         return Err(Box::new(match &receipt.response {
@@ -399,11 +383,9 @@ pub(super) async fn handle_remote_send(
     };
     if crate::bot::registry::bot_of_thread(host, &card.id).is_some_and(|b| b.archived_at.is_some())
     {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return refusal::denied(
             "not_allowed",
             "this bot is archived; restore it before sending messages",
-            false,
         );
     }
     // A mixed-version peer can send an open enum. Reject even a replay before consulting the log.
@@ -411,31 +393,16 @@ pub(super) async fn handle_remote_send(
         return crate::core::peer_exec::thread_send_refusal(crate::core::actor::unknown_send_mode());
     }
     if text.trim().is_empty() && files.attachments.is_empty() {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "text must not be empty unless attachments are provided",
-            false,
-        );
+        return refusal::invalid_params("text must not be empty unless attachments are provided");
     }
     if text.len() > BLOB_THRESHOLD_BYTES {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "payload_too_large",
-            "text is larger than 64 KB",
-            false,
-        );
+        return refusal::invalid("payload_too_large", "text is larger than 64 KB");
     }
     if client_request_id
         .as_deref()
         .is_some_and(|k| !valid_id_token(k))
     {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "clientRequestId must be 1 to 256 non-control characters",
-            false,
-        );
+        return refusal::invalid_params("clientRequestId must be 1 to 256 non-control characters");
     }
     let key = client_request_id
         .as_deref()
@@ -584,12 +551,7 @@ pub(super) async fn handle_remote_send(
         Err(crate::mcp::agent_attachments::DeliverError::Refused(r))
             if r.code == crate::api::Reason::RuntimeModeEscalationDenied =>
         {
-            SurfaceResult::err(
-                ErrorCode::PermissionDenied,
-                "runtime_mode_escalation_denied",
-                r.message,
-                false,
-            )
+            refusal::denied("runtime_mode_escalation_denied", r.message)
         }
         Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
             crate::core::peer_exec::thread_send_refusal(r)

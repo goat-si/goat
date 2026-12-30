@@ -1,10 +1,4 @@
 import { useTimelineThreadId } from "~/state/queries";
-// GOAT 2 adaptation (P3-F git colours, scripts/v1-lift.d/files.txt): besides v1's ignored dimming, the tree gets
-// the workspace's changed paths from the seam hook (useDirectoryEntries gitStatus) for Pierre's git colours. GOAT 2
-// adaptation (lane FC): an optional headerTrailing slot renders after the keyboard help, so the Files surface can put
-// its tree toggle at the right end of this header. GOAT 2 adaptation (New folder): an optional onCreateFolder adds a New
-// folder button to this header and to the row menu; both open one inline name field under the header, and the made
-// folder is revealed and selected once its parent lists it. Otherwise verbatim.
 import { useGT } from "gt-react";
 import { ChevronsDownUpIcon, ChevronsUpDownIcon, FolderPlusIcon } from "~/components/solar";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
@@ -86,9 +80,8 @@ interface FileBrowserPanelProps {
   disablePathSearch?: boolean;
   onRefreshSelectedFile?: () => void;
   workspaceMutationId: string | null;
-  /** GOAT 2: a control rendered last in the header, after the keyboard help (the Files surface's tree toggle). */
   headerTrailing?: ReactNode;
-  /** GOAT 2 New folder: makes the folder (tree-relative, `a/b` nests) and answers its path or what to show. */
+  /** Tree-relative names such as `a/b` create nested folders. */
   onCreateFolder?: (
     relativePath: string,
   ) => Promise<{ readonly relativePath: string } | { readonly error: string }>;
@@ -205,8 +198,7 @@ function buildTreeEntries(
   const treePaths = entries.map(treePath);
   const directories = entries.filter((entry) => entry.kind === "directory");
   const directoryPaths = directories.map(treePath);
-  // Expanding a folder lists it, and an ignored one such as `node_modules` can hold tens of
-  // thousands, so expand all skips ignored folders. They still open by hand.
+  // Expand ignored folders only by hand because listing node_modules can load thousands of entries.
   const expandableDirectoryPaths = directories.filter((entry) => !entry.ignored).map(treePath);
   return { entries, entryKinds, treePaths, directoryPaths, expandableDirectoryPaths };
 }
@@ -622,7 +614,6 @@ export default function FileBrowserPanel({
     if (query.trim()) pathSearch.refresh();
     onRefreshSelectedFile?.();
   };
-  // GOAT 2 New folder: once the tree lists the made folder, its parents open and it is selected and shown.
   const revealCreatedFolder = useStableCallback(() => {
     const path = pendingCreatedRef.current;
     if (path === null) return;

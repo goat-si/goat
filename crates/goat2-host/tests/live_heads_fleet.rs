@@ -9,10 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{
-    EngineConfig, FollowUpMode, LogEvent, MachineRef, MachineState, ModelSelection, RunStarted,
-    RuntimeMode, ThreadCreated, ThreadId, ThreadKind,
-};
+use goat2_contracts::{LogEvent, MachineRef, MachineState, RunStarted, ThreadId};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::pen_links::{Bindings, PeerTransport, PenLinks, PenLinksConfig, TransportFuture};
@@ -30,6 +27,10 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+use thread_created::thread_created;
 
 const HUB_PEN_NODE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const WORKER_PEN_NODE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -98,41 +99,7 @@ fn open_host(device_id: &str, name: &str) -> (tempfile::TempDir, Host) {
 /// A thread on `host` whose card turns running (a run started, never finished).
 fn running_thread(host: &Host, id: &str, title: &str) {
     let thread = ThreadId::from(id);
-    host.store()
-        .create(
-            &thread,
-            ThreadCreated {
-                capability_ceiling: None,
-                title: title.into(),
-                kind: ThreadKind::User,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                project_id: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                follow_up_mode: FollowUpMode::Steer,
-                engine: EngineConfig {
-                    additional_workspace_roots: None,
-                    interaction_mode: None,
-                    provider_instance_id: "codex".into(),
-                    model_selection: ModelSelection {
-                        instance_id: "codex".into(),
-                        model: "test-model".into(),
-                        options: None,
-                    },
-                    runtime_mode: RuntimeMode::FullAccess,
-                    cwd: "/tmp".into(),
-                },
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
-        .unwrap();
+    host.store().create(&thread, thread_created(title)).unwrap();
     host.store()
         .append(
             &thread,

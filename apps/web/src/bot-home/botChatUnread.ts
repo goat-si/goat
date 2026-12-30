@@ -58,7 +58,6 @@ export function unreadReducer(state: UnreadState, action: UnreadAction): UnreadS
   }
 }
 
-/** Within this many pixels of the end the chat counts as read to the bottom. */
 export const AT_BOTTOM_SLACK_PX = 48;
 
 export function scrolledToBottom(el: { readonly scrollHeight: number; readonly scrollTop: number; readonly clientHeight: number }): boolean {

@@ -12,7 +12,6 @@
 // The desktop app also asks for a pass right before it collects this page's garbage (goat2Desktop.onMemoryFlushRequest)
 // and waits a moment for the answer: what an owner still references then survives the GC.
 
-/** What may start a reclaim pass: the desktop controller's candidates (ReclaimCandidate there) plus low-memory watchdog signals. */
 export type IdleReclaimCandidate =
   | "thread-switch"
   | "panel-close"
@@ -22,7 +21,6 @@ export type IdleReclaimCandidate =
   | "memory-watchdog";
 
 export interface IdleReclaimPass {
-  /** Date.now() when the pass runs. */
   readonly now: number;
   readonly reason: IdleReclaimCandidate;
   /** A turn is streaming somewhere: keep what a streaming view draws with. */
@@ -31,12 +29,9 @@ export interface IdleReclaimPass {
 
 export type IdleReclaimer = (pass: IdleReclaimPass) => void;
 
-/** The longest a pass waits for an idle period after its candidate event. */
 const IDLE_RECLAIM_PASS_TIMEOUT_MS = 10_000;
-/**
- * Message tasks between a flush pass and its answer. React renders what the pass changed in the first ones and runs the
- * effect cleanups that free it (a suspended terminal's surface) after that. Timers would take a second in a hidden page.
- */
+/** Message tasks let React render and clean up before the flush
+ * reply without the one-second timer delay in hidden tabs. */
 const FLUSH_SETTLE_TASKS = 4;
 
 const reclaimers = new Set<IdleReclaimer>();
@@ -92,7 +87,6 @@ function listen(): void {
   }
   if (!rpcListening && typeof window.goat2Desktop?.rpc?.subscribe === "function") {
     rpcListening = true;
-    // H-23: subscribe to desktop low-memory watchdog pushes over the unified MessagePort RPC bridge.
     window.goat2Desktop.rpc.subscribe("memory:watchdog", (payload) => {
       const severity = (payload as { readonly severity?: unknown } | null)?.severity;
       if (severity === "critical") {
@@ -118,7 +112,6 @@ export function registerIdleReclaimer(reclaimer: IdleReclaimer): () => void {
   };
 }
 
-/** A candidate event: one pass in the next idle period. */
 export function noteIdleReclaimCandidate(reason: IdleReclaimCandidate): void {
   if (reason === "stream-idle") busy = false;
   if (reclaimers.size === 0 || queued !== null) return;
@@ -127,7 +120,6 @@ export function noteIdleReclaimCandidate(reason: IdleReclaimCandidate): void {
   else runPass();
 }
 
-/** Whether a turn is streaming (the view signals' busy state). */
 export function setIdleReclaimBusy(value: boolean): void {
   busy = value;
 }

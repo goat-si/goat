@@ -10,13 +10,7 @@ export interface AncestorStatLike {
 
 const MACOS_ROOT_SYSTEM_SYMLINKS = new Set(["/tmp", "/var"]);
 
-/**
- * Verifies every existing ancestor directory from filesystem root down to `dir` (inclusive when `checkLeaf` is true):
- * - No symlink components (except root-owned macOS system symlinks `/tmp -> private/tmp` and `/var -> private/var`)
- * - Every component is a real directory
- * - Owned by root (uid 0) or current uid (`euid`)
- * - Not group/world-writable (`mode & 0o022 !== 0`) unless the sticky bit (`0o1000`) is set (e.g. `/tmp`)
- */
+// Only root-owned /tmp and /var symlinks on macOS are allowed. Shared writable ancestors need the sticky bit.
 export function verifyUnixSocketAncestorChain(
   dir: string,
   options?: {

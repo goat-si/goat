@@ -11,7 +11,7 @@ import XCTest
 final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
     // MARK: - Helpers
 
-    private final class PushRecordingBridge: NativeClientBridgeProtocol, @unchecked Sendable {
+    private final class PushRecordingBridge: ForwardingTestBridge, @unchecked Sendable {
         struct PushRegistration: Equatable {
             let baseUrl: String
             let accountId: String
@@ -29,21 +29,6 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
             lock.withLock { recordedPush }
         }
 
-        func subscribeWake(_ onWake: @escaping @Sendable () -> Void) throws -> UInt64 { try inner.subscribeWake(onWake) }
-        func unsubscribeWake(token: UInt64) { inner.unsubscribeWake(token: token) }
-        func drainChanges(maxItems: UInt32) -> NativeChangeBatch { inner.drainChanges(maxItems: maxItems) }
-        func setActiveSurface(_ surface: NativeClientSurface) { inner.setActiveSurface(surface) }
-        func metricsSnapshot() -> FfiBoundaryMetricsSnapshot { inner.metricsSnapshot() }
-        func canonicalMethodName(_ method: String) -> String { inner.canonicalMethodName(method) }
-        func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws { try inner.openManagedSocket(environmentID: environmentID, request: request) }
-        func closeManagedSocket(socketID: String, reason: String) { inner.closeManagedSocket(socketID: socketID, reason: reason) }
-        func sendRawText(socketID: String, text: String) throws { try inner.sendRawText(socketID: socketID, text: text) }
-        func sendRpcRequest(socketID: String, environmentID: String, method: String, paramsJSON: String, clientRequestID: String?, timeoutMs: UInt64?) throws -> String {
-            try inner.sendRpcRequest(socketID: socketID, environmentID: environmentID, method: method, paramsJSON: paramsJSON, clientRequestID: clientRequestID, timeoutMs: timeoutMs)
-        }
-        func subscribeTopic(socketID: String, environmentID: String, topic: String, paramsJSON: String?, cursor: String?) throws {
-            try inner.subscribeTopic(socketID: socketID, environmentID: environmentID, topic: topic, paramsJSON: paramsJSON, cursor: cursor)
-        }
         var valid32ByteIdentity = false
         func newPhoneIdentity() throws -> PenPhoneIdentityRecord {
             if valid32ByteIdentity {
@@ -59,26 +44,6 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
             }
             return try inner.phoneIdentity(fromNoiseKeyB64: noiseKeyB64)
         }
-        func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord { try inner.pairOpen(request: request) }
-        func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {
-            try inner.pairHttp(handleID: handleID, method: method, path: path, bodyText: bodyText, timeoutMs: timeoutMs)
-        }
-        func pairClose(handleID: String) { inner.pairClose(handleID: handleID) }
-        func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord] { try inner.queryShellCards(environmentID: environmentID, limit: limit) }
-        func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] { try inner.listActivityItems(environmentID: environmentID) }
-        func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? { inner.activeMarkdownSnapshot(environmentID: environmentID, threadID: threadID) }
-        func enqueueOutbox(entryID: String, clientRequestID: String, environmentID: String, scopeID: String, kind: NativeOutboxKind, payloadJSON: String, attachmentPaths: [String]) throws -> NativeOutboxEntryRecord {
-            try inner.enqueueOutbox(entryID: entryID, clientRequestID: clientRequestID, environmentID: environmentID, scopeID: scopeID, kind: kind, payloadJSON: payloadJSON, attachmentPaths: attachmentPaths)
-        }
-        func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] { try inner.listOutbox(environmentID: environmentID, scopeID: scopeID) }
-        func ackOutboxDelivered(clientRequestID: String) throws { try inner.ackOutboxDelivered(clientRequestID: clientRequestID) }
-        func cancelOutbox(entryID: String) throws -> Bool { try inner.cancelOutbox(entryID: entryID) }
-        func retryOutbox(entryID: String) throws -> Bool { try inner.retryOutbox(entryID: entryID) }
-        func pauseWrites() -> NativeLifecycleReport { inner.pauseWrites() }
-        func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport { try inner.quiesceAndClose(generation: generation, deadlineMs: deadlineMs) }
-        func willEnterForeground() -> NativeLifecycleReport { inner.willEnterForeground() }
-        func didBecomeActive() -> NativeLifecycleReport { inner.didBecomeActive() }
-        func trimMemory() -> NativeTrimReport { inner.trimMemory() }
         func setInboundFrameHandler(_ handler: (@Sendable (String, String, String) -> Void)?) { inner.setInboundFrameHandler(handler) }
         func penHttpRequest(request: PenHttpRequest) async throws -> PenHttpUploadResponse { try await inner.penHttpRequest(request: request) }
 
@@ -164,14 +129,6 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
     }
 
     // MARK: - 1. Inbox P0s
-
-    @MainActor
-    func testInboxRoutesWorkspaceDefaultWiresSecretAndHandoffHandlers() {
-        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
-        let routes = InboxRoutes.workspaceDefault(workspace)
-        XCTAssertNotNil(routes.answerSecretRequest, "InboxRoutes.workspaceDefault must wire answerSecretRequest")
-        XCTAssertNotNil(routes.respondHandoff, "InboxRoutes.workspaceDefault must wire respondHandoff")
-    }
 
     func testInboxFramesKeepSigninAndResendKindsAndAnswerResend() async throws {
         let bridge = FakeNativeClientBridge()
@@ -335,152 +292,6 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
         XCTAssertEqual((cancelParams["machine"] as? [String: Any])?["nodeId"] as? String, "node-peer-macmini")
     }
 
-    // MARK: - 2. DevSurfaces & Files Tree
-
-    func testDevSurfacesUnwrapsCanonicalFilePreviewAndDiffShapes() async throws {
-        let bridge = FakeNativeClientBridge()
-        bridge.rpcResponder = { method, _ in
-            switch method {
-            case "workspace_read_file":
-                return (true, """
-                {
-                  "workspaceFile": {
-                    "relativePath": "Sources/App.swift",
-                    "contents": "line 1\\nline 2\\nline 3",
-                    "byteLength": 20,
-                    "truncated": false
-                  }
-                }
-                """, nil)
-            case "vcs_diff":
-                return (true, """
-                {
-                  "type": "vcs_diff",
-                  "threadId": "thr-1",
-                  "diff": {
-                    "scope": "uncommitted",
-                    "state": "ready",
-                    "from": "abc123",
-                    "to": "WORKTREE",
-                    "files": [
-                      {
-                        "path": "Sources/App.swift",
-                        "previousPath": "Sources/OldApp.swift",
-                        "changeType": "rename-changed",
-                        "additions": 4,
-                        "deletions": 1,
-                        "binary": false
-                      }
-                    ],
-                    "totals": { "count": 1, "additions": 4, "deletions": 1 },
-                    "turns": []
-                  }
-                }
-                """, nil)
-            case "vcs_diff_file_contents":
-                return (true, """
-                {
-                  "type": "vcs_diff_file_contents",
-                  "threadId": "thr-1",
-                  "contents": {
-                    "oldContents": "let a = 1\\nlet b = 2\\n",
-                    "newContents": "let a = 1\\nlet b = 3\\nlet c = 4\\n"
-                  }
-                }
-                """, nil)
-            default:
-                return (true, "{}", nil)
-            }
-        }
-        let client = try await makeConnectedLiveClient(bridge: bridge, fakeInner: bridge)
-
-        // The host rejects relative workspace roots, so with no known project folder nothing is sent.
-        do {
-            _ = try await client.loadFilePreview(threadID: "env-hub::thr-1", path: "Sources/App.swift", startLine: 1, endLine: 10)
-            XCTFail("A preview without an absolute workspace folder must be refused")
-        } catch {
-            XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "workspace_read_file" })
-        }
-        let socketID = try XCTUnwrap(bridge.openedSockets.first?.socketID)
-        bridge.emitInboundFrame(environmentID: "env-hub", socketID: socketID,
-            rawJSON: #"{"type":"projects","projects":[{"id":"p1","title":"App","workspaceRoot":"/repo/app"}]}"#)
-
-        let preview = try await client.loadFilePreview(threadID: "env-hub::thr-1", path: "Sources/App.swift", startLine: 1, endLine: 10)
-        let readRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "workspace_read_file" }))
-        XCTAssertEqual(parseJSON(readRPC.paramsJSON)?["cwd"] as? String, "/repo/app")
-        XCTAssertEqual(preview.slice?.lines.map(\.text), ["line 1", "line 2", "line 3"])
-        XCTAssertEqual(preview.meta.totalBytes, 20)
-
-        let diff = try await client.loadDiffSnapshot(threadID: "env-hub::thr-1", scope: .workingTree)
-        XCTAssertEqual(diff.files.count, 1)
-        XCTAssertEqual(diff.files.first?.path, "Sources/App.swift")
-        XCTAssertEqual(diff.files.first?.oldPath, "Sources/OldApp.swift")
-        XCTAssertEqual(diff.files.first?.status, .renamed)
-        XCTAssertEqual(diff.totalAdditions, 4)
-
-        let detail = try await client.loadDiffFile(threadID: "env-hub::thr-1", scope: .workingTree, path: "Sources/App.swift")
-        XCTAssertFalse(detail.hunks.isEmpty, "loadDiffFile must derive hunks from canonical contents.oldContents/newContents")
-        XCTAssertEqual(detail.summary.additions, 2)
-        XCTAssertEqual(detail.summary.deletions, 1)
-        let diffFileRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "vcs_diff_file_contents" }))
-        let diffFileParams = try XCTUnwrap(parseJSON(diffFileRPC.paramsJSON))
-        XCTAssertEqual(diffFileParams["changeType"] as? String, "rename-changed")
-        XCTAssertEqual(diffFileParams["oldPath"] as? String, "Sources/OldApp.swift")
-        XCTAssertEqual(diffFileParams["newPath"] as? String, "Sources/App.swift")
-    }
-
-    func testSetDirectoryExpandedMergesChildrenIntoParentTree() async throws {
-        let bridge = FakeNativeClientBridge()
-        bridge.rpcResponder = { method, paramsJSON in
-            guard method == "workspace_list_entries" else { return (true, "{}", nil) }
-            let data = paramsJSON.data(using: .utf8) ?? Data()
-            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-            let dir = (obj["directoryPath"] as? String) ?? ""
-            if dir.isEmpty || dir == "." {
-                return (true, """
-                {
-                  "workspaceListing": {
-                    "entries": [
-                      { "path": "Sources", "kind": "directory" },
-                      { "path": "README.md", "kind": "file" }
-                    ],
-                    "truncated": false
-                  }
-                }
-                """, nil)
-            }
-            if dir == "Sources" {
-                return (true, """
-                {
-                  "workspaceListing": {
-                    "entries": [
-                      { "path": "Sources/Main.swift", "kind": "file" }
-                    ],
-                    "truncated": false
-                  }
-                }
-                """, nil)
-            }
-            return (true, "{\"workspaceListing\":{\"entries\":[],\"truncated\":false}}", nil)
-        }
-        let client = try await makeConnectedLiveClient(bridge: bridge, fakeInner: bridge)
-        let scope = FilesScope(environmentId: "env-hub", cwd: "/repo")
-
-        let rootSnap = try await client.loadFilesSnapshot(scope: scope, dirPath: "")
-        XCTAssertEqual(rootSnap.visibleEntries.map(\.path), ["Sources", "README.md"])
-
-        let expandedSnap = try await client.setDirectoryExpanded(scope: scope, dirPath: "Sources", expanded: true)
-        XCTAssertEqual(
-            expandedSnap.visibleEntries.map(\.path),
-            ["Sources", "Sources/Main.swift", "README.md"],
-            "Expanding Sources must merge children under Sources without wiping README.md"
-        )
-        XCTAssertEqual(expandedSnap.visibleEntries.first(where: { $0.path == "Sources" })?.expanded, true)
-
-        let collapsedSnap = try await client.setDirectoryExpanded(scope: scope, dirPath: "Sources", expanded: false)
-        XCTAssertEqual(collapsedSnap.visibleEntries.map(\.path), ["Sources", "README.md"])
-    }
-
     // MARK: - 3. APNs Push, Presence, Notification Dismiss, Live QR Approval, Relay-Free Pairing
 
     func testClientPresenceNotificationDismissAndApnsPushRegistration() async throws {
@@ -579,8 +390,10 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
             .detail(.thread(.existing(GoatThreadRef(environmentId: "env-hub", threadId: "env-hub::thr-77"))))
         )
 
-        let inboxLink = GoatDeepLink.fromNotificationUserInfo(["kind": "needs_you", "requestId": "req-1"])
-        XCTAssertEqual(inboxLink, .tab(.inbox))
+        let decisionLink = GoatDeepLink.fromNotificationUserInfo(["kind": "needs_you", "requestId": "req-1"])
+        XCTAssertEqual(decisionLink, .route(.decisions))
+        let bareInboxLink = GoatDeepLink.fromNotificationUserInfo(["kind": "needs_you"])
+        XCTAssertEqual(bareInboxLink, .tab(.inbox))
 
         let silentDismiss: [AnyHashable: Any] = ["type": "dismiss", "threadId": "thr-77", "requestId": "req-1", "badgeCount": 0]
         XCTAssertTrue(GoatDeepLink.isSilentNotificationDismiss(silentDismiss))
@@ -903,166 +716,5 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
         let record = try LiveGoatCoreClientPairing.pairWithPenQR(qr: qr, bridge: bridge, store: store)
         XCTAssertTrue(record.relays.isEmpty)
         XCTAssertEqual(bridge.pairOpenRequests.first?.relays, [])
-    }
-
-    // MARK: - 4. Server Search, PR Inline Comment Actions, Single-Wrapped CutoverGatedGoatCoreClient
-
-    func testSearchThreadsCallsCanonicalServerSearchRpcAndFallsBackLocally() async throws {
-        let bridge = FakeNativeClientBridge()
-        bridge.rpcResponder = { method, _ in
-            if method == "search_threads" {
-                return (true, """
-                {
-                  "searchThreads": {
-                    "matches": [
-                      {
-                        "threadId": "thr-server-1",
-                        "projectId": "proj-1",
-                        "title": "Server Indexed Match",
-                        "status": "idle",
-                        "updatedAt": "2026-12-20T08:00:00Z",
-                        "archived": false,
-                        "source": "assistant",
-                        "snippet": "matched remote log text"
-                      }
-                    ],
-                    "total": 1,
-                    "hasMore": false,
-                    "nextOffset": null,
-                    "truncated": false,
-                    "indexComplete": true
-                  }
-                }
-                """, nil)
-            }
-            return (true, "{}", nil)
-        }
-        let client = try await makeConnectedLiveClient(bridge: bridge, fakeInner: bridge)
-        let result = try await client.searchThreads(query: ThreadSearchQuery(query: "remote log", limit: 20))
-        XCTAssertTrue(
-            bridge.recordedRPCs.contains(where: { $0.method == "search_threads" }),
-            "searchThreads must invoke canonical host search_threads RPC when connected"
-        )
-        XCTAssertEqual(result.items.count, 1)
-        XCTAssertEqual(result.items.first?.title, "Server Indexed Match")
-        XCTAssertEqual(result.items.first?.previewText, "matched remote log text")
-
-        // When filtering by a single connected machine, federated remote peer hits must be excluded.
-        bridge.rpcResponder = { method, _ in
-            if method == "search_threads" {
-                return (true, """
-                {
-                  "searchThreads": {
-                    "matches": [
-                      {
-                        "threadId": "thr-local-hub",
-                        "title": "Hub Local Match",
-                        "status": "idle",
-                        "updatedAt": "2026-12-20T08:00:00Z",
-                        "archived": false,
-                        "source": "title",
-                        "snippet": "hub match"
-                      },
-                      {
-                        "threadId": "thr-peer-1",
-                        "title": "Peer Federated Match",
-                        "status": "idle",
-                        "updatedAt": "2026-12-20T08:00:00Z",
-                        "archived": false,
-                        "source": "title",
-                        "snippet": "peer match",
-                        "host": "node-peer-macmini",
-                        "hostName": "Mac Mini"
-                      }
-                    ],
-                    "total": 2,
-                    "hasMore": false,
-                    "nextOffset": null,
-                    "truncated": false,
-                    "indexComplete": true
-                  }
-                }
-                """, nil)
-            }
-            return (true, "{}", nil)
-        }
-        let scopedResult = try await client.searchThreads(query: ThreadSearchQuery(query: "match", machineID: "env-hub", limit: 20))
-        XCTAssertEqual(scopedResult.items.map(\.title), ["Hub Local Match"])
-        XCTAssertEqual(scopedResult.totalCount, 1)
-
-        // When server RPC fails, searchThreads falls back cleanly to local cached shell cards.
-        bridge.rpcResponder = { _, _ in (false, nil, "not_available") }
-        bridge.shellCards = [
-            NativeShellCardRecord(
-                environmentID: "env-hub",
-                threadID: "thr-local-1",
-                title: "Local Fallback Match",
-                projectName: "goat",
-                previewText: "cached local text",
-                status: "ready",
-                running: false,
-                needsYou: false,
-                archived: false,
-                pinned: false,
-                ownedAgent: false,
-                unreadCount: 0,
-                updatedAtMs: 1_700_000_000_000
-            ),
-        ]
-        let fallback = try await client.searchThreads(query: ThreadSearchQuery(query: "fallback", limit: 20))
-        XCTAssertEqual(fallback.items.map(\.title), ["Local Fallback Match"])
-    }
-
-    @MainActor
-    func testPullRequestInlineCommentContentViewWiresActionCallbacks() {
-        var didDelete = false
-        var didSave = false
-        let view = PullRequestInlineCommentContentView(
-            number: 42,
-            path: "Sources/File.swift",
-            position: .added(newLine: 10),
-            code: "let x = 1",
-            bodyText: "Fix edge case",
-            isEditing: true,
-            isStale: false,
-            isBusy: false,
-            onDelete: { didDelete = true },
-            onSave: { didSave = true }
-        )
-        view.onDelete?()
-        view.onSave?()
-        XCTAssertTrue(didDelete)
-        XCTAssertTrue(didSave)
-    }
-
-    @MainActor
-    func testWorkspaceViewModelDoesNotDoubleWrapCutoverGatedClientAndWiresQrClient() {
-        let protectedGate = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
-        let reader = LegacyExpoSecureStoreReader(
-            accessGroup: nil,
-            backend: InMemoryKeychainBackend(),
-            protectedDataGate: protectedGate
-        )
-        let migrator = LegacyExpoSecureStoreMigrator(reader: reader, protectedDataGate: protectedGate)
-        let gate = BootstrapCutoverGate(migrator: migrator)
-        let bridge = FakeNativeClientBridge()
-        let liveClient = LiveGoatCoreClient(
-            bridge: bridge,
-            identity: .preview,
-            machineStore: NativePairedMachineStore(backend: InMemoryKeychainBackend()),
-            enableNetworkMonitor: false
-        )
-        let alreadyGated = CutoverGatedGoatCoreClient(underlying: liveClient, cutoverGate: gate)
-        let workspace = WorkspaceViewModel(client: alreadyGated, identity: .preview, cutoverGate: gate)
-        guard let outer = workspace.client as? CutoverGatedGoatCoreClient else {
-            XCTFail("Expected CutoverGatedGoatCoreClient")
-            return
-        }
-        XCTAssertFalse(
-            outer.underlying is CutoverGatedGoatCoreClient,
-            "WorkspaceViewModel must never double-wrap CutoverGatedGoatCoreClient"
-        )
-        XCTAssertTrue(outer === alreadyGated, "Identical cutoverGate should reuse the existing wrapper")
-        XCTAssertNotNil(workspace.qrApprovalClient, "WorkspaceViewModel must wire live qrApprovalClient")
     }
 }

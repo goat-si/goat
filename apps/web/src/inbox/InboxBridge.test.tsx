@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HostClient } from "../host/client.ts";
@@ -40,7 +40,17 @@ class ScriptedTransport implements Transport {
   onState(cb: (s: ConnectionState) => void) { this.states.add(cb); return () => this.states.delete(cb); }
   close() { this.state = "closed"; }
   open() { this.state = "open"; for (const cb of this.states) cb("open"); }
+  disconnect() {
+    this.state = "closed";
+    for (const cb of this.states) cb("closed");
+  }
+  reconnect() {
+    this.disconnect();
+    this.open();
+  }
   emit(f: HostFrame) { for (const cb of this.frames) cb(f); }
+  framesOf = <T extends ClientFrame["type"]>(type: T) =>
+    this.sent.filter((f): f is Extract<ClientFrame, { type: T }> => f.type === type);
 }
 
 const memoryStorage = () => {
@@ -59,12 +69,52 @@ const makeCard = (id: string, cardSeq: number, patch: Partial<ThreadCard> = {}):
   ...patch,
 });
 
+function bridgeHost() {
+  const transport = new ScriptedTransport();
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  const inboxSubs = () => transport.framesOf("subscribe_inbox");
+  return { transport, client, inboxSubs, sent: transport.framesOf };
+}
+
+function cardStream(transport: ScriptedTransport) {
+  const { subId } = transport.framesOf("subscribe_cards")[0]!;
+  function change(id: string, seq: number, patch: Partial<ThreadCard>) {
+    transport.emit({ type: "card_changed", subId, card: makeCard(id, seq, patch) });
+  }
+  function waiting(id: string, seq: number, patch: Partial<ThreadCard> = {}) {
+    change(id, seq, { status: "needs_you", openAsks: 1, ...patch });
+  }
+  function caughtUp(cardSeq: number) {
+    transport.emit({ type: "cards_caught_up", subId, cursor: { epoch: "e", cardSeq } });
+  }
+  return { change, waiting, caughtUp };
+}
+
+function bridgeRoot(client: HostClient, placement: "attached" | "detached") {
+  const host = document.createElement("div");
+  if (placement === "attached") document.body.appendChild(host);
+  const root = createRoot(host);
+  function render(children: ReactNode = createElement(InboxBridge), now = () => new Date()) {
+    act(() => root.render(createElement(HostProvider, {
+      value: { client, now, desktop: false, build: null }, children,
+    })));
+  }
+  function unmount() {
+    act(() => root.unmount());
+  }
+  function close() {
+    unmount();
+    client.close();
+  }
+  return { host, render, unmount, close };
+}
+
 /** The host refuses subscribe_inbox (an older host): the bridge falls back to bounded per-thread watches. */
 const refuseInbox = (transport: ScriptedTransport) => {
-  const sub = [...transport.sent].reverse().find((f): f is Extract<ClientFrame, { type: "subscribe_inbox" }> => f.type === "subscribe_inbox");
+  const sub = transport.framesOf("subscribe_inbox").at(-1);
   act(() => transport.emit({ type: "error", subId: sub?.subId ?? "", code: "not_available", message: "older host" }));
 };
-const threadSubscriptions = (transport: ScriptedTransport) => transport.sent.filter((f) => f.type === "subscribe_thread");
+const threadSubscriptions = (transport: ScriptedTransport) => transport.framesOf("subscribe_thread");
 
 afterEach(() => {
   setGoat2InboxSource(null);
@@ -74,19 +124,17 @@ afterEach(() => {
 
 describe("InboxBridge on the host's subscribe_inbox stream", () => {
   it("watches no thread: card rows before the first snapshot, host rows after it (remote included), across a reconnect", () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client, inboxSubs } = bridgeHost();
     transport.open();
-    const cardsSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards")!;
+    const cards = cardStream(transport);
     const peerA = { nodeId: "peer-a", name: "Peer A" };
     const peerB = { nodeId: "peer-b", name: "Peer B" };
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeCard("local", 1, { status: "needs_you", openAsks: 1 }) });
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeCard("listed", 2, { status: "needs_you", openAsks: 1, machine: peerA }) });
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeCard("unlisted", 3, { status: "needs_you", openAsks: 1, machine: peerB }) });
-    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e", cardSeq: 3 } });
-    const container = document.createElement("div");
-    const root = createRoot(container);
-    act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(InboxBridge) })));
+    cards.waiting("local", 1);
+    cards.waiting("listed", 2, { machine: peerA });
+    cards.waiting("unlisted", 3, { machine: peerB });
+    cards.caughtUp(3);
+    const root = bridgeRoot(client, "detached");
+    root.render();
     const keys = { local: threadKey("local"), listed: threadKey("listed", peerA), unlisted: threadKey("unlisted", peerB) };
     const source = () => published.last as NonNullable<PublishedSource>;
 
@@ -116,7 +164,7 @@ describe("InboxBridge on the host's subscribe_inbox stream", () => {
       routedTo: "person" as const,
     });
     const snapshot = () => {
-      const sub = [...transport.sent].reverse().find((f): f is Extract<ClientFrame, { type: "subscribe_inbox" }> => f.type === "subscribe_inbox")!;
+      const sub = inboxSubs().at(-1)!;
       act(() => transport.emit({ type: "inbox", subId: sub.subId, items: [item("local"), item("listed", peerA)] }));
       return sub.subId;
     };
@@ -128,11 +176,7 @@ describe("InboxBridge on the host's subscribe_inbox stream", () => {
     expect(source().unwatched).toEqual([keys.unlisted]);
 
     // A reconnect subscribes again and still watches nothing.
-    act(() => {
-      transport.state = "closed";
-      for (const cb of (transport as unknown as { states: Set<(s: ConnectionState) => void> }).states) cb("closed");
-      transport.open();
-    });
+    act(() => transport.reconnect());
     // Neither the socket nor the card snapshot authorizes yesterday's private requests.
     expect(source().inbox).toBeNull();
     expect([...(source().unwatched ?? [])].sort()).toEqual([keys.local, keys.listed, keys.unlisted].sort());
@@ -140,7 +184,7 @@ describe("InboxBridge on the host's subscribe_inbox stream", () => {
     expect(threadSubscriptions(transport)).toEqual([]);
     expect(source().unwatched).toEqual([keys.unlisted]);
 
-    act(() => root.unmount());
+    root.unmount();
     expect(transport.sent).toContainEqual({ type: "unsubscribe", subId: resubscribed });
     expect(published.last).toBeNull();
     client.close();
@@ -150,16 +194,14 @@ describe("InboxBridge on the host's subscribe_inbox stream", () => {
 describe("before the host has said what waits on the person", () => {
   beforeAll(loadDeferredSurfaces);
   const open = () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client, sent } = bridgeHost();
     transport.open();
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    const view = createElement("div", null, createElement(InboxBridge), createElement(InboxScreen, { onOpenThread: vi.fn(), onOpenComputerUseSettings: vi.fn() }));
-    act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: view })));
-    const subId = (type: ClientFrame["type"]) => (transport.sent.findLast((f) => f.type === type) as { subId: string }).subId;
-    return { transport, host, subId, close: () => { act(() => root.unmount()); client.close(); } };
+    const { host, render, close } = bridgeRoot(client, "attached");
+    render(createElement("div", null, createElement(InboxBridge),
+      createElement(InboxScreen, { onOpenThread: vi.fn(), onOpenComputerUseSettings: vi.fn() }),
+    ));
+    const subId = (type: "subscribe_inbox" | "subscribe_cards") => sent(type).at(-1)!.subId;
+    return { transport, host, subId, close };
   };
   const expectLoading = (host: HTMLElement) => {
     expect(host.querySelector("[data-inbox-loading]")).not.toBeNull();
@@ -181,10 +223,7 @@ describe("before the host has said what waits on the person", () => {
     act(() => transport.emit({ type: "inbox", subId: subId("subscribe_inbox"), items: [] }));
     const waiting = () => host.querySelector("[data-inbox-waiting-count]")?.textContent;
     expect(waiting()).toBe("Waiting (0)");
-    act(() => {
-      transport.state = "closed";
-      for (const cb of (transport as unknown as { states: Set<(s: ConnectionState) => void> }).states) cb("closed");
-    });
+    act(() => transport.disconnect());
     expect(waiting()).toBe("Waiting");
     expect(host.querySelector("[data-inbox-sidebar-offline]")?.textContent).toContain("Not connected to the host");
     expect(host.textContent).not.toContain("Nothing waiting on you");
@@ -210,19 +249,17 @@ describe("another machine's asks, answered from the Inbox", () => {
 
   /** The Inbox over the host's stream with one ask of Peer A: a summary that names no request (ws/feeds_inbox.rs). */
   function mountRemoteAsk(kind: string) {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client, sent } = bridgeHost();
     transport.open();
-    const sent = <T extends ClientFrame["type"]>(type: T) => transport.sent.filter((f): f is Extract<ClientFrame, { type: T }> => f.type === type);
-    const cardsSub = sent("subscribe_cards")[0]!;
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeCard("far", 1, { status: "needs_you", openAsks: 1, needsYou: { kind, summary } as ThreadCard["needsYou"], machine }) });
-    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e", cardSeq: 1 } });
+    const cards = cardStream(transport);
+    cards.waiting("far", 1, { needsYou: { kind, summary }, machine });
+    cards.caughtUp(1);
     for (const sub of sent("subscribe_host_status")) transport.emit({ type: "host_status", subId: sub.subId, remoteThreadCommands: true, remoteSecretAnswers: true } as unknown as HostFrame);
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date("2026-12-06T01:15:00Z"), desktop: false, build: null },
-      children: [createElement(InboxBridge, { key: "bridge" }), createElement(InboxScreen, { key: "screen", onOpenThread: () => {} })] })));
+    const { host, render, close } = bridgeRoot(client, "attached");
+    render([
+      createElement(InboxBridge, { key: "bridge" }),
+      createElement(InboxScreen, { key: "screen", onOpenThread: () => {} }),
+    ], () => new Date("2026-12-06T01:15:00Z"));
     const list = (title: string) => act(() => transport.emit({ type: "inbox", subId: sent("subscribe_inbox").at(-1)!.subId, items: [{
       // A decision is listed as a durable one, any other ask as a pending request (ws/feeds_inbox.rs).
       id: (kind === "decision" ? "decision" : "pending") + ":far:remote-peer-a-" + kind, machine, source: kind === "decision" ? "decision" : "pending_request", kind, counted: true, dock: null, from: { threadId: "far", threadTitle: "Far" },
@@ -266,9 +303,11 @@ describe("another machine's asks, answered from the Inbox", () => {
       transport.emit({ type: "command_result", reqId: frame?.reqId, ...result } as unknown as HostFrame);
       await Promise.resolve();
     });
-    return { host, sent, list, emitLines, failThread, opened, answer, option: (value: string) => host.querySelector<HTMLButtonElement>("[data-inbox-option='" + value + "']")!,
+    return {
+      host, sent, list, emitLines, failThread, opened, answer, close,
+      option: (value: string) => host.querySelector<HTMLButtonElement>(`[data-inbox-option='${value}']`)!,
       submit: () => host.querySelector<HTMLButtonElement>("[data-inbox-submit]")!,
-      close: () => { act(() => root.unmount()); client.close(); } };
+    };
   }
 
   it("shows Resend and Drop at once, then sends Drop for the thread's own request to its machine", async () => {
@@ -498,64 +537,53 @@ describe("another machine's asks, answered from the Inbox", () => {
 
 describe("InboxBridge fallback watches on a host without subscribe_inbox", () => {
   it("watches the oldest remote waiting card using its machine-scoped key", async () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = bridgeHost();
     transport.open();
-    const sub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards")!;
     const machine = { nodeId: "peer-a", name: "Peer A" };
-    transport.emit({ type: "card_changed", subId: sub.subId, card: makeCard("remote", 1, { status: "needs_you", openAsks: 1, machine }) });
-    const container = document.createElement("div");
-    const root = createRoot(container);
-    act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(InboxBridge) })));
+    cardStream(transport).waiting("remote", 1, { machine });
+    const root = bridgeRoot(client, "detached");
+    root.render();
     expect(threadSubscriptions(transport)).toEqual([]);
     refuseInbox(transport);
     expect(transport.sent).toContainEqual(expect.objectContaining({ type: "subscribe_thread", threadId: "remote", machine }));
     expect((published.last as NonNullable<PublishedSource>).waiting).toEqual([threadKey("remote", machine)]);
-    const remoteSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread")!;
+    const remoteSub = threadSubscriptions(transport)[0]!;
     await act(async () => { transport.emit({ type: "error", subId: remoteSub.subId, code: "remote_outdated", message: "old peer" }); await new Promise((resolve) => setTimeout(resolve, 60)); });
     expect((published.last as NonNullable<PublishedSource>).outdated).toEqual([threadKey("remote", machine)]);
     expect((published.last as NonNullable<PublishedSource>).unwatched).toEqual([threadKey("remote", machine)]);
     expect(client.getSnapshot().state.threads[threadKey("remote", machine)]?.subscriptionErrorCode).toBe("remote_outdated");
     act(() => client.retryThreadView(threadKey("remote", machine)));
     expect(client.getSnapshot().state.threads[threadKey("remote", machine)]?.subscriptionErrorCode).toBeFalsy();
-    act(() => root.unmount());
-    client.close();
+    root.close();
   });
   // Fleet of 100 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md W2): every thread waiting on the person is
   // listed and counted, with separate 200-watch limits for local and remote threads.
   it("lists and counts every waiting thread of a 100-machine fleet, watching up to 200 local and 200 remote threads", () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = bridgeHost();
     const watchSpy = vi.spyOn(client, "watchThread");
     transport.open();
-    const sub = transport.sent.find(
-      (f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards",
-    )!;
+    const cards = cardStream(transport);
     let seq = 0;
     for (let i = 0; i < 205; i++) {
-      transport.emit({ type: "card_changed", subId: sub.subId, card: makeCard("local-" + String(i).padStart(3, "0"), ++seq, { status: "needs_you", openAsks: 1 }) });
+      cards.waiting("local-" + String(i).padStart(3, "0"), ++seq);
     }
     for (let m = 0; m < 100; m++) {
       const machine = { nodeId: "node-" + String(m).padStart(3, "0"), name: "Worker " + m };
-      transport.emit({ type: "card_changed", subId: sub.subId, card: makeCard("remote-" + m, ++seq, { status: "needs_you", openAsks: 1, needsYou: { kind: "approval", summary: "Run deploy " + m } as ThreadCard["needsYou"], machine }) });
+      cards.waiting("remote-" + m, ++seq, { needsYou: { kind: "approval", summary: "Run deploy " + m }, machine });
       // An old unresolved question on an otherwise recently updated thread still takes priority.
-      transport.emit({ type: "card_changed", subId: sub.subId, card: makeCard("long-wait", ++seq, {
+      cards.change("long-wait", ++seq, {
         openAsks: 1, needsYouAt: "2026-11-30T00:00:00Z", updatedAt: "2026-12-05T00:00:00Z", machine,
-      }) });
+      });
       // An idle remote thread is never listed.
-      transport.emit({ type: "card_changed", subId: sub.subId, card: makeCard("remote-idle-" + m, ++seq, { machine }) });
+      cards.change("remote-idle-" + m, ++seq, { machine });
     }
     const newest = { nodeId: "node-000", name: "Worker 0" };
-    transport.emit({ type: "card_changed", subId: sub.subId, card: makeCard("new-ask", ++seq, { openAsks: 1, updatedAt: "2026-12-03T00:00:00Z", machine: newest }) });
-    transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e", cardSeq: seq } });
+    cards.change("new-ask", ++seq, { openAsks: 1, updatedAt: "2026-12-03T00:00:00Z", machine: newest });
+    cards.caughtUp(seq);
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = bridgeRoot(client, "attached");
     const started = process.hrtime.bigint();
-    act(() => {
-      root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(InboxBridge) }));
-    });
+    root.render();
     const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
     console.info("InboxBridge first render, 205 local + 201 remote waiting + 100 idle cards: " + elapsed.toFixed(1) + " ms");
     // Nothing is watched while the host may still serve the stream; its refusal turns the bounded watches on.
@@ -575,10 +603,8 @@ describe("InboxBridge fallback watches on a host without subscribe_inbox", () =>
     expect(unwatched.some((key) => key.includes("remote-idle"))).toBe(false);
     expect(source.cards[threadKey("remote-42", { nodeId: "node-042" })]?.needsYou?.summary).toBe("Run deploy 42");
 
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
+    root.unmount();
+    root.host.remove();
     client.close();
   });
 
@@ -600,48 +626,26 @@ describe("InboxBridge fallback watches on a host without subscribe_inbox", () =>
 
   it("watches remote needs_you cards alongside local cards and responds to churn", () => {
     vi.useFakeTimers();
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = bridgeHost();
     const watchSpy = vi.spyOn(client, "watchThread");
     transport.open();
 
-    const sub = transport.sent.find(
-      (f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards",
-    )!;
-    transport.emit({
-      type: "card_changed",
-      subId: sub.subId,
-      card: makeCard("local-wait-1", 1, { status: "needs_you", openAsks: 1 }),
-    });
-    for (let i = 1; i <= 50; i++) {
-      transport.emit({
-        type: "card_changed",
-        subId: sub.subId,
-        card: makeCard(`remote-wait-${i}`, i + 1, {
-          status: "needs_you",
-          openAsks: 1,
-          machine: { nodeId: `remote-${i}`, name: `Worker ${i}` },
-        }),
+    const cards = cardStream(transport);
+    function remoteWait(i: number, openAsks: number) {
+      cards.waiting(`remote-wait-${i}`, i + 1, {
+        openAsks,
+        machine: { nodeId: `remote-${i}`, name: `Worker ${i}` },
       });
     }
-    transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e", cardSeq: 51 } });
+    cards.waiting("local-wait-1", 1);
+    for (let i = 1; i <= 50; i++) remoteWait(i, 1);
+    cards.caughtUp(51);
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    act(() => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, now: () => new Date(), desktop: false, build: null },
-          children: createElement(InboxBridge),
-        }),
-      );
-    });
+    const root = bridgeRoot(client, "attached");
+    root.render();
     refuseInbox(transport);
 
-    const threadSubs = transport.sent.filter(
-      (f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread",
-    );
+    const threadSubs = threadSubscriptions(transport);
     expect(watchSpy).toHaveBeenCalledTimes(51);
     expect(watchSpy).toHaveBeenCalledWith("local-wait-1");
     expect(threadSubs).toHaveLength(51);
@@ -649,61 +653,27 @@ describe("InboxBridge fallback watches on a host without subscribe_inbox", () =>
 
     // New remote waiting cards are watched without restarting existing watches.
     act(() => {
-      for (let i = 51; i <= 60; i++) {
-        transport.emit({
-          type: "card_changed",
-          subId: sub.subId,
-          card: makeCard(`remote-wait-${i}`, i + 1, {
-            status: "needs_you",
-            openAsks: 2,
-            machine: { nodeId: `remote-${i}`, name: `Worker ${i}` },
-          }),
-        });
-      }
+      for (let i = 51; i <= 60; i++) remoteWait(i, 2);
       vi.advanceTimersByTime(200);
     });
 
     expect(watchSpy).toHaveBeenCalledTimes(61);
-    expect(transport.sent.filter((f) => f.type === "subscribe_thread")).toHaveLength(61);
+    expect(threadSubscriptions(transport)).toHaveLength(61);
 
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
+    root.unmount();
+    root.host.remove();
     client.close();
   });
 
   it("subscribes to SubscribeInbox (acceptParts), drops local per-thread watch cap, reassembles split snapshots, and cleans up on reconnect/unmount (B-F09)", () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client, inboxSubs } = bridgeHost();
     transport.open();
-    const cardsSub = transport.sent.find(
-      (f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards",
-    )!;
-    for (let i = 0; i < 210; i++) {
-      transport.emit({
-        type: "card_changed",
-        subId: cardsSub.subId,
-        card: makeCard(`local-${i}`, i + 1, { status: "needs_you", openAsks: 1 }),
-      });
-    }
+    const cards = cardStream(transport);
+    for (let i = 0; i < 210; i++) cards.waiting(`local-${i}`, i + 1);
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    act(() => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, now: () => new Date(), desktop: false, build: null },
-          children: createElement(InboxBridge),
-        }),
-      );
-    });
+    const root = bridgeRoot(client, "attached");
+    root.render();
 
-    const inboxSubs = () =>
-      transport.sent.filter(
-        (f): f is Extract<ClientFrame, { type: "subscribe_inbox" }> => f.type === "subscribe_inbox",
-      );
     expect(inboxSubs()).toHaveLength(1);
     expect(inboxSubs()[0]).toMatchObject({ type: "subscribe_inbox", acceptParts: true });
     const firstInboxSubId = inboxSubs()[0]!.subId;
@@ -733,25 +703,17 @@ describe("InboxBridge fallback watches on a host without subscribe_inbox", () =>
     const part0 = Array.from({ length: 105 }, (_, i) => makeInboxItem(i));
     const part1 = Array.from({ length: 105 }, (_, i) => makeInboxItem(i + 105));
 
-    act(() => {
-      transport.emit({
-        type: "inbox",
-        subId: firstInboxSubId,
-        items: part0,
-        part: { snapshotId: "snap-1", index: 0, last: false },
-      });
-    });
+    function emitPart(items: typeof part0, index: number, last: boolean) {
+      act(() => transport.emit({
+        type: "inbox", subId: firstInboxSubId, items,
+        part: { snapshotId: "snap-1", index, last },
+      }));
+    }
+    emitPart(part0, 0, false);
     // Not committed until last part arrives
     expect((published.last as { inbox?: { loaded: boolean } } | null)?.inbox).toBeNull();
 
-    act(() => {
-      transport.emit({
-        type: "inbox",
-        subId: firstInboxSubId,
-        items: part1,
-        part: { snapshotId: "snap-1", index: 1, last: true },
-      });
-    });
+    emitPart(part1, 1, true);
 
     const source = published.last as NonNullable<PublishedSource> & {
       inbox?: { loaded: boolean; items: ReadonlyArray<{ routedTo?: string }> } | null;
@@ -764,28 +726,21 @@ describe("InboxBridge fallback watches on a host without subscribe_inbox", () =>
     expect(source.unwatched ?? []).toEqual([]);
 
     // Reconnect re-subscribes cleanly with a new subId
-    act(() => {
-      transport.state = "closed";
-      for (const cb of (transport as unknown as { states: Set<(s: ConnectionState) => void> }).states) cb("closed");
-      transport.open();
-    });
+    act(() => transport.reconnect());
     expect(inboxSubs()).toHaveLength(2);
     const secondInboxSubId = inboxSubs()[1]!.subId;
     expect(secondInboxSubId).not.toBe(firstInboxSubId);
 
     // Unmount sends unsubscribe for the active inbox subscription
-    act(() => {
-      root.unmount();
-    });
+    root.unmount();
     expect(transport.sent).toContainEqual({ type: "unsubscribe", subId: secondInboxSubId });
-    container.remove();
+    root.host.remove();
     client.close();
   });
 
   it("resyncs SubscribeInbox on out-of-order split part or store_error and falls back cleanly on not_available", () => {
     vi.useFakeTimers();
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client, inboxSubs } = bridgeHost();
     transport.open();
 
     const received: Array<{ loaded: boolean; unavailable: string | null; count: number }> = [];
@@ -793,10 +748,6 @@ describe("InboxBridge fallback watches on a host without subscribe_inbox", () =>
       received.push({ loaded: feed.loaded, unavailable: feed.unavailable, count: feed.items.length });
     });
 
-    const inboxSubs = () =>
-      transport.sent.filter(
-        (f): f is Extract<ClientFrame, { type: "subscribe_inbox" }> => f.type === "subscribe_inbox",
-      );
     expect(inboxSubs()).toHaveLength(1);
     const sub1 = inboxSubs()[0]!.subId;
 

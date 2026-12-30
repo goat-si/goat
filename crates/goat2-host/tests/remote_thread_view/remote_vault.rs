@@ -73,15 +73,12 @@ impl PeerDialer for Dialer {
 }
 
 fn serve(test: &TestHost, me: u8) -> (mpsc::Sender<(PeerIo, Peer)>, tokio::task::JoinHandle<()>) {
-    let bound = Arc::new(BoundHost {
-        fleet_machines: Arc::default(),
-        cards: goat2_mesh::remote::RemoteCards::new(std::num::NonZeroUsize::MIN),
-        host: test.host.clone(),
-        binding: Mutex::new(None),
-        child_machines: Mutex::new(Vec::new()),
-        artifact_subscribed: tokio::sync::Notify::new(),
-        tamper_artifact: std::sync::atomic::AtomicBool::new(false),
-    });
+    let bound = Arc::new(BoundHost::new(
+        &test.host,
+        None,
+        goat2_mesh::remote::RemoteCards::new(std::num::NonZeroUsize::MIN),
+        Arc::default(),
+    ));
     let access = PeerAccess::new(identity(me).node_id());
     access.set_members([A, B].map(|seed| identity(seed).node_id()).into());
     test.host
@@ -140,6 +137,28 @@ impl Two {
             thread,
             caller,
         }
+    }
+
+    async fn deploy_request() -> (Self, String, RequestId) {
+        let two = Self::new().await;
+        let item = two.save("DEPLOY", "deploy.example");
+        let request = two.ask(SecretRequestKindKnown::Secret, "one").await;
+        (two, item, request)
+    }
+
+    async fn send_from_window(
+        &self,
+        on: &TestHost,
+        request: &RequestId,
+        item: &str,
+    ) -> CommandReply {
+        self.command(
+            on,
+            SealedSender::LocalWindow,
+            request,
+            send_once(item, SITE),
+        )
+        .await
     }
 
     fn vault(test: &TestHost) -> ManagedSecretsVault {
@@ -249,18 +268,8 @@ fn none_on_b(two: &Two) {
 
 #[tokio::test]
 async fn a_person_at_the_vault_sends_an_item_once_and_the_asker_keeps_no_copy() {
-    let two = Two::new().await;
-    let item = two.save("DEPLOY", "deploy.example");
-    let request = two.ask(SecretRequestKindKnown::Secret, "one").await;
-    let sent = two
-        .command(
-            &two.a,
-            SealedSender::LocalWindow,
-            &request,
-            send_once(&item, SITE),
-        )
-        .await
-        .unwrap();
+    let (two, item, request) = Two::deploy_request().await;
+    let sent = two.send_from_window(&two.a, &request, &item).await.unwrap();
     assert_eq!(sent.secret_receipt.unwrap().request_id, request);
     assert!(!two.is_open(&request));
     none_on_b(&two);
@@ -291,14 +300,7 @@ async fn a_person_at_the_vault_sends_an_item_once_and_the_asker_keeps_no_copy() 
     none_on_b(&two);
 
     // Another tap finds a closed request, and B's own Vault never got an item.
-    let again = two
-        .command(
-            &two.a,
-            SealedSender::LocalWindow,
-            &request,
-            send_once(&item, SITE),
-        )
-        .await;
+    let again = two.send_from_window(&two.a, &request, &item).await;
     assert_eq!(reason(again), "secret_request_not_open");
     assert!(Two::vault(&two.b).list().unwrap().is_empty());
     let audit =
@@ -309,17 +311,8 @@ async fn a_person_at_the_vault_sends_an_item_once_and_the_asker_keeps_no_copy() 
 
 #[tokio::test]
 async fn an_unused_item_is_gone_when_the_run_ends() {
-    let two = Two::new().await;
-    let item = two.save("DEPLOY", "deploy.example");
-    let request = two.ask(SecretRequestKindKnown::Secret, "one").await;
-    two.command(
-        &two.a,
-        SealedSender::LocalWindow,
-        &request,
-        send_once(&item, SITE),
-    )
-    .await
-    .unwrap();
+    let (two, item, request) = Two::deploy_request().await;
+    two.send_from_window(&two.a, &request, &item).await.unwrap();
     let secrets = two.b.host.secret_requests().unwrap().clone();
     assert!(secrets.saved_ref(&two.thread, &request).is_some());
     assert!(two.b.fake.finish_turn(&two.thread, "done"));
@@ -336,9 +329,7 @@ async fn an_unused_item_is_gone_when_the_run_ends() {
 
 #[tokio::test]
 async fn only_a_person_at_the_vault_can_approve() {
-    let two = Two::new().await;
-    let item = two.save("DEPLOY", "deploy.example");
-    let request = two.ask(SecretRequestKindKnown::Secret, "one").await;
+    let (two, item, request) = Two::deploy_request().await;
     let phone = |id: &str, seed: u8| SealedSender::Phone {
         id: id.into(),
         noise_pub: URL_SAFE_NO_PAD.encode(identity(seed).noise_pub()),
@@ -376,14 +367,7 @@ async fn only_a_person_at_the_vault_can_approve() {
         assert_eq!(reason(refused), "approve_on_vault_host");
     }
     // The asker's own window cannot vouch for a person at the Vault.
-    let forged = two
-        .command(
-            &two.b,
-            SealedSender::LocalWindow,
-            &request,
-            send_once(&item, SITE),
-        )
-        .await;
+    let forged = two.send_from_window(&two.b, &request, &item).await;
     assert_eq!(reason(forged), "approve_on_vault_host");
     assert!(two.is_open(&request));
     none_on_b(&two);
@@ -478,9 +462,7 @@ async fn running_there_tells_the_agent_where_and_leaves_no_item_name_in_the_log(
 
 #[tokio::test]
 async fn the_general_command_path_refuses_it() {
-    let two = Two::new().await;
-    let item = two.save("DEPLOY", "deploy.example");
-    let request = two.ask(SecretRequestKindKnown::Secret, "one").await;
+    let (two, item, request) = Two::deploy_request().await;
     for action in [json!({"type": "locate"}), send_once(&item, SITE)] {
         for test in [&two.a, &two.b] {
             let frame = json!({"type": "remote_vault", "reqId": "r", "clientRequestId": "c", "threadId": two.thread,
@@ -498,9 +480,7 @@ async fn the_general_command_path_refuses_it() {
 
 #[tokio::test]
 async fn a_thread_without_personal_vaults_is_offered_nothing_and_gets_nothing() {
-    let mut two = Two::new().await;
-    let item = two.save("DEPLOY", "deploy.example");
-    let request = two.ask(SecretRequestKindKnown::Secret, "one").await;
+    let (mut two, item, request) = Two::deploy_request().await;
     let opened = two.b.host.store().fold(&two.thread).unwrap().open_requests[0].clone();
     let bot = goat2_host::bot::registry::create_bot(
         &two.b.host,

@@ -4,6 +4,7 @@
 // right panel, and botTab.new / next / previous / rename / reopen act on the active tab without clicking it first.
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setInputValue, activeTab, tabs } from "./__tests__/botChatFixtures.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { removeLocalKeybindingRule, upsertLocalKeybindingRule } from "../keybindingsStore.ts";
 import { rememberBotChat } from "./botChatTabs.ts";
@@ -21,9 +22,7 @@ afterEach(() => {
   setWebLocaleForTest(null);
 });
 
-const tabs = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>("[data-bot-chat-tab]")];
 const tabIds = (root: HTMLElement) => tabs(root).map((tab) => tab.dataset.botChatTab);
-const activeTab = (root: HTMLElement) => root.querySelector<HTMLElement>("[data-bot-chat-tab][aria-selected=true]")?.dataset.botChatTab ?? null;
 const composer = (root: HTMLElement) => waitFor(() => root.querySelector<HTMLElement>('[data-bot-chat-column] [contenteditable="true"]'), "the bot composer");
 
 function usePlatform(platform: string) {
@@ -37,10 +36,7 @@ async function press(target: Element, init: KeyboardEventInit): Promise<Keyboard
 }
 
 async function setInput(input: HTMLInputElement, value: string) {
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await act(async () => setInputValue(input, value));
 }
 
 async function openSecondTab(root: HTMLElement): Promise<string> {

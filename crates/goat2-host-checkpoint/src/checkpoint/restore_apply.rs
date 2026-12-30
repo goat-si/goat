@@ -1,13 +1,6 @@
-//! Writing a checkpoint restore or a redo into the working tree (part 2-02 §3.1-3.2) and the redo
-//! record that brings the files back.
-//!
-//! The record is one commit on the thread's redo ref (a single slot): its tree holds
-//! `before/<path>` (the raw bytes and git mode of every touched path that existed, stored with
-//! `hash-object -w --no-filters` so a redo writes back the exact bytes, line endings included) and
-//! `after.json` (every touched path with the raw blob id and mode it has once the operation is
-//! done, or absent); its parent is the thread's restored baseline before the operation. Every file
-//! is re-checked right before it is replaced or removed, and written as a temp file in the same
-//! folder, flushed, renamed over the path, and the folder flushed (Unix).
+//! Each thread's redo commit stores unfiltered bytes and modes in `before/` and resulting
+//! states in `after.json`, with the prior baseline as parent. Recheck each path before
+//! mutation. Flush replacements before same-directory rename and sync the directory on Unix.
 
 use std::collections::BTreeMap;
 #[cfg(unix)]
@@ -38,7 +31,6 @@ use super::restore_plan::{
 /// Most file content one restore or redo writes.
 pub(crate) const WRITE_MAX_BYTES: usize = 256 * 1024 * 1024;
 
-/// The repository's object id hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ObjectFormat {
     Sha1,
@@ -144,7 +136,6 @@ pub(crate) fn same_state(a: &State, b: &State, file_mode: bool) -> bool {
     }
 }
 
-/// A redo record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Record {
     /// Touched paths that existed before: mode and raw blob id (stored).
@@ -157,8 +148,7 @@ pub(crate) struct Record {
     pub phase: CheckpointRedoPhase,
 }
 
-/// Validates a repository-relative path stored in a redo record (rejects empty, absolute, `.`,
-/// `..`, backslashes, line breaks and NULs so `root.join` can never escape the worktree).
+/// Reject unsafe record paths before joining them to the worktree root.
 pub(crate) fn is_safe_rel_path(path: &str) -> bool {
     if path.is_empty()
         || path.starts_with('/')
@@ -257,7 +247,6 @@ fn durable<I: IntoIterator<Item = &'static str>>(cwd: &Path, args: I) -> Git {
     Git::new(cwd, all)
 }
 
-/// Removes the temporary index when dropped.
 struct TempIndex(PathBuf);
 
 impl Drop for TempIndex {
@@ -323,8 +312,7 @@ pub(crate) async fn write_record(
     if let Some(parent) = &record.parent {
         args.extend(["-p".to_owned(), parent.clone()]);
     }
-    // A nonce keeps each record (and so each redoId) unique: a redo of a redo can rebuild a
-    // byte-identical tree. The phase trailer lets reloads keep Undo vs Redo straight.
+    // A nonce distinguishes identical redo trees. The phase trailer survives reloads.
     let message = format!(
         "GOAT checkpoint redo record\n\nGoat-Redo-Nonce: {}\nGoat-Redo-Phase: {}",
         uuid::Uuid::new_v4().simple(),
@@ -345,7 +333,6 @@ pub(crate) async fn write_record(
     Ok(commit)
 }
 
-/// Reads a redo record back.
 pub(crate) async fn read_record(cwd: &Path, commit: &str) -> Result<Record, CheckpointPlanError> {
     let tree = read_only(cwd, ["ls-tree", "-r", "-z", "--full-tree", commit])
         .max_output(LIST_MAX_BYTES, Overflow::Error)
@@ -411,9 +398,7 @@ pub(crate) async fn read_record(cwd: &Path, commit: &str) -> Result<Record, Chec
     Ok(record)
 }
 
-/// Blob contents for `items` in order: raw, or through the checkout filters of the given path
-/// (`cat-file --batch --filters`, as `git restore` writes a file). More than [WRITE_MAX_BYTES]
-/// refuses `planTooLarge`.
+/// Read blobs in order, raw or checkout-filtered. Exceeding [WRITE_MAX_BYTES] refuses the plan.
 pub(crate) async fn blob_bytes(
     cwd: &Path,
     items: &[(String, Option<String>)],
@@ -483,8 +468,7 @@ pub(crate) async fn blob_bytes(
         .collect()
 }
 
-/// One path to change: what it must hold right before the change (else the apply stops), and
-/// what to write (`None`: remove it).
+/// Recheck the expected state immediately before writing or deleting (`None`).
 #[derive(Debug, Clone)]
 pub(crate) struct Change {
     pub path: String,
@@ -492,8 +476,7 @@ pub(crate) struct Change {
     pub write: Option<(u32, Vec<u8>)>,
 }
 
-/// Applies `changes` (removals first). On an error, answers how many leading changes of the
-/// removal-first order were applied, for the caller's recovery.
+/// Remove first. On failure return the length of the applied prefix in that order.
 pub(crate) fn apply_changes(
     root: &Path,
     changes: &mut [Change],
@@ -502,8 +485,7 @@ pub(crate) fn apply_changes(
     check: bool,
 ) -> Result<(), (usize, std::io::Error)> {
     changes.sort_by_key(|c| (c.write.is_some(), c.path.clone()));
-    // Agents may write to the working tree and could swap a folder for a link while this runs, so on Unix every change is
-    // made from the held root.
+    // Anchor Unix writes to the held root against concurrent symlink swaps.
     #[cfg(unix)]
     let held = named_by_git::hold(root).map_err(|err| (0, err))?;
     #[cfg(unix)]
@@ -520,8 +502,7 @@ pub(crate) fn apply_changes(
                         change.path
                     )));
                 }
-                // After all removals have run, a create must not collide with any on-disk entry
-                // (including a differently cased file on a case-insensitive disk).
+                // After removals reject any collision, including case aliases, before creating files.
                 if change.expect.is_none()
                     && change.write.is_some()
                     && std::fs::symlink_metadata(root.join(&change.path)).is_ok()
@@ -542,7 +523,6 @@ pub(crate) fn apply_changes(
     Ok(())
 }
 
-/// The last name of `path` and the folders above it.
 #[cfg(unix)]
 fn names_of(path: &str) -> std::io::Result<(&OsStr, Vec<&OsStr>)> {
     let mut names: Vec<&OsStr> = path.split('/').map(OsStr::new).collect();
@@ -554,8 +534,7 @@ fn names_of(path: &str) -> std::io::Result<(&OsStr, Vec<&OsStr>)> {
     }
 }
 
-/// Opens the folder `name`, or creates it; a link, a file, or a differently cased folder in the way is
-/// an error (never followed, never written into under another spelling).
+/// Open or create a directory, rejecting links, files and case mismatches.
 #[cfg(unix)]
 fn enter(folder: &HeldTree, name: &OsStr, path: &str) -> std::io::Result<HeldTree> {
     match folder.entry(name)?.map(|entry| entry.kind) {
@@ -634,8 +613,7 @@ fn remove_path(root: &HeldTree, path: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Creates the folders above `path`; a link, a file, or a differently cased folder in the way is
-/// an error (never followed, never written into under another spelling).
+/// Create missing parents without traversing links, files or case aliases.
 #[cfg(not(unix))]
 fn ensure_parents(root: &Path, path: &str) -> std::io::Result<()> {
     let parts: Vec<&str> = path.split('/').collect();

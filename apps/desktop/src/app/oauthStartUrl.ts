@@ -105,11 +105,7 @@ function isVerifiedBridgeCallbackRedirectUri(
   );
 }
 
-/**
- * True only when `rawUrl` is a verified HTTPS OAuth-start endpoint used by GOAT's own sign-in or channel OAuth flows.
- * Arbitrary external links (GitHub PRs, docs, device links, or OAuth links targeting non-GOAT redirect URIs) return
- * false so clicking them never arms the desktop OAuth callback activation gate.
- */
+// Only GOAT sign-in and channel authorization links may arm the callback gate.
 export function isVerifiedOAuthStartUrl(
   rawUrl: unknown,
   options?: { readonly allowedBridgeOrigins?: readonly string[] },

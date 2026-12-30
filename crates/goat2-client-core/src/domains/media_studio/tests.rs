@@ -21,6 +21,23 @@ fn sample_asset(id: &str, source: MediaAssetSource, created_at_ms: u64) -> Media
     }
 }
 
+fn preview(
+    asset: &str,
+    path: &str,
+    byte_size: u64,
+    last_accessed_ms: u64,
+    pinned: bool,
+) -> MediaPreviewCacheEntry {
+    MediaPreviewCacheEntry {
+        asset_id: asset.into(),
+        local_path: path.into(),
+        byte_size,
+        mime_type: "image/png".into(),
+        last_accessed_ms,
+        pinned,
+    }
+}
+
 #[test]
 fn job_progress_tracker_enforces_state_machine_and_aspect_validation() {
     let mut store = MediaStudioStore::new("env-1");
@@ -116,14 +133,7 @@ fn preview_cache_enforces_root_containment_and_never_deletes_pinned_shared_paths
     ] {
         assert!(
             matches!(
-                store.put_preview_cache(MediaPreviewCacheEntry {
-                    asset_id: "bad".into(),
-                    local_path: unsafe_path.into(),
-                    byte_size: 100,
-                    mime_type: "image/png".into(),
-                    last_accessed_ms: 10,
-                    pinned: false,
-                }),
+                store.put_preview_cache(preview("bad", unsafe_path, 100, 10, false)),
                 Err(MediaStudioDomainError::InvalidCachePath { .. })
             ),
             "expected InvalidCachePath for {unsafe_path:?}"
@@ -132,37 +142,16 @@ fn preview_cache_enforces_root_containment_and_never_deletes_pinned_shared_paths
 
     // P1-9 regression: pinned A and unpinned B share `cache/shared.png`.
     store
-        .put_preview_cache(MediaPreviewCacheEntry {
-            asset_id: "a1".into(),
-            local_path: "cache/shared.png".into(),
-            byte_size: 400,
-            mime_type: "image/png".into(),
-            last_accessed_ms: 100,
-            pinned: true,
-        })
+        .put_preview_cache(preview("a1", "cache/shared.png", 400, 100, true))
         .expect("put pinned a1");
     store
-        .put_preview_cache(MediaPreviewCacheEntry {
-            asset_id: "b1".into(),
-            local_path: "cache/shared.png".into(),
-            byte_size: 400,
-            mime_type: "image/png".into(),
-            last_accessed_ms: 200,
-            pinned: false,
-        })
+        .put_preview_cache(preview("b1", "cache/shared.png", 400, 200, false))
         .expect("put unpinned b1");
 
     // Inserting c1 (400B) evicts unpinned b1, but MUST NOT return `cache/shared.png` for deletion
     // because pinned a1 still references it!
     let evicted = store
-        .put_preview_cache(MediaPreviewCacheEntry {
-            asset_id: "c1".into(),
-            local_path: "cache/c1.png".into(),
-            byte_size: 400,
-            mime_type: "image/png".into(),
-            last_accessed_ms: 300,
-            pinned: true,
-        })
+        .put_preview_cache(preview("c1", "cache/c1.png", 400, 300, true))
         .expect("put c1");
     assert!(
         evicted.is_empty(),
@@ -173,14 +162,7 @@ fn preview_cache_enforces_root_containment_and_never_deletes_pinned_shared_paths
 
     // Inserting d1 cannot fit because both a1 and c1 are pinned -> fails atomically.
     assert!(matches!(
-        store.put_preview_cache(MediaPreviewCacheEntry {
-            asset_id: "d1".into(),
-            local_path: "cache/d1.png".into(),
-            byte_size: 300,
-            mime_type: "image/png".into(),
-            last_accessed_ms: 400,
-            pinned: false,
-        }),
+        store.put_preview_cache(preview("d1", "cache/d1.png", 300, 400, false)),
         Err(MediaStudioDomainError::CacheBudgetExceeded { .. })
     ));
     assert_eq!(store.preview_cache_stats().entry_count, 2);
@@ -205,24 +187,10 @@ fn gallery_environment_isolation_filter_wake_export_and_shared_delete() {
         .upsert_asset(sample_asset("a2", MediaAssetSource::Uploaded, 2_000))
         .expect("a2");
     store
-        .put_preview_cache(MediaPreviewCacheEntry {
-            asset_id: "a1".into(),
-            local_path: "cache/shared.png".into(),
-            byte_size: 512,
-            mime_type: "image/png".into(),
-            last_accessed_ms: 1_000,
-            pinned: false,
-        })
+        .put_preview_cache(preview("a1", "cache/shared.png", 512, 1_000, false))
         .expect("cache a1");
     store
-        .put_preview_cache(MediaPreviewCacheEntry {
-            asset_id: "a2".into(),
-            local_path: "cache/shared.png".into(),
-            byte_size: 512,
-            mime_type: "image/png".into(),
-            last_accessed_ms: 1_100,
-            pinned: false,
-        })
+        .put_preview_cache(preview("a2", "cache/shared.png", 512, 1_100, false))
         .expect("cache a2");
 
     // P2 regression: set_filter emits FilterUpdated change.

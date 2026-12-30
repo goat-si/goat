@@ -1,8 +1,5 @@
-// Floating agent-screen preview cards (PreviewSessionStack.tsx: desktop/browser/device live frames, cursor overlays,
-// remote browser input) mount only as a secondary overlay on active agent-screen sessions, so they load as their own
-// chunk (deferredSurface.ts), fetched with the idle preload after the first frame (surfaces.shell.ts
-// preloadDeferredSurfaces) or when a thread mounts. A chunk failure shows a retry notice only while the thread has an
-// active preview session, so normal threads never show a phantom error.
+// Preload previews at idle or thread mount to keep them off the first frame.
+// Show load failures only for active previews.
 import { createElement, type ComponentProps } from "react";
 import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { deferredSurface } from "../deferredSurface.ts";

@@ -14,11 +14,7 @@ interface ScrollRestoreHandle {
 // Session-only, like the panel's folds.
 const scrollTopByScopeKey = new Map<string, number>();
 
-/**
- * Puts a remounted code view back where its scope was last scrolled. `attach` is the viewer's
- * ref and `flush` its post-render handler; the position waits until the content can reach it,
- * loading more files while any remain, and clamps once nothing is left to load.
- */
+/** Load more files until the saved offset is reachable. Clamp only when no files remain. */
 export function createCodeViewScrollRestore() {
   let scopeKey: string | null = null;
   let settled = true;

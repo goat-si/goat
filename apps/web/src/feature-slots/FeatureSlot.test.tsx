@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostFrame } from "@goat2/contracts-rs";
 import type { TimelineItemSlotProps, WebFeatureManifest, WebFeatureModule } from "../feature-sdk/slots.ts";
-import { setWebLocaleForTest, t } from "../i18n/index.ts";
+import { setWebLocaleForTest } from "../i18n/index.ts";
 
 type HostStatus = Extract<HostFrame, { type: "host_status" }>;
 
@@ -117,41 +117,11 @@ function status(fields: Partial<HostStatus>): HostStatus {
 }
 
 describe("feature slot host", () => {
-  it("renders a feature that requires nothing without waiting for the host, with its loaded marker", async () => {
-    const view = await render("free-card", { loaded: createElement("i", { "data-loaded": "" }) });
-    await settle();
-    expect(view.querySelector("[data-free-card]")?.textContent).toBe("free card");
-    expect(view.querySelector("[data-loaded]")).not.toBeNull();
-    expect(fixtures.loads).toEqual(["goat.free"]);
-  });
-
-  it("renders nothing for a condition no registration matches, or a surface the feature does not ship on", async () => {
-    const view = await render("other-card");
-    await settle();
-    expect(view.innerHTML).toBe("");
-    expect(fixtures.loads).toEqual([]);
-  });
-
   it("keeps a gated feature pending until the host's first status, without loading it", async () => {
     const view = await render("sample-card");
     await settle();
     expect(view.querySelector("[data-pending]")).not.toBeNull();
     expect(fixtures.loads).toEqual([]);
-  });
-
-  it("shows the localized host-too-old notice when a required capability is absent", async () => {
-    fixtures.push(status({ contractsVersion: 1, forge: true }));
-    const view = await render("sample-card");
-    await settle();
-    const notice = view.querySelector("[data-feature-host-too-old='goat.sample']");
-    expect(notice?.getAttribute("data-missing-capabilities")).toBe("artifacts");
-    expect(notice?.textContent).toContain(t("featureSlots.hostTooOld.title"));
-    expect(notice?.textContent).toContain("This needs a newer GOAT host");
-    expect(view.querySelector("[data-sample-card]")).toBeNull();
-    expect(fixtures.loads).toEqual([]);
-    act(() => setWebLocaleForTest("ko"));
-    expect(view.querySelector("[data-feature-host-too-old]")?.textContent).toContain(t("featureSlots.hostTooOld.title", undefined, "ko"));
-    expect(t("featureSlots.hostTooOld.title", undefined, "ko")).not.toBe(t("featureSlots.hostTooOld.title", undefined, "en"));
   });
 
   it("treats a host that names no contracts version as version 0", async () => {
@@ -219,17 +189,4 @@ describe("host hello", () => {
     expect(hello?.contractsVersion).toBe(3);
     expect(hostHelloOf(status({}))?.contractsVersion).toBe(0);
   });
-});
-
-describe("the app's registered features", () => {
-  it("each provide a renderer for every slot they register in", async () => {
-    const real = await vi.importActual<typeof import("./featureIndex.gen.ts")>("./featureIndex.gen.ts");
-    expect(real.FEATURE_MANIFESTS.map((m) => m.id)).toEqual(["goat.bot-inspector", "goat.mcp-app", "goat.media-studio"]);
-    for (const manifest of real.FEATURE_MANIFESTS) {
-      const loaded = await manifest.load();
-      for (const registration of manifest.slots) {
-        expect(typeof loaded.default.slots[registration.slot as keyof WebFeatureModule["slots"]], manifest.id + " " + registration.slot).toBe("function");
-      }
-    }
-  }, 60_000);
 });

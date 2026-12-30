@@ -32,8 +32,12 @@ import {
 } from "./updateEverything.logic.ts";
 
 const appServer = (
-  overrides: Partial<FleetAppOrServerUpdateItem> & Pick<FleetAppOrServerUpdateItem, "id" | "hostId" | "hostName">,
+  hostId: string,
+  overrides: Partial<FleetAppOrServerUpdateItem> = {},
 ): FleetAppOrServerUpdateItem => ({
+  id: `server:${hostId}`,
+  hostId,
+  hostName: hostId,
   kind: "server",
   status: "update_available",
   currentVersion: "0.24.0",
@@ -44,17 +48,31 @@ const appServer = (
   ...overrides,
 });
 
-const runtimeItem = (
-  overrides: Partial<FleetRuntimeUpdateItem> &
-    Pick<FleetRuntimeUpdateItem, "id" | "hostId" | "hostName" | "runtime" | "runtimeLabel">,
-): FleetRuntimeUpdateItem => ({
-  status: "update_available",
-  currentVersion: "1.0.0",
-  targetVersion: "1.1.0",
-  isHome: false,
-  error: null,
-  ...overrides,
-});
+const localApp = (isHome = false, hostName = "MacBook Pro") =>
+  appServer("local", { id: "app:local", kind: "app", hostName, isHome });
+
+const needsPrepare = (hostId: string) => appServer(hostId, { status: "needs_prepare", needsPrepare: true });
+
+function runtimeItem(
+  hostId: string,
+  runtimeLabel: string,
+  overrides: Partial<FleetRuntimeUpdateItem> = {},
+): FleetRuntimeUpdateItem {
+  const runtime = runtimeLabel.toLowerCase();
+  return {
+    id: `rt:${hostId}:${runtime}`,
+    hostId,
+    hostName: hostId === "local" ? "MacBook Pro" : hostId,
+    runtime,
+    runtimeLabel,
+    status: "update_available",
+    currentVersion: "1.0.0",
+    targetVersion: "1.1.0",
+    isHome: false,
+    error: null,
+    ...overrides,
+  };
+}
 
 const makeCheck = (
   appAndServers: ReadonlyArray<FleetAppOrServerUpdateItem>,
@@ -153,14 +171,14 @@ describe("formatVersionDelta", () => {
 describe("sortAppServerItemsForDisplay", () => {
   it("orders desktop app, Home server, other updatable servers alpha, needs_prepare alpha, then up_to_date", () => {
     const input = [
-      appServer({ id: "server:zeta", hostId: "zeta", hostName: "zeta", status: "up_to_date" }),
-      appServer({ id: "server:cc-09", hostId: "cc-09", hostName: "cc-09", status: "needs_prepare", needsPrepare: true }),
-      appServer({ id: "server:studio-mac", hostId: "studio-mac", hostName: "studio-mac" }),
-      appServer({ id: "server:alpha", hostId: "alpha", hostName: "alpha" }),
-      appServer({ id: "server:home-box", hostId: "home-box", hostName: "z-home-server", isHome: true }),
-      appServer({ id: "server:cc-02", hostId: "cc-02", hostName: "cc-02", status: "update_available", needsPrepare: true }),
-      appServer({ id: "app:local", kind: "app", hostId: "local", hostName: "MacBook Pro", isHome: true }),
-      appServer({ id: "server:beta", hostId: "beta", hostName: "beta", status: "up_to_date" }),
+      appServer("zeta", { status: "up_to_date" }),
+      needsPrepare("cc-09"),
+      appServer("studio-mac"),
+      appServer("alpha"),
+      appServer("home-box", { hostName: "z-home-server", isHome: true }),
+      appServer("cc-02", { status: "update_available", needsPrepare: true }),
+      localApp(true),
+      appServer("beta", { status: "up_to_date" }),
     ];
 
     const sorted = sortAppServerItemsForDisplay(input);
@@ -182,15 +200,15 @@ describe("sortAppServerItemsForDisplay", () => {
 describe("sortRuntimeItemsForDisplay", () => {
   it("places OpenCodex Home before Children, then provider CLIs by machine display name and runtime label", () => {
     const input = [
-      runtimeItem({ id: "rt:studio:pi", hostId: "studio-mac", hostName: "studio-mac", runtime: "pi", runtimeLabel: "Pi" }),
-      runtimeItem({ id: "rt:cc-04:opencodex", hostId: "cc-04", hostName: "cc-04", hostSubtitle: "Cursor Cloud", runtime: "opencodex", runtimeLabel: "OpenCodex" }),
-      runtimeItem({ id: "rt:cc-04:cursor", hostId: "cc-04", hostName: "cc-04", hostSubtitle: "Cursor Cloud", runtime: "cursor", runtimeLabel: "Cursor" }),
-      runtimeItem({ id: "rt:studio:antigravity", hostId: "studio-mac", hostName: "studio-mac", runtime: "antigravity", runtimeLabel: "Antigravity" }),
-      runtimeItem({ id: "rt:local:opencode", hostId: "local", hostName: "MacBook Pro", runtime: "opencode", runtimeLabel: "OpenCode", isHome: true }),
-      runtimeItem({ id: "rt:cc-04:codex", hostId: "cc-04", hostName: "cc-04", hostSubtitle: "Cursor Cloud", runtime: "codex", runtimeLabel: "Codex" }),
-      runtimeItem({ id: "rt:local:claude", hostId: "local", hostName: "MacBook Pro", runtime: "claude", runtimeLabel: "Claude", isHome: true }),
-      runtimeItem({ id: "rt:cc-01:opencodex", hostId: "cc-01", hostName: "cc-01", hostSubtitle: "Cursor Cloud", runtime: "opencodex", runtimeLabel: "OpenCodex" }),
-      runtimeItem({ id: "rt:local:opencodex", hostId: "local", hostName: "MacBook Pro", runtime: "opencodex", runtimeLabel: "OpenCodex", isHome: true }),
+      runtimeItem("studio-mac", "Pi", { id: "rt:studio:pi" }),
+      runtimeItem("cc-04", "OpenCodex", { hostSubtitle: "Cursor Cloud" }),
+      runtimeItem("cc-04", "Cursor", { hostSubtitle: "Cursor Cloud" }),
+      runtimeItem("studio-mac", "Antigravity", { id: "rt:studio:antigravity" }),
+      runtimeItem("local", "OpenCode", { isHome: true }),
+      runtimeItem("cc-04", "Codex", { hostSubtitle: "Cursor Cloud" }),
+      runtimeItem("local", "Claude", { isHome: true }),
+      runtimeItem("cc-01", "OpenCodex", { hostSubtitle: "Cursor Cloud" }),
+      runtimeItem("local", "OpenCodex", { isHome: true }),
     ];
 
     expect(sortRuntimeItemsForDisplay(input).map((item) => item.id)).toEqual([
@@ -211,18 +229,18 @@ describe("orderSelectedTargetsForApply", () => {
   it("enforces deterministic Home-before-Children ordering and ignores needs_prepare, up_to_date, and succeeded items", () => {
     const check = makeCheck(
       [
-        appServer({ id: "server:cc-07", hostId: "cc-07", hostName: "cc-07", status: "needs_prepare", needsPrepare: true }),
-        appServer({ id: "server:up-to-date", hostId: "mini", hostName: "mini", status: "up_to_date" }),
-        appServer({ id: "server:done", hostId: "done", hostName: "done" }),
-        appServer({ id: "server:studio-mac", hostId: "studio-mac", hostName: "studio-mac" }),
-        appServer({ id: "app:local", kind: "app", hostId: "local", hostName: "MacBook Pro", isHome: true }),
+        needsPrepare("cc-07"),
+        appServer("mini", { id: "server:up-to-date", status: "up_to_date" }),
+        appServer("done"),
+        appServer("studio-mac"),
+        localApp(true),
       ],
       [
-        runtimeItem({ id: "rt:cc-04:opencodex", hostId: "cc-04", hostName: "cc-04", runtime: "opencodex", runtimeLabel: "OpenCodex", targetVersion: "0.12.0" }),
-        runtimeItem({ id: "rt:local:opencodex", hostId: "local", hostName: "MacBook Pro", runtime: "opencodex", runtimeLabel: "OpenCodex", isHome: true, targetVersion: "0.12.0" }),
-        runtimeItem({ id: "rt:cc-04:codex", hostId: "cc-04", hostName: "cc-04", runtime: "codex", runtimeLabel: "Codex", targetVersion: "0.43.1" }),
-        runtimeItem({ id: "rt:local:claude-current", hostId: "local", hostName: "MacBook Pro", runtime: "claude", runtimeLabel: "Claude", status: "up_to_date" }),
-        runtimeItem({ id: "rt:local:pi-done", hostId: "local", hostName: "MacBook Pro", runtime: "pi", runtimeLabel: "Pi" }),
+        runtimeItem("cc-04", "OpenCodex", { targetVersion: "0.12.0" }),
+        runtimeItem("local", "OpenCodex", { isHome: true, targetVersion: "0.12.0" }),
+        runtimeItem("cc-04", "Codex", { targetVersion: "0.43.1" }),
+        runtimeItem("local", "Claude", { id: "rt:local:claude-current", status: "up_to_date" }),
+        runtimeItem("local", "Pi", { id: "rt:local:pi-done" }),
       ],
     );
 
@@ -265,12 +283,8 @@ describe("orderSelectedTargetsForApply", () => {
 describe("mergeFleetUpdateCheckSelection", () => {
   it("selects newly discovered actionable items, preserves deselections across streams, and drops disappeared or succeeded items", () => {
     const initialCheck = makeCheck(
-      [
-        appServer({ id: "app:local", kind: "app", hostId: "local", hostName: "MacBook Pro" }),
-        appServer({ id: "server:studio-mac", hostId: "studio-mac", hostName: "studio-mac" }),
-        appServer({ id: "server:cc-07", hostId: "cc-07", hostName: "cc-07", status: "needs_prepare", needsPrepare: true }),
-      ],
-      [runtimeItem({ id: "rt:local:claude", hostId: "local", hostName: "MacBook Pro", runtime: "claude", runtimeLabel: "Claude" })],
+      [localApp(), appServer("studio-mac"), needsPrepare("cc-07")],
+      [runtimeItem("local", "Claude")],
       true,
     );
 
@@ -281,12 +295,8 @@ describe("mergeFleetUpdateCheckSelection", () => {
     userAdjusted.delete("server:studio-mac");
 
     const nextCheck = makeCheck(
-      [
-        appServer({ id: "app:local", kind: "app", hostId: "local", hostName: "MacBook Pro" }),
-        appServer({ id: "server:studio-mac", hostId: "studio-mac", hostName: "studio-mac" }),
-        appServer({ id: "server:cc-07", hostId: "cc-07", hostName: "cc-07", status: "update_available", needsPrepare: false }),
-      ],
-      [runtimeItem({ id: "rt:cc-04:codex", hostId: "cc-04", hostName: "cc-04", runtime: "codex", runtimeLabel: "Codex" })],
+      [localApp(), appServer("studio-mac"), appServer("cc-07")],
+      [runtimeItem("cc-04", "Codex")],
       false,
     );
 
@@ -298,9 +308,13 @@ describe("mergeFleetUpdateCheckSelection", () => {
 });
 
 describe("tab counts, actionable counts, and default active tab", () => {
+  const localRows = () => ({
+    app: localApp(false, "Local"),
+    runtime: runtimeItem("local", "Codex", { id: "runtime:local", hostName: "Local" }),
+  });
+
   it("counts distinct actionable machines without changing tab row counts", () => {
-    const app = appServer({ id: "app:local", kind: "app", hostId: "local", hostName: "Local" });
-    const runtime = runtimeItem({ id: "runtime:local", hostId: "local", hostName: "Local", runtime: "codex", runtimeLabel: "Codex" });
+    const { app, runtime } = localRows();
     const check = makeCheck([app], [runtime]);
     expect(countFleetUpdateMachines(check, {})).toBe(1);
     expect(countFleetUpdateTabs(check, {})).toEqual({ appAndServers: 1, runtimes: 1, total: 2 });
@@ -308,8 +322,7 @@ describe("tab counts, actionable counts, and default active tab", () => {
   });
 
   it("counts positive partial results and counts a late duplicate only once", () => {
-    const app = appServer({ id: "app:local", kind: "app", hostId: "local", hostName: "Local" });
-    const runtime = runtimeItem({ id: "runtime:local", hostId: "local", hostName: "Local", runtime: "codex", runtimeLabel: "Codex" });
+    const { app, runtime } = localRows();
     expect(countFleetUpdateMachines(makeCheck([], [], true), {})).toBeNull();
     expect(countFleetUpdateMachines(makeCheck([app], [], true), {})).toBe(1);
     expect(countFleetUpdateMachines(makeCheck([app], [runtime], true), {})).toBe(1);
@@ -324,14 +337,10 @@ describe("tab counts, actionable counts, and default active tab", () => {
     expect(resolveDefaultActiveTab(null, {})).toBe("app_and_servers");
 
     const check = makeCheck(
+      [localApp(), needsPrepare("cc-07"), appServer("done", { status: "up_to_date" })],
       [
-        appServer({ id: "app:local", kind: "app", hostId: "local", hostName: "MacBook Pro" }),
-        appServer({ id: "server:cc-07", hostId: "cc-07", hostName: "cc-07", status: "needs_prepare", needsPrepare: true }),
-        appServer({ id: "server:done", hostId: "done", hostName: "done", status: "up_to_date" }),
-      ],
-      [
-        runtimeItem({ id: "rt:local:opencodex", hostId: "local", hostName: "MacBook Pro", runtime: "opencodex", runtimeLabel: "OpenCodex", isHome: true }),
-        runtimeItem({ id: "rt:local:claude", hostId: "local", hostName: "MacBook Pro", runtime: "claude", runtimeLabel: "Claude", status: "up_to_date" }),
+        runtimeItem("local", "OpenCodex", { isHome: true }),
+        runtimeItem("local", "Claude", { status: "up_to_date" }),
       ],
     );
 
@@ -355,13 +364,13 @@ describe("tab counts, actionable counts, and default active tab", () => {
   });
 
   it("excludes error runtimes and skipped or unknown_outcome progress states from selection, counts, and apply targets", () => {
-    const errRuntime = runtimeItem({ id: "rt:cc-04:broken", hostId: "cc-04", hostName: "cc-04", runtime: "codex", runtimeLabel: "Codex", status: "error", error: "auth_failed" });
-    const okRuntime = runtimeItem({ id: "rt:cc-04:codex", hostId: "cc-04", hostName: "cc-04", runtime: "codex", runtimeLabel: "Codex" });
-    const skippedRuntime = runtimeItem({ id: "rt:local:claude", hostId: "local", hostName: "MacBook Pro", runtime: "claude", runtimeLabel: "Claude" });
-    const unknownRuntime = runtimeItem({ id: "rt:studio:pi", hostId: "studio-mac", hostName: "studio-mac", runtime: "pi", runtimeLabel: "Pi" });
-    const skippedServer = appServer({ id: "server:skip", hostId: "skip", hostName: "skip" });
-    const unknownServer = appServer({ id: "server:unk", hostId: "unk", hostName: "unk" });
-    const okServer = appServer({ id: "server:ok", hostId: "ok", hostName: "ok" });
+    const errRuntime = runtimeItem("cc-04", "Codex", { id: "rt:cc-04:broken", status: "error", error: "auth_failed" });
+    const okRuntime = runtimeItem("cc-04", "Codex");
+    const skippedRuntime = runtimeItem("local", "Claude");
+    const unknownRuntime = runtimeItem("studio-mac", "Pi", { id: "rt:studio:pi" });
+    const skippedServer = appServer("skip");
+    const unknownServer = appServer("unk");
+    const okServer = appServer("ok");
 
     expect(isSelectableRuntimeItem(errRuntime)).toBe(false);
     expect(isSelectableRuntimeItem(okRuntime, { status: "skipped" })).toBe(false);
@@ -728,10 +737,10 @@ describe("tab-scoped apply and Hub-first pure helpers", () => {
   it("isolates serverIds and runtimeIds strictly by active tab", () => {
     const check = makeCheck(
       [
-        appServer({ id: "local:server", hostId: "local", hostName: "mbp-hub", isHome: true, status: "up_to_date" }),
-        appServer({ id: "server:cc-01", hostId: "cc-01", hostName: "cc-01" }),
+        appServer("local", { id: "local:server", hostName: "mbp-hub", isHome: true, status: "up_to_date" }),
+        appServer("cc-01"),
       ],
-      [runtimeItem({ id: "rt:cc-01:codex", hostId: "cc-01", hostName: "cc-01", runtime: "codex", runtimeLabel: "Codex" })],
+      [runtimeItem("cc-01", "Codex")],
     );
     const both = new Set(["server:cc-01", "rt:cc-01:codex"]);
 
@@ -749,8 +758,8 @@ describe("tab-scoped apply and Hub-first pure helpers", () => {
   });
 
   it("blocks Child servers while Hub server or Desktop app update is pending or failed, and unlocks once succeeded", () => {
-    const hub = appServer({ id: "local:server", hostId: "local", hostName: "mbp-hub", isHome: true });
-    const child = appServer({ id: "server:cc-01", hostId: "cc-01", hostName: "cc-01", isHome: false });
+    const hub = appServer("local", { id: "local:server", hostName: "mbp-hub", isHome: true });
+    const child = appServer("cc-01", { isHome: false });
     const check = makeCheck([hub, child], []);
     const both = new Set(["local:server", "server:cc-01"]);
 

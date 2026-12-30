@@ -4,6 +4,20 @@ import Testing
 
 @Suite("M3-INT iOS Round 4 — Resolved Question & Approval Feed Parity")
 struct M3IntiOSRound4FeedResolutionTests {
+    private func projectPage(_ pageJSON: String) -> (messages: [ThreadMessageItem], feed: ThreadFeedSource?, activities: [ThreadFeedActivity]) {
+        let projected = LiveGoatCoreClientProjections.projectThreadPage(json: pageJSON, activeMarkdownOverride: nil)
+        let feed = LiveGoatCoreClientFeedProjection.projectFeedSource(
+            json: pageJSON,
+            messages: projected.messages,
+            isStreamingActive: false
+        )
+        let activities = feed?.entries.compactMap { entry -> ThreadFeedActivity? in
+            guard case .activity(let act) = entry else { return nil }
+            return act
+        } ?? []
+        return (projected.messages, feed, activities)
+    }
+
     @Test("Resolved question from request.opened + request.resolved projects standalone answered row in feed and survives reopen")
     func resolvedQuestionProjectsStandaloneAnsweredRowInFeed() {
         let pageJSON = """
@@ -67,18 +81,10 @@ struct M3IntiOSRound4FeedResolutionTests {
         }
         """
 
-        let projected = LiveGoatCoreClientProjections.projectThreadPage(json: pageJSON, activeMarkdownOverride: nil)
-        let feed = LiveGoatCoreClientFeedProjection.projectFeedSource(
-            json: pageJSON,
-            messages: projected.messages,
-            isStreamingActive: false
-        )
+        let projected = projectPage(pageJSON)
 
         #expect(ThreadPendingRequests.questions(in: projected.messages).isEmpty)
-        let questionActivities = feed?.entries.compactMap { entry -> ThreadFeedActivity? in
-            guard case .activity(let act) = entry, act.kind == .userInputRequest else { return nil }
-            return act
-        } ?? []
+        let questionActivities = projected.activities.filter { $0.kind == .userInputRequest }
         #expect(questionActivities.count == 1)
         let questionActivity = questionActivities.first
         #expect(questionActivity?.label == "Which layout should be used?")
@@ -86,7 +92,7 @@ struct M3IntiOSRound4FeedResolutionTests {
         #expect(questionActivity?.lifecycle == .completed)
 
         // Verify the trunk feed presenter actually renders it standalone outside any work-log fold.
-        let resolved = ThreadFeedSourceResolver.resolve(feed: feed, messages: projected.messages, isStreamingActive: false)
+        let resolved = ThreadFeedSourceResolver.resolve(feed: projected.feed, messages: projected.messages, isStreamingActive: false)
         let presented = ThreadFeedPresenter.presentedRows(
             for: resolved.source,
             disclosure: ThreadFeedDisclosure(),
@@ -149,18 +155,10 @@ struct M3IntiOSRound4FeedResolutionTests {
         }
         """
 
-        let projected = LiveGoatCoreClientProjections.projectThreadPage(json: pageJSON, activeMarkdownOverride: nil)
-        let feed = LiveGoatCoreClientFeedProjection.projectFeedSource(
-            json: pageJSON,
-            messages: projected.messages,
-            isStreamingActive: false
-        )
+        let projected = projectPage(pageJSON)
 
         #expect(ThreadPendingRequests.questions(in: projected.messages).isEmpty)
-        let questionActivities = feed?.entries.compactMap { entry -> ThreadFeedActivity? in
-            guard case .activity(let act) = entry, act.kind == .userInputRequest else { return nil }
-            return act
-        } ?? []
+        let questionActivities = projected.activities.filter { $0.kind == .userInputRequest }
         #expect(questionActivities.count == 1)
         #expect(questionActivities.first?.label == "Which layout should be used?")
         #expect(questionActivities.first?.questionAnswer == "Compact")
@@ -217,16 +215,8 @@ struct M3IntiOSRound4FeedResolutionTests {
         }
         """
 
-        let projected = LiveGoatCoreClientProjections.projectThreadPage(json: pageJSON, activeMarkdownOverride: nil)
-        let feed = LiveGoatCoreClientFeedProjection.projectFeedSource(
-            json: pageJSON,
-            messages: projected.messages,
-            isStreamingActive: false
-        )
-        let questions = feed?.entries.compactMap { entry -> ThreadFeedActivity? in
-            guard case .activity(let act) = entry, act.kind == .userInputRequest else { return nil }
-            return act
-        } ?? []
+        let projected = projectPage(pageJSON)
+        let questions = projected.activities.filter { $0.kind == .userInputRequest }
         #expect(questions.count == 2)
         #expect(questions[0].label == "Configure build")
         #expect(questions[0].questionAnswer == "Compact · Dark")
@@ -299,18 +289,10 @@ struct M3IntiOSRound4FeedResolutionTests {
         }
         """
 
-        let projected = LiveGoatCoreClientProjections.projectThreadPage(json: pageJSON, activeMarkdownOverride: nil)
-        let feed = LiveGoatCoreClientFeedProjection.projectFeedSource(
-            json: pageJSON,
-            messages: projected.messages,
-            isStreamingActive: false
-        )
+        let projected = projectPage(pageJSON)
 
         #expect(ThreadPendingRequests.approvals(in: projected.messages).isEmpty)
-        let approvalActivities = feed?.entries.compactMap { entry -> ThreadFeedActivity? in
-            guard case .activity(let act) = entry, act.kind == .approvalRequest else { return nil }
-            return act
-        } ?? []
+        let approvalActivities = projected.activities.filter { $0.kind == .approvalRequest }
         #expect(approvalActivities.count == 2)
         let approved = approvalActivities[0]
         #expect(approved.lifecycle == .completed)
@@ -326,7 +308,7 @@ struct M3IntiOSRound4FeedResolutionTests {
         #expect(declined.indicatesFailure == true)
 
         // Verify ThreadFeedPresenter keeps resolved approvals visible in the run fold and when expanded.
-        let resolved = ThreadFeedSourceResolver.resolve(feed: feed, messages: projected.messages, isStreamingActive: false)
+        let resolved = ThreadFeedSourceResolver.resolve(feed: projected.feed, messages: projected.messages, isStreamingActive: false)
         let collapsedRows = ThreadFeedPresenter.presentedRows(
             for: resolved.source,
             disclosure: ThreadFeedDisclosure(),
@@ -382,18 +364,10 @@ struct M3IntiOSRound4FeedResolutionTests {
           ]
         }
         """
-        let projected = LiveGoatCoreClientProjections.projectThreadPage(json: pageJSON, activeMarkdownOverride: nil)
-        let feed = LiveGoatCoreClientFeedProjection.projectFeedSource(
-            json: pageJSON,
-            messages: projected.messages,
-            isStreamingActive: false
-        )
+        let projected = projectPage(pageJSON)
         #expect(ThreadPendingRequests.questions(in: projected.messages).count == 1)
         #expect(ThreadPendingRequests.approvals(in: projected.messages).count == 1)
-        let activities = feed?.entries.compactMap { entry -> ThreadFeedActivity? in
-            guard case .activity(let act) = entry else { return nil }
-            return act
-        } ?? []
+        let activities = projected.activities
         #expect(activities.isEmpty)
     }
 
@@ -412,14 +386,8 @@ struct M3IntiOSRound4FeedResolutionTests {
           ]
         }
         """
-        let projected = LiveGoatCoreClientProjections.projectThreadPage(json: pageJSON, activeMarkdownOverride: nil)
-        let feed = LiveGoatCoreClientFeedProjection.projectFeedSource(
-            json: pageJSON, messages: projected.messages, isStreamingActive: false
-        )
-        let activities = feed?.entries.compactMap { entry -> ThreadFeedActivity? in
-            guard case .activity(let act) = entry else { return nil }
-            return act
-        } ?? []
+        let projected = projectPage(pageJSON)
+        let activities = projected.activities
         #expect(activities.isEmpty)
     }
 
@@ -447,14 +415,8 @@ struct M3IntiOSRound4FeedResolutionTests {
           ]
         }
         """
-        let projected = LiveGoatCoreClientProjections.projectThreadPage(json: pageJSON, activeMarkdownOverride: nil)
-        let feed = LiveGoatCoreClientFeedProjection.projectFeedSource(
-            json: pageJSON, messages: projected.messages, isStreamingActive: false
-        )
-        let acts = feed?.entries.compactMap { entry -> ThreadFeedActivity? in
-            guard case .activity(let act) = entry else { return nil }
-            return act
-        } ?? []
+        let projected = projectPage(pageJSON)
+        let acts = projected.activities
         #expect(acts.count == 3)
         #expect(acts[0].kind == .approvalRequest && acts[0].lifecycle == .declined && acts[0].indicatesFailure == true)
         #expect(acts[0].detail?.contains("Declined") == true)
@@ -491,16 +453,10 @@ struct M3IntiOSRound4FeedResolutionTests {
           ]
         }
         """
-        let projected = LiveGoatCoreClientProjections.projectThreadPage(json: pageJSON, activeMarkdownOverride: nil)
-        let feed = LiveGoatCoreClientFeedProjection.projectFeedSource(
-            json: pageJSON, messages: projected.messages, isStreamingActive: false
-        )
+        let projected = projectPage(pageJSON)
         // Run 1 question resolved with option label "Compact" and emitted ONCE (not twice);
         // Run 2 reused itemId "shared-item" did NOT misbind to run-1's resolved req-r1!
-        let qActs = feed?.entries.compactMap { entry -> ThreadFeedActivity? in
-            guard case .activity(let act) = entry, act.kind == .userInputRequest else { return nil }
-            return act
-        } ?? []
+        let qActs = projected.activities.filter { $0.kind == .userInputRequest }
         #expect(qActs.count == 1)
         #expect(qActs[0].label == "Which layout should be used?")
         #expect(qActs[0].questionAnswer == "Compact")

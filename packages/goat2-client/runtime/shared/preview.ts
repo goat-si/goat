@@ -2,21 +2,16 @@ import type { BrowserSearchEngine } from "@goat2/contracts";
 import { normalizeBlockedBrowserHost } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
-import { isLocalLoopbackHost, normalizeHostname } from "@goat2/client/host-classification";
+import {
+  KNOWN_NON_WEB_SCHEMES,
+  normalizeWebPreviewUrl,
+  previewUrlErrorMessage,
+  previewUrlProtocol,
+  stripPreviewUrlUserinfo,
+  URL_SCHEME_WITH_AUTHORITY_PATTERN,
+} from "./previewUrl.ts";
 
-/** Removes URL userinfo while preserving addresses that have no credentials. */
-export function stripPreviewUrlUserinfo(rawUrl: string): string {
-  if (!rawUrl.includes("@")) return rawUrl;
-  try {
-    const url = new URL(rawUrl);
-    if (!url.username && !url.password) return rawUrl;
-    url.username = "";
-    url.password = "";
-    return url.href;
-  } catch {
-    return rawUrl;
-  }
-}
+export { stripPreviewUrlUserinfo };
 
 export function isBlockedBrowserUrl(url: string, hosts: readonly string[]): boolean {
   try {
@@ -38,8 +33,6 @@ export function isBlockedBrowserUrl(url: string, hosts: readonly string[]): bool
 
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1"]);
 
-const LOOPBACK_PREFIX_PATTERN = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::|\/|$)/i;
-
 export function isLoopbackHost(host: string): boolean {
   if (LOOPBACK_HOSTS.has(host)) return true;
   if (host === "[::1]") return true;
@@ -55,16 +48,11 @@ export class PreviewUrlNormalizationError extends Schema.TaggedError<PreviewUrlN
   },
 ) {
   override get message(): string {
-    const protocol = this.protocol === undefined ? "" : `: ${this.protocol}`;
-    return `Invalid preview URL (${this.reason}${protocol}; input length ${this.inputLength}). Use an http(s) URL or a schemeless host such as localhost:5173. With goat_preview_open, omit url when creating a new tab to open a blank tab.`;
+    return previewUrlErrorMessage(this);
   }
 }
 
 export const isPreviewUrlNormalizationError = Schema.is(PreviewUrlNormalizationError);
-
-function previewUrlProtocol(rawUrl: string): string | undefined {
-  return /^([A-Za-z][A-Za-z\d+.-]*):/.exec(rawUrl)?.[1]?.toLowerCase().concat(":");
-}
 
 const SEARCH_URL = "https://duckduckgo.com/?q=";
 /** The URL resolveAddressBarInput produces when it treats the input as a search. */
@@ -73,24 +61,6 @@ export const addressBarSearchUrl = (query: string) =>
 /** A bare host that is always an address: localhost, an IPv4 literal, or a bracketed IPv6 one. */
 const ADDRESS_HOST_PATTERN = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[\da-f:.]+\])$/i;
 const BARE_HOST_PORT_PATTERN = /^[^/?#:@]+:\d+(?:[/?#]|$)/;
-const URL_SCHEME_WITH_AUTHORITY_PATTERN = /^[a-z][a-z\d+.-]*:\/\//i;
-const KNOWN_NON_WEB_SCHEMES: ReadonlySet<string> = new Set([
-  "about:",
-  "blob:",
-  "chrome:",
-  "data:",
-  "file:",
-  "ftp:",
-  "javascript:",
-  "mailto:",
-  "sms:",
-  "ssh:",
-  "tel:",
-  "view-source:",
-  "ws:",
-  "wss:",
-]);
-
 /** Address bar search URL templates; `%s` is replaced with the encoded query. */
 const BROWSER_SEARCH_URL_TEMPLATES = {
   duckduckgo: "https://duckduckgo.com/?q=%s",
@@ -176,49 +146,5 @@ export function resolveAddressBarInput(
 }
 
 export function normalizePreviewUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (trimmed.length === 0) {
-    throw new PreviewUrlNormalizationError({ inputLength: rawUrl.length, reason: "empty" });
-  }
-  const explicitProtocol = previewUrlProtocol(trimmed);
-  if (explicitProtocol !== undefined && KNOWN_NON_WEB_SCHEMES.has(explicitProtocol)) {
-    throw new PreviewUrlNormalizationError({
-      inputLength: rawUrl.length,
-      reason: "unsupported-protocol",
-      protocol: explicitProtocol,
-    });
-  }
-  const useHttp = LOOPBACK_PREFIX_PATTERN.test(trimmed);
-  const hasExplicitScheme = URL_SCHEME_WITH_AUTHORITY_PATTERN.test(trimmed);
-  const candidate = hasExplicitScheme ? trimmed : `${useHttp ? "http" : "https"}://${trimmed}`;
-  let parsed: URL;
-  try {
-    parsed = new URL(candidate);
-  } catch {
-    throw new PreviewUrlNormalizationError({
-      inputLength: rawUrl.length,
-      reason: "parse",
-      protocol: previewUrlProtocol(candidate),
-    });
-  }
-  // The server preview browser reports page URLs unredacted; a data: URL would put its
-  // content in tool results and logs.
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new PreviewUrlNormalizationError({
-      inputLength: rawUrl.length,
-      reason: "unsupported-protocol",
-      protocol: parsed.protocol,
-    });
-  }
-  // RFC 6761 keeps every *.localhost name on loopback, and Chromium resolves them there.
-  const loopback =
-    isLocalLoopbackHost(parsed.hostname) ||
-    normalizeHostname(parsed.hostname).endsWith(".localhost");
-  // Re-parse rather than swap the protocol so an explicit :443 survives as a non-default HTTP port.
-  if (!hasExplicitScheme && !useHttp && loopback) {
-    parsed = new URL(`http://${trimmed}`);
-  }
-  parsed.username = "";
-  parsed.password = "";
-  return parsed.href;
+  return normalizeWebPreviewUrl(rawUrl, PreviewUrlNormalizationError);
 }

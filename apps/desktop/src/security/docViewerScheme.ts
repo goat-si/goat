@@ -1,6 +1,4 @@
-// The Files panel document viewer's isolated session and in-memory scheme (security/docViewerIsolation.ts). main.ts
-// registers the scheme's privileges before Electron's ready event, so this file stays in the boot chunk while the
-// isolation itself loads with the other subsystems.
+// Electron requires scheme registration before ready, so this stays in the boot chunk.
 
 /** Memory-only (no "persist:" prefix): nothing a viewed document does outlives the app run. */
 export const DOC_VIEWER_PARTITION = "goat2-doc-viewer-isolated";

@@ -1,9 +1,5 @@
-//! The owner lineage registry: one canonical owner lineage per account, leases that expire, and tombstones that keep
-//! each account's highest generation after a release or an expiry (bounded, oldest first out), so a stale generation
-//! never reclaims a slot. The policy's claim, transfer and force release kick the sockets of a superseded lineage
-//! (`4409`); `POST /owner-slot/claim`, `POST /owner-slot/transfer` and `GET /owner-slot` serve them.
-//!
-//! Ports: `pen/internal/relayserver/ownerslot.go`.
+//! One leased owner lineage per account (`pen/internal/relayserver/ownerslot.go`). Release and expiry retain the
+//! highest generation in bounded FIFO tombstones. Superseded sockets close with 4409.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -133,8 +129,7 @@ impl OwnerSlotState {
     }
 }
 
-/// `normalizeOwnerClaim`: trimmed ids, a lineage and a generation required, `updated_at` defaulting to `now`, an
-/// expiry clamped to 30 days ahead that must still be ahead.
+/// Trim IDs, require lineage and generation, default update time to now and cap future expiry at 30 days.
 pub fn normalize_owner_claim(
     c: &OwnerLineageClaim,
     now: GoTime,
@@ -250,8 +245,7 @@ impl Registry {
     }
 }
 
-/// The one-slot owner lineage registry (`OwnerSlotRegistry`), bounded to `max_slots` live accounts and as many
-/// tombstones.
+/// Keep up to `max_slots` live accounts and as many tombstones.
 pub struct OwnerSlotRegistry {
     max_slots: usize,
     inner: Mutex<Registry>,
@@ -294,9 +288,8 @@ impl OwnerSlotRegistry {
         self.lock().live(account, now, self.max_slots)
     }
 
-    /// `Claim`: take an empty or expired slot, refresh one's own lineage at the same or a later generation (an
-    /// empty owner node keeps the current one), and refuse another lineage (with the current slot) or a generation at
-    /// or below the account's tombstone.
+    /// Claim vacant or expired slots above the tombstone generation. Refresh only the same lineage without
+    /// decreasing generation. A blank node preserves the owner. Conflicts return the current slot.
     pub fn claim(
         &self,
         claim: &OwnerLineageClaim,

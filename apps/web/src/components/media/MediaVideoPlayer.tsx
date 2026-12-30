@@ -67,8 +67,7 @@ export function MediaVideoPlayer({
   const [retrying, setRetrying] = useState(false);
   const [availableFormatFailure, setAvailableFormatFailure] = useState(failure);
   const [preloadedSrc, setPreloadedSrc] = useState<string | null>(null);
-  // Bumped to load the same URL again in a fresh element: a content-addressed thread blob keeps its URL while its
-  // claim lives (P14-2), so a refresh after an error can answer the very URL that failed.
+  // A claimed blob can keep its URL after a refresh, so retry in a fresh element.
   const [reload, setReload] = useState(0);
   const pendingRestore = useRef<PlaybackState | null>(null);
   const autoRefreshUsed = useRef(false);
@@ -189,8 +188,7 @@ export function MediaVideoPlayer({
         <span
           role="alert"
           className={cn(
-            // Same 16:9 slot as the loading and playing states, so a failed or
-            // retried video does not move the rows below it.
+            // Keep the same 16:9 slot so retries never shift later rows.
             "flex aspect-video max-h-full min-h-28 w-full flex-col items-center justify-center gap-3 rounded-lg border border-border/40 bg-muted/40 p-4 text-center text-sm text-muted-foreground",
             stateClassName,
           )}

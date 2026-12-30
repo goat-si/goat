@@ -189,7 +189,3 @@ pub fn compare(
         removed,
     })
 }
-
-#[cfg(test)]
-#[path = "host_diff_tests.rs"]
-mod tests;

@@ -1,26 +1,15 @@
-//! GOAT 2's markdown-first memory host integration and Pen 2 multi-device memory sync, moved out of
-//! `crates/goat2-host/src/memory` (PART_HOT Wave 1c: access, bot_notes, extract, model_manager,
-//! receipts, watcher; Wave 2 W2-memA: service, dream, mcp, commands, context, recall, links, peer).
-//! goat2-host re-exports them at `goat2_host::memory` and keeps only the dream leader oracle that
-//! reads its control plane and Pen links (`HostDreamLeaderOracle`).
+//! Markdown memory and Pen 2 sync, re-exported as `goat2_host::memory`.
 //!
-//! - [`service`]: Owns the thread-safe [`goat2_memory::MemoryStore`] wrapper, `spawn_blocking`
-//!   dispatch, 500ms-debounced `HostFrame::MemoryStatus` watch broadcaster, periodic/post-ACK
-//!   journal GC, dreaming engine, turn receipt store, and unified bot-notes index.
-//! - [`access`]: Server-side [`LaunchMemoryCeiling`] and thread-scope enforcement (never trusts
-//!   tool arguments for caller privileges).
-//! - [`context`]: Session-start `<goat_memory>` L1 prompt block builder and receipt hook.
-//! - [`mcp`]: Handlers for the 7 `memory.*` MCP tools, receipt capture, and error mapping.
-//! - [`commands`]: Handlers for the UI WebSocket memory commands and `subscribe_memory` feed.
-//! - [`recall`]: Per-turn memory recall and its receipt.
-//! - [`peer`]: Authenticated Pen 2 `/mesh/memory` server-side WebSocket stream handler.
-//! - [`links`]: Outbound Pen 2 `/mesh/memory` peer sync coordinator wired into `pen_links`.
-//! - [`extract`]: Async post-session structured episodic extractor with secret+PII & tombstone guards.
-//! - [`dream`]: Incremental & Home-leader transactional memory consolidation (dreaming) engine.
-//! - [`model_manager`]: Resumable SHA-256 verified Bekko `a8m` ONNX downloader & idle auto-unloader.
-//! - [`watcher`]: 750ms-debounced recursive filesystem watcher with SHA-256 reconciliation.
-//! - [`receipts`]: Structured per-turn memory provenance receipt tracking.
-//! - [`bot_notes`]: Unified bot-notes storage with per-bot isolated BM25/FTS5 CJK search index.
+//! [`service`] wraps [`goat2_memory::MemoryStore`] and coordinates blocking work, status
+//! updates, journal GC, consolidation and indexing. [`access`] enforces launch and thread
+//! limits from host state. [`mcp`] and [`commands`] expose tools and UI commands respectively.
+//!
+//! [`context`] builds the session prompt. [`recall`] supplies per-turn results and [`receipts`]
+//! tracks provenance. [`extract`] produces episodic entries for [`dream`] to consolidate.
+//!
+//! [`peer`] accepts authenticated `/mesh/memory` streams and [`links`] connects to peers.
+//! [`watcher`] reconciles local edits. [`bot_notes`] isolates search indexes by bot and
+//! [`model_manager`] manages the verified local embedding model.
 
 pub mod access;
 pub mod boilerplate;
@@ -82,8 +71,7 @@ pub use watcher::{
     spawn_memory_watcher,
 };
 
-/// Installs the host provider/factory lookup bridge into both the Dreaming engine (Tier 1/2/3)
-/// and Stage 1 structured LLM episodic extraction.
+/// Shares the host provider lookup between Dreaming and Stage 1 episodic extraction.
 pub fn install_memory_llm_bridge<L: dream::DreamFactoryLookup + 'static>(
     service: &MemoryService,
     lookup: std::sync::Arc<L>,

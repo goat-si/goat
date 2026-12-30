@@ -16,6 +16,7 @@ import { FakeHost, item, line } from "../host/fakeHost";
 import { memoryStorage } from "../host/outbox";
 import type { LogLine } from "../host/wire";
 import { V1I18n } from "../surfaces";
+import { Frame } from "../paper/parts";
 import { ThreadMode } from "../threads/ThreadMode";
 import { DEFAULT_UI, type UiState } from "../ui-state/uiState";
 import { armTimelineRowSkipping, disarmTimelineRowSkipping } from "./rowVisibility";
@@ -149,48 +150,103 @@ function makeLongThreadLines(threadId: string, turns = 18): LogLine[] {
   return lines;
 }
 
+function messageEntry(
+  id: string, role: "user" | "assistant", text: string, seconds: number, streaming = false,
+): TimelineEntry {
+  const createdAt = at(seconds);
+  return {
+    id,
+    kind: "message",
+    createdAt,
+    message: { id: id as never, role, text, runId: null, createdAt, updatedAt: createdAt, streaming },
+  };
+}
+
 function makeTimelineEntries(prefix: string, count: number): TimelineEntry[] {
   const entries: TimelineEntry[] = [];
   for (let i = 1; i <= count; i += 1) {
-    entries.push({
-      id: `${prefix}-u-${i}`,
-      kind: "message",
-      createdAt: at(i * 20),
-      message: {
-        id: `${prefix}-u-${i}` as never,
-        role: "user",
-        text: `Turn ${i} user prompt in ${prefix}`,
-        runId: null,
-        createdAt: at(i * 20),
-        updatedAt: at(i * 20),
-        streaming: false,
-      },
-    });
-    entries.push({
-      id: `${prefix}-a-${i}`,
-      kind: "message",
-      createdAt: at(i * 20 + 5),
-      message: {
-        id: `${prefix}-a-${i}` as never,
-        role: "assistant",
-        text: `### Turn ${i} (${prefix})\n\n${KOREAN_MARKDOWN}`,
-        runId: null,
-        createdAt: at(i * 20 + 5),
-        updatedAt: at(i * 20 + 5),
-        streaming: false,
-      },
-    });
+    entries.push(
+      messageEntry(`${prefix}-u-${i}`, "user", `Turn ${i} user prompt in ${prefix}`, i * 20),
+      messageEntry(`${prefix}-a-${i}`, "assistant", `### Turn ${i} (${prefix})\n\n${KOREAN_MARKDOWN}`, i * 20 + 5),
+    );
   }
   return entries;
 }
 
+function timelineRoot(width: number, height: number) {
+  const host = document.createElement("div");
+  host.style.cssText = `width:${width}px;height:${height}px;overflow:hidden;`;
+  document.body.append(host);
+  return { host, root: createRoot(host) };
+}
+
+type RowItem = { id: string; height: number; label?: string; live?: boolean };
+
+function mountRows(initialRows: RowItem[], height: number, maintainPosition: boolean) {
+  const { host, root } = timelineRoot(800, height);
+  let setRows!: (fn: (s: RowItem[]) => RowItem[]) => void;
+
+  function TestList() {
+    const [rows, update] = useState(initialRows);
+    setRows = update;
+    return (
+      <div style={{ height, width: 800 }} data-timeline-row-skip="">
+        <LegendList
+          data={rows}
+          keyExtractor={(item) => item.id}
+          estimatedItemSize={90}
+          initialScrollAtEnd={false}
+          maintainScrollAtEnd={false}
+          maintainVisibleContentPosition={maintainPosition ? { data: true, size: true } : false}
+          style={{ height, width: 800, overflowY: "auto" }}
+          className="messages-timeline-scroll"
+          renderItem={({ item }) => (
+            <div
+              className="messages-timeline-row-frame"
+              data-row-id={item.id}
+              data-row-live={item.live ? "" : undefined}
+              ref={item.live ? disarmTimelineRowSkipping : armTimelineRowSkipping}
+            >
+              <div style={{ height: item.height, background: item.label ? "#fff" : undefined, border: "1px solid #ccc" }}>
+                {item.label ?? item.id}
+              </div>
+            </div>
+          )}
+        />
+      </div>
+    );
+  }
+
+  root.render(<TestList />);
+  cleanups.push(() => {
+    root.unmount();
+    host.remove();
+  });
+  return { host, setRows: (update: (rows: RowItem[]) => RowItem[]) => setRows(update) };
+}
+
 describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
+  it("stretches the frame rail without resizing a preceding row when a nested card arrives", () => {
+    const { host, root } = timelineRoot(800, 650);
+    cleanups.push(() => { root.unmount(); host.remove(); });
+    const render = (card: boolean) => flushSync(() => root.render(
+      <Frame top={null} rail={<div data-test-rail="" />} sidebar={null}
+        main={<div style={{ height: 200 }}>
+          <div data-test-row="" style={{ lineHeight: "16px" }}>Message</div>
+          {card && <div data-card="">Card</div>}
+        </div>} />,
+    ));
+    render(false);
+    const rowHeight = () => host.querySelector<HTMLElement>("[data-test-row]")!.offsetHeight;
+    expect(rowHeight()).toBe(16);
+    render(true);
+    expect(getComputedStyle(host.querySelector("[data-test-rail]")!).alignSelf).toBe("stretch");
+    expect(rowHeight()).toBe(16);
+  });
+
   it("repairs RO-quiescent permanent overlap after transient pre-paint height collapse (30 frames, zero input)", async () => {
     await page.viewport(1000, 700);
-    const host = document.createElement("div");
-    host.style.cssText = "width:800px;height:650px;overflow:hidden;";
-    document.body.append(host);
-    const root = createRoot(host);
+    const { host, root } = timelineRoot(800, 650);
 
     type RowItem = { id: string; height: number; rev: number };
     let setState!: (fn: (s: { rows: RowItem[] }) => { rows: RowItem[] }) => void;
@@ -263,50 +319,12 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
 
   it("never overlaps or collapses assistant markdown with appended thread-cards and artifact-cards on frame 0 under mvcpAnchorLock", async () => {
     await page.viewport(1000, 750);
-    const host = document.createElement("div");
-    host.style.cssText = "width:800px;height:700px;overflow:hidden;";
-    document.body.append(host);
-    const root = createRoot(host);
-
-    type RowItem = { id: string; height: number; label: string };
-    let setState!: (fn: (s: RowItem[]) => RowItem[]) => void;
-
-    function TestList() {
-      const [rows, setRows] = useState<RowItem[]>([
-        { id: "u1", height: 56, label: "User prompt" },
-      ]);
-      setState = setRows;
-      return (
-        <div style={{ height: 700, width: 800 }} data-timeline-row-skip="">
-          <LegendList
-            data={rows}
-            keyExtractor={(item) => item.id}
-            estimatedItemSize={90}
-            initialScrollAtEnd={false}
-            maintainScrollAtEnd={false}
-            maintainVisibleContentPosition={{ data: true, size: true }}
-            style={{ height: 700, width: 800, overflowY: "auto" }}
-            className="messages-timeline-scroll"
-            renderItem={({ item }) => (
-              <div className="messages-timeline-row-frame" data-row-id={item.id} ref={armTimelineRowSkipping}>
-                <div style={{ height: item.height, background: "#fff", border: "1px solid #ccc" }}>{item.label}</div>
-              </div>
-            )}
-          />
-        </div>
-      );
-    }
-
-    root.render(<TestList />);
-    cleanups.push(() => {
-      root.unmount();
-      host.remove();
-    });
+    const { host, setRows } = mountRows([{ id: "u1", height: 56, label: "User prompt" }], 700, true);
     await frames(8);
 
     // Append a tall assistant message (420px) + Wave 5C thread-cards + artifact-cards in one commit under mvcpAnchorLock.
     flushSync(() => {
-      setState((prev) => [
+      setRows((prev) => [
         ...prev,
         { id: "a1", height: 420, label: KOREAN_MARKDOWN },
         { id: "thread-cards", height: 72, label: "Wave 5C — Started in this turn" },
@@ -330,51 +348,10 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
 
   it("LIVE->FINAL assistant row disarm/rearm expands to full height without collapsing or overlapping appended cards", async () => {
     await page.viewport(1000, 750);
-    const host = document.createElement("div");
-    host.style.cssText = "width:800px;height:700px;overflow:hidden;";
-    document.body.append(host);
-    const root = createRoot(host);
-
-    type RowItem = { id: string; height: number; live: boolean; label: string };
-    let setState!: (fn: (s: RowItem[]) => RowItem[]) => void;
-
-    function TestList() {
-      const [rows, setRows] = useState<RowItem[]>([
-        { id: "u1", height: 56, live: false, label: "User prompt" },
-        { id: "a1", height: 90, live: true, label: "1. GOAT 2 컴포저 컨트롤..." },
-      ]);
-      setState = setRows;
-      return (
-        <div style={{ height: 700, width: 800 }} data-timeline-row-skip="">
-          <LegendList
-            data={rows}
-            keyExtractor={(item) => item.id}
-            estimatedItemSize={90}
-            initialScrollAtEnd={false}
-            maintainScrollAtEnd={false}
-            maintainVisibleContentPosition={{ data: true, size: true }}
-            style={{ height: 700, width: 800, overflowY: "auto" }}
-            className="messages-timeline-scroll"
-            renderItem={({ item }) => (
-              <div
-                className="messages-timeline-row-frame"
-                data-row-id={item.id}
-                data-row-live={item.live ? "" : undefined}
-                ref={item.live ? disarmTimelineRowSkipping : armTimelineRowSkipping}
-              >
-                <div style={{ height: item.height, background: "#fff", border: "1px solid #ccc" }}>{item.label}</div>
-              </div>
-            )}
-          />
-        </div>
-      );
-    }
-
-    root.render(<TestList />);
-    cleanups.push(() => {
-      root.unmount();
-      host.remove();
-    });
+    const { host, setRows } = mountRows([
+      { id: "u1", height: 56, live: false, label: "User prompt" },
+      { id: "a1", height: 90, live: true, label: "1. GOAT 2 컴포저 컨트롤..." },
+    ], 700, true);
     await frames(8);
 
     const scroller = host.querySelector<HTMLElement>(".messages-timeline-scroll")!;
@@ -382,7 +359,7 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
     expect(scroller.querySelector<HTMLElement>('[data-row-id="a1"]')!.hasAttribute("data-row-laid-out")).toBe(false);
 
     flushSync(() => {
-      setState(() => [
+      setRows(() => [
         { id: "u1", height: 56, live: false, label: "User prompt" },
         { id: "a1", height: 420, live: false, label: KOREAN_MARKDOWN },
         { id: "thread-cards", height: 72, live: false, label: "Wave 5C — Started in this turn" },
@@ -404,47 +381,11 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
 
   it("shrinking a row outside MVCP mode while content-visibility:auto arms does not leave a permanent oversized gap", async () => {
     await page.viewport(1000, 700);
-    const host = document.createElement("div");
-    host.style.cssText = "width:800px;height:650px;overflow:hidden;";
-    document.body.append(host);
-    const root = createRoot(host);
-
-    type RowItem = { id: string; height: number };
-    let setRows!: (fn: (s: RowItem[]) => RowItem[]) => void;
-
-    function TestList() {
-      const [rows, setR] = useState<RowItem[]>([
-        { id: "u1", height: 60 },
-        { id: "a1", height: 420 },
-        { id: "next-card", height: 64 },
-      ]);
-      setRows = setR;
-      return (
-        <div style={{ height: 650, width: 800 }} data-timeline-row-skip="">
-          <LegendList
-            data={rows}
-            keyExtractor={(item) => item.id}
-            estimatedItemSize={90}
-            initialScrollAtEnd={false}
-            maintainScrollAtEnd={false}
-            maintainVisibleContentPosition={false}
-            style={{ height: 650, width: 800, overflowY: "auto" }}
-            className="messages-timeline-scroll"
-            renderItem={({ item }) => (
-              <div className="messages-timeline-row-frame" data-row-id={item.id} ref={armTimelineRowSkipping}>
-                <div style={{ height: item.height, border: "1px solid #ccc" }}>{item.id}</div>
-              </div>
-            )}
-          />
-        </div>
-      );
-    }
-
-    root.render(<TestList />);
-    cleanups.push(() => {
-      root.unmount();
-      host.remove();
-    });
+    const { host, setRows } = mountRows([
+      { id: "u1", height: 60 },
+      { id: "a1", height: 420 },
+      { id: "next-card", height: 64 },
+    ], 650, false);
     await frames(10);
 
     // Shrink a1 outside MVCP active mode (triggers scheduleWebShrinkMeasurement)
@@ -461,21 +402,25 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
     expect(Math.abs(Math.round(rNext.top - rA.bottom))).toBeLessThanOrEqual(2);
   });
 
-  it("keyed ThreadMode switch to a middle-restored thread never paints an unmasked scrollTop=0 flash or overlapping rows", async () => {
+  async function checkMiddleRestore(stalled: boolean) {
     await page.viewport(1200, 800);
     const world = demoWorld();
     const base = Object.values(world.threads)[0]!;
     for (const id of Object.keys(world.threads)) delete world.threads[id];
-    const tA = "t-wave5d-a";
-    const tB = "t-wave5d-b";
-    world.threads[tA] = { ...base, card: { ...base.card, id: tA, title: "Thread A", status: "idle" }, lines: makeLongThreadLines(tA, 20) };
-    world.threads[tB] = { ...base, card: { ...base.card, id: tB, title: "Thread B", status: "idle" }, lines: makeLongThreadLines(tB, 20) };
+    const prefix = stalled ? "t-wave5d-slow" : "t-wave5d";
+    const tA = `${prefix}-a`;
+    const tB = `${prefix}-b`;
+    for (const [id, suffix] of [[tA, "A"], [tB, "B"]] as const) {
+      const title = `${stalled ? "Slow " : ""}Thread ${suffix}`;
+      world.threads[id] = {
+        ...base,
+        card: { ...base.card, id, title, status: "idle" },
+        lines: makeLongThreadLines(id, 20),
+      };
+    }
     const fake = new FakeHost(world);
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "integration" });
-    const host = document.createElement("div");
-    host.style.cssText = "width:1200px;height:800px;overflow:hidden";
-    document.body.append(host);
-    const root = createRoot(host);
+    const { host, root } = timelineRoot(1200, 800);
     let setThread!: (id: string) => void;
     function Mounted() {
       const [ui, setUi] = useState<UiState>({ ...DEFAULT_UI, mode: "threads", threadId: tA });
@@ -497,36 +442,39 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
     }
     root.render(<Mounted />);
     cleanups.push(() => {
+      if (stalled) vi.useRealTimers();
       root.unmount();
       client.close();
       host.remove();
     });
-    await vi.waitFor(
+    const waitForReady = () => vi.waitFor(
       () => expect(host.querySelector<HTMLElement>(".messages-timeline-scroll")?.dataset.timelineReady).toBe("true"),
       { timeout: 10_000 },
     );
-    await frames(10);
+    await waitForReady();
+    await frames(stalled ? 8 : 10);
 
-    // Open B at end first and assert keyed at-end switch stays overlap-free and lands at end
-    const atEndSnaps: FrameGeometrySnapshot[] = [];
     act(() => setThread(tB));
-    atEndSnaps.push(measureTimelineGeometry(host));
-    for (let f = 1; f <= 12; f += 1) {
-      await frame();
+    if (!stalled) {
+      // Open B at end first and assert keyed at-end switch stays overlap-free and lands at end
+      const atEndSnaps: FrameGeometrySnapshot[] = [];
       atEndSnaps.push(measureTimelineGeometry(host));
-    }
-    for (const snap of atEndSnaps) {
-      if (snap.opacity > 0 && snap.visibleCount > 0) {
-        expect(snap.maxOverlap, `at-end overlap ${snap.worstPair}`).toBeLessThanOrEqual(1);
+      for (let f = 1; f <= 12; f += 1) {
+        await frame();
+        atEndSnaps.push(measureTimelineGeometry(host));
+      }
+      for (const snap of atEndSnaps) {
+        if (snap.opacity > 0 && snap.visibleCount > 0) {
+          expect(snap.maxOverlap, `at-end overlap ${snap.worstPair}`).toBeLessThanOrEqual(1);
+        }
       }
     }
-    await vi.waitFor(
-      () => expect(host.querySelector<HTMLElement>(".messages-timeline-scroll")?.dataset.timelineReady).toBe("true"),
-      { timeout: 10_000 },
-    );
+    await waitForReady();
     await frames(6);
     const scrollerB = host.querySelector<HTMLElement>(".messages-timeline-scroll")!;
-    expect(scrollerB.scrollHeight - scrollerB.clientHeight - scrollerB.scrollTop).toBeLessThanOrEqual(4);
+    if (!stalled) {
+      expect(scrollerB.scrollHeight - scrollerB.clientHeight - scrollerB.scrollTop).toBeLessThanOrEqual(4);
+    }
     const targetMid = Math.round(scrollerB.scrollHeight * 0.45);
     scrollerB.scrollTop = targetMid;
     scrollerB.dispatchEvent(new Event("scroll"));
@@ -543,11 +491,21 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
 
     // Switch B -> A, settle, then A -> B and inspect every frame f0..f15
     act(() => setThread(tA));
-    await frames(12);
+    await frames(stalled ? 10 : 12);
 
+    // Simulate a loaded CPU where mounting B + the first frame exceeds 250ms wall-clock
+    // before LegendList's 2-frame runWhenReady executes scrollToIndex.
+    if (stalled) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
     const snapshots: FrameGeometrySnapshot[] = [];
     act(() => setThread(tB));
     snapshots.push(measureTimelineGeometry(host));
+    if (stalled) {
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      snapshots.push(measureTimelineGeometry(host));
+      vi.useRealTimers();
+    }
     for (let f = 1; f <= 15; f += 1) {
       await frame();
       snapshots.push(measureTimelineGeometry(host));
@@ -574,136 +532,49 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
       .map((el) => el.textContent ?? "")
       .join("\n");
     expect(visibleTextsAfter).toContain(savedTurnMatch![0]);
+  }
+
+  it("keyed ThreadMode switch to a middle-restored thread never paints an unmasked scrollTop=0 flash or overlapping rows", async () => {
+    await checkMiddleRestore(false);
   });
 
   it("keyed ThreadMode switch to a middle-restored thread stays masked across a >250ms first-frame stall until scrollTop restores", async () => {
-    await page.viewport(1200, 800);
-    const world = demoWorld();
-    const base = Object.values(world.threads)[0]!;
-    for (const id of Object.keys(world.threads)) delete world.threads[id];
-    const tA = "t-wave5d-slow-a";
-    const tB = "t-wave5d-slow-b";
-    world.threads[tA] = { ...base, card: { ...base.card, id: tA, title: "Slow Thread A", status: "idle" }, lines: makeLongThreadLines(tA, 20) };
-    world.threads[tB] = { ...base, card: { ...base.card, id: tB, title: "Slow Thread B", status: "idle" }, lines: makeLongThreadLines(tB, 20) };
-    const fake = new FakeHost(world);
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "integration" });
-    const host = document.createElement("div");
-    host.style.cssText = "width:1200px;height:800px;overflow:hidden";
-    document.body.append(host);
-    const root = createRoot(host);
-    let setThread!: (id: string) => void;
-    function Mounted() {
-      const [ui, setUi] = useState<UiState>({ ...DEFAULT_UI, mode: "threads", threadId: tA });
-      setThread = (id) => setUi((old) => ({ ...old, threadId: id }));
-      return (
-        <HostProvider value={{ client, now: () => new Date(BASE + 3_600_000), desktop: false, build: null }}>
-          <V1I18n>
-            <ThreadMode
-              ui={ui}
-              setUi={(patch) => setUi((old) => ({ ...old, ...(typeof patch === "function" ? patch(old) : patch) }))}
-              rail={null}
-              lights={null}
-              stamp={null}
-              toggleSidebar={() => {}}
-            />
-          </V1I18n>
-        </HostProvider>
-      );
-    }
-    root.render(<Mounted />);
-    cleanups.push(() => {
-      vi.useRealTimers();
-      root.unmount();
-      client.close();
-      host.remove();
-    });
-    await vi.waitFor(
-      () => expect(host.querySelector<HTMLElement>(".messages-timeline-scroll")?.dataset.timelineReady).toBe("true"),
-      { timeout: 10_000 },
-    );
-    await frames(8);
-
-    act(() => setThread(tB));
-    await vi.waitFor(
-      () => expect(host.querySelector<HTMLElement>(".messages-timeline-scroll")?.dataset.timelineReady).toBe("true"),
-      { timeout: 10_000 },
-    );
-    await frames(6);
-    const scrollerB = host.querySelector<HTMLElement>(".messages-timeline-scroll")!;
-    scrollerB.scrollTop = Math.round(scrollerB.scrollHeight * 0.45);
-    scrollerB.dispatchEvent(new Event("scroll"));
-    await frames(8);
-    const sRectBefore = scrollerB.getBoundingClientRect();
-    const savedRowBefore = Array.from(scrollerB.querySelectorAll<HTMLElement>(".messages-timeline-row-frame"))
-      .map((el) => ({ rect: el.getBoundingClientRect(), text: (el.textContent ?? "").trim() }))
-      .filter((r) => r.rect.bottom > sRectBefore.top + 8 && r.rect.top < sRectBefore.bottom)
-      .sort((a, b) => a.rect.top - b.rect.top)[0];
-    expect(savedRowBefore).toBeDefined();
-    const savedTurnMatch = savedRowBefore!.text.match(/Turn \d+/);
-    expect(savedTurnMatch).not.toBeNull();
-
-    act(() => setThread(tA));
-    await frames(10);
-
-    // Simulate a loaded CPU where mounting B + the first frame exceeds 250ms wall-clock
-    // before LegendList's 2-frame runWhenReady executes scrollToIndex.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
-    const snapshots: FrameGeometrySnapshot[] = [];
-    act(() => setThread(tB));
-    snapshots.push(measureTimelineGeometry(host));
-    act(() => {
-      vi.advanceTimersByTime(300);
-    });
-    snapshots.push(measureTimelineGeometry(host));
-    vi.useRealTimers();
-    for (let f = 1; f <= 15; f += 1) {
-      await frame();
-      snapshots.push(measureTimelineGeometry(host));
-    }
-    for (const snap of snapshots) {
-      if (snap.opacity > 0 && snap.visibleCount > 0) {
-        expect(snap.maxOverlap, `visible overlap ${snap.worstPair}`).toBeLessThanOrEqual(1);
-        expect(snap.scrollTop).toBeGreaterThan(500);
-      }
-    }
-    expect(snapshots[snapshots.length - 1]!.opacity).toBe(1);
-    const scrollerBAfter = host.querySelector<HTMLElement>(".messages-timeline-scroll")!;
-    expect(scrollerBAfter.scrollHeight - scrollerBAfter.clientHeight - scrollerBAfter.scrollTop).toBeGreaterThan(500);
-    const sRectAfter = scrollerBAfter.getBoundingClientRect();
-    const visibleTextsAfter = Array.from(scrollerBAfter.querySelectorAll<HTMLElement>(".messages-timeline-row-frame"))
-      .filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.bottom > sRectAfter.top && r.top < sRectAfter.bottom;
-      })
-      .map((el) => el.textContent ?? "")
-      .join("\n");
-    expect(visibleTextsAfter).toContain(savedTurnMatch![0]);
+    await checkMiddleRestore(true);
   });
 
-  it("in-place MessagesTimeline thread switch (A->B->A) never paints visible overlapping rows or stale scroll, and empty/BotChat/wheel-cancel stay safe", async () => {
-    await page.viewport(1100, 750);
+  type HarnessState = {
+    key: string;
+    entries: TimelineEntry[];
+    showHistory?: boolean;
+    working?: boolean;
+  };
+
+  function mountTimeline(initial: HarnessState) {
     const world = demoWorld();
     const fake = new FakeHost(world);
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "integration" });
-    const host = document.createElement("div");
-    host.style.cssText = "width:1000px;height:700px;overflow:hidden";
-    document.body.append(host);
-    const root = createRoot(host);
-
-    const entriesA = makeTimelineEntries("inplace-a", 12);
-    const entriesB = makeTimelineEntries("inplace-b", 12);
+    const { host, root } = timelineRoot(1000, 700);
     let loadOlderClicks = 0;
 
-    type HarnessState = {
-      key: string;
-      entries: TimelineEntry[];
-      showHistory?: boolean;
-    };
     let setHarness!: (s: HarnessState) => void;
 
     function Harness() {
       const listRef = useRef<LegendListRef | null>(null);
-      const [state, setS] = useState<HarnessState>({ key: "t-inplace-a", entries: entriesA });
+      const [state, setS] = useState(initial);
+      const history = state.working !== undefined ? {} : {
+        parentThreadLink: state.showHistory ? { threadId: "parent-1" as never, title: "Parent thread" } : null,
+        footer: state.showHistory ? <div data-testid="empty-footer">Footer ready</div> : null,
+        historyControls: state.showHistory
+          ? {
+              hasMoreHistory: true,
+              loading: false,
+              error: null,
+              onLoadEarlier: () => {
+                loadOlderClicks += 1;
+              },
+            }
+          : undefined,
+      };
       setHarness = setS;
       return (
         <HostProvider value={{ client, now: () => new Date(BASE + 3_600_000), desktop: false, build: null }}>
@@ -715,9 +586,9 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
                 displayThreadKey={state.key}
                 timelineEntries={state.entries}
                 turnDiffSummaries={[]}
-                activeTurnInProgress={false}
+                activeTurnInProgress={state.working ?? false}
                 emptyPlaceholderInset={0}
-                isWorking={false}
+                isWorking={state.working ?? false}
                 latestRun={null}
                 runningRunId={null}
                 runlessWorkActive={false}
@@ -739,24 +610,7 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
                 contentInsetEndAdjustment={0}
                 onIsAtEndChange={() => {}}
                 liveFollowEnabled={true}
-                parentThreadLink={
-                  state.showHistory
-                    ? { threadId: "parent-1" as never, title: "Parent thread" }
-                    : null
-                }
-                footer={state.showHistory ? <div data-testid="empty-footer">Footer ready</div> : null}
-                historyControls={
-                  state.showHistory
-                    ? {
-                        hasMoreHistory: true,
-                        loading: false,
-                        error: null,
-                        onLoadEarlier: () => {
-                          loadOlderClicks += 1;
-                        },
-                      }
-                    : undefined
-                }
+                {...history}
               />
             </div>
           </V1I18n>
@@ -770,23 +624,38 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
       client.close();
       host.remove();
     });
+    return {
+      host,
+      setHarness: (state: HarnessState) => setHarness(state),
+      loadOlderClicks: () => loadOlderClicks,
+    };
+  }
+
+  it("in-place MessagesTimeline thread switch (A->B->A) never paints visible overlapping rows or stale scroll, and empty/BotChat/wheel-cancel stay safe", async () => {
+    await page.viewport(1100, 750);
+    const entriesA = makeTimelineEntries("inplace-a", 12);
+    const entriesB = makeTimelineEntries("inplace-b", 12);
+    const { host, setHarness, loadOlderClicks } = mountTimeline({ key: "t-inplace-a", entries: entriesA });
     await frames(12);
 
-    // 1. In-place switch A -> B: mask engages on f0, zero visible overlaps, lands visible at bottom of B
-    const abSnaps: FrameGeometrySnapshot[] = [];
-    flushSync(() => setHarness({ key: "t-inplace-b", entries: entriesB }));
-    abSnaps.push(measureTimelineGeometry(host));
-    expect(abSnaps[0]!.opacity).toBe(0);
-    for (let f = 1; f <= 15; f += 1) {
-      await frame();
-      abSnaps.push(measureTimelineGeometry(host));
-    }
-    for (const snap of abSnaps) {
-      if (snap.opacity > 0 && snap.visibleCount > 0) {
-        expect(snap.maxOverlap, `A->B visible overlap ${snap.worstPair}`).toBeLessThanOrEqual(1);
+    async function checkMaskedSwitch(next: HarnessState, label: string) {
+      flushSync(() => setHarness(next));
+      const snapshots = [measureTimelineGeometry(host)];
+      expect(snapshots[0]!.opacity).toBe(0);
+      for (let f = 1; f <= 15; f += 1) {
+        await frame();
+        snapshots.push(measureTimelineGeometry(host));
       }
+      for (const snap of snapshots) {
+        if (snap.opacity > 0 && snap.visibleCount > 0) {
+          expect(snap.maxOverlap, `${label} visible overlap ${snap.worstPair}`).toBeLessThanOrEqual(1);
+        }
+      }
+      expect(snapshots[snapshots.length - 1]!.opacity).toBe(1);
     }
-    expect(abSnaps[abSnaps.length - 1]!.opacity).toBe(1);
+
+    // 1. In-place switch A -> B: mask engages on f0, zero visible overlaps, lands visible at bottom of B
+    await checkMaskedSwitch({ key: "t-inplace-b", entries: entriesB }, "A->B");
     const scrollerAfterB = host.querySelector<HTMLElement>(".messages-timeline-scroll")!;
     expect(scrollerAfterB.scrollHeight - scrollerAfterB.clientHeight - scrollerAfterB.scrollTop).toBeLessThanOrEqual(10);
 
@@ -804,23 +673,10 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
     const loadOlderBtn = host.querySelector<HTMLButtonElement>('[data-timeline-history="idle"] button');
     expect(loadOlderBtn).not.toBeNull();
     loadOlderBtn!.click();
-    expect(loadOlderClicks).toBe(1);
+    expect(loadOlderClicks()).toBe(1);
 
     // 4. Return to A (A->B->empty->A): mask engages again on f0 and settles visible with zero overlap
-    const retSnaps: FrameGeometrySnapshot[] = [];
-    flushSync(() => setHarness({ key: "t-inplace-a", entries: entriesA }));
-    retSnaps.push(measureTimelineGeometry(host));
-    expect(retSnaps[0]!.opacity).toBe(0);
-    for (let f = 1; f <= 15; f += 1) {
-      await frame();
-      retSnaps.push(measureTimelineGeometry(host));
-    }
-    for (const snap of retSnaps) {
-      if (snap.opacity > 0 && snap.visibleCount > 0) {
-        expect(snap.maxOverlap, `return->A visible overlap ${snap.worstPair}`).toBeLessThanOrEqual(1);
-      }
-    }
-    expect(retSnaps[retSnaps.length - 1]!.opacity).toBe(1);
+    await checkMaskedSwitch({ key: "t-inplace-a", entries: entriesA }, "return->A");
 
     // 5. Wheel event during masked restore cancels immediately and reveals visible
     const scroller = host.querySelector<HTMLElement>(".messages-timeline-scroll")!;
@@ -839,122 +695,25 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
 
   it("switching into a continuously streaming running thread reveals within the bounded fail-open ceiling", async () => {
     await page.viewport(1100, 750);
-    const world = demoWorld();
-    const fake = new FakeHost(world);
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "integration" });
-    const host = document.createElement("div");
-    host.style.cssText = "width:1000px;height:700px;overflow:hidden";
-    document.body.append(host);
-    const root = createRoot(host);
-
     const entriesA = makeTimelineEntries("stream-a", 10);
     const baseB = makeTimelineEntries("stream-b", 10);
-    let setHarness!: (s: { key: string; entries: TimelineEntry[]; working: boolean }) => void;
-
-    function Harness() {
-      const listRef = useRef<LegendListRef | null>(null);
-      const [state, setS] = useState({ key: "t-stream-a", entries: entriesA, working: false });
-      setHarness = setS;
-      return (
-        <HostProvider value={{ client, now: () => new Date(BASE + 3_600_000), desktop: false, build: null }}>
-          <V1I18n>
-            <div data-v1="" style={{ height: 700, width: 1000 }}>
-              <MessagesTimeline
-                listRef={listRef}
-                routeThreadKey={state.key}
-                displayThreadKey={state.key}
-                timelineEntries={state.entries}
-                turnDiffSummaries={[]}
-                activeTurnInProgress={state.working}
-                emptyPlaceholderInset={0}
-                isWorking={state.working}
-                latestRun={null}
-                runningRunId={null}
-                runlessWorkActive={false}
-                runs={[]}
-                onOpenThread={() => {}}
-                onRollbackCheckpoint={() => {}}
-                supportsConversationRollback={false}
-                onRevertToTurnCount={() => {}}
-                isRevertingCheckpoint={false}
-                onImageExpand={() => {}}
-                activeThreadEnvironmentId={"local" as never}
-                markdownCwd={undefined}
-                resolvedTheme="light"
-                timestampFormat="24-hour"
-                workspaceRoot={undefined}
-                anchorMessageId={null}
-                onAnchorReady={() => {}}
-                onAnchorSizeChanged={() => {}}
-                contentInsetEndAdjustment={0}
-                onIsAtEndChange={() => {}}
-                liveFollowEnabled={true}
-              />
-            </div>
-          </V1I18n>
-        </HostProvider>
-      );
-    }
-
-    root.render(<Harness />);
-    cleanups.push(() => {
-      root.unmount();
-      client.close();
-      host.remove();
-    });
+    const { host, setHarness } = mountTimeline({ key: "t-stream-a", entries: entriesA, working: false });
     await frames(10);
 
     // Switch to B while B streams a new chunk on every single frame (preventing runWhenReady's quiet-frame settle)
     let streamingText = "Streaming response line 1.\n";
-    flushSync(() => {
-      setHarness({
-        key: "t-stream-b",
-        working: true,
-        entries: [
-          ...baseB,
-          {
-            id: "stream-b-live",
-            kind: "message",
-            createdAt: at(999),
-            message: {
-              id: "stream-b-live" as never,
-              role: "assistant",
-              text: streamingText,
-              runId: null,
-              createdAt: at(999),
-              updatedAt: at(999),
-              streaming: true,
-            },
-          },
-        ],
-      });
+    const stream = () => setHarness({
+      key: "t-stream-b",
+      working: true,
+      entries: [...baseB, messageEntry("stream-b-live", "assistant", streamingText, 999, true)],
     });
+    flushSync(stream);
 
     const start = performance.now();
     let revealed = false;
     for (let f = 0; f < 120; f += 1) {
       streamingText += `Chunk ${f} more text.\n`;
-      setHarness({
-        key: "t-stream-b",
-        working: true,
-        entries: [
-          ...baseB,
-          {
-            id: "stream-b-live",
-            kind: "message",
-            createdAt: at(999),
-            message: {
-              id: "stream-b-live" as never,
-              role: "assistant",
-              text: streamingText,
-              runId: null,
-              createdAt: at(999),
-              updatedAt: at(999),
-              streaming: true,
-            },
-          },
-        ],
-      });
+      stream();
       await frame();
       const scroller = host.querySelector<HTMLElement>(".messages-timeline-scroll");
       if (scroller && effectiveOpacity(scroller, host) === 1) {

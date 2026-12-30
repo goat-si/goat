@@ -2,7 +2,6 @@
 // that keeps a quiet room from reading as speech, and a two-band split of the spectrum. Pure functions, independent of
 // how often they are called. Kept apart from the orb's spring (orbMotion.ts) so the session chunk carries only these.
 
-/** Exponential follow with separate rise and fall time constants, independent of how often it is called. */
 export function followLevel(current: number, target: number, dtMs: number, attackMs: number, releaseMs: number): number {
   const dt = Math.max(0, Math.min(250, Number.isFinite(dtMs) ? dtMs : 0));
   const tau = target > current ? attackMs : releaseMs;
@@ -32,7 +31,6 @@ const GATE_MIN_RMS = 0.00316;
 
 const dbToRatio = (db: number) => Math.pow(10, db / 20);
 
-/** Tracks the background level from successive RMS readings. */
 export function trackNoiseFloor(floor: NoiseFloor, rms: number, dtMs: number): NoiseFloor {
   const sample = Math.max(FLOOR_MIN_RMS, Math.min(FLOOR_MAX_RMS, Number.isFinite(rms) ? rms : 0));
   if (floor.rms === null) return { rms: sample };
@@ -66,10 +64,7 @@ export interface BandEnergy {
 
 export const NO_BANDS: BandEnergy = { low: 0, high: 0 };
 
-/**
- * Splits an analyser's dB spectrum into two bands. Each bin's dB value is mapped from [-90, -20] onto 0..1 and a band
- * is the mean of its bins, so a louder voice and a brighter one move different parts of the orb.
- */
+/** Separate bands let loudness and brightness move different parts of the orb. */
 export function bandEnergy(spectrumDb: ArrayLike<number>, sampleRateHz: number): BandEnergy {
   const bins = spectrumDb.length;
   if (bins === 0 || !(sampleRateHz > 0)) return NO_BANDS;

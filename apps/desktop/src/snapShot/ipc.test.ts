@@ -20,6 +20,7 @@ import {
   type DesktopSnapShotSettingsPatch,
   type DesktopSnapShotState,
   type GlobalShortcutApi,
+  type InstallMacSnapShotIpcOptions,
   type MacSnapShotIpcEvent,
   type MacSnapShotIpcMain,
   type MacSnapShotIpcResult,
@@ -41,6 +42,25 @@ function createFakeIpcMain() {
     },
   };
   return { ipcMain, handlers };
+}
+
+const png = ({ mode }: MacSnapShotOptions) => ({
+  mode, mimeType: "image/png" as const, byteLength: VALID_PNG.byteLength, bytes: VALID_PNG,
+});
+
+function captureIpc(overrides: Partial<InstallMacSnapShotIpcOptions>) {
+  const { ipcMain, handlers } = createFakeIpcMain();
+  const controller = installMacSnapShotIpc({
+    ipcMain,
+    isTrustedInvoke: (event) => event.senderFrame !== null,
+    deps: { platform: "darwin", checkScreenRecordingAccess: () => "granted" },
+    ...overrides,
+  });
+  const capture = async (options: unknown = { mode: "interactive" }) => {
+    const handler = handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!;
+    return await handler({ sender: {}, senderFrame: {} }, options) as MacSnapShotIpcResult;
+  };
+  return { controller, handlers, capture };
 }
 
 function loadPreload(build: { commit: string; branch: string; builtAt: string | null; dirty: boolean } | null) {
@@ -143,11 +163,8 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
   });
 
   it("rejects untrusted senders before validating or capturing", async () => {
-    const { ipcMain, handlers } = createFakeIpcMain();
     let tccCalled = false;
-    const controller = installMacSnapShotIpc({
-      ipcMain,
-      isTrustedInvoke: () => false,
+    const { handlers, controller } = captureIpc({
       deps: {
         platform: "darwin",
         checkScreenRecordingAccess: () => {
@@ -169,136 +186,57 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
     assert.equal(handlers.has(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE), false);
   });
 
-  it("returns structured INVALID_OPTIONS without invoking capture", async () => {
-    const { ipcMain, handlers } = createFakeIpcMain();
-    let captureCalled = false;
-    installMacSnapShotIpc({
-      ipcMain,
-      isTrustedInvoke: () => true,
-      deps: {
-        platform: "darwin",
-        checkScreenRecordingAccess: () => "granted",
-      },
+  it("rejects malformed options and silent renderer requests before capture", async () => {
+    let calls = 0;
+    const { capture } = captureIpc({
       capture: async () => {
-        captureCalled = true;
-        throw new Error("should not run");
+        calls++;
+        throw new Error("unexpected capture");
       },
     });
-
-    const handler = handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!;
-    const res = (await handler({ sender: {}, senderFrame: {} }, { mode: "invalid" })) as MacSnapShotIpcResult;
-    assert.equal(res.ok, false);
-    if (!res.ok) {
-      assert.equal(res.code, "INVALID_OPTIONS");
-    }
-    const overTimeout = (await handler(
-      { sender: {}, senderFrame: {} },
-      { mode: "interactive", timeoutMs: 60_001 },
-    )) as MacSnapShotIpcResult;
-    assert.equal(overTimeout.ok, false);
-    if (!overTimeout.ok) {
-      assert.equal(overTimeout.code, "INVALID_OPTIONS");
-    }
-    assert.equal(captureCalled, false);
-  });
-
-  it("refuses silent display, window, and rect modes on renderer IPC with MODE_NOT_ALLOWED", async () => {
-    const { ipcMain, handlers } = createFakeIpcMain();
-    let captureCalled = false;
-    installMacSnapShotIpc({
-      ipcMain,
-      isTrustedInvoke: () => true,
-      deps: {
-        platform: "darwin",
-        checkScreenRecordingAccess: () => "granted",
-      },
-      capture: async () => {
-        captureCalled = true;
-        throw new Error("silent capture must never run from renderer IPC");
-      },
-    });
-
-    const handler = handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!;
-    const silentRequests: ReadonlyArray<MacSnapShotOptions> = [
-      { mode: "display", displayIndex: 1 },
-      { mode: "window", windowId: 42 },
-      { mode: "rect", rect: { x: 0, y: 0, width: 100, height: 100 } },
-    ];
-    for (const req of silentRequests) {
-      const res = (await handler({ sender: {}, senderFrame: {} }, req)) as MacSnapShotIpcResult;
+    for (const [request, code] of [
+      [{ mode: "invalid" }, "INVALID_OPTIONS"],
+      [{ mode: "interactive", timeoutMs: 60_001 }, "INVALID_OPTIONS"],
+      [{ mode: "display", displayIndex: 1 }, "MODE_NOT_ALLOWED"],
+      [{ mode: "window", windowId: 42 }, "MODE_NOT_ALLOWED"],
+      [{ mode: "rect", rect: { x: 0, y: 0, width: 100, height: 100 } }, "MODE_NOT_ALLOWED"],
+    ] as const) {
+      const res = await capture(request);
       assert.equal(res.ok, false);
-      if (!res.ok) {
-        assert.equal(res.code, "MODE_NOT_ALLOWED");
-      }
+      assert.equal(res.code, code, request.mode);
     }
-    assert.equal(captureCalled, false);
+    assert.equal(calls, 0);
   });
 
   it("rejects overlapping concurrent captures with CAPTURE_BUSY and recovers after settle", async () => {
-    const { ipcMain, handlers } = createFakeIpcMain();
     let captureCalls = 0;
-    const firstGate = { release: () => {} };
-    const firstEntered = new Promise<void>((resolve) => {
-      installMacSnapShotIpc({
-        ipcMain,
-        isTrustedInvoke: () => true,
-        deps: {
-          platform: "darwin",
-          checkScreenRecordingAccess: () => "granted",
-        },
-        capture: async (opts) => {
-          captureCalls += 1;
-          if (captureCalls === 1) {
-            resolve();
-            await new Promise<void>((done) => {
-              firstGate.release = done;
-            });
-          }
-          return {
-            mimeType: "image/png",
-            mode: opts.mode,
-            byteLength: VALID_PNG.byteLength,
-            bytes: VALID_PNG,
-          };
-        },
-      });
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const { capture } = captureIpc({
+      capture: async (opts) => {
+        if (++captureCalls === 1) {
+          entered.resolve();
+          await gate.promise;
+        }
+        return png(opts);
+      },
     });
-
-    const handler = handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!;
-    const firstPromise = Promise.resolve(
-      handler({ sender: {}, senderFrame: {} }, { mode: "interactive" }),
-    ) as Promise<MacSnapShotIpcResult>;
-    await firstEntered;
-
-    const busyRes = (await handler(
-      { sender: {}, senderFrame: {} },
-      { mode: "interactive" },
-    )) as MacSnapShotIpcResult;
-    assert.equal(busyRes.ok, false);
-    if (!busyRes.ok) {
-      assert.equal(busyRes.code, "CAPTURE_BUSY");
-    }
+    const first = capture();
+    await entered.promise;
+    const busy = await capture();
+    assert.equal(busy.ok, false);
+    assert.equal(busy.code, "CAPTURE_BUSY");
     assert.equal(captureCalls, 1);
 
-    firstGate.release();
-    const firstRes = await firstPromise;
-    assert.equal(firstRes.ok, true);
-
-    const nextRes = (await handler(
-      { sender: {}, senderFrame: {} },
-      { mode: "interactive" },
-    )) as MacSnapShotIpcResult;
-    assert.equal(nextRes.ok, true);
+    gate.resolve();
+    assert.equal((await first).ok, true);
+    assert.equal((await capture()).ok, true);
     assert.equal(captureCalls, 2);
   });
 
   it("round-trips valid interactive PNG capture over IPC as base64 and rejects invalid PNG output", async () => {
-    const { ipcMain, handlers } = createFakeIpcMain();
     let payloadToWrite: Uint8Array = VALID_PNG;
-
-    installMacSnapShotIpc({
-      ipcMain,
-      isTrustedInvoke: () => true,
+    const { capture } = captureIpc({
       deps: {
         platform: "darwin",
         checkScreenRecordingAccess: () => "granted",
@@ -310,48 +248,26 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
         },
       },
     });
-
-    const handler = handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!;
-    const okRes = (await handler(
-      { sender: {}, senderFrame: {} },
-      { mode: "interactive" },
-    )) as MacSnapShotIpcResult;
+    const okRes = await capture();
     assert.equal(okRes.ok, true);
-    if (okRes.ok) {
-      assert.equal(okRes.mimeType, "image/png");
-      assert.equal(okRes.mode, "interactive");
-      assert.equal(okRes.byteLength, VALID_PNG.byteLength);
-      assert.deepEqual(new Uint8Array(Buffer.from(okRes.base64, "base64")), VALID_PNG);
-    }
+    assert.equal(okRes.mimeType, "image/png");
+    assert.equal(okRes.mode, "interactive");
+    assert.equal(okRes.byteLength, VALID_PNG.byteLength);
+    assert.deepEqual(new Uint8Array(Buffer.from(okRes.base64, "base64")), VALID_PNG);
 
     payloadToWrite = new TextEncoder().encode("not a png");
-    const badRes = (await handler(
-      { sender: {}, senderFrame: {} },
-      { mode: "interactive" },
-    )) as MacSnapShotIpcResult;
+    const badRes = await capture();
     assert.equal(badRes.ok, false);
-    if (!badRes.ok) {
-      assert.equal(badRes.code, "CAPTURE_INVALID_PNG");
-    }
+    assert.equal(badRes.code, "CAPTURE_INVALID_PNG");
   });
 
   it("returns structured UNSUPPORTED_PLATFORM on non-macOS hosts", async () => {
-    const { ipcMain, handlers } = createFakeIpcMain();
-    installMacSnapShotIpc({
-      ipcMain,
-      isTrustedInvoke: () => true,
-      deps: {
-        platform: "linux",
-        checkScreenRecordingAccess: () => "granted",
-      },
+    const { capture } = captureIpc({
+      deps: { platform: "linux", checkScreenRecordingAccess: () => "granted" },
     });
-
-    const handler = handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!;
-    const res = (await handler({ sender: {}, senderFrame: {} }, { mode: "interactive" })) as MacSnapShotIpcResult;
+    const res = await capture();
     assert.equal(res.ok, false);
-    if (!res.ok) {
-      assert.equal(res.code, "UNSUPPORTED_PLATFORM");
-    }
+    assert.equal(res.code, "UNSUPPORTED_PLATFORM");
   });
 
   it("exposes captureMacSnapShot only on trusted preload pages using the exact IPC channel", async () => {
@@ -378,56 +294,19 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
     assert.equal(parseMacSnapShotOptions({ mode: "window", includeContext: false }).ok, true);
     assert.equal(parseMacSnapShotOptions({ mode: "window", includeContext: "yes" }).ok, false);
 
-    const { ipcMain, handlers } = createFakeIpcMain();
     let seenOptions: MacSnapShotOptions | null = null;
-    installMacSnapShotIpc({
-      ipcMain,
-      isTrustedInvoke: () => true,
-      deps: {
-        platform: "darwin",
-        checkScreenRecordingAccess: () => "granted",
-      },
+    const { capture } = captureIpc({
       capture: async (opts) => {
         seenOptions = opts;
-        return {
-          mimeType: "image/png",
-          mode: opts.mode,
-          byteLength: VALID_PNG.byteLength,
-          bytes: VALID_PNG,
-        };
+        return png(opts);
       },
     });
-
-    const handler = handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!;
-    const interactiveWindow = (await handler(
-      { sender: {}, senderFrame: {} },
-      { mode: "window" },
-    )) as MacSnapShotIpcResult;
-    assert.equal(interactiveWindow.ok, true);
+    assert.equal((await capture({ mode: "window" })).ok, true);
     assert.deepEqual(seenOptions, { mode: "window" });
-
-    const silentWindow = (await handler(
-      { sender: {}, senderFrame: {} },
-      { mode: "window", windowId: 77 },
-    )) as MacSnapShotIpcResult;
-    assert.equal(silentWindow.ok, false);
-    if (!silentWindow.ok) {
-      assert.equal(silentWindow.code, "MODE_NOT_ALLOWED");
-    }
   });
 
   it("serves live SNAPSHOT_GET_STATE for darwin and non-darwin platforms and rejects untrusted callers", async () => {
-    const { ipcMain, handlers } = createFakeIpcMain();
-    const darwinController = installMacSnapShotIpc({
-      ipcMain,
-      isTrustedInvoke: (ev) => ev.senderFrame !== null,
-      checkAccessibilityAccess: () => true,
-      deps: {
-        platform: "darwin",
-        checkScreenRecordingAccess: () => "granted",
-      },
-    });
-
+    const { handlers, controller: darwinController } = captureIpc({ checkAccessibilityAccess: () => true });
     const getState = handlers.get(IPC_CHANNELS.SNAPSHOT_GET_STATE)!;
     await assert.rejects(
       () => Promise.resolve(getState({ sender: {}, senderFrame: null })),
@@ -446,14 +325,8 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
     assert.equal(handlers.has(IPC_CHANNELS.SNAPSHOT_GET_STATE), false);
     assert.equal(handlers.has(IPC_CHANNELS.SNAPSHOT_UPDATE_SETTINGS), false);
 
-    const linuxFake = createFakeIpcMain();
-    installMacSnapShotIpc({
-      ipcMain: linuxFake.ipcMain,
-      isTrustedInvoke: () => true,
-      deps: {
-        platform: "linux",
-        checkScreenRecordingAccess: () => "granted",
-      },
+    const linuxFake = captureIpc({
+      deps: { platform: "linux", checkScreenRecordingAccess: () => "granted" },
     });
     const linuxState = (await linuxFake.handlers.get(IPC_CHANNELS.SNAPSHOT_GET_STATE)!({
       sender: {},
@@ -470,7 +343,6 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
     const dir = mkdtempSync(join(tmpdir(), "goat2-snapshot-ipc-"));
     try {
       const settingsFilePath = join(dir, "snapshot-settings.json");
-      const { ipcMain, handlers } = createFakeIpcMain();
       const registered = new Map<string, () => void>();
       const globalShortcut: GlobalShortcutApi = {
         register: (accel, cb) => {
@@ -490,16 +362,10 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
         },
       };
 
-      const controller = installMacSnapShotIpc({
-        ipcMain,
-        isTrustedInvoke: (ev) => ev.senderFrame !== null,
+      const { controller, handlers } = captureIpc({
         globalShortcut,
         settingsFilePath,
         getBroadcastTargets: () => [target],
-        deps: {
-          platform: "darwin",
-          checkScreenRecordingAccess: () => "granted",
-        },
       });
       // Opt-in by default: global shortcut is NOT registered until user enables SnapShots.
       controller.syncShortcut();
@@ -554,52 +420,23 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
     const dir = mkdtempSync(join(tmpdir(), "goat2-snapshot-ipc-err-"));
     try {
       let contextCalls = 0;
-      const { ipcMain, handlers } = createFakeIpcMain();
-      const controller = installMacSnapShotIpc({
-        ipcMain,
-        isTrustedInvoke: () => true,
-        // Point settingsFilePath at an existing directory so writeFileSync fails deterministically.
-        settingsFilePath: dir,
-        initialSettings: {
-          enabled: true,
-          shortcut: DEFAULT_SNAPSHOT_SHORTCUT,
-          includeAccessibility: true,
-          defaultMode: "interactive",
-          playSound: true,
-        },
-        readActiveWindowContext: async () => {
-          contextCalls += 1;
-          return {
-            appName: "GOAT",
-            windowTitle: "Private Thread",
-            capturedAt: "2026-12-02T14:50:00.000Z",
-          };
-        },
-        capture: async (opts) => ({
-          mimeType: "image/png",
-          mode: opts.mode,
-          byteLength: VALID_PNG.byteLength,
-          bytes: VALID_PNG,
-        }),
-        deps: {
-          platform: "darwin",
-          checkScreenRecordingAccess: () => "granted",
-        },
+      const initialSettings = {
+        enabled: true, shortcut: DEFAULT_SNAPSHOT_SHORTCUT, includeAccessibility: true,
+        defaultMode: "interactive" as const, playSound: true,
+      };
+      const readActiveWindowContext = async () => {
+        contextCalls++;
+        return { appName: "GOAT", windowTitle: "Private Thread", capturedAt: "2026-12-02T14:50:00.000Z" };
+      };
+      const { controller, handlers, capture } = captureIpc({
+        settingsFilePath: dir, // An existing directory makes writes fail.
+        initialSettings, readActiveWindowContext, capture: async (opts) => png(opts),
       });
-
-      // 1. Composer IPC capture never calls readActiveWindowContext even when includeContext: true is sent.
-      const captureHandler = handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!;
-      const composerRes = (await captureHandler(
-        { sender: {}, senderFrame: {} },
-        { mode: "interactive", includeContext: true },
-      )) as MacSnapShotIpcResult;
+      const composerRes = await capture({ mode: "interactive", includeContext: true });
       assert.equal(composerRes.ok, true);
-      if (composerRes.ok) {
-        assert.equal(composerRes.context, undefined);
-      }
+      assert.equal(composerRes.context, undefined);
       assert.equal(contextCalls, 0);
 
-      // 2. Settings write failure rejects explicitly and does not mutate in-memory state.
       const updateHandler = handlers.get(IPC_CHANNELS.SNAPSHOT_UPDATE_SETTINGS)!;
       await assert.rejects(
         () => Promise.resolve(updateHandler({ sender: {}, senderFrame: {} }, { includeAccessibility: false })),
@@ -610,35 +447,9 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
       controller.dispose();
 
       // 3. Shortcut capture with includeAccessibility: false skips context read entirely.
-      const { ipcMain: ipcMain2 } = createFakeIpcMain();
-      const controller2 = installMacSnapShotIpc({
-        ipcMain: ipcMain2,
-        isTrustedInvoke: () => true,
-        initialSettings: {
-          enabled: true,
-          shortcut: DEFAULT_SNAPSHOT_SHORTCUT,
-          includeAccessibility: false,
-          defaultMode: "interactive",
-          playSound: true,
-        },
-        readActiveWindowContext: async () => {
-          contextCalls += 1;
-          return {
-            appName: "Mail",
-            windowTitle: "Confidential Subject",
-            capturedAt: "2026-12-02T14:50:00.000Z",
-          };
-        },
-        capture: async (opts) => ({
-          mimeType: "image/png",
-          mode: opts.mode,
-          byteLength: VALID_PNG.byteLength,
-          bytes: VALID_PNG,
-        }),
-        deps: {
-          platform: "darwin",
-          checkScreenRecordingAccess: () => "granted",
-        },
+      const { controller: controller2 } = captureIpc({
+        initialSettings: { ...initialSettings, includeAccessibility: false },
+        readActiveWindowContext, capture: async (opts) => png(opts),
       });
       const shortcutRes = await controller2.triggerShortcutCapture();
       assert.ok(shortcutRes !== null && shortcutRes.ok);
@@ -651,15 +462,12 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
   });
 
   it("reads context before revealing GOAT on shortcut trigger, handles cancel/error, and enforces 250ms cooldown", async () => {
-    const { ipcMain } = createFakeIpcMain();
     const sequence: string[] = [];
     const broadcasts: DesktopSnapShotEvent[] = [];
     let currentMs = 1_000;
     let outcome: "ok" | "cancel" | "denied" = "ok";
 
-    const controller = installMacSnapShotIpc({
-      ipcMain,
-      isTrustedInvoke: () => true,
+    const { controller } = captureIpc({
       now: () => currentMs,
       initialSettings: {
         enabled: true,
@@ -696,16 +504,7 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
         if (outcome === "denied") {
           throw new MacSnapShotError("SCREEN_RECORDING_PERMISSION_DENIED", "denied", "denied");
         }
-        return {
-          mimeType: "image/png",
-          mode: opts.mode,
-          byteLength: VALID_PNG.byteLength,
-          bytes: VALID_PNG,
-        };
-      },
-      deps: {
-        platform: "darwin",
-        checkScreenRecordingAccess: () => "granted",
+        return png(opts);
       },
     });
 

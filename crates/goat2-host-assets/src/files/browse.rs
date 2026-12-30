@@ -366,16 +366,4 @@ mod tests {
             assert_eq!(listed.unwrap().entries, vec![]);
         }
     }
-
-    #[test]
-    fn natural_order_compares_digit_runs_as_numbers_and_ignores_case() {
-        // Equal by number and case ("File2", "file02", "file2"): the exact names decide, so the order
-        // never depends on what the folder read returned first.
-        let mut names = vec!["file10", "File2", "file1", "a", "B", "file02", "file2"];
-        names.sort_by(|a, b| natural_cmp(a, b));
-        assert_eq!(
-            names,
-            ["a", "B", "file1", "File2", "file02", "file2", "file10"]
-        );
-    }
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -46,6 +46,7 @@ import { PREPARED_CLAIM_FILENAME, STALE_STAGING_MS, sweepSwapSiblings } from "./
 import { WINDOWS_DEFAULT_INSTALLER_TIMEOUT_SECONDS, WINDOWS_INSTALL_HELPER_SCRIPT } from "./windowsUpdateInstaller.ts";
 import { collectWindowsUninstallInventory } from "../../../../scripts/release/windows-nsis-script.ts";
 import { makeFakeInPlaceDeps } from "../test-fixtures/fakeInPlaceUpdateDeps.ts";
+import { cleanHostTestEnv } from "../test-fixtures/cleanTestEnv.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -439,17 +440,13 @@ describe("Slice U1 — Pre-staging, swap.lock, TOCTOU & Cross-OS", () => {
   });
 
   it("passes process kill mode to the systemd update unit", async () => {
-    const root = await tempDir("update-systemd-");
-    const stagingDir = join(root, "staging");
-    const targetPath = join(root, "app.AppImage");
-    const stagedPath = join(root, "new.AppImage");
-    await mkdir(stagingDir);
-    await writeFile(join(root, "systemd-run"), "fake", { mode: 0o755 });
-    await writeFile(targetPath, "old");
-    await writeFile(stagedPath, "new");
-    const targetStat = await lstat(targetPath);
-    const stagedStat = await lstat(stagedPath);
-    const manifest = await computeTreeManifestSha256(stagedPath);
+    const root = await tempDir("update-systemd-$HOME-"); const stagingDir = join(root, "staging");
+    const targetPath = join(root, "app.AppImage"); const stagedPath = join(root, "new.AppImage");
+    await mkdir(stagingDir); await writeFile(join(root, "systemd-run"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await writeFile(targetPath, "old", { mode: 0o755 }); await writeFile(stagedPath, "new", { mode: 0o755 });
+    const targetStat = await lstat(targetPath); const stagedStat = await lstat(stagedPath); const manifest = await computeTreeManifestSha256(stagedPath);
+    const useRealSystemd = process.platform === "linux" && spawnSync("systemd-run", ["--user", "--quiet", "--collect", "--wait", "/bin/sh", "-c", 'test -d "$$1"', "_", stagingDir.replaceAll("$", () => "$$")], { env: cleanHostTestEnv(), timeout: 10_000 }).status === 0; let unitEnded: Promise<unknown> = Promise.resolve();
+    const app = useRealSystemd ? spawn("sleep", ["60"], { stdio: "ignore" }) : null; if (app) cleanups.push(() => { app.kill(); });
     const result = await handoffPreparedUpdate({
       version: "2", downloadedFile: stagedPath, method: "linux-appimage", targetPath,
       targetDevIno: targetStat, stagedPath, stagedDevIno: stagedStat, stagingDir,
@@ -457,20 +454,22 @@ describe("Slice U1 — Pre-staging, swap.lock, TOCTOU & Cross-OS", () => {
       expectedSealSha256: manifest, expectedTreeManifestSha256: manifest, preStaged: true,
       preparedAtMs: Date.now(), releaseStagingClaim: () => {},
     }, {
-      platform: "linux", downloadedFile: stagedPath, updatesDir: root, processId: process.pid,
-      isPackaged: true, execPath: targetPath, env: { XDG_RUNTIME_DIR: root, PATH: root },
+      platform: "linux", downloadedFile: stagedPath, updatesDir: root, processId: app?.pid ?? 99999999,
+      isPackaged: true, execPath: targetPath, waitSeconds: 7, stayClosed: true, env: { XDG_RUNTIME_DIR: root, PATH: root },
     }, {
       execFile: async () => ({ stdout: "", stderr: "" }), pathExists: async () => true,
       spawnDetached: async (file, args) => {
         assert.equal(file, "systemd-run");
         assert.ok(args.includes("--property=KillMode=process"));
-        const gen = args[args.indexOf("goat2-update-helper") + 16];
-        await writeFile(join(stagingDir, "helper.ready"), `${gen}:77777`);
-        return 99999;
+        if (useRealSystemd) { const client = spawn(file, ["--wait", ...args], { env: cleanHostTestEnv(), stdio: "ignore" }); unitEnded = new Promise((resolve, reject) => client.once("exit", resolve).once("error", reject)); return client.pid as number; }
+        const expanded = args.slice(args.indexOf("/bin/sh") + 1).map((arg) => arg.replace(/\$\$|\$\{[^}]*\}/gu, (found) => found === "$$" ? "$" : ""));
+        assert.deepEqual([expanded[1], expanded[4], expanded[12]], [SWAP_HELPER_SCRIPT, targetPath, "7"]);
+        const gen = args[args.indexOf("goat2-update-helper") + 16]; await writeFile(join(stagingDir, "helper.ready"), `${gen}:77777`); return 99999;
       },
     });
     assert.equal(result.kind, "helper-spawned");
-    if (result.kind === "helper-spawned") assert.equal(result.helperPid, 77777);
+    if (result.kind === "helper-spawned") assert.ok(useRealSystemd ? (result.helperPid ?? 0) > 1 : result.helperPid === 77777);
+    if (useRealSystemd) { app?.kill(); await unitEnded; assert.equal(await readFile(targetPath, "utf8"), "new"); }
   });
 
   it("P1#3: handoffPreparedUpdate resolves real helper PID from helper.ready (not transient systemd-run PID) and fails closed if missing", async () => {

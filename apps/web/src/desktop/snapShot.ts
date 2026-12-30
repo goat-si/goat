@@ -1,5 +1,3 @@
-// Renderer external store and helpers for Desktop SnapShot Restoration (S4-08).
-// Uses useSyncExternalStore with zero useEffect/useMemo/useCallback hooks.
 import { useSyncExternalStore } from "react";
 import type {
   DesktopScreenRecordingAccessStatus,
@@ -15,6 +13,7 @@ import type {
   Goat2DesktopBridge,
 } from "../env.d.ts";
 import { getWebLocale, webT, type WebLocale } from "../i18n/index.ts";
+import { formatBytes } from "../lib/formatBytes.ts";
 import { normalizePlatform } from "../lib/platform.ts";
 import { formatPlatformShortcutLabel } from "../shortcuts/platformShortcuts.ts";
 
@@ -69,12 +68,10 @@ export const BROWSER_SNAPSHOT_UNSUPPORTED_REASON =
 export const NON_MAC_SNAPSHOT_UNSUPPORTED_REASON =
   "Screen SnapShots are currently supported on macOS. You can still paste or attach screenshots directly.";
 
-/** Why SnapShots are off outside the desktop app, in the active web language. */
 export function browserSnapShotUnsupportedReason(locale: WebLocale = getWebLocale()): string {
   return webT("settings.snapshots.reason.browser", undefined, locale);
 }
 
-/** Why SnapShots are off on a desktop app that is not on macOS, in the active web language. */
 export function nonMacSnapShotUnsupportedReason(locale: WebLocale = getWebLocale()): string {
   return webT("settings.snapshots.unsupported", undefined, locale);
 }
@@ -157,14 +154,6 @@ function patchCachedState(
   return uiState.state ? { state: { ...uiState.state, ...patch } } : {};
 }
 
-function formatByteSize(bytes: number, locale: WebLocale = getWebLocale()): string {
-  const number = (value: number, digits: number): string =>
-    new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false }).format(value);
-  if (bytes < 1024) return webT("settings.snapshots.size.bytes", { value: number(bytes, 0) }, locale);
-  if (bytes < 1024 * 1024) return webT("settings.snapshots.size.kilobytes", { value: number(bytes / 1024, 1) }, locale);
-  return webT("settings.snapshots.size.megabytes", { value: number(bytes / (1024 * 1024), 2) }, locale);
-}
-
 function sanitizeFilenameSegment(raw: string | undefined, fallback: string): string {
   const cleaned = (raw ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
   return cleaned.length > 0 ? cleaned : fallback;
@@ -193,9 +182,22 @@ function buildLastCapture(result: SnapShotCaptureSuccess): SnapShotLastCapture {
   };
 }
 
+const SNAPSHOT_SIZE_KEYS = {
+  B: "settings.snapshots.size.bytes",
+  KB: "settings.snapshots.size.kilobytes",
+  MB: "settings.snapshots.size.megabytes",
+} as const;
+
 function formatCapturedFeedback(capture: SnapShotLastCapture): string {
   const app = capture.context?.appName?.trim();
-  const size = formatByteSize(capture.byteLength);
+  const locale = getWebLocale();
+  const size = formatBytes(capture.byteLength, {
+    locale,
+    maxUnit: "MB",
+    scaledDigits: (_scaled, unit) => (unit === "KB" ? 1 : 2),
+    formatUnit: (unit, value) =>
+      webT(SNAPSHOT_SIZE_KEYS[unit as keyof typeof SNAPSHOT_SIZE_KEYS], { value }, locale),
+  });
   return app
     ? webT("settings.snapshots.feedback.capturedFrom", { filename: capture.filename, size, app })
     : webT("settings.snapshots.feedback.captured", { filename: capture.filename, size });

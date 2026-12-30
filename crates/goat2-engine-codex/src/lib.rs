@@ -36,14 +36,12 @@ pub mod subagents;
 pub mod text_generation;
 pub mod transcript;
 pub mod transport;
-pub mod usage;
 pub mod windows_program;
-mod workspace_trust;
 #[cfg(test)]
 mod workspace_trust_tests;
 
 pub use engine::{CodexEngineFactory, CodexEngineOptions, CodexSession};
-pub use workspace_trust::WorkspaceTrust;
+pub use goat2_engine_api::WorkspaceTrust;
 
 /// The codex version whose schema is pinned in `schema/`.
 pub const CODEX_SCHEMA_VERSION: &str = "0.180.0";

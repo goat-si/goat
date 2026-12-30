@@ -5,8 +5,7 @@ use std::path::{Component, Path};
 
 use crate::error::SandboxError;
 
-/// A host name, an IP address, or "*." and a name of at least two labels, which stands for every name
-/// below that one.
+/// Host, IP or wildcard beneath a suffix of at least two labels.
 pub(crate) fn validate_allowlist_host(host: &str) -> Result<(), SandboxError> {
     if let Some(parent) = host.strip_prefix("*.") {
         if !parent.contains('.') || parent.parse::<IpAddr>().is_ok() {
@@ -64,8 +63,7 @@ fn validate_plain_host(host: &str) -> Result<(), SandboxError> {
     Ok(())
 }
 
-/// Checks whether a string represents a Windows drive-qualified absolute path
-/// such as `C:\work` or `C:/work`.
+/// Match absolute Windows drive paths with either separator.
 pub(crate) fn is_windows_drive_absolute(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     bytes.len() >= 3
@@ -129,8 +127,7 @@ pub(super) fn validate_policy_path(
         });
     }
 
-    // Cross-OS check rejecting dangerous Windows device names, NTFS ADS (`:`), Win32 device
-    // namespaces (`\\.\`), and UNC `IPC$` targets regardless of the host OS.
+    // Check Windows device names, streams, namespaces and shares on every host.
     crate::windows_paths::validate_windows_file_link_target(field, raw)?;
 
     let is_unix = is_unix_absolute(raw);
@@ -153,9 +150,7 @@ pub(super) fn validate_policy_path(
         });
     }
 
-    // Reject parent-directory traversal both via `std::path::Component` and
-    // cross-platform separator splitting so Windows paths are checked on Unix
-    // and Unix paths are checked on Windows.
+    // Check both separator styles for `..` even when the host recognizes only one.
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(SandboxError::InvalidPath {
             field,
@@ -210,10 +205,8 @@ fn contains_invisible_or_bidi_control(path: &str) -> bool {
     })
 }
 
-/// Validate a non-UTF-8 Unix raw-byte path (`OsStrExt::as_bytes`) without lossy UTF-8 conversion.
-///
-/// Platforms that require UTF-8 (macOS SBPL, Windows Win32/ACL, Linux Landlock) continue to
-/// enforce UTF-8 in their own planners; Linux Bubblewrap consumes raw `OsString` paths directly.
+/// Validate raw Unix bytes for Bubblewrap. Seatbelt, Windows ACL and Landlock planners apply their
+/// own UTF-8 requirements.
 #[cfg(unix)]
 fn validate_raw_unix_policy_path(
     field: &'static str,

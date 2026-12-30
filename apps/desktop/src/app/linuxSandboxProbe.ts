@@ -1,15 +1,9 @@
-// What the shipped Linux launcher (scripts/release/package-platform-release.ts buildLinuxDesktopWrapper) and the app agree
-// on: the name the launcher saves NODE_EXTRA_CA_CERTS under, and what a start without Chromium's sandbox means. Node
-// built-ins only: the release scripts import this file.
+// Use only Node built-ins here. The Linux release scripts import this module too.
 
 export const PRESERVED_EXTRA_CA_CERTS_ENV = "GOAT2_PRESERVED_NODE_EXTRA_CA_CERTS";
 
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;
 
-/**
- * chrome-sandbox beside the app: usable (root-owned, mode 4755), a plain file without that setup, on a nosuid mount where
- * setting it up cannot help, or no file GOAT would ask root to change.
- */
 export type ChromeSandboxHelper = "ready" | "not_set_up" | "blocked" | "missing";
 
 export interface ChromiumSandboxFacts {
@@ -27,7 +21,6 @@ export interface ChromiumSandboxStatus {
   readonly helper: ChromeSandboxHelper;
   /** An earlier version had the helper set up; an update puts a copy from the archive in its place. */
   readonly lostInUpdate: boolean;
-  /** The one command that sets the helper up; null when it would not help. */
   readonly fixCommand: string | null;
 }
 
@@ -78,10 +71,7 @@ export function isNosuidMount(mountinfo: string, path: string): boolean {
   return nosuid;
 }
 
-/**
- * Recovers the `NODE_EXTRA_CA_CERTS` path the Linux launcher saved before Electron's
- * `EnableNodeOptionsEnvironmentVariable=false` fuse removed the variable.
- */
+// The launcher saves NODE_EXTRA_CA_CERTS before Electron clears it with EnableNodeOptionsEnvironmentVariable=false.
 export function resolvePreservedLinuxExtraCaCerts(
   env: Readonly<Record<string, string | undefined>>,
 ): string | undefined {

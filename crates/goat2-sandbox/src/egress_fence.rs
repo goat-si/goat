@@ -42,8 +42,7 @@ pub fn managed_egress_proxy_url(proxy_port: u16) -> String {
     format!("http://127.0.0.1:{proxy_port}")
 }
 
-/// Validate `EnvPolicy` overrides against `network` so callers cannot bypass managed egress via
-/// lowercase/mixed-case `http_proxy`/`https_proxy`/`all_proxy` or wildcard/conflicting `no_proxy`.
+/// Reject proxy overrides and bypass exemptions in any casing that conflict with managed egress.
 pub fn validate_managed_egress_env(
     network: &NetworkPolicy,
     env: &EnvPolicy,

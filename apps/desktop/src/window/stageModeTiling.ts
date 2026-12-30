@@ -1,5 +1,3 @@
-// Electron OS tiling Stage Mode controller (PRD Part 6).
-// Pure bounds math + pre-stage window snapshot/restore; zero focus-stealing APIs (os-side-effect-apis: 0).
 import { MIN_MAIN_WINDOW_SIZE, type DesktopWindowBounds } from "../settings/DesktopAppSettings.ts";
 import { fitsWithinDisplays, type DisplayBounds } from "./DesktopWindowBounds.ts";
 import { autoStagedWindows } from "./autoStagedWindows.ts";
@@ -49,7 +47,6 @@ export function parseStageModeTilingRequest(raw: unknown): StageModeTilingReques
   return { preset: preset as StageModeTilingPreset };
 }
 
-/** Computes OS tiling bounds inside `workArea`, clamped to `MIN_MAIN_WINDOW_SIZE` and display limits. */
 export function computeStageModeBounds(
   workArea: DisplayBounds,
   preset: Exclude<StageModeTilingPreset, "restore">,

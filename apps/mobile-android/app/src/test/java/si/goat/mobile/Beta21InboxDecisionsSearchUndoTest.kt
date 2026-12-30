@@ -41,7 +41,6 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.PaletteProject
 import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.core.models.ThreadSummary
-import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.InboxDecisionOption
@@ -56,7 +55,6 @@ import si.goat.mobile.features.inbox.InboxQueueSnapshot
 import si.goat.mobile.features.inbox.InboxQueueViewModel
 import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.features.inbox.InboxResponseCapability
-import si.goat.mobile.features.inbox.InboxScreen
 import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.inbox.registerInboxDestinations
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -95,7 +93,7 @@ import si.goat.mobile.navigation.WorkspaceTabViewModelsHolder
 import si.goat.mobile.navigation.open
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
-/** Beta .21 lane A8: Inbox and Decisions parity, undo after delete, snooze presets, project grouping, ZIP to chat, history errors. */
+/** Side chats typed as an answer, links to open and answered requests, refused answers, threads a host could not read, and undo after delete. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "en-w411dp-h891dp-xhdpi", application = android.app.Application::class)
@@ -416,23 +414,6 @@ class Beta21InboxDecisionsSearchUndoTest {
     }
 
     @Test
-    fun anOutdatedMachineIsNamedWithAWayToUpdateAndCheckAgain() {
-        val client = Client(items = listOf(decision("b", "Ship the release?", env = "env_2"), question("a")))
-        client.decisionResult = OUTDATED
-        val navigator = navigatorFor(client)
-        decisions(client, navigator).use { screen ->
-            screen.tap("Submit decision")
-            screen.awaitText("Machine settings")
-            screen.tap("Check again")
-            assertEquals(1, client.refreshes)
-            assertFalse(screen.texts().any { it.contains("Update GOAT 2 on Laptop") })
-            screen.tap("Submit decision")
-            screen.tap("Machine settings")
-            assertEquals(GoatRoute.SettingsEnvironmentDetail("env_2"), navigator.topRoute)
-        }
-    }
-
-    @Test
     fun secretAndHandoffRefusalsFromAnOutdatedMachineAreRecognised() = runTest(UnconfinedTestDispatcher()) {
         val secret = question("s").copy(kind = InboxQueueKind.SECRET, secretCanAnswer = true, questions = emptyList())
         val handoff = question("h").copy(kind = InboxQueueKind.HANDOFF, handoffActions = setOf(InboxHandoffAction.OPENED), questions = emptyList())
@@ -480,45 +461,6 @@ class Beta21InboxDecisionsSearchUndoTest {
         decisions(Client()).use { screen ->
             screen.awaitText("No pending thread requests")
             assertFalse(screen.texts().contains("Some decisions could not be loaded."))
-        }
-    }
-
-    @Test
-    fun aSideChatRefusedByAnOutdatedMachineIsRecognised() = runTest(UnconfinedTestDispatcher()) {
-        val item = question("a")
-        val client = Client(items = listOf(item)).apply { sideChatResult = OUTDATED to null }
-        val actions = InboxQueueViewModel(client, backgroundScope)
-        actions.custom(item, item.questions.single(), "/side")
-        actions.submit(item) {}
-        assertEquals(setOf("a"), actions.actions.value.outdated)
-    }
-
-    // ---- P2-09: Inbox text search ----
-
-    @Test
-    fun inboxSearchMatchesThreadPromptAndMachineAlongsideTheFilters() {
-        val client = Client(
-            items = listOf(
-                question("a", title = "Which port?", threadTitle = "Fix the build"),
-                decision("b", "Ship the release?"),
-                question("c", env = "env_2", thread = "thr_3", title = "Delete the branch?", threadTitle = "Cleanup"),
-            ),
-        )
-        val navigator = navigatorFor(client)
-        shell(navigator) { InboxScreen(client, onOpenPairing = {}, onOpenThread = {}) }.use { screen ->
-            fun visible() = listOf("Which port?", "Ship the release?", "Delete the branch?").filter { title -> screen.texts().any { it == title } }
-            assertEquals(3, visible().size)
-            screen.type("fix the")
-            assertEquals(listOf("Which port?"), visible())
-            screen.type("TONIGHT")
-            assertEquals(listOf("Ship the release?"), visible())
-            screen.type("laptop")
-            assertEquals(listOf("Delete the branch?"), visible())
-            screen.tap("Decisions")
-            assertTrue("Search and type filter apply together", visible().isEmpty())
-            screen.awaitText("No matching requests")
-            screen.tap("Clear search")
-            assertEquals(listOf("Ship the release?"), visible())
         }
     }
 

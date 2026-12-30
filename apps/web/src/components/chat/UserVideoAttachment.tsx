@@ -1,10 +1,5 @@
-// Seam (lane F / Wave 6-W5 / goat2_chat_media_parity S2): replaces v1
-// apps/web/src/components/chat/UserVideoAttachment.tsx @98ff572b9c2.
-// Renders inline user/assistant video attachments using lifted MediaVideoPlayer (lazy
-// IntersectionObserver preload, first-frame poster seek, auto-pause when hidden, format-vs-network
-// failure probe, retry, MediaActions right-click) with strict URL scheme sanitization and lightbox
-// expansion via TimelineRowCtx.onImageExpand.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// Sanitize both minted and preview URLs before playback. MediaVideoPlayer handles lazy
+// preloading, pausing hidden videos and distinguishing format errors from network failures.
 import { useContext, useState } from "react";
 import type { AssetResource } from "@goat2/contracts";
 import { videoMimeType } from "@goat2/client/video-mime";

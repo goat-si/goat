@@ -1,7 +1,4 @@
-// Canonical reactive appearance palette & host sync store for GOAT 2.
-// Syncs themeMode, activePaletteId, customThemes, host environmentTheme, and machineColor with
-// HostClient appearance RPCs (or an installed AppearanceHostPort), with localStorage as an
-// instant offline/disconnected/unmounted cache fallback.
+// localStorage supplies the first paint and keeps appearance settings available offline.
 import { useSyncExternalStore } from "react";
 import type {
   AppearanceLayoutSlots,
@@ -141,7 +138,6 @@ export function shownCustomTheme(): ImportedThemePalette | null {
 }
 
 let backgroundLoaded = false;
-/** Paints the palette on screen: the studio's preview, else the selected one. */
 export function applyShownPalette(appearance: ThemeAppearance): void {
   ensureInitialized();
   const { preview, activePaletteId, customThemes, environmentTheme } = state;
@@ -211,7 +207,6 @@ export function useAppearancePaletteState(): AppearancePaletteSnapshot {
   );
 }
 
-/** Reloads palette and custom themes from localStorage (e.g. on cross-tab storage events). */
 export function reloadAppearancePaletteFromStorage(): void {
   ensureInitialized();
   const nextActive = readStoredActivePaletteId();
@@ -248,13 +243,11 @@ function saveToHost(port: AppearanceHostPort, patch: AppearanceSettingsPatch): P
     return saved;
   }, () => false);
 }
-/** Syncs a user-initiated themeMode change to the connected host (no-op when offline/unsupported). */
 export function syncThemeModeToHost(mode: ThemeModeLike): void {
   localMutationSeq += 1;
   persistPatchToHost({ themeMode: mode });
 }
 
-/** Selects a color theme palette (or "default"), applies to DOM, caches in localStorage, and persists to host. */
 export function setActiveThemePalette(paletteId: string): boolean {
   ensureInitialized();
   localMutationSeq += 1;
@@ -270,7 +263,6 @@ export function setActiveThemePalette(paletteId: string): boolean {
   return persisted;
 }
 
-/** Adds or replaces an imported custom theme, activates it, caches in localStorage, and persists to host. */
 export function addImportedCustomTheme(theme: ImportedThemePalette): boolean {
   ensureInitialized();
   localMutationSeq += 1;
@@ -324,14 +316,9 @@ export function addImportedCustomThemes(themes: ReadonlyArray<ImportedThemePalet
   return replaceImportedCustomThemes(() => false, themes, select);
 }
 
-/**
- * Adds one imported theme with CSS to the list, without selecting it, and keeps it only if the host accepts the save:
- * the host checks theme CSS with its own sanitizer, which also refuses low-contrast rules, as GOAT 1 asked the host
- * before saving a theme with CSS (validateThemeCssForSave.ts @916b5ccc1b2). The theme joins the list at once, so any
- * other change made while the host answers saves a list that includes it; a refusal then takes out only this theme
- * (putting back a theme it replaced) from the list as it is by then, and saves that. Offline when this window is not
- * synced with a host.
- */
+// The host checks CSS, including contrast (v1 validateThemeCssForSave.ts @916b5ccc1b2).
+// Add the theme immediately so concurrent saves include it. On refusal, undo only this
+// edit in the current list, restoring any replaced theme, and save again.
 export async function addImportedCustomThemeThroughHost(
   theme: ImportedThemePalette,
 ): Promise<"saved" | "refused" | "offline"> {
@@ -496,11 +483,7 @@ function sameHostAppearance(a: ClientAppearanceSettings, b: ClientAppearanceSett
   );
 }
 
-/**
- * Applies a host-provided ClientAppearanceSettings snapshot (initial read, re-read or live push) into reactive state,
- * localStorage cache, and DOM. Parts equal to the current state keep their objects, and a fully equal snapshot
- * notifies nobody, so repeated host values cause no re-render.
- */
+/** Reuse unchanged objects and skip notifications for identical host snapshots to avoid re-renders. */
 export function applyHostAppearanceSnapshot(remote: ClientAppearanceSettings): void {
   ensureInitialized();
   const next = hostAppearanceToState(remote);
@@ -557,11 +540,7 @@ export function applyHostAppearanceSnapshot(remote: ClientAppearanceSettings): v
   });
 }
 
-/**
- * Sends the person's answer to an agent theme review, or a history restore or reset, to the host
- * (`update_appearance` `themeAction`). False when no host that takes it is connected or the host refused it; the
- * host's answer and push update the state either way.
- */
+/** Review, restore and reset actions return false if the host is unavailable or refuses the change. */
 export function sendAppearanceThemeAction(action: AppearanceThemeAction): Promise<boolean> {
   ensureInitialized();
   const port = activePort;
@@ -579,7 +558,6 @@ export function savePersonLayout(layout: Readonly<Record<string, unknown>>): Pro
   return port.save({ layout: layout as AppearanceLayoutSlots }).catch(() => false);
 }
 
-/** Returns true if paletteId matches Default, a built-in theme, an imported custom theme, or the host environment theme. */
 export function isKnownThemePaletteId(paletteId: string): boolean {
   ensureInitialized();
   const id = paletteId.trim();
@@ -590,7 +568,6 @@ export function isKnownThemePaletteId(paletteId: string): boolean {
   return false;
 }
 
-/** Returns the supported appearance modes for a known palette id (e.g. ["dark"] for Iris, ["light", "dark"] for Grove). */
 export function getPaletteSupportedModes(paletteId: string): ReadonlyArray<ThemeAppearance> | null {
   ensureInitialized();
   const collectModes = (
@@ -613,7 +590,6 @@ export function getPaletteSupportedModes(paletteId: string): ReadonlyArray<Theme
   return collectModes(match.appearance, match.variants);
 }
 
-/** Converts an ImportedThemePalette to a lifted v1 ThemeDefinition for CommandPaletteThemeItems. */
 export function toThemeDefinition(palette: ImportedThemePalette): ThemeDefinition {
   const baseDefaults =
     palette.appearance === "dark" ? GOAT_DARK_THEME_COLORS : GOAT_LIGHT_THEME_COLORS;
@@ -682,22 +658,10 @@ export function connectAppearanceHost(client: HostClient): () => void {
   let capabilityKnown = !hasHostStatusWatch;
   let capabilitySupported = !hasHostStatusWatch;
 
-  // Live pushes (appearance_updated, sent to every window after any change, this window's own writes included).
-  // Ordering rule, relying on the host connection delivering frames in order:
-  // 1. A push that lands while this window's update_appearance is pending may predate that write, so it is held,
-  //    never applied. When the last pending write settles, the held push is applied if it equals the host's answer
-  //    to that write (the echo of this window's own change); otherwise the window reads the host again and the
-  //    host's latest value wins. The UI never flips back to a value older than a local change.
-  // 2. Otherwise a push that lands while a read is in flight is not applied: the host answers a read inline while a
-  //    separate task sends pushes, so such a push may be newer or older than the read's answer. The window keeps the
-  //    last one, and when the answer differs from it, reads the host once more after the answer; that read is sent
-  //    after the push arrived, so its answer is at least as new. An equal push (the client's replay of an earlier
-  //    connection's last value, or the same change) costs nothing.
-  // 3. Any other push goes through applyHostAppearanceSnapshot, which ignores values equal to the current state.
-  // Reads follow rule 1 too: an answer that lands while this window's update_appearance is pending may predate that
-  // write (a re-sync after the host advertised appearance sync again, say), so it is not applied; the window reads the
-  // host again once its writes settle. Otherwise a theme whose CSS the host is still checking would leave the list.
-  // Pushed and read values are never written back with update_appearance.
+  // Pushes and replies come from separate tasks. Never echo them back.
+  // During writes, defer reads and hold the latest push so stale data cannot undo a local edit.
+  // If a push disagrees with a read or the last write reply, read again
+  // after both arrive to get a snapshot at least as recent as the push.
   let stopPushes: (() => void) | null = null;
   let pendingSaves = 0;
   let heldPush: ClientAppearanceSettings | null = null;
@@ -716,7 +680,6 @@ export function connectAppearanceHost(client: HostClient): () => void {
     stop?.();
   };
 
-  /** Rule 2: after a read's answer, read again when a push that landed during the read differs from it. */
   const recheckPushDuringRead = (answered: ClientAppearanceSettings) => {
     const pushed = pushDuringRead;
     pushDuringRead = null;
@@ -933,7 +896,8 @@ export function connectAppearanceHost(client: HostClient): () => void {
       })
     : () => {};
 
-  const stopConn = client.subscribe(() => {
+  const subscribeConn = client.subscribeConnection ?? client.subscribe;
+  const stopConn = subscribeConn(() => {
     if (disposed || activePort !== port) return;
     const nextConnection = client.getSnapshot().connection;
     if (nextConnection === lastConnection) return;

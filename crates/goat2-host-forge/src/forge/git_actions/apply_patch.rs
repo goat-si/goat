@@ -1,10 +1,6 @@
-//! Apply one patch to the index or the working tree (`git_apply_patch`: the Changes panel's hunk
-//! Stage / Unstage / Revert / Reapply). `git apply --check` runs first, so a patch that no longer
-//! applies changes nothing. Paths are checked before git runs: a binary patch, an absolute path, a
-//! `..` segment, a path into any `.git` folder (nested, any case, with the trailing dots or spaces
-//! Windows drops, or its `GIT~1` short name), a `:` (an NTFS stream) and a symlink or submodule
-//! entry (mode `120000` / `160000`) are refused, and git runs at the repository top level so
-//! repository-relative paths mean what the diff meant.
+//! Check patches with `git apply --check` at the repository root before mutating. Reject binary
+//! patches, absolute paths, traversal, NTFS streams, symlinks (120000), submodules (160000) and
+//! any `.git` component including case variants, Windows trailing dots or spaces and short names.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -16,7 +12,7 @@ use super::{
     non_interactive_env, partial_commit,
 };
 
-/// Granularity tier for diff stage / unstage / revert operations (Part 6-02 §2.2).
+/// Selection scope for staging, unstaging or reverting changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DiffTier {
     File,
@@ -79,8 +75,7 @@ fn names_git_dir(segment: &str) -> bool {
         && bytes[4..].iter().all(u8::is_ascii_digit)
 }
 
-/// An extended header line that gives a file mode: `new file mode`, `deleted file mode`,
-/// `old mode`, `new mode`, or the mode an unchanged-mode `index` line carries.
+/// Read modes from extended headers, including unchanged modes on `index` lines.
 fn header_mode(line: &str) -> Option<&str> {
     if let Some(rest) = [
         "new file mode ",
@@ -222,11 +217,8 @@ fn refusal_message(stderr: &str, root: &Path) -> String {
     }
 }
 
-/// Checks, then applies, `patch` in the repository holding `cwd`.
-///
-/// Index-mutating actions (`Stage`, `Unstage`) execute inside an [`AtomicIndexSession`] over a
-/// private `GIT_INDEX_FILE` copy so any apply failure or locked-file error leaves `.git/index`
-/// and previously staged hunks 100% preserved.
+/// Check before applying. Stage and unstage use [`AtomicIndexSession`] so failures preserve the
+/// real index and staged hunks.
 pub async fn apply_patch(
     git: &Git,
     cwd: &Path,
@@ -372,9 +364,8 @@ fn parse_hunk_header(line: &str) -> Result<(u32, u32, u32, u32, Option<String>),
     Ok((old_start, old_count, new_start, new_count, header))
 }
 
-/// Parses a single-file unified diff into file headers and individual [`ParsedDiffHunk`]s so
-/// callers can slice exact Hunk-tier or Section-tier patches while preserving `\ No newline at
-/// end of file` markers and path-safety invariants.
+/// Split a single-file diff into headers and hunks, preserving path checks and missing-newline
+/// markers.
 pub fn parse_file_diff(patch: &str) -> Result<ParsedFileDiff, ApplyPatchError> {
     let files = patch_paths(patch)?;
     if files.len() != 1 {
@@ -482,13 +473,9 @@ pub fn parse_file_diff(patch: &str) -> Result<ParsedFileDiff, ApplyPatchError> {
     })
 }
 
-/// Builds a standalone unified diff for a selected Section (one or more hunk indices) of `diff`
-/// for `action`, recomputing hunk start line numbers from the cumulative deltas of only the
-/// selected hunks so forward (`Stage`/`Reapply`) and reverse (`Unstage`/`Revert`) applications
-/// never drift onto repeated blocks or fail on `-U0` patches.
-///
-/// Refuses partial slicing on `/dev/null` file create/delete or rename/copy patches, and omits
-/// mode-change headers on partial slices so a text-only hunk action never flips executable bits.
+/// Recompute offsets from selected hunks alone to avoid drift on repeated blocks or `-U0` patches
+/// in either direction. Partial slices omit mode changes and reject file creation, deletion,
+/// rename and copy.
 pub fn build_section_patch(
     diff: &ParsedFileDiff,
     hunk_indices: &[usize],
@@ -587,7 +574,7 @@ pub fn build_hunk_patch(
     build_section_patch(diff, &[hunk_index], action)
 }
 
-/// Tier 3 (Hunk): stage, unstage, revert, or reapply one hunk of a single-file unified diff.
+/// Apply one hunk from a single-file diff.
 pub async fn apply_hunk_action(
     git: &Git,
     cwd: &Path,
@@ -600,8 +587,7 @@ pub async fn apply_hunk_action(
     apply_patch(git, cwd, &hunk_patch, action).await
 }
 
-/// Tier 2 (Section): stage, unstage, revert, or reapply a selected section of hunks from a
-/// single-file unified diff.
+/// Apply selected hunks from a single-file diff.
 pub async fn apply_section_action(
     git: &Git,
     cwd: &Path,
@@ -614,14 +600,10 @@ pub async fn apply_section_action(
     apply_patch(git, cwd, &section_patch, action).await
 }
 
-/// Tier 1 (File): atomically stage, unstage, or revert an entire repository-relative file path.
-///
-/// - `Stage`: runs `git add -A --literal-pathspecs -- <path>` inside [`AtomicIndexSession`],
-///   preserving all existing staged hunks on locked-file failures.
-/// - `Unstage`: runs `git reset --quiet HEAD -- <path>` (or `git rm --cached --ignore-unmatch`
-///   on unborn HEAD) inside [`AtomicIndexSession`], preserving other files' staged hunks.
-/// - `Revert`: restores a tracked file from the index (`git checkout -- <path>`) without ever
-///   deleting untracked files, classifying working-tree lock failures cleanly.
+/// Apply a whole-file action to a repository-relative path. Stage with literal `add -A` and
+/// unstage with `reset` (cached removal on unborn HEAD). Both use [`AtomicIndexSession`] to
+/// preserve other staged hunks on failure. Revert restores tracked files from the index, reports
+/// locks and leaves untracked files intact.
 pub async fn apply_file_action(
     git: &Git,
     cwd: &Path,

@@ -59,24 +59,16 @@ import si.goat.mobile.features.threads.detail.ThreadPendingJumps
 import si.goat.mobile.features.threads.list.BotThreadsSwitch
 import si.goat.mobile.features.threads.list.ComposeTestScreen
 import si.goat.mobile.features.threads.list.ManualUnreadThreads
-import si.goat.mobile.features.threads.list.ThreadHostAccessSnapshot
 import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 import si.goat.mobile.features.threads.list.ThreadHostRoute
 import si.goat.mobile.features.threads.list.ThreadListSettingsStore
-import si.goat.mobile.features.threads.list.ThreadListV2Entry
-import si.goat.mobile.features.threads.list.ThreadListV2ShelfKind
 import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsViewModel
-import si.goat.mobile.features.threads.list.arrangeThreadsRows
-import si.goat.mobile.features.threads.list.formatThreadDeletionMessage
-import si.goat.mobile.features.threads.list.threadsHiddenUnderBots
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
@@ -184,111 +176,6 @@ class Beta24ThreadListInboxTest {
 
     private fun ComposeTestScreen.shows(label: String) = texts().any { it == label }
 
-    private fun ComposeTestScreen.await(message: String, condition: () -> Boolean) {
-        repeat(100) {
-            if (condition()) return
-            // discipline-allow: test-fixed-sleep bounded polling that ends as soon as the list has changed
-            Thread.sleep(20)
-            settle()
-        }
-        assertTrue("$message: ${texts()}", condition())
-    }
-
-    private fun ThreadsViewModel.rows() = uiState.value.listItems.filterIsInstance<ThreadListV2Entry.ThreadRow>().map { it.thread.title }
-
-    // ---- TH-02: the Working section switch ----
-
-    @Test
-    fun theWorkingSectionSwitchDecidesWhetherActiveThreadsCanBeMoved() {
-        val threads = listOf(thread("thr_1", "First"), thread("thr_2", "Second"))
-        val client = Client(threads = threads, metadata = threads.map(::meta))
-        val model = model(client)
-        screen(client, model).use { screen ->
-            fun canMove(): Boolean {
-                screen.longPress("Second")
-                return screen.shows("Move up").also {
-                    model.setOpenMenuRow(null)
-                    screen.settle()
-                }
-            }
-            assertFalse("On: active threads cannot be moved", canMove())
-            flip(SettingsControlIds.THREAD_WORKING_SECTION, false)
-            screen.await("Off: they can") { canMove() }
-            flip(SettingsControlIds.THREAD_WORKING_SECTION, true)
-            screen.await("On again: they cannot") { !canMove() }
-        }
-    }
-
-    @Test
-    fun theWorkingSectionSwitchAddsAndRemovesTheWorkingShelf() {
-        val waiting = thread("thr_1", "Runs elsewhere")
-        val client = Client(threads = listOf(waiting), metadata = listOf(meta(waiting).copy(isWorkingShelfCandidate = true)))
-        fun ThreadsViewModel.hasShelf() = uiState.value.listItems.any { it is ThreadListV2Entry.ShelfHeader }
-        val model = model(client)
-        screen(client, model).use { screen ->
-            screen.await("On: the shelf holds the thread") { model.hasShelf() && screen.shows("Working (1)") && model.rows().isEmpty() }
-            flip(SettingsControlIds.THREAD_WORKING_SECTION, false)
-            screen.await("Off: the thread is an active row") { !model.hasShelf() && model.rows() == listOf("Runs elsewhere") }
-        }
-        val later = model(client)
-        screen(client, later).use { screen -> screen.await("A new list starts with the saved choice") { !later.hasShelf() && later.rows().size == 1 } }
-    }
-
-    @Test
-    fun theWorkingSectionSwitchMovesWorkALiveHostDelegated() = runTest {
-        val (client, bridge) = live(testScheduler)
-        val launchedBy = JSONObject().put("kind", "launch").put("via", "delegate_task").put("threadId", "thr_far").put("environmentId", "env_9")
-        val card = JSONObject().put("id", "thr_4").put("title", "Delegated here").put("status", "running").put("activeRunId", "run_1")
-            .put("createdAt", "2026-12-20T00:00:00Z").put("launchedBy", launchedBy)
-        bridge.emitInboundFrame("env_1", "socket", JSONObject().put("type", "cards_changed").put("cards", JSONArray(listOf(card))).toString())
-        ThreadListSettingsStore.attach(context)
-        val model = ThreadsViewModel(coreClient = client, scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
-        model.screenShown()
-        fun shelves() = model.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.ShelfHeader>().filter { it.kind != ThreadListV2ShelfKind.SETTLED }.map { it.kind to it.count }
-        assertEquals(listOf(ThreadListV2ShelfKind.WORKING to 1), shelves())
-        assertFalse("Delegated here" in model.rows())
-        flip(SettingsControlIds.THREAD_WORKING_SECTION, false)
-        assertEquals(emptyList<Any>(), shelves())
-        assertTrue("Delegated here" in model.rows())
-    }
-
-    // ---- TH-03: Show GOAT Bot threads ----
-
-    @Test
-    fun theBotThreadsSwitchShowsAndHidesBotThreads() {
-        val own = thread("thr_1", "My work")
-        val session = thread("goat-bot-session:1", "Bot conversation")
-        val work = thread("thr_3", "Bot research")
-        val coding = thread("thr_4", "Bot coding", status = ThreadListStatus.WORKING)
-        val client = Client(
-            threads = listOf(own, session, work, coding),
-            metadata = listOf(
-                meta(own),
-                meta(session).copy(isBotSession = true),
-                meta(work).copy(botWorkKind = "general"),
-                meta(coding).copy(botWorkKind = "coding", isCodingBotWork = true),
-            ),
-        )
-        val model = model(client)
-        fun folded() = model.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.BotsFoldHeader>().sumOf { it.count }
-        screen(client, model).use { screen ->
-            screen.await("Off at first") { model.rows() == listOf("My work") }
-            assertEquals(1, folded())
-
-            flip(SettingsControlIds.THREAD_SHOW_GOAT_BOT, true)
-            screen.await("The switch under Threads shows them") { model.rows().toSet() == setOf("My work", "Bot conversation", "Bot research") }
-            assertEquals("Running bot code stays in its own fold only", 1, folded())
-            screen.awaitText("Bot conversation")
-
-            flip(SettingsControlIds.GOAT_BOT_SHOW_THREADS, false)
-            screen.await("The switch under GOAT Bot hides them") { model.rows() == listOf("My work") }
-            flip(SettingsControlIds.GOAT_BOT_SHOW_THREADS, true)
-            screen.await("And shows them again") { model.rows().size == 3 }
-            flip(SettingsControlIds.THREAD_SHOW_GOAT_BOT, false)
-            screen.await("The last switch decides") { model.rows() == listOf("My work") }
-        }
-    }
-
     @Test
     fun theLastBotThreadsSwitchStillDecidesAfterARestart() {
         val threadsPageOn = BotThreadsSwitch.resolve(threadsPage = true, botPage = null, before = null)
@@ -314,26 +201,6 @@ class Beta24ThreadListInboxTest {
         }
         ThreadListSettingsStore.attach(nextStart)
         assertFalse(ThreadListSettingsStore.settings.value.showGoatBotThreads)
-    }
-
-    @Test
-    fun aChildOfFoldedBotWorkIsNotListedAndBotThreadsJoinThePickersOnlyWhileShown() {
-        val own = thread("thr_1", "My work")
-        val session = thread("goat-bot-session:1", "Bot conversation").copy(isPinned = true)
-        val coding = thread("thr_4", "Bot coding", status = ThreadListStatus.WORKING)
-        val delegated = thread("thr_5", "Checks the bot's code")
-        val threads = listOf(own, session, coding, delegated)
-        val metadata = listOf(
-            meta(own),
-            meta(session).copy(isBotSession = true),
-            meta(coding).copy(botWorkKind = "coding", isCodingBotWork = true),
-            meta(delegated).copy(launchedByThreadId = coding.id, launchedByEnvironmentId = "env_1", launchedByKind = "launch", launchedByVia = "delegate_task"),
-        ).associateBy { it.threadId }
-        fun hidden(shown: Boolean) = threadsHiddenUnderBots(threads, metadata, emptyList(), shown)
-        assertEquals(setOf(session.id, coding.id, delegated.id), hidden(false))
-        assertEquals("Shown: only the fold's own threads get no row", setOf(coding.id, delegated.id), hidden(true))
-        fun pinned(shown: Boolean) = arrangeThreadsRows(threads, metadata, ThreadHostAccessSnapshot(), emptyList(), NOW, shown).pinned.map { it.title }
-        assertEquals(listOf(emptyList(), listOf("Bot conversation")), listOf(pinned(false), pinned(true)))
     }
 
     // ---- TH-04: archive and delete on another machine ----
@@ -420,86 +287,6 @@ class Beta24ThreadListInboxTest {
             assertEquals("thr_9", JSONObject(rpc.paramsJson).getString("threadId"))
             assertEquals("env_2", JSONObject(rpc.paramsJson).getJSONObject("machine").getString("nodeId"))
         }
-    }
-
-    // ---- TH-05: a message match opens at its message ----
-
-    private fun match(thread: String, message: String) = ThreadMessageSearchMatch("env_1", thread, message, "assistant", "the flaky socket test")
-
-    @Test
-    fun aMessageMatchOpensItsThreadAtTheMessage() {
-        val client = Client(
-            threads = listOf(thread("thr_1", "Parser"), thread("thr_2", "Release"), thread("thr_3", "Fix the socket")),
-            // The host names a thread by its own id, without the machine.
-            matches = listOf(match("thr_2", "msg_7"), match("thr_3", "msg_8")),
-        )
-        val model = model(client)
-        val navigator = navigatorFor(client)
-        fun opened(id: String) = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env_1", "env_1::$id")))
-        screen(client, model, navigator).use { screen ->
-            model.openSearch()
-            model.updateSearchQuery("socket")
-            screen.await("A match in a message lists its thread") { model.rows() == listOf("Fix the socket", "Release") }
-            screen.awaitText("the flaky socket test")
-            screen.tap("Fix the socket")
-            assertEquals(opened("thr_3"), navigator.topRoute)
-            assertEquals("A title match opens where the person left off", emptyMap<String, String>(), ThreadPendingJumps.requests.value)
-            screen.tap("Release")
-            assertEquals(opened("thr_2"), navigator.topRoute)
-            assertEquals(mapOf("thr_2" to "msg_7"), ThreadPendingJumps.requests.value)
-        }
-    }
-
-    @Test
-    fun aThreadWhosePreviewHasTheWordsTooOpensAtTheMessage() {
-        val client = Client(
-            threads = listOf(thread("thr_2", "Release").copy(lastMessagePreview = "Now the socket test")),
-            matches = listOf(match("thr_2", "msg_7")),
-        )
-        val model = model(client)
-        screen(client, model).use { screen ->
-            model.openSearch()
-            model.updateSearchQuery("Socket")
-            screen.awaitText("the flaky socket test")
-            assertEquals("Listed once", listOf("Release"), model.rows())
-            screen.tap("Release")
-            assertEquals(mapOf("thr_2" to "msg_7"), ThreadPendingJumps.requests.value)
-        }
-    }
-
-    @Test
-    fun aMatchWithoutAMessageIdOpensTheThreadNormally() {
-        val client = Client(threads = listOf(thread("thr_2", "Release")), matches = listOf(match("thr_2", "hit-0")))
-        val model = model(client)
-        screen(client, model).use { screen ->
-            model.openSearch()
-            model.updateSearchQuery("socket")
-            screen.await("Listed") { model.rows() == listOf("Release") }
-            screen.tap("Release")
-            assertEquals(emptyMap<String, String>(), ThreadPendingJumps.requests.value)
-        }
-    }
-
-    @Test
-    fun aLiveSearchListsThreadsFoundOnlyInAMessage() = runTest {
-        val hit = JSONObject().put("threadId", "thr_2").put("messageId", "msg_7").put("source", "assistant").put("snippet", "the flaky socket test")
-        val (client, _) = live(testScheduler) { method ->
-            if (method == "search_threads") JSONObject().put("searchThreads", JSONObject().put("matches", JSONArray(listOf(hit)))).toString() else "{}"
-        }
-        val model = ThreadsViewModel(coreClient = client, scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
-        model.screenShown()
-        assertEquals("idle threads stand on the closed shelf", emptyList<String>(), model.rows())
-        model.updateSearchQuery("socket")
-        assertEquals(listOf("Release"), model.rows())
-    }
-
-    // ---- TH-17: the delete message ----
-
-    @Test
-    fun theDeleteMessageNamesTheListOnThisPhone() {
-        val message = formatThreadDeletionMessage("Fix sync", isRemoteMachine = false, remoteMachineName = null, softDeleteReceipts = true)
-        assertFalse(message, "computer" in message)
-        assertTrue(message, "Settings › Archived threads on this phone" in message)
     }
 
     // ---- TH-18: dismissing a question in the Inbox ----

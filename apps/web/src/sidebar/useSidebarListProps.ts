@@ -9,16 +9,12 @@ import type { ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
 /** At most one card update of the list per this many ms while the window is visible (any other prop goes through at once). */
 export const VISIBLE_CARDS_INTERVAL_MS = SIDEBAR_CARDS_INTERVAL_MS;
 
-/** The props the list draws (PRD perf.md #14, mesh-30): a hidden window keeps the list as it was and draws it again, once,
- * when it shows (nothing resubscribes or clears); a visible window takes a change of any prop but cards at once, and
- * new cards at most every VISIBLE_CARDS_INTERVAL_MS, the latest winning. Callbacks are passed as stable wrappers that
- * call the caller's latest one, so a caller that makes new functions on every render (ThreadMode) neither counts as a
- * change nor makes the list draw again. */
+/** Hidden windows retain the list and subscriptions. While visible, coalesce card-only updates to the
+ * latest per interval and forward fresh callbacks through stable wrappers to avoid redraws. */
 export function useListProps(props: ThreadSidebarListProps): ShownProps {
   const externalCardsFlush = useContext(SidebarCardsFlushContext);
   const localNodeId = useLocalNodeId();
   const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.visibilityState === "hidden");
-  // When the visible list last took new cards (declared before the visibility effect that writes it).
   const shownAt = useRef(0);
   // When the window shows again the rest of the app draws first; the list takes its new cards in a task of its own
   // (the interval timer), so the return is two shorter tasks instead of one long one (mesh-30 return phase).
@@ -72,7 +68,6 @@ export function useListProps(props: ThreadSidebarListProps): ShownProps {
     }
     return { shown: held.current, due };
   });
-  // New cards that had to wait are drawn when the interval is up (a re-render that takes the latest props).
   useEffect(() => {
     if (!due) return;
     const timer = setTimeout(() => {

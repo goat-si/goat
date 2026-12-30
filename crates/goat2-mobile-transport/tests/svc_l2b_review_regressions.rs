@@ -176,6 +176,27 @@ fn test_pool(
     (pool, dialer, rx)
 }
 
+async fn serve_ok(
+    pool: &HttpPool,
+    hosts: &mut mpsc::UnboundedReceiver<DuplexStream>,
+) -> DuplexStream {
+    let p = pool.clone();
+    let req = tokio::spawn(async move {
+        let mut r = p
+            .request(&target(), None, &get("/ok"), &Cancel::new())
+            .await
+            .unwrap();
+        while r.body.chunk().await.is_some() {}
+    });
+    let mut host = hosts.recv().await.unwrap();
+    read_head(&mut host).await;
+    host.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        .await
+        .unwrap();
+    req.await.unwrap();
+    host
+}
+
 /// Reads one request head from a host end.
 async fn read_head(host: &mut DuplexStream) -> Vec<u8> {
     let mut got = Vec::new();
@@ -242,21 +263,7 @@ async fn an_abandoned_close_idle_wait_still_frees_the_slots() {
     let t = target();
     let shutdown = Arc::new(Gate::default());
     *dialer.shutdown_gate.lock().unwrap() = Arc::clone(&shutdown);
-    let p = pool.clone();
-    let t2 = t.clone();
-    let req = tokio::spawn(async move {
-        let mut r = p
-            .request(&t2, None, &get("/ok"), &Cancel::new())
-            .await
-            .unwrap();
-        while r.body.chunk().await.is_some() {}
-    });
-    let mut host = hosts.recv().await.unwrap();
-    read_head(&mut host).await;
-    host.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-        .await
-        .unwrap();
-    req.await.unwrap();
+    let _host = serve_ok(&pool, &mut hosts).await;
     eventually("the session to go idle", || {
         pool.node_stats(&t, None).idle == 1
     })
@@ -291,21 +298,7 @@ async fn a_close_idle_from_a_runtime_that_shuts_down_still_frees_the_slot() {
     let t = target();
     let shutdown = Arc::new(Gate::default());
     *dialer.shutdown_gate.lock().unwrap() = Arc::clone(&shutdown);
-    let p = pool.clone();
-    let t2 = t.clone();
-    let req = tokio::spawn(async move {
-        let mut r = p
-            .request(&t2, None, &get("/ok"), &Cancel::new())
-            .await
-            .unwrap();
-        while r.body.chunk().await.is_some() {}
-    });
-    let mut host = hosts.recv().await.unwrap();
-    read_head(&mut host).await;
-    host.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-        .await
-        .unwrap();
-    req.await.unwrap();
+    let _host = serve_ok(&pool, &mut hosts).await;
     eventually("the session to go idle", || {
         pool.node_stats(&t, None).idle == 1
     })
@@ -338,20 +331,7 @@ async fn a_close_idle_from_a_runtime_that_shuts_down_still_frees_the_slot() {
     })
     .await;
     // The key dials again.
-    let p = pool.clone();
-    let req = tokio::spawn(async move {
-        let mut r = p
-            .request(&target(), None, &get("/ok"), &Cancel::new())
-            .await
-            .unwrap();
-        while r.body.chunk().await.is_some() {}
-    });
-    let mut host = hosts.recv().await.unwrap();
-    read_head(&mut host).await;
-    host.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-        .await
-        .unwrap();
-    req.await.unwrap();
+    let _host = serve_ok(&pool, &mut hosts).await;
 }
 
 #[tokio::test]
@@ -493,20 +473,7 @@ async fn an_eviction_from_a_plain_thread_keeps_the_slot_until_the_close_returns(
     let t = target();
     let shutdown = Arc::new(Gate::default());
     *dialer.shutdown_gate.lock().unwrap() = Arc::clone(&shutdown);
-    let p = pool.clone();
-    let req = tokio::spawn(async move {
-        let mut r = p
-            .request(&target(), None, &get("/ok"), &Cancel::new())
-            .await
-            .unwrap();
-        while r.body.chunk().await.is_some() {}
-    });
-    let mut host = hosts.recv().await.unwrap();
-    read_head(&mut host).await;
-    host.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-        .await
-        .unwrap();
-    req.await.unwrap();
+    let _host = serve_ok(&pool, &mut hosts).await;
     eventually("the session to go idle", || {
         pool.node_stats(&t, None).idle == 1
     })

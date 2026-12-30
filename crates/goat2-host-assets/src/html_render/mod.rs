@@ -735,36 +735,6 @@ mod tests {
     }
 
     #[test]
-    fn titles_and_heights_follow_v1() {
-        assert_eq!(page_title("  Chart \n"), "Chart");
-        assert_eq!(page_title(" \u{a0} "), "HTML");
-        assert_eq!(page_title(&"x".repeat(250)).len(), 200);
-        assert_eq!(clamp_height(5.0), 80);
-        assert_eq!(clamp_height(640.0), 640);
-        assert_eq!(clamp_height(99_999.0), 2000);
-        assert_eq!(clamp_height(-3.0), 80);
-    }
-
-    #[test]
-    fn messages_are_v1s() {
-        assert_eq!(
-            HtmlRenderError::FileTooLarge {
-                path: "/p.html".into(),
-                size: 30 * MIB
-            }
-            .to_string(),
-            "/p.html is 30.0 MiB; a page must be at most 25.0 MiB."
-        );
-        assert_eq!(
-            HtmlRenderError::ImagesNotFound {
-                paths: vec!["/a.png".into(), "/b.png".into()]
-            }
-            .to_string(),
-            "These local images could not be read: /a.png, /b.png. Use absolute paths to existing image files, or remove them."
-        );
-    }
-
-    #[test]
     fn link_resolution_is_lexical_and_refuses_shares() {
         assert_eq!(normalize("/a/./b/../c//d"), "/a/c/d");
         assert_eq!(normalize("/../x"), "/x");

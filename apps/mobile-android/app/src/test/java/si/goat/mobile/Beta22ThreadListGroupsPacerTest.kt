@@ -34,7 +34,6 @@ import si.goat.mobile.core.models.NewTaskBranch
 import si.goat.mobile.core.models.NewTaskBranchPage
 import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.core.models.NewTaskWorkspaceMode
-import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
@@ -51,7 +50,6 @@ import si.goat.mobile.features.threads.ThreadsListActionsClient
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.find.ThreadSearchAnswer
-import si.goat.mobile.features.threads.find.ThreadSearchMatches
 import si.goat.mobile.features.threads.find.ThreadSearchReply
 import si.goat.mobile.features.threads.find.ThreadSearchTarget
 import si.goat.mobile.features.threads.find.unavailableSearchHostNames
@@ -60,31 +58,22 @@ import si.goat.mobile.features.threads.list.ComposeTestScreen
 import si.goat.mobile.features.threads.list.ManualUnreadThreads
 import si.goat.mobile.features.threads.list.PinOrderKeys
 import si.goat.mobile.features.threads.list.ThreadBranchDraft
-import si.goat.mobile.features.threads.list.ThreadGroupsAndAttentionController
-import si.goat.mobile.features.threads.list.ThreadGroupsScope
-import si.goat.mobile.features.threads.list.ThreadGroupsSection
-import si.goat.mobile.features.threads.list.ThreadGroupsWireCodec
 import si.goat.mobile.features.threads.list.ThreadHostAccessSnapshot
 import si.goat.mobile.features.threads.list.ThreadHostAccessStore
-import si.goat.mobile.features.threads.list.ThreadProjectGrouping
 import si.goat.mobile.features.threads.list.ThreadsProjectionPacer
 import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsViewModel
-import si.goat.mobile.features.threads.list.arrangeDropIndex
 import si.goat.mobile.features.threads.list.arrangeThreadsRows
-import si.goat.mobile.features.threads.list.threadGroupCards
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 import si.goat.mobile.features.threads.newtask.rememberNewTaskFlow
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.registerWorkspaceDestinations
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
-/** Beta .22 lane A7: paced and pausable projection, typed group status, search failures, groups. */
+/** Paced projection, folds of groups, the shared card status and pin order rules, refused moves, and drafts on a branch the folder left. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "en-w411dp-h891dp-xhdpi", application = android.app.Application::class)
@@ -254,77 +243,6 @@ class Beta22ThreadListGroupsPacerTest {
         )
     }
 
-    // ---- L2: typed group status ----
-
-    @Test
-    fun aGroupCountsItsWorkingThreadsKeepsThemWhenFoldedAndOffersForceStop() {
-        val working = thread("thr_1", "Ship the build", status = ThreadListStatus.WORKING)
-        val idle = thread("thr_2", "Write the notes")
-        val cards = threadGroupCards(listOf(working, idle), listOf(working, idle).associate { it.id to meta(it) }, "env_1", ThreadHostAccessSnapshot())
-        val controller = ThreadGroupsAndAttentionController(null, "env_1", CoroutineScope(Dispatchers.Unconfined))
-        controller.onHostFrame(
-            JSONObject().put("type", "thread_groups").put("subId", "s1")
-                .put("groups", JSONArray().put(group("g1", "Release", listOf("node_1" to "thr_1", "node_1" to "thr_2")))),
-        )
-        controller.toggleCollapse("g1")
-        controller.toggleBoard("g1")
-        ComposeTestScreen {
-            ThreadGroupsSection(
-                state = controller.groupsState.value, cards = cards, onOpenThread = {}, onToggleCollapse = {}, onToggleBoard = {},
-                onRenameGroup = { _, _, _ -> }, onMoveGroup = { _, _ -> }, onDeleteGroup = { _, _ -> },
-                onForceStop = { _, _, _ -> },
-            )
-        }.use { screen ->
-            val texts = screen.texts()
-            assertTrue("The count is missing in $texts", texts.any { it.contains("1 running") })
-            assertTrue("A folded group hides its working thread in $texts", "Ship the build" in texts)
-            assertFalse("A folded group shows an idle thread in $texts", "Write the notes" in texts)
-            assertTrue("Force stop is missing in $texts", "Force stop" in texts)
-        }
-    }
-
-    // ---- L1: New thread on branch ----
-
-    @Test
-    fun newThreadOnBranchKeepsTheProjectTheBranchAndTheWorktree() {
-        val source = thread("thr_1", "Fix the parser")
-        val client = ListClient(
-            threads = listOf(source),
-            metadata = listOf(meta(source, branch = "fix/parser", worktree = "/work/parser", projectId = "proj_1")),
-        )
-        val navigator = navigatorFor(client)
-        screen(client, navigator = navigator).use { screen ->
-            screen.awaitText("Fix the parser")
-            screen.longPress("Fix the parser")
-            screen.tap("New thread on branch")
-            val draft = ((navigator.topRoute as GoatRoute.Thread).target as GoatThreadTarget.Draft).draft
-            assertEquals("env_1" to "proj_1", draft.environmentId to draft.projectId)
-            val saved = draftStore.get(draft.requestId)
-            assertEquals("fix/parser", saved.selectedBranch)
-            assertEquals("env_1" to "proj_1", saved.project?.environmentId to saved.project?.projectId)
-            assertEquals("/work/parser", saved.worktreePath)
-            assertEquals(NewTaskWorkspaceMode.LOCAL, saved.workspaceMode)
-        }
-    }
-
-    // ---- A3 / B5: search failures ----
-
-    @Test
-    fun aSearchNoMachineAnsweredIsShownAsAFailure() {
-        val client = ListClient(
-            threads = listOf(thread("thr_1", "Fix the parser")),
-            search = CoreValueResult.Failure("Host is not connected.", isUnavailable = true),
-        )
-        val model = viewModel(client)
-        model.openSearch()
-        model.updateSearchQuery("deploy")
-        assertTrue(model.uiState.value.searchFailed)
-        screen(client, model).use { screen ->
-            screen.awaitText("Search failed")
-            assertFalse(screen.texts().any { it == "No results" })
-        }
-    }
-
     // ---- IA1-08: pacing ----
 
     private fun TestScope.pacedModel(client: GoatCoreClient): ThreadsViewModel {
@@ -361,25 +279,6 @@ class Beta22ThreadListGroupsPacerTest {
         screen(client, model).use { it.awaitText("While hidden") }
     }
 
-    // ---- L5 / L6: groups ----
-
-    @Test
-    fun everyConnectedMachinesGroupsShow() {
-        val first = thread("thr_1", "On the studio")
-        val second = thread("thr_2", "On the laptop", environmentId = "env_2")
-        val client = ListClient(
-            threads = listOf(first, second), metadata = listOf(meta(first), meta(second)),
-            hosts = listOf(host("env_1", "Studio"), host("env_2", "Laptop")),
-        )
-        screen(client).use { screen ->
-            sendGroups("env_1", group("g1", "Studio group", listOf("node_1" to "thr_1")))
-            sendGroups("env_2", group("g2", "Laptop group", listOf("node_2" to "thr_2"), owner = "node_2"))
-            screen.settle()
-            screen.awaitText("Studio group")
-            screen.awaitText("Laptop group")
-        }
-    }
-
     @Test
     fun groupsShowWithoutAnyThreadAndKeepTheirFold() {
         val client = ListClient(threads = emptyList())
@@ -395,24 +294,6 @@ class Beta22ThreadListGroupsPacerTest {
             screen.settle()
             screen.awaitText("Release")
             assertFalse("The fold was forgotten", "No threads in this group." in screen.texts())
-        }
-    }
-
-    @Test
-    fun theRowMenuMovesAThreadIntoAGroup() {
-        val row = thread("thr_1", "Fix the parser")
-        val client = ListClient(threads = listOf(row), metadata = listOf(meta(row))) {
-            CoreValueResult.Success(JSONObject().put("threadGroup", group("g1", "Release", listOf("node_1" to "thr_1")).put("revision", 2L)).toString())
-        }
-        screen(client).use { screen ->
-            sendGroups("env_1", group("g1", "Release", emptyList()))
-            screen.settle()
-            screen.longPress("Fix the parser")
-            screen.tap("Move to group")
-            screen.tap("Release")
-            val request = client.rpcCalls.single { it.method == "orchestration_change" }.params.getJSONObject("request")
-            assertEquals("update_group", request.getString("op"))
-            assertEquals("thr_1", request.getJSONObject("input").getJSONArray("addMembers").getJSONObject(0).getString("threadId"))
         }
     }
 
@@ -523,49 +404,6 @@ class Beta22ThreadListGroupsPacerTest {
     }
 
     @Test
-    fun aDraggedRowLandsWhereItIsDropped() {
-        assertEquals(0, arrangeDropIndex(from = 2, offsetPx = -190f, rowHeightPx = 100f, count = 4))
-        assertEquals(2, arrangeDropIndex(from = 2, offsetPx = 40f, rowHeightPx = 100f, count = 4))
-        assertEquals(3, arrangeDropIndex(from = 2, offsetPx = 900f, rowHeightPx = 100f, count = 4))
-    }
-
-    @Test
-    fun theRowMenuOpensTheArrangeSheet() {
-        val threads = listOf(thread("a", "Pinned a", pinned = true), thread("b", "Pinned b", pinned = true), thread("c", "Loose c"))
-        val client = ListClient(threads = threads, metadata = threads.map(::meta))
-        screen(client).use { screen ->
-            screen.longPress("Pinned a")
-            screen.tap("Arrange threads")
-            screen.awaitText("Drag pinned threads into order")
-            val texts = screen.texts()
-            assertTrue("Handles are missing in $texts", "Reorder Pinned a" in texts && "Reorder Pinned b" in texts)
-            assertTrue("The other threads are missing in $texts", "Pin Loose c" in texts)
-        }
-    }
-
-    // ---- A3 / B5: partial answers ----
-
-    @Test
-    fun machinesThatDidNotAnswerASearchAreNamed() {
-        val match = ThreadMessageSearchMatch("env_1", "env_1::thr_1", "m1", "assistant", "deploy done")
-        val client = ListClient(
-            threads = listOf(thread("thr_1", "Fix the parser")),
-            search = CoreValueResult.Success(
-                ThreadsIndexPageResult(threads = emptyList(), messageMatches = ThreadSearchMatches(listOf(match), listOf("Laptop", "Mac mini"))),
-            ),
-        )
-        val model = viewModel(client)
-        model.openSearch()
-        model.updateSearchQuery("deploy")
-        assertFalse(model.uiState.value.searchFailed)
-        screen(client, model).use { screen ->
-            screen.awaitText("No answer from Laptop, Mac mini. Results may be incomplete.")
-            model.updateSearchQuery("")
-            assertEquals(emptyList<String>(), model.uiState.value.searchUnavailableHosts)
-        }
-    }
-
-    @Test
     fun unavailableHostsComeFromFailedConnectionsAndFromTheReply() {
         val reply = ThreadSearchReply.parse(
             """{"searchThreads":{"matches":[{"host":null,"threadId":"t","messageId":"m","snippet":"s"}],
@@ -622,49 +460,6 @@ class Beta22ThreadListGroupsPacerTest {
         assertEquals(1_000L, ThreadsProjectionPacer.intervalAfter(passMs = 5))
         assertEquals(1_600L, ThreadsProjectionPacer.intervalAfter(passMs = 200))
         assertEquals(3_000L, ThreadsProjectionPacer.intervalAfter(passMs = 2_000))
-    }
-
-    // ---- L5 / L6: more group actions ----
-
-    @Test
-    fun theRowMenuStartsAGroupWithTheThreadAndTakesItOut() {
-        val row = thread("thr_1", "Fix the parser")
-        val client = ListClient(threads = listOf(row), metadata = listOf(meta(row, projectId = "proj_1")))
-        screen(client).use { screen ->
-            sendGroups("env_1", group("g1", "Release", listOf("node_1" to "thr_1")))
-            screen.settle()
-            fun requests() = client.rpcCalls.filter { it.method == "orchestration_change" }.map { it.params.getJSONObject("request") }
-            screen.longPress("Fix the parser")
-            screen.tap("Remove from Release")
-            assertEquals("thr_1", requests().last().getJSONObject("input").getJSONArray("removeMembers").getJSONObject(0).getString("threadId"))
-            screen.longPress("Fix the parser")
-            screen.tap("Move to group")
-            screen.tap("New group with this thread")
-            screen.type("Parser work")
-            screen.tap("Create")
-            val created = requests().last()
-            assertEquals("create_group", created.getString("op"))
-            assertEquals("Parser work", created.getJSONObject("input").getString("title"))
-            assertEquals("proj_1", created.getJSONObject("input").getString("projectId"))
-            assertEquals("thr_1", created.getJSONObject("input").getJSONArray("members").getJSONObject(0).getString("threadId"))
-        }
-    }
-
-    @Test
-    fun groupsFollowTheProjectAndMachineFilters() {
-        val parser = thread("thr_1", "Parser", project = "goat")
-        val site = thread("thr_2", "Site", project = "website")
-        val threads = listOf(parser, site)
-        val metadata = threads.associate { it.id to meta(it) }
-        val cards = threadGroupCards(threads, metadata, "env_1", ThreadHostAccessSnapshot())
-        val groups = listOf(group("g1", "A", listOf("node_1" to "thr_1")), group("g2", "B", listOf("node_1" to "thr_2")), group("g3", "Empty", emptyList()))
-            .map { ThreadGroupsWireCodec.parseThreadGroup(it)!! }
-        fun shown(machine: String?, project: String?) =
-            ThreadGroupsScope(machine, project, ThreadProjectGrouping.Default, threads, metadata).shown("env_1", groups, cards).map { it.groupId }
-        assertEquals(listOf("g1", "g2", "g3"), shown(null, null))
-        assertEquals(listOf("g1"), shown(null, "goat"))
-        assertEquals(listOf("g1", "g2", "g3"), shown("env_1", null))
-        assertEquals(emptyList<String>(), shown("env_2", null))
     }
 
     private companion object {

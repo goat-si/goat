@@ -16,19 +16,6 @@ fn accepted(t: &T, id: &ThreadId, key_prefix: &str) -> Vec<InputAccepted> {
         .collect()
 }
 
-async fn stop(t: &T, id: &ThreadId, key: &str) {
-    t.host
-        .command(ClientFrame::StopThread {
-            machine: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            thread_id: id.clone(),
-            expected_run_id: None,
-        })
-        .await
-        .unwrap();
-}
-
 async fn resolve(
     t: &T,
     id: &ThreadId,
@@ -36,20 +23,14 @@ async fn resolve(
     outcome: RequestOutcome,
     key: &str,
 ) {
-    t.host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            thread_id: id.clone(),
-            request_id,
-            outcome,
-            text: None,
-            answers: None,
-            option_id: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(resolve_frame(
+        id.clone(),
+        format!("r-{key}"),
+        key,
+        request_id,
+        outcome,
+    ))
+    .await;
 }
 
 fn open_request(t: &T, id: &ThreadId, kind: RequestKind) -> Option<goat2_contracts::RequestId> {
@@ -106,14 +87,13 @@ async fn set_auto_resume(t: &T, key: &str, on: bool) {
         "snoozeLimitedThreads": false,
     }))
     .unwrap();
-    t.host.command(frame).await.unwrap();
+    t.command_ok(frame).await;
 }
 
 #[tokio::test]
 async fn a_persons_queued_followups_run_together_as_separate_inputs() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "qh-co", Some("first")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("qh-co", "first", "running").await;
     let mut queued = Vec::new();
     for key in ["qh-co-1", "qh-co-2", "qh-co-3"] {
         queued.push(input_id(send(&t, &id, key, key, InputMode::Followup).await));
@@ -136,8 +116,7 @@ async fn a_persons_queued_followups_run_together_as_separate_inputs() {
 #[tokio::test]
 async fn a_goal_command_queued_in_a_collect_run_takes_its_own_turn() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "qh-goal", Some("first")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("qh-goal", "first", "running").await;
     let a = input_id(send(&t, &id, "qh-goal-a", "a", InputMode::Collect).await);
     let goal = input_id(send(&t, &id, "qh-goal-g", "/goal ship it", InputMode::Collect).await);
     let b = input_id(send(&t, &id, "qh-goal-b", "b", InputMode::Collect).await);
@@ -151,11 +130,8 @@ async fn a_goal_command_queued_in_a_collect_run_takes_its_own_turn() {
 #[tokio::test]
 async fn an_agents_explicit_followup_send_queues_and_an_omitted_mode_still_steers() {
     let t = setup(manual()).await;
-    let target = start_user_thread(&t, "qh-send", Some("first")).await;
-    eventually("target running", || running(&t, &target)).await;
-    let bot = main_bot(&t);
-    send(&t, &bot, "qh-send-bot", "work", InputMode::Followup).await;
-    eventually("bot running", || running(&t, &bot)).await;
+    let target = t.start_running("qh-send", "first", "target running").await;
+    let bot = t.running_bot("qh-send-bot", "work").await;
     let me = caller(&t, &bot).await;
     let thread_send = |mode: Option<InputMode>, key: &str| {
         let host = t.host.clone();
@@ -165,20 +141,7 @@ async fn an_agents_explicit_followup_send_queues_and_an_omitted_mode_still_steer
         async move {
             let sent = host
                 .mcp()
-                .thread_send(
-                    &me,
-                    goat2_host::api::ThreadSendArgs {
-                        thread_id: target,
-                        host: None,
-                        text: key.clone(),
-                        mode,
-                        client_request_id: Some(key),
-                        wait_for_reply: None,
-                        wait_timeout_ms: None,
-                        reply_to: None,
-                        attachments: None,
-                    },
-                )
+                .thread_send(&me, mcp_send_args(target, key.clone(), mode, Some(key)))
                 .await;
             let SurfaceResult::Ok { value, .. } = sent else {
                 panic!("{sent:?}")
@@ -211,8 +174,7 @@ async fn an_agents_explicit_followup_send_queues_and_an_omitted_mode_still_steer
 #[tokio::test]
 async fn a_host_wake_keeps_a_persons_stop_hold() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "qh-stop", Some("first")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("qh-stop", "first", "running").await;
     let later = input_id(send(&t, &id, "qh-stop-later", "later", InputMode::Followup).await);
     stop(&t, &id, "qh-stop-stop").await;
     eventually("stopped and held", || {
@@ -248,8 +210,7 @@ async fn a_host_wake_keeps_a_persons_stop_hold() {
 async fn a_host_wake_neither_starts_nor_clears_an_open_usage_limit() {
     let t = setup(manual()).await;
     set_auto_resume(&t, "qh-ul-settings", false).await;
-    let id = start_user_thread(&t, "qh-ul", Some("ship it")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("qh-ul", "ship it", "running").await;
     hit_usage_limit(&t, &id, in_ms(600_000));
     eventually("limit open", || {
         count(&t, &id, "run.finished") == 1
@@ -281,8 +242,7 @@ async fn a_host_wake_neither_starts_nor_clears_an_open_usage_limit() {
 async fn auto_resume_retries_the_failed_run_although_a_host_wake_waits() {
     let t = setup(manual()).await;
     set_auto_resume(&t, "qh-ar-settings", true).await;
-    let id = start_user_thread(&t, "qh-ar", Some("ship it")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("qh-ar", "ship it", "running").await;
     hit_usage_limit(&t, &id, in_ms(1_500));
     eventually("limit open", || {
         count(&t, &id, "run.finished") == 1
@@ -322,8 +282,7 @@ async fn an_unknown_steer_stays_held_for_a_person_across_a_restart() {
     let path = keep.path().to_path_buf();
     let (id, maybe, later) = first_generation(path.clone(), |t| {
         Box::pin(async move {
-            let id = start_user_thread(&t, "qh-unk", Some("first")).await;
-            eventually("running", || running(&t, &id)).await;
+            let id = t.start_running("qh-unk", "first", "running").await;
             t.fake.push_steer_result(
                 &id,
                 SteerResult::Unknown {
@@ -365,8 +324,7 @@ async fn an_unknown_steer_stays_held_for_a_person_across_a_restart() {
 async fn a_persons_message_runs_before_a_waiting_host_wake_under_a_usage_limit() {
     let t = setup(manual()).await;
     set_auto_resume(&t, "qh-pf-settings", false).await;
-    let id = start_user_thread(&t, "qh-pf", Some("ship it")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("qh-pf", "ship it", "running").await;
     hit_usage_limit(&t, &id, in_ms(600_000));
     eventually("limit open", || {
         count(&t, &id, "run.finished") == 1
@@ -399,23 +357,9 @@ async fn a_persons_message_runs_before_a_waiting_host_wake_under_a_usage_limit()
 async fn a_childs_report_arriving_later_does_not_pass_a_persons_message_under_a_usage_limit() {
     let t = setup(manual()).await;
     set_auto_resume(&t, "qh-cr-settings", false).await;
-    let id = start_user_thread(&t, "qh-cr", Some("delegate")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("qh-cr", "delegate", "running").await;
     let me = caller(&t, &id).await;
-    let child = child_id(
-        &t.host
-            .mcp()
-            .thread_start(
-                &me,
-                ThreadStartMcpInput {
-                    capabilities: None,
-                    interaction_mode: None,
-                    task: "child work".into(),
-                    ..thread_start_input("")
-                },
-            )
-            .await,
-    );
+    let child = t.child(&me, "child work").await;
     eventually("child running", || running(&t, &child)).await;
     hit_usage_limit(&t, &id, in_ms(600_000));
     eventually("limit open", || {
@@ -425,8 +369,8 @@ async fn a_childs_report_arriving_later_does_not_pass_a_persons_message_under_a_
     .await;
     // Every other run slot busy: the person's message has to wait for one.
     for n in 0..3 {
-        let busy = start_user_thread(&t, &format!("qh-cr-busy-{n}"), Some("work")).await;
-        eventually("busy", || running(&t, &busy)).await;
+        t.start_running(&format!("qh-cr-busy-{n}"), "work", "busy")
+            .await;
     }
     let go = input_id(send(&t, &id, "qh-cr-go", "go on", InputMode::Followup).await);
     assert_eq!(turns(&t, &id).len(), 1, "no slot yet");

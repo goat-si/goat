@@ -4,7 +4,6 @@ import type { ThreadSearchRole, ThreadSearchScope } from "@goat2/contracts-rs";
 import { create } from "zustand";
 
 export type HistoryScope = ThreadSearchScope;
-/** Who wrote the messages to search: anyone, the person, or the agent. */
 export type HistoryRole = "any" | ThreadSearchRole;
 
 /** The message filters under the scope tabs. `since` and `until` are `YYYY-MM-DD` (empty: no bound); the host
@@ -17,7 +16,6 @@ export interface HistoryFilters {
 
 export const NO_HISTORY_FILTERS: HistoryFilters = { role: "any", since: "", until: "" };
 
-/** Role choices, in order. */
 export const HISTORY_ROLES: ReadonlyArray<HistoryRole> = ["any", "user", "assistant"];
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -27,15 +25,12 @@ export function historyFiltersActive(filters: HistoryFilters): boolean {
   return filters.role !== "any" || filters.since !== "" || filters.until !== "";
 }
 
-/** The dates are empty or whole days, and the first is not after the last. */
 export function historyFiltersValid(filters: HistoryFilters): boolean {
   if ((filters.since !== "" && !DAY.test(filters.since)) || (filters.until !== "" && !DAY.test(filters.until))) return false;
   return filters.since === "" || filters.until === "" || filters.since <= filters.until;
 }
 
-/** Tab order. */
 export const HISTORY_SCOPES: ReadonlyArray<HistoryScope> = ["thread", "subtree", "project", "all"];
-/** Hits per page. */
 export const HISTORY_PAGE_SIZE = 30;
 /** A thread or subtree search keeps this many hits of each thread, each with one message on either side. */
 export const HISTORY_HITS_PER_THREAD = 5;
@@ -48,7 +43,6 @@ export interface HistoryTarget {
   readonly query?: string;
 }
 
-/** The search_threads fields one tab sends. */
 export interface HistorySearchInput {
   readonly query: string;
   readonly scope: HistoryScope;
@@ -62,7 +56,6 @@ export interface HistorySearchInput {
   readonly limit: number;
 }
 
-/** The tabs that can search for this target: thread and subtree need a thread, project needs its project. */
 export function availableScopes(target: HistoryTarget): ReadonlySet<HistoryScope> {
   const scopes = new Set<HistoryScope>(["all"]);
   if (target.threadId !== null) {
@@ -115,7 +108,6 @@ export function historySearchInput(
 
 const useHistorySearchStore = create<{ readonly target: HistoryTarget | null }>(() => ({ target: null }));
 
-/** Open the History search dialog for a thread (null: no thread open). */
 export function openHistorySearch(target: HistoryTarget): void {
   useHistorySearchStore.setState({ target });
 }

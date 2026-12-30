@@ -57,10 +57,7 @@ export function DiffFileTree({ open = true, className, ...props }: DiffFileTreeP
   );
 }
 
-/**
- * A directory tree of the files in a diff. Every directory starts open: a diff is a short list
- * compared to a workspace, and the reader came for the files, not the folders.
- */
+/** Diffs are usually short, so expand directories by default to show every changed file. */
 function DiffFileTreeContent({
   entries,
   onSelectFile,

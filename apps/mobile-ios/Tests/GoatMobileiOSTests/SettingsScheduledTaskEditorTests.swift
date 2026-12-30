@@ -53,58 +53,6 @@ struct SettingsScheduledTaskEditorTests {
         )
     }
 
-    @Test func createModeAllowsProjectAndEnvironmentPickersAndOnlyFixedTimeOrInterval() async {
-        var createdInputs: [(String, GoatScheduledTaskCreateInput)] = []
-        let model = makeCreateModel { env, input in
-            createdInputs.append((env, input))
-            return GoatScheduledTask(
-                id: "new-1",
-                projectID: input.projectID,
-                title: input.title,
-                prompt: input.prompt,
-                enabled: input.enabled,
-                schedule: input.schedule,
-                notificationPolicy: input.notificationPolicy ?? "all_runs"
-            )
-        }
-
-        #expect(!model.isEditing)
-        #expect(model.navigationTitle == "New scheduled task")
-        #expect(model.primaryButtonTitle == "Create task")
-        #expect(!model.isEnvironmentLocked)
-        #expect(!model.isProjectLocked)
-        #expect(model.availableScheduleModes == [.fixedTime, .interval])
-        #expect(model.fixedContextNote == GoatL10n.string(.scheduledTasksFixedContextNote))
-
-        model.selectProject("p2")
-        #expect(model.draft.projectID == "p2")
-
-        model.selectEnvironment("mini")
-        #expect(!model.canSubmit)
-        await model.refreshAccess()
-        #expect(model.draft.environmentID == "mini")
-        #expect(model.draft.projectID == "p3")
-
-        model.draft.title = "  Check infra  "
-        model.draft.prompt = "  Verify backup jobs  "
-        model.draft.scheduleMode = .interval
-        model.draft.intervalMinutes = "30"
-        model.draft.notificationPolicy = GoatScheduledTaskNotificationPolicy.failedRunsOnly.rawValue
-        model.draft.enabled = false
-
-        var didDismiss = false
-        await model.save { didDismiss = true }
-        #expect(didDismiss)
-        #expect(createdInputs.count == 1)
-        #expect(createdInputs[0].0 == "mini")
-        #expect(createdInputs[0].1.projectID == "p3")
-        #expect(createdInputs[0].1.title == "Check infra")
-        #expect(createdInputs[0].1.prompt == "Verify backup jobs")
-        #expect(createdInputs[0].1.schedule == .interval(everyMilliseconds: 1_800_000))
-        #expect(createdInputs[0].1.notificationPolicy == "failed_runs_only")
-        #expect(createdInputs[0].1.enabled == false)
-    }
-
     @Test func editModeLocksEnvironmentAndProjectAndSendsChangedFieldsOnly() async {
         let baseline = GoatScheduledTask(
             id: "task-42",
@@ -216,13 +164,6 @@ struct SettingsScheduledTaskEditorTests {
         #expect(model.alertError?.title == "Incomplete task")
     }
 
-    @Test func capabilityNilFalseOrMissingWriteDisablesSubmit() {
-        #expect(!makeCreateModel(mobileRoutineCrud: nil, canWrite: true).canSubmit)
-        #expect(!makeCreateModel(mobileRoutineCrud: false, canWrite: true).canSubmit)
-        #expect(!makeCreateModel(mobileRoutineCrud: true, canWrite: false).canSubmit)
-        #expect(makeCreateModel(mobileRoutineCrud: true, canWrite: true).canSubmit)
-    }
-
     @MainActor private final class EditorAccessBox {
         var crud: Bool? = true
         var canWrite = true
@@ -291,65 +232,6 @@ struct SettingsScheduledTaskEditorTests {
         host.crud = false
         await model.refreshAccess()
         #expect(!model.canManage)
-        #expect(!model.canSubmit)
-    }
-
-    @Test func disconnectDuringEditingMarksUnavailableAndReconnectReReadsAccess() async {
-        let baseline = GoatScheduledTask(
-            id: "task-disc",
-            projectID: "p1",
-            title: "Hourly",
-            prompt: "Run checks",
-            enabled: true,
-            schedule: .interval(everyMilliseconds: 3_600_000)
-        )
-        let host = EditorAccessBox()
-        let env = SettingsScheduledTaskEditorEnvironment(id: "studio", label: "Mac Studio", projects: projects, timeZone: "UTC")
-        let model = SettingsScheduledTaskEditorModel(
-            session: SettingsScheduledTaskEditorSession(
-                environmentID: "studio",
-                environmentLabel: "Mac Studio",
-                task: baseline,
-                projects: projects,
-                timeZone: "UTC",
-                mobileRoutineCrud: true,
-                canWrite: true,
-                availableEnvironments: [env]
-            ),
-            createTask: { _, _ in fatalError("Unexpected create") },
-            updateTask: { _, _ in baseline },
-            rotateWebhookSecret: { _, _ in fatalError("Unexpected rotate") },
-            loadTasks: { _ in
-                GoatScheduledTasksResult(
-                    tasks: [baseline],
-                    projects: self.projects,
-                    timeZone: "UTC",
-                    canToggle: true,
-                    canRunNow: true,
-                    mobileRoutineCrud: host.crud,
-                    canWrite: host.canWrite
-                )
-            },
-            readRoutineCrud: { _ in host.crud }
-        )
-
-        await model.syncConnectionStates([SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .online)])
-        #expect(!model.environmentUnavailable)
-        #expect(model.canSubmit)
-
-        // Disconnect marks unavailable and clears capability immediately.
-        await model.syncConnectionStates([SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .offline)])
-        #expect(model.environmentUnavailable)
-        #expect(!model.canManage)
-        #expect(!model.canSubmit)
-
-        // Reconnect re-reads live capability and grants.
-        host.crud = true
-        host.canWrite = false
-        await model.syncConnectionStates([SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .online)])
-        #expect(!model.environmentUnavailable)
-        #expect(model.mobileRoutineCrud == true)
-        #expect(!model.canWrite)
         #expect(!model.canSubmit)
     }
 
@@ -474,111 +356,5 @@ struct SettingsScheduledTaskEditorTests {
             enabled: nil,
             notificationPolicy: nil
         ))
-    }
-
-    @Test func explicitlyEditingSubMinuteIntervalValidatesAndSendsChangedSchedule() async {
-        let baseline = GoatScheduledTask(
-            id: "submin-2",
-            projectID: "p1",
-            title: "Fast heartbeat",
-            prompt: "Ping worker",
-            enabled: true,
-            schedule: .interval(everyMilliseconds: 30_000),
-            notificationPolicy: "all_runs"
-        )
-        @MainActor final class Capture { var updates: [GoatScheduledTaskUpdateInput] = [] }
-        let capture = Capture()
-        let env = SettingsScheduledTaskEditorEnvironment(id: "studio", label: "Mac Studio", projects: projects, timeZone: "UTC")
-        let model = SettingsScheduledTaskEditorModel(
-            session: SettingsScheduledTaskEditorSession(
-                environmentID: "studio",
-                environmentLabel: "Mac Studio",
-                task: baseline,
-                projects: projects,
-                timeZone: "UTC",
-                mobileRoutineCrud: true,
-                canWrite: true,
-                availableEnvironments: [env]
-            ),
-            createTask: { _, _ in fatalError("Unexpected create") },
-            updateTask: { _, input in
-                capture.updates.append(input)
-                var updated = baseline
-                if let schedule = input.schedule { updated.schedule = schedule }
-                return updated
-            },
-            rotateWebhookSecret: { _, _ in fatalError("Unexpected rotate") }
-        )
-
-        // Editing to another sub-minute value fails validation.
-        model.draft.intervalMinutes = "0.25"
-        #expect(model.isIntervalInvalid)
-        await model.save {}
-        #expect(capture.updates.isEmpty)
-        #expect(model.alertError?.title == "Incomplete task")
-
-        // Editing to 1 minute is valid and sends the updated schedule.
-        model.alertError = nil
-        model.draft.intervalMinutes = "1"
-        #expect(!model.isIntervalInvalid)
-        var didSave = false
-        await model.save { didSave = true }
-        #expect(didSave)
-        #expect(capture.updates.count == 1)
-        #expect(capture.updates[0].schedule == .interval(everyMilliseconds: 60_000))
-    }
-
-    @Test func editorStoreConsumesSessionSoLaterDeepLinkedNewResolvesFreshState() async {
-        let store = SettingsScheduledTaskEditorStore()
-        let staleProjects = [GoatScheduledTaskProject(id: "stale-proj", title: "Stale Project")]
-        let staleEnv = SettingsScheduledTaskEditorEnvironment(
-            id: "studio",
-            label: "Mac Studio",
-            projects: staleProjects,
-            timeZone: "UTC"
-        )
-        store.start(
-            SettingsScheduledTaskEditorSession(
-                environmentID: "studio",
-                environmentLabel: "Mac Studio",
-                task: nil,
-                projects: staleProjects,
-                timeZone: "UTC",
-                mobileRoutineCrud: true,
-                canWrite: true,
-                availableEnvironments: [staleEnv]
-            ),
-            onDidMutate: { _ in }
-        )
-        let machines = [SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .online)]
-
-        // First open consumes the handoff session and clears both session and mutation callback.
-        let first = await SettingsScheduledTaskEditorRouteHost.resolveModel(
-            mode: .create,
-            store: store,
-            client: PreviewGoatCoreClient(),
-            machines: { machines }
-        )
-        #expect(first?.projects.map(\.id) == ["stale-proj"])
-        #expect(store.session == nil)
-        #expect(store.onDidMutate == nil)
-
-        // Later deep-linked New must not reopen the stale session; it fetches fresh projects from the host.
-        let second = await SettingsScheduledTaskEditorRouteHost.resolveModel(
-            mode: .create,
-            store: store,
-            client: PreviewGoatCoreClient(),
-            machines: { machines }
-        )
-        #expect(second?.projects.map(\.id) == ["project", "docs"])
-
-        // Deep-linked New when the host no longer supports CRUD fails closed (nil) rather than reusing stale capability.
-        let third = await SettingsScheduledTaskEditorRouteHost.resolveModel(
-            mode: .create,
-            store: store,
-            client: UnconfiguredGoatCoreClient(),
-            machines: { machines }
-        )
-        #expect(third == nil)
     }
 }

@@ -123,12 +123,20 @@ extension LiveGoatCoreClient {
 
     /// Persists `visit` / `mark_read` for a bot chat on its owning host (local or remote Pool Hub).
     public func goatBotMarkRead(botID: String, chatID: String, visitedAt: Date?) async throws {
-        let target = try confirmedBotTarget(botID, thread: chatID)
-        let botScoped = HostScopedThreadID.format(environmentID: target.botEnvironmentID, threadID: chatID)
+        let botScoped = HostScopedThreadID.format(environmentID: try liveBotEnvironmentID(botID: botID), threadID: chatID)
+        let target: ConfirmedBotTarget
+        do {
+            target = try confirmedBotTarget(botID, thread: chatID)
+        } catch {
+            // No computer answers for the bot now. The read waits for the one that sent the card.
+            guard let held = heldReadTarget(scopedID: botScoped) else { throw error }
+            if let visitedAt { GoatBotLocalReadStore.shared.recordRead(for: botScoped, at: visitedAt) }
+            return try await queueReads([held], threadIDs: [botScoped: chatID]).send(visitedAt ?? Date())
+        }
         if let visitedAt {
             GoatBotLocalReadStore.shared.recordRead(for: botScoped, at: visitedAt)
         }
-        if target.remoteMachine != nil {
+        if let machine = target.remoteMachine {
             let cardSeq = frames.threadList.lifecycleRecord(forScopedID: botScoped)?.appliedSeq
             let cachedMaxSeq = lock.withLock {
                 maxSeqByScopedThread[botScoped] ?? maxSeqByScopedThread[
@@ -137,21 +145,16 @@ extension LiveGoatCoreClient {
             }
             let observedSeq = max(cardSeq ?? 0, cachedMaxSeq ?? 0)
             guard observedSeq > 0 else { return }
-            var params: [String: Any] = [
-                "threadId": chatID,
-                "seq": observedSeq,
-            ]
-            if let machine = target.remoteMachine?.wireObject {
-                params["machine"] = machine
+            guard frames.threadList.hostStatus(for: target.transportEnvironmentID).remoteMarkRead else {
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Update the paired GOAT 2 host to perform this action on threads running on another machine."))
             }
-            _ = try await performCanonicalRPC(
-                environmentID: target.transportEnvironmentID,
-                method: "mark_read",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
-                clientRequestID: UUID().uuidString
+            // A computer that is away gets it when it is back.
+            let read = ThreadReadTarget(
+                scopedID: botScoped, environmentID: target.transportEnvironmentID, rawThreadID: chatID,
+                machine: .init(nodeID: machine.nodeID, name: machine.name), sequence: observedSeq,
+                hostTimeMs: heldReadTarget(scopedID: botScoped)?.hostTimeMs
             )
-            let effectiveMs = Int64(saturating: ((visitedAt ?? Date()).timeIntervalSince1970 * 1000.0).rounded())
-            frames.markCardLocallyRead(scopedID: botScoped, visitedAtMs: effectiveMs)
+            try await queueReads([read], threadIDs: [botScoped: chatID]).send(visitedAt ?? Date())
             return
         }
         try await markThreadRead(threadID: botScoped, visitedAt: visitedAt)

@@ -1,17 +1,22 @@
-use std::sync::Arc;
-use std::time::Duration;
-
-use goat2_contracts::{
-    ClientFrame, EngineDriver, EngineRef, EngineTurnRef, FollowUpMode, LogEvent, NativeRefStrength,
-    ProviderCapabilities, RunAccepted, RunFinished, RunId, RunOutcome, RunStarted, ThreadCard,
-    ThreadCreated, ThreadId, ThreadKind,
+#[path = "support/fork.rs"]
+mod fork;
+use fork::{
+    Harness, accepted, codex_ref, completed, fork_capabilities, fork_engine, item, seed_source,
+    source_thread, started, user_message, user_thread,
 };
-use goat2_host::api::WsHost;
+use goat2_contracts::{
+    ClientFrame, EngineDriver, EngineRef, LogEvent, RunFinished, RunId, RunOutcome, ThreadCreated,
+    ThreadId, ThreadKind,
+};
+use goat2_host::api::{CommandReply, WsHost};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::EngineError;
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 struct FlakyStore {
     inner: LaneAStore,
@@ -122,19 +127,150 @@ impl goat2_host::store::ThreadStore for FlakyStore {
     }
 }
 
-struct Harness {
-    _dir: tempfile::TempDir,
-    host: Host,
-    fake: FakeEngine,
-    source: ThreadId,
+fn worktree_options(path: &Path, generation: u64) -> HostOptions {
+    HostOptions::new(
+        path.to_path_buf(),
+        generation,
+        "token".into(),
+        "/tmp".into(),
+    )
+    .with_worktree_runtime(Arc::new(goat2_host::worktree::WorktreeRuntimeDispatch))
+}
+
+impl Harness {
+    async fn fork(&self, request: ClientFrame) -> ThreadId {
+        self.host.command(request).await.unwrap().thread_id.unwrap()
+    }
+
+    async fn fork_source(&self, key: &str) -> ThreadId {
+        self.fork(frame(&self.source, key, None, false)).await
+    }
+
+    fn child_worktree(&self, key: &str) -> ClientFrame {
+        let mut request =
+            serde_json::to_value(child_frame(&self.source, key, &self.source)).unwrap();
+        request["worktree"] = serde_json::json!({"includeUncommitted": true});
+        serde_json::from_value(request).unwrap()
+    }
+
+    async fn restart_host(&self) -> Host {
+        start_replacement(self._dir.path(), self.host.store().clone(), &self.fake, &[]).await
+    }
+
+    async fn reopen_from_disk(self) -> Self {
+        self.host.shutdown().await;
+        let Self {
+            _dir,
+            host,
+            fake,
+            source,
+        } = self;
+        drop(host);
+        let (store, report) = LaneAStore::open(_dir.path()).unwrap();
+        let settled: Vec<_> = report
+            .settled
+            .iter()
+            .map(|s| ThreadId::new(s.thread_id.clone()))
+            .collect();
+        let host = start_replacement(_dir.path(), Arc::new(store), &fake, &settled).await;
+        Self {
+            _dir,
+            host,
+            fake,
+            source,
+        }
+    }
+
+    fn attempts(&self, id: &ThreadId) -> impl Iterator<Item = Vec<String>> {
+        self.fake
+            .turn_attempts()
+            .into_iter()
+            .filter_map(move |(thread, inputs)| (&thread == id).then_some(inputs))
+    }
+
+    async fn wait_for_turn(&self, id: &ThreadId, what: &str) {
+        wait_for(what, || self.attempts(id).next().is_some()).await;
+    }
+
+    async fn wait_for_completed_run(&self, id: &ThreadId, what: &str) {
+        wait_for(what, || {
+            let lines = self.host.store().read_after(id, 0).unwrap();
+            lines.iter().any(|line| {
+                matches!(&line.event, LogEvent::RunFinished(f) if f.outcome == RunOutcome::Completed)
+            })
+        }).await;
+    }
+
+    async fn wait_for_failed_preparation(&self, id: &ThreadId, what: &str) {
+        wait_for(what, || {
+            self.card(id).workspace.unwrap().preparation
+                == Some(goat2_contracts::WorktreePreparation::Failed)
+        })
+        .await;
+    }
+
+    async fn retry(&self, id: &ThreadId, key: &str) {
+        self.host
+            .command(ClientFrame::RetryThread {
+                machine: None,
+                skip_setup: None,
+                expected_run_id: None,
+                req_id: "r".into(),
+                client_request_id: key.into(),
+                thread_id: id.clone(),
+            })
+            .await
+            .unwrap();
+    }
+
+    fn append_history(&self, id: &ThreadId, count: usize) {
+        let events = (0..count)
+            .map(|_| {
+                LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
+                    title: Some("history".into()),
+                    ..Default::default()
+                }))
+            })
+            .collect();
+        self.host.store().append(id, events).unwrap();
+    }
+
+    fn launch_path(&self, id: &ThreadId) -> PathBuf {
+        self._dir
+            .path()
+            .join("worktree-launch")
+            .join(format!("{}.json", id.as_str()))
+    }
+
+    fn spawn_fork(&self, request: ClientFrame) -> tokio::task::JoinHandle<CommandReply> {
+        let host = self.host.clone();
+        tokio::spawn(async move { host.command(request).await })
+    }
+}
+
+async fn start_replacement(
+    path: &Path,
+    store: Arc<dyn ThreadStore>,
+    fake: &FakeEngine,
+    settled: &[ThreadId],
+) -> Host {
+    let host = Host::open(
+        worktree_options(path, 2),
+        store,
+        Arc::new(fake.clone()),
+        StallRecorder::open(path).unwrap(),
+    )
+    .unwrap();
+    host.start(settled).await.unwrap();
+    host
 }
 
 async fn harness() -> Harness {
     harness_with_limit(4).await
 }
 
-async fn harness_with_git(with_git: bool) -> Harness {
-    harness_with_store(4, false, with_git).await.0
+async fn git_harness() -> Harness {
+    harness_with_store(4, false, true).await.0
 }
 
 async fn harness_with_limit(max_children: usize) -> Harness {
@@ -161,151 +297,30 @@ async fn harness_with_store(
             &["config", "user.email", "test@example.com"],
             &["config", "user.name", "Test"],
         ] {
-            assert!(
-                goat2_host_testkit::git()
-                    .current_dir(&repo)
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            run_git(&repo, args);
         }
         std::fs::write(repo.join("tracked"), "base\n").unwrap();
         for args in [&["add", "."][..], &["commit", "-q", "-m", "initial"]] {
-            assert!(
-                goat2_host_testkit::git()
-                    .current_dir(&repo)
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            run_git(&repo, args);
         }
     }
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let store = store;
-    let fake = FakeEngine::new(FakeScript {
+    let fake = fork_engine(FakeScript {
         auto_finish: max_children != 1,
         ..FakeScript::default()
     });
-    let mut caps: ProviderCapabilities = serde_json::from_str(include_str!(
-        "../../goat2-contracts/tests/fixtures/provider_capabilities/example.json"
-    ))
-    .unwrap();
-    caps.identity.native_thread_ids = NativeRefStrength::Strong;
-    caps.identity.native_turn_ids = NativeRefStrength::Strong;
-    caps.threads.can_fork_thread = true;
-    caps.threads.can_fork_from_turn = true;
-    caps.context.accepts_synthetic_user_context = true;
-    caps.context.can_consume_handoff_summaries = true;
-    caps.context.supports_full_thread_handoff = true;
-    fake.set_fork_capabilities(caps);
-    let mut card: ThreadCard = serde_json::from_str(include_str!(
-        "../../goat2-contracts/tests/fixtures/thread_card/example.json"
-    ))
-    .unwrap();
-    card.engine.runtime_mode = goat2_contracts::RuntimeMode::FullAccess;
+    let mut created = source_thread();
+    created.engine.runtime_mode = goat2_contracts::RuntimeMode::FullAccess;
     if with_git {
-        card.engine.cwd = repo.to_string_lossy().into_owned();
+        created.engine.cwd = repo.to_string_lossy().into_owned();
     }
-    let source = ThreadId::new("fork-source");
-    store
-        .create(
-            &source,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "source".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: card.engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
-        .unwrap();
-    let source_ref = EngineRef {
-        driver: EngineDriver::Codex,
-        id: "native-source".into(),
-    };
-    store
-        .append(
-            &source,
-            vec![
-                LogEvent::RunStarted(RunStarted {
-                    run_id: RunId::new("run"),
-                    input_ids: vec![],
-                    generation: 1,
-                    engine_ref: Some(source_ref),
-                }),
-                LogEvent::RunAccepted(RunAccepted {
-                    run_id: RunId::new("run"),
-                    engine_turn_ref: Some(EngineTurnRef {
-                        driver: EngineDriver::Codex,
-                        id: "turn".into(),
-                    }),
-                    actual_execution: None,
-                }),
-                LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
-                    run_id: RunId::new("run"),
-                    item: goat2_contracts::TurnItem {
-                        id: goat2_contracts::ItemId::new("source-item"),
-                        thread_id: source.clone(),
-                        run_id: Some(RunId::new("run")),
-                        provider_thread_id: None,
-                        provider_turn_id: None,
-                        native_item_ref: None,
-                        parent_item_id: None,
-                        ordinal: 0,
-                        status: goat2_contracts::TurnItemStatus::Completed,
-                        title: None,
-                        started_at: None,
-                        completed_at: None,
-                        updated_at: "2026-01-01T00:00:00Z".into(),
-                        body: goat2_contracts::TurnItemBody::UserMessage {
-                            created_by: goat2_contracts::Actor::User,
-                            creation_source: goat2_contracts::CreationSource::Web,
-                            message_id: goat2_contracts::MessageId::new("source-message"),
-                            sender_thread_id: None,
-                            input_intent: goat2_contracts::UserMessageInputIntent::TurnStart,
-                            text: "distinct source history".into(),
-                            attachments: vec![],
-                        },
-                    },
-                    engine_locator: None,
-                    blob: None,
-                    full_item: None,
-                })),
-                LogEvent::RunFinished(RunFinished {
-                    run_id: RunId::new("run"),
-                    outcome: RunOutcome::Completed,
-                    stopped_by: None,
-                    reason: None,
-                    token_usage: None,
-                    model_unavailable: None,
-                }),
-            ],
-        )
-        .unwrap();
+    let source = seed_source(&store, created);
     let opts = HostOptions {
         bot_runtime: Some(goat2_host::bot::runtime::BotService::FACTORY),
         idle_stop: Duration::from_secs(30),
         max_children,
-        ..HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into())
-            .with_worktree_runtime(std::sync::Arc::new(
-                goat2_host::worktree::WorktreeRuntimeDispatch,
-            ))
+        ..worktree_options(dir.path(), 1)
     };
-    let stall = StallRecorder::open(dir.path()).unwrap();
     let fail_type = Arc::new(std::sync::Mutex::new(None));
     let store: Arc<dyn ThreadStore> = if fail_enabled {
         Arc::new(FlakyStore {
@@ -317,17 +332,8 @@ async fn harness_with_store(
     } else {
         Arc::new(store)
     };
-    let host = Host::open(opts, store, Arc::new(fake.clone()), stall).unwrap();
-    host.start(&[]).await.unwrap();
-    (
-        Harness {
-            _dir: dir,
-            host,
-            fake,
-            source,
-        },
-        fail_type,
-    )
+    let harness = Harness::start(dir, opts, store, fake, source).await;
+    (harness, fail_type)
 }
 
 fn frame(source: &ThreadId, key: &str, title: Option<&str>, worktree: bool) -> ClientFrame {
@@ -377,21 +383,14 @@ async fn fork_replay_repairs_failed_child_started_append() {
         t.host.command(request).await.unwrap().thread_id,
         Some(target.clone())
     );
-    let lines = t.host.store().read_after(&t.source, 0).unwrap();
-    assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::ChildStarted(event) if event.child_thread_id == target)).count(), 1);
+    t.assert_child_started_once(&target);
     assert_eq!(t.fake.fork_specs().len(), 1);
 }
 
 #[tokio::test]
 async fn forks_keep_the_ordinary_effort_without_the_source_persistence_override() {
     let t = harness().await;
-    let mut selection = t
-        .host
-        .store()
-        .card(&t.source)
-        .unwrap()
-        .engine
-        .model_selection;
+    let mut selection = t.card(&t.source).engine.model_selection;
     selection.options = Some(
         serde_json::from_value(serde_json::json!([
             {"id":"reasoningEffort","value":"high"}, {"id":"persistenceMode","value":true}
@@ -410,14 +409,8 @@ async fn forks_keep_the_ordinary_effort_without_the_source_persistence_override(
             ))],
         )
         .unwrap();
-    let target = t
-        .host
-        .command(frame(&t.source, "fresh-mode", None, false))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    let fork = t.host.store().card(&target).unwrap();
+    let target = t.fork_source("fresh-mode").await;
+    let fork = t.card(&target);
     assert_eq!(
         fork.engine.model_selection.options.as_deref(),
         Some(&selection.options.unwrap()[..1])
@@ -432,13 +425,7 @@ async fn forks_keep_the_ordinary_effort_without_the_source_persistence_override(
         fork.engine.model_selection
     );
     assert_eq!(
-        t.host
-            .store()
-            .card(&t.source)
-            .unwrap()
-            .engine
-            .model_selection
-            .persistence_mode(),
+        t.card(&t.source).engine.model_selection.persistence_mode(),
         Some(true)
     );
 }
@@ -452,48 +439,20 @@ async fn fork_runtime_mode_respects_parent_ceiling() {
         .enumerate()
     {
         let parent = ThreadId::new(format!("mode-parent-{index}"));
-        let mut engine = t.host.store().card(&t.source).unwrap().engine;
+        let mut engine = t.card(&t.source).engine;
         engine.runtime_mode = mode.clone();
         t.host
             .store()
-            .create(
-                &parent,
-                ThreadCreated {
-                    capability_ceiling: None,
-                    kind: ThreadKind::User,
-                    title: "parent".into(),
-                    project_id: None,
-                    bot_id: None,
-                    parent: None,
-                    launched_by: None,
-                    side_chat_of: None,
-                    forked_from: None,
-                    engine_ref: None,
-                    workspace: None,
-                    client_request_id: None,
-                    request_hash: None,
-                    engine,
-                    follow_up_mode: FollowUpMode::Steer,
-                    bot_work_kind: None,
-                    google_workspace_connectors: None,
-                },
-            )
+            .create(&parent, user_thread("parent", engine))
             .unwrap();
         let target = t
-            .host
-            .command(child_frame(
+            .fork(child_frame(
                 &t.source,
                 &format!("mode-child-{index}"),
                 &parent,
             ))
-            .await
-            .unwrap()
-            .thread_id
-            .unwrap();
-        assert_eq!(
-            t.host.store().card(&target).unwrap().engine.runtime_mode,
-            mode
-        );
+            .await;
+        assert_eq!(t.card(&target).engine.runtime_mode, mode);
         assert_eq!(
             t.fake
                 .fork_specs()
@@ -504,17 +463,8 @@ async fn fork_runtime_mode_respects_parent_ceiling() {
             mode
         );
     }
-    let target = t
-        .host
-        .command(frame(&t.source, "mode-top", None, false))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    assert_eq!(
-        t.host.store().card(&target).unwrap().engine.runtime_mode,
-        RuntimeMode::FullAccess
-    );
+    let target = t.fork_source("mode-top").await;
+    assert_eq!(t.card(&target).engine.runtime_mode, RuntimeMode::FullAccess);
     assert_eq!(
         t.fake
             .fork_specs()
@@ -529,10 +479,7 @@ async fn fork_runtime_mode_respects_parent_ceiling() {
 #[tokio::test]
 async fn fork_child_of_bot_receives_worker_brief() {
     let t = harness().await;
-    t.fake.set_fork_result(Ok(EngineRef {
-        driver: EngineDriver::Codex,
-        id: "bot-native-fork".into(),
-    }));
+    t.native_target("bot-native-fork");
     let bot = t
         .host
         .bots()
@@ -540,17 +487,8 @@ async fn fork_child_of_bot_receives_worker_brief() {
         .find(|bot| bot.role == goat2_contracts::BotRole::Main)
         .unwrap();
     let parent = bot.session_thread_id.clone();
-    let target = t
-        .host
-        .command(child_frame(&t.source, "bot-fork", &parent))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    assert_eq!(
-        t.host.store().card(&target).unwrap().bot_id,
-        Some(bot.bot_id)
-    );
+    let target = t.fork(child_frame(&t.source, "bot-fork", &parent)).await;
+    assert_eq!(t.card(&target).bot_id, Some(bot.bot_id));
     send_input(&t, &target, "bot-fork-work", "Fix the tests").await;
     wait_for("fork worker turn", || {
         !t.fake.turn_texts(&target).is_empty()
@@ -568,31 +506,10 @@ async fn fork_child_of_bot_receives_worker_brief() {
 async fn fork_replay_after_parent_deletion_returns_existing_child() {
     let (t, fail_type) = harness_with_failure(4).await;
     let parent = ThreadId::new("parent-to-delete");
-    let engine = t.host.store().card(&t.source).unwrap().engine;
+    let engine = t.card(&t.source).engine;
     t.host
         .store()
-        .create(
-            &parent,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "parent".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
+        .create(&parent, user_thread("parent", engine))
         .unwrap();
     *fail_type.lock().unwrap() = Some("child.started");
     let request = child_frame(&t.source, "deleted-parent", &parent);
@@ -621,14 +538,8 @@ async fn fork_replay_after_parent_deletion_returns_existing_child() {
 async fn adding_parent_to_existing_top_level_fork_conflicts() {
     let t = harness().await;
     let key = "add-parent";
-    let target = t
-        .host
-        .command(frame(&t.source, key, None, false))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    assert!(t.host.store().card(&target).unwrap().parent.is_none());
+    let target = t.fork_source(key).await;
+    assert!(t.card(&target).parent.is_none());
     assert_eq!(
         t.host
             .command(child_frame(&t.source, key, &t.source))
@@ -665,32 +576,13 @@ async fn pre_parent_fork_creation_receipt_still_replays() {
     hasher.update(salt);
     hasher.update(br#"{"domain":"fork_thread","run":null,"source":"fork-source","title":null,"worktree":null}"#);
     let hash = format!("{:x}", hasher.finalize());
-    let engine = t.host.store().card(&t.source).unwrap().engine;
-    t.host
-        .store()
-        .create(
-            &target,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "legacy fork".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: Some(key.into()),
-                request_hash: Some(hash),
-                engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
-        .unwrap();
+    let engine = t.card(&t.source).engine;
+    let legacy = ThreadCreated {
+        client_request_id: Some(key.into()),
+        request_hash: Some(hash),
+        ..user_thread("legacy fork", engine)
+    };
+    t.host.store().create(&target, legacy).unwrap();
     assert_eq!(
         t.host
             .command(frame(&t.source, key, None, false))
@@ -706,18 +598,11 @@ async fn pre_parent_fork_creation_receipt_still_replays() {
 async fn fork_with_parent_records_child_and_replays_only_matching_parent() {
     let t = harness().await;
     let request = child_frame(&t.source, "child-fork", &t.source);
-    let target = t
-        .host
-        .command(request.clone())
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    let card = t.host.store().card(&target).unwrap();
+    let target = t.fork(request.clone()).await;
+    let card = t.card(&target);
     assert_eq!(card.kind, ThreadKind::Worker);
     assert_eq!(card.parent.unwrap().thread_id, t.source);
-    let lines = t.host.store().read_after(&t.source, 0).unwrap();
-    assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::ChildStarted(event) if event.child_thread_id == target)).count(), 1);
+    t.assert_child_started_once(&target);
     let replay = t.host.command(request).await.unwrap();
     assert_eq!(replay.thread_id, Some(target.clone()));
     assert_eq!(replay.deduped, Some(true));
@@ -766,39 +651,13 @@ async fn fork_parent_budget_refusal_has_no_effects() {
 async fn parent_is_in_durable_fork_request_hash() {
     let t = harness().await;
     let request = child_frame(&t.source, "durable-child", &t.source);
-    let target = t
-        .host
-        .command(request.clone())
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    t.host.shutdown().await;
+    let target = t.fork(request.clone()).await;
     let Harness {
-        _dir: dir,
-        host: old_host,
+        host,
         fake,
         source,
-    } = t;
-    drop(old_host);
-    let path = dir.path();
-    let (store, report) = LaneAStore::open(path).unwrap();
-    let settled: Vec<ThreadId> = report
-        .settled
-        .iter()
-        .map(|s| ThreadId::new(s.thread_id.clone()))
-        .collect();
-    let host = Host::open(
-        HostOptions::new(path.to_path_buf(), 2, "token".into(), "/tmp".into())
-            .with_worktree_runtime(std::sync::Arc::new(
-                goat2_host::worktree::WorktreeRuntimeDispatch,
-            )),
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        StallRecorder::open(path).unwrap(),
-    )
-    .unwrap();
-    host.start(&settled).await.unwrap();
+        _dir,
+    } = t.reopen_from_disk().await;
     assert_eq!(
         host.command(request).await.unwrap().thread_id,
         Some(target.clone())
@@ -824,12 +683,8 @@ async fn parent_is_in_durable_fork_request_hash() {
 async fn running_parented_fork_uses_child_budget() {
     let t = harness_with_limit(1).await;
     let target = t
-        .host
-        .command(child_frame(&t.source, "first-child", &t.source))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+        .fork(child_frame(&t.source, "first-child", &t.source))
+        .await;
     send_input(&t, &target, "child-input", "work").await;
     let before = t.host.store().cards().len();
     let error = t
@@ -843,28 +698,19 @@ async fn running_parented_fork_uses_child_budget() {
 
 #[tokio::test]
 async fn parented_worktree_fork_carries_uncommitted_changes() {
-    let t = harness_with_git(true).await;
+    let t = git_harness().await;
     let repo = t._dir.path().join("repo");
     std::fs::write(repo.join("tracked"), "child captured\n").unwrap();
-    let mut request =
-        serde_json::to_value(child_frame(&t.source, "parent-worktree", &t.source)).unwrap();
-    request["worktree"] = serde_json::json!({"includeUncommitted": true});
-    let request = serde_json::from_value(request).unwrap();
-    let id = t.host.command(request).await.unwrap().thread_id.unwrap();
-    let card = t.host.store().card(&id).unwrap();
+    let request = t.child_worktree("parent-worktree");
+    let id = t.fork(request).await;
+    let card = t.card(&id);
     assert_eq!(card.kind, ThreadKind::Worker);
     assert_eq!(card.parent.unwrap().thread_id, t.source);
-    let lines = t.host.store().read_after(&t.source, 0).unwrap();
-    assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::ChildStarted(started) if started.child_thread_id == id)).count(), 1);
+    t.assert_child_started_once(&id);
     send_input(&t, &id, "parent-worktree-input", "work").await;
-    wait_for("parented worktree fork first run", || {
-        t.fake
-            .turn_attempts()
-            .iter()
-            .any(|(thread, _)| thread == &id)
-    })
-    .await;
-    let workspace = t.host.store().card(&id).unwrap().workspace.unwrap();
+    t.wait_for_turn(&id, "parented worktree fork first run")
+        .await;
+    let workspace = t.card(&id).workspace.unwrap();
     assert_eq!(
         workspace.preparation,
         Some(goat2_contracts::WorktreePreparation::Ready)
@@ -882,44 +728,23 @@ async fn parent_budget_refuses_before_worktree_snapshot() {
     let repo = t._dir.path().join("repo");
     std::fs::write(repo.join("tracked"), "changed\n").unwrap();
     let before = t.host.store().cards().len();
-    let mut request =
-        serde_json::to_value(child_frame(&t.source, "denied-worktree", &t.source)).unwrap();
-    request["worktree"] = serde_json::json!({"includeUncommitted": true});
+    let request = t.child_worktree("denied-worktree");
     assert_eq!(
-        t.host
-            .command(serde_json::from_value(request).unwrap())
-            .await
-            .unwrap_err()
-            .reason,
+        t.host.command(request).await.unwrap_err().reason,
         "child_budget"
     );
     assert_eq!(t.host.store().cards().len(), before);
     assert!(t.fake.fork_specs().is_empty());
-    let output = goat2_host_testkit::git()
-        .current_dir(repo)
-        .args(["for-each-ref", "--format=%(refname)", "refs/goat/snapshots"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert!(output.stdout.is_empty());
+    assert!(snapshot_refs(&repo, "--format=%(refname)").is_empty());
 }
 
 #[tokio::test]
 async fn parented_worktree_fork_reuses_saved_launch_before_card() {
-    let t = harness_with_git(true).await;
+    let t = git_harness().await;
     let repo = t._dir.path().join("repo");
     std::fs::write(repo.join("tracked"), "first snapshot\n").unwrap();
-    let mut request =
-        serde_json::to_value(child_frame(&t.source, "parent-saved", &t.source)).unwrap();
-    request["worktree"] = serde_json::json!({"includeUncommitted": true});
-    let request: ClientFrame = serde_json::from_value(request).unwrap();
-    let id = t
-        .host
-        .command(request.clone())
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let request = t.child_worktree("parent-saved");
+    let id = t.fork(request.clone()).await;
     let launch = goat2_host::worktree::wiring::load_launch(t._dir.path(), &id)
         .unwrap()
         .unwrap();
@@ -927,28 +752,9 @@ async fn parented_worktree_fork_reuses_saved_launch_before_card() {
     t.host.shutdown().await;
     t.host.store().delete(&id).unwrap();
     std::fs::write(repo.join("tracked"), "later\n").unwrap();
-    let opts = HostOptions::new(
-        t._dir.path().to_path_buf(),
-        2,
-        "token".into(),
-        "/tmp".into(),
-    )
-    .with_worktree_runtime(std::sync::Arc::new(
-        goat2_host::worktree::WorktreeRuntimeDispatch,
-    ));
-    let host = Host::open(
-        opts,
-        t.host.store().clone(),
-        Arc::new(t.fake.clone()),
-        StallRecorder::open(t._dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
     let restarted = Harness {
-        _dir: t._dir,
-        host,
-        fake: t.fake,
-        source: t.source,
+        host: t.restart_host().await,
+        ..t
     };
     assert_eq!(
         restarted.host.command(request).await.unwrap().thread_id,
@@ -961,22 +767,12 @@ async fn parented_worktree_fork_reuses_saved_launch_before_card() {
         restored.extras.carry_snapshot.as_deref(),
         Some(snapshot.as_str())
     );
-    let lines = restarted
-        .host
-        .store()
-        .read_after(&restarted.source, 0)
-        .unwrap();
-    assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::ChildStarted(started) if started.child_thread_id == id)).count(), 1);
+    restarted.assert_child_started_once(&id);
     send_input(&restarted, &id, "parent-saved-input", "work").await;
-    wait_for("restored parented worktree", || {
-        restarted
-            .fake
-            .turn_attempts()
-            .iter()
-            .any(|(thread, _)| thread == &id)
-    })
-    .await;
-    let workspace = restarted.host.store().card(&id).unwrap().workspace.unwrap();
+    restarted
+        .wait_for_turn(&id, "restored parented worktree")
+        .await;
+    let workspace = restarted.card(&id).workspace.unwrap();
     assert_eq!(
         std::fs::read(std::path::PathBuf::from(workspace.worktree_path.unwrap()).join("tracked"))
             .unwrap(),
@@ -986,36 +782,24 @@ async fn parented_worktree_fork_reuses_saved_launch_before_card() {
 
 #[tokio::test]
 async fn worktree_fork_prepares_carried_content_before_first_run() {
-    let t = harness_with_git(true).await;
+    let t = git_harness().await;
     let repo = t._dir.path().join("repo");
     std::fs::write(repo.join("tracked"), "changed\n").unwrap();
     std::fs::write(repo.join("new"), "new\n").unwrap();
     let request = frame(&t.source, "worktree-success", None, true);
-    let id = t
-        .host
-        .command(request.clone())
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let id = t.fork(request.clone()).await;
     assert_eq!(
         t.host.command(request).await.unwrap().thread_id,
         Some(id.clone())
     );
-    let card = t.host.store().card(&id).unwrap();
+    let card = t.card(&id);
     assert_eq!(
         card.workspace.unwrap().preparation,
         Some(goat2_contracts::WorktreePreparation::Preparing)
     );
     send_input(&t, &id, "worktree-first", "hello").await;
-    wait_for("fork first run", || {
-        t.fake
-            .turn_attempts()
-            .iter()
-            .any(|(thread, _)| thread == &id)
-    })
-    .await;
-    let workspace = t.host.store().card(&id).unwrap().workspace.unwrap();
+    t.wait_for_turn(&id, "fork first run").await;
+    let workspace = t.card(&id).workspace.unwrap();
     assert_eq!(
         workspace.preparation,
         Some(goat2_contracts::WorktreePreparation::Ready)
@@ -1028,7 +812,7 @@ async fn worktree_fork_prepares_carried_content_before_first_run() {
 
 #[tokio::test]
 async fn worktree_fork_without_uncommitted_changes_starts_clean() {
-    let t = harness_with_git(true).await;
+    let t = git_harness().await;
     let repo = t._dir.path().join("repo");
     std::fs::write(repo.join("tracked"), "changed\n").unwrap();
     std::fs::write(repo.join("new"), "new\n").unwrap();
@@ -1037,16 +821,10 @@ async fn worktree_fork_without_uncommitted_changes_starts_clean() {
         "threadId":t.source, "worktree":{"includeUncommitted":false}
     }))
     .unwrap();
-    let id = t.host.command(request).await.unwrap().thread_id.unwrap();
+    let id = t.fork(request).await;
     send_input(&t, &id, "clean-first", "hello").await;
-    wait_for("clean fork first run", || {
-        t.fake
-            .turn_attempts()
-            .iter()
-            .any(|(thread, _)| thread == &id)
-    })
-    .await;
-    let workspace = t.host.store().card(&id).unwrap().workspace.unwrap();
+    t.wait_for_turn(&id, "clean fork first run").await;
+    let workspace = t.card(&id).workspace.unwrap();
     let path = std::path::PathBuf::from(workspace.worktree_path.unwrap());
     assert_eq!(std::fs::read(path.join("tracked")).unwrap(), b"base\n");
     assert!(!path.join("new").exists());
@@ -1055,75 +833,23 @@ async fn worktree_fork_without_uncommitted_changes_starts_clean() {
 
 #[tokio::test]
 async fn worktree_fork_retains_snapshot_across_restart() {
-    let t = harness_with_git(true).await;
+    let t = git_harness().await;
     let repo = t._dir.path().join("repo");
     std::fs::write(repo.join("tracked"), "captured\n").unwrap();
-    let id = t
-        .host
-        .command(frame(&t.source, "restart-carry", None, true))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let id = t.fork(frame(&t.source, "restart-carry", None, true)).await;
     t.host.shutdown().await;
     std::fs::write(repo.join("tracked"), "later\n").unwrap();
-    let opts = HostOptions::new(
-        t._dir.path().to_path_buf(),
-        2,
-        "token".into(),
-        "/tmp".into(),
-    )
-    .with_worktree_runtime(std::sync::Arc::new(
-        goat2_host::worktree::WorktreeRuntimeDispatch,
-    ));
-    let host = Host::open(
-        opts,
-        t.host.store().clone(),
-        Arc::new(t.fake.clone()),
-        StallRecorder::open(t._dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
     let restarted = Harness {
-        _dir: t._dir,
-        host,
-        fake: t.fake,
-        source: t.source,
+        host: t.restart_host().await,
+        ..t
     };
     send_input(&restarted, &id, "after-restart-carry", "hello").await;
-    wait_for("interrupted preparation", || {
-        restarted
-            .host
-            .store()
-            .card(&id)
-            .unwrap()
-            .workspace
-            .unwrap()
-            .preparation
-            == Some(goat2_contracts::WorktreePreparation::Failed)
-    })
-    .await;
     restarted
-        .host
-        .command(ClientFrame::RetryThread {
-            machine: None,
-            skip_setup: None,
-            expected_run_id: None,
-            req_id: "r".into(),
-            client_request_id: "retry-carry".into(),
-            thread_id: id.clone(),
-        })
-        .await
-        .unwrap();
-    wait_for("carried fork run", || {
-        restarted
-            .fake
-            .turn_attempts()
-            .iter()
-            .any(|(thread, _)| thread == &id)
-    })
-    .await;
-    let workspace = restarted.host.store().card(&id).unwrap().workspace.unwrap();
+        .wait_for_failed_preparation(&id, "interrupted preparation")
+        .await;
+    restarted.retry(&id, "retry-carry").await;
+    restarted.wait_for_turn(&id, "carried fork run").await;
+    let workspace = restarted.card(&id).workspace.unwrap();
     let path = std::path::PathBuf::from(workspace.worktree_path.unwrap());
     assert_eq!(std::fs::read(path.join("tracked")).unwrap(), b"captured\n");
     assert_eq!(std::fs::read(repo.join("tracked")).unwrap(), b"later\n");
@@ -1131,17 +857,11 @@ async fn worktree_fork_retains_snapshot_across_restart() {
 
 #[tokio::test]
 async fn worktree_fork_replays_when_recording_stopped_after_card_creation() {
-    let t = harness_with_git(true).await;
+    let t = git_harness().await;
     let repo = t._dir.path().join("repo");
     std::fs::write(repo.join("tracked"), "captured\n").unwrap();
     let request = frame(&t.source, "record-gap", None, true);
-    let id = t
-        .host
-        .command(request.clone())
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let id = t.fork(request.clone()).await;
     let lines = t.host.store().read_after(&id, 0).unwrap();
     let LogEvent::ThreadCreated(created) = &lines[0].event else {
         panic!("missing thread.created")
@@ -1150,71 +870,22 @@ async fn worktree_fork_replays_when_recording_stopped_after_card_creation() {
     t.host.shutdown().await;
     t.host.store().delete(&id).unwrap();
     t.host.store().create(&id, *created).unwrap();
-    let opts = HostOptions::new(
-        t._dir.path().to_path_buf(),
-        2,
-        "token".into(),
-        "/tmp".into(),
-    )
-    .with_worktree_runtime(std::sync::Arc::new(
-        goat2_host::worktree::WorktreeRuntimeDispatch,
-    ));
-    let host = Host::open(
-        opts,
-        t.host.store().clone(),
-        Arc::new(t.fake.clone()),
-        StallRecorder::open(t._dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
     let restarted = Harness {
-        _dir: t._dir,
-        host,
-        fake: t.fake,
-        source: t.source,
+        host: t.restart_host().await,
+        ..t
     };
     assert_eq!(
         restarted.host.command(request).await.unwrap().thread_id,
         Some(id.clone())
     );
     send_input(&restarted, &id, "gap-first", "hello").await;
-    wait_for("interrupted fork", || {
-        restarted
-            .host
-            .store()
-            .card(&id)
-            .unwrap()
-            .workspace
-            .unwrap()
-            .preparation
-            == Some(goat2_contracts::WorktreePreparation::Failed)
-    })
-    .await;
     restarted
-        .host
-        .command(ClientFrame::RetryThread {
-            machine: None,
-            skip_setup: None,
-            expected_run_id: None,
-            req_id: "r".into(),
-            client_request_id: "gap-retry".into(),
-            thread_id: id.clone(),
-        })
-        .await
-        .unwrap();
-    wait_for("fork run after gap", || {
-        restarted
-            .fake
-            .turn_attempts()
-            .iter()
-            .any(|(thread, _)| thread == &id)
-    })
-    .await;
+        .wait_for_failed_preparation(&id, "interrupted fork")
+        .await;
+    restarted.retry(&id, "gap-retry").await;
+    restarted.wait_for_turn(&id, "fork run after gap").await;
     let path = restarted
-        .host
-        .store()
         .card(&id)
-        .unwrap()
         .workspace
         .unwrap()
         .worktree_path
@@ -1227,83 +898,32 @@ async fn worktree_fork_replays_when_recording_stopped_after_card_creation() {
 
 #[tokio::test]
 async fn worktree_fork_reuses_launch_saved_before_card() {
-    let t = harness_with_git(true).await;
+    let t = git_harness().await;
     let repo = t._dir.path().join("repo");
     std::fs::write(repo.join("tracked"), "first\n").unwrap();
     let request = frame(&t.source, "pre-card-gap", None, true);
-    let id = t
-        .host
-        .command(request.clone())
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    let refs_before = goat2_host_testkit::git()
-        .current_dir(&repo)
-        .args([
-            "for-each-ref",
-            "--format=%(refname) %(objectname)",
-            "refs/goat/snapshots",
-        ])
-        .output()
-        .unwrap()
-        .stdout;
+    let id = t.fork(request.clone()).await;
+    let refs_before = snapshot_refs(&repo, "--format=%(refname) %(objectname)");
     assert_eq!(String::from_utf8_lossy(&refs_before).lines().count(), 1);
     t.host.shutdown().await;
     t.host.store().delete(&id).unwrap();
     std::fs::write(repo.join("tracked"), "second\n").unwrap();
-    let opts = HostOptions::new(
-        t._dir.path().to_path_buf(),
-        2,
-        "token".into(),
-        "/tmp".into(),
-    )
-    .with_worktree_runtime(std::sync::Arc::new(
-        goat2_host::worktree::WorktreeRuntimeDispatch,
-    ));
-    let host = Host::open(
-        opts,
-        t.host.store().clone(),
-        Arc::new(t.fake.clone()),
-        StallRecorder::open(t._dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
     let restarted = Harness {
-        _dir: t._dir,
-        host,
-        fake: t.fake,
-        source: t.source,
+        host: t.restart_host().await,
+        ..t
     };
     assert_eq!(
         restarted.host.command(request).await.unwrap().thread_id,
         Some(id.clone())
     );
-    let refs_after = goat2_host_testkit::git()
-        .current_dir(&repo)
-        .args([
-            "for-each-ref",
-            "--format=%(refname) %(objectname)",
-            "refs/goat/snapshots",
-        ])
-        .output()
-        .unwrap()
-        .stdout;
+    let refs_after = snapshot_refs(&repo, "--format=%(refname) %(objectname)");
     assert_eq!(refs_before, refs_after);
     send_input(&restarted, &id, "pre-card-first", "hello").await;
-    wait_for("fork after pre-card interruption", || {
-        restarted
-            .fake
-            .turn_attempts()
-            .iter()
-            .any(|(thread, _)| thread == &id)
-    })
-    .await;
+    restarted
+        .wait_for_turn(&id, "fork after pre-card interruption")
+        .await;
     let path = restarted
-        .host
-        .store()
         .card(&id)
-        .unwrap()
         .workspace
         .unwrap()
         .worktree_path
@@ -1314,108 +934,30 @@ async fn worktree_fork_reuses_launch_saved_before_card() {
     );
 }
 
-#[tokio::test]
-async fn startup_cleans_expired_orphan_fork_without_touching_live_launch() {
-    let t = harness_with_git(true).await;
-    let repo = t._dir.path().join("repo");
-    std::fs::write(repo.join("tracked"), "changed\n").unwrap();
-    let orphan = t
-        .host
-        .command(frame(&t.source, "orphan-old", None, true))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    let live = t
-        .host
-        .command(frame(&t.source, "live-old", None, true))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    t.host.shutdown().await;
-    t.host.store().delete(&orphan).unwrap();
-    let launch = |id: &ThreadId| {
-        t._dir
-            .path()
-            .join("worktree-launch")
-            .join(format!("{}.json", id.as_str()))
-    };
-    for id in [&orphan, &live] {
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(launch(id))
-            .unwrap();
-        file.set_times(
-            std::fs::FileTimes::new()
-                .set_modified(std::time::SystemTime::now() - Duration::from_secs(25 * 60 * 60)),
-        )
-        .unwrap();
-    }
-    let opts = HostOptions::new(
-        t._dir.path().to_path_buf(),
-        2,
-        "token".into(),
-        "/tmp".into(),
-    )
-    .with_worktree_runtime(std::sync::Arc::new(
-        goat2_host::worktree::WorktreeRuntimeDispatch,
-    ));
-    let host = Host::open(
-        opts,
-        t.host.store().clone(),
-        Arc::new(t.fake.clone()),
-        StallRecorder::open(t._dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let refs = goat2_host_testkit::git()
-                .current_dir(&repo)
-                .args(["for-each-ref", "--format=%(refname)", "refs/goat/snapshots"])
-                .output()
-                .unwrap();
-            assert!(refs.status.success());
-            if !launch(&orphan).exists()
-                && String::from_utf8_lossy(&refs.stdout).lines().count() == 1
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("orphan cleanup finishes");
-    assert!(!launch(&orphan).exists());
-    assert!(launch(&live).exists());
-    let refs = goat2_host_testkit::git()
-        .current_dir(&repo)
-        .args(["for-each-ref", "--format=%(refname)", "refs/goat/snapshots"])
-        .output()
-        .unwrap();
-    assert!(refs.status.success());
-    assert_eq!(String::from_utf8_lossy(&refs.stdout).lines().count(), 1);
+fn run_git(repo: &Path, args: &[&str]) {
+    assert!(
+        goat2_host_testkit::git()
+            .current_dir(repo)
+            .args(args)
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 
-#[tokio::test]
-async fn startup_cleans_unreferenced_old_snapshot_but_keeps_live_snapshot() {
-    let t = harness_with_git(true).await;
-    let repo = t._dir.path().join("repo");
-    let live = t
-        .host
-        .command(frame(&t.source, "live-old-ref", None, true))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    let mut launch = goat2_host::worktree::wiring::load_launch(t._dir.path(), &live)
-        .unwrap()
-        .unwrap();
-    let live_ref = launch.extras.carry_snapshot.clone().unwrap();
-    let orphan_ref = "refs/goat/snapshots/fork-11111111-1111-4111-8111-111111111111";
+fn snapshot_refs(repo: &Path, format: &str) -> Vec<u8> {
     let output = goat2_host_testkit::git()
-        .current_dir(&repo)
+        .current_dir(repo)
+        .args(["for-each-ref", format, "refs/goat/snapshots"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    output.stdout
+}
+
+fn old_snapshot(repo: &Path, references: &[&str]) -> String {
+    let output = goat2_host_testkit::git()
+        .current_dir(repo)
         .args([
             "commit-tree",
             "HEAD^{tree}",
@@ -1430,83 +972,103 @@ async fn startup_cleans_unreferenced_old_snapshot_but_keeps_live_snapshot() {
         .unwrap();
     assert!(output.status.success());
     let oid = String::from_utf8(output.stdout).unwrap().trim().to_owned();
-    for reference in [orphan_ref, live_ref.as_str()] {
-        assert!(
-            goat2_host_testkit::git()
-                .current_dir(&repo)
-                .args(["update-ref", reference, &oid])
-                .status()
-                .unwrap()
-                .success()
-        );
+
+    for reference in references {
+        run_git(repo, &["update-ref", reference, &oid]);
     }
-    launch.fork_admission.as_mut().unwrap().snapshot_oid = Some(oid.clone());
-    launch.extras.carry_snapshot_oid = Some(oid);
-    goat2_host::worktree::wiring::save_launch(t._dir.path(), &live, &launch).unwrap();
-    t.host.shutdown().await;
-    let opts = HostOptions::new(
-        t._dir.path().to_path_buf(),
-        2,
-        "token".into(),
-        "/tmp".into(),
-    )
-    .with_worktree_runtime(std::sync::Arc::new(
-        goat2_host::worktree::WorktreeRuntimeDispatch,
-    ));
-    let host = Host::open(
-        opts,
-        t.host.store().clone(),
-        Arc::new(t.fake.clone()),
-        StallRecorder::open(t._dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let exists = goat2_host_testkit::git()
-                .current_dir(&repo)
-                .args(["show-ref", "--verify", "--quiet", orphan_ref])
-                .status()
-                .unwrap()
-                .success();
-            if !exists {
-                break;
-            }
+    oid
+}
+
+fn ref_exists(repo: &Path, reference: &str) -> bool {
+    goat2_host_testkit::git()
+        .current_dir(repo)
+        .args(["show-ref", "--verify", "--quiet", reference])
+        .status()
+        .unwrap()
+        .success()
+}
+
+async fn wait_for_cleanup(seconds: u64, message: &str, done: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(seconds), async {
+        while !done() {
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("orphan ref is cleaned");
-    assert!(
-        goat2_host_testkit::git()
-            .current_dir(&repo)
-            .args(["show-ref", "--verify", "--quiet", &live_ref])
-            .status()
-            .unwrap()
-            .success()
-    );
+    .expect(message);
+}
+
+#[tokio::test]
+async fn startup_cleans_expired_orphan_fork_without_touching_live_launch() {
+    let t = git_harness().await;
+    let repo = t._dir.path().join("repo");
+    std::fs::write(repo.join("tracked"), "changed\n").unwrap();
+    let orphan = t.fork(frame(&t.source, "orphan-old", None, true)).await;
+    let live = t.fork(frame(&t.source, "live-old", None, true)).await;
+    t.host.shutdown().await;
+    t.host.store().delete(&orphan).unwrap();
+    for id in [&orphan, &live] {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(t.launch_path(id))
+            .unwrap();
+        file.set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(25 * 60 * 60)),
+        )
+        .unwrap();
+    }
+    let _host = t.restart_host().await;
+    wait_for_cleanup(10, "orphan cleanup finishes", || {
+        let refs = snapshot_refs(&repo, "--format=%(refname)");
+        !t.launch_path(&orphan).exists() && String::from_utf8_lossy(&refs).lines().count() == 1
+    })
+    .await;
+    assert!(!t.launch_path(&orphan).exists());
+    assert!(t.launch_path(&live).exists());
+    let refs = snapshot_refs(&repo, "--format=%(refname)");
+    assert_eq!(String::from_utf8_lossy(&refs).lines().count(), 1);
+}
+
+#[tokio::test]
+async fn startup_cleans_unreferenced_old_snapshot_but_keeps_live_snapshot() {
+    let t = git_harness().await;
+    let repo = t._dir.path().join("repo");
+    let live = t.fork(frame(&t.source, "live-old-ref", None, true)).await;
+    let mut launch = goat2_host::worktree::wiring::load_launch(t._dir.path(), &live)
+        .unwrap()
+        .unwrap();
+    let live_ref = launch.extras.carry_snapshot.clone().unwrap();
+    let orphan_ref = "refs/goat/snapshots/fork-11111111-1111-4111-8111-111111111111";
+    let oid = old_snapshot(&repo, &[orphan_ref, &live_ref]);
+    launch.fork_admission.as_mut().unwrap().snapshot_oid = Some(oid.clone());
+    launch.extras.carry_snapshot_oid = Some(oid);
+    goat2_host::worktree::wiring::save_launch(t._dir.path(), &live, &launch).unwrap();
+    t.host.shutdown().await;
+    let _host = t.restart_host().await;
+    wait_for_cleanup(3, "orphan ref is cleaned", || {
+        !ref_exists(&repo, orphan_ref)
+    })
+    .await;
+    assert!(ref_exists(&repo, &live_ref));
 }
 
 #[tokio::test]
 async fn startup_finds_orphan_snapshot_after_source_and_launch_are_removed() {
-    let t = harness_with_git(true).await;
+    let t = git_harness().await;
     let repo = t._dir.path().join("repo");
     let linked = t._dir.path().join("source-worktree");
-    assert!(
-        goat2_host_testkit::git()
-            .current_dir(&repo)
-            .args([
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "source-linked",
-                linked.to_str().unwrap(),
-                "HEAD"
-            ])
-            .status()
-            .unwrap()
-            .success()
+    run_git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "source-linked",
+            linked.to_str().unwrap(),
+            "HEAD",
+        ],
     );
     let workspace = goat2_contracts::ThreadWorkspace {
         mode: goat2_contracts::ThreadEnvMode::Worktree,
@@ -1533,12 +1095,8 @@ async fn startup_finds_orphan_snapshot_after_source_and_launch_are_removed() {
         )
         .unwrap();
     let id = t
-        .host
-        .command(frame(&t.source, "orphan-no-source", None, true))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+        .fork(frame(&t.source, "orphan-no-source", None, true))
+        .await;
     let launch = goat2_host::worktree::wiring::load_launch(t._dir.path(), &id)
         .unwrap()
         .unwrap();
@@ -1552,30 +1110,7 @@ async fn startup_finds_orphan_snapshot_after_source_and_launch_are_removed() {
     let recorded: std::path::PathBuf =
         serde_json::from_slice(&std::fs::read(records[0].path()).unwrap()).unwrap();
     assert_eq!(recorded, std::fs::canonicalize(repo.join(".git")).unwrap());
-    let output = goat2_host_testkit::git()
-        .current_dir(&repo)
-        .args([
-            "commit-tree",
-            "HEAD^{tree}",
-            "-p",
-            "HEAD",
-            "-m",
-            "old snapshot",
-        ])
-        .env("GIT_AUTHOR_DATE", "2001-01-01T00:00:00Z")
-        .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let oid = String::from_utf8(output.stdout).unwrap().trim().to_owned();
-    assert!(
-        goat2_host_testkit::git()
-            .current_dir(&repo)
-            .args(["update-ref", &reference, &oid])
-            .status()
-            .unwrap()
-            .success()
-    );
+    old_snapshot(&repo, &[&reference]);
     let listing = goat2_host_testkit::git()
         .current_dir(&recorded)
         .args([
@@ -1610,60 +1145,22 @@ async fn startup_finds_orphan_snapshot_after_source_and_launch_are_removed() {
     t.host.shutdown().await;
     t.host.store().delete(&id).unwrap();
     t.host.store().delete(&t.source).unwrap();
-    assert!(
-        goat2_host_testkit::git()
-            .current_dir(&repo)
-            .args(["worktree", "remove", "--force", linked.to_str().unwrap()])
-            .status()
-            .unwrap()
-            .success()
+    run_git(
+        &repo,
+        &["worktree", "remove", "--force", linked.to_str().unwrap()],
     );
-    std::fs::remove_file(
-        t._dir
-            .path()
-            .join("worktree-launch")
-            .join(format!("{}.json", id.as_str())),
-    )
-    .unwrap();
-    let opts = HostOptions::new(
-        t._dir.path().to_path_buf(),
-        2,
-        "token".into(),
-        "/tmp".into(),
-    )
-    .with_worktree_runtime(std::sync::Arc::new(
-        goat2_host::worktree::WorktreeRuntimeDispatch,
-    ));
-    let host = Host::open(
-        opts,
-        t.host.store().clone(),
-        Arc::new(t.fake.clone()),
-        StallRecorder::open(t._dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let exists = goat2_host_testkit::git()
-                .current_dir(&repo)
-                .args(["show-ref", "--verify", "--quiet", &reference])
-                .status()
-                .unwrap()
-                .success();
-            if !exists {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+    std::fs::remove_file(t.launch_path(&id)).unwrap();
+    let host = t.restart_host().await;
+    wait_for_cleanup(3, "orphan ref is cleaned after source deletion", || {
+        !ref_exists(&repo, &reference)
     })
-    .await
-    .expect("orphan ref is cleaned after source deletion");
+    .await;
     host.shutdown().await;
 }
 
 #[tokio::test]
 async fn fork_launch_save_failure_creates_no_card_or_snapshot() {
-    let t = harness_with_git(true).await;
+    let t = git_harness().await;
     let repo = t._dir.path().join("repo");
     std::fs::write(repo.join("tracked"), "changed\n").unwrap();
     use sha2::{Digest, Sha256};
@@ -1682,114 +1179,46 @@ async fn fork_launch_save_failure_creates_no_card_or_snapshot() {
         .unwrap_err();
     assert_eq!(err.message, "cannot save fork workspace");
     assert_eq!(t.host.store().cards().len(), before);
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let output = goat2_host_testkit::git()
-                .current_dir(&repo)
-                .args(["for-each-ref", "--format=%(refname)", "refs/goat/snapshots"])
-                .output()
-                .unwrap();
-            assert!(output.status.success());
-            if output.stdout.is_empty() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+    wait_for_cleanup(10, "snapshot cleanup completes", || {
+        snapshot_refs(&repo, "--format=%(refname)").is_empty()
     })
-    .await
-    .expect("snapshot cleanup completes");
+    .await;
 }
 
 #[tokio::test]
 async fn worktree_fork_missing_launch_refuses_to_run() {
-    let t = harness_with_git(true).await;
+    let t = git_harness().await;
     let request = frame(&t.source, "missing-launch", None, true);
-    let id = t
-        .host
-        .command(request.clone())
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let id = t.fork(request.clone()).await;
     t.host.shutdown().await;
-    std::fs::remove_file(
-        t._dir
-            .path()
-            .join("worktree-launch")
-            .join(format!("{}.json", id.as_str())),
-    )
-    .unwrap();
-    let opts = HostOptions::new(
-        t._dir.path().to_path_buf(),
-        2,
-        "token".into(),
-        "/tmp".into(),
-    )
-    .with_worktree_runtime(std::sync::Arc::new(
-        goat2_host::worktree::WorktreeRuntimeDispatch,
-    ));
-    let host = Host::open(
-        opts,
-        t.host.store().clone(),
-        Arc::new(t.fake.clone()),
-        StallRecorder::open(t._dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
+    std::fs::remove_file(t.launch_path(&id)).unwrap();
     let restarted = Harness {
-        _dir: t._dir,
-        host,
-        fake: t.fake,
-        source: t.source,
+        host: t.restart_host().await,
+        ..t
     };
     let err = restarted.host.command(request).await.unwrap_err();
     assert!(err.message.contains("saved worktree launch is missing"));
     send_input(&restarted, &id, "missing-first", "hello").await;
-    wait_for("missing launch failure", || {
-        restarted
-            .host
-            .store()
-            .card(&id)
-            .unwrap()
-            .workspace
-            .unwrap()
-            .preparation
-            == Some(goat2_contracts::WorktreePreparation::Failed)
-    })
-    .await;
-    assert!(
-        !restarted
-            .fake
-            .turn_attempts()
-            .iter()
-            .any(|(thread, _)| thread == &id)
-    );
+    restarted
+        .wait_for_failed_preparation(&id, "missing launch failure")
+        .await;
+    assert!(restarted.attempts(&id).next().is_none());
 }
 
 #[tokio::test]
 async fn fork_command_native_success_and_replay_after_source_deletion() {
     let t = harness().await;
-    let returned = EngineRef {
-        driver: EngineDriver::Codex,
-        id: "native-target".into(),
-    };
-    t.fake.set_fork_result(Ok(returned.clone()));
+    let returned = t.native_target("native-target");
     let request = frame(&t.source, "native-key", None, false);
-    let target = t
-        .host
-        .command(request.clone())
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let target = t.fork(request.clone()).await;
     let specs = t.fake.fork_specs();
     assert_eq!(specs.len(), 1);
     assert_eq!(specs[0].source.id, "native-source");
     assert_eq!(specs[0].source_turn, None);
     assert_eq!(specs[0].target_thread_id, target);
-    let source_card = t.host.store().card(&t.source).unwrap();
+    let source_card = t.card(&t.source);
     assert_eq!(specs[0].target_engine.cwd, source_card.engine.cwd);
-    let card = t.host.store().card(&target).unwrap();
+    let card = t.card(&target);
     assert_eq!(card.engine_ref, Some(returned));
     assert_eq!(card.forked_from.unwrap().thread_id, t.source);
     assert!(
@@ -1819,25 +1248,10 @@ async fn fork_unavailable_refusals_are_retried_with_same_key() {
     use sha2::{Digest, Sha256};
     let t = harness().await;
     let side = ThreadId::new("side-source");
-    let source_card = t.host.store().card(&t.source).unwrap();
+    let source_card = t.card(&t.source);
     let create = |side_chat_of| ThreadCreated {
-        capability_ceiling: None,
-        kind: ThreadKind::User,
-        title: "test".into(),
-        project_id: None,
-        bot_id: None,
-        parent: None,
-        launched_by: None,
         side_chat_of,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
-        engine: source_card.engine.clone(),
-        follow_up_mode: FollowUpMode::Steer,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..user_thread("test", source_card.engine.clone())
     };
     t.host
         .store()
@@ -1968,23 +1382,9 @@ async fn resolve_resend(t: &Harness, id: &ThreadId, key: &str) {
 #[tokio::test]
 async fn fork_portable_accepts_long_nonvisible_history() {
     let t = harness().await;
-    let events = (0..4201)
-        .map(|_| {
-            LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
-                title: Some("history".into()),
-                ..Default::default()
-            }))
-        })
-        .collect();
-    t.host.store().append(&t.source, events).unwrap();
-    let target = t
-        .host
-        .command(frame(&t.source, "long-portable", None, false))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    assert!(t.host.store().card(&target).unwrap().engine_ref.is_none());
+    t.append_history(&t.source, 4201);
+    let target = t.fork_source("long-portable").await;
+    assert!(t.card(&target).engine_ref.is_none());
 }
 
 #[tokio::test]
@@ -1992,36 +1392,27 @@ async fn pi_and_omo_compact_refuse_until_portable_fork_history_is_delivered() {
     for driver in [EngineDriver::Pi, EngineDriver::Omo] {
         let t = harness().await;
         t.fake.set_driver(driver);
-        let target = t
-            .host
-            .command(frame(&t.source, "portable-compact", None, false))
-            .await
-            .unwrap()
-            .thread_id
-            .unwrap();
+        let target = t.fork_source("portable-compact").await;
         send_input(&t, &target, "compact", "  /compact").await;
         wait_for("compact refused with resend", || {
             resend(&t, &target).is_some()
         })
         .await;
-        assert!(t.fake.turn_attempts().iter().all(|(id, _)| id != &target));
+        assert!(t.attempts(&target).next().is_none());
         let lines = t.host.store().read_after(&target, 0).unwrap();
-        assert!(lines.iter().any(|line| matches!(&line.event, LogEvent::RunFinished(done) if done.reason.as_deref().is_some_and(|reason| reason.contains("fork history")))));
+        assert!(lines.iter().any(|line| {
+            matches!(&line.event, LogEvent::RunFinished(done)
+                if done.reason.as_deref().is_some_and(|reason| reason.contains("fork history")))
+        }));
     }
 }
 
 #[tokio::test]
 async fn fork_portable_decline_retries_context_then_omits_after_acceptance() {
     let t = harness().await;
-    let target = t
-        .host
-        .command(frame(&t.source, "portable", None, false))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let target = t.fork_source("portable").await;
     assert_eq!(t.fake.fork_specs().len(), 1);
-    assert!(t.host.store().card(&target).unwrap().engine_ref.is_none());
+    assert!(t.card(&target).engine_ref.is_none());
     t.fake.push_turn_result(
         &target,
         goat2_host::engine::TurnStartResult::Declined {
@@ -2030,13 +1421,7 @@ async fn fork_portable_decline_retries_context_then_omits_after_acceptance() {
     );
     send_input(&t, &target, "first-input", "first user text").await;
     wait_for("declined with resend", || resend(&t, &target).is_some()).await;
-    let first = t
-        .fake
-        .turn_attempts()
-        .into_iter()
-        .find(|(id, _)| id == &target)
-        .unwrap()
-        .1;
+    let first = t.attempts(&target).next().unwrap();
     assert_eq!(first.len(), 2);
     assert!(first[0].contains("distinct source history"), "{}", first[0]);
     assert_eq!(first[1], "first user text");
@@ -2050,88 +1435,30 @@ async fn fork_portable_decline_retries_context_then_omits_after_acceptance() {
         .count();
     assert_eq!(accepted_count, 1);
     resolve_resend(&t, &target, "retry").await;
-    wait_for("retry accepted", || {
-        t.fake
-            .turn_attempts()
-            .iter()
-            .filter(|(id, _)| id == &target)
-            .count()
-            == 2
-    })
-    .await;
-    let attempts = t.fake.turn_attempts();
-    let second = &attempts
-        .iter()
-        .filter(|(id, _)| id == &target)
-        .collect::<Vec<_>>()[1]
-        .1;
+    wait_for("retry accepted", || t.attempts(&target).count() == 2).await;
+    let second = &t.attempts(&target).nth(1).unwrap();
     assert_eq!(second, &first);
-    wait_for("retry finished", || t.host.store().read_after(&target, 0).unwrap().iter().any(|line| matches!(&line.event, LogEvent::RunFinished(f) if f.outcome == RunOutcome::Completed))).await;
+    t.wait_for_completed_run(&target, "retry finished").await;
     send_input(&t, &target, "second-input", "second user text").await;
-    wait_for("second turn", || {
-        t.fake
-            .turn_attempts()
-            .iter()
-            .filter(|(id, _)| id == &target)
-            .count()
-            == 3
-    })
-    .await;
-    let attempts = t.fake.turn_attempts();
-    let third = &attempts
-        .iter()
-        .filter(|(id, _)| id == &target)
-        .collect::<Vec<_>>()[2]
-        .1;
+    wait_for("second turn", || t.attempts(&target).count() == 3).await;
+    let third = &t.attempts(&target).nth(2).unwrap();
     assert_eq!(third, &vec!["second user text".to_string()]);
 }
 
 #[tokio::test]
 async fn portable_fork_first_input_after_host_restart_receives_context_once() {
     let t = harness().await;
-    let target = t
-        .host
-        .command(frame(&t.source, "portable-before-restart", None, false))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let target = t.fork_source("portable-before-restart").await;
     t.host.shutdown().await;
-    let opts = HostOptions::new(
-        t._dir.path().to_path_buf(),
-        2,
-        "token".into(),
-        "/tmp".into(),
-    )
-    .with_worktree_runtime(std::sync::Arc::new(
-        goat2_host::worktree::WorktreeRuntimeDispatch,
-    ));
-    let stall = StallRecorder::open(t._dir.path()).unwrap();
-    let host = Host::open(
-        opts,
-        t.host.store().clone(),
-        Arc::new(t.fake.clone()),
-        stall,
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
     let restarted = Harness {
-        _dir: t._dir,
-        host,
-        fake: t.fake,
-        source: t.source,
+        host: t.restart_host().await,
+        ..t
     };
     send_input(&restarted, &target, "after-restart-first", "first").await;
-    wait_for("portable first turn", || {
-        restarted
-            .fake
-            .turn_attempts()
-            .iter()
-            .any(|(id, _)| id == &target)
-    })
-    .await;
-    let attempts = restarted.fake.turn_attempts();
-    let inputs = &attempts.iter().find(|(id, _)| id == &target).unwrap().1;
+    restarted
+        .wait_for_turn(&target, "portable first turn")
+        .await;
+    let inputs = restarted.attempts(&target).next().unwrap();
     assert_eq!(inputs.len(), 2);
     assert!(inputs[0].contains("distinct source history"));
     assert_eq!(inputs[1], "first");
@@ -2140,40 +1467,24 @@ async fn portable_fork_first_input_after_host_restart_receives_context_once() {
 #[tokio::test]
 async fn native_fork_first_input_survives_source_deletion() {
     let t = harness().await;
-    t.fake.set_fork_result(Ok(EngineRef {
-        driver: EngineDriver::Codex,
-        id: "native-delete-target".into(),
-    }));
-    let target = t
-        .host
-        .command(frame(&t.source, "native-delete-first", None, false))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    t.native_target("native-delete-target");
+    let target = t.fork_source("native-delete-first").await;
     t.host.store().delete(&t.source).unwrap();
     send_input(&t, &target, "native-first-after-delete", "first").await;
-    wait_for("native first turn", || {
-        t.fake.turn_attempts().iter().any(|(id, _)| id == &target)
-    })
-    .await;
-    let attempts = t.fake.turn_attempts();
-    let inputs = &attempts.iter().find(|(id, _)| id == &target).unwrap().1;
+    t.wait_for_turn(&target, "native first turn").await;
+    let inputs = &t.attempts(&target).next().unwrap();
     assert_eq!(inputs, &vec!["first".to_string()]);
     assert_eq!(t.fake.fork_specs().len(), 1);
-    assert!(t.fake.calls().iter().any(|call| matches!(call, FakeCall::Start { thread_id, resume: Some(id), .. } if thread_id == &target && id == "native-delete-target")));
+    assert!(t.fake.calls().iter().any(|call| {
+        matches!(call, FakeCall::Start { thread_id, resume: Some(id), .. }
+            if thread_id == &target && id == "native-delete-target")
+    }));
 }
 
 #[tokio::test]
 async fn fork_completed_target_starts_after_actor_restart_without_reading_large_log() {
     let t = harness().await;
-    let target = t
-        .host
-        .command(frame(&t.source, "restart-portable", None, false))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let target = t.fork_source("restart-portable").await;
     send_input(&t, &target, "first-before-restart", "first").await;
     wait_for("first run finished", || {
         t.host.store().card(&target).is_some_and(|card| {
@@ -2181,70 +1492,25 @@ async fn fork_completed_target_starts_after_actor_restart_without_reading_large_
         })
     })
     .await;
-    let events = (0..4200)
-        .map(|_| {
-            LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
-                title: Some("history".into()),
-                ..Default::default()
-            }))
-        })
-        .collect();
-    t.host.store().append(&target, events).unwrap();
+    t.append_history(&target, 4200);
     t.host.shutdown().await;
-    let opts = HostOptions::new(
-        t._dir.path().to_path_buf(),
-        2,
-        "token".into(),
-        "/tmp".into(),
-    )
-    .with_worktree_runtime(std::sync::Arc::new(
-        goat2_host::worktree::WorktreeRuntimeDispatch,
-    ));
-    let stall = StallRecorder::open(t._dir.path()).unwrap();
-    let host = Host::open(
-        opts,
-        t.host.store().clone(),
-        Arc::new(t.fake.clone()),
-        stall,
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
     let restarted = Harness {
-        _dir: t._dir,
-        host,
-        fake: t.fake,
-        source: t.source,
+        host: t.restart_host().await,
+        ..t
     };
     send_input(&restarted, &target, "after-restart", "second").await;
     wait_for("second turn after actor restart", || {
-        restarted
-            .fake
-            .turn_attempts()
-            .iter()
-            .filter(|(id, _)| id == &target)
-            .count()
-            == 2
+        restarted.attempts(&target).count() == 2
     })
     .await;
-    let attempts = restarted.fake.turn_attempts();
-    let second = &attempts
-        .iter()
-        .filter(|(id, _)| id == &target)
-        .collect::<Vec<_>>()[1]
-        .1;
+    let second = &restarted.attempts(&target).nth(1).unwrap();
     assert_eq!(second, &vec!["second".to_string()]);
 }
 
 #[tokio::test]
 async fn fork_missing_source_fails_and_resend_retries_without_engine_turn() {
     let t = harness().await;
-    let target = t
-        .host
-        .command(frame(&t.source, "missing-history", None, false))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let target = t.fork_source("missing-history").await;
     t.host.store().delete(&t.source).unwrap();
     send_input(&t, &target, "input", "recover me").await;
     wait_for("source error and resend", || resend(&t, &target).is_some()).await;
@@ -2259,7 +1525,7 @@ async fn fork_missing_source_fails_and_resend_retries_without_engine_turn() {
     assert!(events.iter().any(
         |line| matches!(&line.event, LogEvent::RunFinished(f) if f.outcome == RunOutcome::Failed)
     ));
-    assert!(!t.fake.turn_attempts().iter().any(|(id, _)| id == &target));
+    assert!(t.attempts(&target).next().is_none());
     send_input(&t, &target, "still-held", "also held").await;
     assert_eq!(
         t.host
@@ -2272,43 +1538,42 @@ async fn fork_missing_source_fails_and_resend_retries_without_engine_turn() {
         1
     );
     resolve_resend(&t, &target, "resend-missing").await;
-    wait_for("second source error", || t.host.store().read_after(&target, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::RunFinished(f) if f.outcome == RunOutcome::Failed)).count() == 2).await;
+    wait_for("second source error", || {
+        let lines = t.host.store().read_after(&target, 0).unwrap();
+        lines.iter().filter(|line| {
+            matches!(&line.event, LogEvent::RunFinished(f) if f.outcome == RunOutcome::Failed)
+        }).count() == 2
+    })
+    .await;
     assert!(resend(&t, &target).is_some());
-    assert!(!t.fake.turn_attempts().iter().any(|(id, _)| id == &target));
+    assert!(t.attempts(&target).next().is_none());
 }
 
 #[tokio::test]
 async fn fork_native_hold_queues_source_until_released() {
     let t = harness().await;
-    t.fake.set_fork_result(Ok(EngineRef {
-        driver: EngineDriver::Codex,
-        id: "target".into(),
-    }));
+    t.native_target("target");
     let hold = t.fake.hold_forks();
-    let host = t.host.clone();
     let request = frame(&t.source, "held", None, false);
-    let task = tokio::spawn(async move { host.command(request).await });
+    let task = t.spawn_fork(request);
     wait_for("native effect entered", || t.fake.fork_specs().len() == 1).await;
     send_input(&t, &t.source, "queued", "after fork").await;
-    assert!(!t.fake.turn_attempts().iter().any(|(id, _)| id == &t.source));
+    assert!(t.attempts(&t.source).next().is_none());
     hold.release();
     task.await.unwrap().unwrap();
-    wait_for("source starts after release", || {
-        t.fake.turn_attempts().iter().any(|(id, _)| id == &t.source)
-    })
-    .await;
+    t.wait_for_turn(&t.source, "source starts after release")
+        .await;
 }
 
 #[tokio::test]
 async fn fork_native_timeout_releases_source_hold() {
     let t = harness().await;
     let _hold = t.fake.hold_forks();
-    let host = t.host.clone();
     let request = frame(&t.source, "timeout", None, false);
-    let task = tokio::spawn(async move { host.command(request).await });
+    let task = t.spawn_fork(request);
     wait_for("native effect entered", || t.fake.fork_specs().len() == 1).await;
     send_input(&t, &t.source, "queued-timeout", "after timeout").await;
-    assert!(!t.fake.turn_attempts().iter().any(|(id, _)| id == &t.source));
+    assert!(t.attempts(&t.source).next().is_none());
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(31)).await;
     let result = tokio::time::timeout(Duration::from_secs(1), task)
@@ -2317,45 +1582,34 @@ async fn fork_native_timeout_releases_source_hold() {
         .unwrap();
     assert_eq!(result.unwrap_err().reason, "unknown_outcome");
     tokio::time::resume();
-    wait_for("source starts after timeout", || {
-        t.fake.turn_attempts().iter().any(|(id, _)| id == &t.source)
-    })
-    .await;
+    t.wait_for_turn(&t.source, "source starts after timeout")
+        .await;
 }
 
 #[tokio::test]
 async fn fork_native_abort_releases_source_hold() {
     let t = harness().await;
     let _hold = t.fake.hold_forks();
-    let host = t.host.clone();
     let request = frame(&t.source, "abort", None, false);
-    let task = tokio::spawn(async move { host.command(request).await });
+    let task = t.spawn_fork(request);
     wait_for("native effect entered", || t.fake.fork_specs().len() == 1).await;
     send_input(&t, &t.source, "queued-abort", "after abort").await;
-    assert!(!t.fake.turn_attempts().iter().any(|(id, _)| id == &t.source));
+    assert!(t.attempts(&t.source).next().is_none());
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    wait_for("source starts after abort", || {
-        t.fake.turn_attempts().iter().any(|(id, _)| id == &t.source)
-    })
-    .await;
+    t.wait_for_turn(&t.source, "source starts after abort")
+        .await;
 }
 
 #[tokio::test]
 async fn fork_concurrent_same_key_replays_one_native_effect() {
     let t = harness().await;
-    t.fake.set_fork_result(Ok(EngineRef {
-        driver: EngineDriver::Codex,
-        id: "concurrent-target".into(),
-    }));
+    t.native_target("concurrent-target");
     let hold = t.fake.hold_forks();
     let request = frame(&t.source, "same-key", None, false);
-    let first_host = t.host.clone();
-    let first_request = request.clone();
-    let first = tokio::spawn(async move { first_host.command(first_request).await });
+    let first = t.spawn_fork(request.clone());
     wait_for("first native call", || t.fake.fork_specs().len() == 1).await;
-    let second_host = t.host.clone();
-    let second = tokio::spawn(async move { second_host.command(request).await });
+    let second = t.spawn_fork(request);
     assert_eq!(
         t.host
             .command(frame(&t.source, "same-key", Some("different"), false))
@@ -2374,19 +1628,10 @@ async fn fork_concurrent_same_key_replays_one_native_effect() {
 #[tokio::test]
 async fn fork_committed_replay_survives_restart_and_source_deletion() {
     let t = harness().await;
-    t.fake.set_fork_result(Ok(EngineRef {
-        driver: EngineDriver::Codex,
-        id: "restart-target".into(),
-    }));
+    t.native_target("restart-target");
     let title = "private restart title";
     let request = frame(&t.source, "restart-key", Some(title), false);
-    let target = t
-        .host
-        .command(request.clone())
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let target = t.fork(request.clone()).await;
     let creation_hash = |host: &Host| {
         let lines = host.store().read_after(&target, 0).unwrap();
         let first = lines.first().unwrap();
@@ -2405,33 +1650,9 @@ async fn fork_committed_replay_survives_restart_and_source_deletion() {
     };
     let before_restart = creation_hash(&t.host);
     t.host.store().delete(&t.source).unwrap();
-    t.host.shutdown().await;
     let Harness {
-        _dir: dir,
-        host: old_host,
-        fake,
-        source: _,
-    } = t;
-    drop(old_host);
-    let path = dir.path();
-    let (store, report) = LaneAStore::open(path).unwrap();
-    let settled: Vec<ThreadId> = report
-        .settled
-        .iter()
-        .map(|s| ThreadId::new(s.thread_id.clone()))
-        .collect();
-    let options = HostOptions::new(path.to_path_buf(), 2, "token".into(), "/tmp".into())
-        .with_worktree_runtime(std::sync::Arc::new(
-            goat2_host::worktree::WorktreeRuntimeDispatch,
-        ));
-    let host = Host::open(
-        options,
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        StallRecorder::open(path).unwrap(),
-    )
-    .unwrap();
-    host.start(&settled).await.unwrap();
+        host, fake, _dir, ..
+    } = t.reopen_from_disk().await;
     assert_eq!(
         host.command(request).await.unwrap().thread_id,
         Some(target.clone())
@@ -2443,100 +1664,50 @@ async fn fork_committed_replay_survives_restart_and_source_deletion() {
 #[tokio::test]
 async fn fork_historical_native_uses_old_ref_and_turn_without_head_hold() {
     let t = harness().await;
-    let mut caps: ProviderCapabilities = serde_json::from_str(include_str!(
-        "../../goat2-contracts/tests/fixtures/provider_capabilities/example.json"
-    ))
-    .unwrap();
-    caps.identity.native_thread_ids = NativeRefStrength::Strong;
-    caps.identity.native_turn_ids = NativeRefStrength::Strong;
-    caps.threads.can_fork_thread = true;
-    caps.threads.can_fork_from_turn = true;
+    let mut caps = fork_capabilities();
     caps.threads.can_fork_while_source_running = Some(false);
-    caps.context.accepts_synthetic_user_context = true;
-    caps.context.can_consume_handoff_summaries = true;
-    caps.context.supports_full_thread_handoff = true;
     t.fake.set_fork_capabilities(caps);
-    let newer_ref = EngineRef {
-        driver: EngineDriver::Codex,
-        id: "newer-source".into(),
-    };
+    let newer_ref = codex_ref("newer-source");
     t.host
         .store()
         .append(
             &t.source,
             vec![
-                LogEvent::RunStarted(RunStarted {
-                    run_id: RunId::new("newer"),
-                    input_ids: vec![],
-                    generation: 2,
-                    engine_ref: Some(newer_ref.clone()),
-                }),
-                LogEvent::RunAccepted(RunAccepted {
-                    run_id: RunId::new("newer"),
-                    engine_turn_ref: Some(EngineTurnRef {
-                        driver: EngineDriver::Codex,
-                        id: "newer-turn".into(),
-                    }),
-                    actual_execution: None,
-                }),
-                LogEvent::RunFinished(RunFinished {
-                    run_id: RunId::new("newer"),
-                    outcome: RunOutcome::Completed,
-                    stopped_by: None,
-                    reason: None,
-                    token_usage: None,
-                    model_unavailable: None,
-                }),
+                started("newer", 2, Some(newer_ref.clone())),
+                accepted("newer", "newer-turn"),
+                completed("newer"),
             ],
         )
         .unwrap();
-    assert_eq!(
-        t.host.store().card(&t.source).unwrap().engine_ref,
-        Some(newer_ref)
-    );
-    let target_ref = EngineRef {
-        driver: EngineDriver::Codex,
-        id: "historical-target".into(),
-    };
-    t.fake.set_fork_result(Ok(target_ref.clone()));
+    assert_eq!(t.card(&t.source).engine_ref, Some(newer_ref));
+    let target_ref = t.native_target("historical-target");
     let hold = t.fake.hold_forks();
     let request: ClientFrame = serde_json::from_value(serde_json::json!({
         "type":"fork_thread", "reqId":"r", "clientRequestId":"historical-key",
         "threadId":t.source, "runId":"run"
     }))
     .unwrap();
-    let host = t.host.clone();
-    let task = tokio::spawn(async move { host.command(request).await });
+    let task = t.spawn_fork(request);
     wait_for("historical native call", || t.fake.fork_specs().len() == 1).await;
     let spec = &t.fake.fork_specs()[0];
     assert_eq!(spec.source.id, "native-source");
     assert_eq!(spec.source_turn.as_ref().unwrap().id, "turn");
     send_input(&t, &t.source, "historical-followup", "source continues").await;
-    wait_for("historical fork leaves source unheld", || {
-        t.fake.turn_attempts().iter().any(|(id, _)| id == &t.source)
-    })
-    .await;
+    t.wait_for_turn(&t.source, "historical fork leaves source unheld")
+        .await;
     hold.release();
     let target = task.await.unwrap().unwrap().thread_id.unwrap();
-    assert_eq!(
-        t.host.store().card(&target).unwrap().engine_ref,
-        Some(target_ref)
-    );
+    assert_eq!(t.card(&target).engine_ref, Some(target_ref));
     assert_eq!(t.fake.fork_specs().len(), 1);
 }
 
 #[tokio::test]
 async fn fork_portable_child_includes_ancestor_and_parent_answer() {
     let t = harness().await;
-    let parent = t
-        .host
-        .command(frame(&t.source, "portable-parent", None, false))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let parent = t.fork_source("portable-parent").await;
     send_input(&t, &parent, "parent-input", "distinct parent question").await;
-    wait_for("portable parent completed", || t.host.store().read_after(&parent, 0).unwrap().iter().any(|line| matches!(&line.event, LogEvent::RunFinished(f) if f.outcome == RunOutcome::Completed))).await;
+    t.wait_for_completed_run(&parent, "portable parent completed")
+        .await;
     let parent_answer = t
         .host
         .store()
@@ -2556,21 +1727,11 @@ async fn fork_portable_child_includes_ancestor_and_parent_answer() {
         })
         .expect("parent has a completed answer");
     assert!(parent_answer.contains("distinct parent question"));
-    let child = t
-        .host
-        .command(frame(&parent, "portable-child", None, false))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    assert!(t.host.store().card(&child).unwrap().engine_ref.is_none());
+    let child = t.fork(frame(&parent, "portable-child", None, false)).await;
+    assert!(t.card(&child).engine_ref.is_none());
     send_input(&t, &child, "child-input", "child question").await;
-    wait_for("portable child starts", || {
-        t.fake.turn_attempts().iter().any(|(id, _)| id == &child)
-    })
-    .await;
-    let attempts = t.fake.turn_attempts();
-    let inputs = &attempts.iter().find(|(id, _)| id == &child).unwrap().1;
+    t.wait_for_turn(&child, "portable child starts").await;
+    let inputs = t.attempts(&child).next().unwrap();
     assert_eq!(inputs.len(), 2);
     assert!(
         inputs[0].contains("distinct source history"),
@@ -2588,14 +1749,10 @@ async fn fork_portable_child_includes_ancestor_and_parent_answer() {
 #[tokio::test]
 async fn fork_in_flight_conflicts_with_refresh_same_key() {
     let t = harness().await;
-    t.fake.set_fork_result(Ok(EngineRef {
-        driver: EngineDriver::Codex,
-        id: "shared-key-target".into(),
-    }));
+    t.native_target("shared-key-target");
     let hold = t.fake.hold_forks();
-    let host = t.host.clone();
     let request = frame(&t.source, "fork-refresh-key", None, false);
-    let task = tokio::spawn(async move { host.command(request).await });
+    let task = t.spawn_fork(request);
     wait_for("fork in flight", || t.fake.fork_specs().len() == 1).await;
     let refresh: ClientFrame = serde_json::from_value(serde_json::json!({
         "type":"refresh_providers", "reqId":"refresh", "clientRequestId":"fork-refresh-key"
@@ -2610,16 +1767,12 @@ async fn fork_in_flight_conflicts_with_refresh_same_key() {
     assert_eq!(t.fake.fork_specs().len(), 1);
 }
 
-// P5-K on goat2_worktree_removal: a fork refused by a cleanup's exclusive hold on its source is a
-// passing refusal, so the same key runs again once the cleanup lets go.
 #[tokio::test]
 async fn a_fork_refused_by_a_cleanup_reruns_on_the_same_key() {
-    let t = harness_with_git(true).await;
+    let t = git_harness().await;
     let repo = t._dir.path().join("repo");
     std::fs::write(repo.join("tracked"), "busy capture\n").unwrap();
-    let mut request = serde_json::to_value(child_frame(&t.source, "busy-fork", &t.source)).unwrap();
-    request["worktree"] = serde_json::json!({"includeUncommitted": true});
-    let request: ClientFrame = serde_json::from_value(request).unwrap();
+    let request = t.child_worktree("busy-fork");
     let before = t.host.store().cards().len();
     let started = |t: &Harness| -> usize {
         t.host
@@ -2635,7 +1788,6 @@ async fn a_fork_refused_by_a_cleanup_reruns_on_the_same_key() {
     assert_eq!(error.reason, "not_available", "{error:?}");
     assert!(error.message.contains("being cleaned up"), "{error:?}");
     assert_eq!(t.host.store().cards().len(), before, "nothing was written");
-    // P5-K P3: the refused fork released its child slot; the parent has no child.started.
     assert_eq!(started(&t), 0);
     drop(cleanup);
     let id = t.host.command(request).await.unwrap().thread_id;
@@ -2646,117 +1798,40 @@ async fn a_fork_refused_by_a_cleanup_reruns_on_the_same_key() {
 #[tokio::test]
 async fn fork_from_earlier_turn_slices_history_without_leaking_later_turns() {
     let t = harness().await;
-    // Simulate a Codex-like engine where native fork-from-turn is unsupported -> must cleanly fall back to Portable.
-    let mut caps: ProviderCapabilities = serde_json::from_str(include_str!(
-        "../../goat2-contracts/tests/fixtures/provider_capabilities/example.json"
-    ))
-    .unwrap();
-    caps.identity.native_thread_ids = NativeRefStrength::Strong;
-    caps.identity.native_turn_ids = NativeRefStrength::Strong;
-    caps.threads.can_fork_thread = true;
+    let mut caps = fork_capabilities();
     caps.threads.can_fork_from_turn = false;
-    caps.context.accepts_synthetic_user_context = true;
-    caps.context.can_consume_handoff_summaries = true;
-    caps.context.supports_full_thread_handoff = true;
     t.fake.set_fork_capabilities(caps);
 
-    // Append turn 1's assistant answer? Already has UserMessage("distinct source history") in run "run".
-    // Append a second completed turn ("run-2") with distinct messages that MUST NOT leak into a fork of "run".
-    let source_ref = EngineRef {
-        driver: EngineDriver::Codex,
-        id: "native-source".into(),
-    };
-    t.host
-        .store()
-        .append(
+    let later_turn = vec![
+        started("run-2", 1, Some(codex_ref("native-source"))),
+        accepted("run-2", "turn-2"),
+        item(
             &t.source,
-            vec![
-                LogEvent::RunStarted(RunStarted {
-                    run_id: RunId::new("run-2"),
-                    input_ids: vec![],
-                    generation: 1,
-                    engine_ref: Some(source_ref),
-                }),
-                LogEvent::RunAccepted(RunAccepted {
-                    run_id: RunId::new("run-2"),
-                    engine_turn_ref: Some(EngineTurnRef {
-                        driver: EngineDriver::Codex,
-                        id: "turn-2".into(),
-                    }),
-                    actual_execution: None,
-                }),
-                LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
-                    run_id: RunId::new("run-2"),
-                    item: goat2_contracts::TurnItem {
-                        id: goat2_contracts::ItemId::new("turn2-user"),
-                        thread_id: t.source.clone(),
-                        run_id: Some(RunId::new("run-2")),
-                        provider_thread_id: None,
-                        provider_turn_id: None,
-                        native_item_ref: None,
-                        parent_item_id: None,
-                        ordinal: 0,
-                        status: goat2_contracts::TurnItemStatus::Completed,
-                        title: None,
-                        started_at: None,
-                        completed_at: None,
-                        updated_at: "2026-01-01T00:01:00Z".into(),
-                        body: goat2_contracts::TurnItemBody::UserMessage {
-                            created_by: goat2_contracts::Actor::User,
-                            creation_source: goat2_contracts::CreationSource::Web,
-                            message_id: goat2_contracts::MessageId::new("turn2-msg"),
-                            sender_thread_id: None,
-                            input_intent: goat2_contracts::UserMessageInputIntent::TurnStart,
-                            text: "LATER_TURN_SECRET_SHOULD_NOT_LEAK".into(),
-                            attachments: vec![],
-                        },
-                    },
-                    engine_locator: None,
-                    blob: None,
-                    full_item: None,
-                })),
-                LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
-                    run_id: RunId::new("run-2"),
-                    item: goat2_contracts::TurnItem {
-                        id: goat2_contracts::ItemId::new("turn2-asst"),
-                        thread_id: t.source.clone(),
-                        run_id: Some(RunId::new("run-2")),
-                        provider_thread_id: None,
-                        provider_turn_id: None,
-                        native_item_ref: None,
-                        parent_item_id: None,
-                        ordinal: 1,
-                        status: goat2_contracts::TurnItemStatus::Completed,
-                        title: None,
-                        started_at: None,
-                        completed_at: None,
-                        updated_at: "2026-01-01T00:01:01Z".into(),
-                        body: goat2_contracts::TurnItemBody::AssistantMessage {
-                            phase: Some(goat2_contracts::AssistantMessagePhase::FinalAnswer),
-                            delivery: None,
-                            message_id: goat2_contracts::MessageId::new("turn2-reply"),
-                            text: "LATER_ASSISTANT_REPLY_SHOULD_NOT_LEAK".into(),
-                            attachments: None,
-                            streaming: false,
-                        },
-                    },
-                    engine_locator: None,
-                    blob: None,
-                    full_item: None,
-                })),
-                LogEvent::RunFinished(RunFinished {
-                    run_id: RunId::new("run-2"),
-                    outcome: RunOutcome::Completed,
-                    stopped_by: None,
-                    reason: None,
-                    token_usage: None,
-                    model_unavailable: None,
-                }),
-            ],
-        )
-        .unwrap();
+            "run-2",
+            "turn2-user",
+            0,
+            "2026-01-01T00:01:00Z",
+            user_message("turn2-msg", "LATER_TURN_SECRET_SHOULD_NOT_LEAK"),
+        ),
+        item(
+            &t.source,
+            "run-2",
+            "turn2-asst",
+            1,
+            "2026-01-01T00:01:01Z",
+            goat2_contracts::TurnItemBody::AssistantMessage {
+                phase: Some(goat2_contracts::AssistantMessagePhase::FinalAnswer),
+                delivery: None,
+                message_id: goat2_contracts::MessageId::new("turn2-reply"),
+                text: "LATER_ASSISTANT_REPLY_SHOULD_NOT_LEAK".into(),
+                attachments: None,
+                streaming: false,
+            },
+        ),
+        completed("run-2"),
+    ];
+    t.host.store().append(&t.source, later_turn).unwrap();
 
-    // Fork specifically from the earlier completed turn ("run").
     let request: ClientFrame = serde_json::from_value(serde_json::json!({
         "type": "fork_thread",
         "reqId": "r-turn1",
@@ -2776,20 +1851,15 @@ async fn fork_from_earlier_turn_slices_history_without_leaking_later_turns() {
         t.fake.fork_specs().is_empty(),
         "must choose Portable directly without calling native fork when can_fork_from_turn is false"
     );
-    let card = t.host.store().card(&target).unwrap();
+    let card = t.card(&target);
     assert!(card.engine_ref.is_none());
     let forked_from = card.forked_from.expect("forked_from lineage set");
     assert_eq!(forked_from.thread_id, t.source);
     assert_eq!(forked_from.run_id, Some(RunId::new("run")));
 
-    // Send a turn on the forked thread and verify the injected portable context stops at "run".
     send_input(&t, &target, "fork-turn1-input", "explore alternative").await;
-    wait_for("forked thread first turn", || {
-        t.fake.turn_attempts().iter().any(|(id, _)| id == &target)
-    })
-    .await;
-    let attempts = t.fake.turn_attempts();
-    let inputs = &attempts.iter().find(|(id, _)| id == &target).unwrap().1;
+    t.wait_for_turn(&target, "forked thread first turn").await;
+    let inputs = t.attempts(&target).next().unwrap();
     assert_eq!(inputs.len(), 2);
     assert!(
         inputs[0].contains("distinct source history"),
@@ -2812,34 +1882,17 @@ async fn fork_from_earlier_turn_slices_history_without_leaking_later_turns() {
 #[tokio::test]
 async fn fork_from_earlier_turn_succeeds_while_latest_turn_failed_or_worktree_falls_back_when_cwd_unhonored()
  {
-    let t = harness_with_git(true).await;
-    // Simulate a Claude-like capability profile: can_fork_from_turn=true, fork_honors_target_cwd=None.
-    let mut caps: ProviderCapabilities = serde_json::from_str(include_str!(
-        "../../goat2-contracts/tests/fixtures/provider_capabilities/example.json"
-    ))
-    .unwrap();
-    caps.identity.native_thread_ids = NativeRefStrength::Strong;
-    caps.identity.native_turn_ids = NativeRefStrength::Strong;
-    caps.threads.can_fork_thread = true;
-    caps.threads.can_fork_from_turn = true;
+    let t = git_harness().await;
+    let mut caps = fork_capabilities();
     caps.threads.fork_honors_target_cwd = None;
-    caps.context.accepts_synthetic_user_context = true;
-    caps.context.can_consume_handoff_summaries = true;
-    caps.context.supports_full_thread_handoff = true;
     t.fake.set_fork_capabilities(caps);
 
-    // Append a failed turn 2 after turn 1 ("run").
     t.host
         .store()
         .append(
             &t.source,
             vec![
-                LogEvent::RunStarted(RunStarted {
-                    run_id: RunId::new("run-failed"),
-                    input_ids: vec![],
-                    generation: 1,
-                    engine_ref: None,
-                }),
+                started("run-failed", 1, None),
                 LogEvent::RunFinished(RunFinished {
                     run_id: RunId::new("run-failed"),
                     outcome: RunOutcome::Failed,
@@ -2852,9 +1905,6 @@ async fn fork_from_earlier_turn_succeeds_while_latest_turn_failed_or_worktree_fa
         )
         .unwrap();
 
-    // Fork from earlier completed turn "run" WITH a new worktree -> because fork_honors_target_cwd is
-    // None and worktree changes target cwd, coordinator must fall back to Portable instead of calling
-    // native fork in the wrong cwd!
     let request: ClientFrame = serde_json::from_value(serde_json::json!({
         "type": "fork_thread",
         "reqId": "r-wt-turn1",
@@ -2875,7 +1925,7 @@ async fn fork_from_earlier_turn_succeeds_while_latest_turn_failed_or_worktree_fa
         t.fake.fork_specs().is_empty(),
         "must not invoke native fork when worktree changes cwd and fork_honors_target_cwd != Some(true)"
     );
-    let card = t.host.store().card(&target).unwrap();
+    let card = t.card(&target);
     assert!(card.engine_ref.is_none());
     assert_eq!(card.forked_from.unwrap().run_id, Some(RunId::new("run")));
     assert!(card.workspace.is_some());

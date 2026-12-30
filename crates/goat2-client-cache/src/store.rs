@@ -1,5 +1,4 @@
-//! The cache's SQL: schema, the four write kinds, and the reads. Every function runs inside a transaction its
-//! caller opened; none of them calls back into caller code.
+//! Cache schema and transactional reads and writes.
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -31,9 +30,7 @@ CREATE TABLE IF NOT EXISTS deltas (
 ) WITHOUT ROWID;
 ";
 
-/// Creates or migrates the schema on a fresh (v0), v1, v2, or v3 file. An existing file at the
-/// current version is only read, so a reopen while another process holds the write lock does not
-/// need a write transaction.
+/// Reopen current schemas without contending for another process's write lock.
 pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), CacheError> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
@@ -75,8 +72,7 @@ pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), CacheError> {
     }
 }
 
-/// Applies one write inside the caller's transaction. `between_ops` runs before every op of a batch and
-/// aborts the write (the caller rolls back) when it returns an error.
+/// Check `between_ops` before each operation. On error the caller rolls back the whole batch.
 pub(crate) fn apply(
     conn: &Connection,
     op: &CacheWrite,
@@ -308,7 +304,6 @@ fn mark_most_recent(conn: &Connection, scope: &str) -> Result<bool, CacheError> 
     Ok(moved > 0)
 }
 
-/// Whether reading this scope should refresh its place in the eviction order: a thread that is not the newest already.
 pub(crate) fn is_behind_in_eviction_order(
     conn: &Connection,
     scope: &str,
@@ -373,9 +368,8 @@ pub(crate) fn list_scopes(conn: &Connection) -> Result<Vec<String>, CacheError> 
     Ok(scopes)
 }
 
-/// Checks that every scope's cursor is its baseline plus a contiguous run of deltas and that no delta lacks a
-/// scope. With (scope, seq) unique, count == cursor - baseline, min == baseline + 1 and max == cursor prove
-/// the run is contiguous.
+/// With unique sequence numbers, matching endpoints and count prove a contiguous run.
+/// Also reject deltas without a scope.
 pub(crate) fn verify(conn: &Connection) -> Result<Vec<ConsistencyViolation>, CacheError> {
     let mut out = Vec::new();
     let mut stmt = conn.prepare_cached(

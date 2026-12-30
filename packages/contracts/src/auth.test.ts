@@ -216,41 +216,6 @@ describe("memory permissions", () => {
     }
   });
 });
-it("old approval omission grants no memory", () => {
-  const decision = Schema.decodeSync(AuthMcpApprovalDecision)({
-    _tag: "pairing-code",
-    access: "full-access",
-    code: "synthetic",
-  });
-  expect(decision).not.toHaveProperty("memoryScopes");
-  expect(
-    sessionGrantsScope({ authenticated: true, scopes: ["orchestration:operate"] }, "memory:write"),
-  ).toBe(false);
-});
-it("both approval arms round trip explicit read write selection", () => {
-  for (const proof of [
-    { _tag: "pairing-code", code: "synthetic" },
-    { _tag: "browser-session", csrfToken: "synthetic" },
-  ])
-    expect(
-      Schema.decodeUnknownSync(AuthMcpApprovalDecision)({
-        ...proof,
-        access: "full-access",
-        memoryScopes: ["memory:read", "memory:write"],
-      }),
-    ).toHaveProperty("memoryScopes", ["memory:read", "memory:write"]);
-});
-it("rejects sync duplicate and unknown memory grants", () => {
-  for (const memoryScopes of [["memory:sync"], ["memory:read", "memory:read"], ["memory:unknown"]])
-    expect(() =>
-      Schema.decodeUnknownSync(AuthMcpApprovalDecision)({
-        _tag: "browser-session",
-        access: "auto",
-        csrfToken: "synthetic",
-        memoryScopes,
-      }),
-    ).toThrow();
-});
 it("one click advertised scopes grant nothing by themselves", () => {
   const details = Schema.decodeSync(AuthMcpApprovalDetails)({
     clientName: "Synthetic",

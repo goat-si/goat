@@ -1,6 +1,5 @@
-//! What the push service hands a provider and what it learns back (`push_provider.go`). The relay hands providers
-//! a [`PushMessage`] that holds only generic alert copy and opaque identifiers: no chat text, bot names or approval
-//! arguments ever reach an adapter, so none can reach Apple or Google.
+//! [`PushMessage`] excludes chat text, bot names and approval arguments from gateway requests
+//! (`push_provider.go`).
 
 use std::fmt;
 use std::time::Duration;
@@ -17,8 +16,7 @@ pub const PUSH_KIND_NEEDS_YOU: &str = "needs_you";
 pub const PUSH_KIND_TURN_COMPLETED: &str = "turn_completed";
 /// `PushKindTurnFailed`.
 pub const PUSH_KIND_TURN_FAILED: &str = "turn_failed";
-/// `PushKindDismiss`: a silent badge sync after a thread's phone alerts went stale; no alert copy, never
-/// coalesced; it needs a thread id and a badge hint.
+/// Silent badge sync requires a thread ID and badge hint and never coalesces.
 pub const PUSH_KIND_DISMISS: &str = "dismiss";
 
 /// `ValidPushKind`.
@@ -33,8 +31,7 @@ pub fn valid_push_kind(kind: &str) -> bool {
     )
 }
 
-/// Device platforms and gateway environments (`PushPlatformIOS`, `PushPlatformAndroid`, `PushEnvProduction`,
-/// `PushEnvSandbox`; the phone uses the same strings).
+/// Platform and gateway strings shared with phones.
 pub const PUSH_PLATFORM_IOS: &str = "ios";
 pub const PUSH_PLATFORM_ANDROID: &str = "android";
 pub const PUSH_ENV_PRODUCTION: &str = "production";
@@ -64,13 +61,11 @@ pub struct PushMessage {
     pub ttl: Duration,
     /// When set, lets the OS replace an earlier notification with the same id.
     pub collapse_id: String,
-    /// Opaque routing identifiers (never chat text or display names), so the phone can suppress foreground alerts
-    /// for the active thread and deep-link on tap.
+    /// Opaque IDs for foreground suppression and deep links. Never include chat text or display names.
     pub thread_id: String,
     pub bot_id: String,
     pub environment_id: String,
-    /// A sealed push: the adapters send this envelope and the neutral fallback copy, and nothing else of the message
-    /// but its badge (clears only) and TTL.
+    /// Sealed sends include only the envelope, neutral copy, TTL and, for clears, badge.
     pub sealed: Option<SealedEnvelope>,
 }
 
@@ -100,8 +95,7 @@ impl fmt::Debug for PushTarget {
 pub enum PushOutcome {
     /// The gateway accepted the notification.
     Delivered,
-    /// The gateway says the token is dead (APNs 410 or 400 `BadDeviceToken` / `Unregistered`, FCM 404 or
-    /// `UNREGISTERED`); the relay prunes the registration.
+    /// Prune only for a dead token (APNs 410, 400 BadDeviceToken/Unregistered or FCM UNREGISTERED).
     TokenGone,
     /// Any other failure (network, auth, 429, 5xx); the registration stays.
     Failed,
@@ -112,12 +106,9 @@ pub enum PushOutcome {
 #[error("{0}")]
 pub struct PushProviderError(pub String);
 
-/// Delivers to one platform (`PushProvider`). `send` must be safe for concurrent use; dropping its future
-/// cancels the request (Go's `ctx`), and the service bounds it with its send timeout.
-///
-/// Go returns an outcome and an error together; here `Ok(Delivered)` and `Ok(TokenGone)` are the gateway's
-/// answers (the token-gone text is dropped, as Go's service drops it, `push.go:979`), and every failure is `Err`
-/// with its text, which the service counts as [`PushOutcome::Failed`]. Providers never return `Ok(Failed)`.
+/// Sends must support concurrency and cancellation on drop or timeout. Return `Ok(Delivered)`, `Ok(TokenGone)`
+/// without gateway text (`push.go:979`), or `Err` for failures. Only the service classifies
+/// [`PushOutcome::Failed`].
 pub trait PushProvider: Send + Sync + 'static {
     fn send<'a>(
         &'a self,

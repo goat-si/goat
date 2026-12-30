@@ -1,6 +1,6 @@
 import { selectGroupDefaultProject } from "@goat2/client/runtime/state/projectGrouping";
 import type { EnvironmentId, ScopedProjectRef } from "@goat2/contracts";
-import { buildProjectGroups, type ProjectGroupingSettings } from "./logicalProject";
+import { buildProjectGroups, type ProjectGroupingSettings } from "@goat2/client/runtime/state/projectGrouping";
 import type { Project } from "./types";
 
 export type EnvironmentPresence = "local-only" | "remote-only" | "mixed";

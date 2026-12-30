@@ -17,11 +17,8 @@ setCustomExtension("luau", "lua");
 setCustomExtension("xsl", "xml");
 setCustomExtension("xslt", "xml");
 
-/**
- * Highlights' hand-written WASM lexers tokenize large files 10-40x faster than
- * Shiki and never backtrack like Shiki's JS regex engine. Only one highlighter
- * type can be active per thread, so every creation site must pass this value.
- */
+/** Highlights avoids regex backtracking and tokenizes large files 10–40 times faster than Shiki.
+ * All callers must agree because each thread supports one highlighter type. */
 export const PREFERRED_HIGHLIGHTER: HighlighterTypes = "highlights";
 
 const highlighterPromiseCache = new Map<string, Promise<DiffsHighlighter>>();
@@ -35,7 +32,6 @@ const highlighterPromiseCache = new Map<string, Promise<DiffsHighlighter>>();
 const HIGHLIGHTER_RECLAIM_MIN_IDLE_MS = 30_000;
 let highlighterLeases = 0;
 let highlighterLoads = 0;
-/** Date.now() when the highlighter was last used. */
 let highlighterUsedAt = 0;
 let reclaimRegistered = false;
 

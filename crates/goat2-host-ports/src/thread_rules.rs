@@ -31,7 +31,7 @@ pub fn format_ms(ms: i64) -> String {
 
 /// Wall clock in milliseconds.
 pub fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    goat2_host_kit::primitives::now_ms_i64()
 }
 
 /// Times v1 reads from thread fields, from the card's C5-2c fields (`needsYouAt`,

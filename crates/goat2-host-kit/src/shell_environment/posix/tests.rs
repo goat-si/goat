@@ -329,3 +329,155 @@ fn probe_refuses_output_over_limit() {
     .unwrap_err();
     assert!(error.error.to_string().contains("exceeded 1 MiB"));
 }
+
+#[test]
+fn disk_cache_round_trips_strips_fnm_multishells_and_enforces_security_guards() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let key = cache_key(
+        Some("/Users/test"),
+        Some("/bin/zsh"),
+        Some("/Users/test/.zsh"),
+    );
+    let other_shell = cache_key(
+        Some("/Users/test"),
+        Some("/bin/bash"),
+        Some("/Users/test/.zsh"),
+    );
+    let other_zdotdir = cache_key(Some("/Users/test"), Some("/bin/zsh"), Some("/tmp/other"));
+    let mut found = HashMap::new();
+    found.insert(
+        "PATH".into(),
+        "/tmp/fnm_multishells/1234/bin:/opt/homebrew/bin:/usr/bin".into(),
+    );
+    found.insert(
+        "FNM_MULTISHELL_PATH".into(),
+        "/tmp/fnm_multishells/1234".into(),
+    );
+    found.insert("JAVA_HOME".into(), "/opt/jdk".into());
+    found.insert(
+        "ANTHROPIC_API_KEY".into(),
+        "sk-secret-must-not-cache".into(),
+    );
+
+    save_cache(dir.path(), &key, &found);
+    let cache_path = dir.path().join(CACHE_FILE);
+    let raw = std::fs::read_to_string(&cache_path).unwrap();
+    assert!(!raw.contains("sk-secret-must-not-cache"));
+    assert!(!raw.contains("fnm_multishells"));
+    assert_eq!(
+        std::fs::metadata(&cache_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    let loaded = load_cache(dir.path(), &key).expect("cache hit for matching key");
+    assert_eq!(loaded.get("PATH").unwrap(), "/opt/homebrew/bin:/usr/bin");
+    assert_eq!(loaded.get("JAVA_HOME").unwrap(), "/opt/jdk");
+    assert!(!loaded.contains_key("FNM_MULTISHELL_PATH"));
+    assert!(!loaded.contains_key("ANTHROPIC_API_KEY"));
+    assert!(load_cache(dir.path(), &other_shell).is_none());
+    assert!(load_cache(dir.path(), &other_zdotdir).is_none());
+
+    // Tampered file injecting FNM_MULTISHELL_PATH still gets stripped on load.
+    let mut injected: HashMap<String, String> = HashMap::new();
+    injected.insert("PATH".into(), "/opt/homebrew/bin".into());
+    injected.insert("FNM_MULTISHELL_PATH".into(), "/tmp/stale".into());
+    std::fs::write(
+        &cache_path,
+        serde_json::to_vec(&(1u32, &key, injected)).unwrap(),
+    )
+    .unwrap();
+    let loaded_injected = load_cache(dir.path(), &key).expect("valid cache without fnm");
+    assert!(!loaded_injected.contains_key("FNM_MULTISHELL_PATH"));
+
+    // Group/world-readable permissions must be refused.
+    std::fs::set_permissions(&cache_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(load_cache(dir.path(), &key).is_none());
+
+    // Symlink cache path must be refused (O_NOFOLLOW).
+    let link_dir = tempfile::tempdir().unwrap();
+    symlink(&cache_path, link_dir.path().join(CACHE_FILE)).unwrap();
+    std::fs::set_permissions(&cache_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(load_cache(link_dir.path(), &key).is_none());
+}
+
+#[test]
+fn hydrate_cached_probes_once_single_threaded_and_skips_shell_on_warm_boot() {
+    use std::os::unix::fs::PermissionsExt;
+    const MODE: &str = "GOAT_KIT_TEST_CACHED_HYDRATE_MODE";
+    const CACHE_DIR: &str = "GOAT_KIT_TEST_CACHED_CACHE_DIR";
+    if let Ok(mode) = std::env::var(MODE) {
+        let cache_dir = std::path::PathBuf::from(std::env::var(CACHE_DIR).unwrap());
+        let start = Instant::now();
+        let hit = crate::shell_environment::hydrate_cached(&cache_dir);
+        let elapsed = start.elapsed();
+        match mode.as_str() {
+            "cold" => {
+                assert!(
+                    !hit,
+                    "cold boot should probe single-threaded and populate cache"
+                );
+                let path = std::env::var("PATH").unwrap();
+                assert!(path.starts_with("/from/warm/shell:"), "{path}");
+                assert!(cache_dir.join(CACHE_FILE).is_file());
+            }
+            "warm_even_if_shell_hangs" => {
+                assert!(hit, "warm boot should hit disk cache synchronously");
+                assert!(
+                    elapsed < Duration::from_secs(1),
+                    "warm cached hydrate blocked for {elapsed:?}"
+                );
+                let path = std::env::var("PATH").unwrap();
+                assert!(path.starts_with("/from/warm/shell:"), "{path}");
+            }
+            other => panic!("unexpected mode {other}"),
+        }
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("cache");
+    let shell_path = dir.path().join("test-shell");
+    goat2_engine_api::spawn_guard::create_locked(|| {
+        std::fs::write(
+            &shell_path,
+            "#!/bin/sh\nprintf '__GOAT_ENV_PATH_START__\\n/from/warm/shell:/usr/bin\\n__GOAT_ENV_PATH_END__\\n'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    });
+
+    let run_child = |mode: &str| {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+        let out = cmd
+            .args([
+                "--exact",
+                "shell_environment::posix::tests::hydrate_cached_probes_once_single_threaded_and_skips_shell_on_warm_boot",
+                "--nocapture",
+            ])
+            .env(MODE, mode)
+            .env(CACHE_DIR, &cache_dir)
+            .env("HOME", dir.path())
+            .env("SHELL", &shell_path)
+            .env("PATH", "/usr/bin:/bin")
+            .env_remove("GOAT2_SHELL_PROBE")
+            .env_remove("GOAT2_SHELL_ENV")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "mode={mode}\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_child("cold");
+    // Replace the shell script with a 30s sleeper under the same path; warm boot must not invoke it.
+    goat2_engine_api::spawn_guard::create_locked(|| {
+        std::fs::write(&shell_path, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&shell_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    });
+    run_child("warm_even_if_shell_hangs");
+}

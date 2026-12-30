@@ -184,3 +184,66 @@ pub(crate) fn account_join_approvals<'de, D: Deserializer<'de>>(
     }
     Ok(v)
 }
+
+/// At most this many pending phone account-admit requests are surfaced over `host_status`.
+pub const MAX_PHONE_ACCOUNT_ADMITS: usize = 16;
+
+/// At most this many pending phone sign-key bind confirmations are surfaced over `host_status`.
+pub const MAX_PHONE_SIGN_KEY_BINDS: usize = 16;
+
+/// A phone signed into the same GOAT account waiting for 1-click LocalUiOnly approval with a 6-digit SAS code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhoneAccountAdmitRequest {
+    pub id: String,
+    pub device_name: String,
+    pub platform: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub email: Option<String>,
+    pub code: String,
+    pub fingerprint: String,
+    #[ts(type = "number")]
+    pub at: u64,
+    #[ts(type = "number")]
+    pub expires_at: u64,
+}
+
+/// A paired owner phone waiting for explicit LocalUiOnly confirmation to pin its biometric approval signing key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PendingPhoneSignKeyBind {
+    pub bind_id: String,
+    pub phone_id: String,
+    pub phone_name: String,
+    pub noise_pub: String,
+    pub sign_pub: String,
+    #[ts(type = "number")]
+    pub pairing_gen: u64,
+    #[ts(type = "number")]
+    pub created_at_ms: u64,
+    #[ts(type = "number")]
+    pub expires_at_ms: u64,
+}
+
+/// `host_status.phoneAccountAdmits`: at most [MAX_PHONE_ACCOUNT_ADMITS].
+pub(crate) fn phone_account_admits<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<PhoneAccountAdmitRequest>, D::Error> {
+    let v = Vec::<PhoneAccountAdmitRequest>::deserialize(d)?;
+    if v.len() > MAX_PHONE_ACCOUNT_ADMITS {
+        return Err(serde::de::Error::custom("too many phone account admits"));
+    }
+    Ok(v)
+}
+
+/// `host_status.phoneSignKeyBinds`: at most [MAX_PHONE_SIGN_KEY_BINDS].
+pub(crate) fn phone_sign_key_binds<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<PendingPhoneSignKeyBind>, D::Error> {
+    let v = Vec::<PendingPhoneSignKeyBind>::deserialize(d)?;
+    if v.len() > MAX_PHONE_SIGN_KEY_BINDS {
+        return Err(serde::de::Error::custom("too many phone sign-key binds"));
+    }
+    Ok(v)
+}

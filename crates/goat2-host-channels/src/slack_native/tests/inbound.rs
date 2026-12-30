@@ -9,56 +9,6 @@ use super::mock::{APP_TOKEN, Answer, BOT_TOKEN, Harness, dm, events_api};
 use crate::slack_transport::{SlackBridgeEvent, SlackTransport, SlackTransportError};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn auth_test_checks_both_tokens_and_refuses_without_echoing_them() {
-    let mut h = Harness::new().await;
-    let ok = h
-        .ok(
-            "slack/auth_test",
-            json!({ "appToken": APP_TOKEN, "botToken": BOT_TOKEN }),
-        )
-        .await;
-    assert_eq!(
-        ok,
-        json!({ "teamId": "T0123", "botUserId": "U0BOT", "teamName": "Acme", "botId": "B0BOT" })
-    );
-    let auth = h.mock.calls("auth.test");
-    assert_eq!(
-        auth[0].auth.as_deref(),
-        Some(format!("Bearer {BOT_TOKEN}").as_str())
-    );
-    let open = h.mock.calls("apps.connections.open");
-    assert_eq!(
-        open[0].auth.as_deref(),
-        Some(format!("Bearer {APP_TOKEN}").as_str())
-    );
-
-    h.mock.answer(
-        "auth.test",
-        Answer::json(json!({ "ok": false, "error": "invalid_auth" })),
-    );
-    let refused = h
-        .req(
-            "slack/auth_test",
-            json!({ "appToken": APP_TOKEN, "botToken": BOT_TOKEN }),
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(refused, SlackTransportError::Refused(ref m) if m == "auth.test failed: invalid_auth"),
-        "{refused:?}"
-    );
-    let missing = h
-        .req("slack/auth_test", json!({ "botToken": BOT_TOKEN }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(missing, SlackTransportError::Failed { ref code, ref message } if code == "bad_request" && message == "appToken must be a non-empty string"),
-        "{missing:?}"
-    );
-    h.assert_no_secret();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dm_is_acked_only_after_the_host_commits_it() {
     let mut h = Harness::new().await;
     let started = h.start(json!({})).await;

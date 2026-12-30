@@ -1,7 +1,3 @@
-// Seam for v1 apps/web/src/state/entities.ts (goat 916b5ccc1b2), shared by lanes F and P2-M. The provider screens read
-// projects (ACP custom-model editor) and thread shells (which threads a provider change would stop). GOAT 2 has no
-// v1 projects of its own (lane F lists the host projects and the no-project folder), and P2-M does not wire thread shells.
-// Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
 import { type EnvironmentId, OrchestrationProjectShell, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
@@ -68,10 +64,8 @@ export function useExistingServerThreadKeys(candidateKeys: ReadonlyArray<string>
 const decodePaletteProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
 const SYNTHETIC_REMOTE_PROJECT_EPOCH = "1970-01-01T00:00:00.000Z";
 
-/** Lane F (owner new-thread brief part 1): the host's projects (subscribe_projects, published by thread mode) and the
- * no-project folder, as v1 EnvironmentProjects (seam goat2/newThreadDraft.ts), for the draft hero's project picker.
- * Inside CommandPalette, also synthesizes archived project entries for remote thread cards so ThreadCommandSubtitle
- * shows `<folder> · <Machine>` without polluting pickable local new-thread project groups. */
+/** The palette marks remote projects archived so subtitles can show their folder
+ * and machine without adding them to the local new-thread picker. */
 export function useProjects(): ReadonlyArray<EnvironmentProject> {
   const t = useWebT();
   const localProjects = useListedProjects();
@@ -85,7 +79,7 @@ export function useProjects(): ReadonlyArray<EnvironmentProject> {
   const client = useOptionalHostClient();
   const palettePort = usePalettePort();
   const hostCards = useSyncExternalStore(
-    inPalette && client ? client.subscribe : NO_SUBSCRIBE,
+    inPalette && client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     inPalette && client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
     READ_EMPTY_CARDS,
   );
@@ -123,14 +117,12 @@ const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
 const NO_SUBSCRIBE = () => () => {};
 const READ_EMPTY_CARDS = () => EMPTY_CARDS;
 
-/** G20: All non-bot thread shells from HostState.cards (or installed PaletteHostPort in standalone tests),
- * mapped through cardShell so lifted CommandPaletteThreadItems & CommandPaletteLookups search all local threads.
- * Pass `enabled = false` to skip subscribing to cards when a caller does not need thread shells. */
+/** Disable this hook to avoid subscribing to cards and thread opens. */
 export function useThreadShells(enabled = true): ReadonlyArray<EnvironmentThreadShell> {
   const client = useOptionalHostClient();
   const palettePort = usePalettePort();
   const hostCards = useSyncExternalStore(
-    enabled && client ? client.subscribe : NO_SUBSCRIBE,
+    enabled && client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     enabled && client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
     READ_EMPTY_CARDS,
   );
@@ -165,8 +157,7 @@ export interface Goat2EnvironmentServerConfig {
       readonly commandOutputStreaming?: boolean;
     };
   };
-  // Lane F (details card, ThreadDetailsPanel.tsx:96-100, :257): v1 ServerConfig fields it reads; with no config the
-  // card offers no git rows and no usage limits.
+  // Without config the details card omits Git rows and usage limits.
   readonly scratchWorkspaceRoot?: string;
   readonly usageLimitSources?: ServerConfig["usageLimitSources"];
 }
@@ -185,9 +176,7 @@ export function useServerConfig(
     environmentId,
   );
 }
-// Lane F (details card): this machine's config with only what GOAT 2 knows: no pull request capabilities (P3-W reads
-// them), and the no-project folder as v1's scratch root, so a No project draft gets no git rows (ThreadDetailsPanel.tsx:96-100).
-// P3-R: command rows stream their output (seam state/orchestration.ts over the host's live command output and get_turn_item).
+// The scratch root keeps Git rows out of drafts without a project.
 const GOAT2_SERVER_CONFIGS = new Map([[GOAT2_ENVIRONMENT_ID, { environment: { capabilities: { commandOutputStreaming: true } }, scratchWorkspaceRoot: GOAT2_SCRATCH_ROOT }]]);
 const GOAT2_SERVER_CONFIGS_WITH_PR_LINKING = new Map([[GOAT2_ENVIRONMENT_ID, { environment: { capabilities: { commandOutputStreaming: true, threadPullRequestLinking: true } }, scratchWorkspaceRoot: GOAT2_SCRATCH_ROOT }]]);
 
@@ -208,6 +197,7 @@ function launcherCardOf(card: ThreadCard, cards: Readonly<Record<string, ThreadC
 }
 
 function rootIdOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): string {
+  if (!card.parent) return card.id;
   let at = card;
   const seen = new Set<string>();
   while (at.parent && !seen.has(at.id)) {
@@ -395,8 +385,7 @@ function quietKeyEqual(a: QuietCardKey, b: QuietCardKey): boolean {
   );
 }
 
-// Lane F, gap G6: a thread's shell from its GOAT 2 card (seam goat2/sidebar/cardShell.ts), so the inbox and the timeline's
-// thread links show the thread's title. Inside the thread sidebar rows read none (seam goat2/sidebar/inThreadSidebar.ts).
+// Sidebar rows already receive a live shell, so they skip this subscription.
 export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
   const inSidebar = useContext(InThreadSidebar);
   const activeRef = inSidebar ? null : ref;
@@ -416,9 +405,7 @@ export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadSh
 
 const READ_NULL_SHELL = () => null;
 
-// Quiet thread shell selector for TurnThreadCards and other timeline/details consumers:
-// compares only quiet card fields (plus launcher card title/machine & lineage root) so noisy streaming/timestamp/cursor
-// updates (updatedAt, appliedSeq, cardSeq, contextUsage, children, openAsks, openResends) do not re-render callers.
+// Ignore streaming and cursor updates, but track launcher identity, title and lineage root.
 export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
   const client = useOptionalHostClient();
   const activeRef = client !== null ? ref : null;
@@ -427,6 +414,9 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
     readonly client: HostClient | null;
     readonly environmentId: EnvironmentId | null;
     readonly threadId: string | null;
+    readonly localNodeId: string | null;
+    readonly card: ThreadCard | null;
+    readonly cards: Readonly<Record<string, ThreadCard>> | null;
     readonly key: QuietCardKey | null;
     readonly shell: EnvironmentThreadShell | null;
   } | null>(null);
@@ -444,27 +434,40 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
       ) {
         return null;
       }
-      cacheRef.current = { client, environmentId: null, threadId: null, key: null, shell: null };
+      cacheRef.current = { client, environmentId: null, threadId: null, localNodeId, card: null, cards: null, key: null, shell: null };
       return null;
     }
     const { environmentId, threadId } = activeRef;
     const cards = client.getSnapshot().state.cards;
     const card = cardForRef(cards, activeRef);
+    const prev = cacheRef.current;
     if (!card || !matchesRefEnvironment(activeRef, card)) {
       if (
-        cacheRef.current !== null &&
-        cacheRef.current.client === client &&
-        cacheRef.current.environmentId === environmentId &&
-        cacheRef.current.threadId === threadId &&
-        cacheRef.current.key === null
+        prev !== null &&
+        prev.client === client &&
+        prev.environmentId === environmentId &&
+        prev.threadId === threadId &&
+        prev.key === null
       ) {
-        return cacheRef.current.shell;
+        return prev.shell;
       }
-      cacheRef.current = { client, environmentId, threadId, key: null, shell: null };
+      cacheRef.current = { client, environmentId, threadId, localNodeId, card: null, cards, key: null, shell: null };
       return null;
     }
+    // O(1) fast path: when this card's object identity did not change (another thread updated), skip allocating a
+    // 45-field QuietCardKey whenever either the cards map itself is unchanged or this card has no parent/launcher dependency.
+    if (
+      prev !== null &&
+      prev.client === client &&
+      prev.environmentId === environmentId &&
+      prev.threadId === threadId &&
+      prev.localNodeId === localNodeId &&
+      prev.card === card &&
+      (prev.cards === cards || (card.parent === null && launcherIdOf(card) === null))
+    ) {
+      return prev.shell;
+    }
     const key = quietCardKeyOf(card, cards, localNodeId);
-    const prev = cacheRef.current;
     if (
       prev !== null &&
       prev.client === client &&
@@ -473,6 +476,7 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
       prev.key !== null &&
       quietKeyEqual(prev.key, key)
     ) {
+      cacheRef.current = { client, environmentId, threadId, localNodeId, card, cards, key: prev.key, shell: prev.shell };
       return prev.shell;
     }
     const decoded = cardShell(card, lookupCardsFor(card, cards, localNodeId), localNodeId);
@@ -480,7 +484,7 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
     // effective cwd changes even if the decoded v1 shell itself is otherwise identical.
     const shell = decoded !== null && prev?.shell === decoded && prev.key?.effectiveCwd !== key.effectiveCwd
       ? { ...decoded } : decoded;
-    cacheRef.current = { client, environmentId, threadId, key, shell };
+    cacheRef.current = { client, environmentId, threadId, localNodeId, card, cards, key, shell };
     return shell;
   };
 
@@ -501,8 +505,7 @@ export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | 
 const READ_NULL_DRAFT = () => null;
 const READ_NULL_PROJECT = () => null;
 
-/** Lane F (new-thread brief, BranchToolbar): v1 useProject over GOAT 2's listed projects (and remote draft projects when
- * targeting another machine, lane N7), so the toolbar and branch picker see the draft's project. */
+/** Include remote draft projects so the branch picker sees the selected machine's project. */
 export function useProject(ref: ScopedProjectRef | null): EnvironmentProject | null {
   const isLocal = ref !== null && ref.environmentId === GOAT2_ENVIRONMENT_ID;
   const isRemote = ref !== null && !isLocal;

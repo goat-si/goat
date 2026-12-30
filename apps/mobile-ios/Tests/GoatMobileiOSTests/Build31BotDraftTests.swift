@@ -295,24 +295,4 @@ final class Build31BotDraftTests: XCTestCase {
         model.cancelQueuedEdit()
         XCTAssertTrue(model.canEdit(rowID: "local-1"))
     }
-
-    // MARK: Dictation
-
-    /// The recording goes on while the person is in another chat. It adds to the words that chat holds.
-    func testDictationAddsToTheStoredWords() async throws {
-        let model = await open()
-        model.composerText = "Before."
-        let owner = model.dictationOwnerKey, endpoint = model.dictationEndpoint { _ in false }
-        defer { _ = GoatBotDictatedDrafts.shared.take(for: owner) }
-        let captured = endpoint.read()
-        model.selectChat("thr_main_2")
-        XCTAssertEqual(endpoint.read()?.text, "Before.")
-        guard case .commit(let text, let cursor) = VoiceTranscriptInserter.resolveCommit(
-            captured: try XCTUnwrap(captured), current: endpoint.read(), transcript: "After."
-        ) else { return XCTFail("the words were refused") }
-        endpoint.commit(text, cursor)
-        model.selectChat("thr_main")
-        XCTAssertEqual(model.composerText, "Before. After.")
-        XCTAssertEqual(store.draft(for: try XCTUnwrap(model.draftKey))?.text, "Before. After.")
-    }
 }

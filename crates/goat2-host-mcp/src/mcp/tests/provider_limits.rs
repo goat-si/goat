@@ -43,11 +43,11 @@ async fn outbound_caps_lift_grok_fx_acp_preserve_write_receipts_handoffs_and_rea
 
     // 2. Write receipts (both direct and via goat_call) are NEVER truncated even > 32 KiB on Antigravity.
     host.large_write_receipt.store(true, Ordering::SeqCst);
-    let via_call = call(
+    let via_call = invoke(
         &url,
         "antigravity-parent",
-        "goat_call",
-        json!({"path": "thread.launch", "args": {"title": "Build", "clientRequestId": "w-cap-1"}}),
+        "thread.launch",
+        json!({"title": "Build", "clientRequestId": "w-cap-1"}),
     )
     .await;
     assert_eq!(via_call["status"], "ok", "{via_call}");
@@ -95,13 +95,7 @@ async fn outbound_caps_lift_grok_fx_acp_preserve_write_receipts_handoffs_and_rea
     // 4. Oversized reads via goat_call ARE truncated (using target's read effect, NOT surface.call's
     //    destructive effect) AND preserve paging cursors.
     host.large_read_response.store(true, Ordering::SeqCst);
-    let paged_read = call(
-        &url,
-        "antigravity",
-        "goat_call",
-        json!({"path": "thread.list", "args": {}}),
-    )
-    .await;
+    let paged_read = invoke(&url, "antigravity", "thread.list", json!({})).await;
     assert_eq!(paged_read["status"], "ok");
     assert_eq!(paged_read["truncated"], true);
     assert_eq!(
@@ -149,13 +143,7 @@ async fn docs_and_environment_read_validate_and_dispatch_over_http() {
         ),
         ("environment.read", json!({ "includeToolchains": false })),
     ] {
-        let res = call(
-            &url,
-            "good",
-            "goat_call",
-            json!({ "path": path, "args": args }),
-        )
-        .await;
+        let res = invoke(&url, "good", path, args).await;
         assert_eq!(res["status"], "ok", "{path}: {res}");
     }
 
@@ -171,13 +159,7 @@ async fn docs_and_environment_read_validate_and_dispatch_over_http() {
         ),
         ("environment.read", json!({ "dumpEnv": true })),
     ] {
-        let res = call(
-            &url,
-            "good",
-            "goat_call",
-            json!({ "path": path, "args": args }),
-        )
-        .await;
+        let res = invoke(&url, "good", path, args).await;
         assert_eq!(res["status"], "error", "{path}: {res}");
         assert_eq!(res["error"]["reason"], "invalid_params", "{path}: {res}");
     }
@@ -198,25 +180,13 @@ async fn appearance_and_machine_color_paths_validate_keys_and_replay_idempotentl
             json!({"color": "#0169cc", "clientRequestId": ""}),
         ),
     ] {
-        let res = call(
-            &url,
-            "parent",
-            "goat_call",
-            json!({"path": path, "args": args}),
-        )
-        .await;
+        let res = invoke(&url, "parent", path, args).await;
         assert_eq!(res["error"]["reason"], "invalid_params", "{path}: {res}");
     }
     assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
 
     // appearance.theme_read routes cleanly.
-    let read_res = call(
-        &url,
-        "parent",
-        "goat_call",
-        json!({"path": "appearance.theme_read", "args": {}}),
-    )
-    .await;
+    let read_res = invoke(&url, "parent", "appearance.theme_read", json!({})).await;
     assert_eq!(read_res["status"], "ok", "{read_res}");
 
     // appearance.theme_set and machine.color_set execute once per key and replay.
@@ -252,25 +222,19 @@ async fn appearance_and_machine_color_paths_validate_keys_and_replay_idempotentl
 
     // When control-plane approval is required, appearance writes return needs_human without burning keys.
     host.control_write_needs_human.store(true, Ordering::SeqCst);
-    let gated_theme = call(
+    let gated_theme = invoke(
         &url,
         "parent",
-        "goat_call",
-        json!({
-            "path": "appearance.theme_set",
-            "args": {"themeId": "gated", "clientRequestId": "theme-key-gated"}
-        }),
+        "appearance.theme_set",
+        json!({"themeId": "gated", "clientRequestId": "theme-key-gated"}),
     )
     .await;
     assert_eq!(gated_theme["status"], "needs_human", "{gated_theme}");
-    let gated_color = call(
+    let gated_color = invoke(
         &url,
         "parent",
-        "goat_call",
-        json!({
-            "path": "machine.color_set",
-            "args": {"color": "#0169cc", "clientRequestId": "color-key-gated"}
-        }),
+        "machine.color_set",
+        json!({"color": "#0169cc", "clientRequestId": "color-key-gated"}),
     )
     .await;
     assert_eq!(gated_color["status"], "needs_human", "{gated_color}");
@@ -309,14 +273,11 @@ async fn appearance_and_machine_color_paths_validate_keys_and_replay_idempotentl
     );
 
     host.control_write_needs_human.store(true, Ordering::SeqCst);
-    let gated_alias = call(
+    let gated_alias = invoke(
         &url,
         "parent",
-        "goat_call",
-        json!({
-            "path": "theme.set",
-            "args": {"themeId": "gated-alias", "clientRequestId": "theme-alias-gated"}
-        }),
+        "theme.set",
+        json!({"themeId": "gated-alias", "clientRequestId": "theme-alias-gated"}),
     )
     .await;
     assert_eq!(gated_alias["status"], "needs_human", "{gated_alias}");
@@ -335,14 +296,14 @@ async fn provider_diagnosis_argument_validation() {
         ("provider.addable_list", json!({"host":null})),
         ("provider.addable_list", json!({"unknown":true})),
     ] {
-        let result = call(&url, "good", "goat_call", json!({"path":path,"args":args})).await;
+        let result = invoke(&url, "good", path, args).await;
         assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
     }
     for (path, args) in [
         ("provider.diagnose", json!({"host":"remote"})),
         ("provider.addable_list", json!({"host":"remote"})),
     ] {
-        let result = call(&url, "good", "goat_call", json!({"path":path,"args":args})).await;
+        let result = invoke(&url, "good", path, args).await;
         assert_eq!(result["status"], "ok", "{result}");
     }
 }
@@ -423,13 +384,7 @@ async fn bot_work_kind_is_closed_and_absent_only_at_dispatch() {
             let mut args = base.clone();
             args["botWorkKind"] = bad.clone();
             let before = host.routes.lock().unwrap().len();
-            let result = call(
-                &url,
-                "good",
-                "goat_call",
-                json!({"path": path, "args": args}),
-            )
-            .await;
+            let result = invoke(&url, "good", path, args).await;
             assert_eq!(
                 result["error"]["reason"], "invalid_params",
                 "{path} {bad}: {result}"
@@ -445,13 +400,7 @@ async fn bot_work_kind_is_closed_and_absent_only_at_dispatch() {
         for kind in ["coding", "general"] {
             let mut args = base.clone();
             args["botWorkKind"] = json!(kind);
-            let result = call(
-                &url,
-                "good",
-                "goat_call",
-                json!({"path": path, "args": args}),
-            )
-            .await;
+            let result = invoke(&url, "good", path, args).await;
             assert_ne!(
                 result["error"]["reason"], "invalid_params",
                 "{path} {kind}: {result}"
@@ -464,14 +413,7 @@ async fn bot_work_kind_is_closed_and_absent_only_at_dispatch() {
 async fn tier1_thread_interrupt_accepts_optional_run_id_locally() {
     let dir = tempfile::tempdir().unwrap();
     let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
-    let invoke = |args: Value| {
-        call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path": "thread.interrupt", "args": args}),
-        )
-    };
+    let invoke = |args| invoke(&url, "good", "thread.interrupt", args);
     // Omitting runId succeeds locally and replays idempotently with the same clientRequestId.
     let no_run = json!({"threadId": "child", "clientRequestId": "int-no-run-1"});
     let first = invoke(no_run.clone()).await;
@@ -491,42 +433,12 @@ async fn tier1_history_reads_bounded_by_semaphore_of_two() {
     host.history_read_delay_ms.store(40, Ordering::SeqCst);
 
     let (r0, r1, r2, r3, r4, r5) = tokio::join!(
-        call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path": "thread.read", "args": {"threadId": "t1"}}),
-        ),
-        call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path": "thread.list", "args": {}}),
-        ),
-        call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path": "thread.search", "args": {"query": "hello"}}),
-        ),
-        call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path": "thread.read", "args": {"threadId": "t2"}}),
-        ),
-        call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path": "thread.list", "args": {}}),
-        ),
-        call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path": "thread.search", "args": {"query": "world"}}),
-        ),
+        invoke(&url, "good", "thread.read", json!({"threadId": "t1"})),
+        invoke(&url, "good", "thread.list", json!({})),
+        invoke(&url, "good", "thread.search", json!({"query": "hello"})),
+        invoke(&url, "good", "thread.read", json!({"threadId": "t2"})),
+        invoke(&url, "good", "thread.list", json!({})),
+        invoke(&url, "good", "thread.search", json!({"query": "world"})),
     );
     let results = [r0, r1, r2, r3, r4, r5];
     for (idx, res) in results.iter().enumerate() {

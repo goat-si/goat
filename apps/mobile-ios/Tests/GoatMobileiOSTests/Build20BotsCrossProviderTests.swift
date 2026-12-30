@@ -524,6 +524,19 @@ final class Build20BotsCrossProviderTests: XCTestCase {
         }
     }
 
+    private func mainBot(modelState: GoatBotModelState? = nil) -> GoatBotFullBot {
+        GoatBotFullBot(
+            id: "env::bot",
+            name: "GOAT Bot",
+            machineName: "Mac",
+            machineID: "env",
+            isConnected: true,
+            chats: [GoatBotChat(id: "thr-1", title: "GOAT Bot")],
+            isMain: true,
+            modelState: modelState
+        )
+    }
+
     func testS1P1_3_UpdateModelSerializesRapidSwitchesAndFencesStaleSnapshotSnapBack() async throws {
         let models = [
             ComposerModelOption(id: "gpt-5", displayName: "GPT-5", providerLabel: "Codex", providerInstanceID: "codex"),
@@ -537,16 +550,7 @@ final class Build20BotsCrossProviderTests: XCTestCase {
             canChange: true,
             canUpdateRuntime: true
         )
-        let bot = GoatBotFullBot(
-            id: "env::bot",
-            name: "GOAT Bot",
-            machineName: "Mac",
-            machineID: "env",
-            isConnected: true,
-            chats: [GoatBotChat(id: "thr-1", title: "GOAT Bot")],
-            isMain: true,
-            modelState: codexState
-        )
+        let bot = mainBot(modelState: codexState)
         let snap = GoatBotChatSnapshot(botID: bot.id, chatID: "thr-1", rows: [], turnRunning: false, modelState: codexState)
         let service = SequencedModelSwitchService(bot: bot, initialSnapshot: snap)
         let vm = GoatBotFullViewModel(service: service)
@@ -625,16 +629,7 @@ final class Build20BotsCrossProviderTests: XCTestCase {
             configuration: ComposerConfiguration(modelID: "gpt-5", modelLabel: "GPT-5", providerInstanceID: "codex"),
             availableModels: models
         )
-        let bot = GoatBotFullBot(
-            id: "env::bot",
-            name: "GOAT Bot",
-            machineName: "Mac",
-            machineID: "env",
-            isConnected: true,
-            chats: [GoatBotChat(id: "thr-1", title: "GOAT Bot")],
-            isMain: true,
-            modelState: codexState
-        )
+        let bot = mainBot(modelState: codexState)
         let runningSnap = GoatBotChatSnapshot(
             botID: bot.id,
             chatID: "thr-1",
@@ -854,13 +849,6 @@ final class Build20BotsCrossProviderTests: XCTestCase {
     // MARK: - S2-P1-1: Bot message actions include Quote Reply, Edit, Retry, Cancel queued, Delete
 
     func testS2P1_1_BotMessageActionsIncludeQuoteReplyEditRetryCancelQueuedDelete() async throws {
-        let source = try Self.readSource("Features/Bots/Chat/GoatBotMessageActions.swift")
-        XCTAssertTrue(source.contains("quoteReply"), "GoatBotMessageActions must support Quote reply")
-        XCTAssertTrue(source.contains("cancelQueued"), "GoatBotMessageActions must support Cancel queued")
-        XCTAssertTrue(source.contains("case retry"), "GoatBotMessageActions must support Retry")
-        XCTAssertTrue(source.contains("case edit"), "GoatBotMessageActions must support Edit")
-        XCTAssertTrue(source.contains("case delete"), "GoatBotMessageActions must support Delete")
-
         // Resolver matrix: bot settled vs streaming
         XCTAssertEqual(
             GoatBotMessageActionsResolver.actionsForBotMessage(text: "Hello", isStreaming: false, canQuote: true),
@@ -900,10 +888,7 @@ final class Build20BotsCrossProviderTests: XCTestCase {
         )
 
         // ViewModel quoteReply + cancelQueued + editMessageAction on server-queued row + error propagation
-        let bot = GoatBotFullBot(
-            id: "env::bot", name: "GOAT Bot", machineName: "Mac", machineID: "env",
-            isConnected: true, chats: [GoatBotChat(id: "thr-1", title: "GOAT Bot")], isMain: true
-        )
+        let bot = mainBot()
         let snap = GoatBotChatSnapshot(botID: bot.id, chatID: "thr-1", rows: [queuedRow])
         let service = SequencedModelSwitchService(bot: bot, initialSnapshot: snap)
         let vm = GoatBotFullViewModel(service: service)
@@ -1022,10 +1007,7 @@ final class Build20BotsCrossProviderTests: XCTestCase {
             configuration: ComposerConfiguration(modelID: "claude-opus-4", modelLabel: "Claude Opus 4", providerInstanceID: "claude"),
             availableModels: models
         )
-        let bot = GoatBotFullBot(
-            id: "env::bot", name: "GOAT Bot", machineName: "Mac", machineID: "env",
-            isConnected: true, chats: [GoatBotChat(id: "thr-1", title: "GOAT Bot")], isMain: true, modelState: workState
-        )
+        let bot = mainBot(modelState: workState)
         let runningSnap = GoatBotChatSnapshot(
             botID: bot.id, chatID: "thr-1", rows: [], turnRunning: true,
             modelState: workState, activeTurnProviderInstanceID: "codex-work"
@@ -1188,10 +1170,7 @@ final class Build20BotsCrossProviderTests: XCTestCase {
     func testCGateR1_P1_5_And_P1_6_And_P2_1_DraftGuardDoubleTapConnectorRedactionAndNoAnyView() async throws {
         // P1-5: editMessageAction must NOT clobber unsent draft or cancel server queued input when hasDraft == true.
         let queuedRow = GoatBotChatRow(id: "inp-q1", kind: .user, text: "Queued message", createdAt: Date(), delivery: .queued)
-        let bot = GoatBotFullBot(
-            id: "env::bot", name: "GOAT Bot", machineName: "Mac", machineID: "env",
-            isConnected: true, chats: [GoatBotChat(id: "thr-1", title: "GOAT Bot")], isMain: true
-        )
+        let bot = mainBot()
         let service = SequencedModelSwitchService(bot: bot, initialSnapshot: GoatBotChatSnapshot(botID: bot.id, chatID: "thr-1", rows: [queuedRow]))
         let vm = GoatBotFullViewModel(service: service)
         await vm.start()

@@ -1,4 +1,3 @@
-// Allowlisted macOS System Settings deep links and IPC handlers for permission setup.
 import type { MacPermissionTarget } from "./MacPermissionHelper.ts";
 
 export const SYSTEM_SETTINGS_URLS = Object.freeze({
@@ -117,7 +116,6 @@ export async function openSystemSettings<E>(
   return true;
 }
 
-// Opens the macOS System Settings pane and accompanying floating permission guide.
 export function openPermissionGuide<E>(
   event: E,
   pane: unknown,

@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GenUiCardSpec } from "@goat2/contracts-rs";
-import {
-  createGenUiCardState,
-  evaluateGenUiBindings,
-  parseGenUiCard,
-  reduceGenUiCardState,
-  resolveGenUiIntent,
-} from "./index.ts";
+import { parseGenUiCard } from "./index.ts";
 
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
 
@@ -144,55 +138,6 @@ describe("GenUI Interactive Card Protocol (@goat2/client)", () => {
     if (!parsed.ok) return;
     expect(parsed.spec.bindings).toHaveLength(5);
     expect(Object.keys(parsed.spec.intents ?? {})).toHaveLength(8);
-  });
-
-  it("evaluates all 5 bindings and resolves all 8 typed intents deterministically", () => {
-    const parsed = parseGenUiCard(JSON.stringify(buildFullCard()));
-    expect(parsed.ok).toBe(true);
-    if (!parsed.ok) return;
-
-    let state = createGenUiCardState(parsed.spec);
-    let evaluated = evaluateGenUiBindings(parsed.spec, state);
-    expect(evaluated.values["total"]).toBe(2);
-    expect(evaluated.hiddenNodeIds.has("cal-note")).toBe(false);
-    expect(evaluated.disabledNodeIds.has("btn-send")).toBe(false);
-    expect(evaluated.textOverrides.get("txt-summary")).toBe("Env staging (retries=2, total=2)");
-
-    state = reduceGenUiCardState(parsed.spec, state, { type: "set", key: "approved", value: false });
-    evaluated = evaluateGenUiBindings(parsed.spec, state);
-    expect(evaluated.hiddenNodeIds.has("cal-note")).toBe(true);
-    expect(evaluated.disabledNodeIds.has("btn-send")).toBe(true);
-
-    expect(resolveGenUiIntent("send", parsed.spec, state)).toEqual({
-      kind: "send_prompt",
-      text: "Deploy to staging with 2 retries: Ready for canary",
-    });
-    expect(resolveGenUiIntent("submit", parsed.spec, state)).toMatchObject({
-      kind: "submit_form",
-      title: "Release approval",
-      payload: { env: "staging", approved: false, retries: 2 },
-    });
-    expect(resolveGenUiIntent("setProd", parsed.spec, state)).toEqual({
-      kind: "set_state",
-      stateKey: "env",
-      value: "production",
-    });
-    expect(resolveGenUiIntent("reset", parsed.spec, state)).toEqual({ kind: "reset_state" });
-    expect(resolveGenUiIntent("copy", parsed.spec, state)).toEqual({
-      kind: "copy_text",
-      text: "ENV=staging RETRIES=2",
-    });
-    expect(resolveGenUiIntent("open", parsed.spec, state)).toEqual({
-      kind: "open_file",
-      relativePath: "crates/goat2-contracts/src/genui.rs",
-      line: 12,
-    });
-    expect(resolveGenUiIntent("propose", parsed.spec, state)).toEqual({
-      kind: "run_command_proposal",
-      command: "pnpm --filter @goat2/client test",
-      rationale: "Run unit tests",
-    });
-    expect(resolveGenUiIntent("dismiss", parsed.spec, state)).toEqual({ kind: "dismiss" });
   });
 
   it("blocks zero-egress violations, script/CSS injection, path traversal, and prototype pollution", () => {

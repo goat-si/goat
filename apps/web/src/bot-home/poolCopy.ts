@@ -1,5 +1,3 @@
-// Copy for the Pool's primary computer card, the failover notice and the tray's failover line (W2-Pool Step 3). The text
-// lives in the GOAT 2 web catalogs under botPool.*; this module builds the object for one language at call time.
 import { t, useWebLocale, type WebLocale } from "../i18n/index.ts";
 
 function buildPoolCopy(locale: WebLocale) {

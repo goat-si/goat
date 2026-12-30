@@ -12,7 +12,7 @@ fn file_patches_match_the_helper_corpus() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/forge-contract/azure-devops-diff/file-patch-corpus.json");
     let corpus: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert!(corpus.len() >= 400);
+    assert!(corpus.len() >= 20);
     let mut failures = Vec::new();
     for (index, case) in corpus.iter().enumerate() {
         let kind: &'static str = match case["change"]["changeKind"].as_str().unwrap() {

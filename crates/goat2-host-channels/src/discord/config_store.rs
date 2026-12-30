@@ -12,7 +12,7 @@ use std::time::Duration;
 use goat2_contracts::{
     BotId, ChannelAuthMode, ChannelBotBinding, ChannelConnectionMode, ChannelScope, RuntimeMode,
 };
-use goat2_host_kit::sqlite_journal::Journal;
+use goat2_host_kit::sqlite_journal::{Journal, maintain_sqlite};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 pub use super::auth_store::{
@@ -667,33 +667,6 @@ pub(crate) fn configure_sqlite_connection(conn: &Connection, wal: bool) -> rusql
         conn.pragma_update(None, "journal_size_limit", SQLITE_JOURNAL_SIZE_LIMIT_BYTES)?;
     }
     Ok(())
-}
-
-fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
-    if let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({vacuum_pages});"))
-        && let Ok(mut rows) = stmt.query([])
-    {
-        while let Ok(Some(_)) = rows.next() {}
-    }
-    let passive: rusqlite::Result<(i64, i64, i64)> =
-        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        });
-    let can_truncate = match passive {
-        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
-        Err(_) => false,
-    };
-    if can_truncate {
-        let _ = conn.busy_timeout(Duration::ZERO);
-        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        });
-        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
-    }
 }
 
 fn mode_to_str(mode: ChannelConnectionMode) -> &'static str {

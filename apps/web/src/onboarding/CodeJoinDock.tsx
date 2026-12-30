@@ -1,7 +1,5 @@
-// Part 10 #2b (PRD part10 identity.md J4: "기존 기기 입력창 도크에서 허락", lock on by default): a machine waiting to join
-// this fleet through this one with a six-digit code (host_status.codeJoins, Pen v1.10 code join) shows as a card in the
-// corner of the window (ApprovalCorner.tsx) with the code its own screen shows; Allow admits it once its person confirmed the match too, Deny
-// ends its join (code_join_answer). Nothing shows on a host without host_status.codeJoin or with nobody waiting.
+// With host_status.codeJoin, both users must confirm the same six-digit code.
+// Denying the request ends the join immediately.
 import { useState, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { codeJoinRequestsStore } from "./codeJoinRequests.ts";

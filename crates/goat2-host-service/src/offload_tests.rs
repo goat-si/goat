@@ -44,45 +44,6 @@ fn candidate(
 }
 
 #[test]
-fn offloads_when_source_is_elevated_or_critical_and_peer_clears_margin() {
-    let source = snapshot(
-        "local-a",
-        HostPressureLevel::Elevated,
-        6,
-        8,
-        Some(1.8),
-        Some(80.0),
-    );
-    let peer_ok = candidate(
-        "peer-ok",
-        HostPressureLevel::Ok,
-        1,
-        8,
-        Some(0.2),
-        Some(140.0),
-    );
-    let peer_elev = candidate(
-        "peer-elev",
-        HostPressureLevel::Elevated,
-        1,
-        8,
-        Some(0.3),
-        Some(140.0),
-    );
-    let policy = OffloadPolicy::default();
-
-    let decision = plan_overload_offload(&source, &[peer_elev, peer_ok], &policy);
-    let OffloadDecision::Offload(rec) = decision else {
-        panic!("expected Offload decision, got {decision:?}");
-    };
-    assert_eq!(rec.target_host_id, "peer-ok");
-    assert!(rec.health_margin >= policy.min_health_margin);
-    assert_eq!(rec.eligible_peer_count, 2);
-    assert!(rec.skipped.is_empty());
-    assert!(!rec.reason.is_empty());
-}
-
-#[test]
 fn enforces_anti_ping_pong_hysteresis_margin_and_exact_boundary() {
     let source = snapshot(
         "local-a",

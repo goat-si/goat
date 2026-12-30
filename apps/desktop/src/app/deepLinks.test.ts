@@ -224,6 +224,33 @@ describe("deepLinks", () => {
       );
     }
 
+    // Canonicalize benign browser/Windows-shell redirect artifacts: exact trailing `/callback/` and bare trailing `#`.
+    for (const raw of [
+      "goat2://oauth/callback/?state=st_123&handoff=hd_456",
+      "goat2://oauth/callback?state=st_123&handoff=hd_456#",
+      "goat2://oauth/callback/?state=st_123&handoff=hd_456#",
+      "GOAT2://OAUTH/callback/?state=st_123&handoff=hd_456#",
+    ]) {
+      const classified = classifyIncomingDeepLink(raw, "goat2://app/");
+      assert.deepEqual(
+        classified,
+        {
+          kind: "oauth_callback",
+          scheme: "goat2",
+          state: "st_123",
+          handoff: "hd_456",
+          url: "goat2://oauth/callback?state=st_123&handoff=hd_456",
+        },
+        raw,
+      );
+      if (classified?.kind !== "oauth_callback") assert.fail("expected oauth_callback");
+      assert.equal(
+        buildOAuthCallbackAppUrl(classified, "goat2://app/"),
+        "goat2://app/settings/channels#state=st_123&channel_oauth=hd_456",
+        raw,
+      );
+    }
+
     // Error callback without handoff is also classified safely
     assert.deepEqual(parseOAuthCallbackDeepLink("goat2://oauth/callback?state=st_1&error=access_denied"), {
       kind: "oauth_callback",
@@ -239,10 +266,17 @@ describe("deepLinks", () => {
       "goat2-other://oauth/callback?state=s&handoff=h",
       "goat2://oauth/other?state=s&handoff=h",
       "goat2://oauth/callback/extra?state=s&handoff=h",
+      "goat2://oauth/callback/extra/..?state=s&handoff=h",
+      "goat2://oauth/callback/%2e?state=s&handoff=h",
+      "goat2://oauth/x/../callback?state=s&handoff=h",
+      "goat2://oauth/callback//?state=s&handoff=h",
       "goat2://settings/callback?state=s&handoff=h",
       "goat2://user@oauth/callback?state=s&handoff=h",
       "goat2://oauth:1234/callback?state=s&handoff=h",
       "goat2://oauth/callback?state=s&handoff=h#frag",
+      "goat2://oauth/callback/?state=s&handoff=h#frag",
+      "goat2://oauth/callback?state=s&handoff=h##",
+      "goat2://oauth/callback#?state=s&handoff=h",
       "goat2://oauth/callback?handoff=h",
       "goat2://oauth/callback?state=s",
       "goat2://oauth/callback?state=s&state=s2&handoff=h",
@@ -276,11 +310,11 @@ describe("deepLinks", () => {
   it("returns to the current page across channels and platforms", () => {
     for (const scheme of ["goat2", "goat2-nightly", "goat2-dev", "goat2-preview"]) {
       const app = scheme + "://app/";
-      for (const path of ["open", "open/", "app/focus", "oauth/callback", "oauth/callback/"]) {
+      for (const path of ["open", "open/", "open/#", "app/focus", "oauth/callback", "oauth/callback/", "oauth/callback#", "oauth/callback/#"]) {
         const raw = scheme.toUpperCase() + "://" + path;
         assert.equal(classifyIncomingDeepLink(raw, app)?.kind, "focus", raw);
       }
-      for (const bad of ["open?code=x", "user@open", "open:3", "app/focus?code=x", "oauth/callback#x"]) {
+      for (const bad of ["open?code=x", "user@open", "open:3", "app/focus?code=x", "oauth/callback#x", "oauth/callback##"]) {
         assert.equal(classifyIncomingDeepLink(scheme + "://" + bad, app), null);
       }
       for (const platform of ["win32", "linux", "darwin"] as const) {

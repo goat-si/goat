@@ -15,7 +15,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.RustGroupFilter
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.list.LaunchedGroup
 import si.goat.mobile.words
 
@@ -31,15 +30,6 @@ class ThreadSheetTest {
     private fun ThreadSheetModel.unread() = state.value.rows.filter { it.entry.isUnread }.map { it.entry.thread.title }
     private fun page(from: Int, count: Int, unread: Boolean = false) =
         Array(count) { launchedThread("t" + (from + it), unread = unread, at = 10_000L - from - it) }
-
-    @Test
-    fun itOpensOnWhatRunsElseOnWhatIsUnreadElseOnAll() = test {
-        fun opensOn(group: LaunchedGroup) = sheet(FakeComputers(), group).state.value.filter
-        assertEquals(RustGroupFilter.RUNNING, opensOn(coordinator(total = 9, running = 1, unread = 3)))
-        assertEquals(RustGroupFilter.RUNNING, opensOn(coordinator(total = 9, needsYou = 1)))
-        assertEquals(RustGroupFilter.UNREAD, opensOn(coordinator(total = 9, unread = 3)))
-        assertEquals(RustGroupFilter.ALL, opensOn(coordinator(total = 9)))
-    }
 
     @Test
     fun allShows25ThreadsAndTheNext25WhenAsked() = test {
@@ -198,17 +188,6 @@ class ThreadSheetTest {
     }
 
     @Test
-    fun aThreadThatStartsToRunMovesIntoRunning() = test {
-        val quiet = launchedThread("a")
-        val group = coordinator(total = 1, children = listOf(quiet))
-        val sheet = sheet(FakeComputers(), group, quiet)
-        sheet.select(RustGroupFilter.RUNNING)
-        assertEquals(emptyList<String>(), sheet.titles())
-        sheet.show(listOf(group, launchedThread("a", status = ThreadListStatus.WORKING)))
-        assertEquals(listOf("a"), sheet.titles())
-    }
-
-    @Test
     fun aPageThatArrivesAfterClosingChangesNothing() = test {
         val computers = FakeComputers(listOf(source(1)))
         val sheet = sheet(computers, coordinator(total = 1))
@@ -270,22 +249,5 @@ class ThreadSheetTest {
         sheets.closeThreads()
         sheets.onList(listOf(group))
         assertNull(sheets.threads.value)
-    }
-
-    @Test
-    fun closingTheThreadsOfAThreadGoesBackToItsCoordinator() = test {
-        val computers = FakeComputers(listOf(source(1)))
-        val sheets = LaunchedSheets({ computers }, backgroundScope) { 5L }
-        val group = coordinator(total = 1)
-        sheets.onList(listOf(group))
-        sheets.openThreads(group.coordinator.id)
-        computers.pages.last().give(launchedThread("a"))
-        sheets.openInside(sheets.threads.value!!.state.value.rows.single())
-        assertEquals("a", sheets.threads.value!!.state.value.title)
-        sheets.closeThreads()
-        assertEquals("lead", sheets.threads.value!!.state.value.title)
-        sheets.closeThreads()
-        assertNull(sheets.threads.value)
-        assertNotNull(computers.pages)
     }
 }

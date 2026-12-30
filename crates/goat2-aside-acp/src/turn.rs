@@ -10,7 +10,7 @@ use crate::cli::{self, CliStreamEvent, CliTurnRequest, cli_event_to_acp_update};
 use crate::errors::AsideError;
 use crate::local_media::ArtifactWatch;
 use crate::prompt::ExtractedPrompt;
-use crate::remote::{RemoteControlClient, RemoteTurnRequest, SuspensionRequest};
+use crate::remote::{HostLocality, RemoteControlClient, RemoteTurnRequest, SuspensionRequest};
 use crate::server::ServerContext;
 use crate::state::{ActiveSessionJournalEntry, now_epoch_ms};
 use crate::steer::{CANCELLED, END_TURN, SteerFeed, SteerIntake, TurnPrompts, raised};
@@ -103,7 +103,7 @@ async fn run_prompt(
     prompts: &Arc<TurnPrompts>,
     mut cancel_rx: watch::Receiver<bool>,
 ) -> Result<String, AsideError> {
-    let prompt = ExtractedPrompt::from_params(&params)?;
+    let prompt = ExtractedPrompt::for_aside(&params, &ctx.config)?;
     // Its images are decoded now: the base64 text is not held for the whole turn.
     drop(params);
 
@@ -210,7 +210,9 @@ async fn run_prompt(
             said.push_str("\n[Sent meanwhile] ");
             said.push_str(&steer);
         }
-        record_summary_turn(&mut live.recent_summary, &said, &assistant_text);
+        // A later turn may be told this summary, and an old id must not come back with it.
+        let answer = crate::turn_id::scrub(&assistant_text);
+        record_summary_turn(&mut live.recent_summary, &said, &answer);
     }
     ctx.persist_session(session_id).await?;
     Ok(stop_reason)
@@ -343,6 +345,12 @@ async fn run_remote_turn(
         })
         .map_err(|e| AsideError::internal(format!("failed writing active session journal: {e}")))?;
 
+    let locality = tokio::select! {
+        () = raised(&mut cancel_rx) => return Ok((String::new(), CANCELLED.to_owned())),
+        locality = remote.host_locality(host_id) => locality,
+    };
+    let confirmed_local = locality.is_confirmed_local();
+    maybe_emit_generic_machine_name_notice(ctx, &snap.acp_session_id, prompt, locality, remote);
     let effective_prompt = if snap.committed_selection.is_none()
         && snap.project_id.is_none()
         && !snap.working_dirs.is_empty()
@@ -350,10 +358,10 @@ async fn run_remote_turn(
         format!(
             "{}\n\n{}",
             format_workspace_context(&snap.cwd, &snap.working_dirs),
-            prompt.text
+            prompt.for_remote(confirmed_local)
         )
     } else {
-        prompt.text.clone()
+        prompt.for_remote(confirmed_local)
     };
 
     // Only Aside itself knows the windows of its models. The CLI's catalog has built-in numbers.
@@ -420,6 +428,7 @@ async fn run_remote_turn(
                         ready,
                         prompts: Arc::clone(prompts),
                     },
+                    confirmed_local,
                 },
                 socket,
             )
@@ -779,4 +788,72 @@ fn build_cli_handoff_prompt(
     }
     sections.push(prompt.to_owned());
     sections.join("\n\n")
+}
+
+fn generic_machine_name_notice_update() -> Value {
+    json!({
+        "sessionUpdate": "notice",
+        "severity": "warning",
+        "title": "Aside Remote Control omitted goatTurn for this machine",
+        "description": "This computer uses a generic default name, so goatTurn was omitted to avoid routing GOAT tool context to another machine. Give this computer a unique name in System Settings (macOS: General -> About -> Name), then start a new thread or restart GOAT so Aside Remote Control can confirm it is local."
+    })
+}
+
+fn maybe_emit_generic_machine_name_notice(
+    ctx: &ServerContext,
+    session_id: &str,
+    prompt: &ExtractedPrompt,
+    locality: HostLocality,
+    remote: &RemoteControlClient,
+) {
+    if prompt.has_goat_turn()
+        && locality.is_generic_machine_name()
+        && remote.claim_generic_machine_name_notice()
+    {
+        ctx.send_session_update(session_id, generic_machine_name_notice_update());
+        eprintln!(
+            "aside-acp: {}",
+            json!({
+                "level": "warn",
+                "event": "remote_goat_turn_omitted",
+                "reason": "generic_machine_name",
+                "action": "Set a unique computer name in System Settings, then start a new thread or restart GOAT."
+            })
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use goat2_engine_api::goat_turn::{GOAT_TURN_PREFIX, new_goat_turn};
+
+    use super::*;
+    use crate::config::AsideAcpConfig;
+
+    #[test]
+    fn generic_machine_name_notice_emits_once_and_never_leaks_goat_turn() {
+        let mut cfg = AsideAcpConfig::from_env();
+        cfg.api_token = Some("tok-test".into());
+        let remote = RemoteControlClient::from_config(&cfg).expect("remote");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let ctx = ServerContext::new(cfg.clone(), tx);
+        let plain = ExtractedPrompt::for_aside(&json!({ "text": "hi" }), &cfg).expect("plain");
+        let turn = ExtractedPrompt::for_aside(
+            &json!({ "_meta": { "goatTurn": new_goat_turn() }, "text": "hi" }),
+            &cfg,
+        )
+        .expect("turn");
+        let emit = |p, loc| maybe_emit_generic_machine_name_notice(&ctx, "s1", p, loc, &remote);
+        emit(&plain, HostLocality::OmittedGenericMachineName);
+        emit(&turn, HostLocality::Unconfirmed);
+        assert!(rx.try_recv().is_err());
+        emit(&turn, HostLocality::OmittedGenericMachineName);
+        let msg = rx.try_recv().expect("one-time notice");
+        let raw = msg.to_string();
+        assert_eq!(msg["params"]["update"]["sessionUpdate"], "notice");
+        assert_eq!(msg["params"]["update"]["severity"], "warning");
+        assert!(raw.contains("System Settings") && !raw.contains(GOAT_TURN_PREFIX));
+        emit(&turn, HostLocality::OmittedGenericMachineName);
+        assert!(rx.try_recv().is_err());
+    }
 }

@@ -13,8 +13,8 @@ import { HostClient } from "./client.ts";
 import { threadKey } from "./threadIdentity.ts";
 import { memoryStorage } from "./outbox.ts";
 import { blankCard, item, line } from "./fakeHost.ts";
-import type { BotProfile, ClientFrame, Fold, HostFrame, ThreadCard } from "./wire.ts";
-import type { ConnectionState, Transport } from "./transport.ts";
+import type { BotProfile, ClientFrame, ContentStreamKind, Fold, HostFrame, LogLine, ThreadCard } from "./wire.ts";
+import { ScriptedTransport } from "./__tests__/clientFixtures.ts";
 
 const AT = "2026-12-01T12:00:00.000Z";
 
@@ -38,17 +38,32 @@ function makeBot(botId: string, sessionThreadId: string): BotProfile {
   };
 }
 
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "connecting";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
-  send(frame: ClientFrame) { this.sent.push(frame); }
-  onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-  onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
-  open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
-  emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-  close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
+function textAppend(
+  threadId: string,
+  subId: string,
+  itemId: string,
+  text: string,
+  { offset = 0, streamKind = "assistant_text" }: { offset?: number; streamKind?: ContentStreamKind } = {},
+): HostFrame {
+  return { type: "text_append", subId, threadId, itemId, offset, text, streamKind };
+}
+
+function threadState(): HostState {
+  return { ...emptyState(), threads: { t: emptyThread("t", "s1") } };
+}
+
+function threadEvent(state: HostState, event: LogLine): HostState {
+  return apply(state, { type: "thread_event", subId: "s1", threadId: "t", line: event }).state;
+}
+
+function startedRun() {
+  return threadEvent(threadState(), line(1, AT, {
+    type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null,
+  }));
+}
+
+function completed(seq: number, at: string, runId: string, id: string, body: Parameters<typeof item>[4]) {
+  return line(seq, at, { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at, body) });
 }
 
 describe("streaming perf: structural sharing and zero reference churn", () => {
@@ -68,16 +83,7 @@ describe("streaming perf: structural sharing and zero reference churn", () => {
     };
 
     // First delta sets streamKinds["m1"] = "assistant_text"
-    const r1 = apply(state, {
-      type: "text_append",
-      subId: "sub-a",
-      threadId: "t-a",
-      itemId: "m1",
-      offset: 0,
-      text: "Hello",
-      streamKind: "assistant_text",
-    });
-    state = r1.state;
+    state = apply(state, textAppend("t-a", "sub-a", "m1", "Hello")).state;
     expect(state.threads["t-a"]?.streaming["m1"]).toBe("Hello");
     expect(state.threads["t-a"]?.streamKinds["m1"]).toBe("assistant_text");
 
@@ -88,15 +94,7 @@ describe("streaming perf: structural sharing and zero reference churn", () => {
     // Subsequent deltas must preserve streamKinds, lines, running, cards, bots, toolOutput, and threads["t-b"]
     for (let i = 0; i < 50; i++) {
       const offset = beforeThreadA.streaming["m1"]!.length + i * 2;
-      const r = apply(state, {
-        type: "text_append",
-        subId: "sub-a",
-        threadId: "t-a",
-        itemId: "m1",
-        offset,
-        text: "xy",
-        streamKind: "assistant_text",
-      });
+      const r = apply(state, textAppend("t-a", "sub-a", "m1", "xy", { offset }));
       state = r.state;
       expect(r.outgoing).toEqual([]);
       expect(state.cards).toBe(before.cards);
@@ -123,34 +121,13 @@ describe("streaming perf: structural sharing and zero reference churn", () => {
     };
 
     const before = state;
-    state = apply(state, {
-      type: "text_append",
-      subId: "sub-a",
-      threadId: "t-a",
-      itemId: "cmd-1",
-      offset: 0,
-      text: "line1\n",
-      streamKind: "command_output",
-    }).state;
-    const afterFirst = state;
-    expect(afterFirst.threads).toBe(before.threads);
-    expect(afterFirst.cards).toBe(before.cards);
-    expect(afterFirst.bots).toBe(before.bots);
-    expect(afterFirst.toolOutput["t-other"]).toBe(otherOutputs);
-
-    state = apply(state, {
-      type: "text_append",
-      subId: "sub-a",
-      threadId: "t-a",
-      itemId: "cmd-1",
-      offset: 6,
-      text: "line2\n",
-      streamKind: "command_output",
-    }).state;
-    expect(state.threads).toBe(before.threads);
-    expect(state.cards).toBe(before.cards);
-    expect(state.bots).toBe(before.bots);
-    expect(state.toolOutput["t-other"]).toBe(otherOutputs);
+    for (const [text, offset] of [["line1\n", 0], ["line2\n", 6]] as const) {
+      state = apply(state, textAppend("t-a", "sub-a", "cmd-1", text, { streamKind: "command_output", offset })).state;
+      expect(state.threads).toBe(before.threads);
+      expect(state.cards).toBe(before.cards);
+      expect(state.bots).toBe(before.bots);
+      expect(state.toolOutput["t-other"]).toBe(otherOutputs);
+    }
     expect(state.toolOutput["t-a"]?.["cmd-1"]?.text).toBe("line1\nline2\n");
   });
 
@@ -182,26 +159,16 @@ describe("streaming perf: structural sharing and zero reference churn", () => {
     expect(apply(state, { type: "bot_removed", subId: "c1", botId: "missing" }).state).toBe(state);
 
     // Machine-scoped cards_reset for a machine with 0 cards -> exact same state.cards and state.cardCursor
-    const resetEmpty = apply(state, {
-      type: "cards_reset",
-      subId: "c1",
-      reason: "epoch_changed",
-      epoch: "r99",
-      machine: { nodeId: "m99", name: "M99" },
-    }).state;
+    const resetMachine = (epoch: string, machine: { nodeId: string; name: string }) =>
+      apply(state, { type: "cards_reset", subId: "c1", reason: "epoch_changed", epoch, machine }).state;
+    const resetEmpty = resetMachine("r99", { nodeId: "m99", name: "M99" });
     expect(resetEmpty.cards).toBe(state.cards);
     expect(resetEmpty.bots).toBe(state.bots);
     expect(resetEmpty.threads).toBe(state.threads);
     expect(resetEmpty.cardCursor).toBe(state.cardCursor);
 
     // Machine-scoped cards_reset for m1 -> drops t-1, keeps c2 reference, threads/bots unchanged
-    const resetM1 = apply(state, {
-      type: "cards_reset",
-      subId: "c1",
-      reason: "epoch_changed",
-      epoch: "r1b",
-      machine: { nodeId: "m1", name: "M1" },
-    }).state;
+    const resetM1 = resetMachine("r1b", { nodeId: "m1", name: "M1" });
     expect(resetM1.cards[key1]).toBeUndefined();
     expect(resetM1.cards[key2]).toBe(c2);
     expect(resetM1.threads).toBe(state.threads);
@@ -209,57 +176,35 @@ describe("streaming perf: structural sharing and zero reference churn", () => {
   });
 
   it("run.finished with empty running keeps running reference intact", () => {
-    let state: HostState = {
-      ...emptyState(),
-      threads: { t: emptyThread("t", "s1") },
-    };
-    state = apply(state, {
-      type: "thread_event",
-      subId: "s1",
-      threadId: "t",
-      line: line(1, AT, { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null }),
-    }).state;
+    let state = startedRun();
     const runningBefore = state.threads.t!.running;
-    state = apply(state, {
-      type: "thread_event",
-      subId: "s1",
-      threadId: "t",
-      line: line(2, AT, { type: "run.finished", runId: "r1", outcome: "completed" }),
-    }).state;
+    state = threadEvent(state, line(2, AT, { type: "run.finished", runId: "r1", outcome: "completed" }));
     expect(state.threads.t!.running).toBe(runningBefore);
   });
 });
 
 describe("deriveThread semantic parity & scaling", () => {
   it("preserves exact user-message ordering across run.started (multiple inputs), input.delivered, and checkpoint steeredInputs", () => {
-    let state: HostState = { ...emptyState(), threads: { t: emptyThread("t", "s1") } };
-    const push = (l: ReturnType<typeof line>) => {
-      state = apply(state, { type: "thread_event", subId: "s1", threadId: "t", line: l }).state;
+    let state = threadState();
+    const push = (event: LogLine) => {
+      state = threadEvent(state, event);
     };
+    const at = (seq: number) => `2026-12-01T00:00:${String(seq).padStart(2, "0")}Z`;
+    const accept = (seq: number, id: number, mode: "followup" | "steer", text: string) =>
+      push(line(seq, at(seq), {
+        type: "input.accepted", inputId: `i${id}`, from: { kind: "user" }, mode, text, clientRequestId: `c${id}`,
+      }));
 
     // Accept i1 then i2, then run.started lists ["i2", "i1"] in reversed order: accepted Map order (i1 then i2) must win.
-    push(line(1, "2026-12-01T00:00:01Z", { type: "input.accepted", inputId: "i1", from: { kind: "user" }, mode: "followup", text: "first", clientRequestId: "c1" }));
-    push(line(2, "2026-12-01T00:00:02Z", { type: "input.accepted", inputId: "i2", from: { kind: "user" }, mode: "followup", text: "second", clientRequestId: "c2" }));
-    push(line(3, "2026-12-01T00:00:03Z", { type: "run.started", runId: "r1", inputIds: ["i2", "i1"], generation: 1, engineRef: null }));
-    push(line(4, "2026-12-01T00:00:04Z", { type: "input.accepted", inputId: "i3", from: { kind: "user" }, mode: "steer", text: "steer msg", clientRequestId: "c3" }));
-    push(line(5, "2026-12-01T00:00:05Z", { type: "input.delivered", inputId: "i3", runId: "r1", as: "steer", outcome: "accepted" }));
-    push(line(6, "2026-12-01T00:00:06Z", {
-      type: "item.completed",
-      runId: "r1",
-      engineLocator: null,
-      item: item("t", "r1", "cmd1", "2026-12-01T00:00:06Z", { type: "command_execution", input: "ls", status: "completed" }),
-    }));
-    push(line(7, "2026-12-01T00:00:07Z", {
-      type: "item.completed",
-      runId: "r1",
-      engineLocator: null,
-      item: item("t", "r1", "cmd2", "2026-12-01T00:00:07Z", { type: "command_execution", input: "pwd", status: "completed" }),
-    }));
-    push(line(8, "2026-12-01T00:00:08Z", {
-      type: "item.completed",
-      runId: "r1",
-      engineLocator: null,
-      item: item("t", "r1", "msg1", "2026-12-01T00:00:08Z", { type: "assistant_message", messageId: "m1", text: "done", streaming: false }),
+    accept(1, 1, "followup", "first");
+    accept(2, 2, "followup", "second");
+    push(line(3, at(3), { type: "run.started", runId: "r1", inputIds: ["i2", "i1"], generation: 1, engineRef: null }));
+    accept(4, 3, "steer", "steer msg");
+    push(line(5, at(5), { type: "input.delivered", inputId: "i3", runId: "r1", as: "steer", outcome: "accepted" }));
+    push(completed(6, at(6), "r1", "cmd1", { type: "command_execution", input: "ls", status: "completed" }));
+    push(completed(7, at(7), "r1", "cmd2", { type: "command_execution", input: "pwd", status: "completed" }));
+    push(completed(8, at(8), "r1", "msg1", {
+      type: "assistant_message", messageId: "m1", text: "done", streaming: false,
     }));
 
     const d = deriveThread(state.threads.t);
@@ -284,32 +229,16 @@ describe("deriveThread semantic parity & scaling", () => {
       steeredInputs: [{ inputId: "st-cp", text: "from checkpoint", mode: "steer", source: { kind: "user" } }],
       openRequests: [],
     };
-    let s2: HostState = { ...emptyState(), threads: { t: emptyThread("t", "s1") } };
-    s2 = apply(s2, { type: "thread_event", subId: "s1", threadId: "t", line: line(10, AT, { type: "checkpoint", card: makeCard("t", 1), fold }) }).state;
+    let s2 = threadEvent(threadState(), line(10, AT, { type: "checkpoint", card: makeCard("t", 1), fold }));
     expect(deriveThread(s2.threads.t).entries).toEqual([]);
-    s2 = apply(s2, {
-      type: "thread_event",
-      subId: "s1",
-      threadId: "t",
-      line: line(11, AT, {
-        type: "item.completed",
-        runId: "r2",
-        engineLocator: null,
-        item: item("t", "r2", "m2", AT, { type: "assistant_message", messageId: "m2", text: "hi", streaming: false }),
-      }),
-    }).state;
+    s2 = threadEvent(s2, completed(11, AT, "r2", "m2", {
+      type: "assistant_message", messageId: "m2", text: "hi", streaming: false,
+    }));
     expect(deriveThread(s2.threads.t).entries.map((e) => e.kind)).toEqual(["bot", "user"]);
   });
 
   it("deriveThreadCached avoids entries clone on non-assistant streaming and withThreadMeta caches wrapper references", () => {
-    let state: HostState = { ...emptyState(), threads: { t: emptyThread("t", "s1") } };
-    state = apply(state, {
-      type: "thread_event",
-      subId: "s1",
-      threadId: "t",
-      line: line(1, AT, { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null }),
-    }).state;
-
+    let state = startedRun();
     const baseDerived = deriveThreadCached(state.threads.t);
     const meta1 = withThreadMeta(baseDerived, false, false);
     const meta2 = withThreadMeta(baseDerived, false, false);
@@ -319,28 +248,12 @@ describe("deriveThread semantic parity & scaling", () => {
     expect(meta3.caughtUp).toBe(true);
 
     // Reasoning streaming delta must NOT clone base entries or churn DerivedThread reference.
-    state = apply(state, {
-      type: "text_append",
-      subId: "s1",
-      threadId: "t",
-      itemId: "reason-1",
-      offset: 0,
-      text: "thinking...",
-      streamKind: "reasoning_text",
-    }).state;
+    state = apply(state, textAppend("t", "s1", "reason-1", "thinking...", { streamKind: "reasoning_text" })).state;
     const afterReasoning = deriveThreadCached(state.threads.t);
     expect(afterReasoning).toBe(baseDerived);
 
     // Assistant text delta produces live entry and caches on repeat read.
-    state = apply(state, {
-      type: "text_append",
-      subId: "s1",
-      threadId: "t",
-      itemId: "ans-1",
-      offset: 0,
-      text: "Hello",
-      streamKind: "assistant_text",
-    }).state;
+    state = apply(state, textAppend("t", "s1", "ans-1", "Hello")).state;
     const live1 = deriveThreadCached(state.threads.t);
     const live2 = deriveThreadCached(state.threads.t);
     expect(live1).toBe(live2);
@@ -405,15 +318,7 @@ describe("WeakMap card indexing for workerThreads & botRows across 30 machines /
     expect(emptyWorkers1).toEqual([]);
 
     // Streaming delta replaces state and state.threads, NOT state.cards or state.bots -> exact === cache hits!
-    state = apply(state, {
-      type: "text_append",
-      subId: "sub-0",
-      threadId: "t-0",
-      itemId: "m1",
-      offset: 0,
-      text: "token",
-      streamKind: "assistant_text",
-    }).state;
+    state = apply(state, textAppend("t-0", "sub-0", "m1", "token")).state;
     expect(botRows(state)).toBe(rows1);
     expect(workerThreads(state, "t-bot-0")).toBe(workers1);
     expect(workerThreads(state, "t-no-children")).toBe(emptyWorkers1);
@@ -493,15 +398,7 @@ describe("scale structural invariants and review regression guards", () => {
       cardsSubId: "c1",
       threads: { "t-fenced": emptyThread("t-fenced", "s1") },
     };
-    state = apply(state, {
-      type: "text_append",
-      subId: "s1",
-      threadId: "t-fenced",
-      itemId: "m1",
-      offset: 0,
-      text: "partial",
-      streamKind: "assistant_text",
-    }).state;
+    state = apply(state, textAppend("t-fenced", "s1", "m1", "partial")).state;
     expect(state.threads["t-fenced"]?.streaming["m1"]).toBe("partial");
     state = apply(state, {
       type: "card_changed",

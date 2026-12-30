@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
+import { createTestDom, installSettingsLayout } from "./test/virtualListLayout.ts";
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import { SETTINGS_KEYBINDINGS_PATH } from "./settings/SettingsMode.tsx";
@@ -21,7 +21,7 @@ import {
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
+const dom = createTestDom();
 let disposeClientSettings: Disposable | null = null;
 
 function setNativeInputValue(input: HTMLInputElement, value: string) {
@@ -35,37 +35,14 @@ beforeEach(() => {
   __resetKeybindingsForTests();
   disposeClientSettings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
   setGoat2Location({ pathname: SETTINGS_KEYBINDINGS_PATH, hash: "", search: {}, state: {} });
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
+  installSettingsLayout();
   if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
     Element.prototype.getAnimations = () => [];
-  }
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(() => ({
-        matches: false,
-        media: "",
-        onchange: null,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        addListener: () => {},
-        removeListener: () => {},
-        dispatchEvent: () => true,
-      })),
-    });
   }
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  dom.cleanup();
   disposeClientSettings?.[Symbol.dispose]();
   disposeClientSettings = null;
   vi.restoreAllMocks();
@@ -75,13 +52,7 @@ afterEach(() => {
 });
 
 async function renderShortcutsScreen(query?: string) {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  cleanup = () => {
-    act(() => root.unmount());
-    container.remove();
-  };
+  const { host: container, root } = dom.mount();
   await act(async () => {
     root.render(createElement(V1I18n, null, createElement(ShortcutsSettingsScreen)));
   });
@@ -93,6 +64,58 @@ async function renderShortcutsScreen(query?: string) {
     await act(async () => setNativeInputValue(search!, query));
   }
   return container;
+}
+
+function findAddButton(container: HTMLElement) {
+  return [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Add keybinding"));
+}
+
+function sidebarRow(container: HTMLElement) {
+  const row = container.querySelector<HTMLElement>("#keybinding-sidebar\\.toggle");
+  expect(row).not.toBeNull();
+  return row!;
+}
+
+async function editSidebarShortcut(container: HTMLElement) {
+  const row = sidebarRow(container);
+  const pill = row.querySelector<HTMLButtonElement>('button[aria-label^="Edit shortcut for"]');
+  expect(pill).not.toBeNull();
+  await act(async () => pill!.click());
+  return row;
+}
+
+function pressKey(input: HTMLInputElement, init: KeyboardEventInit) {
+  return act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+  });
+}
+
+function recordShortcut(scope: HTMLElement, init: KeyboardEventInit) {
+  const capture = scope.querySelector<HTMLInputElement>("input[data-keybinding-capture]");
+  expect(capture).not.toBeNull();
+  return pressKey(capture!, init);
+}
+
+async function saveShortcut(scope: HTMLElement) {
+  const save = [...scope.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Save");
+  expect(save).toBeDefined();
+  expect(save?.disabled).toBe(false);
+  await act(async () => save!.click());
+}
+
+async function chooseOption(role: "menuitem" | "option", label: string) {
+  const option = [...document.querySelectorAll<HTMLElement>('[role="' + role + '"]')].find((el) =>
+    el.textContent?.includes(label),
+  );
+  expect(option).toBeDefined();
+  await act(async () => option!.click());
+}
+
+async function chooseSidebarAction(container: HTMLElement, label: string) {
+  const trigger = sidebarRow(container).querySelector<HTMLButtonElement>('button[aria-label^="Actions for"]');
+  expect(trigger).not.toBeNull();
+  await act(async () => trigger!.click());
+  await chooseOption("menuitem", label);
 }
 
 describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
@@ -117,9 +140,7 @@ describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
     expect(container.textContent).toContain("Keyboard shortcuts for this app.");
     expect(container.querySelector('input[role="searchbox"]')).not.toBeNull();
 
-    const addButton = [...container.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Add keybinding"),
-    );
+    const addButton = findAddButton(container);
     expect(addButton).toBeDefined();
     expect(addButton?.disabled).toBe(false);
 
@@ -146,11 +167,7 @@ describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
     expect(container.querySelector("#keybinding-diff\\.toggle")).toBeNull();
 
     // Press Escape to clear search
-    await act(async () => {
-      searchInput!.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-      );
-    });
+    await pressKey(searchInput!, { key: "Escape" });
 
     expect(searchInput!.value).toBe("");
     expect(container.querySelector("#keybinding-diff\\.toggle")).not.toBeNull();
@@ -158,44 +175,9 @@ describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
 
   it("rebinds a shortcut interactively and persists the Custom override to localStorage", async () => {
     const container = await renderShortcutsScreen("sidebar.toggle");
-    const row = container.querySelector<HTMLElement>("#keybinding-sidebar\\.toggle");
-    expect(row).not.toBeNull();
-
-    // Click the keybinding pill button to start recording
-    const pillButton = row!.querySelector<HTMLButtonElement>(
-      'button[aria-label^="Edit shortcut for"]',
-    );
-    expect(pillButton).not.toBeNull();
-    await act(async () => {
-      pillButton!.click();
-    });
-
-    const captureInput = row!.querySelector<HTMLInputElement>("input[data-keybinding-capture]");
-    expect(captureInput).not.toBeNull();
-
-    // Record Ctrl+Shift+L (or Meta+Shift+L depending on jsdom platform)
-    await act(async () => {
-      captureInput!.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "l",
-          code: "KeyL",
-          ctrlKey: true,
-          shiftKey: true,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
-
-    const saveButton = [...row!.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Save",
-    );
-    expect(saveButton).toBeDefined();
-    expect(saveButton?.disabled).toBe(false);
-
-    await act(async () => {
-      saveButton!.click();
-    });
+    const row = await editSidebarShortcut(container);
+    await recordShortcut(row, { key: "l", code: "KeyL", ctrlKey: true, shiftKey: true });
+    await saveShortcut(row);
 
     expect(getCustomKeybindingRules()).toEqual([
       { command: "sidebar.toggle", key: "mod+shift+l" },
@@ -207,22 +189,7 @@ describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
   it("unassigns a default shortcut and resets a custom shortcut back to default", async () => {
     // 1. Render default, open row actions menu for sidebar.toggle, and click Unassign.
     const container = await renderShortcutsScreen("sidebar.toggle");
-    const row = container.querySelector<HTMLElement>("#keybinding-sidebar\\.toggle");
-    expect(row).not.toBeNull();
-
-    const actionsTrigger = row!.querySelector<HTMLButtonElement>('button[aria-label^="Actions for"]');
-    expect(actionsTrigger).not.toBeNull();
-    await act(async () => {
-      actionsTrigger!.click();
-    });
-
-    const unassignItem = [...document.querySelectorAll('[role="menuitem"]')].find((el) =>
-      el.textContent?.includes("Unassign"),
-    ) as HTMLElement | undefined;
-    expect(unassignItem).toBeDefined();
-    await act(async () => {
-      unassignItem!.click();
-    });
+    await chooseSidebarAction(container, "Unassign");
 
     expect(getCustomKeybindingRules()).toEqual([
       { command: "sidebar.toggle", key: "mod+b", when: "false" },
@@ -232,21 +199,7 @@ describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
     );
 
     // 2. Open row actions menu again and click "Reset to default".
-    const updatedRow = container.querySelector<HTMLElement>("#keybinding-sidebar\\.toggle");
-    const updatedTrigger = updatedRow!.querySelector<HTMLButtonElement>(
-      'button[aria-label^="Actions for"]',
-    );
-    await act(async () => {
-      updatedTrigger!.click();
-    });
-
-    const resetItem = [...document.querySelectorAll('[role="menuitem"]')].find((el) =>
-      el.textContent?.includes("Reset to default"),
-    ) as HTMLElement | undefined;
-    expect(resetItem).toBeDefined();
-    await act(async () => {
-      resetItem!.click();
-    });
+    await chooseSidebarAction(container, "Reset to default");
 
     const restoredRow = container.querySelector<HTMLElement>("#keybinding-sidebar\\.toggle");
     expect(restoredRow).not.toBeNull();
@@ -258,47 +211,14 @@ describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
     // Keep both sidebar.toggle and diff.toggle visible for the external store update.
     const container = await renderShortcutsScreen(".toggle");
 
-    const addButton = [...container.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Add keybinding"),
-    );
-    await act(async () => {
-      addButton!.click();
-    });
+    await act(async () => findAddButton(container)!.click());
 
     expect(container.textContent).toContain("New keybinding");
 
     // Pick a command in the combobox list & record a shortcut, then Save.
-    const comboboxOption = [...document.querySelectorAll('[role="option"]')].find((el) =>
-      el.textContent?.includes("Sidebar: Toggle"),
-    ) as HTMLElement | undefined;
-    expect(comboboxOption).toBeDefined();
-    await act(async () => {
-      comboboxOption!.click();
-    });
-
-    const newKeyInput = container.querySelector<HTMLInputElement>("input[data-keybinding-capture]");
-    expect(newKeyInput).not.toBeNull();
-    await act(async () => {
-      newKeyInput!.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "y",
-          code: "KeyY",
-          ctrlKey: true,
-          altKey: true,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
-
-    const saveButton = [...container.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Save",
-    );
-    expect(saveButton).toBeDefined();
-    expect(saveButton?.disabled).toBe(false);
-    await act(async () => {
-      saveButton!.click();
-    });
+    await chooseOption("option", "Sidebar: Toggle");
+    await recordShortcut(container, { key: "y", code: "KeyY", ctrlKey: true, altKey: true });
+    await saveShortcut(container);
 
     // New custom binding saved alongside preserved default binding for sidebar.toggle.
     expect(getCustomKeybindingRules()).toEqual([
@@ -344,32 +264,22 @@ describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
 
   it("warns while recording a shortcut that another command already uses in the same condition, and not for a free key", async () => {
     const container = await renderShortcutsScreen("sidebar.toggle");
-    const row = container.querySelector<HTMLElement>("#keybinding-sidebar\\.toggle")!;
-    await act(async () => {
-      row.querySelector<HTMLButtonElement>('button[aria-label^="Edit shortcut for"]')!.click();
-    });
+    const row = await editSidebarShortcut(container);
     const capture = row.querySelector<HTMLInputElement>("input[data-keybinding-capture]")!;
-    const record = (init: KeyboardEventInit) =>
-      act(async () => {
-        capture.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
-      });
     const warning = () => row.querySelector<HTMLElement>('[aria-label^="Conflicts with"]');
 
     // Ctrl+Shift+L is free: no warning.
-    await record({ key: "l", code: "KeyL", ctrlKey: true, shiftKey: true });
+    await pressKey(capture, { key: "l", code: "KeyL", ctrlKey: true, shiftKey: true });
     expect(warning()).toBeNull();
 
     // Ctrl+K is the command palette's default (mod is Ctrl off macOS): the row says so before saving.
-    await record({ key: "k", code: "KeyK", ctrlKey: true });
+    await pressKey(capture, { key: "k", code: "KeyK", ctrlKey: true });
     expect(warning()?.getAttribute("aria-label")).toBe("Conflicts with Command Palette: Toggle.");
   });
 
   it("disables visual Condition/Group actions and hides visual editor behind an opaque mask on invalid When expression", async () => {
     const container = await renderShortcutsScreen("sidebar.toggle");
-    const row = container.querySelector<HTMLElement>("#keybinding-sidebar\\.toggle")!;
-    await act(async () => {
-      row.querySelector<HTMLButtonElement>('button[aria-label^="Edit shortcut for"]')!.click();
-    });
+    const row = await editSidebarShortcut(container);
 
     const whenTrigger = row.querySelector<HTMLButtonElement>('button[aria-label^="Edit when clause for"]');
     expect(whenTrigger).not.toBeNull();
@@ -390,9 +300,10 @@ describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
 
     // Header Condition/Group buttons are disabled and cannot overwrite the invalid draft via click or keyboard.
     const popup = mask!.closest<HTMLElement>('[data-slot="popover-popup"]')!;
-    const conditionBtns = [...popup.querySelectorAll<HTMLButtonElement>("button")].filter(
+    const editorButtons = () => [...popup.querySelectorAll("button")].filter(
       (b) => b.textContent?.trim() === "Condition" || b.textContent?.trim() === "Group",
     );
+    const conditionBtns = editorButtons();
     expect(conditionBtns.length).toBe(2);
     for (const btn of conditionBtns) {
       expect(btn.disabled).toBe(true);
@@ -408,9 +319,7 @@ describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
       setNativeInputValue(exprInput!, "terminalFocus");
     });
     expect(document.querySelector("[data-when-parse-error-mask]")).toBeNull();
-    const restoredBtns = [...popup.querySelectorAll<HTMLButtonElement>("button")].filter(
-      (b) => b.textContent?.trim() === "Condition" || b.textContent?.trim() === "Group",
-    );
+    const restoredBtns = editorButtons();
     expect(restoredBtns.every((b) => !b.disabled)).toBe(true);
   });
 });

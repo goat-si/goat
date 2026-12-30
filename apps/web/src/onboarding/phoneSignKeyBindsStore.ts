@@ -1,48 +1,42 @@
-// External store polling Desktop's LocalUiOnly `/api/account/phone/bind-sign-key/pending`
-// endpoint so online Desktop owners explicitly confirm pinning an existing paired phone's
-// dedicated biometric approval signing key (C4 T4 zero-TOFU guard). Zero useEffect hooks.
+// LocalUiOnly confirmations prevent trusting a phone signing key on first use.
+// Poll only while visible and without phoneSignKeyBindsPush (older hosts or standalone subscriptions).
 import { visibleInterval } from "../lib/visibleInterval.ts";
-import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import type { FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import { createHostHttpSource } from "../fleet/fleetStatusStore.ts";
 import {
   answerPendingPhoneSignKeyBind,
   fetchPendingPhoneSignKeyBinds,
   type FetchLike,
   type PendingPhoneSignKeyBind,
 } from "../auth/cloudAccountApi.ts";
+import {
+  createClientPhoneStoreFactory,
+  sameJsonList,
+} from "./phoneHostStatusStore.ts";
 
 const EMPTY: ReadonlyArray<PendingPhoneSignKeyBind> = [];
-const POLL_INTERVAL_MS = 3000;
+const FALLBACK_POLL_INTERVAL_MS = 3000;
 
 let requests: ReadonlyArray<PendingPhoneSignKeyBind> = EMPTY;
 const listeners = new Set<() => void>();
 let stopPolling: (() => void) | null = null;
 let inFlight = false;
-let testConfigOverride: FleetHostHttpConfig | null | undefined;
-let testFetchOverride: FetchLike | undefined;
+const { activeConfig, activeFetch, resetHttpForTests } = createHostHttpSource();
 
-function activeConfig(): FleetHostHttpConfig | null {
-  if (testConfigOverride !== undefined) return testConfigOverride;
-  return resolveHostHttpConfig();
-}
-
-function activeFetch(): FetchLike {
-  return testFetchOverride ?? globalThis.fetch;
-}
-
-function emit(next: ReadonlyArray<PendingPhoneSignKeyBind>): void {
-  if (JSON.stringify(next) === JSON.stringify(requests)) return;
+function emitStandalone(next: ReadonlyArray<PendingPhoneSignKeyBind>): void {
+  if (sameJsonList(next, requests)) return;
   requests = next.length === 0 ? EMPTY : next;
   for (const listener of listeners) listener();
 }
 
-async function pollOnce(): Promise<void> {
+async function pollStandaloneOnce(): Promise<void> {
   if (inFlight || listeners.size === 0) return;
   const config = activeConfig();
   if (!config) return;
   inFlight = true;
   try {
     const next = await fetchPendingPhoneSignKeyBinds(config, activeFetch());
-    emit(next);
+    emitStandalone(next);
   } catch {
     // Ignore transient local host restarts cleanly.
   } finally {
@@ -56,13 +50,26 @@ export function formatSignPubFingerprint(signPub: string): string {
   return `${trimmed.slice(0, 8)}…${trimmed.slice(-8)}`;
 }
 
+export const phoneSignKeyBindsStoreFor = createClientPhoneStoreFactory<PendingPhoneSignKeyBind>({
+  empty: EMPTY,
+  pollMs: FALLBACK_POLL_INTERVAL_MS,
+  getConfig: activeConfig,
+  getFetch: activeFetch,
+  pushKey: "phoneSignKeyBindsPush",
+  listKey: "phoneSignKeyBinds",
+  fetchFallback: fetchPendingPhoneSignKeyBinds,
+  answerRemote: answerPendingPhoneSignKeyBind,
+  answerNoop: (bindId, accept) => phoneSignKeyBindsStore.answer(bindId, accept),
+  idOf: (e) => e.bindId,
+});
+
 export const phoneSignKeyBindsStore = {
   subscribe(listener: () => void): () => void {
     listeners.add(listener);
     if (listeners.size === 1 && stopPolling === null && activeConfig() !== null) {
-      const poll = () => void pollOnce();
+      const poll = () => void pollStandaloneOnce();
       if (typeof document === "undefined" || document.visibilityState !== "hidden") poll();
-      stopPolling = visibleInterval(poll, POLL_INTERVAL_MS);
+      stopPolling = visibleInterval(poll, FALLBACK_POLL_INTERVAL_MS);
     }
     return () => {
       listeners.delete(listener);
@@ -80,7 +87,7 @@ export const phoneSignKeyBindsStore = {
     if (!config) return;
     try {
       const next = await fetchPendingPhoneSignKeyBinds(config, activeFetch());
-      emit(next);
+      emitStandalone(next);
     } catch {
       // Preserve last known state on transient failure.
     }
@@ -93,7 +100,7 @@ export const phoneSignKeyBindsStore = {
     if (!config) return { ok: false, message: "Local host unavailable." };
     const result = await answerPendingPhoneSignKeyBind(config, bindId, accept, activeFetch());
     if (result.ok) {
-      emit(requests.filter((entry) => entry.bindId !== bindId));
+      emitStandalone(requests.filter((entry) => entry.bindId !== bindId));
     }
     return result;
   },
@@ -105,8 +112,7 @@ export const phoneSignKeyBindsStore = {
     stopPolling?.();
     stopPolling = null;
     inFlight = false;
-    testConfigOverride = opts?.config;
-    testFetchOverride = opts?.fetchImpl;
+    resetHttpForTests(opts);
     requests = opts?.requests && opts.requests.length > 0 ? opts.requests : EMPTY;
     for (const listener of listeners) listener();
   },

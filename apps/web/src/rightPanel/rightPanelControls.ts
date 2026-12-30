@@ -52,12 +52,12 @@ export function offeredRightPanelSurfaces(options: {
   return options.hasLinkedPr ? OFFERED_SURFACES_WITH_LINKED_PR : OFFERED_SURFACES_WITH_FORGE;
 }
 
-export function useThreadRightPanel(threadId: string | null, fullPane = false) {
+export function useThreadRightPanel(threadId: string | null, fullPane = false, disableSheet = false) {
   const ref = rightPanelThreadRef(threadId);
   // Booleans only: the thread view (ThreadMode) uses this hook, and a tab opening or closing must not re-render it.
   const open = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref).isOpen);
   const savedMaximized = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref).maximized === true);
-  const sheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY) && !savedMaximized && !fullPane;
+  const sheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY) && !savedMaximized && !fullPane && !disableSheet;
   const maximized = open && (fullPane || savedMaximized);
   // v1 useRightPanelActions.ts:170-184, 222-231, 248-252.
   const close = useStableCallback(() => {

@@ -79,7 +79,6 @@ export function resolveTimelineMinimapMarkCount(itemCount: number, railHeight: n
   return Math.min(itemCount, Math.max(2, capacity));
 }
 
-/** The strip nearest the item's own position on the rail. */
 export function resolveTimelineMinimapMarkIndex(
   itemIndex: number,
   itemCount: number,

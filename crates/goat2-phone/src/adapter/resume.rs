@@ -157,8 +157,7 @@ impl Goat2PhoneAdapter {
                 && self.has_active_sidecar().await
                 && let Ok(listed) = self.sidecar.list_devices().await
             {
-                // Update known_sidecar_devices BEFORE locking the stopped devices so locks
-                // are never nested in inverted order across concurrent single/global resumes.
+                // Lock known devices before stopped devices, as in global resume.
                 for dev in &listed {
                     self.note_sidecar_device(&dev.device_id);
                 }
@@ -174,8 +173,7 @@ impl Goat2PhoneAdapter {
                     }
                 }
             }
-            // Demote global curtain onto any still-stopped sidecar or local devices so the
-            // resumed device is immediately usable while unresumed devices stay curtained.
+            // Keep only still-stopped devices curtained across both transports.
             for other_id in &remaining_sidecar {
                 self.privacy_curtain.set_device_curtain(other_id, true);
             }
@@ -193,8 +191,7 @@ impl Goat2PhoneAdapter {
             }
             self.privacy_curtain.set_global_curtain(false);
         }
-        // Always demote CommandEngine's global emergency-stop flag onto remaining paused local
-        // devices even if a shared curtain gate was already demoted earlier.
+        // Demote the engine stop even if the shared curtain was already demoted.
         self.engine.demote_global_emergency_stop().await;
         if was_stopped != self.is_device_stopped(device_id)
             || was_global != self.privacy_curtain.is_global_curtain()
@@ -203,10 +200,9 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Ends a pause that no person made when the session of an emulator or simulator closes (#6793),
-    /// under the rules of [Self::recover_transition_pause]. When the device is already gone, the
-    /// pause waits for the next time it is opened. Never starts the sidecar. Also clears cached
-    /// observations of `device_id`. False when the device stays paused.
+    /// On virtual session close, clear cached observations and apply
+    /// [Self::recover_transition_pause] (#6793). Never start the sidecar. Absent devices wait until
+    /// reopened. Returns false if still paused.
     pub async fn clear_ephemeral_pause(
         &self,
         device_id: &str,
@@ -263,9 +259,7 @@ impl Goat2PhoneAdapter {
         Ok(true)
     }
 
-    /// Resumes all paused or emergency-stopped devices across local drivers and any active sidecar.
-    ///
-    /// A device that is paused or stopped on its own meanwhile stays so.
+    /// Resume local and active sidecar devices, preserving concurrent pauses and stops.
     pub async fn resume_all(&self) -> Result<usize, PhoneError> {
         let stops = self.privacy_curtain.stops_of("");
         let before = self.privacy_curtain.stops_by_device();
@@ -402,8 +396,7 @@ impl Goat2PhoneAdapter {
             ));
         }
         if sidecar_global_failed {
-            // Sidecar discovery or global resume failed before all sidecar devices were verified:
-            // fail closed by keeping the global curtain raised and surfacing the transport error.
+            // Keep the global curtain up on discovery or resume failure and return the error.
             return Err(first_err.unwrap_or_else(|| {
                 PhoneError::Transport("sidecar resume_all failed before verifying devices".into())
             }));
@@ -417,8 +410,7 @@ impl Goat2PhoneAdapter {
         Ok(resumed)
     }
 
-    /// Clears every pause record, except those of devices paused since `before` and of the ones that
-    /// could not be resumed.
+    /// Preserve pauses since `before` and any failed resumes.
     fn end_pauses_since(
         &self,
         before: &BTreeMap<String, u64>,

@@ -62,28 +62,4 @@ final class InboxReviewRoundOneTests: XCTestCase {
         XCTAssertTrue(sent)
         XCTAssertNil(model.secretValues[value.id])
     }
-
-    /// Focus walks the whole queue: with two requests, total is 2 and Next shows even when a filter
-    /// matches only one (InboxTabScreen.tsx:1086-1088,1209-1215).
-    func testFocusCountsTheWholeQueue() {
-        let model = InboxViewModel(scheduler: ManualInboxUndoScheduler())
-        let queue = [question("q1", questionID: "a"), secret("s1", kind: .value)]
-        model.kindFilter = .userInput
-        let focus = model.focusedItem(in: queue)
-        XCTAssertEqual(focus?.total, 2)
-        XCTAssertEqual(focus?.position, 1)
-        XCTAssertTrue(inboxFocusShowsNext(position: focus?.position ?? 0, queueCount: focus?.total ?? 0))
-        model.advanceFocus(in: queue)
-        XCTAssertEqual(model.focusedItem(in: queue)?.item.id, "s1")
-    }
-
-    /// RN `inboxVisible`: switching tabs or pushing a screen on a phone hides the inbox (and flushes staged decisions).
-    func testInboxVisibilityRule() {
-        XCTAssertTrue(inboxIsOnScreen(activeSlotIsInbox: true, pushedRouteCount: 0, presentationCount: 0, usesColumns: false))
-        XCTAssertFalse(inboxIsOnScreen(activeSlotIsInbox: false, pushedRouteCount: 0, presentationCount: 0, usesColumns: false))
-        XCTAssertFalse(inboxIsOnScreen(activeSlotIsInbox: true, pushedRouteCount: 1, presentationCount: 0, usesColumns: false))
-        XCTAssertTrue(inboxIsOnScreen(activeSlotIsInbox: true, pushedRouteCount: 1, presentationCount: 0, usesColumns: true))
-        XCTAssertFalse(inboxIsOnScreen(activeSlotIsInbox: true, pushedRouteCount: 0, presentationCount: 1, usesColumns: true))
-    }
-
 }

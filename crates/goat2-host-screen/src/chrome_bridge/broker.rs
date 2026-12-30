@@ -752,6 +752,9 @@ async fn run_authenticated_session(
     };
     fail_all_pending(&pending);
     if was_current {
+        if let Ok(mut map) = inner.tab_origins.lock() {
+            map.retain(|(pk, _), _| pk != &profile_key);
+        }
         inner.events.emit(ChromeBridgeEvent::ProfileDisconnected {
             profile_key,
             reason: disconnect_reason,
@@ -961,6 +964,9 @@ async fn handle_inbound_message(
         }
         "tab.removed" => {
             if let Some(tab_id) = msg.get("tabId").and_then(Value::as_i64) {
+                if let Ok(mut map) = inner.tab_origins.lock() {
+                    map.remove(&(profile_key.to_owned(), tab_id));
+                }
                 inner.events.emit(ChromeBridgeEvent::TabRemoved {
                     profile_key: profile_key.to_owned(),
                     tab_id,

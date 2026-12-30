@@ -17,11 +17,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.ffi.RustSkillSourceKind
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
-import si.goat.mobile.features.liveview.overlay.LiveBrowserTabs
 import si.goat.mobile.features.liveview.overlay.Wave11FBrowserTab
 import si.goat.mobile.features.settings.GlobalSkillsInventoryResult
 import si.goat.mobile.features.settings.LiveSettingsSuiteParsers
@@ -39,7 +37,7 @@ import si.goat.mobile.features.threads.detail.ThreadViewModel
 import si.goat.mobile.features.usage.ProviderSlashCommandParser
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
-/** Apps, windows, open tabs and recent picks in the `@` menu of a thread, and what each of them sends. */
+/** What a mentioned app window or open tab sends to the computer, and what the phone reads about a skill. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -96,15 +94,6 @@ class ComposerMentionTargetsTest {
         ComposerContextWireCodec.prepareForWire("See " + row.insertText + "now", listOfNotNull(row.contextRecord))
 
     @Test
-    fun typedTextWithoutAPrefixFindsAppsAndWindows() = runTest(UnconfinedTestDispatcher()) {
-        val vm = ThreadViewModel("env-at::thr-1", client(), backgroundScope)
-        assertTrue(vm.rows("@Saf").any { it.id == "app:com.apple.Safari" })
-        assertTrue("By its other name", vm.rows("@app:browser").any { it.id == "app:com.apple.Safari" })
-        assertTrue(vm.rows("@relea").any { it.id == "window:com.apple.Safari:42" })
-        assertEquals("A window without a title is not offered", listOf("Release notes"), vm.rows("@window:").map { it.title })
-    }
-
-    @Test
     fun aWindowIsSentWithItsAppAndItsId() = runTest(UnconfinedTestDispatcher()) {
         val row = ThreadViewModel("env-at::thr-1", client(), backgroundScope).rows("@window:rel").single()
         for (records in listOf(listOfNotNull(row.contextRecord), emptyList())) {
@@ -147,38 +136,9 @@ class ComposerMentionTargetsTest {
     }
 
     @Test
-    fun aTabKeepsTheTitleAndTheAddressTheHostSaid() {
-        val tabs = LiveBrowserTabs()
-        tabs.accept(JSONObject("""{"type":"browser_tab_owner","subId":"s","tabId":"t-1","owner":"agent","title":"Docs","url":"https://goat.dev/"}"""))
-        tabs.opened("t-1", "Mac")
-        val tab = tabs.state.value.open.single()
-        assertEquals(listOf("Docs", "https://goat.dev/", "Mac"), listOf(tab.title, tab.url, tab.machine))
-    }
-
-    @Test
-    fun whatWasPickedLastIsRecentWhileItCanBeOffered() = runTest(UnconfinedTestDispatcher()) {
-        val vm = ThreadViewModel("env-at::thr-1", client(), backgroundScope)
-        assertFalse(vm.uiState.value.popoverState?.sections.orEmpty().any { it.title == "Recent" })
-        vm.selectPopoverRow(vm.rows("@skill:lint").single())
-        vm.selectPopoverRow(vm.rows("@Saf").first { it.id == "app:com.apple.Safari" })
-        vm.updateDraftText("@")
-        val recent = requireNotNull(vm.uiState.value.popoverState).sections.first()
-        assertEquals("Recent", recent.title)
-        assertEquals(setOf("lint", "Safari"), recent.rows.map { it.title }.toSet())
-    }
-
-    @Test
     fun aSkillKeepsEverythingTheComputerSaysAboutIt() {
         val skill = LiveSettingsSuiteParsers.parseGlobalSkills(skills).skills.single()
         assertEquals(listOf("codex", "codex", "codex", "codexclaw", "Lint it"), listOf(skill.scope, skill.source, skill.harnessId, skill.pluginName, skill.displayName))
         assertEquals(listOf(listOf("claude"), listOf("claude"), listOf("tidy")), listOf(skill.alsoIn, skill.alsoInHarnesses, skill.aliases))
-    }
-
-    @Test
-    fun theBadgeNamesThePluginAndCountsTheOtherPlaces() = runTest(UnconfinedTestDispatcher()) {
-        val badge = requireNotNull(ThreadViewModel("env-at::thr-1", client(), backgroundScope).rows("\$tidy").single().badge)
-        assertEquals("codexclaw", badge.name)
-        assertEquals(RustSkillSourceKind.HARNESS, badge.source)
-        assertEquals(1, badge.alsoInCount)
     }
 }

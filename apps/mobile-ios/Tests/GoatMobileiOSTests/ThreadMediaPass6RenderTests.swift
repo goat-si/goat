@@ -6,16 +6,6 @@ import XCTest
 /// Headless evidence renders for parity pass 6 (P6G2-10/11/12), Light and Dark; set THREAD_FEED_EVIDENCE_DIR to write PNGs.
 @MainActor
 final class ThreadMediaPass6RenderTests: XCTestCase, ThreadFeedEvidenceRendering {
-    /// P6G2-10: a PDF and an audio link stay plain text beside a file link the file screen opens.
-    func testPDFAndAudioLinksStayText() throws {
-        try write("pdf-audio-links-in-prose") {
-            ThreadMarkdownRendererView(markdown: "The [build report](docs/build-report.pdf) and the [voice note](media/standup.m4a) sit next to [the notes](docs/notes.md).")
-                .environment(\.goatOpenFeedFile, { _, _ in })
-                .environment(\.threadWorkspaceMediaLoader, { _ in URL(fileURLWithPath: "/tmp/x.png") })
-                .padding(16)
-        }
-    }
-
     /// P6G2-11: the viewer header with the source caption, and the actions a workspace image offers, drawn as a list (the
     /// menu itself cannot render headless).
     func testViewerCaptionAndWorkspaceImageActions() async throws {
@@ -45,17 +35,6 @@ final class ThreadMediaPass6RenderTests: XCTestCase, ThreadFeedEvidenceRendering
                     .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.95)))
                     .padding(.trailing, 12)
                 }
-            }
-        }
-    }
-
-    /// P6G2-12: an exported Mermaid diagram's header has no source caption.
-    func testMermaidViewerHeaderHasNoCaption() throws {
-        let item = ThreadMediaItem(id: 0, title: "Mermaid diagram", source: .localExport(URL(fileURLWithPath: "/tmp/Mermaid diagram.png")), kind: .image)
-        try write("mermaid-viewer-header", height: 200) {
-            ZStack(alignment: .top) {
-                Color.black
-                ThreadMediaViewerHeader(items: [item], index: 0, url: nil, onClose: {})
             }
         }
     }

@@ -15,58 +15,7 @@ use crate::gateway::store::PendingWebhook;
 use crate::runner::ServiceRunnerTestExt as _;
 use crate::scheduled_tasks::{CreateTaskRequest, StoredNotificationPolicy, StoredSchedule};
 
-async fn host_in(dir: &std::path::Path) -> crate::core::Host {
-    let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
-    let host = crate::core::Host::open(
-        crate::core::HostOptions::new(
-            dir.to_path_buf(),
-            1,
-            "test-token".into(),
-            dir.display().to_string(),
-        ),
-        Arc::new(store),
-        Arc::new(crate::engine::fake::FakeEngine::new(
-            crate::engine::fake::FakeScript::default(),
-        )),
-        crate::stall::StallRecorder::open(dir).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    host
-}
-
-async fn user_thread(host: &crate::core::Host, key: &str) -> ThreadId {
-    host.command(goat2_contracts::ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        req_id: format!("req-{key}"),
-        client_request_id: format!("cid-{key}"),
-        kind: goat2_contracts::ThreadKind::User,
-        title: Some("Routine target".into()),
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(goat2_contracts::ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-6-astra".into(),
-            options: None,
-        }),
-        runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
-        cwd: Some("/tmp".into()),
-        text: None,
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-    })
-    .await
-    .unwrap()
-    .thread_id
-    .unwrap()
-}
+use crate::tests::{gateway_host as host_in, start_user_thread as user_thread};
 
 struct FakeCatalog {
     verified: bool,
@@ -178,12 +127,11 @@ fn firings(host: &crate::core::Host, id: &str) -> Vec<(String, Option<String>)> 
         .collect()
 }
 
-/// Red first: before B-05 a delivery to an endpoint that is not a webhook routine was refused as
-/// an orphan, so no email routine ever ran.
-#[tokio::test]
-async fn an_email_delivery_to_a_relay_endpoint_runs_the_app_event_routine_inside_a_frame() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = host_in(dir.path()).await;
+async fn queue_email(
+    dir: &std::path::Path,
+    delivery: &str,
+) -> (crate::core::Host, String, crate::runner::Runner) {
+    let host = host_in(dir).await;
     install(
         &host,
         true,
@@ -194,10 +142,19 @@ async fn an_email_delivery_to_a_relay_endpoint_runs_the_app_event_routine_inside
     runner
         .accept_webhook(
             &host,
-            &email_delivery("d1", "relay-1", "ops@example.com", true),
+            &email_delivery(delivery, "relay-1", "ops@example.com", true),
         )
         .await
         .unwrap();
+    (host, id, runner)
+}
+
+/// Red first: before B-05 a delivery to an endpoint that is not a webhook routine was refused as
+/// an orphan, so no email routine ever ran.
+#[tokio::test]
+async fn an_email_delivery_to_a_relay_endpoint_runs_the_app_event_routine_inside_a_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, id, runner) = queue_email(dir.path(), "d1").await;
     assert_eq!(attempts(&host, &id), [(O::Started, None)]);
     runner.drain_once(&host, "epoch-1").await;
     let runs = firings(&host, &id);
@@ -283,21 +240,7 @@ async fn an_unsigned_endpoint_cannot_assert_sender_verification_in_the_body() {
 #[tokio::test]
 async fn a_routine_turned_off_before_its_batch_runs_is_rejected_without_a_run() {
     let dir = tempfile::tempdir().unwrap();
-    let host = host_in(dir.path()).await;
-    install(
-        &host,
-        true,
-        vec![catalog_item(AppEventProvider::Email, "relay-1")],
-    );
-    let id = create(&host, AppEventProvider::Email, "relay-1", strict_email()).await;
-    let runner = host.scheduled_tasks().runner();
-    runner
-        .accept_webhook(
-            &host,
-            &email_delivery("d3", "relay-1", "ops@example.com", true),
-        )
-        .await
-        .unwrap();
+    let (host, id, runner) = queue_email(dir.path(), "d3").await;
     let mut task = host.scheduled_tasks().get_task(&id).unwrap().unwrap();
     task.enabled = false;
     host.scheduled_tasks()
@@ -334,21 +277,7 @@ async fn a_routine_turned_off_before_its_batch_runs_is_rejected_without_a_run() 
 #[tokio::test]
 async fn a_batch_left_by_a_stopped_process_runs_once_and_never_twice() {
     let dir = tempfile::tempdir().unwrap();
-    let host = host_in(dir.path()).await;
-    install(
-        &host,
-        true,
-        vec![catalog_item(AppEventProvider::Email, "relay-1")],
-    );
-    let id = create(&host, AppEventProvider::Email, "relay-1", strict_email()).await;
-    let runner = host.scheduled_tasks().runner();
-    runner
-        .accept_webhook(
-            &host,
-            &email_delivery("d5", "relay-1", "ops@example.com", true),
-        )
-        .await
-        .unwrap();
+    let (host, id, runner) = queue_email(dir.path(), "d5").await;
     // The previous process claimed the batch and stopped before running it.
     let svc = host.scheduled_tasks();
     assert_eq!(
@@ -432,21 +361,7 @@ async fn admin_endpoints_without_app_event_listeners_still_fail_as_orphans() {
 #[tokio::test]
 async fn events_admitted_under_an_older_trigger_do_not_run_after_it_changes() {
     let dir = tempfile::tempdir().unwrap();
-    let host = host_in(dir.path()).await;
-    install(
-        &host,
-        true,
-        vec![catalog_item(AppEventProvider::Email, "relay-1")],
-    );
-    let id = create(&host, AppEventProvider::Email, "relay-1", strict_email()).await;
-    let runner = host.scheduled_tasks().runner();
-    runner
-        .accept_webhook(
-            &host,
-            &email_delivery("d7", "relay-1", "ops@example.com", true),
-        )
-        .await
-        .unwrap();
+    let (host, id, runner) = queue_email(dir.path(), "d7").await;
     let mut task = host.scheduled_tasks().get_task(&id).unwrap().unwrap();
     if let StoredSchedule::AppEvent { config, .. } = &mut task.schedule {
         config.subject_contains = Some("invoice".into());
@@ -660,16 +575,7 @@ async fn a_github_endpoint_registered_over_http_runs_a_github_routine_from_a_sig
     svc.install_app_event_catalog(catalog.clone());
     let (router, gateway) = crate::gateway::production(&host, "test-token".into()).unwrap();
     catalog.attach_gateway(gateway.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
+    let (base, server) = crate::tests::serve_router(router).await;
     let client = reqwest::Client::new();
     let secret = WebhookSecret::new(b"github-app-secret".to_vec()).unwrap();
     // The caller's config is a Standard one; the scheme picks GitHub's header and prefix.
@@ -751,21 +657,7 @@ async fn a_github_endpoint_registered_over_http_runs_a_github_routine_from_a_sig
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreadable_routing_keeps_the_batch_without_locking_up_the_drain() {
     let dir = tempfile::tempdir().unwrap();
-    let host = host_in(dir.path()).await;
-    install(
-        &host,
-        true,
-        vec![catalog_item(AppEventProvider::Email, "relay-1")],
-    );
-    let id = create(&host, AppEventProvider::Email, "relay-1", strict_email()).await;
-    let runner = host.scheduled_tasks().runner();
-    runner
-        .accept_webhook(
-            &host,
-            &email_delivery("d9", "relay-1", "ops@example.com", true),
-        )
-        .await
-        .unwrap();
+    let (host, id, runner) = queue_email(dir.path(), "d9").await;
     rusqlite::Connection::open(dir.path().join("scheduled-tasks.sqlite"))
         .unwrap()
         .execute(

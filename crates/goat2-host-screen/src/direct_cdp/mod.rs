@@ -76,7 +76,8 @@ mod ops_wait_contract_tests;
 pub mod origin_grants;
 pub(crate) mod outcome;
 pub mod paint_guard;
-pub(crate) mod pdf_text;
+#[cfg(test)]
+mod pdf_text_tests;
 pub(crate) mod pierce;
 pub(crate) mod png_mask;
 pub(crate) mod popup;

@@ -642,20 +642,8 @@ impl Providers {
             }
         };
         for instance in &instances {
-            if instance.driver == crate::engine::acp::ANTIGRAVITY {
-                let full_config = merged_config(instance, secrets.get(&instance.instance_id));
-                crate::engine::acp::update_antigravity_auth(
-                    data_dir,
-                    &instance.instance_id,
-                    &full_config,
-                );
-            } else if instance.driver == crate::engine::acp::GROK {
-                crate::engine::acp::update_grok_config(
-                    data_dir,
-                    &instance.instance_id,
-                    &instance.config,
-                );
-            }
+            let full_config = merged_config(instance, secrets.get(&instance.instance_id));
+            instances::sync_driver_config(data_dir, None, instance, &full_config);
         }
         Self {
             data_dir: data_dir.to_path_buf(),
@@ -986,6 +974,3 @@ mod model_elsewhere_tests;
 
 #[cfg(test)]
 mod deadline_tests;
-
-#[cfg(test)]
-mod price_context_tests;

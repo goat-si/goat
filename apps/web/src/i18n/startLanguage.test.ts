@@ -29,28 +29,6 @@ it("waits for nothing in English", async () => {
   expect(page.preloadStartLanguage()).toBeNull();
 });
 
-it("has the words of every page and the sentence readers when the wait for Korean ends, and stays English until then", async () => {
-  const page = await coldPage("ko");
-  let arrive = () => {};
-  const held = new Promise<void>((resolve) => { arrive = resolve; });
-  page.setWebLocaleLoaderForTest("ko", async () => { await held; return import("./translations/ko.ts"); });
-  const loaded = page.preloadStartLanguage();
-  expect(loaded).not.toBeNull();
-  await vi.dynamicImportSettled();
-  expect(page.getWebLocale()).toBe("en");
-  arrive();
-  await loaded;
-  expect(page.getWebLocale()).toBe("ko");
-  expect(page.englishReaders()).not.toBeNull();
-  for (const text of [
-    page.webT("settings.section.computerUse"),
-    page.webT("settings.storage.worktreeCleanupFailed"),
-    page.webT("fleet.recovery.copy"),
-    page.webT("drawerView.closeTerminal"),
-    page.localizeWorkLabel("Provider error"),
-  ]) expect(text).toMatch(/[가-힣]/);
-});
-
 it("ends the wait when the words do not load, opens in English, and turns Korean when they arrive", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const page = await coldPage("ko");

@@ -1,11 +1,5 @@
-//! The restore safety gate (part 2-02 §3.2): a checkpoint file restore or redo rewrites a whole
-//! working tree, so it runs only in a git worktree the thread owns alone. GOAT 1 checks the same at
-//! admission and again inside the rollback (`apps/server/src/orchestration-v2/CheckpointRestoreSafety.ts:12-90`
-//! `isCheckpointRestoreIsolated`, `CheckpointRollbackService.ts:248,333,343` @ 916b5ccc1b2): the
-//! thread needs a worktree that is its folder, and no other thread's folder may hold it or sit
-//! inside it. The host glue gathers the facts from the thread store and calls [check_isolation]
-//! when the request arrives; the service calls it again under the restore's locks, then checks the
-//! folder itself with git ([check_linked_worktree_top]).
+//! Restore and redo require exclusive ownership of a linked worktree. Check isolation
+//! at admission and again under the restore locks, then verify the root with Git.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -19,27 +13,21 @@ use goat2_contracts::{
 use super::git::{Git, GitError};
 use super::overlaps;
 
-/// Conflicting threads named in one refusal.
 pub const CONFLICTING_THREADS_MAX: usize = 20;
-/// Conflicting paths named in one refusal.
 pub const CONFLICTING_PATHS_MAX: usize = 50;
 
-/// The gate a restore re-runs under its locks (the host's [check_isolation] over fresh cards plus
-/// its busy check). `Err` refuses before any workspace file changes.
+/// Recheck fresh cards and busy state under lock before changing any files.
 pub type RestoreGate = Box<
     dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), CheckpointRestoreRefusal>> + Send>>
         + Send
         + Sync,
 >;
 
-/// The restoring thread, from its card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoreSubject {
     pub thread_id: ThreadId,
-    /// The worktree the thread owns (worktree mode, a worktree path, preparation ready); `None`
-    /// for a local folder.
+    /// Owned worktree path only when preparation is complete.
     pub worktree: Option<PathBuf>,
-    /// The folder the thread works in (its resolved folder).
     pub cwd: PathBuf,
 }
 
@@ -47,18 +35,14 @@ pub struct RestoreSubject {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OtherThreadFolders {
     pub thread_id: ThreadId,
-    /// Workspace or live-runtime folders: conflict when equal, ancestor, or descendant of the
-    /// restoring worktree.
+    /// Workspace and live runtime folders conflict on equality or containment either way.
     pub folders: Vec<PathBuf>,
-    /// Engine folders of an idle card without a workspace binding: conflict when equal to or
-    /// inside the restoring worktree, without letting an idle home-folder thread block every
-    /// worktree nested under `$HOME`.
+    /// Idle unbound engine folders conflict only at or below the root so an idle home folder
+    /// cannot block all nested worktrees.
     pub descendant_only_folders: Vec<PathBuf>,
 }
 
-/// The folder's canonical path; a folder that does not exist resolves through its nearest
-/// existing parent (so `/tmp/x` and `/private/tmp/x` compare equal on macOS). `None` when the
-/// folder does not answer in time (fail closed: it may be any folder).
+/// Resolve missing paths via their nearest existing parent. Timeouts fail closed.
 pub async fn canonical_folder(path: &Path) -> Option<PathBuf> {
     let probe = path.to_path_buf();
     goat2_engine_api::fs_gate::probe(path, move || nearest_canonical(&probe))
@@ -86,7 +70,6 @@ fn nearest_canonical(path: &Path) -> PathBuf {
     }
 }
 
-/// A refusal with the two ways forward every gate refusal names.
 pub fn refusal(reason: CheckpointRestoreRefusalReason, message: &str) -> CheckpointRestoreRefusal {
     CheckpointRestoreRefusal {
         reason,
@@ -106,8 +89,7 @@ pub(crate) const NOT_ISOLATED_MESSAGE: &str = "File restore needs this thread's 
 pub(crate) const SHARED_MESSAGE: &str = "File restore needs an isolated worktree, and another thread uses this folder or a folder around it. Rewind the conversation without restoring files, or fork into a new worktree and restore there.";
 pub(crate) const UNRESPONSIVE_MESSAGE: &str = "A workspace folder did not answer, so this restore cannot tell whether another thread shares this worktree. Try again, or rewind the conversation without restoring files.";
 
-/// The gate: refuses unless `subject` owns a worktree that is its folder and no other thread's
-/// folder is that worktree, holds it or sits inside it. A folder that does not answer refuses.
+/// Refuse unowned, overlapping or unresponsive worktrees.
 pub async fn check_isolation(
     subject: &RestoreSubject,
     others: &[OtherThreadFolders],
@@ -198,8 +180,7 @@ pub async fn check_isolation(
     Err(shared)
 }
 
-/// The execution half of the gate that needs no thread store: `cwd` is the top level of a linked
-/// git worktree (its git dir is not the common dir), not a main checkout or a folder inside one.
+/// Require the linked worktree's root with a Git directory distinct from the common directory.
 pub async fn check_linked_worktree_top(cwd: &Path) -> Result<(), CheckpointRestoreRefusal> {
     let not_isolated = || {
         refusal(

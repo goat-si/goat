@@ -1,6 +1,3 @@
-// Command dispatch core (Part 3 Wave 6A, from the web host client's commands.ts): where a thread-scoped command goes
-// (its raw id and machine), which commands a client refuses before sending, how long it waits for each, which outbox
-// entries may go out now, and how a thread view subscribes. The caller sends, times and traces.
 import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import type { ClientFrame, CommandError, MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import { REMOTE_MACHINE_UNAVAILABLE, type CommandOptions, type TerminalWatch, type WorkspaceFileScope } from "./clientSharedTypes.ts";
@@ -10,11 +7,9 @@ import type { ThreadTarget } from "./threadCommands.ts";
 import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 
 type Cards = Readonly<Record<string, ThreadCard>>;
-/** A thread or machine scope with the thread resolved (either part may be absent). */
 export type OptionalThreadScope = { readonly threadId?: string; readonly machine?: MachineRef };
 
-/** Resolves a thread key (raw id or a machine-scoped threadKey) to the card's raw id and, for a remote thread, its
- * machine. An explicit machine wins; a local card with the same raw id wins over a remote one (findThreadCard). */
+/** Resolves a thread key/id to raw id + machine; explicit machine wins, then local card over remote. */
 export function resolveThreadTarget(cards: Cards, threadId: string, explicitMachine?: MachineRef): ThreadTarget {
   const parts = threadKeyParts(threadId);
   if (parts) {
@@ -33,18 +28,16 @@ export function resolveOptionalThreadScope(cards: Cards, scope?: WorkspaceFileSc
   return scope.machine ? { machine: scope.machine } : null;
 }
 
-/** The threadId/machine fields of a panel frame (Git, pull requests): a thread resolved to its machine, or a machine. */
 export function panelThreadFields(cards: Cards, threadId?: string, machine?: MachineRef): OptionalThreadScope {
   if (threadId) return resolveThreadTarget(cards, threadId, machine);
   return machine ? { machine } : {};
 }
 
-/** Machine-scoped map key for terminal bookkeeping so `t1` on local and remote hosts never collide. */
+/** Machine-scoped key so terminal ids on local and remote hosts never collide. */
 export function terminalScopeKey(terminalId: string, machine?: MachineRef): string {
   return `${machine?.nodeId ?? "local"}\u0000${terminalId}`;
 }
 
-/** Where a terminal lives: the explicit scope's machine, the machine recorded when it opened, or an open watch's scope. */
 export function resolveTerminalScope(
   cards: Cards,
   terminalId: string,
@@ -83,8 +76,6 @@ export function resolveTerminalScope(
   return {};
 }
 
-/** The scope fields of a workspace frame (lane P3-F): a remote scope always names threadId (when known) and machine; a
- * local one names threadId only on a host that takes a thread scope for files (threadScope). */
 export function workspaceScope(cards: Cards, scope: WorkspaceFileScope | undefined, threadScope: boolean): { threadId?: string; machine?: MachineRef } {
   const resolved = resolveOptionalThreadScope(cards, scope);
   if (!resolved) return {};
@@ -93,33 +84,21 @@ export function workspaceScope(cards: Cards, scope: WorkspaceFileScope | undefin
 }
 
 export interface CommandPlanContext {
-  /** The cards commands resolve against (unpublished cards of a frame batch in flight count too). */
   readonly cards: Cards;
-  /** The host_status remote* flags REMOTE_THREAD_OPS reads; undefined before a status. */
   readonly remoteCaps: RemoteHostCapabilities | undefined;
-  /** host_status.remoteDeleteArchive; null before a status. */
   readonly remoteDeleteArchiveSupported: boolean | null;
   readonly commandTimeoutMs: number;
   readonly defaultCommandTimeoutMs: number;
 }
 
-/** A command the client sends (its body scoped to the thread's machine, whether it waits while connected, whether a
- * timeout reads as a retryable read error, and its bound) or refuses with error. */
 export type CommandPlan<T> =
   | { readonly ok: false; readonly error: CommandError }
   | { readonly ok: true; readonly body: T; readonly retain: boolean; readonly readOnly: boolean; readonly timeoutMs: number };
 
 const preconditionFailed = (reason: string, message: string): CommandError => ({ code: "failed_precondition", reason, message, retryable: false });
-/** Commands that stay pending while connected: their answer may take long and must never be dropped. */
 const RETAINED_COMMANDS: ReadonlySet<string> = new Set(["fork_thread", "start_thread", "git_run_action", "remove_worktree", "clean_worktree_build_artifacts", "delete_thread", "rewind_branch", "switch_branch"]);
-/** Reads that also go through the generic command path (the thread details panel). */
 const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set(["list_computer_use_apps", "memory_turn_receipt"]);
 
-/**
- * The command path after the remote capability gates: merge-back and memory receipts stay on one machine, a thread
- * command the host does not forward for another machine is refused (REMOTE_THREAD_OPS), delete/archive of a remote
- * thread needs remoteDeleteArchive, and a forwarded command leaves with the thread's own id and machine.
- */
 export function planCommand<T extends { readonly type: string }>(input: T, ctx: CommandPlanContext, options?: CommandOptions): CommandPlan<T> {
   let body = input;
   const fields = body as unknown as { readonly threadId: string; readonly machine?: MachineRef; readonly targetThreadId: string };
@@ -154,8 +133,6 @@ export function planCommand<T extends { readonly type: string }>(input: T, ctx: 
   };
 }
 
-/** A thread-scoped command the host does not forward, for a thread on another machine: refused with its reason before
- * it reaches this host, which does not have the thread (or has a local one with the same id). */
 function remoteThreadOpBlock(body: { readonly type: string }, ctx: CommandPlanContext): CommandError | null {
   const threadId = (body as { threadId?: unknown }).threadId;
   if (typeof threadId !== "string") return null;
@@ -166,9 +143,7 @@ function remoteThreadOpBlock(body: { readonly type: string }, ctx: CommandPlanCo
   return { code: "failed_precondition", reason: "remote_unsupported", message: remoteThreadOpRefusal(op, machine.name || machine.nodeId), retryable: false };
 }
 
-/** A frame the host forwards (REMOTE_THREAD_OPS owner) leaves with the thread's own id and machine. An explicit machine is
- * kept, and a thread key beside it still becomes the thread's id: the owner does not know the key. A key that names
- * another machine stays as it is, so the owner refuses it instead of acting on its own thread with the same id. */
+// Keep a mismatched threadKey intact when explicit machine differs so the remote owner rejects it instead of acting on a same-id thread.
 function scopeRemoteThreadBody<T extends { readonly type: string }>(body: T, ctx: CommandPlanContext): T {
   const threadId = (body as { threadId?: unknown }).threadId;
   if (typeof threadId !== "string" || remoteThreadOp(body.type, ctx.remoteCaps)?.remote !== "owner") return body;
@@ -194,21 +169,15 @@ function scopeRemoteDeleteArchive<T extends { readonly type: string }>(body: T, 
 }
 
 export interface OutboxSendTargetInput {
-  /** The entry's thread (resolveTarget), null while unknown. */
   readonly threadId: string | null;
-  /** The entry's machine, when it names one. */
   readonly machine?: MachineRef | undefined;
-  /** Reconnect is resubscribing watched threads: nothing goes out ahead of them. */
   readonly resubscribing: boolean;
   readonly state: Pick<HostState, "cards" | "threads" | "cardsCaughtUp" | "machinesReplaying">;
   readonly watched: { has(key: string): boolean };
-  /** Watched local threads known unfenced when the card replay began. */
   readonly replayKnownUnfenced: ReadonlySet<string>;
 }
 
-/** Where an outbox entry can go now (its thread, or null while it waits) and the target_fence trace fields. A fenced
- * thread waits (lane C C5-3), as does a remote thread whose machine replays its cards. While cards replay, only a
- * watched, subscribed local thread known unfenced before the replay takes input. */
+/** Blocks sends while fenced, replaying cards for the target machine, or not yet known unfenced during replay. */
 export function outboxSendTarget(input: OutboxSendTargetInput): { readonly threadId: string | null; readonly targetResolved: boolean; readonly targetFenced: boolean } {
   const { threadId, state } = input;
   if (threadId === null || input.resubscribing) return { threadId: null, targetResolved: threadId !== null, targetFenced: false };
@@ -226,7 +195,6 @@ export function outboxSendTarget(input: OutboxSendTargetInput): { readonly threa
   return { threadId, targetResolved: true, targetFenced: false };
 }
 
-/** Records which watched local threads are known unfenced in cards (a card replay starts from them). */
 export function rememberUnfencedWatched(watched: Iterable<string>, cards: Cards, known: Set<string>): void {
   for (const key of watched) {
     const card = cards[key];
@@ -237,12 +205,6 @@ export function rememberUnfencedWatched(watched: Iterable<string>, cards: Cards,
 
 export type SubscribeThreadFrame = Extract<ClientFrame, { type: "subscribe_thread" }>;
 
-/**
- * How a thread view subscribes: a finished thread without a question, or a fork whose inherited history is not loaded,
- * starts over without its cursor; a remote thread whose card has no machine yet waits (subscriptionError). resumed is
- * the subId when the subscribe carries a cursor (its thread_caught_up checks the replay rule). keep: the view resumes from
- * its cursor as it stands (a remote view retried after its machine was unreachable keeps its lines on screen).
- */
 export function planThreadSubscribe(view: ThreadView, cards: Cards, options?: { readonly keep?: boolean; readonly owner?: MachineRef }): { readonly view: ThreadView; readonly resumed: string | null; readonly frame: SubscribeThreadFrame | null } {
   if (!view.subId) return { view, resumed: null, frame: null };
   const card = cards[view.threadId];
@@ -253,19 +215,14 @@ export function planThreadSubscribe(view: ThreadView, cards: Cards, options?: { 
   const next: ThreadView = options?.keep !== true && card?.forkedFrom && base.inherited === undefined ? { ...base, inheritedStatus: "loading" } : base;
   const resumed = next.cursor ? view.subId : null;
   const parts = threadKeyParts(next.threadId);
-  // A verified roster can name the owner before a cold card has replayed.
-  // Only that exact machine may supply the missing subscription target.
+  // Allow a verified roster owner matching the thread key to supply the machine before cold cards replay.
   const owner = options?.owner;
   const machine = parts ? cards[next.threadId]?.machine ?? (owner?.nodeId === parts.nodeId ? owner : undefined) : undefined;
   if (parts && !machine) return { view: { ...next, subscriptionError: REMOTE_MACHINE_UNAVAILABLE }, resumed, frame: null };
-  // Replay in batches (up to 128 lines a frame): one store update per batch instead of one per line. A fresh replay
-  // leaves out the work of settled turns before the latest (foldSettledTurns, Perf-R6a); thread_caught_up names each
-  // folded range and expandFoldedTurn loads one when the reader opens that turn.
   const frame: SubscribeThreadFrame = { type: "subscribe_thread", subId: view.subId, threadId: parts?.threadId ?? next.threadId, after: next.cursor, includeInherited: true, acceptBatches: true, foldSettledTurns: true, ...(machine ? { machine } : {}) };
   return { view: next, resumed, frame };
 }
 
-/** The view a thread subscribes with again when the host's replay rule changed under its kept lines (G28). */
 export function replayRuleRetryView(view: ThreadView, subId: string, forked: boolean): ThreadView {
   return { ...emptyThread(view.threadId, subId), resetCount: view.resetCount + 1, ...(forked ? { inheritedStatus: "loading" as const } : {}) };
 }

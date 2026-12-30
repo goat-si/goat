@@ -1,14 +1,7 @@
-//! Capability negotiation and security-bounded contracts for `cua-driver-contract`
-//! `v0.79.2-goat.1` additive features:
-//! - Rich paste (`cua_driver_contract::rich_paste`: `clipboard_write_rich`)
-//! - Desktop notifications (`cua_driver_contract::notifications`: `list_notifications`,
-//!   `wait_notification`, `notification_action`, `dismiss_notification`)
-//! - Driver-side `auto_settle` and `scroll_calibration` negotiation
-//!
-//! All capabilities fail closed on older/malformed driver versions, missing `tools/list` schema
-//! advertisements, `--read-only` mode (for mutating ops), excluded/protected applications, and
-//! missing notification app attribution. Payload contents and notification bodies are never
-//! echoed in errors or telemetry.
+//! Negotiate rich paste, desktop notifications, auto-settle and calibrated scrolling with
+//! `cua-driver-contract` v0.79.2-goat.1. Fail closed on old or malformed versions, missing schema
+//! advertisements, read-only mutations, protected apps and unattributed notifications. Never
+//! include payloads or notification bodies in errors or telemetry.
 
 use std::collections::{HashMap, HashSet};
 
@@ -36,8 +29,7 @@ pub const V0792_CAPABILITIES_MIN_DRIVER_VERSION: &str = "0.79.2-goat.1";
 /// Maximum byte length retained for a notification `body_preview` after host-side bounding.
 pub const MAX_NOTIFICATION_BODY_PREVIEW_BYTES: usize = 512;
 
-/// Hard upper bound for `wait_notification` `timeout_ms` on the host engine so a single wait
-/// never stalls emergency stop, pause, or turn-end cleanup.
+/// Bound notification waits to keep stop, pause and turn cleanup responsive.
 pub const MAX_HOST_WAIT_NOTIFICATION_MS: u64 = 5_000;
 
 /// Maximum calibrated scroll units accepted by [`ScrollCalibration`].
@@ -46,9 +38,7 @@ pub const MAX_CALIBRATED_SCROLL_AMOUNT: u64 = 100;
 /// Driver tool name for native auto-settle probing.
 pub const WAIT_FOR_WINDOW_SETTLE_TOOL: &str = "wait_for_window_settle";
 
-/// Negotiated `v0.79.2-goat.1` capabilities of a live `cua-driver` instance.
-///
-/// Defaults to all-`false` (strict fail-closed).
+/// Negotiated driver capabilities default to all false.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DriverCapabilities {
@@ -67,8 +57,7 @@ pub struct DriverCapabilities {
     pub auto_settle: bool,
     /// Driver advertises the dedicated `wait_for_window_settle` tool specifically.
     pub native_wait_for_window_settle: bool,
-    /// That tool takes noisy_ceiling_ms. Its schema refuses unknown keys, so an older one never
-    /// gets it.
+    /// Older settle schemas reject unknown keys, including `noisy_ceiling_ms`.
     #[serde(default)]
     pub native_settle_noisy_ceiling: bool,
     /// Driver is `>= 0.79.2-goat.1` and advertises calibrated scroll support (`by` + `amount`
@@ -155,10 +144,7 @@ impl DriverCapabilities {
     }
 }
 
-/// Opt-in manifest flags for `v0.79.2-goat.1` additive capabilities.
-///
-/// Default production manifests remain unchanged (`Default` has every flag `false`), preserving
-/// least-privilege boundaries until explicitly opted in.
+/// Explicit v0.79.2-goat.1 opt-ins. All default to false to preserve least privilege.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct V0792ManifestOptIn {
     pub rich_paste: bool,
@@ -194,15 +180,10 @@ pub fn capability_manifest_with_v0792_opt_in(
     capability_manifest(applications, Some(&tools))
 }
 
-/// Validates a [`RichPasteRequest`] and translates it into a typed [`ClipboardWriteRichInput`].
-///
-/// Security invariants:
-/// - Never echoes `content` or `plain_fallback` in errors or logs.
-/// - Enforces [`MAX_RICH_PASTE_BYTES`] (1 MiB) before any RPC (`RICH_PASTE_TOO_LARGE_CODE`).
-/// - Rejects empty content fail-closed.
-/// - Rejects `restore_clipboard: true` fail-closed because [`ClipboardWriteRichInput`] carries no
-///   clipboard snapshot/restore field (`deny_unknown_fields`); silently ignoring it would lie
-///   about clipboard privacy restoration.
+/// Validate a [`RichPasteRequest`] before RPC. Reject empty content and payloads above
+/// [`MAX_RICH_PASTE_BYTES`] (1 MiB, `RICH_PASTE_TOO_LARGE_CODE`). Never log or echo `content` or
+/// `plain_fallback` in errors. Reject `restore_clipboard: true` because
+/// [`ClipboardWriteRichInput`] denies unknown fields and cannot guarantee restoration.
 pub fn validate_and_build_rich_paste(
     req: &RichPasteRequest,
     session: Option<&str>,
@@ -369,8 +350,7 @@ pub fn filter_notification_record(mut record: NotificationRecord) -> Option<Noti
     Some(record)
 }
 
-/// Strips excluded/unattributed notifications from [`ListNotificationsOutput`] and bounds body
-/// previews before returning to callers.
+/// Remove excluded and unattributed notifications and bound previews.
 pub fn filter_and_redact_notifications(
     mut output: ListNotificationsOutput,
 ) -> ListNotificationsOutput {
@@ -417,8 +397,7 @@ pub fn clamp_wait_notification_input(
     clamped
 }
 
-/// Returns true only when native auto-settle is negotiated on the active driver and the caller
-/// requested window settling.
+/// Prefer native settling only when negotiated and requested.
 pub fn should_prefer_native_auto_settle(
     caps: &DriverCapabilities,
     opts: Option<WindowSettleOptions>,
@@ -435,9 +414,7 @@ pub struct ScrollCalibration {
 }
 
 impl ScrollCalibration {
-    /// Normalizes a scroll request against negotiated driver capabilities:
-    /// - Bounds `amount` to `1..=MAX_CALIBRATED_SCROLL_AMOUNT`.
-    /// - Marks `calibrated: true` ONLY when `caps.scroll_calibration` is negotiated.
+    /// Clamp to `1..=MAX_CALIBRATED_SCROLL_AMOUNT` and enable calibration only if negotiated.
     pub fn resolve(caps: &DriverCapabilities, by: ScrollBy, amount: u64) -> Self {
         Self {
             by,
@@ -446,8 +423,7 @@ impl ScrollCalibration {
         }
     }
 
-    /// Applies calibrated scroll fields onto a `scroll` JSON argument map without ever injecting
-    /// unadvertised properties into `deny_unknown_fields` schemas.
+    /// Send only advertised scroll fields to strict `deny_unknown_fields` schemas.
     pub fn apply_to_args(&self, caps: &DriverCapabilities, args: &mut Map<String, Value>) {
         args.insert("by".into(), json!(self.by.as_str()));
         args.insert("amount".into(), json!(self.amount));

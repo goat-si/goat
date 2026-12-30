@@ -26,7 +26,7 @@ use crate::muse::launch::{
 use crate::muse::probe::resolve_provider;
 use crate::muse::wire::{CommandOptions, MspInbound, mint_command_id};
 use crate::translator::Translator;
-use crate::workspace_trust::WorkspaceTrust;
+use goat2_engine_api::WorkspaceTrust;
 
 /// index.ts `start`: `session/start`, `session/resume` and `session/setApprovalMode` are bounded at 30 s.
 const START_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);

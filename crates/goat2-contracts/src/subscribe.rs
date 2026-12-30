@@ -57,6 +57,10 @@ mod client_frame_settings_projects;
 #[macro_use]
 mod client_frame_host_settings;
 #[macro_use]
+mod client_frame_bots_mcp;
+#[macro_use]
+mod client_frame_providers;
+#[macro_use]
 mod client_frame_providers_bots;
 #[macro_use]
 mod client_frame_secret_intake;
@@ -72,6 +76,10 @@ mod client_frame_workspace_files;
 mod client_frame_workspace_turns;
 #[macro_use]
 mod client_frame_thread_lifecycle;
+#[macro_use]
+mod client_frame_thread_edits;
+#[macro_use]
+mod client_frame_memory;
 #[macro_use]
 mod client_frame_thread_edits_memory;
 #[macro_use]
@@ -182,6 +190,8 @@ pub struct ThreadDeleteReceipt {
 
 // `HostFrame` variants live in `subscribe/host_frame_*.rs`: each part appends its variants in order,
 // and the last part calls `host_frame_enum!` with all of them.
+#[macro_use]
+mod host_frame_status_parts;
 #[macro_use]
 mod host_frame_status;
 #[macro_use]

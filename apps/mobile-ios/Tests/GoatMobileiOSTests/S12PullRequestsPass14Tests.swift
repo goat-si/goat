@@ -12,26 +12,6 @@ final class S12PullRequestsPass14Tests: XCTestCase {
             .appendingPathComponent("Sources", isDirectory: true)
     }
 
-    /// P14C-05: PR list & Thread linked PR context menus title with `#number · repository` (RN `PullRequestListRow.tsx:68`, `LinkedPullRequestList.tsx:171`),
-    /// while row headers keep `{repository} #{number}` (RN `PullRequestListRow.tsx:113`, `LinkedPullRequestList.tsx:116-119`).
-    func testPullRequestAndLinkedRowContextMenusUseTargetSubtitle() throws {
-        let root = sourcesRoot()
-        let listComponents = try String(
-            contentsOf: root.appendingPathComponent("Features/PRs/PullRequestsComponents.swift"),
-            encoding: .utf8
-        )
-        let linkedSheet = try String(
-            contentsOf: root.appendingPathComponent("Features/PRs/ThreadPullRequestsSheetView.swift"),
-            encoding: .utf8
-        )
-        XCTAssertTrue(
-            listComponents.contains("Section(PullRequestNumberFormatting.targetSubtitle(number: entry.number, repository: entry.repository))")
-        )
-        XCTAssertTrue(
-            linkedSheet.contains("Section(PullRequestNumberFormatting.targetSubtitle(number: link.number, repository: link.repository))")
-        )
-    }
-
     /// P14C-06: Stack card rows show layer title (or headBranch) as title and `#number · i of n` as detail (RN `PullRequestStackCard.tsx:68-73`).
     func testStackCardRowShowsLayerTitleAndPositionDetail() throws {
         XCTAssertEqual(

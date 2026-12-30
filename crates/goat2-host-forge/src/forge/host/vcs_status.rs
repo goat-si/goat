@@ -2,9 +2,8 @@
 
 use super::*;
 
-/// Resolve `<common_dir>` directly from a known repository root without spawning
-/// `git rev-parse --git-common-dir`, bailing out to `None` (git-spawn fallback) when `GIT_DIR` /
-/// `GIT_COMMON_DIR` overrides are active or `.git` / `commondir` is a symlink or unreadable.
+/// Resolve the common directory locally. Fall back to Git for GIT_DIR or GIT_COMMON_DIR overrides
+/// and symlinked or unreadable `.git` or `commondir`.
 fn resolve_common_dir_fast(root: &Path) -> Option<PathBuf> {
     if std::env::var_os("GIT_DIR").is_some() || std::env::var_os("GIT_COMMON_DIR").is_some() {
         return None;
@@ -209,9 +208,8 @@ impl ForgeHost {
         {
             if let Some(tid) = thread_id {
                 self.link_discovered_prs(tid, cwd, found_list.clone(), None);
-                // Re-read current visible links under the lock so a concurrent unlink or
-                // forget during discovery can never leak a dismissed PR while preserving
-                // discovery order.
+                // Recheck visibility under lock after discovery to respect concurrent unlinks and
+                // forgets without reordering results.
                 let visible_keys: std::collections::HashSet<(String, String, NonZeroU32)> = self
                     .linked_thread_prs(tid)
                     .into_iter()
@@ -248,9 +246,7 @@ impl ForgeHost {
         }
     }
 
-    /// Read local Git status (and optionally attach linked/open PR summary).
-    /// Best-effort isolated non-interactive upstream fetch for `cwd` (never locks working tree
-    /// or writes `FETCH_HEAD`).
+    /// Isolated background fetch without prompts, worktree locks or `FETCH_HEAD` writes.
     pub async fn refresh_upstream(&self, cwd: &Path) -> UpstreamRefreshOutcome {
         let outcome = self.upstream_fetcher.refresh_for_cwd(&self.git, cwd).await;
         if outcome == UpstreamRefreshOutcome::Updated {

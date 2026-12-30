@@ -1,6 +1,4 @@
-// Tracks host screen lock, screensaver, user-session switch, and system suspend state while
-// desktop computer-use control is active. Lifted from GOAT 1 apps/desktop/src/computerUse/sessionLockGuard.ts
-// without Effect dependencies.
+// Adapted from GOAT 1 apps/desktop/src/computerUse/sessionLockGuard.ts.
 
 export const SESSION_LOCK_REASONS = [
   "screen_locked",
@@ -121,23 +119,6 @@ export function resolvePowerMonitorLockCapabilities(
   };
 }
 
-export function formatSessionLockSummary(snapshot: SessionLockSnapshot): string {
-  if (!snapshot.locked || snapshot.reasons.length === 0) return "Unlocked";
-  const labels = snapshot.reasons.map((reason) => {
-    switch (reason) {
-      case "screen_locked":
-        return "Screen locked";
-      case "screensaver_active":
-        return "Screensaver active";
-      case "session_deactivated":
-        return "Session inactive";
-      case "system_suspended":
-        return "System suspended";
-    }
-  });
-  return labels.join(", ");
-}
-
 export interface SessionLockPollFacts {
   readonly screenLocked?: boolean | undefined;
   readonly idleState?: "active" | "idle" | "locked" | "unknown" | string | undefined;
@@ -166,10 +147,7 @@ export interface SessionLockGuard {
   readonly reset: () => SessionLockSnapshot;
 }
 
-/**
- * Pauses control on the first active lock reason and resumes only after every active lock reason
- * has cleared.
- */
+// Resume only after every lock reason clears.
 export function makeSessionLockGuard(
   deps: {
     readonly onPause?: ((snapshot: SessionLockSnapshot) => void) | undefined;

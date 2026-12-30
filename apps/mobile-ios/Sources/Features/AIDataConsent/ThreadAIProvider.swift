@@ -60,12 +60,68 @@ struct ThreadAIProvider: Equatable, Sendable {
         return match(threadID: threadID, computerID: computerID, in: live.frames.liveThreads()).flatMap(ThreadAIProvider.init)
     }
 
-    /// Asks the computer when the list does not have the thread.
+    /// Asks the computer when the list does not have the thread, falling back to thread-specific detail composer config
+    /// and hot-shell composer baseline on cold or quiesced lock-screen wakes (fail-closed: never guesses from project defaults).
     static func find(threadID: String, computerID: String?, client: any GoatCoreClientProtocol) async -> ThreadAIProvider? {
         if let listed = await listed(threadID: threadID, computerID: computerID, client: client) { return listed }
-        let computer = HostScopedThreadID.environmentID(from: threadID) ?? computerID
-        let detail = try? await client.loadThreadDetail(threadID: HostScopedThreadID.rawThreadID(from: threadID), machineID: computer)
-        return detail.flatMap { ThreadAIProvider($0.summary) }
+        let liveClient = await LiveGoatCoreClient.resolveLiveClient(from: client)
+        let parsed = ComposerRemoteThreadIDParser.parse(threadID)
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        let computer = parsed.remoteNodeID ?? HostScopedThreadID.environmentID(from: threadID) ?? computerID
+        if let liveClient, let computer, !computer.isEmpty {
+            let scoped = HostScopedThreadID.format(environmentID: computer, threadID: rawThreadID)
+            if let instance = liveClient.frames.threadList.lifecycleRecord(forScopedID: scoped)?.providerInstanceID,
+               let resolvedDriver = driver(nil, instanceID: instance, computerID: computer, client: liveClient) {
+                return ThreadAIProvider(computerID: computer, driver: resolvedDriver)
+            }
+        }
+        if let detail = try? await client.loadThreadDetail(threadID: rawThreadID, machineID: computer) {
+            if let fromSummary = ThreadAIProvider(detail.summary) { return fromSummary }
+            let detailComputer = parsed.remoteNodeID ?? Self.computerID(of: detail.summary)
+            let resolvedComputer = detailComputer.isEmpty ? (computer ?? "") : detailComputer
+            let hasExplicitComposerTarget = detail.composerConfig.providerInstanceID != nil
+                || detail.composerConfig.modelID != "default"
+            if !resolvedComputer.isEmpty, hasExplicitComposerTarget {
+                let model = detail.availableModels.first {
+                    $0.id == detail.composerConfig.modelID
+                        && (detail.composerConfig.providerInstanceID == nil
+                            || $0.providerInstanceID == detail.composerConfig.providerInstanceID)
+                }
+                if let picked = driver(
+                    model?.providerDriver,
+                    instanceID: model?.providerInstanceID ?? detail.composerConfig.providerInstanceID,
+                    computerID: resolvedComputer,
+                    client: liveClient ?? client
+                ), !picked.isEmpty {
+                    return ThreadAIProvider(computerID: resolvedComputer, driver: picked)
+                }
+            }
+        }
+        // Cold/quiesced hot-shell fallback: only use the thread's own persisted composer baseline (never project default).
+        if let liveClient {
+            let hotShell = liveClient.cachedHotShellSnapshot ?? liveClient.hotShellStore.readSync()
+            if let card = matchHotShellCard(threadID: threadID, computerID: computer, in: hotShell?.cards ?? []) {
+                let cardComputer = ComposerRemoteThreadIDParser.parse(card.id).remoteNodeID ?? card.environmentID
+                if let baseline = liveClient.frames.catalog.composerConfigBaseline(forScopedThread: card.id)?.providerInstanceID,
+                   let picked = driver(nil, instanceID: baseline, computerID: cardComputer, client: liveClient),
+                   !picked.isEmpty {
+                    return ThreadAIProvider(computerID: cardComputer, driver: picked)
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func matchHotShellCard(
+        threadID: String, computerID: String?, in cards: [NativeHotShellCardSummary]
+    ) -> NativeHotShellCardSummary? {
+        let wanted = ComposerRemoteThreadIDParser.parse(threadID)
+        let same = cards.filter { ComposerRemoteThreadIDParser.parse($0.id).rawThreadID == wanted.rawThreadID }
+        guard same.count > 1 else { return same.first }
+        let computers = [wanted.remoteNodeID, computerID, wanted.scopedEnvironmentID].compactMap(\.self)
+        return computers.lazy.compactMap { comp in
+            same.first { (ComposerRemoteThreadIDParser.parse($0.id).remoteNodeID ?? $0.environmentID) == comp }
+        }.first
     }
 
     /// The id a notification gives may name the hub. The thread's own id decides, and the computer only between two of the same id.

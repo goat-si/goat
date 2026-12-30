@@ -1,9 +1,5 @@
-//! What a message being read charges while it arrives (Go's `readMessage` and `readCharge`, `outq.go:133-190`).
-//!
-//! Go reads a message into a buffer that starts at 4 KiB, grows to 104 KiB, then doubles up to the limit, and charges
-//! the large-read pool for whatever the buffer holds past [`READ_ALLOWANCE`]; while it grows, the old and the new
-//! buffer both count. [`ReadMeter`] replays that schedule from the number of bytes received, so a Rust relay charges
-//! the same amounts at the same points and refuses the same message when the pool cannot take it.
+//! [`ReadMeter`] mirrors Go's 4 KiB, 104 KiB, then doubling growth up to the limit (`outq.go:133-190`). Charge
+//! both buffers above [`READ_ALLOWANCE`] during growth so refusals occur at the same byte.
 
 use super::pool::{Budget, FIRST_GROWTH, FIRST_READ_BUFFER, READ_ALLOWANCE, alloc_size, go_cap};
 
@@ -15,8 +11,7 @@ pub struct ReadMeter {
     limit: usize,
 }
 
-/// The large-read pool or the source's part of it cannot hold the message (Go's `errOverBudget`). Nothing stays
-/// charged.
+/// Exceeding the pool or source limit refunds all read charges (`errOverBudget`).
 #[derive(Debug, PartialEq, Eq)]
 pub struct OverBudget;
 
@@ -30,23 +25,19 @@ impl ReadMeter {
         }
     }
 
-    /// The message now has `received` bytes. Grows the buffer as Go would, charging each step; on [`OverBudget`]
-    /// every charge of this message is given back.
+    /// Grow for `received` bytes and refund the whole message on [`OverBudget`].
     pub fn advance(&mut self, received: usize, budget: &Budget) -> Result<(), OverBudget> {
         self.advance_with(received, budget, |_| {})
     }
 
-    /// [`ReadMeter::advance`] for a real buffer: `grow` is called with each new capacity while the old and the new
-    /// buffer are both charged, as Go charges both through `own(buf, next)`, and the charge drops to the new buffer
-    /// only once it returns.
+    /// Like [`ReadMeter::advance`], retaining both charges until `grow` returns for each new capacity.
     pub fn advance_with(
         &mut self,
         received: usize,
         budget: &Budget,
         mut grow: impl FnMut(usize),
     ) -> Result<(), OverBudget> {
-        // Go grows when the buffer is full and it is not past the limit yet (`len(buf) == cap(buf)`, then
-        // `len(buf) > limit` returns the message).
+        // Go grows a full buffer until its length exceeds the limit.
         while received >= self.cap && self.cap <= self.limit {
             let next = alloc_size((2 * self.cap).max(FIRST_GROWTH).min(self.limit + 1));
             if !self.hold(self.cap + next, budget) {

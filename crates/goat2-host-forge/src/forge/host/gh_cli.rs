@@ -163,11 +163,9 @@ impl GhCliPrDriver {
         } else {
             None
         };
-        // env_clear changes the child's PATH, and std then forks for a bare name such as the default
-        // `gh`: resolve it against the PATH the child gets (goat2_engine_api::path_env::resolve_program).
-        // Pinned commands use explicit targets and never run in an untrusted checkout.
-        // Behind the Vault fence a token never meets a repository or settings that agents can write, because both can make gh
-        // run something that would get it.
+        // Resolve bare gh against the cleared child's PATH to avoid a fork. Pinned commands use
+        // explicit targets outside untrusted checkouts. Vault must isolate tokens from
+        // agent-writable repositories and settings, either of which could run code through gh.
         let hidden = if self.pin.is_none() && binding.is_some() && fenced_starts::is_on() {
             Some(CredentialFolder::new("goat2-gh-").await.map_err(|_| {
                 GitActionError::Unavailable("Forge CLI could not be started.".to_owned())
@@ -642,9 +640,8 @@ pub(super) fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-/// The provider of `base_remote` (its fetch URL, as [GhCliPrDriver::create_pr] resolves the base)
-/// when the recognizer names a forge other than GitHub; GitHub and unrecognized hosts answer None and
-/// keep the gh path. A remote git cannot read fails here, before anything is committed or pushed.
+/// Identify non-GitHub bases by fetch URL as in [GhCliPrDriver::create_pr]. Unknown hosts keep
+/// gh. Fail unreadable remotes before commit or push.
 pub(super) async fn non_github_base_provider(
     cwd: &Path,
     base_remote: &str,
@@ -779,10 +776,8 @@ impl ForgePrDriver for GhCliPrDriver {
             .map(|_| ())
     }
 
-    /// The GitHub CLI creates pull requests on GitHub hosts only. A base remote the provider
-    /// recognizer names as another forge (the rule the git actions menu uses to call it a merge or
-    /// pull request there) is refused before anything is committed or pushed; GitHub and hosts it
-    /// does not recognize (GitHub Enterprise on a custom domain) keep the gh path.
+    /// Refuse known non-GitHub bases before commit or push. Allow unknown domains for GitHub
+    /// Enterprise.
     async fn check_ready_for_base(
         &self,
         cwd: &Path,

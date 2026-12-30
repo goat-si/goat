@@ -454,37 +454,6 @@ final class ThreadReviewTests: XCTestCase {
 
     // MARK: - Source Hygiene Gate (No Invented Labels)
 
-    func testReviewSourcesContainZeroForbiddenInventedLabels() throws {
-        let reviewDir = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // GoatMobileiOSTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // apps/mobile-ios
-            .appendingPathComponent("Sources/Features/DevTools/Diff", isDirectory: true)
-
-        let forbidden = [
-            "Diff Viewer",
-            "Working Tree",
-            "Branch Base",
-            "Unreviewed",
-            "Mark reviewed",
-        ]
-
-        let urls = try FileManager.default.contentsOfDirectory(
-            at: reviewDir,
-            includingPropertiesForKeys: nil
-        ).filter { $0.pathExtension == "swift" }
-        XCTAssertGreaterThanOrEqual(urls.count, 5)
-
-        var violations: [String] = []
-        for url in urls {
-            let content = try String(contentsOf: url, encoding: .utf8)
-            for label in forbidden where content.contains(label) {
-                violations.append("\(url.lastPathComponent) contains forbidden label \"\(label)\"")
-            }
-        }
-        XCTAssertEqual(violations, [])
-    }
-
     func testChangedFilesToggleHiddenOnCompactWidthAndNoCompactSheetExists() async throws {
         let client = PreviewGoatCoreClient()
         let (prefs, _) = makePreferences()

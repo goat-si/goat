@@ -1,6 +1,7 @@
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { trimOldest } from "../lib/boundedMap.ts";
 import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
+import { isRecord } from "../lib/records.ts";
 // Seam (lane F, wp8 / thread sidebar; wired to GOAT 2 Forge): replaces v1 apps/web/src/state/pullRequests.ts @916b5cc.
 // Bridges linkedPullRequestDetailAtom, useSharedPullRequestSummary, and pullRequestEnvironment.detail to live HostClient / ForgePort
 // (`pull_request_get` and `subscribe_pull_request`) with clean degradation when forge is unavailable or disconnected.
@@ -110,10 +111,6 @@ interface NormalizedPullRequestInput {
   readonly repository: string;
   readonly number: number;
   readonly cwd: string | null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 export function normalizePullRequestInput(input: unknown): NormalizedPullRequestInput | null {
@@ -508,7 +505,6 @@ function retainPortWatch(
         });
     };
     read(false);
-    // C-3b: the host says its pull request data may have changed: read it again.
     const stopRefresh = watchPullRequestRefreshRevision(client, () => {
       if (active && port.isEnabled()) read(true);
     });
@@ -765,7 +761,6 @@ export const pullRequestEnvironment = {
   },
 };
 
-/** Records every pull request from a multi-PR `ThreadPullRequestStatus` into shared observations. */
 export function recordThreadPullRequestObservations(
   status: WireThreadPullRequestStatus,
   options?: {

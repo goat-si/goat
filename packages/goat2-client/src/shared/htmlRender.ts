@@ -14,6 +14,7 @@ export {
   type GoatVizOpenLinkMessage,
   type HtmlRenderLinkValidationOptions,
 } from "./htmlRenderLinkGuard.ts";
+export { extractCompleteCssPrefix, trimIncompleteHtmlTail } from "./htmlRenderStream.ts";
 
 // This package builds without DOM or Node types. Every client that runs it (browser, Electron, Hermes on the phone)
 // has the WHATWG TextEncoder; this is the part of it the byte budgets use.
@@ -109,30 +110,6 @@ export function parseLiveHtmlFenceMeta(meta: string | undefined): {
   const titleMatch = /(?:^|\s)title=(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(trimmed);
   const title = titleMatch?.[1] ?? titleMatch?.[2] ?? titleMatch?.[3] ?? null;
   return { mode, title };
-}
-
-/**
- * Trims incomplete trailing HTML tag fragments and unclosed `<style>` blocks
- * during streaming so the offscreen `<template>` parser never flickers or drops
- * styles mid-token.
- */
-export function trimIncompleteHtmlTail(html: string, isFinal: boolean): string {
-  if (isFinal || html.length === 0) return html;
-  let out = html;
-  let lower = out.toLowerCase();
-  for (const tag of ["style", "script"] as const) {
-    const openIdx = lower.lastIndexOf(`<${tag}`);
-    if (openIdx !== -1 && lower.indexOf(`</${tag}>`, openIdx) === -1) {
-      out = out.slice(0, openIdx);
-      lower = out.toLowerCase();
-    }
-  }
-  const lastLt = out.lastIndexOf("<");
-  const lastGt = out.lastIndexOf(">");
-  if (lastLt > lastGt) {
-    out = out.slice(0, lastLt);
-  }
-  return out;
 }
 
 const utf8Encoder = new TextEncoder();

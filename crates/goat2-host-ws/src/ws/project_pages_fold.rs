@@ -26,11 +26,11 @@ struct Held {
     unread: bool,
     settled: bool,
     names: Vec<LauncherKey>,
-    place: Place,
+    place: Arc<Place>,
 }
 
 /// What a project view files a thread by: its project, its repository and, without a project, its folder.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Place(Option<String>, Option<String>, Option<String>);
 
 impl Place {
@@ -38,6 +38,16 @@ impl Place {
         let project = card.project_id.as_ref().map(|id| id.0.clone());
         let folder = project.is_none().then(|| card.resolved_cwd().to_owned());
         Self(project, card.repository_key.clone(), folder)
+    }
+
+    fn intern(card: &ThreadCard, pool: &mut HashMap<Self, Arc<Self>>) -> Arc<Self> {
+        let place = Self::of(card);
+        if let Some(existing) = pool.get(&place) {
+            return Arc::clone(existing);
+        }
+        let shared = Arc::new(place.clone());
+        pool.insert(place, Arc::clone(&shared));
+        shared
     }
 
     /// Whether every project view that lists this thread also lists the row it folds under. A view of
@@ -61,7 +71,7 @@ struct Group {
     read: BTreeSet<CrossLaunchKey>,
     before: Option<CrossLaunchKey>,
     /// Where the owner's row is filed; a move sends its launches.
-    place: Option<Place>,
+    place: Option<Arc<Place>>,
 }
 
 /// What one subscription has not been sent. Every change keeps the counts of its pages current.
@@ -258,6 +268,7 @@ impl Fold {
         for key in woken {
             group_by_key.remove(&key);
         }
+        let mut place_pool: HashMap<Place, Arc<Place>> = HashMap::new();
         let mut members: HashMap<GroupKey, Vec<CrossLaunchKey>> = HashMap::new();
         for (key, group) in group_by_key {
             let card = by_key[&key];
@@ -275,7 +286,7 @@ impl Fold {
                     unread: card.unread,
                     settled: card.settled_override == Some(SettledOverride::Settled),
                     names: names(node, card, local_node),
-                    place: Place::of(card),
+                    place: Place::intern(card, &mut place_pool),
                 };
                 self.held.insert(key, held);
             }
@@ -308,11 +319,15 @@ impl Fold {
             self.groups.entry(group).or_default().before = keys.pop();
         }
         for (group, keys) in members {
-            let place = by_key.get(&group.0).map(|row| Place::of(row));
+            let place = by_key
+                .get(&group.0)
+                .map(|row| Place::intern(row, &mut place_pool));
             let state = self.groups.entry(group).or_default();
             state.total = keys.len() as u32;
             state.place = place;
         }
+        self.held.shrink_to_fit();
+        self.groups.shrink_to_fit();
         for held in self.held.values() {
             if let Some(group) = self.groups.get_mut(&held.group) {
                 group.held.insert(held.key.clone());
@@ -502,7 +517,7 @@ impl Fold {
     fn moved(&self, key: &LauncherKey, card: &ThreadCard) -> bool {
         self.groups
             .get(&(key.clone(), false))
-            .and_then(|group| group.place.as_ref())
+            .and_then(|group| group.place.as_deref())
             .is_some_and(|place| *place != Place::of(card))
     }
 
@@ -515,7 +530,7 @@ impl Fold {
         if let Some(held) = self.held.get(&key)
             && may_hold(card)
             && held.names == named
-            && held.place == Place::of(card)
+            && *held.place == Place::of(card)
             && !self.moved(&key, card)
             && (settled == held.settled
                 || settled

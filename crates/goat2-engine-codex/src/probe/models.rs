@@ -22,12 +22,8 @@ pub(super) async fn deadline_models(
     }
 }
 
-/// v1 `requestAllCodexModels`: every page of model/list.
-/// The pinned codex 0.180.0 `Model` definition (schema/codex-0.180.0/v2/ModelListResponse.json): v1
-/// decodes every client response with Codex's schema (packages/effect-codex-app-server/src/
-/// client.ts:276-288), so one entry that does not match (a missing or mistyped field, an unknown
-/// enum value, an empty reasoning effort) fails the whole catalog instead of thinning it. Unknown
-/// fields are tolerated, as there.
+/// Read every model/list page against ModelListResponse.json. Allow extra fields, but reject the
+/// whole catalog on a malformed entry, unknown enum or empty reasoning effort (client.ts:276-288).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
@@ -277,14 +273,28 @@ pub(super) async fn chatgpt_models(
     let Some(models) = deadline_models(conn, deadline, redact).await? else {
         return Ok(None);
     };
-    let Some(home) = codex_home else {
+    let Some(home) = codex_home.filter(|h| !h.trim().is_empty()) else {
         return Ok(Some(models));
     };
     let cache = Path::new(home).join("models_cache.json");
     let refresh_until = deadline.min(Instant::now() + CATALOG_REFRESH_TIMEOUT);
+    let mut last_stamp: Option<(Option<std::time::SystemTime>, u64)> = None;
     loop {
-        if cache_fetched_at_ms(&cache).is_some_and(|at| at >= spawned_at_ms) {
-            break;
+        let stamp = tokio::fs::metadata(&cache)
+            .await
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| (m.modified().ok(), m.len()));
+        if stamp.is_some() && stamp != last_stamp {
+            last_stamp = stamp;
+            let cache_path = cache.clone();
+            let fetched = tokio::task::spawn_blocking(move || cache_fetched_at_ms(&cache_path))
+                .await
+                .ok()
+                .flatten();
+            if fetched.is_some_and(|at| at >= spawned_at_ms) {
+                break;
+            }
         }
         if Instant::now() + CATALOG_REFRESH_POLL > refresh_until {
             // v1: "Codex did not refresh its model catalog in time; using the cached catalog."
@@ -299,10 +309,135 @@ pub(super) async fn chatgpt_models(
     ))
 }
 
+const MAX_MODELS_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct ModelsCacheFetchedAt {
+    fetched_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct CachedModelLimits {
+    pub(super) context_window: Option<u64>,
+    pub(super) auto_compact_token_limit: Option<u64>,
+}
+
+impl CachedModelLimits {
+    pub(super) fn effective_context_window(self) -> Option<u64> {
+        self.context_window.or(self.auto_compact_token_limit)
+    }
+}
+
+fn positive_safe_token_limit(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .filter(|&n| n > 0 && n <= goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER)
+}
+
+fn read_bounded_bytes(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_MODELS_CACHE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_MODELS_CACHE_BYTES {
+        return None;
+    }
+    Some(bytes)
+}
+
 pub(super) fn cache_fetched_at_ms(path: &Path) -> Option<i64> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    parse_rfc3339_ms(value.get("fetched_at")?.as_str()?)
+    let bytes = read_bounded_bytes(path)?;
+    let parsed: ModelsCacheFetchedAt = serde_json::from_slice(&bytes).ok()?;
+    parse_rfc3339_ms(parsed.fetched_at.as_deref()?)
+}
+
+/// Read per-slug `context_window` and `auto_compact_token_limit` from Codex's
+/// `models_cache.json`, degrading gracefully if the file is missing, oversized, or corrupt.
+pub(super) fn cache_model_limits(
+    path: &Path,
+) -> std::collections::HashMap<String, CachedModelLimits> {
+    let Some(bytes) = read_bounded_bytes(path) else {
+        return std::collections::HashMap::new();
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+        return std::collections::HashMap::new();
+    };
+    let Some(models) = value.get("models").and_then(Value::as_array) else {
+        return std::collections::HashMap::new();
+    };
+    let mut out: std::collections::HashMap<String, CachedModelLimits> =
+        std::collections::HashMap::new();
+    for entry in models {
+        let Some(slug) = entry
+            .get("slug")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let context_window = entry
+            .get("context_window")
+            .and_then(positive_safe_token_limit);
+        let auto_compact_token_limit = entry
+            .get("auto_compact_token_limit")
+            .and_then(positive_safe_token_limit);
+        if context_window.is_none() && auto_compact_token_limit.is_none() {
+            continue;
+        }
+        let slot = out.entry(slug.to_owned()).or_default();
+        if context_window.is_some() {
+            slot.context_window = context_window;
+        }
+        if auto_compact_token_limit.is_some() {
+            slot.auto_compact_token_limit = auto_compact_token_limit;
+        }
+    }
+    out
+}
+
+pub(super) fn apply_cached_model_limits(
+    models: &mut [ServerProviderModel],
+    limits: &std::collections::HashMap<String, CachedModelLimits>,
+) {
+    if limits.is_empty() {
+        return;
+    }
+    for model in models {
+        if model
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.context_window_tokens)
+            .is_some()
+        {
+            continue;
+        }
+        if let Some(tokens) = limits
+            .get(&model.slug)
+            .and_then(|l| l.effective_context_window())
+        {
+            model
+                .capabilities
+                .get_or_insert_with(ModelCapabilities::default)
+                .context_window_tokens = Some(tokens);
+        }
+    }
+}
+
+fn is_fast_service_tier_id(id: &str) -> bool {
+    let id = id.trim();
+    id.eq_ignore_ascii_case("fast")
+        || id.eq_ignore_ascii_case("ultrafast")
+        || id.eq_ignore_ascii_case("priority")
+}
+
+fn is_fast_speed_tier_id(id: &str) -> bool {
+    let id = id.trim();
+    id.eq_ignore_ascii_case("fast") || id.eq_ignore_ascii_case("ultrafast")
 }
 
 pub(super) const REASONING_LABELS: [(&str, &str); 9] = [
@@ -325,7 +460,6 @@ pub(super) fn label_for(table: &[(&str, &str)], id: &str) -> String {
         .map_or_else(|| id.to_string(), |(_, v)| (*v).to_string())
 }
 
-/// v1 `codexModelFamily`.
 pub(super) fn model_family(slug: &str) -> &str {
     if slug.starts_with("openai.gpt-") {
         &slug["openai.".len()..]
@@ -572,15 +706,12 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
             }
         })
         .filter(|m| m.image.is_some() || m.audio.is_some() || m.video.is_some() || m.pdf.is_some());
-    let context_window_tokens = model
-        .get("contextWindow")
-        .or_else(|| model.get("contextWindowTokens"))
-        .or_else(|| model.get("maxContextWindow"))
-        .and_then(Value::as_u64);
-    let max_output_tokens = model
-        .get("maxOutputTokens")
-        .or_else(|| model.get("maxCompletionTokens"))
-        .and_then(Value::as_u64);
+    let context_window_tokens = ["contextWindow", "contextWindowTokens", "maxContextWindow"]
+        .into_iter()
+        .find_map(|key| model.get(key).and_then(positive_safe_token_limit));
+    let max_output_tokens = ["maxOutputTokens", "maxCompletionTokens"]
+        .into_iter()
+        .find_map(|key| model.get(key).and_then(positive_safe_token_limit));
     let supports_multi_agent = model
         .get("multiAgentVersion")
         .and_then(Value::as_str)
@@ -599,10 +730,17 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
             }
         });
     let supports_reasoning = (!efforts.is_empty() || persistent).then_some(true);
-    let supports_fast_mode = tiers
-        .iter()
-        .any(|(id, _, _)| id.eq_ignore_ascii_case("fast") || id.eq_ignore_ascii_case("ultrafast"))
-        .then_some(true);
+    let has_fast_service_tier = tiers.iter().any(|(id, _, _)| is_fast_service_tier_id(id));
+    let has_fast_speed_tier = model
+        .get("additionalSpeedTiers")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .any(is_fast_speed_tier_id)
+        });
+    let supports_fast_mode = (has_fast_service_tier || has_fast_speed_tier).then_some(true);
     let upgrade_info = model.get("upgradeInfo");
     let retirement_at = upgrade_info
         .and_then(|u| u.get("retirementAt"))
@@ -681,7 +819,6 @@ pub(super) fn map_descriptors(
         .collect()
 }
 
-/// v1 `withConfiguredSelectDefault`.
 pub(super) fn with_select_default(
     models: Vec<ServerProviderModel>,
     descriptor_id: &str,
@@ -734,7 +871,6 @@ pub(super) fn with_select_default(
     })
 }
 
-/// v1 `applyConfiguredCodexServiceTier`.
 pub(super) fn configured_service_tier(
     models: Vec<ServerProviderModel>,
     tier: Option<&str>,

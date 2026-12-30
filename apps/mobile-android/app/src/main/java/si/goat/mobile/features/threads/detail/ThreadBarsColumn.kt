@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.features.adaptive.goatChatColumn
 
 /** What the bars leave to the composer, and to the messages while no keyboard covers them. */
 private val ComposerRoom = 116.dp
@@ -52,7 +53,7 @@ internal fun ThreadBarsColumn(hasOpenRequest: Boolean, notices: @Composable () -
             { Column(Modifier.fillMaxWidth()) { line() } },
             { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) { queue() } },
         ),
-        modifier = Modifier.fillMaxWidth().testTag("thread_bars"),
+        modifier = Modifier.goatChatColumn().testTag("thread_bars"),
     ) { (noticesPart, linePart, queuePart), constraints ->
         val available = if (constraints.hasBoundedHeight) constraints.maxHeight.toDp() else screenHeight
         val max = threadBarsMaxHeight(available, screenHeight, keyboardOpen, hasOpenRequest).roundToPx()

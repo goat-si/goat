@@ -19,7 +19,7 @@ function nonNegative(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
-function safeAddFinite(sum: number, delta: number): number {
+export function safeAddFinite(sum: number, delta: number): number {
   if (!Number.isFinite(delta) || delta <= 0) return sum;
   const next = sum + delta;
   return Number.isFinite(next) ? next : sum;
@@ -61,7 +61,7 @@ function formatDayUtcMs(timestampMs: number, formatter: Intl.DateTimeFormat): st
   return `${year}-${month}-${day}`;
 }
 
-function parseIsoDayUtcMs(day: string): number | null {
+export function parseIsoDayUtcMs(day: string): number | null {
   if (!ISO_DAY_RE.test(day)) return null;
   const [yearStr, monthStr, dayStr] = day.split("-");
   const year = Number(yearStr);

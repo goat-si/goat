@@ -1,24 +1,11 @@
-//! Bounded, single-owner permission probes (PR-074).
+//! OS permission checks can hang and Tokio cannot cancel running `spawn_blocking` work. Each
+//! [ProbeSlot] owns one probe per permission kind. Waiters return [Bounded::Pending] after their
+//! soft deadline or [Bounded::TimedOut] after the hard deadline measured from probe start. Neither
+//! conveys a grant. Even a timed-out probe keeps its slot to prevent duplicates.
 //!
-//! A permission read can block inside the OS (an Automation check waiting on a busy target, a
-//! helper whose Accessibility or Screen Recording read hangs). Tokio cannot cancel a
-//! `spawn_blocking` task, so the status path never owns the probe directly: a [ProbeSlot] owns at
-//! most one running probe per permission kind, and each caller only waits on it for a bounded
-//! time.
-//!
-//! - Before the soft deadline a caller waits; after it the caller answers [Bounded::Pending]
-//!   while the probe keeps running.
-//! - Past the hard deadline (measured from the probe's start) a caller answers
-//!   [Bounded::TimedOut]. The stuck probe stays the slot's only probe: later callers reuse it and
-//!   never start a second one.
-//! - A probe that finishes after every waiter gave up records its result; the next caller (within
-//!   [Deadlines::late_result_ttl]) takes it once instead of starting another probe.
-//! - [ProbeSlot::run_fresh] (computer use readiness for an app action) never takes such a late
-//!   result: it joins a running probe or starts one, so a grant read for an earlier status
-//!   answer is never an action's answer.
-//!
-//! Neither [Bounded::Pending] nor [Bounded::TimedOut] carries a value, so no caller can read a
-//! grant out of a probe that has not answered.
+//! If all waiters leave, the next caller may take the late result once within
+//! [Deadlines::late_result_ttl]. Actions use [ProbeSlot::run_fresh] to join a running probe or
+//! start one, never to reuse an earlier status result.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -119,25 +106,6 @@ impl<T> ProbeSlot<T> {
                 started_probes: 0,
             })),
         }
-    }
-
-    /// True when no probe runs and no late result waits to be taken.
-    #[cfg(test)]
-    pub(crate) fn is_idle(&self) -> bool {
-        matches!(
-            self.lock().state,
-            State::Idle
-                | State::Finished {
-                    delivered: true,
-                    ..
-                }
-        )
-    }
-
-    /// How many probes this slot has started.
-    #[cfg(test)]
-    pub(crate) fn started_probes(&self) -> u64 {
-        self.lock().started_probes
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner<T>> {
@@ -275,21 +243,4 @@ impl<T: Clone + Send + Sync + 'static> ProbeSlot<T> {
             }
         }
     }
-
-    /// Waits, without a deadline, until the slot's running probe (if any) has returned. Tests use
-    /// it to know a late result was recorded without sleeping.
-    #[cfg(test)]
-    pub(crate) async fn settled(&self) {
-        let done = match &self.lock().state {
-            State::Running { done, .. } => Some(done.clone()),
-            _ => None,
-        };
-        if let Some(mut done) = done {
-            let _ = done.wait_for(Option::is_some).await;
-        }
-    }
 }
-
-#[cfg(test)]
-#[path = "bounded_tests.rs"]
-mod tests;

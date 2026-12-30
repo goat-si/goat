@@ -1,12 +1,4 @@
-// Seam (lane F, wp7 / message markdown; lane goat2_pr_presentation_parity S5): replaces v1
-// apps/web/src/components/pullRequest/PullRequestLinkPreview.tsx @916b5ccc1b2. A pull request link in a message gets
-// GOAT 1's hover card after 350 ms: repository, #number, state glyph and word, the title, and the author with avatar.
-// GOAT 2 reads the card from the shared pull request summary (seam state/pullRequests.ts useSharedPullRequestSummary,
-// the host's pull_request_get), which is v1's own fallback when its preview read has not answered
-// (PullRequestLinkPreview.tsx:113 `card = preview ?? summary`). The timeline port supplies linked subjects;
-// the summary has no creation time. When the card cannot be read the URL shows
-// in a tooltip, as v1 does.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// The shared summary omits linked comments and commits, so those links also need the timeline.
 import { useEffect, useState, type ComponentPropsWithoutRef, type ReactElement, type ReactNode } from "react";
 import type { EnvironmentId } from "@goat2/contracts";
 import { parsePullRequestAnchor, pullRequestLinkCommit } from "@goat2/client/pull-request-anchor";

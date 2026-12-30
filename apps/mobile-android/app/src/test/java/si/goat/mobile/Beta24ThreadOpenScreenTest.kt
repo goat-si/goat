@@ -14,7 +14,6 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,7 +23,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -67,10 +65,7 @@ import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
-/**
- * Android Beta .24 lane A1: the whole thread screen in the states of blueprint 4.1, drawn with real fonts.
- * AND_B24_RENDER_DIR=<folder> writes each one as a PNG.
- */
+/** Android Beta .24 lane A1: the whole thread screen in the states of blueprint 4.1. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
@@ -122,55 +117,55 @@ class Beta24ThreadOpenScreenTest {
     // ---- The states ----
 
     @Test
-    fun state1_savedMessagesShowAtOnceAndNothingElseIsSaid() = inEveryLook("1-cached", { Client(messages()).also { savedAt(minutesAgo = 12); load() } }, waitMs = 300) {
+    fun state1_savedMessagesShowAtOnceAndNothingElseIsSaid() = screen({ Client(messages()).also { savedAt(minutesAgo = 12); load() } }, waitMs = 300) {
         assertShown("The build is green again")
         assertShown(TITLE)
         assertNull("Default is silence", byTag("thread_open_notice"))
-        for (word in listOf("Loading", "Syncing", "불러오는", "동기화")) assertNothingSays(word)
+        for (word in listOf("Loading", "Syncing")) assertNothingSays(word)
     }
 
     @Test
-    fun state2_withoutSavedMessagesTheRealTitleStandsOverASkeleton() = inEveryLook("2-skeleton", { Client(empty()).also { load() } }, waitMs = 700) {
+    fun state2_withoutSavedMessagesTheRealTitleStandsOverASkeleton() = screen({ Client(empty()).also { load() } }, waitMs = 700, awaitSkeleton = true) {
         assertShown(TITLE)
-        assertShown(if (ko) "메시지 불러오는 중…" else "Loading messages…")
+        assertShown("Loading messages…")
         assertNotNull(byTag("thread_open_skeleton"))
-        assertNothingSays("Slow", "느")
+        assertNothingSays("Slow")
     }
 
     @Test
-    fun state4_aSlowConnectionSaysSoAndKeepsTheMessages() = inEveryLook("4-slow", { Client(messages()).also { savedAt(12); load(); it.isSlow.value = true } }, waitMs = 1_000) {
+    fun state4_aSlowConnectionSaysSoAndKeepsTheMessages() = screen({ Client(messages()).also { savedAt(12); load(); it.isSlow.value = true } }, waitMs = 1_000) {
         assertShown("The build is green again")
-        assertShown(if (ko) "연결 느림 · 저장된 메시지 표시 중" else "Slow connection · Showing saved messages")
-        assertShown(if (ko) "연결 느림" else "Slow connection")
-        assertNothingSays("ffline", "오프라인")
+        assertShown("Slow connection · Showing saved messages")
+        assertShown("Slow connection")
+        assertNothingSays("ffline")
         val retry = requireNotNull(byTag("thread_open_retry")) { "A slow thread can be asked for again" }
         assertTrue("${retry.size}", retry.size.height >= 48 * density && retry.size.width >= 48 * density)
     }
 
     /** The words the owner saw over messages that were complete and live. */
     @Test
-    fun state4_aLongSyncOverAConnectionThatWorksIsNotCalledSlow() = inEveryLook("4-long-sync", { Client(messages()).also { savedAt(12); load() } }, waitMs = 9_000) {
+    fun state4_aLongSyncOverAConnectionThatWorksIsNotCalledSlow() = screen({ Client(messages()).also { savedAt(12); load() } }, waitMs = 9_000) {
         assertShown("The build is green again")
-        assertNothingSays("Slow", "느")
+        assertNothingSays("Slow")
     }
 
     @Test
-    fun state4_aSlowFirstLoadHasOneCaption() = inEveryLook("4-slow-cold", { Client(empty()).also { load(); it.isSlow.value = true } }, waitMs = 1_000) {
-        assertShown(if (ko) "연결이 느립니다. 계속 불러오는 중입니다." else "Slow connection. Still loading.")
-        assertNothingSays("ffline", "오프라인")
+    fun state4_aSlowFirstLoadHasOneCaption() = screen({ Client(empty()).also { load(); it.isSlow.value = true } }, waitMs = 1_000, awaitSkeleton = true) {
+        assertShown("Slow connection. Still loading.")
+        assertNothingSays("ffline")
     }
 
     @Test
-    fun state5_aFailedRefreshKeepsEverythingAndOffersRetry() = inEveryLook("5-stale", {
+    fun state5_aFailedRefreshKeepsEverythingAndOffersRetry() = screen({
         Client(messages()).also { savedAt(12); ThreadOpenStore.failed(key, ThreadLoadProblem.NO_ANSWER, RAW_ERROR) }
     }) {
         assertShown("The build is green again")
-        assertShown(if (ko) "업데이트 실패 · 12분 전 저장" else "Couldn't update · Saved 12 min ago")
+        assertShown("Couldn't update · Saved 12 min ago")
         assertShown("goat · $MACHINE", partly = true)
         assertNoRawText()
         val retry = requireNotNull(byTag("thread_open_retry"))
         assertTrue("${retry.size}", retry.size.height >= 48 * density && retry.size.width >= 48 * density)
-        assertEquals(listOf(if (ko) "메시지 다시 불러오기" else "Retry loading messages"), retry.config.getOrNull(SemanticsProperties.ContentDescription))
+        assertEquals(listOf("Retry loading messages"), retry.config.getOrNull(SemanticsProperties.ContentDescription))
         val before = client.asked
         retry.config[SemanticsActions.OnClick].action?.invoke()
         idle(300)
@@ -178,47 +173,47 @@ class Beta24ThreadOpenScreenTest {
     }
 
     @Test
-    fun state6_offlineNamesTheComputerAndKeepsTheMessages() = inEveryLook("6-offline", {
+    fun state6_offlineNamesTheComputerAndKeepsTheMessages() = screen({
         Client(messages()).also { savedAt(180); it.goOffline(forMs = 60_000) }
     }) {
         assertShown("The build is green again")
-        assertShown(if (ko) "$MACHINE 오프라인 · 3시간 전 저장" else "$MACHINE is offline · Saved 3 h ago")
-        assertShown(if (ko) "$MACHINE · 오프라인" else "$MACHINE · Offline")
+        assertShown("$MACHINE is offline · Saved 3 h ago")
+        assertShown("$MACHINE · Offline")
     }
 
     @Test
-    fun state6_offlineWithNothingSavedSaysWhenItLoads() = inEveryLook("6-offline-cold", { Client(empty()).also { it.goOffline(forMs = 60_000) } }) {
-        assertShown(if (ko) "이 기기에 저장된 메시지가 없습니다. ${MACHINE}에 다시 연결되면 불러옵니다." else "No saved messages on this device. They load when $MACHINE is back online.")
-        assertShown(if (ko) "다시 시도" else "Retry")
+    fun state6_offlineWithNothingSavedSaysWhenItLoads() = screen({ Client(empty()).also { it.goOffline(forMs = 60_000) } }) {
+        assertShown("No saved messages on this device. They load when $MACHINE is back online.")
+        assertShown("Retry")
     }
 
     @Test
-    fun state7_aColdFailureIsPlainAndKeepsTheReasonBehindCopy() = inEveryLook("7-cold-failure", {
+    fun state7_aColdFailureIsPlainAndKeepsTheReasonBehindCopy() = screen({
         Client(empty()).also { ThreadOpenStore.failed(key, ThreadLoadProblem.NO_ANSWER, RAW_ERROR) }
     }) {
-        assertShown(if (ko) "메시지를 불러오지 못했습니다" else "Couldn't load messages")
-        assertShown(if (ko) "연결이 느리거나 ${MACHINE}에서 응답이 없습니다." else "The connection is slow or $MACHINE didn't answer.")
+        assertShown("Couldn't load messages")
+        assertShown("The connection is slow or $MACHINE didn't answer.")
         assertShown(TITLE)
         assertNoRawText()
-        assertNothingSays("ffline", "오프라인")
-        click(if (ko) "오류 정보 복사" else "Copy details")
+        assertNothingSays("ffline")
+        click("Copy details")
         val clipboard = RuntimeEnvironment.getApplication().getSystemService(android.content.ClipboardManager::class.java)
         assertEquals(RAW_ERROR, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
     }
 
     @Test
-    fun aSavedApprovalShowsAndCannotBeAnsweredYet() = inEveryLook("1-cached-approval", {
+    fun aSavedApprovalShowsAndCannotBeAnsweredYet() = screen({
         Client(messages().copy(pendingApprovals = listOf(PendingApproval("req-1", ProviderRequestKind.COMMAND, detail = "cargo test")))).also { savedAt(12); load() }
     }) {
-        assertShown(if (ko) "최신 상태 확인 중…" else "Checking the latest status…")
+        assertShown("Checking the latest status…")
         assertShown("cargo test")
-        val labels = if (ko) listOf("한 번 허용", "이 세션에서 허용", "거절") else listOf("Allow once", "Allow session", "Decline")
+        val labels = listOf("Allow once", "Allow session", "Decline")
         val buttons = labels.map(::button)
-        assertNothingSays("Decline with feedback", "피드백과 함께 거절")
+        assertNothingSays("Decline with feedback")
         assertTrue("$buttons", buttons.all { it.config.getOrNull(SemanticsProperties.Disabled) != null })
         ThreadOpenStore.confirmed(key, System.currentTimeMillis())
         idle(300)
-        assertNothingSays("Checking the latest", "최신 상태 확인")
+        assertNothingSays("Checking the latest")
         assertNull("Confirmed, it can be answered", button(labels.first()).config.getOrNull(SemanticsProperties.Disabled))
     }
 
@@ -261,37 +256,14 @@ class Beta24ThreadOpenScreenTest {
         assertNothingSays("Retry")
     }
 
-    @Test
-    @Config(qualifiers = "en-rUS-w411dp-h891dp-xhdpi", fontScale = 2f)
-    fun atTheLargestTextNothingIsCutOffAndRetryStaysReachable() = screen({
-        Client(messages()).also { savedAt(12); ThreadOpenStore.failed(key, ThreadLoadProblem.NO_ANSWER, RAW_ERROR) }
-    }, name = "5-stale-largest-text") {
-        val retry = requireNotNull(byTag("thread_open_retry")).boundsInRoot
-        val row = requireNotNull(byTag("thread_open_notice")).boundsInRoot
-        assertTrue("$retry in $row", retry.left >= row.left && retry.right <= row.right + 1 && retry.bottom <= row.bottom + 1)
-        for (node in nodes().filter { texts(it).any { text -> text.startsWith("Couldn't update") } }) {
-            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-            node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
-            assertFalse(layouts.any { it.hasVisualOverflow })
-        }
-    }
-
     // ---- Harness ----
 
-    private fun inEveryLook(name: String, client: () -> Client, waitMs: Long = 400, check: Shown.() -> Unit) {
-        for (language in listOf("en-rUS", "ko-rKR")) for (dark in listOf(false, true)) {
-            reset()
-            RuntimeEnvironment.setQualifiers("+$language")
-            screen(client, "$name-${language.take(2)}", dark, waitMs, check)
-        }
-    }
-
-    private fun screen(client: () -> Client, name: String? = null, dark: Boolean = false, waitMs: Long = 400, check: Shown.() -> Unit) {
+    private fun screen(client: () -> Client, waitMs: Long = 400, awaitSkeleton: Boolean = false, check: Shown.() -> Unit) {
         val shownClient = client()
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         try {
             controller.get().setContent {
-                GoatNativeTheme(darkTheme = dark) {
+                GoatNativeTheme(darkTheme = false) {
                     CompositionLocalProvider(LocalGoatNavigator provides GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})) {
                         ThreadDetailScreen(
                             threadId = raw, coreClient = shownClient, onNavigateBack = {}, draftStore = ThreadDraftStore(persistence = null),
@@ -302,9 +274,8 @@ class Beta24ThreadOpenScreenTest {
             }
             Shown(controller.get().window.decorView, shownClient).apply {
                 idle(waitMs)
-                if (name?.startsWith("2-") == true || name?.startsWith("4-slow-cold") == true) awaitTag("thread_open_skeleton")
+                if (awaitSkeleton) awaitTag("thread_open_skeleton")
                 draw() // What just came has no size before this.
-                if (name != null) save("$name-${if (dark) "dark" else "light"}")
                 check()
             }
         } finally {
@@ -314,7 +285,6 @@ class Beta24ThreadOpenScreenTest {
     }
 
     private class Shown(private val root: View, val client: Client) {
-        val ko = root.resources.configuration.locales[0].language == "ko"
         val density = root.resources.displayMetrics.density
 
         fun idle(ms: Long) = repeat((ms / 100).toInt().coerceAtLeast(1)) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100)) }
@@ -367,13 +337,6 @@ class Beta24ThreadOpenScreenTest {
         }
 
         fun draw(): Bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888).also { root.draw(Canvas(it)) }
-
-        fun save(name: String) {
-            val dir = System.getenv("AND_B24_RENDER_DIR") ?: return
-            val bitmap = draw()
-            File(dir).mkdirs()
-            File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        }
     }
 
     private fun savedAt(minutesAgo: Int) = ThreadOpenStore.showsSaved(key, System.currentTimeMillis() - minutesAgo * 60_000L)

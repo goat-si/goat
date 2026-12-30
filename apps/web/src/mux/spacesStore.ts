@@ -81,7 +81,6 @@ function parseSpace(value: unknown): MuxSpace | null {
     activePaneId: layoutTree.focusedPaneId,
     lastFocusedAt: v.lastFocusedAt,
   };
-  // A Space is two or more panes that show something; anything less is not worth restoring.
   return spacePanes(space).filter((pane) => entityOfContent(pane.content) !== null).length >= 2 ? space : null;
 }
 

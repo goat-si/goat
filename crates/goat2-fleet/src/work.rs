@@ -1,14 +1,6 @@
-//! This machine's work counters for the fleet feed (lane C's FleetMachineWork, R-C3): threads running and threads
-//! that need the person, in total and per provider instance. Kept by the host from card changes, one thread at a
-//! time, so the fleet feed never walks every thread (PRD perf.md #14). Each thread counts once and attention wins over
-//! running (v1 fleetThreadStates, packages/client-runtime/src/state/fleet.ts:116 @916b5ccc1b2); attention is the inbox
-//! rule (openAsks + openResends > 0), running a live run.
-//!
-//! P1 (3-plane fleet sync, owner 2026-12-08): the same pass keeps the authoritative [ThreadCounters] (completed,
-//! completed unread, failed, total), so a UI reads counts from the host and never counts the cards it holds. Every
-//! transition is one step of a monotonic `counterSeq` within the store's epoch: a thread that stops running and
-//! finishes moves `{running: -1, completed: +1}` in one step. [WorkCounter::reset] rebuilds from the store's cards
-//! and moves the seq only when the counts differ (drift repaired, never a spurious step).
+//! Update local fleet counters from card changes without rescanning threads. Open asks or resends
+//! take precedence over running. Each transition advances `counterSeq` once within a store epoch,
+//! even when several counts change together.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -20,16 +12,13 @@ use goat2_contracts::{
 /// Most agent rows sent (lane C's bound).
 pub const MAX_AGENTS: usize = 32;
 
-/// What one thread adds to the counters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadWork {
     pub instance_id: String,
     pub attention: bool,
 }
 
-/// A card's share: None when it neither runs nor needs the person. A fenced card (C5-3: the host
-/// stopped writing the thread after a failed log write) does neither: its run and requests are gone
-/// until the host restarts, whatever its last written status says.
+/// Fenced cards lose their run and requests until restart, regardless of stored status.
 pub fn thread_work(card: &ThreadCard) -> Option<ThreadWork> {
     if card.fenced.is_some() {
         return None;
@@ -42,8 +31,6 @@ pub fn thread_work(card: &ThreadCard) -> Option<ThreadWork> {
     })
 }
 
-/// Which counters one thread is in (P1). `work` is its running/attention share ([thread_work]); the finished
-/// buckets follow [ThreadCounters]' rules.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreadTally {
     pub work: Option<ThreadWork>,
@@ -52,9 +39,8 @@ pub struct ThreadTally {
     pub failed: bool,
 }
 
-/// A card's tally: completed when it neither runs nor needs the person, is not live (queued, running or waiting on
-/// the person, unless fenced: a fenced thread counts as stopped), is not archived, and its last run finished (an
-/// outcome, or status failed). Unread and failed are subsets of completed.
+/// Completed threads need a finished or failed run, no live work or attention and no archive flag.
+/// Fenced threads count as stopped. Failed and unread counts are subsets of completed.
 pub fn thread_tally(card: &ThreadCard) -> ThreadTally {
     let work = thread_work(card);
     let live = card.fenced.is_none()
@@ -76,9 +62,7 @@ pub fn thread_tally(card: &ThreadCard) -> ThreadTally {
     }
 }
 
-/// Lane C's instance id rule (ASCII alphanumeric first, then alphanumeric, `.`, `_`, `-`, at most 256): a row
-/// with any other id would make the whole frame unserializable, so it is left out of the agent rows (it still
-/// counts in the totals).
+/// Invalid IDs would break frame serialization. Keep their totals but omit their agent rows.
 fn valid_instance_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 256
@@ -88,8 +72,7 @@ fn valid_instance_id(id: &str) -> bool {
             .all(|(i, b)| b.is_ascii_alphanumeric() || (i > 0 && matches!(b, b'.' | b'_' | b'-')))
 }
 
-/// The counters, keyed by thread, with each card's `cardSeq` so an older update never overwrites a newer one. Only
-/// this host's own cards count: a relayed card (`machine` set) is ignored.
+/// Track `cardSeq` per thread to ignore stale updates. Exclude relayed cards.
 #[derive(Debug, Default)]
 pub struct WorkCounter {
     threads: HashMap<String, (u64, ThreadTally)>,
@@ -111,7 +94,6 @@ fn bump(v: &mut u32, sign: i64) {
 }
 
 impl WorkCounter {
-    /// Counters for a store whose card index epoch is `store_epoch`.
     pub fn with_store_epoch(store_epoch: Epoch) -> Self {
         WorkCounter {
             store_epoch: Some(store_epoch),
@@ -148,8 +130,7 @@ impl WorkCounter {
         }
     }
 
-    /// A card changed. Returns whether the counters changed (the feed wakes only then); every change is one step
-    /// of `counterSeq`, whatever moved together in it.
+    /// Return true only when counters change so the caller can wake the feed.
     pub fn update(&mut self, card: &ThreadCard) -> bool {
         if card.machine.is_some() {
             return false;
@@ -164,7 +145,6 @@ impl WorkCounter {
             }
             _ => {}
         }
-        // a new thread changes `total` at least
         if let Some((_, before)) = self.threads.get(id).cloned() {
             self.add(&before, -1);
         }
@@ -191,9 +171,7 @@ impl WorkCounter {
         true
     }
 
-    /// Start over from these cards (startup, after the card feed lagged or reset, and the periodic reconcile),
-    /// keeping the store epoch. Returns whether any count differs from before; only then does `counterSeq` take
-    /// one step, so a rebuild that finds no drift sends nothing.
+    /// Preserve the epoch and advance `counterSeq` once only if rebuilding corrects drift.
     pub fn reset<'a>(&mut self, cards: impl IntoIterator<Item = &'a ThreadCard>) -> bool {
         let before = (self.work_counts(), self.agents.clone());
         let seq = self.counter_seq;
@@ -210,7 +188,7 @@ impl WorkCounter {
         changed
     }
 
-    /// Adopt the store's card index epoch (it changes when the store opens again). A new epoch is a change.
+    /// A new store epoch counts as a change even if totals match.
     pub fn set_store_epoch(&mut self, epoch: Epoch) -> bool {
         if self.store_epoch.as_ref() == Some(&epoch) {
             return false;
@@ -247,8 +225,7 @@ impl WorkCounter {
         })
     }
 
-    /// The counters as lane C's FleetMachineWork: agents by running descending, then instance id; at most 32; with
-    /// [ThreadCounters] once the store epoch is known.
+    /// Up to 32 agents by descending running count, then ascending instance ID.
     pub fn work(&self) -> FleetMachineWork {
         let mut agents: Vec<FleetAgentWork> = self
             .agents
@@ -260,7 +237,6 @@ impl WorkCounter {
                 attention: *attention,
             })
             .collect();
-        // BTreeMap order is instance id ascending; a stable sort by running keeps it within a tie.
         agents.sort_by_key(|a| std::cmp::Reverse(a.running));
         agents.truncate(MAX_AGENTS);
         FleetMachineWork {

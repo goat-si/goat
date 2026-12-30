@@ -49,7 +49,6 @@ export function nextDragOverlay(previous: MuxDragOverlay, target: MuxDropTarget 
   return previous.dragOverComposerPaneId === next.dragOverComposerPaneId && sameSplit ? previous : next;
 }
 
-/** What a drop does: insert into a composer, change the layout, or nothing (outside the stage or a refused split). */
 export type MuxDropAction =
   | { readonly kind: "insert"; readonly paneId: string }
   | { readonly kind: "layout"; readonly paneId: string; readonly zone: MuxDropZone }

@@ -8,6 +8,7 @@
 //!
 //! The run fence is held only while this checks that the asking run is live. No step and no remote call waits under it.
 
+use crate::mcp::refusal;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -764,29 +765,23 @@ impl Ask {
 }
 
 fn other_plan() -> Refused {
-    Box::new(SurfaceResult::err(
-        ErrorCode::Conflict,
+    Box::new(refusal::conflict(
         "idempotency_mismatch",
         "clientRequestId was already used for another plan. Nothing ran.",
-        false,
     ))
 }
 
 fn declined() -> Refused {
-    Box::new(SurfaceResult::err(
-        ErrorCode::PermissionDenied,
+    Box::new(refusal::denied(
         "capability_denied",
         "A person declined this plan. Nothing ran. Do not ask for it again in this run.",
-        false,
     ))
 }
 
 fn ended() -> Refused {
-    Box::new(SurfaceResult::err(
-        ErrorCode::PermissionDenied,
+    Box::new(refusal::denied(
         "capability_denied",
         "The approval request was closed without a decision. Nothing ran.",
-        false,
     ))
 }
 

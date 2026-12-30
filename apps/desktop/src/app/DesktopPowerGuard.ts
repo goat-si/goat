@@ -43,7 +43,6 @@ export class DesktopPowerGuard {
     this.#log = options.log ?? (() => {});
   }
 
-  /** Sets or clears a ref-counted power-save block for `(ownerId, key)`. */
   set(key: string, mode: PowerSaveBlockMode | null, ownerId: string | number = "default"): void {
     const validKey = validatePowerSaveKey(key);
     if (validKey === null) return;
@@ -59,7 +58,6 @@ export class DesktopPowerGuard {
     this.#sync();
   }
 
-  /** Releases every hold registered by `ownerId` (e.g. when a renderer window closes or crashes). */
   releaseOwner(ownerId: string | number): void {
     const owner = String(ownerId);
     let removed = false;
@@ -72,7 +70,6 @@ export class DesktopPowerGuard {
     if (removed) this.#sync();
   }
 
-  /** Releases all holds and stops any active OS powerSaveBlocker (e.g. on app quit). */
   releaseAll(): void {
     this.#holds.clear();
     this.#stopCurrent();

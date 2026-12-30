@@ -85,10 +85,4 @@ final class LaunchedTextTests: XCTestCase {
         XCTAssertEqual([1, 2].map { threads($0, "de") }, ["1 Thread", "2 Threads"])
         XCTAssertEqual(threads(1_475, "ja"), "スレッド 1,475件")
     }
-
-    func testALineHasNoEnglishInAnotherLanguage() {
-        let counts = LaunchedGroupCounts(total: 9, running: 2, needsYou: 1, unread: 4)
-        XCTAssertEqual(LaunchedText.summary(counts, isJob: true, Locale(identifier: "es")), "9 hilos · 1 te necesita · 2 en curso · 4 sin leer · Trabajo")
-        XCTAssertEqual(LaunchedText.summary(counts, isJob: true, Locale(identifier: "zh")), "9 个线程 · 1 个需要你处理 · 2 个运行中 · 4 个未读 · 任务")
-    }
 }

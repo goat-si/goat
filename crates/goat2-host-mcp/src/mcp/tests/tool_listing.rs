@@ -12,19 +12,6 @@ fn names(list: &Value) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test]
-async fn core_listing_lists_only_core_and_gated_tools() {
-    let (url, _host) = serve().await;
-    for token in ["good", "listing-core-eval"] {
-        let listed = names(&rpc(&url, token, "tools/list", json!({})).await);
-        assert_eq!(
-            listed,
-            ["goat_describe", "goat_call", "goat_screen_run"],
-            "{token}"
-        );
-    }
-}
-
 /// An agent waits for tools/list before its first turn, and `agy` gives up on it after about 5 s. The media gate
 /// probes the signed-in media CLIs, so a listing that never shows media.* tools must not ask for it.
 #[tokio::test]
@@ -32,6 +19,11 @@ async fn only_the_full_listing_resolves_the_media_gate() {
     let (url, host) = serve().await;
     for token in ["good", "listing-core-eval"] {
         let list = rpc(&url, token, "tools/list", json!({})).await;
+        assert_eq!(
+            names(&list),
+            ["goat_describe", "goat_call", "goat_screen_run"],
+            "{token}"
+        );
         assert_eq!(host.media_gate_lookups.load(Ordering::SeqCst), 0, "{token}");
         // goat_call's Common paths name the image tools all the same.
         let call = list["result"]["tools"][1]["description"].as_str().unwrap();

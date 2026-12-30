@@ -1,12 +1,11 @@
 use std::sync::Arc;
 
 use goat2_contracts::{AccountClosedReason, ProviderEnvironmentPatch};
-use goat2_engine_api::{AccountErrorCode as Code, AccountSignal};
+use goat2_engine_api::{AccountErrorCode as Code, AccountSignal, now_ms};
 use goat2_host_kit::settings::SettingsStore;
 use serde_json::json;
 
 use super::super::account_health::classify;
-use super::super::account_select::now_ms;
 use super::*;
 
 const ANTIGRAVITY: CloudAccountRule = CloudAccountRule {

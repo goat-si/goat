@@ -1,5 +1,3 @@
-// Claude's auto-compact window: the presets Settings > Providers > Claude and the context usage popover both offer, and
-// how a provider entry says which one is saved.
 import "../i18n/groups/contextUsage.ts";
 import "./autoCompactPresets.css";
 import { useWebT } from "../i18n/index.ts";

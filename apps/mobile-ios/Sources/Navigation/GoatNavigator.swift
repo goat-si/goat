@@ -386,3 +386,23 @@ public final class GoatNavigator {
         }
     }
 }
+
+extension GoatNavigator {
+    /// Opens a linked thread: stays if already active, pops if immediately below, or pushes so Back returns here.
+    /// Closes any locally presented sheet (such as a subagent transcript) before navigating.
+    @discardableResult
+    public func openLinkedThread(_ ref: GoatThreadRef) -> Bool {
+        aboveLocalSheets { $0.showLinkedThread(ref) }
+    }
+
+    private func showLinkedThread(_ ref: GoatThreadRef) -> Bool {
+        let target = GoatRoute.thread(.existing(ref))
+        if let opened = openBotChat(insteadOf: target, .linked) { return opened }
+        if path.last == target { return true }
+        if path.count >= 2, path[path.count - 2] == target {
+            path.removeLast()
+            return true
+        }
+        return navigate(target)
+    }
+}

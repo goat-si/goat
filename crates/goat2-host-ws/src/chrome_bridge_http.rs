@@ -32,15 +32,14 @@ use goat2_host_screen::chrome_bridge::installer::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::account_http::{
-    attach_no_store_headers, attach_origin_cors, auth_ok, cors_preflight_response, json_response,
-    read_bounded_body,
-};
+use crate::account_http::{json_response, read_bounded_body};
 use crate::api::WsHost;
-use crate::http_guard::HttpGuard;
-use crate::peer_http_proxy::{
-    PeerHttpRequest, PeerHttpResponse, extract_remote_machine, proxy_peer_http,
+use crate::http_common::{
+    ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, Outdated, PeerBody, PeerPolicy, check_bearer_auth,
+    error_json, finish_no_store, ok_json, preflight, relay_peer_json,
 };
+use crate::http_guard::HttpGuard;
+use crate::peer_http_proxy::{PeerHttpRequest, extract_remote_machine};
 
 const MAX_BODY_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -60,6 +59,17 @@ struct ChromeBridgeHttpState {
     http_guard: Option<HttpGuard>,
     is_peer: bool,
     env_factory: EnvFactory,
+}
+
+impl HttpSurfaceGuard for ChromeBridgeHttpState {
+    const ENVELOPE: ErrorEnvelope = ErrorEnvelope::Nested;
+    const UNAUTHORIZED: &'static str = "Invalid or missing authorization token.";
+    fn http_guard(&self) -> Option<&HttpGuard> {
+        self.http_guard.as_ref()
+    }
+    fn ui_token(&self) -> Option<&str> {
+        self.ui_token.as_deref()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -192,113 +202,24 @@ fn build_router(state: ChromeBridgeHttpState) -> Router {
 }
 
 async fn preflight_get(State(state): State<ChromeBridgeHttpState>, headers: HeaderMap) -> Response {
-    match &state.http_guard {
-        Some(guard) => cors_preflight_response(
-            guard,
-            &headers,
-            "GET, OPTIONS",
-            "Authorization, Content-Type",
-        ),
-        None => Response::builder()
-            .status(StatusCode::NO_CONTENT)
-            .body(Body::empty())
-            .unwrap_or_else(|_| Response::new(Body::empty())),
-    }
+    preflight(
+        &state,
+        &headers,
+        "GET, OPTIONS",
+        "Authorization, Content-Type",
+    )
 }
 
 async fn preflight_post(
     State(state): State<ChromeBridgeHttpState>,
     headers: HeaderMap,
 ) -> Response {
-    match &state.http_guard {
-        Some(guard) => cors_preflight_response(
-            guard,
-            &headers,
-            "POST, OPTIONS",
-            "Authorization, Content-Type",
-        ),
-        None => Response::builder()
-            .status(StatusCode::NO_CONTENT)
-            .body(Body::empty())
-            .unwrap_or_else(|_| Response::new(Body::empty())),
-    }
-}
-
-fn finish(state: &ChromeBridgeHttpState, headers: &HeaderMap, mut resp: Response) -> Response {
-    attach_no_store_headers(&mut resp);
-    if let Some(guard) = &state.http_guard {
-        attach_origin_cors(guard, headers, &mut resp);
-    }
-    resp
-}
-
-fn check_auth(state: &ChromeBridgeHttpState, headers: &HeaderMap) -> Result<(), Box<Response>> {
-    if let Some(token) = &state.ui_token
-        && !auth_ok(headers, token)
-    {
-        return Err(Box::new(finish(
-            state,
-            headers,
-            json_response(
-                StatusCode::UNAUTHORIZED,
-                json!({"error": {"code": "unauthorized", "message": "Invalid or missing authorization token."}}),
-            ),
-        )));
-    }
-    Ok(())
-}
-
-fn err_resp(
-    state: &ChromeBridgeHttpState,
-    headers: &HeaderMap,
-    status: StatusCode,
-    code: &str,
-    message: &str,
-) -> Response {
-    finish(
-        state,
-        headers,
-        json_response(status, json!({"error": {"code": code, "message": message}})),
+    preflight(
+        &state,
+        &headers,
+        "POST, OPTIONS",
+        "Authorization, Content-Type",
     )
-}
-
-fn finish_peer_json(
-    state: &ChromeBridgeHttpState,
-    headers: &HeaderMap,
-    resp: PeerHttpResponse,
-    outdated_message: &str,
-) -> Response {
-    if resp.status == StatusCode::FORBIDDEN {
-        return err_resp(
-            state,
-            headers,
-            StatusCode::FORBIDDEN,
-            "remote_forbidden",
-            "Remote settings management is not permitted on that machine.",
-        );
-    }
-    if matches!(
-        resp.status,
-        StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
-    ) {
-        return err_resp(
-            state,
-            headers,
-            StatusCode::NOT_IMPLEMENTED,
-            "remote_outdated",
-            outdated_message,
-        );
-    }
-    match serde_json::from_slice::<serde_json::Value>(&resp.body) {
-        Ok(value) => finish(state, headers, json_response(resp.status, value)),
-        Err(_) => err_resp(
-            state,
-            headers,
-            StatusCode::BAD_GATEWAY,
-            "remote_error",
-            "The remote machine returned a non-JSON response.",
-        ),
-    }
 }
 
 fn resolve_remote_machine(
@@ -312,7 +233,7 @@ fn resolve_remote_machine(
     match extract_remote_machine(&*state.host, query) {
         Ok(Some((machine_id, _))) => Ok(Some(machine_id)),
         Ok(None) => Ok(None),
-        Err(msg) => Err(Box::new(err_resp(
+        Err(msg) => Err(Box::new(error_json(
             state,
             headers,
             StatusCode::BAD_REQUEST,
@@ -320,6 +241,32 @@ fn resolve_remote_machine(
             msg,
         ))),
     }
+}
+
+/// Another machine's answer, asked with this method, path and JSON body (none for a read).
+async fn relay(
+    state: &ChromeBridgeHttpState,
+    headers: &HeaderMap,
+    machine_id: &str,
+    (method, path): (&str, &str),
+    body: Option<&[u8]>,
+    outdated_message: &str,
+) -> Response {
+    let request = PeerHttpRequest {
+        method,
+        path_and_query: path,
+        content_type: body.map(|_| "application/json"),
+        body: body.unwrap_or_default(),
+        max_response_bytes: MAX_RESPONSE_BYTES,
+        timeout: PEER_PROXY_TIMEOUT,
+    };
+    let policy = PeerPolicy {
+        forbidden: Some("Remote settings management is not permitted on that machine."),
+        outdated: Outdated::MissingRoute,
+        outdated_message,
+        body: PeerBody::Json("The remote machine returned a non-JSON response."),
+    };
+    relay_peer_json(state, headers, &*state.host, machine_id, request, &policy).await
 }
 
 fn redact_home_path(raw: &str, home_dir: &Path) -> String {
@@ -517,64 +464,41 @@ async fn get_status(
     State(state): State<ChromeBridgeHttpState>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = check_auth(&state, &headers) {
-        return *resp;
-    }
-    let remote = match resolve_remote_machine(&state, &headers, query.as_deref()) {
-        Ok(m) => m,
-        Err(resp) => return *resp,
-    };
+) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    let remote = resolve_remote_machine(&state, &headers, query.as_deref())?;
     if let Some(machine_id) = remote {
-        return match proxy_peer_http(
-            &*state.host,
-            &machine_id,
-            PeerHttpRequest {
-                method: "GET",
-                path_and_query: "/api/browser/chrome-bridge/status",
-                content_type: None,
-                body: &[],
-                max_response_bytes: MAX_RESPONSE_BYTES,
-                timeout: PEER_PROXY_TIMEOUT,
-            },
-        )
-        .await
-        {
-            Ok(resp) => finish_peer_json(
-                &state,
-                &headers,
-                resp,
-                "Update GOAT 2 on that machine to inspect Chrome Extension Bridge remotely.",
-            ),
-            Err(err) => err_resp(&state, &headers, err.status(), err.code(), err.message()),
-        };
+        let route = ("GET", "/api/browser/chrome-bridge/status");
+        let outdated = "Update GOAT 2 on that machine to inspect Chrome Extension Bridge remotely.";
+        return Ok(relay(&state, &headers, &machine_id, route, None, outdated).await);
     }
 
     let (broker_state, profiles) = broker_state_and_profiles(&*state.host);
     let data_dir = state.data_dir.clone();
     let factory = state.env_factory.clone();
-    match tokio::task::spawn_blocking(move || {
+    let answer = match tokio::task::spawn_blocking(move || {
         let env = factory(&data_dir)?;
         Ok::<_, String>(build_status_payload(&env, broker_state, profiles))
     })
     .await
     {
-        Ok(Ok(payload)) => finish(&state, &headers, json_response(StatusCode::OK, payload)),
-        Ok(Err(msg)) => err_resp(
+        Ok(Ok(payload)) => ok_json(&state, &headers, payload),
+        Ok(Err(msg)) => error_json(
             &state,
             &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "chrome_bridge_error",
             &msg,
         ),
-        Err(_) => err_resp(
+        Err(_) => error_json(
             &state,
             &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "chrome_bridge_error",
             "Chrome bridge status task aborted.",
         ),
-    }
+    };
+    Ok(answer)
 }
 
 async fn post_install(
@@ -582,24 +506,19 @@ async fn post_install(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    if let Err(resp) = check_auth(&state, &headers) {
-        return *resp;
-    }
-    let remote = match resolve_remote_machine(&state, &headers, query.as_deref()) {
-        Ok(m) => m,
-        Err(resp) => return *resp,
-    };
+) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    let remote = resolve_remote_machine(&state, &headers, query.as_deref())?;
     let bytes = match read_bounded_body(&headers, body, MAX_BODY_BYTES).await {
         Ok(b) => b,
         Err(_) => {
-            return err_resp(
+            return Ok(error_json(
                 &state,
                 &headers,
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "payload_too_large",
                 "Request body exceeds 16 KiB limit.",
-            );
+            ));
         }
     };
     let req: InstallRequestBody = if bytes.is_empty() {
@@ -608,13 +527,13 @@ async fn post_install(
         match serde_json::from_slice(&bytes) {
             Ok(parsed) => parsed,
             Err(_) => {
-                return err_resp(
+                return Ok(error_json(
                     &state,
                     &headers,
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
                     "Invalid JSON body.",
-                );
+                ));
             }
         }
     };
@@ -624,50 +543,31 @@ async fn post_install(
         Some("") | None => None,
         Some(raw) => {
             if !validate_extension_id(raw) {
-                return err_resp(
+                return Ok(error_json(
                     &state,
                     &headers,
                     StatusCode::BAD_REQUEST,
                     "invalid_extension_id",
                     "Chrome extension ID must be 32 lowercase characters (a-p).",
-                );
+                ));
             }
             Some(raw.to_owned())
         }
     };
     if req.browsers.len() > MAX_BROWSERS_LIST {
-        return err_resp(
+        return Ok(error_json(
             &state,
             &headers,
             StatusCode::BAD_REQUEST,
             "invalid_browser",
             "Too many browser IDs requested.",
-        );
+        ));
     }
 
     if let Some(machine_id) = remote {
-        return match proxy_peer_http(
-            &*state.host,
-            &machine_id,
-            PeerHttpRequest {
-                method: "POST",
-                path_and_query: "/api/browser/chrome-bridge/install",
-                content_type: Some("application/json"),
-                body: &bytes,
-                max_response_bytes: MAX_RESPONSE_BYTES,
-                timeout: PEER_PROXY_TIMEOUT,
-            },
-        )
-        .await
-        {
-            Ok(resp) => finish_peer_json(
-                &state,
-                &headers,
-                resp,
-                "Update GOAT 2 on that machine to install Chrome Extension Bridge remotely.",
-            ),
-            Err(err) => err_resp(&state, &headers, err.status(), err.code(), err.message()),
-        };
+        let route = ("POST", "/api/browser/chrome-bridge/install");
+        let outdated = "Update GOAT 2 on that machine to install Chrome Extension Bridge remotely.";
+        return Ok(relay(&state, &headers, &machine_id, route, Some(&bytes), outdated).await);
     }
 
     let _guard = GLOBAL_INSTALL_LOCK.lock().await;
@@ -756,14 +656,12 @@ async fn post_install(
     })
     .await;
 
-    match outcome {
-        Ok(InstallOutcome::Ok(payload)) => {
-            finish(&state, &headers, json_response(StatusCode::OK, *payload))
-        }
+    Ok(match outcome {
+        Ok(InstallOutcome::Ok(payload)) => ok_json(&state, &headers, *payload),
         Ok(InstallOutcome::BadRequest(code, msg)) => {
-            err_resp(&state, &headers, StatusCode::BAD_REQUEST, code, &msg)
+            error_json(&state, &headers, StatusCode::BAD_REQUEST, code, &msg)
         }
-        Ok(InstallOutcome::Conflict(browsers)) => finish(
+        Ok(InstallOutcome::Conflict(browsers)) => finish_no_store(
             &state,
             &headers,
             json_response(
@@ -777,21 +675,21 @@ async fn post_install(
                 }),
             ),
         ),
-        Ok(InstallOutcome::Internal(msg)) => err_resp(
+        Ok(InstallOutcome::Internal(msg)) => error_json(
             &state,
             &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "chrome_bridge_error",
             &msg,
         ),
-        Err(_) => err_resp(
+        Err(_) => error_json(
             &state,
             &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "chrome_bridge_error",
             "Chrome bridge install task aborted.",
         ),
-    }
+    })
 }
 
 async fn post_uninstall(
@@ -799,50 +697,27 @@ async fn post_uninstall(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    if let Err(resp) = check_auth(&state, &headers) {
-        return *resp;
-    }
-    let remote = match resolve_remote_machine(&state, &headers, query.as_deref()) {
-        Ok(m) => m,
-        Err(resp) => return *resp,
-    };
+) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    let remote = resolve_remote_machine(&state, &headers, query.as_deref())?;
     if read_bounded_body(&headers, body, MAX_BODY_BYTES)
         .await
         .is_err()
     {
-        return err_resp(
+        return Ok(error_json(
             &state,
             &headers,
             StatusCode::PAYLOAD_TOO_LARGE,
             "payload_too_large",
             "Request body exceeds 16 KiB limit.",
-        );
+        ));
     }
 
     if let Some(machine_id) = remote {
-        return match proxy_peer_http(
-            &*state.host,
-            &machine_id,
-            PeerHttpRequest {
-                method: "POST",
-                path_and_query: "/api/browser/chrome-bridge/uninstall",
-                content_type: Some("application/json"),
-                body: b"{}",
-                max_response_bytes: MAX_RESPONSE_BYTES,
-                timeout: PEER_PROXY_TIMEOUT,
-            },
-        )
-        .await
-        {
-            Ok(resp) => finish_peer_json(
-                &state,
-                &headers,
-                resp,
-                "Update GOAT 2 on that machine to uninstall Chrome Extension Bridge remotely.",
-            ),
-            Err(err) => err_resp(&state, &headers, err.status(), err.code(), err.message()),
-        };
+        let route = ("POST", "/api/browser/chrome-bridge/uninstall");
+        let outdated =
+            "Update GOAT 2 on that machine to uninstall Chrome Extension Bridge remotely.";
+        return Ok(relay(&state, &headers, &machine_id, route, Some(b"{}"), outdated).await);
     }
 
     let _guard = GLOBAL_INSTALL_LOCK.lock().await;
@@ -850,7 +725,7 @@ async fn post_uninstall(
     let data_dir = state.data_dir.clone();
     let factory = state.env_factory.clone();
 
-    match tokio::task::spawn_blocking(move || {
+    let answer = match tokio::task::spawn_blocking(move || {
         let env = factory(&data_dir)?;
         let channel = BridgeChannel::for_data_dir(&env.data_dir);
         installer::uninstall_owned(&env, channel)
@@ -859,22 +734,23 @@ async fn post_uninstall(
     })
     .await
     {
-        Ok(Ok(payload)) => finish(&state, &headers, json_response(StatusCode::OK, payload)),
-        Ok(Err(msg)) => err_resp(
+        Ok(Ok(payload)) => ok_json(&state, &headers, payload),
+        Ok(Err(msg)) => error_json(
             &state,
             &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "chrome_bridge_error",
             &msg,
         ),
-        Err(_) => err_resp(
+        Err(_) => error_json(
             &state,
             &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "chrome_bridge_error",
             "Chrome bridge uninstall task aborted.",
         ),
-    }
+    };
+    Ok(answer)
 }
 
 #[cfg(test)]

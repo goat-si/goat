@@ -32,6 +32,11 @@ extension GoatBotFullViewModel {
             )
             noteChatRecovered()
             subscribe(generation: captured)
+            // If the newest page held only hidden internal/tool/audit lines while older history exists,
+            // automatically bridge across bare pages so opening the chat never shows a blank/empty screen.
+            if rows.isEmpty && hasOlderHistory && !isLoadingOlderHistory {
+                await loadOlderHistoryUntilRowsShow()
+            }
         } catch {
             guard captured == generation, !(error is CancellationError), !Task.isCancelled else { return }
             if rows.isEmpty && loadPhase != .loaded {

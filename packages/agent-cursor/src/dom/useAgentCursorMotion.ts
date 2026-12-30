@@ -28,7 +28,7 @@ function flightAt(flight: Flight, elapsedMs: number): CursorPoint {
 }
 
 /** Translate keyframes for a flight: STEPS + 1 samples played linearly (CAKeyframeAnimation .linear). */
-export function flightKeyframes(flight: Flight): Keyframe[] {
+function flightKeyframes(flight: Flight): Keyframe[] {
   return Array.from({ length: STEPS + 1 }, (_, index) => {
     const p = flightAt(flight, (flight.durationMs * index) / STEPS);
     return { transform: `translate3d(${p.x}px, ${p.y}px, 0)`, offset: index / STEPS };

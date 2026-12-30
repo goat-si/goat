@@ -1,32 +1,11 @@
-// observe() slice I3, part 1 (lane P3-B): the pure step from Chromium's own snapshots to an ObservationDraft. The
-// implementation calls DOMSnapshot.captureSnapshot, Accessibility.getFullAXTree and Page.getFrameTree on the tab's
-// debugger (internal calls, never on the agent lease; no page script runs, so a page cannot shape the walk) and hands
-// the results here. What this decides:
-// - Order: document order, with a same-origin iframe's document walked where its <iframe> stands.
-// - Frames: a document whose origin differs from the top document, and a frame of the frame tree with no document in
-//   the snapshot (an out-of-process frame), are marked cross_origin; nothing inside them is read.
-// - Elements: those with a meaningful AX role, links, buttons and form fields; text runs are the rendered text of text
-//   nodes (layout text). Hidden nodes (no layout) are skipped. Text inside form fields (textarea text, contenteditable
-//   text) is never a text run: fields carry kind and filled only (owner condition: no typed value).
-// - Sensitive: P3-V isSensitiveField on type / autocomplete / name / id, or CSS -webkit-text-security other than none.
-//   Their values go to sensitiveValues (the delivery session remembers them for masking) and never into the draft.
-// - Closed shadow roots: Chromium's snapshot follows the flat tree and marks every node inside a shadow tree with its
-//   root's type (no fragment nodes). Content of a closed root is one closed_shadow omission per host; nothing inside
-//   is read.
-// - Names (review FAIL on 1058fc1): an AX name computed from contents can carry typed text or closed-shadow text. An
-//   element whose subtree holds a field or closed-shadow content (and a field whose role takes its name from its
-//   contents) is named only from aria-label / title / alt; and any name containing a value typed in this snapshot is
-//   dropped. A run of password mask glyphs in a name becomes a fixed eight bullets (maskPasswordGlyphRuns).
-// - Hidden: elements without layout or with visibility hidden are not emitted (their children are still walked, so
-//   display: contents works); input type=hidden is skipped.
-// - Budget: at most maxDraftElements elements are emitted; the rest is counted as cap.
+// Builds an ObservationDraft from Chromium DOMSnapshot, Accessibility, and Page.getFrameTree outputs
+// without executing page script. Enforces field-value exclusion, closed-shadow fencing, and name sanitization.
 import { maskPasswordBullets } from "@goat2/browser-core";
 import type { FieldAttributes } from "@goat2/secret-redaction";
 import { isSensitiveOopifOrigin, type FieldState, type ObservationDraft, type ObservedElement, type ObservedFrame, type Rect, type ScrollOffset } from "./Observation.ts";
 import { isOutsideViewport, collectElementStates, computeOccludedNodes } from "./ObservationElementMeta.ts";
 import { finiteOr0 } from "./snapshotGeometry.ts";
 
-/** The parts of DOMSnapshot.captureSnapshot this step reads (Chromium protocol shapes; boxes in CSS pixels, snapshotGeometry.ts). */
 export interface DomSnapshot {
   readonly documents: ReadonlyArray<{
     readonly documentURL: number;
@@ -41,12 +20,11 @@ export interface DomSnapshot {
       readonly backendNodeId?: ReadonlyArray<number>;
       readonly attributes?: ReadonlyArray<ReadonlyArray<number>>;
       readonly inputValue?: { readonly index: ReadonlyArray<number>; readonly value: ReadonlyArray<number> };
-      /** TEXTAREA values (review P1-3 on 1058fc1: not inputValue). */
+      /** TEXTAREA values (Chromium stores these separately from inputValue). */
       readonly textValue?: { readonly index: ReadonlyArray<number>; readonly value: ReadonlyArray<number> };
       readonly inputChecked?: { readonly index: ReadonlyArray<number> };
       readonly optionSelected?: { readonly index: ReadonlyArray<number> };
       readonly contentDocumentIndex?: { readonly index: ReadonlyArray<number>; readonly value: ReadonlyArray<number> };
-      /** Per node inside a shadow tree: its containing root's type ("open" / "closed" / "user-agent"). */
       readonly shadowRootType?: { readonly index: ReadonlyArray<number>; readonly value: ReadonlyArray<number> };
     };
     readonly layout: {
@@ -60,7 +38,7 @@ export interface DomSnapshot {
   readonly strings: ReadonlyArray<string>;
 }
 
-/** computedStyles passed to captureSnapshot, in this order (first 3 indices preserved for snapshot mocks). */
+/** Order matters: first 3 indices are relied on by snapshot mocks and style index lookups. */
 export const SNAPSHOT_STYLES = [
   "visibility",
   "-webkit-text-security",
@@ -76,7 +54,6 @@ export const SNAPSHOT_STYLES = [
   "padding-top",
 ] as const;
 
-/** Elements the builder emits at most (finalize keeps far fewer); the rest is counted as cap. */
 export const MAX_DRAFT_ELEMENTS = 16_384;
 
 export interface AxNode {
@@ -94,12 +71,10 @@ export interface FrameTreeNode {
 }
 
 const NOT_INTERESTING_ROLES: ReadonlySet<string> = new Set(["generic", "none", "presentation", "StaticText", "InlineTextBox", "LineBreak", "RootWebArea", "WebArea", "Iframe", "iframe"]);
-/** Field roles whose AX name comes from a label, never from the field's own contents. */
 const LABEL_NAMED_ROLES: ReadonlySet<string> = new Set(["textbox", "searchbox", "combobox", "listbox", "checkbox", "radio", "slider", "spinbutton", "switch"]);
 const SKIPPED_TAGS: ReadonlySet<string> = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD", "TITLE", "META", "LINK"]);
 const BUTTON_INPUTS: ReadonlySet<string> = new Set(["submit", "button", "reset", "image"]);
 const NOT_TYPED_INPUTS: ReadonlySet<string> = new Set(["checkbox", "radio", "submit", "button", "reset", "image", "hidden", "file", "color", "range"]);
-/** Field kinds whose placeholder is a visible prompt while they are empty (observe() shows it beside the name). */
 const PLACEHOLDER_KINDS: ReadonlySet<FieldState["kind"]> = new Set(["text", "email", "number", "tel", "url", "search", "textarea"]);
 const INPUT_KINDS: Readonly<Record<string, FieldState["kind"]>> = {
   text: "text", password: "password", email: "email", number: "number", tel: "tel", url: "url", search: "search",
@@ -107,7 +82,7 @@ const INPUT_KINDS: Readonly<Record<string, FieldState["kind"]>> = {
   radio: "radio", range: "range", file: "file",
 };
 const MIN_TYPED_MATCH = 3;
-/** HTML default / boolean / low-entropy tokens that must never pollute global sensitiveValues masking (BD-216). */
+// Low-entropy defaults excluded so they do not pollute global sensitiveValues masking.
 const LOW_ENTROPY_DEFAULT_VALUES: ReadonlySet<string> = new Set(["on", "off", "true", "false", "yes", "no"]);
 const isMaskableSensitiveValue = (raw: string): boolean => {
   const trimmed = raw.trim();
@@ -117,17 +92,11 @@ const isMaskableSensitiveValue = (raw: string): boolean => {
   if (compact.length < MIN_TYPED_MATCH && !/^\d+$/.test(compact)) return false;
   return true;
 };
-/** Above this many typed values (or chars) no AX name is used at all: names come from attributes only (bounded work). */
 const MAX_TYPED_VALUES = 512;
 const MAX_TYPED_CHARS = 65_536;
 const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-/**
- * Chromium puts one mask glyph per character of a hidden password value into accessible names (a field labelled by
- * itself, a group or button labelled or described by the field): U+2022 on macOS and Linux, U+25CF on Windows, and
- * the -webkit-text-security shapes. Every run of two or more becomes the fixed eight bullets (browser-core
- * PASSWORD_VALUE_MASK, one pass over the name), so a name never tells the length.
- */
+/** Collapses Chromium password mask glyph runs to a fixed bullet count so accessible names cannot leak password length. */
 export const maskPasswordGlyphRuns = (name: string): string => maskPasswordBullets(name);
 
 const originOf = (url: string): string | null => {
@@ -139,7 +108,6 @@ const originOf = (url: string): string | null => {
   }
 };
 
-/** Blank / srcdoc child documents inherit their parent frame's origin in Chromium (BD-201). */
 const isInheritedOriginUrl = (url: string): boolean => {
   const trimmed = url.trim().toLowerCase();
   return (
@@ -156,16 +124,12 @@ const isInheritedOriginUrl = (url: string): boolean => {
 const isPdfMimeType = (raw: string | undefined): boolean =>
   typeof raw === "string" && /^application\/(?:(?:x-)?pdf|x-google-chrome-pdf)(?:\s*;|$)/i.test(raw.trim());
 
-/** Elements Chromium's PDF viewer is hosted in; it puts them in a closed shadow root of the document it creates. */
 const PDF_HOST_TAGS: ReadonlySet<string> = new Set(["EMBED", "OBJECT", "IFRAME"]);
 
 const px = (value: string): number => finiteOr0(Number.parseFloat(value));
 
-/** The part of the root document that is in sight, in its own pixels. */
 type VisibleArea = { readonly width: number; readonly height: number; readonly scrollX: number; readonly scrollY: number };
-/** No box is in it. */
 const NOTHING_VISIBLE: VisibleArea = { width: 1, height: 1, scrollX: Infinity, scrollY: Infinity };
-/** What is in sight of an iframe's document: the part of the iframe's box that is. */
 const visibleWithin = (area: VisibleArea | undefined, box: Rect | undefined): VisibleArea | undefined => {
   if (!area || !box) return area;
   const scrollX = Math.max(area.scrollX, box.x), scrollY = Math.max(area.scrollY, box.y);
@@ -173,7 +137,6 @@ const visibleWithin = (area: VisibleArea | undefined, box: Rect | undefined): Vi
   const height = Math.min(area.scrollY + area.height, box.y + box.height) - scrollY;
   return width > 0 && height > 0 ? { width, height, scrollX, scrollY } : NOTHING_VISIBLE;
 };
-/** A longer name is cut before it reaches the agent (Observation.ts maxNameChars), so its text is kept. */
 const MAX_NAME_STANDING_FOR_TEXT = 1024;
 
 const CHROMIUM_PDF_VIEWER_EXTENSION_PREFIX = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/";
@@ -308,7 +271,6 @@ export function buildObservationDraft(input: {
     else elements.push(element);
   };
 
-  /** shift: from this document's own coordinates (the snapshot's) to the root document's. docViewport: what is in sight of it. */
   const walkDocument = (documentIndex: number, shift: ScrollOffset, docViewport: VisibleArea | undefined): void => {
     const doc = snapshot.documents[documentIndex];
     if (!doc) return;
@@ -455,7 +417,7 @@ export function buildObservationDraft(input: {
       const a = attrs(node);
       const inputType = (a["type"] ?? "text").toLowerCase();
       if (tag === "INPUT" && inputType === "hidden") {
-        // Never emitted, but a secret it holds still masks page echoes (review P1-2 on 3980533).
+        // Hidden inputs are not emitted, but sensitive values still mask page echoes.
         const value = str(inputValues.get(node));
         if (
           isMaskableSensitiveValue(value) &&
@@ -480,8 +442,7 @@ export function buildObservationDraft(input: {
         fieldOf[node] = node;
       }
     }
-    // Every field: its value, its selected labels, and whether it is sensitive, visible or not (review P1-2 on 3980533:
-    // a hidden password still masks page echoes). Typed values (per text node and per line) feed the name check.
+    // Collect values and sensitivity for all fields (including hidden) so password echoes stay masked.
     const valueOf = new Map<number, string>();
     const selectedOf = new Map<number, string[]>();
     const sensitiveField = new Uint8Array(count);
@@ -559,10 +520,8 @@ export function buildObservationDraft(input: {
       return typedMatcher && typedMatcher.test(collapse(name)) ? "" : maskPasswordGlyphRuns(name);
     };
 
-    // Pass 3 (document order): emit.
     const reportedClosedHosts = new Set<number>();
     const emittedNames = new Map<number, string>();
-    /** Whether the closest emitted element around the text says just the same as its name. */
     const namedByParent = (node: number, text: string): boolean => {
       let ancestor = parentOf(node);
       while (ancestor >= 0 && !emittedNames.has(ancestor)) ancestor = parentOf(ancestor);
@@ -571,11 +530,9 @@ export function buildObservationDraft(input: {
     };
     for (let node = 0; node < count; node++) {
       if (closed[node]) {
-        // One omission per closed host (the first node of its tree that is not inside a closed tree already).
         const parent = parentOf(node);
         if (parent >= 0 && !closed[parent] && !reportedClosedHosts.has(parent)) {
           reportedClosedHosts.add(parent);
-          // Its own id (the first closed node), the host as parent: the host keeps its id (review P3 on 3980533).
           push({ frameId, backendNodeId: nodes.backendNodeId?.[node] ?? -1, parentBackendNodeId: nodes.backendNodeId?.[parent] ?? null, role: "generic", omitted: "closed_shadow" });
         }
         continue;
@@ -584,7 +541,6 @@ export function buildObservationDraft(input: {
       const parent = parentOf(node);
       const type = nodes.nodeType?.[node];
       const contentDocEarly = contentDocs.get(node);
-      // Past the budget nothing more is computed: emitted-kind nodes are only counted (review P1-1 on 3980533).
       if (elements.length >= budget) {
         if (type === 3 || type === 1) omittedCap += 1;
         if (contentDocEarly !== undefined) walkDocument(contentDocEarly, childShift(node, contentDocEarly), visibleWithin(docViewport, boundsOf(node)));

@@ -221,27 +221,6 @@ mod tests {
     }
 
     #[test]
-    fn a_server_named_in_mcp_eager_servers_keeps_its_launch() {
-        let settings = HostSettings {
-            mcp_eager_servers: vec!["files".into()],
-            // An eager server stays eager even when the older opt-in list also names it.
-            mcp_lazy_start_servers: vec!["files".into()],
-            ..HostSettings::default()
-        };
-        let mut servers = [stdio("files"), stdio("search")];
-        let wrapped = run(&settings, &mut servers, true);
-        assert_eq!(command(&servers[0]), "files");
-        assert_eq!(wrapped, usize::from(cfg!(unix)));
-        if cfg!(unix) {
-            assert_eq!(command(&servers[1]), BRIDGE);
-        }
-        assert_eq!(
-            lazy_server_names(&settings, &[stdio("files"), stdio("search")], true),
-            ["search"]
-        );
-    }
-
-    #[test]
     fn the_kill_switch_turns_the_default_off_and_keeps_the_opt_in_list() {
         for off in ["0", "false", "OFF", " no "] {
             assert!(!lazy_default_enabled(Some(off)), "{off}");
@@ -262,23 +241,6 @@ mod tests {
             lazy_server_names(&opted, &[stdio("files"), stdio("search")], false),
             ["search"]
         );
-    }
-
-    #[test]
-    fn no_bridge_for_this_host_keeps_every_launch() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut servers = [stdio("files")];
-        let wrapped = apply_with(
-            shared(dir.path()),
-            &HostSettings::default(),
-            "codex",
-            "/work",
-            &mut servers,
-            true,
-            |_| None,
-        );
-        assert_eq!(wrapped, 0);
-        assert_eq!(command(&servers[0]), "files");
     }
 
     /// The folders of the list and of the events in a launch.

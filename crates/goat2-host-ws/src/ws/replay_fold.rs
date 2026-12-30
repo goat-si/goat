@@ -22,6 +22,65 @@ use goat2_contracts::{
 /// thin ("Done.", "Fixed, see above."): the substantive message before it is kept with it.
 pub const THIN_ANSWER_CHARS: usize = goat2_contracts::THIN_ASSISTANT_REPLY_CHARS;
 
+/// Maximum folded turn digests emitted on `thread_caught_up` (matches `#[schemars(length(max = 50))]`
+/// in `crates/goat2-contracts/src/subscribe/host_frame_cards_threads.rs`).
+pub(super) const MAX_FOLDED_TURNS: usize = 50;
+
+/// Conservative check for whether a log line contributes a visible row in Bot Chat (mirrors
+/// `botChatRows.ts`, `botChatText.ts`, and `GoatBotCleanView.kt`). Used by `scan_fresh_tail` and
+/// `fold_settled_turns_for` on `ThreadKind::Bot` threads so hidden internal/watchdog/audit runs
+/// do not push real user/bot messages out of the initial replay window.
+pub(super) fn is_bot_visible_line(line: &LogLine) -> bool {
+    match &line.event {
+        LogEvent::InputAccepted(accepted) => {
+            matches!(accepted.from, goat2_contracts::InputSource::User)
+        }
+        LogEvent::UserNotified(notified) => {
+            let is_host_notice = notified.kind == goat2_contracts::NotifyKind::Notice
+                && matches!(
+                    notified.source.as_ref().map(|s| s.as_str()),
+                    Some("watchdog" | "routine")
+                );
+            !is_host_notice
+                && goat2_thread_store::fold::silence::visible_bot_reply(&notified.text).is_some()
+        }
+        LogEvent::RequestOpened(_) | LogEvent::SessionCleared(_) => true,
+        LogEvent::ItemCompleted(completed) => match &completed.item.body {
+            TurnItemBody::UserMessage {
+                created_by,
+                creation_source,
+                text,
+                ..
+            } => {
+                let trimmed = text.trim_start();
+                *created_by == goat2_contracts::Actor::User
+                    && *creation_source != goat2_contracts::CreationSource::Provider
+                    && !trimmed.starts_with("<remote_reports>")
+                    && !trimmed.starts_with("[GOAT watchdog:")
+                    && !trimmed.starts_with("[GOAT work queue]")
+            }
+            TurnItemBody::AssistantMessage {
+                phase,
+                text,
+                attachments,
+                ..
+            } => {
+                !matches!(
+                    phase,
+                    Some(AssistantMessagePhase::Commentary | AssistantMessagePhase::PartialAnswer)
+                ) && (attachments.as_ref().is_some_and(|a| !a.is_empty())
+                    || goat2_thread_store::fold::silence::visible_bot_reply(text).is_some())
+            }
+            TurnItemBody::Error { .. }
+            | TurnItemBody::Handoff { .. }
+            | TurnItemBody::UserInputRequest { .. }
+            | TurnItemBody::ApprovalRequest { .. } => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// Folds every settled turn of a replay except the latest (see the module docs). A turn runs from
 /// its `run.started` line to the next one; it is settled when it holds its own
 /// `run.finished` and a `checkpoint` after it. The last turn of the replay, and any
@@ -29,6 +88,17 @@ pub const THIN_ANSWER_CHARS: usize = goat2_contracts::THIN_ASSISTANT_REPLY_CHARS
 /// ever omitted. Returns the kept lines in their order and one digest per turn that omitted lines.
 pub fn fold_settled_turns(
     lines: Vec<(LogLine, usize)>,
+) -> (Vec<(LogLine, usize)>, Vec<FoldedTurnDigest>) {
+    fold_settled_turns_for(lines, false)
+}
+
+/// Like [fold_settled_turns], and when `is_bot` is true also folds the latest turn if it is
+/// settled (`run.finished` + `checkpoint`) and contains zero bot-chat-visible lines (e.g. a giant
+/// background audit/watchdog turn ending in `NO_REPLY`), so it cannot evict earlier visible bot
+/// messages from the client's live window. Emits at most [MAX_FOLDED_TURNS] digests.
+pub fn fold_settled_turns_for(
+    lines: Vec<(LogLine, usize)>,
+    is_bot: bool,
 ) -> (Vec<(LogLine, usize)>, Vec<FoldedTurnDigest>) {
     let starts: Vec<(usize, RunId)> = lines
         .iter()
@@ -38,17 +108,38 @@ pub fn fold_settled_turns(
             _ => None,
         })
         .collect();
-    if starts.len() < 2 {
+    if starts.is_empty() || (!is_bot && starts.len() < 2) {
         return (lines, Vec::new());
     }
     let questions = QuestionRequests::read(&lines);
     let mut omit = vec![false; lines.len()];
     let mut digests = Vec::new();
     for (turn, window) in starts.windows(2).enumerate() {
+        if digests.len() >= MAX_FOLDED_TURNS {
+            break;
+        }
         let ((start, run), (end, _)) = (&window[0], &window[1]);
         if let Some(digest) = fold_turn(&lines, *start, *end, run, turn, &questions, &mut omit) {
             digests.push(digest);
         }
+    }
+    if is_bot
+        && digests.len() < MAX_FOLDED_TURNS
+        && let Some((last_start, last_run)) = starts.last()
+        && lines[*last_start..]
+            .iter()
+            .all(|(line, _)| !is_bot_visible_line(line))
+        && let Some(digest) = fold_turn(
+            &lines,
+            *last_start,
+            lines.len(),
+            last_run,
+            starts.len() - 1,
+            &questions,
+            &mut omit,
+        )
+    {
+        digests.push(digest);
     }
     if digests.is_empty() {
         return (lines, digests);
@@ -329,6 +420,9 @@ fn duration_ms(started: &str, finished: &str) -> Option<u64> {
 pub(super) struct FoldCharge {
     /// A checkpoint was met in the current window (newer than the scan position).
     checkpoint_seen: bool,
+    /// Whether this charge tracks a `ThreadKind::Bot` replay (where commentary assistant messages
+    /// on settled turns are also folded out).
+    is_bot: bool,
     /// Runs of the current window met with `run.finished` and a checkpoint after it.
     settled: Vec<RunId>,
     /// Left-out candidates of the current window: their run and bytes.
@@ -337,9 +431,15 @@ pub(super) struct FoldCharge {
 
 impl FoldCharge {
     /// Starts in the window of the checkpoint the scan just passed (the newest line of its window).
+    #[cfg(test)]
     pub(super) fn after_checkpoint() -> Self {
+        Self::after_checkpoint_for(false)
+    }
+
+    pub(super) fn after_checkpoint_for(is_bot: bool) -> Self {
         Self {
             checkpoint_seen: true,
+            is_bot,
             ..Self::default()
         }
     }
@@ -347,6 +447,22 @@ impl FoldCharge {
     /// Bytes of the current window not charged yet: owed if the replay ends inside this window.
     pub(super) fn pending_bytes(&self) -> usize {
         self.pending.iter().map(|(_, bytes)| bytes).sum()
+    }
+
+    fn is_omittable(&self, body: &TurnItemBody) -> bool {
+        is_intermediate(body)
+            || (self.is_bot
+                && matches!(
+                    body,
+                    TurnItemBody::AssistantMessage {
+                        delivery: None,
+                        phase: Some(
+                            AssistantMessagePhase::Commentary
+                                | AssistantMessagePhase::PartialAnswer
+                        ),
+                        ..
+                    }
+                ))
     }
 
     /// Notes the next older line and returns the bytes to charge for it now (with, on a
@@ -365,7 +481,7 @@ impl FoldCharge {
             }
             LogEvent::ItemCompleted(completed)
                 if self.settled.contains(&completed.run_id)
-                    && is_intermediate(&completed.item.body) =>
+                    && self.is_omittable(&completed.item.body) =>
             {
                 self.pending.push((completed.run_id.clone(), bytes));
                 0
@@ -377,7 +493,11 @@ impl FoldCharge {
                     .filter(|(run, _)| *run != started.run_id)
                     .map(|(_, bytes)| bytes)
                     .sum();
-                *self = Self::default();
+                let is_bot = self.is_bot;
+                *self = Self {
+                    is_bot,
+                    ..Self::default()
+                };
                 bytes + owed
             }
             _ => bytes,

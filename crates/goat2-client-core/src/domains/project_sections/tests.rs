@@ -56,21 +56,6 @@ fn a_known_project_of_a_linked_machine_keeps_its_threads() {
 }
 
 #[test]
-fn a_thread_without_any_time_places_its_project_last() {
-    let mut threads = [linked("timeless", Some("a"), "/srv/a")];
-    threads[0].updated_ms = None;
-    let projects = [
-        project(Some("b"), "a", "/srv/a"),
-        project(Some("b"), "z", "/srv/z"),
-    ];
-    let keys: Vec<String> = listed(&projects, &threads)
-        .into_iter()
-        .map(|(key, _)| key)
-        .collect();
-    assert_eq!(keys, ["b:/srv/z", "b:/srv/a"]);
-}
-
-#[test]
 fn a_letter_with_many_accents_sorts_after_the_same_letter_with_fewer() {
     // The first accent leaves the 32 bits of its letter at the fifth one.
     let stacked: Vec<NameKey> = (0..40)

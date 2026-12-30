@@ -1,4 +1,3 @@
-// The new-thread draft's folder and repository, as a cloud start sees them.
 import { GOAT2_SCRATCH_PROJECT_ID, newThreadCwd, newThreadProject, type readNewThreadDraft } from "../newThreadDraft.ts";
 import { repositoryAddress, type CloudCheckout } from "./cloudCheck.ts";
 

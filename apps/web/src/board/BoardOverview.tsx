@@ -1,8 +1,4 @@
-// The thread board (Cycle 06), the right panel's Board tab beside the thread's column (composer draft, scroll and canvas
-// stay live next to it). Goal hero card with live summary pills, compact Needs-you strip, outcomes grid, active-first
-// members card with Quick steer and live work, then the activity timeline. Routine progress events never reorder,
-// expand or animate anything. Escape closes an open Quick steer popover; the tab's own close button and panel toggle
-// close the board.
+// Routine updates must leave the layout still. Escape dismisses Quick steer while the board stays open.
 import "../i18n/groups/board.ts";
 import "./board.css";
 import { useState, useSyncExternalStore, type KeyboardEvent } from "react";
@@ -18,9 +14,10 @@ import { BoardTimeline } from "./BoardTimeline.tsx";
 import { LiveRescueMenu } from "./LiveRescueMenu.tsx";
 import { OutcomeCard } from "./OutcomeCard.tsx";
 import { QuickSteerPopover } from "./QuickSteerPopover.tsx";
-import { boardHasMultipleHosts, eventChannel, projectChannelTabs, projectOutcomeSummaries, resolveMemberAlias, resolveMemberStatus, formatMemberFallback, resolveMemberCard, resolveMemberLabel, sortBoardMembers } from "./boardPresentation.ts";
+import { boardHasMultipleHosts, eventChannel, projectChannelTabs, projectOutcomeSummaries, resolveMemberAlias, resolveMemberStatus, formatMemberFallback, resolveMemberLabel, sortBoardMembers } from "./boardPresentation.ts";
 import {
   actionableAttention,
+  resolveMemberCard,
   boardStoreOfThread,
   useBoard,
   useBoardAttention,
@@ -30,7 +27,6 @@ import {
   type BoardStore,
 } from "../features/board/index.ts";
 
-/** Outcomes shown before "Show all outcomes". */
 const OUTCOMES_SHOWN = 6;
 
 export interface BoardOverviewProps {
@@ -254,7 +250,6 @@ function Overview({ client, machine, store, visible, onOpenThread }: Omit<BoardO
   const activeAttentionCount = attention.items.filter((item) => !item.held && !item.stale).length;
   const hasDangerAttention = attention.items.some((item) => !item.held && !item.stale && (item.reason === "emergency" || item.reason === "blocked"));
 
-  // The empty board's Add outcome opens the editor with one empty outcome ready to type in, so one click is enough.
   const addFirstOutcome = () => {
     store.beginPlanEdit();
     store.updatePlanDraft((draft) => (draft.outcomes.length > 0 ? draft : { ...draft, outcomes: [{ id: "out_1", text: "" }] }));

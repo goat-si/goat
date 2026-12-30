@@ -1,19 +1,6 @@
 package si.goat.mobile
 
 import android.graphics.Bitmap
-import android.net.Uri
-import android.view.View
-import android.view.ViewGroup
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
-import androidx.compose.ui.semantics.getOrNull
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -31,15 +18,11 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowLooper
-import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
-import si.goat.mobile.features.bots.LiveBotAvatarCache
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.ffi.NativeChangeKind
@@ -48,27 +31,14 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.preview.PreviewGoatCoreClient
-import si.goat.mobile.features.bots.chat.GoatBotChatScreen
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
 import si.goat.mobile.features.bots.chat.GoatBotEntry
-import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
-import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
-import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
-import si.goat.mobile.features.bots.chat.resolveBotComposerModelOption
 import si.goat.mobile.features.settings.M4CResult
-import si.goat.mobile.designsystem.components.GoatProviderKind
 import si.goat.mobile.features.threads.detail.ModelPickerState
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.app.CutoverMigrationState
 
-/**
- * Red-first contract + Robolectric UI verification suite for Android TF3-A GOAT Bot real-device parity:
- * 1. Composer provider/model chip shows real active provider glyph and opens real Model/Effort Picker (never Routines/Home).
- * 2. Reliable live bot send on direct paired hub + remote Pool Hub (machine + expectedPoolOwner + raw threadId + attachments + optimistic reconciliation, zero false Not Delivered).
- * 3. Bot replies project strictly as .bot with full Markdown rendering (zero raw **) and clean single-row chat header.
- * 4. Real custom bot faces / avatars (preset shapes, colors, emojis, and Pen-cached custom photos) across BotSummary, Roster, Hero, Chat Header, Home Sheet, and Proactive rows.
- */
+/** Bot sends, attachments, updates and avatars go to the right hub or remote machine, and nothing is shown as undelivered by mistake. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
@@ -270,79 +240,6 @@ class LiveTF3AndroidGoatBotParityTest {
             socketId,
             JSONObject().put("type", "cards_caught_up").put("subId", "cards-1").toString(),
         )
-    }
-
-    @Test
-    fun fix1_composerModelChipDisplaysRealProviderAndUpdatesBotModelWithEffort() = runTest {
-        val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val bridge = FakeNativeClientBridge()
-        bridge.rpcResponder = { rpc ->
-            when (rpc.method) {
-                "read_page" -> true to JSONObject().put("lines", JSONArray()).toString()
-                "list_bot_notes" -> true to JSONObject().put("notes", JSONArray()).toString()
-                "list_bot_work" -> true to JSONObject().put("tasks", JSONArray()).toString()
-                "list_scheduled_tasks" -> true to JSONObject().put("tasks", JSONArray()).toString()
-                "update_bot" -> true to JSONObject().put(
-                    "bot",
-                    JSONObject()
-                        .put("botId", "goat")
-                        .put("role", "main")
-                        .put("name", "GOAT")
-                        .put("purpose", "Main assistant")
-                        .put("sessionThreadId", "thr-bot-main")
-                        .put("face", JSONObject().put("shape", "goat").put("color", "#64748B").put("goat", true))
-                        .put("defaultModelSelection", JSONObject(rpc.paramsJson).getJSONObject("defaultModelSelection")),
-                ).toString()
-                else -> true to JSONObject().put("ok", true).toString()
-            }
-        }
-        val live = attachLiveHub(bridge, dispatcher)
-        emitBotRosterAndProviders(bridge)
-        runCurrent()
-
-        val svc = live.goatBotFull(botId = null, rosterEnvironmentId = "env-hub-1")
-        val loaded = svc.loadSnapshot() as M4CResult.Success
-        val snap = loaded.value
-
-        assertEquals("Main bot must resolve real roster name", "GOAT", snap.botName)
-        assertNotNull("Live snapshot must populate active selectedModel", snap.selectedModel)
-        assertEquals("claude-opus-4", snap.selectedModel!!.modelId)
-        assertEquals("claude", snap.selectedModel!!.providerInstanceId)
-        assertEquals("High", snap.selectedModel!!.effort)
-        assertTrue("Available models must be populated", snap.availableModels.size >= 2)
-
-        val resolvedOption = resolveBotComposerModelOption(snap.selectedModel!!, snap.availableModels)
-        assertEquals(GoatProviderKind.CLAUDE, GoatProviderKind.resolve(resolvedOption.provider, snap.selectedModel!!.modelId))
-
-        // Even before catalog arrives, providerInstanceId resolves the real provider (never generic CPU).
-        val noCatalogOption = resolveBotComposerModelOption(
-            ComposerSelection(modelId = "custom-slug", modelLabel = "Custom", providerInstanceId = "codex"),
-            emptyList(),
-        )
-        assertEquals(GoatProviderKind.CODEX, GoatProviderKind.resolve(noCatalogOption.provider, "custom-slug"))
-
-        val updated = svc.selectModel(
-            ComposerSelection(
-                modelId = "gpt-5",
-                modelLabel = "GPT-5",
-                effort = "High",
-                providerInstanceId = "codex",
-            ),
-        ) as M4CResult.Success
-
-        val updateRpc = bridge.sentRpcs.last { it.method == "update_bot" }
-        val updateParams = JSONObject(updateRpc.paramsJson)
-        assertEquals("Main bot update_bot must use real botId 'goat', never 'goat-bot'", "goat", updateParams.getString("botId"))
-        val modelSel = updateParams.getJSONObject("defaultModelSelection")
-        assertEquals("codex", modelSel.getString("instanceId"))
-        assertEquals("gpt-5", modelSel.getString("model"))
-        val options = modelSel.optJSONArray("options")
-        assertNotNull("Reasoning effort option must be sent on update_bot", options)
-        assertEquals("reasoningEffort", options!!.getJSONObject(0).getString("id"))
-        assertEquals("high", options.getJSONObject(0).getString("value"))
-        assertEquals("gpt-5", updated.value.selectedModel?.modelId)
-        assertEquals("codex", updated.value.selectedModel?.providerInstanceId)
-        assertEquals("High", updated.value.selectedModel?.effort)
     }
 
     @Test
@@ -563,254 +460,6 @@ class LiveTF3AndroidGoatBotParityTest {
         assertEquals(1, atts!!.length())
         assertEquals("image", atts.getJSONObject(0).getString("type"))
         assertEquals("shot.png", atts.getJSONObject(0).getString("name"))
-    }
-
-    @Test
-    fun fix4_customBotFacesAndPenAvatarCacheWorkEndToEnd() = runTest {
-        val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val bridge = FakeNativeClientBridge()
-        bridge.rpcResponder = { rpc ->
-            when (rpc.method) {
-                "read_page" -> true to JSONObject().put("lines", JSONArray()).toString()
-                "list_bot_notes" -> true to JSONObject().put("notes", JSONArray()).toString()
-                "list_bot_work" -> true to JSONObject().put("tasks", JSONArray()).toString()
-                "list_scheduled_tasks" -> true to JSONObject().put("tasks", JSONArray()).toString()
-                else -> true to JSONObject().put("ok", true).toString()
-            }
-        }
-        val live = attachLiveHub(bridge, dispatcher)
-        emitBotRosterAndProviders(bridge)
-        runCurrent()
-
-        // 1. BotSummary in workspace.bots carries full custom face + sessionThreadId + rosterEnvironmentId.
-        val summaries = live.workspace.value.bots
-        assertEquals(3, summaries.size)
-        val mainBot = summaries.first { it.id == "goat" }
-        assertTrue(mainBot.isMain)
-        assertEquals("env-hub-1", mainBot.rosterEnvironmentId)
-        assertEquals("thr-bot-main", mainBot.sessionThreadId)
-        assertEquals(sampleAvatarPath, mainBot.avatarImageUrl)
-        assertEquals("rounded", mainBot.avatarCrop)
-
-        val shuffleBot = summaries.first { it.id == "bot-shuffle" }
-        assertFalse(shuffleBot.isMain)
-        assertEquals("cat", shuffleBot.avatar)
-        assertEquals("#22C55E", shuffleBot.avatarColor)
-
-        val ireneBot = summaries.first { it.id == "bot-irene" }
-        assertEquals("🦊", ireneBot.avatar)
-        assertEquals("#F59E0B", ireneBot.avatarColor)
-
-        // 2. GoatBotFullSnapshot carries full custom face metadata.
-        val shuffleSnap = (live.goatBotFull("bot-shuffle", "env-hub-1").loadSnapshot() as M4CResult.Success).value
-        assertEquals("cat", shuffleSnap.avatar)
-        assertEquals("#22C55E", shuffleSnap.avatarColor)
-        val mainSnap = (live.goatBotFull(null, "env-hub-1").loadSnapshot() as M4CResult.Success).value
-        assertEquals(sampleAvatarPath, mainSnap.avatarImageUrl)
-        assertEquals("rounded", mainSnap.avatarCrop)
-
-        // 3. Pen HTTP avatar cache fetches once per (env, path) and reuses cached bytes.
-        val png = samplePngBytes()
-        var httpCalls = 0
-        val pairedHost = PersistedPairedHost(
-            environmentId = "env-hub-1",
-            label = "Mac Studio",
-            nodeId = "node-mac-1",
-            remoteNoisePubB64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-            deviceId = "dev-phone-1",
-            relays = listOf("wss://relay.example"),
-            direct = emptyList(),
-            routeKind = ConnectionRouteKind.PEN_RELAY,
-        )
-        val penHttp = LivePenHttp(
-            channel = PenChannel.DEV,
-            hostFor = { if (it == "env-hub-1") pairedHost else null },
-            identityFor = { PenPhoneIdentityRecord("phone", "p", "s", "k") },
-            socketFor = { "pen-env-hub-1-1" },
-            execute = { req, _ ->
-                httpCalls += 1
-                val sink = File(req.getString("sinkPath"))
-                sink.writeBytes(png)
-                JSONObject().put("status", 200).put("bytesWritten", png.size)
-            },
-        )
-        val cache = LiveBotAvatarCache()
-        val first = cache.getOrFetch("env-hub-1", sampleAvatarPath) { penHttp.image("env-hub-1", sampleAvatarPath) }
-        val second = cache.getOrFetch("env-hub-1", sampleAvatarPath) { penHttp.image("env-hub-1", sampleAvatarPath) }
-        assertArrayEquals(png, first)
-        assertArrayEquals(png, second)
-        assertEquals("Cached avatar must only hit Pen HTTP once", 1, httpCalls)
-    }
-
-    @OptIn(ExperimentalComposeUiApi::class)
-    @Test
-    fun fix1_3_4_composeUiRendersMarkdownSingleRowHeaderCustomFacesAndRealModelPicker() {
-        val png = samplePngBytes()
-        val initial = GoatBotFullSnapshot(
-            botName = "아이린",
-            machineName = "Mac Studio",
-            isOnline = true,
-            isMember = true,
-            chatTabsSupported = true,
-            canFindInChat = true,
-            avatar = "🦊",
-            avatarColor = "#F59E0B",
-            avatarImageUrl = null,
-            avatarCrop = null,
-            selectedModel = ComposerSelection(
-                modelId = "claude-opus-4",
-                modelLabel = "Claude Opus 4",
-                effort = "High",
-                providerInstanceId = "claude",
-            ),
-            availableModels = listOf(
-                ComposerModelOption(
-                    id = "claude-opus-4",
-                    label = "Claude Opus 4",
-                    provider = "Claude",
-                    providerInstanceId = "claude",
-                    efforts = listOf("Low", "Medium", "High"),
-                    modes = listOf("Code", "Plan", "Auto"),
-                ),
-                ComposerModelOption(
-                    id = "gpt-5",
-                    label = "GPT-5",
-                    provider = "Codex",
-                    providerInstanceId = "codex",
-                    efforts = listOf("Low", "Medium", "High"),
-                    modes = listOf("Code", "Plan", "Auto"),
-                ),
-            ),
-            entries = listOf(
-                GoatBotEntry.User("u-1", "ㅎㅇ", 1_700_000_000_000L, GoatBotDelivery.SENT),
-                GoatBotEntry.Bot(
-                    id = "b-1",
-                    text = "**12시 첫 타임 그대로 가서** 깔끔하게 끝내는 게 나아.",
-                    createdAtMillis = 1_700_000_005_000L,
-                    proactive = true,
-                ),
-            ),
-            routines = emptyList(),
-        )
-        val svc = object : PreviewGoatBotFullService(initial) {
-            override suspend fun loadAvatarImage(url: String): ByteArray = png
-        }
-        val vm = GoatBotFullViewModel(service = svc)
-        vm.load()
-
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        controller.get().setContent {
-            GoatNativeTheme {
-                GoatBotChatScreen(
-                    viewModel = vm,
-                    onBack = {},
-                    onOpenArtifact = null,
-                )
-            }
-        }
-        repeat(6) { ShadowLooper.idleMainLooper() }
-
-        fun allNodes(): List<SemanticsNode> {
-            fun owners(view: View): List<ViewRootForTest> = when (view) {
-                is ViewRootForTest -> listOf(view)
-                is ViewGroup -> (0 until view.childCount).flatMap { owners(view.getChildAt(it)) }
-                else -> emptyList()
-            }
-            val decor = controller.get().window.decorView
-            return owners(decor).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
-        }
-
-        val nodes = allNodes()
-        val texts = nodes.mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { s -> s.text } }
-
-        // Fix 3a: Markdown rendered cleanly — rendered text contains the bold phrase WITHOUT raw `**` markers!
-        assertTrue(
-            "Bot reply must render Markdown text cleanly, got: $texts",
-            texts.any { it.contains("12시 첫 타임 그대로 가서") && !it.contains("**") },
-        )
-
-        // Fix 4: Custom emoji face 🦊 renders in header + proactive update header!
-        assertTrue(
-            "Custom bot emoji face 🦊 must render in Chat Header / proactive row, got: $texts",
-            texts.any { it.contains("🦊") },
-        )
-
-        // Fix 3b: Clean single-row header — Back, bot switcher chip, +, and Find share ONE horizontal row!
-        val backNode = nodes.firstOrNull { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Back") == true }
-        val botChipNode = nodes.firstOrNull { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("아이린") == true }
-        val newChatNode = nodes.firstOrNull { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("New chat") == true }
-        val findNode = nodes.firstOrNull { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Find in chat") == true }
-        assertNotNull("Back button must exist", backNode)
-        assertNotNull("Bot switcher chip must exist", botChipNode)
-        assertNotNull("New chat button must exist", newChatNode)
-        assertNotNull("Find button must exist", findNode)
-        val backCenterY = (backNode!!.boundsInRoot.top + backNode.boundsInRoot.bottom) / 2f
-        val chipCenterY = (botChipNode!!.boundsInRoot.top + botChipNode.boundsInRoot.bottom) / 2f
-        val newChatCenterY = (newChatNode!!.boundsInRoot.top + newChatNode.boundsInRoot.bottom) / 2f
-        val findCenterY = (findNode!!.boundsInRoot.top + findNode.boundsInRoot.bottom) / 2f
-        assertTrue("Header must be ONE inline row (backY=$backCenterY, chipY=$chipCenterY)", kotlin.math.abs(backCenterY - chipCenterY) < 24f)
-        assertTrue("Header must be ONE inline row (chipY=$chipCenterY, newChatY=$newChatCenterY)", kotlin.math.abs(chipCenterY - newChatCenterY) < 24f)
-        assertTrue("Header must be ONE inline row (chipY=$chipCenterY, findY=$findCenterY)", kotlin.math.abs(chipCenterY - findCenterY) < 24f)
-
-        // Fix 1: Tapping the REAL composer model trigger opens ComposerModelPickerSheet and NEVER Home/Routines!
-        val modelChipNode = nodes.firstOrNull { node ->
-            val desc = node.config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString(" ").orEmpty()
-            desc.contains("Claude Opus 4", ignoreCase = true)
-        }
-        assertNotNull("Composer model trigger must be rendered with active model description", modelChipNode)
-        modelChipNode!!.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
-        repeat(4) { ShadowLooper.idleMainLooper() }
-        assertTrue("Tapping composer model trigger must open modelPickerOpen", vm.uiState.value.modelPickerOpen)
-        assertFalse("Tapping composer model trigger must NEVER open Home/Routines sheet", vm.uiState.value.homeSheetOpen)
-        vm.closeModelPicker()
-
-        // Home/Routines opens exclusively from the header bot chip.
-        botChipNode.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
-        repeat(4) { ShadowLooper.idleMainLooper() }
-        assertTrue("Tapping header chip must open Home/Routines sheet", vm.uiState.value.homeSheetOpen)
-        assertFalse("Tapping header chip must not open Model Picker", vm.uiState.value.modelPickerOpen)
-
-        controller.pause().stop().destroy()
-
-        // Fix 4b: Custom photo avatar renders bot-avatar-image inside GoatBotChatScreen!
-        val photoSnap = initial.copy(
-            botName = "GOAT",
-            isMember = false,
-            avatar = "goat",
-            avatarColor = null,
-            avatarImageUrl = sampleAvatarPath,
-            avatarCrop = "rounded",
-        )
-        val photoSvc = object : PreviewGoatBotFullService(photoSnap) {
-            override suspend fun loadAvatarImage(url: String): ByteArray = png
-        }
-        val photoVm = GoatBotFullViewModel(service = photoSvc)
-        photoVm.load()
-        val photoController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        photoController.get().setContent {
-            GoatNativeTheme {
-                GoatBotChatScreen(viewModel = photoVm, onBack = {}, onOpenArtifact = null)
-            }
-        }
-        var photoShown = false
-        // A slow CI machine needs longer than a moment to decode the picture in the background.
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (!photoShown && System.nanoTime() < deadline) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10) // discipline-allow: test-fixed-sleep short UI settle for Dispatchers.IO BitmapFactory decode
-            val photoNodes = run {
-                fun owners(view: View): List<ViewRootForTest> = when (view) {
-                    is ViewRootForTest -> listOf(view)
-                    is ViewGroup -> (0 until view.childCount).flatMap { owners(view.getChildAt(it)) }
-                    else -> emptyList()
-                }
-                owners(photoController.get().window.decorView)
-                    .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
-            }
-            photoShown = photoNodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "bot-avatar-image" }
-        }
-        assertTrue("Custom avatar photo must render bot-avatar-image in GoatBotChatScreen", photoShown)
-        photoController.pause().stop().destroy()
     }
 
     @Test

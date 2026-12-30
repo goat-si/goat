@@ -1,6 +1,5 @@
-// The HTML parser markdown with raw HTML goes through (rehype-raw with parse5), loaded on demand (#7115): most messages
-// have no HTML, and markdownPipeline.ts asks for it only when a tree needs it. Until it is there such a tree renders
-// without its raw tags, never with unparsed ones, and is marked provisional; a reader subscribes here and renders again.
+// Most messages need no HTML parser.
+// While it loads, omit raw tags and mark the result provisional so subscribers render again.
 import type { Processor } from "unified";
 
 type HtmlParser = (typeof import("rehype-raw"))["default"];

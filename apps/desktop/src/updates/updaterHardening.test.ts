@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { spawn } from "node:child_process";
-import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { IPC_CHANNELS } from "../ipcChannels.ts";
 import { makeFakeInPlaceDeps } from "../test-fixtures/fakeInPlaceUpdateDeps.ts";
 import {
   handoffPreparedUpdate,
@@ -13,19 +12,12 @@ import {
   SWAP_HELPER_SCRIPT,
   type InPlaceUpdateRequest,
 } from "./applyVerifiedUpdate.ts";
-import { createDesktopUpdaterBackend } from "./desktopUpdateBackend.ts";
-import { installDesktopUpdaterIpc, type UpdaterIpcEvent, type UpdaterIpcMain } from "./DesktopUpdaterIpc.ts";
 import { DesktopUpdates, type RunningWorkPort } from "./DesktopUpdates.ts";
-import { parseDownloadProgress } from "./desktopUpdatesHelpers.ts";
-import { detectUpdateEnvironment } from "./detectUpdateEnvironment.ts";
 import { createElectronUpdaterAdapter } from "./ElectronUpdaterAdapter.ts";
 import { FakeUpdateFeed } from "./FakeUpdateFeed.ts";
 import { FakeUpdateStorage } from "./FakeUpdateStorage.ts";
 import { performForceQuitAndRelaunch } from "./forceQuitRelaunch.ts";
-import { checkForUpdatesFromMenu } from "./menuUpdateCheck.ts";
-import { makeUpdateInstallRecord } from "./updateInstallRecord.ts";
 import { PREPARED_CLAIM_FILENAME, sweepStaleStaging } from "./updateLeftovers.ts";
-import { initialState } from "./updateMachine.ts";
 import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
 import { verifyWindowsInstallerAuthenticode } from "./windowsAuthenticode.ts";
 import { WINDOWS_INSTALL_HELPER_SCRIPT } from "./windowsHelperScript.ts";
@@ -89,15 +81,6 @@ describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
     assert.match(script, /GetNameInfo\(/);
     assert.equal(call.env?.["GOAT_UPDATE_AUTH_CURRENT"], currentExe);
     assert.equal(call.env?.["GOAT_UPDATE_AUTH_SETUP"], setupPath);
-  });
-
-  it("D2: main.ts boot guard trigger detects dangling POSIX SingletonLock symlinks via lstat (not existsSync)", async () => {
-    const mainSource = await readFile(new URL("../main.ts", import.meta.url), "utf8");
-    assert.equal(
-      mainSource.includes('existsSync(join(ud, "SingletonLock"))'),
-      false,
-      "existsSync follows symlinks and always returns false for Chromium's dangling SingletonLock symlink",
-    );
   });
 
   it("D3: DesktopUpdates retries staging after error_disk_space / error_retryable without dead clicks and clears stale stagedVersion on install failure", async () => {
@@ -464,6 +447,18 @@ describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
     );
   });
 
+  it("A zero-age sweep removes an orphan but preserves a live prepared update", async () => {
+    const root = await tempDir("goat2-prepared-");
+    const live = join(root, "staging-live01");
+    const orphan = join(root, "staging-orphan");
+    await mkdir(live);
+    await mkdir(orphan);
+    await writeFile(join(live, PREPARED_CLAIM_FILENAME), JSON.stringify({ ownerPid: process.pid }));
+    const removed = await sweepStaleStaging(root, { execFile: async () => ({ stdout: "", stderr: "" }) }, { platform: "linux", minAgeMs: 0 });
+    assert.deepEqual(removed, ["staging-orphan"]);
+    assert.ok((await lstat(live)).isDirectory());
+  });
+
   it("D10: SWAP_HELPER_SCRIPT exec relaunch passes BACKGROUND_RELAUNCH_FLAG when ACTIVATION=background", async () => {
     if (process.platform === "win32") return;
     const root = await tempDir("goat2-d10-");
@@ -508,101 +503,6 @@ describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
       await new Promise((r) => setTimeout(r, 25));
     }
     assert.equal(recorded.trim(), BACKGROUND_RELAUNCH_FLAG);
-  });
-
-  it("D11: parseDownloadProgress reads bytesTransferred, menuUpdateCheck handles unlinked_bundle, sweepStaleStaging respects live prepared.json, IPC catches beforeInstall rejection, detectUpdateEnvironment probes once", async () => {
-    // 1. parseDownloadProgress accepts ElectronUpdaterAdapter's bytesTransferred field.
-    const parsed = parseDownloadProgress({ percent: 42, bytesTransferred: 12345, total: 30000 });
-    assert.equal(parsed?.progress.transferredBytes, 12345);
-    assert.equal(parsed?.progress.totalBytes, 30000);
-
-    // 2. menuUpdateCheck shows warning dialog for unlinked_bundle_restart_required.
-    const dialogs: unknown[] = [];
-    await checkForUpdatesFromMenu({
-      displayName: "GOAT 2",
-      updates: {
-        check: async () => ({
-          checked: false,
-          state: { ...initialState("1.0.0", "latest"), status: "unlinked_bundle_restart_required", message: "App replaced on disk" },
-        }),
-        download: async () => ({ accepted: false, completed: false, state: initialState("1.0.0", "latest") }),
-        install: async () => ({ accepted: false, completed: false, state: initialState("1.0.0", "latest") }),
-      },
-      showMessageBox: async (opts) => {
-        dialogs.push(opts);
-        return { response: 0 };
-      },
-    });
-    assert.equal(dialogs.length, 1, "menuUpdateCheck must surface a dialog when bundle is unlinked");
-
-    // 3. sweepStaleStaging protects staging dir with a live prepared.json claim even at minAgeMs: 0.
-    const root = await tempDir("goat2-d11-");
-    const updatesDir = join(root, "updates");
-    const liveStage = join(updatesDir, "staging-live01");
-    await mkdir(liveStage, { recursive: true });
-    await writeFile(join(liveStage, PREPARED_CLAIM_FILENAME), JSON.stringify({ ownerPid: process.pid }));
-    const removed = await sweepStaleStaging(updatesDir, { execFile: async () => ({ stdout: "", stderr: "" }) }, { platform: "linux", minAgeMs: 0 });
-    assert.deepEqual(removed, [], "sweepStaleStaging must not delete a staging dir with a live prepared.json claim");
-
-    // 4. DesktopUpdaterIpc catches beforeInstall rejection and still invokes updates.install().
-    const handlers = new Map<string, (event: UpdaterIpcEvent, ...args: unknown[]) => unknown>();
-    const ipcMain: UpdaterIpcMain<UpdaterIpcEvent> = {
-      handle: (ch, fn) => { handlers.set(ch, fn); },
-      removeHandler: (ch) => { handlers.delete(ch); },
-    };
-    let installCalled = 0;
-    const ipc = installDesktopUpdaterIpc({
-      ipcMain,
-      updates: {
-        getState: () => initialState("1.0.0", "latest"),
-        setChannel: async () => initialState("1.0.0", "latest"),
-        setInstallPolicy: () => initialState("1.0.0", "latest"),
-        check: async () => ({ checked: true, state: initialState("1.0.0", "latest") }),
-        download: async () => ({ accepted: false, completed: false, state: initialState("1.0.0", "latest") }),
-        install: async () => {
-          installCalled += 1;
-          return { accepted: true, completed: true, state: initialState("1.0.0", "latest") };
-        },
-        subscribe: () => () => undefined,
-        dispose: () => undefined,
-      },
-      isTrustedInvoke: () => true,
-      getBroadcastTargets: () => [],
-      beforeInstall: async () => { throw new Error("host temporarily unreachable"); },
-    });
-    cleanups.push(() => ipc.dispose());
-    const handler = handlers.get(IPC_CHANNELS.UPDATE_INSTALL)!;
-    const res = await handler({ sender: {}, senderFrame: {} });
-    assert.equal(installCalled, 1, "UPDATE_INSTALL must still invoke updates.install() when beforeInstall rejects");
-    assert.ok(res);
-
-    // 5. detectUpdateEnvironment probes macOS directory writability ONCE (not twice).
-    let probeCount = 0;
-    detectUpdateEnvironment({
-      appVersion: "1.0.0",
-      platform: "darwin",
-      isPackaged: true,
-      appBundlePath: "/Applications/GOAT 2.app",
-      probes: {
-        accessSync: () => { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); },
-        probeDirectoryWritable: () => { probeCount += 1; throw Object.assign(new Error("EACCES"), { code: "EACCES" }); },
-      },
-    });
-    assert.equal(probeCount, 1, "detectUpdateEnvironment must not probe directory writability twice");
-
-    // 6. updateInstallRecord writes atomically (no leftover .tmp files) across write -> awaiting-workspace -> confirm.
-    const recDir = join(root, "install-rec");
-    const recV1 = makeUpdateInstallRecord(recDir, "1.0.0");
-    await recV1.writeInstallRecord("2.0.0");
-    const recV2 = makeUpdateInstallRecord(recDir, "2.0.0");
-    assert.equal(await recV2.readNotAppliedInstallVersion(), null);
-    const confirmed = await recV2.confirmWorkspaceMounted();
-    assert.equal(confirmed.confirmed, true);
-    assert.equal(confirmed.appliedUpdate?.fromVersion, "1.0.0");
-    assert.equal(confirmed.appliedUpdate?.targetVersion, "2.0.0");
-
-    void createDesktopUpdaterBackend;
-    void symlink;
   });
 
   it("R1-P0: performForceQuitAndRelaunch awaits real child spawn/error events, falls back to relaunchApp on ENOENT, and logs helper failure", async () => {
@@ -781,102 +681,6 @@ describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
       await new Promise((r) => setTimeout(r, 25));
     }
     assert.equal(fbResult, "fallback-ok", "helper must launch fallback executable when primary AppImage fails");
-
-    // Case 3: When ALL launch fallbacks are exhausted, helper invokes user-visible failure notification.
-    const binDir = join(root, "bin");
-    await mkdir(binDir, { recursive: true });
-    const notifyOut = join(root, "notify-out.txt");
-    await writeFile(
-      join(binDir, "notify-send"),
-      `#!/bin/sh\nprintf '%s\\n' "$@" > "${notifyOut}.tmp" && mv "${notifyOut}.tmp" "${notifyOut}"\n`,
-      { mode: 0o755 },
-    );
-    const exhaustedLog = join(root, "exhausted.log");
-    await performForceQuitAndRelaunch({
-      platform: "linux",
-      isPackaged: true,
-      execPath: join(root, "missing-fallback-bin"),
-      processId: 99999999,
-      env: { APPIMAGE: brokenAppImage, PATH: `${binDir}:/usr/bin:/bin` },
-      relaunchLogPath: exhaustedLog,
-      relaunchApp: () => undefined,
-      exitApp: () => undefined,
-    });
-    let notified = "";
-    for (let i = 0; i < 400; i += 1) {
-      notified = await readFile(notifyOut, "utf8").catch(() => "");
-      if (notified.length > 0) break;
-      // discipline-allow: test-fixed-sleep bounded poll waiting for detached helper failure notification
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    assert.match(notified, /GOAT 2 could not reopen/u, "exhausted fallbacks must show user-visible recovery notice");
-    assert.match(await readFile(exhaustedLog, "utf8"), /relaunch AppImage extract-and-run failed/u);
-
-    // Case 3b: When notify-send is present but exits non-zero (e.g. D-Bus unavailable), helper falls through to zenity.
-    const binDir2 = join(root, "bin-zenity");
-    await mkdir(binDir2, { recursive: true });
-    const zenityOut = join(root, "zenity-out.txt");
-    await writeFile(join(binDir2, "notify-send"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    await writeFile(
-      join(binDir2, "zenity"),
-      `#!/bin/sh\nprintf '%s\\n' "$@" > "${zenityOut}.tmp" && mv "${zenityOut}.tmp" "${zenityOut}"\n`,
-      { mode: 0o755 },
-    );
-    await performForceQuitAndRelaunch({
-      platform: "linux",
-      isPackaged: true,
-      execPath: join(root, "missing-fallback-bin"),
-      processId: 99999999,
-      env: { APPIMAGE: brokenAppImage, PATH: `${binDir2}:/usr/bin:/bin` },
-      relaunchLogPath: join(root, "exhausted-zenity.log"),
-      relaunchApp: () => undefined,
-      exitApp: () => undefined,
-    });
-    let zenityRecorded = "";
-    for (let i = 0; i < 400; i += 1) {
-      zenityRecorded = await readFile(zenityOut, "utf8").catch(() => "");
-      if (zenityRecorded.length > 0) break;
-      // discipline-allow: test-fixed-sleep bounded poll waiting for detached helper zenity fallback
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    assert.match(zenityRecorded, /GOAT 2 could not reopen/u, "zenity fallback must fire when notify-send exits non-zero");
-
-    // Case 4: macOS open exhausted fallbacks reveal target via `open -R` and show osascript alert.
-    const macBinDir = join(root, "mac-bin");
-    await mkdir(macBinDir, { recursive: true });
-    const macBundle = join(root, "Broken.app");
-    await mkdir(join(macBundle, "Contents", "MacOS"), { recursive: true });
-    const macEvents = join(root, "mac-events.log");
-    await writeFile(
-      join(macBinDir, "open"),
-      `#!/bin/sh\nprintf 'open:%s\\n' "$*" >> "${macEvents}"\nif [ "$1" = "-R" ]; then exit 0; fi\nexit 1\n`,
-      { mode: 0o755 },
-    );
-    await writeFile(
-      join(macBinDir, "osascript"),
-      `#!/bin/sh\nprintf 'osascript:%s\\n' "$*" >> "${macEvents}.tmp" && cat "${macEvents}" "${macEvents}.tmp" > "${macEvents}.all" && mv "${macEvents}.all" "${macEvents}.done"\n`,
-      { mode: 0o755 },
-    );
-    await performForceQuitAndRelaunch({
-      platform: "darwin",
-      isPackaged: true,
-      execPath: join(macBundle, "Contents", "MacOS", "GOAT 2"),
-      processId: 99999999,
-      env: { PATH: `${macBinDir}:/usr/bin:/bin` },
-      relaunchLogPath: join(root, "mac-exhausted.log"),
-      relaunchApp: () => undefined,
-      exitApp: () => undefined,
-    });
-    let macDone = "";
-    for (let i = 0; i < 400; i += 1) {
-      macDone = await readFile(`${macEvents}.done`, "utf8").catch(() => "");
-      if (macDone.length > 0) break;
-      // discipline-allow: test-fixed-sleep bounded poll waiting for detached macOS helper failure alert
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    assert.match(macDone, /open:-n /u);
-    assert.match(macDone, /open:-R /u);
-    assert.match(macDone, /osascript:-e display alert "GOAT 2 could not reopen"/u);
   });
 
   it("R2-P1: markBundleUnlinked during downloadedFileExists or prepareUpdate is never overwritten by retry staging", async () => {

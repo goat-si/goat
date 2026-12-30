@@ -1,14 +1,9 @@
-// What macOS says about this app's notifications. UNUserNotificationCenter answers for the process that asks, so the question
-// runs in the main process, through a small add-on built with the app (native/notification-status, scripts/build-dev-app.sh).
-// It reads and never asks: a person who was never asked stays "never asked".
+// UNUserNotificationCenter reports the calling process's settings. Read them in main without prompting.
 import { join } from "node:path";
 
 export interface MacNotificationReading {
-  /** UNAuthorizationStatus. */
   readonly authorization: number;
-  /** UNNotificationSetting of alerts. */
   readonly alert: number;
-  /** UNAlertStyle. */
   readonly alertStyle: number;
   /** Whether a Focus is on; null when macOS has not let GOAT read it (GOAT does not ask for that). */
   readonly focused: boolean | null;
@@ -39,7 +34,6 @@ function parseReading(raw: unknown): MacNotificationReading | null {
   return { authorization, alert, alertStyle, focused: typeof focused === "boolean" ? focused : null };
 }
 
-/** Reads through the packaged add-on. null whenever macOS gave no answer: a dev run, a missing or refused add-on, no reply. */
 export function createMacNotificationReader(d: MacNotificationReaderDeps): ReadMacNotifications {
   let addon: unknown;
   return async () => {

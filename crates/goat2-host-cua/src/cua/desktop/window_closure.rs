@@ -1,8 +1,6 @@
-//! Port of the pure half of v1 apps/server/src/screenCode/DesktopWindowClosure.ts @ 916b5ccc1b2:
-//! whether a pid-scoped list_windows reply proves a window closed. Closed means the window was no
-//! longer one of that pid's WindowServer windows at snapshot time (also when the process exited);
-//! it says nothing about why, and a reused pid or a later reopen is the caller's to rule out.
-//! waitForOutcome, the timed wait built on these, comes with the wait slice.
+//! Closure proof from v1 apps/server/src/screenCode/DesktopWindowClosure.ts @ 916b5ccc1b2.
+//! Absence from a PID-scoped WindowServer snapshot includes process exit. The caller must rule
+//! out PID reuse or later reopening.
 
 use serde_json::{Map, Value};
 

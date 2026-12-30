@@ -7,12 +7,8 @@ import { withWorkflowFacts } from "./workflowItems.ts";
 // v1 wire JSON (ISO date strings) -> v1 types, the same codec v1 uses for JSON payloads.
 const decode = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2ProjectedTurnItem));
 
-/**
- * Decoded items of one timeline by item key, reused while the item's encoded form is unchanged. Projecting the lines
- * runs once per new log line and used to decode every item again with v1's schema: with 2,000 items loaded that was
- * most of an appended turn's cost (docs/lanes/goat2_ts_web_perf.md). A reused item also keeps its identity, so v1's
- * incremental timeline entries rebuild only the rows that changed.
- */
+// Reuse unchanged wire items by key to avoid decoding the entire log on every append.
+// Stable identities let the incremental timeline rebuild only changed rows.
 export type DecodeCache = Map<
   string,
   { readonly encoded: EncodedTurnItem; readonly sourceThreadId: string; readonly value: OrchestrationV2ProjectedTurnItem }

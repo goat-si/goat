@@ -181,7 +181,6 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
         <span>{updateStatus.actionLabel}</span>
       </Button>{updateStatus.onLater ? <Button size="sm" variant="ghost" onClick={updateStatus.onLater}>{t("desktop.updates.laterAction")}</Button> : null}</div>
     ) : undefined;
-  // Inside the Updates row, under its description: what changes (current -> available) and how far the download is.
   const updatesProgress =
     updateStatus?.versionDelta || updateStatus?.downloadPercent !== undefined ? (
       <div className="flex flex-col gap-1.5">

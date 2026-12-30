@@ -1,19 +1,3 @@
-// Screencast: the frame-capture sessions and still screenshots of the desktop browser. GOAT v1
-// apps/desktop/src/preview/Manager.ts @ 916b5ccc1b2, adapted to plain TypeScript (no Effect; lane P3-B plan 2a):
-// - capture retry constants :200-203 and capturePageWithRetry :361-394,
-// - FrameCaptureConsumer / FrameCaptureSession :236-244 without picture-in-picture (decision 2026-11-29: no mini
-//   popup), with the recording input options (slice 2b),
-// - background throttling :419-466, keepFrameCaptureWebContentsUnthrottled :467-505 (with the recording flag send,
-//   2b), stopFrameCapture :506-565 (recording flag off :515-524), stopAllRecordings :567-574 (the pending recording
-//   is Recording.ts's), the dom-ready recording flag restore :1021-1035 (restoreRecordingCursor),
-// - the frame-capture part of setMainWindow :1458-1489 (windowOpened / windowClosed),
-// - resolveArtifactPath :711-734, captureScreenshot :2372-2445, startFrameCapture :2590-2679 without the
-//   picture-in-picture frame loop and its initial frame, revealArtifact :3177-3184, copyArtifactToClipboard
-//   :3186-3206.
-// GOAT 2 additions (plan 2a, Revision A2 build P2s): a screenshot is masked by CaptureRedaction.ts before any pixel
-// is taken and refused without a control session; the masks are verified again after the paint confirmation,
-// right before capturePage; captures of one tab run one at a time. v1's SynchronizedRef over the session map is
-// one AsyncLock here.
 import * as path from "node:path";
 import { screenshotClip, startsBeforeOrigin, surfaceCssSize, surfaceMissesViewport, type CaptureClip } from "./screenshotClip.ts";
 import type { EmulatedViewport } from "../screen/ScreenTabEmulate.ts";
@@ -55,18 +39,10 @@ import { cropToRegion, type CapturedImage, type CaptureSource } from "./screenca
 const CAPTURE_PAGE_RETRY_ATTEMPTS = 3;
 const CAPTURE_PAGE_RETRY_DELAY_MS = 120;
 const CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS = 2_000;
-/** Settle wait before the one retry: a third-party subframe navigated mid-capture (BR-N1), or no frame came in time. */
 const SUBFRAME_SETTLE_RETRY_DELAY_MS = 250;
-/** Cap automation screenshots at 1280px CSS width (GOAT 1 parity: ServerBrowserPage.ts) to keep DPR 2x under budget. */
 const MAX_AUTOMATION_SCREENSHOT_WIDTH = 1280;
-/** Keep automation PNGs within the host's default SCREEN_IMAGE_BYTES (2 MiB) budget. */
 const MAX_AUTOMATION_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 const MAX_AUTOMATION_DOWNSCALE_STEPS = 4;
-/**
- * Hibernation poster: a JPEG of the last frame, shown while a woken tab reloads (captureIdlePoster). The frame is fitted
- * into the first box whose JPEG fits IDLE_POSTER_MAX_BYTES, widest first, so a Retina panel gets a sharp 1280 px poster
- * and a busy page still gets a 640 px one. The boxes also bound the decoded poster (at most 1280 x 1600 RGBA, 8 MiB).
- */
 export const IDLE_POSTER_BOXES: ReadonlyArray<{ readonly width: number; readonly height: number }> = [
   { width: 1280, height: 1600 },
   { width: 960, height: 1200 },
@@ -74,10 +50,8 @@ export const IDLE_POSTER_BOXES: ReadonlyArray<{ readonly width: number; readonly
 ];
 export const IDLE_POSTER_JPEG_QUALITY = 70;
 export const IDLE_POSTER_MAX_BYTES = 256 * 1024;
-/** The idle close holds its reservation while the poster is taken: past this the poster is dropped (Manager). */
 export const IDLE_POSTER_DEADLINE_MS = 8_000;
 
-/** "recording" or a symbol per still image. */
 export type FrameCaptureConsumer = "recording" | symbol;
 
 interface FrameCaptureSession {
@@ -98,7 +72,6 @@ export interface RedactedCaptureOptions {
   readonly filledSecrets?: ReadonlyArray<string>;
 }
 
-/** Reads width/height from a valid PNG's IHDR chunk (bytes 16..24, big-endian uint32), or null. */
 function readPngDimensions(png: Uint8Array): { readonly width: number; readonly height: number } | null {
   if (png.byteLength < 24) return null;
   if (
@@ -117,7 +90,6 @@ function readPngDimensions(png: Uint8Array): { readonly width: number; readonly 
   return { width: view.getUint32(16, false), height: view.getUint32(20, false) };
 }
 
-/** Reads width/height from a JPEG SOF marker, or null. */
 export function readJpegDimensions(jpeg: Uint8Array): { readonly width: number; readonly height: number } | null {
   if (jpeg.byteLength < 4 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return null;
   const view = new DataView(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength);
@@ -154,13 +126,11 @@ export const createScreencast = (deps: {
   readonly store: TabStore;
   readonly control: Pick<ControlSessions, "get"> & Partial<Pick<ControlSessions, "wake">>;
   readonly artifacts: PreviewArtifactPort | undefined;
-  /** The window whose page hosts the guests. */
   readonly mainWindow: () => Electron.BrowserWindow | undefined;
   readonly backgroundThrottling?: BackgroundThrottlingController;
   readonly requireWebContents: (tabId: string) => Electron.WebContents;
   readonly isClosing: (tabId: string) => boolean;
   readonly resolvePopup?: (tabId: string) => { readonly webContents: Electron.WebContents; readonly hidden: boolean } | undefined;
-  /** A tab that must keep running while hidden: ending a capture leaves its guest unthrottled. */
   readonly mustStayAwake?: (tabId: string) => boolean;
   readonly captureExemption?: (tabId: string) => CaptureExemption;
 }) => {
@@ -229,7 +199,6 @@ export const createScreencast = (deps: {
   };
   const setFrameCaptureWebContentsBackgroundThrottling = (wc: Electron.WebContents, enabled: boolean): void => {
     if (wc.isDestroyed() || typeof wc.setBackgroundThrottling !== "function") return;
-    // The guest's frame-capture reason: ending a capture throttles it again only if nothing else holds it.
     attempt({ operation: "frameCapture.setBackgroundThrottling", webContentsId: wc.id }, () =>
       holdBackgroundThrottlingOff(wc, "frame-capture", !enabled),
     );
@@ -290,9 +259,7 @@ export const createScreencast = (deps: {
               const contents = port.fromId(id);
               if (contents && !contents.isDestroyed()) contents.send(RECORDING_CURSOR_CHANNEL, false);
             });
-          } catch {
-            // v1: Effect.ignore.
-          }
+          } catch {}
         }
       }
       const consumers = new Set(current.consumers);
@@ -317,11 +284,7 @@ export const createScreencast = (deps: {
     await Promise.all([...sessions.keys()].map((tabId) => stopFrameCapture(tabId, "recording")));
   };
 
-  /**
-   * quiet: the capture is not published as `capturing` (an idle-close poster must not make the renderer protect the
-   * tab it is putting to sleep), and allowClosing admits a tab inside its idle-close reservation, which every other
-   * capture refuses. Only captureIdlePoster passes them, after Manager matched the active reservation.
-   */
+  /** `quiet` skips publishing `capturing`; `allowClosing` admits tabs inside an idle-close reservation. */
   const startFrameCapture = (
     tabId: string,
     consumer: FrameCaptureConsumer,
@@ -378,31 +341,25 @@ export const createScreencast = (deps: {
       }
     });
 
-  /** v1 startRecording :3061-3066: the session remembers the recording's input options. */
   const setRecordingInputOptions = (tabId: string, options: RecordingInputOptions): Promise<void> =>
     sessionsLock.run(() => {
       const current = sessions.get(tabId);
       if (current) withSessions((copy) => copy.set(tabId, { ...current, recordingInputOptions: options }));
     });
 
-  /** v1 restoreRecordingCursor (dom-ready): a new document's preload learns whether the tab is recording. */
   const restoreRecordingCursor = (tabId: string, wc: Electron.WebContents): void => {
     const session = sessions.get(tabId);
     if (wc.isDestroyed()) return;
     const tab = store.get().get(tabId);
     try {
       wc.send(RECORDING_CURSOR_CHANNEL, session?.consumers.has("recording") ?? false, session?.recordingInputOptions, tab?.controller);
-    } catch {
-      // v1 ran this as a forked effect whose failure nobody awaited.
-    }
+    } catch {}
   };
 
-  /** Attaches the replacement window and keeps it unthrottled while frame captures are active. */
   const windowOpened = (window: Electron.BrowserWindow): void => {
     frameCaptureWindowOpen = true;
     const attach = () =>
       sessionsLock.run(() => {
-        // Cleanup or lock acquisition can outlive the replacement window.
         if (window.isDestroyed()) return;
         throttling.attachWindow(window, { observeClose: false });
       });
@@ -410,7 +367,6 @@ export const createScreencast = (deps: {
     mainWindowCleanup = undefined;
     void setup.catch((error: unknown) => port.log(`Preview frame capture window setup failed. error=${String(error)}`));
   };
-  /** Detaches the closed window and stops active recordings so no throttling hold can leak. */
   const windowClosed = (
     stopAll: () => Promise<void> = stopAllRecordings,
     closedWindow?: Electron.BrowserWindow,
@@ -485,7 +441,6 @@ export const createScreencast = (deps: {
   };
   const artifactDirectory = (): string => path.resolve(requireArtifacts("resolveArtifactPath").directory);
 
-  /** Runs the full redacted capture pipeline (caller holds withCaptureLock(tabId)). */
   const captureRedactedUnlocked = async (
     tabId: string,
     options?: {
@@ -493,7 +448,6 @@ export const createScreencast = (deps: {
       readonly viewport?: EmulatedViewport;
       readonly fullPage?: boolean;
       readonly filledSecrets?: ReadonlyArray<string>;
-      /** captureIdlePoster only (startFrameCapture). */
       readonly idlePoster?: boolean;
     },
   ): Promise<{
@@ -503,7 +457,6 @@ export const createScreencast = (deps: {
     readonly cssHeight?: number;
     readonly pageScaleFactor?: number;
     readonly visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number };
-    /** CaptureRedaction.sensitive() of the attempt whose pixels these are. */
     readonly sensitive: boolean;
   }> => {
     const wc = deps.requireWebContents(tabId);
@@ -653,10 +606,7 @@ export const createScreencast = (deps: {
               if (misses ?? redaction.hasRects()) attemptImage = await captureViaCdp();
             } catch (capturePageError) {
               if (!isPreviewOperationError(capturePageError)) throw capturePageError;
-              // Fallback to redacted CDP Page.captureScreenshot while CaptureRedaction masks remain active
-              // (handles background/occluded/other-Space macOS guests whose Viz surface cannot serve capturePage),
-              // strictly bounded to CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS so a non-painting guest can never hang the
-              // capture lock, masks, or capturing flag. Post-capture redaction.verify() still runs immediately below.
+              // Fallback to bounded CDP capture for occluded/off-Space macOS guests while masks remain active.
               try {
                 attemptImage = await captureViaCdp();
               } catch (fallbackError) {
@@ -668,7 +618,7 @@ export const createScreencast = (deps: {
               }
             }
           }
-          // And after: a frame that navigated or a mask that broke while the pixels were taken voids them.
+          // Re-verify after capture: a navigation or broken mask voids the pixels.
           await redaction.verify();
           if (options?.readLayoutMetrics && !clip) {
             const metrics = (await control.debugger.sendCommand("Page.getLayoutMetrics", {}).catch(() => null)) as {
@@ -694,7 +644,6 @@ export const createScreencast = (deps: {
               }
             }
           }
-          // Host-side PNG pixel redaction (B033): paint opaque #808080 over verified sensitive rects without DOM mutation.
           if (redaction.hasRects()) {
             const rawPng = attemptImage.toPNG();
             const redactedPng = redaction.redactPng(rawPng, {
@@ -770,15 +719,9 @@ export const createScreencast = (deps: {
     };
   };
 
-  /**
-   * Hibernation poster (Manager.captureIdleTabPoster, inside an active idle-close reservation): the same redacted
-   * capture, quiet, then null for a sensitive page (CaptureRedaction.sensitive) rather than a masked poster. Bounded
-   * JPEG only: one capture, then one encode per box of IDLE_POSTER_BOXES until a JPEG fits IDLE_POSTER_MAX_BYTES; an
-   * image that cannot be resized or encoded as JPEG, or that stays over the cap in the smallest box, is null.
-   */
+  // Returns null for sensitive pages instead of persisting a masked hibernation poster.
   const captureIdlePoster = (tabId: string, filledSecrets: ReadonlyArray<string> = []): Promise<{ readonly jpeg: Uint8Array; readonly width: number; readonly height: number } | null> =>
     withCaptureLock(tabId, async () => {
-      // Secrets filled by agents are matched too: an echo of one is sensitive, so the poster is skipped, not masked.
       const { image, sensitive } = await captureRedactedUnlocked(tabId, {
         idlePoster: true,
         ...(filledSecrets.length > 0 ? { filledSecrets } : {}),
@@ -791,7 +734,6 @@ export const createScreencast = (deps: {
         const scale = Math.min(1, box.width / size.width, box.height / size.height);
         const width = Math.max(1, Math.round(size.width * scale));
         const height = Math.max(1, Math.round(size.height * scale));
-        // A frame smaller than a box encodes the same as in the box before it: nothing new to try.
         if (`${width}x${height}` === previous) continue;
         previous = `${width}x${height}`;
         const small = width === size.width && height === size.height ? image : image.resize({ width, height, quality: "good" });
@@ -804,7 +746,6 @@ export const createScreencast = (deps: {
       return null;
     });
 
-  /** Redacted in-memory PNG/JPEG capture (automation screenshot path): same CaptureRedaction pipeline, no disk write. */
   const captureRedactedPng = (
     tabId: string,
     options?: RedactedCaptureOptions,
@@ -970,7 +911,6 @@ export const createScreencast = (deps: {
   };
 
   return {
-    /** Caller holds the tab lifecycle lock; capture admission uses this same sessions lock. */
     withIdleSession: <A>(tabId: string, work: () => A): Promise<A | null> =>
       sessionsLock.run(() => sessions.has(tabId) ? null : work()),
     startFrameCapture,
@@ -979,12 +919,10 @@ export const createScreencast = (deps: {
     keepFrameCaptureWebContentsUnthrottled,
     setRecordingInputOptions,
     restoreRecordingCursor,
-    /** v1 frameCaptureWindowOpen. */
     isWindowOpen: (): boolean => frameCaptureWindowOpen,
     withCaptureLock,
     windowOpened,
     windowClosed,
-    /** Test access: whether a tab's frame capture serves a recording. */
     isRecording: (tabId: string): boolean => sessions.get(tabId)?.consumers.has("recording") ?? false,
     recordingInputOptions: (tabId: string): RecordingInputOptions | undefined => sessions.get(tabId)?.recordingInputOptions,
     captureScreenshot,
@@ -993,7 +931,6 @@ export const createScreencast = (deps: {
     resolveArtifactPath,
     revealArtifact,
     copyArtifactToClipboard,
-    /** Test access: the tabs with a frame capture running. */
     activeTabs: (): ReadonlyArray<string> => [...sessions.keys()],
   };
 };

@@ -1,5 +1,4 @@
-//! Finding a named skill on disk and reading its `SKILL.md` without following symlinks
-//! (split out of `skills/mod.rs`, no behavior change).
+//! Find skills on disk and read guides without following final symlinks.
 
 use std::collections::HashSet;
 use std::fs;
@@ -7,11 +6,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::{GOAT_SKILL_NAME_PREFIX, GlobalSkillEntry, SkillSource};
-use sha2::{Digest, Sha256};
+use goat2_host_kit::primitives::sha256_hex;
 
+use super::MAX_HEAD_SCAN;
 use super::safe_fs::read_bounded_regular_file;
-use super::scan::{NameMatch, RootKey, find_skill};
-use super::{DiscoveredSkillRoot, MAX_HEAD_SCAN};
 
 pub(super) struct FoundDiskSkill {
     pub(super) dir: PathBuf,
@@ -22,8 +20,7 @@ pub(super) struct FoundDiskSkill {
     pub(super) source: SkillSource,
 }
 
-/// Whether the person switched off a skill of this name. External names differ by case only on some
-/// file systems, so no spelling of a name escapes the switch.
+/// Match disabled names regardless of filesystem case sensitivity.
 pub(super) fn is_name_disabled(disabled: &HashSet<&str>, name: &str) -> bool {
     disabled.contains(name) || disabled.iter().any(|off| off.eq_ignore_ascii_case(name))
 }
@@ -87,67 +84,6 @@ pub(super) fn merge_duplicate_entry(
     existing.aliases = (!merged.is_empty()).then_some(merged);
 }
 
-fn find_skill_in_root(
-    token: &str,
-    root: &DiscoveredSkillRoot,
-) -> Option<(NameMatch, FoundDiskSkill)> {
-    let (matched, skill) = find_skill(&RootKey::of(root), token, MAX_HEAD_SCAN)?;
-    let slug = if root.source == SkillSource::Goat {
-        format!("{GOAT_SKILL_NAME_PREFIX}{}", skill.folder)
-    } else {
-        skill.declared_name().unwrap_or(&skill.folder).to_owned()
-    };
-    let found = FoundDiskSkill {
-        slug: Some(slug),
-        dir: skill.dir,
-        folder: skill.folder,
-        plugin_name: root.plugin_name.clone(),
-        confinement_boundary: root.confinement_root.clone(),
-        source: root.source,
-    };
-    Some((matched, found))
-}
-
-/// The first skill listed by this name in any root, else the first in a folder of the name: a name
-/// picked from a listing loads the skill it stood for.
-fn find_in_roots<'a>(
-    token: &str,
-    roots: impl IntoIterator<Item = &'a DiscoveredSkillRoot>,
-) -> Option<FoundDiskSkill> {
-    let mut by_folder = None;
-    for root in roots {
-        match find_skill_in_root(token, root) {
-            // GOAT's own skills are listed as goat:<name>. A bare name reaches one in root order.
-            Some((_, found)) if root.source == SkillSource::Goat => {
-                return by_folder.or(Some(found));
-            }
-            Some((NameMatch::Listed, found)) => return Some(found),
-            Some((NameMatch::Folder, found)) => by_folder = by_folder.or(Some(found)),
-            None => {}
-        }
-    }
-    by_folder
-}
-
-pub(super) fn find_plugin_skill_in_roots(
-    plugin: &str,
-    token: &str,
-    roots: &[DiscoveredSkillRoot],
-) -> Option<FoundDiskSkill> {
-    let of_plugin = |root: &&DiscoveredSkillRoot| root.plugin_name.as_deref() == Some(plugin);
-    find_in_roots(token, roots.iter().filter(of_plugin))
-}
-
-pub(super) fn find_skill_in_ordered_roots(
-    token: &str,
-    roots: &[DiscoveredSkillRoot],
-    host_root: &Path,
-) -> Option<FoundDiskSkill> {
-    // GOAT's own folder counts also when it is not among the roots.
-    let goat = DiscoveredSkillRoot::new(host_root.to_path_buf(), SkillSource::Goat);
-    find_in_roots(token, roots.iter().chain([&goat]))
-}
-
 /// The file of a skill: SKILL.md in its folder, or the skill itself when it is a single .md file.
 pub(super) fn skill_file(skill: &Path) -> PathBuf {
     if skill.extension().is_some_and(|e| e == "md") && !skill.is_dir() {
@@ -157,8 +93,7 @@ pub(super) fn skill_file(skill: &Path) -> PathBuf {
     }
 }
 
-/// Checks that `<dir>/SKILL.md` is a non-symlink regular file whose canonical path stays within
-/// `canonicalize(dir)` (and, when `confinement_boundary` is `Some`, within its canonical path).
+/// Require a regular, unlinked guide inside its canonical directory and any boundary.
 pub(super) fn is_safe_skill_file(skill: &Path, confinement_boundary: Option<&Path>) -> bool {
     let skill_md = skill_file(skill);
     let Some(dir) = skill_md.parent() else {
@@ -206,11 +141,7 @@ pub(super) struct SkillFileMeta {
 }
 
 fn sha256_prefix16(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7]
-    )
+    sha256_hex(bytes)[..16].to_owned()
 }
 
 fn read_skill_bytes_nofollow(
@@ -258,9 +189,7 @@ fn read_skill_bytes_nofollow(
     Ok((read.bytes, canon_file))
 }
 
-/// Reads `<dir>/SKILL.md` safely up to `max_bytes` ([super::MAX_FILE] for an inventory):
-/// returns UTF-8 frontmatter head (up to [MAX_HEAD_SCAN]), canonical `realpath`, and deterministic
-/// 16-hex-char SHA-256 `content_hash`.
+/// Return a bounded UTF-8 header, canonical path and 16-digit hexadecimal SHA-256 prefix.
 pub(super) fn read_skill_meta_nofollow(
     dir: &Path,
     confinement_boundary: Option<&Path>,
@@ -277,12 +206,8 @@ pub(super) fn read_skill_meta_nofollow(
     })
 }
 
-/// Reads `<dir>/SKILL.md` safely up to `max_bytes`:
-/// - When `confinement_boundary` is `Some(boundary)`, requires canonicalized `dir` and `SKILL.md`
-///   to remain strictly within canonical `boundary` (preventing symlink escapes out of an
-///   untrusted repo or plugin root).
-/// - Refuses symlinked `SKILL.md` files (`O_NOFOLLOW` on Unix to close TOCTOU; `symlink_metadata`
-///   check on non-Unix) and verifies the resolved path stays inside canonical `dir`.
+/// Confine the directory and guide to any canonical boundary and the guide to its directory.
+/// Reject final symlinks with `O_NOFOLLOW` on Unix or a metadata check elsewhere.
 pub(super) fn read_skill_file_nofollow(
     dir: &Path,
     confinement_boundary: Option<&Path>,
@@ -292,8 +217,7 @@ pub(super) fn read_skill_file_nofollow(
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Neutralizes case-insensitive `</goat_skill` closing tags inside untrusted skill bodies so a
-/// skill file cannot break out of its `<goat_skill>` delimiter and inject unframed content.
+/// Escape closing tags case-insensitively so untrusted content stays inside its skill block.
 pub(super) fn sanitize_skill_body(text: &str) -> String {
     const NEEDLE: &[u8] = b"</goat_skill";
     let bytes = text.as_bytes();
@@ -311,7 +235,6 @@ pub(super) fn sanitize_skill_body(text: &str) -> String {
             i += NEEDLE.len();
             last = i;
         } else {
-            // Advance by one UTF-8 character.
             i += text[i..].chars().next().map_or(1, char::len_utf8);
         }
     }

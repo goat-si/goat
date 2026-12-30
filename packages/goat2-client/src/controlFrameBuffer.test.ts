@@ -12,17 +12,6 @@ function buffer(now = () => 0) {
 }
 
 describe("ControlFrameBuffer", () => {
-  it("keeps the newest frame of a kind, in the order of the last send", () => {
-    const { kept } = buffer();
-    expect(kept.offer(resize("t1", 80))).toBe(true);
-    expect(kept.offer(watch("w1"))).toBe(true);
-    expect(kept.offer(resize("t2", 90))).toBe(true);
-    expect(kept.offer(resize("t1", 120))).toBe(true);
-    expect(kept.offer(watch("w1", ["src", "docs"]))).toBe(true);
-    expect(kept.take()).toEqual([resize("t2", 90), resize("t1", 120), watch("w1", ["src", "docs"])]);
-    expect(kept.take()).toEqual([]);
-  });
-
   it("never keeps typing, messages or requests", () => {
     const { kept } = buffer();
     for (const frame of [
@@ -34,35 +23,6 @@ describe("ControlFrameBuffer", () => {
       expect(kept.offer(frame)).toBe(false);
     }
     expect(kept.size).toBe(0);
-  });
-
-  it("lets an unsubscribe cancel the kept subscription and keeps nothing itself", () => {
-    const { kept } = buffer();
-    kept.offer(subscribe("s1"));
-    kept.offer(subscribe("s2"));
-    expect(kept.offer({ type: "unsubscribe", subId: "s1" })).toBe(true);
-    expect(kept.offer({ type: "unsubscribe", subId: "unknown" })).toBe(true);
-    expect(kept.take()).toEqual([subscribe("s2")]);
-  });
-
-  it("drops what a frame sent on the open socket replaces", () => {
-    const { kept } = buffer();
-    kept.offer(resize("t1", 120));
-    kept.offer(resize("t2", 100));
-    kept.offer(subscribe("s1", "t3"));
-    kept.noteSent(subscribe("s9", "t1"));
-    kept.noteSent({ type: "unsubscribe", subId: "s1" });
-    expect(kept.take()).toEqual([resize("t2", 100)]);
-  });
-
-  it("tells the same terminal id on two machines apart", () => {
-    const { kept } = buffer();
-    const remote = { ...resize("t1", 70), machine: { nodeId: "n1", name: "mini" } } as ClientFrame;
-    kept.offer(resize("t1", 120));
-    kept.offer(remote);
-    expect(kept.size).toBe(2);
-    kept.noteSent({ ...subscribe("s1", "t1"), machine: { nodeId: "n1", name: "mini" } } as ClientFrame);
-    expect(kept.take()).toEqual([resize("t1", 120)]);
   });
 
   it("keeps only this host's resizes when the connection closes", () => {

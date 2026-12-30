@@ -1,6 +1,3 @@
-// Master-Detail Inbox surface: unified Left Sidebar (search, Waiting (N), category filters, 2-line rows)
-// paired with the Main Floating Detail Well where Decisions, Approvals, and Questions are rendered and
-// interactively answered inline via the real host commands, with direct "Open thread" jump.
 import { useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { skipDecisionItem } from "../lib/decisionInboxAtoms";

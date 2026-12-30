@@ -1,9 +1,6 @@
-//! Branch-vs-base diff totals (`GitBranchChanges`) for `GitStatusResult`.
-//!
-//! Ported from GOAT 1 `apps/server/src/vcs/GitVcsDriverCore.ts:2781-2870` (`readBranchChangeTotals`)
-//! @ `9a305e95e5b`. Counts tracked changes via `git diff-index -M --numstat -z <merge_base> --`
-//! (with unborn-HEAD fallback to the empty tree hash) and adds bounded line counts of non-binary
-//! regular untracked files without ever writing to or locking `.git/index`.
+//! Branch totals via `diff-index -M --numstat -z` against the merge base (empty tree for unborn
+//! HEAD), plus bounded line counts for regular nonbinary untracked files. Never lock or write the
+//! index. GOAT 1 `apps/server/src/vcs/GitVcsDriverCore.ts:2781-2870` @ `9a305e95e5b`.
 
 use std::collections::BTreeSet;
 use std::io::Read;

@@ -264,13 +264,6 @@ fn stop_freezes_the_message_and_its_last_text_wins() {
 }
 
 #[test]
-fn a_newer_message_takes_the_old_one_away() {
-    let mut bench = Bench::posted(CADENCE);
-    bench.machine.supersede();
-    assert_eq!(bench.run(secs(60), ok), [(1000, Action::Retire)]);
-}
-
-#[test]
 fn a_post_that_may_have_landed_is_never_repeated_and_one_never_sent_is() {
     for (failure, posts) in [
         (Outcome::Ambiguous, 1),

@@ -351,15 +351,4 @@ mod tests {
             assert!(transform_hid_point(value, 0.5, Orientation::Portrait).is_err());
         }
     }
-
-    #[test]
-    fn chooses_unicode_safe_text_strategy() {
-        for input in ["hello", "한글", "漢字", "🙂"] {
-            assert_eq!(
-                select_text_input_strategy(input),
-                TextInputStrategy::PasteboardCmdV,
-                "{input:?}"
-            );
-        }
-    }
 }

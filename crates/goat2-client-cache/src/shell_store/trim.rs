@@ -6,9 +6,8 @@ use crate::error::CacheError;
 use crate::kv_store;
 use crate::model::ShellCardKey;
 
-/// Keeps `keep` cards: the newest rows of the list first, then the newest threads folded under them, then archived ones.
-/// When any card goes, the entries under `cursor_prefix` go with it: a cursor tells the host which cards the phone has, so
-/// one that stayed would hide the cards that are gone.
+/// Keep newest list rows, then folded children, then archives. Eviction must clear cursors
+/// in the same transaction or the host will assume the missing cards are still cached.
 pub(crate) fn trim_shell_cards(
     conn: &Connection,
     keep: u32,

@@ -2,54 +2,34 @@
 // #4258: what a newly joined machine's Providers screen shows. The host switches off built-ins that are not installed
 // there (probe status "disabled", installed: false, cli: "missing") and keeps the person's own choices; the screen
 // reads missing (blue) and signed-out providers (the amber of "needs you") as setup steps, never as red failures.
-import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { newMachineProviderEntries } from "../host/fakeProviders.ts";
 import { HostProvider, type HostContextValue } from "../host/HostProvider.tsx";
 import { DEFAULT_UI, type UiState } from "../ui-state/uiState.ts";
 import { ProvidersProvider } from "./context.tsx";
-import type { HostProviderPort } from "./hostProviderPort.ts";
+import { listPort, ProviderView } from "./__tests__/providerFixtures.tsx";
 import { ProvidersMode } from "./ProvidersMode.tsx";
-import type { ServerProviderEntry } from "./wire.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const AT = "2026-12-07T11:55:00.000Z";
-let root: Root | null = null;
-let host: HTMLDivElement | null = null;
-
-afterEach(() => {
-  if (root) act(() => root!.unmount());
-  host?.remove();
-  root = null;
-  host = null;
-});
+let view: ProviderView;
+beforeEach(() => { view = new ProviderView(); });
+afterEach(() => view.cleanup());
 
 function mountProviders(ui: Partial<UiState> = {}): HTMLDivElement {
-  const entries = newMachineProviderEntries(AT);
-  const port = {
-    subscribe: (listener: (list: ServerProviderEntry[]) => void) => { listener(entries); return () => {}; },
-    onRefused: () => () => {},
-    watchState: () => () => {},
-    call: async (method: string) => (method === "server.searchAcpRegistry" ? { agents: [] } : {}),
-  } as unknown as HostProviderPort;
+  const port = listPort(newMachineProviderEntries(AT), async (method) =>
+    method === "server.searchAcpRegistry" ? { agents: [] } : {},
+  );
   const hostValue = { client: { setDocumentHidden: () => {} }, now: () => new Date(Date.parse(AT)) } as unknown as HostContextValue;
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  host = container;
-  root = createRoot(container);
   const state: UiState = { ...DEFAULT_UI, mode: "settings", ...ui };
-  act(() => {
-    root!.render(
-      <HostProvider value={hostValue}>
-        <ProvidersProvider port={port}>
-          <ProvidersMode ui={state} setUi={() => {}} top={null} rail={null} nav={null} />
-        </ProvidersProvider>
-      </HostProvider>,
-    );
-  });
-  return container;
+  return view.mount(
+    <HostProvider value={hostValue}>
+      <ProvidersProvider port={port}>
+        <ProvidersMode ui={state} setUi={() => {}} top={null} rail={null} nav={null} />
+      </ProvidersProvider>
+    </HostProvider>,
+  ).container;
 }
 
 const row = (container: HTMLElement, id: string) => container.querySelector<HTMLElement>("[data-provider-row=\"" + id + "\"]");

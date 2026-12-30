@@ -68,38 +68,70 @@ fn neutralize_recall_snippet_blocks_tag_breakout_and_role_spoofing() {
     assert!(safe.contains("Seoul deploy"));
 }
 
+fn ts(s: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+}
+
+async fn recall_now<B: TurnRecallBackend>(
+    backend: &B,
+    req: &TurnRecallRequest,
+    dedup: &mut HashSet<(String, String)>,
+    now: DateTime<Utc>,
+) -> Option<TurnRecallOutput> {
+    recall_for_turn_with_backend(backend, req, dedup, now, NON_DEADLINE_TEST_BUDGET).await
+}
+
+fn sem_hit(
+    path: &str,
+    kind: MemoryFileKind,
+    line: u32,
+    end_line: u32,
+    excerpt: &str,
+    score: i64,
+    cos: f32,
+) -> RecallSearchHit {
+    RecallSearchHit {
+        hit: MemorySearchHit {
+            external_source: None,
+            path: path.to_owned(),
+            kind,
+            line,
+            end_line,
+            excerpt: excerpt.to_owned(),
+            match_kind: MemoryMatchKind::Semantic,
+            score,
+            revision: format!("sha256:{path}"),
+            updated_at: "2026-12-02T00:00:00Z".to_owned(),
+        },
+        semantic_cosine_bps: cosine_to_bps(cos),
+    }
+}
+
 #[test]
 fn skip_conditions_cover_slash_continuation_incognito_ceiling_and_low_signal() {
-    let mut req = base_request("/compact");
-    req.is_bare_slash_command = true;
-    assert!(should_skip_recall(&req));
+    let mut r = base_request("/compact");
+    r.is_bare_slash_command = true;
+    assert!(should_skip_recall(&r));
+    assert!(should_skip_recall(&base_request("/review")));
 
-    let req_raw_slash = base_request("/review");
-    assert!(should_skip_recall(&req_raw_slash));
+    for mutate in [
+        (|r: &mut TurnRecallRequest| r.is_continuation = true) as fn(&mut TurnRecallRequest),
+        |r| r.incognito = true,
+        |r| r.ceiling = LaunchMemoryCeiling::Explicit(MemoryAccessCeiling::None),
+        |r| r.memory_enabled = false,
+    ] {
+        let mut req = base_request("Tell me about Pen 2 memory sync");
+        mutate(&mut req);
+        assert!(should_skip_recall(&req));
+    }
 
-    let mut req_cont = base_request("Tell me about Pen 2 memory sync");
-    req_cont.is_continuation = true;
-    assert!(should_skip_recall(&req_cont));
+    let mut followup = base_request("try again");
+    followup.prior_recall_turns = 1;
+    assert!(should_skip_recall(&followup));
 
-    let mut req_incog = base_request("Tell me about Pen 2 memory sync");
-    req_incog.incognito = true;
-    assert!(should_skip_recall(&req_incog));
-
-    let mut req_none = base_request("Tell me about Pen 2 memory sync");
-    req_none.ceiling = LaunchMemoryCeiling::Explicit(MemoryAccessCeiling::None);
-    assert!(should_skip_recall(&req_none));
-
-    let mut req_disabled = base_request("Tell me about Pen 2 memory sync");
-    req_disabled.memory_enabled = false;
-    assert!(should_skip_recall(&req_disabled));
-
-    let mut req_followup = base_request("try again");
-    req_followup.prior_recall_turns = 1;
-    assert!(should_skip_recall(&req_followup));
-
-    let mut req_entity = base_request("check Seoul");
-    req_entity.prior_recall_turns = 1;
-    assert!(!should_skip_recall(&req_entity));
+    let mut entity = base_request("check Seoul");
+    entity.prior_recall_turns = 1;
+    assert!(!should_skip_recall(&entity));
 }
 
 /// Deterministic virtual-clock proof of Invariant #8 (zero wall-clock flake risk).
@@ -166,7 +198,6 @@ async fn invariant_8_slow_backend_degrades_to_fts_within_120ms_deadline() {
 async fn invariant_7_zero_noise_on_50_nonsense_and_shared_vocabulary_unrelated_queries() {
     let dir = tempfile::tempdir().unwrap();
     let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false).unwrap();
-
     fs::create_dir_all(svc.memory_root().join("projects")).unwrap();
     fs::write(
         svc.memory_root().join("projects/goat2.md"),
@@ -180,108 +211,44 @@ async fn invariant_7_zero_noise_on_50_nonsense_and_shared_vocabulary_unrelated_q
     .unwrap();
     svc.rebuild_index().await.unwrap();
 
-    let nonsense_queries = [
-        "flurb quux zzzxq plink",
-        "wobble snarfle blorptastic",
-        "xqzj kvwm ptyr bndf",
-        "glimmering aardvark tambourine",
-        "kaleidoscope marmalade zeppelin",
-        "squelch frobnicate wumpus",
-        "plumbus dinglebop schleem",
-        "zamboni kumquat ukulele",
-        "bamboozle persimmon narwhal",
-        "gizmo platypus croissant",
-        "snickerdoodle wombat kazoo",
-        "hullabaloo rutabaga flamingo",
-        "lollygagging pistachio chinchilla",
-        "kerfuffle eggplant accordion",
-        "brouhaha artichoke lemur",
-        "malarkey cantaloupe pangolin",
-        "gobbledygook zucchini capybara",
-        "rigmarole tangerine axolotl",
-        "shenanigans cauliflower quokka",
-        "tomfoolery pomegranate okapi",
-        "balderdash asparagus tapir",
-        "poppycock broccoli meerkat",
-        "fiddlesticks radish wallaby",
-        "nincompoop turnip ocelot",
-        "skedaddle celery echidna",
-        "whippersnapper parsnip dugong",
-        "cattywampus fennel binturong",
-        "discombobulate kohlrabi fennec",
-        "flabbergasted jicama loris",
-        "higgledy piggledy celeriac",
-        "mumbo jumbo persnickety",
-        "namby pamby perspicacious",
-        "pell mell pusillanimous",
-        "razzle dazzle sesquipedalian",
-        "wishy washy tintinnabulation",
-        "zig zag verisimilitude",
-        "abracadabra prestidigitation",
-        "alakazam phantasmagoria",
-        "hocus pocus borborygmus",
-        "shazam defenestration",
-        "bling blang callipygian",
-        "chitchat floccinaucinihilipilification",
-        "dingdong omphaloskepsis",
-        "flimflam ululation",
-        "knickknack xanthic",
-        "mishmash yclept",
-        "riffraff zyzzyva",
-        "티라미수 젤라또 펭귄 우주선",
-        "무지개 도넛 코알라 트램펄린",
-        "초콜릿 분수 알파카 카약",
-    ];
-    assert_eq!(nonsense_queries.len(), 50);
+    let nonsense_raw = "\
+flurb quux zzzxq plink|wobble snarfle blorptastic|xqzj kvwm ptyr bndf|glimmering aardvark tambourine|kaleidoscope marmalade zeppelin|\
+squelch frobnicate wumpus|plumbus dinglebop schleem|zamboni kumquat ukulele|bamboozle persimmon narwhal|gizmo platypus croissant|\
+snickerdoodle wombat kazoo|hullabaloo rutabaga flamingo|lollygagging pistachio chinchilla|kerfuffle eggplant accordion|brouhaha artichoke lemur|\
+malarkey cantaloupe pangolin|gobbledygook zucchini capybara|rigmarole tangerine axolotl|shenanigans cauliflower quokka|tomfoolery pomegranate okapi|\
+balderdash asparagus tapir|poppycock broccoli meerkat|fiddlesticks radish wallaby|nincompoop turnip ocelot|skedaddle celery echidna|\
+whippersnapper parsnip dugong|cattywampus fennel binturong|discombobulate kohlrabi fennec|flabbergasted jicama loris|higgledy piggledy celeriac|\
+mumbo jumbo persnickety|namby pamby perspicacious|pell mell pusillanimous|razzle dazzle sesquipedalian|wishy washy tintinnabulation|\
+zig zag verisimilitude|abracadabra prestidigitation|alakazam phantasmagoria|hocus pocus borborygmus|shazam defenestration|\
+bling blang callipygian|chitchat floccinaucinihilipilification|dingdong omphaloskepsis|flimflam ululation|knickknack xanthic|\
+mishmash yclept|riffraff zyzzyva|티라미수 젤라또 펭귄 우주선|무지개 도넛 코알라 트램펄린|초콜릿 분수 알파카 카약";
+    let nonsense: Vec<&str> = nonsense_raw.split('|').collect();
+    assert_eq!(nonsense.len(), 50);
 
-    let now = DateTime::parse_from_rfc3339("2026-12-02T09:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let now = ts("2026-12-02T09:00:00Z");
     let mut total_injected = 0usize;
-    for q in nonsense_queries {
-        let mut dedup = HashSet::new();
+    for q in nonsense {
         let mut req = base_request(q);
         req.project_key = Some("goat2".into());
-        if let Some(out) = recall_for_turn_with_backend(
-            svc.as_ref(),
-            &req,
-            &mut dedup,
-            now,
-            NON_DEADLINE_TEST_BUDGET,
-        )
-        .await
-        {
+        if let Some(out) = recall_now(svc.as_ref(), &req, &mut HashSet::new(), now).await {
             total_injected += out.chunks.len();
         }
     }
-    assert_eq!(
-        total_injected, 0,
-        "50 nonsense queries must produce 0 injected <recalled_memories> items"
-    );
+    assert_eq!(total_injected, 0);
 
-    // Unrelated queries sharing real common vocabulary ("build", "test", "files", "check")
-    // with the fixture MUST also produce 0 false-positive injections (F6).
-    let shared_vocab_unrelated = [
+    for q in [
         "Help me build a React navbar component for my bakery site",
         "Can you run test coverage on this unrelated Python script?",
         "Check which CSV files are missing headers in downloads",
         "Update the build rules for my personal blog CSS",
-    ];
-    for q in shared_vocab_unrelated {
-        let mut dedup = HashSet::new();
+    ] {
         let mut req = base_request(q);
         req.project_key = Some("goat2".into());
-        let out = recall_for_turn_with_backend(
-            svc.as_ref(),
-            &req,
-            &mut dedup,
-            now,
-            NON_DEADLINE_TEST_BUDGET,
-        )
-        .await;
         assert!(
-            out.is_none(),
-            "unrelated query sharing generic vocabulary must NOT inject recall: query={q:?}, got={out:?}"
+            recall_now(svc.as_ref(), &req, &mut HashSet::new(), now)
+                .await
+                .is_none(),
+            "query={q:?}"
         );
     }
 }
@@ -290,7 +257,6 @@ async fn invariant_7_zero_noise_on_50_nonsense_and_shared_vocabulary_unrelated_q
 async fn page_without_explicit_observed_date_never_falls_back_to_file_mtime() {
     let dir = tempfile::tempdir().unwrap();
     let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false).unwrap();
-
     fs::create_dir_all(svc.memory_root().join("concepts")).unwrap();
     fs::write(
         svc.memory_root().join("concepts/telemetry.md"),
@@ -299,26 +265,18 @@ async fn page_without_explicit_observed_date_never_falls_back_to_file_mtime() {
     .unwrap();
     svc.rebuild_index().await.unwrap();
 
-    let now = DateTime::parse_from_rfc3339("2026-12-02T09:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    let mut dedup = HashSet::new();
     let req = base_request("How does the telemetry collector export OpenTelemetry traces?");
-    let out = recall_for_turn_with_backend(
+    let out = recall_now(
         svc.as_ref(),
         &req,
-        &mut dedup,
-        now,
-        NON_DEADLINE_TEST_BUDGET,
+        &mut HashSet::new(),
+        ts("2026-12-02T09:00:00Z"),
     )
     .await
-    .expect("should recall telemetry page");
-
+    .unwrap();
     assert!(
         out.rendered_block
-            .contains("- [Shared] concepts/telemetry.md#L"),
-        "page without explicit observed: date must NOT emit file mtime date: {}",
-        out.rendered_block
+            .contains("- [Shared] concepts/telemetry.md#L")
     );
     assert!(out.chunks[0].observed_date.is_none());
 }
@@ -327,7 +285,6 @@ async fn page_without_explicit_observed_date_never_falls_back_to_file_mtime() {
 async fn history_temporal_gating_session_dedup_and_korean_short_name_recall() {
     let dir = tempfile::tempdir().unwrap();
     let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false).unwrap();
-
     fs::create_dir_all(svc.memory_root().join("concepts")).unwrap();
     fs::create_dir_all(svc.memory_root().join("people")).unwrap();
     fs::write(
@@ -342,66 +299,42 @@ async fn history_temporal_gating_session_dedup_and_korean_short_name_recall() {
     .unwrap();
     svc.rebuild_index().await.unwrap();
 
-    let now = DateTime::parse_from_rfc3339("2026-12-02T09:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let now = ts("2026-12-02T09:00:00Z");
     let mut dedup = HashSet::new();
-
-    let no_cue = base_request("Tell me about sqlite_tables prototype");
     assert!(
-        recall_for_turn_with_backend(
+        recall_now(
             svc.as_ref(),
-            &no_cue,
+            &base_request("Tell me about sqlite_tables prototype"),
             &mut dedup,
-            now,
-            NON_DEADLINE_TEST_BUDGET,
+            now
         )
         .await
-        .is_none(),
-        "History section must be omitted without a temporal cue"
+        .is_none()
     );
 
     let with_cue = base_request("What did we previously evaluate for sqlite_tables prototype?");
-    let hist_out = recall_for_turn_with_backend(
-        svc.as_ref(),
-        &with_cue,
-        &mut dedup,
-        now,
-        NON_DEADLINE_TEST_BUDGET,
-    )
-    .await
-    .expect("History chunk recalled when temporal cue is present");
+    let hist_out = recall_now(svc.as_ref(), &with_cue, &mut dedup, now)
+        .await
+        .unwrap();
     assert!(
         hist_out
             .rendered_block
-            .contains("2026-11-15 (17d ago) · History, superseded 2026-12-01 by Current"),
-        "rendered: {}",
-        hist_out.rendered_block
+            .contains("2026-11-15 (17d ago) · History, superseded 2026-12-01 by Current")
     );
-
     assert!(
-        recall_for_turn_with_backend(
-            svc.as_ref(),
-            &with_cue,
-            &mut dedup,
-            now,
-            NON_DEADLINE_TEST_BUDGET,
-        )
-        .await
-        .is_none(),
-        "already-injected chunk must never be re-injected in the same session"
+        recall_now(svc.as_ref(), &with_cue, &mut dedup, now)
+            .await
+            .is_none()
     );
 
-    let ko_req = base_request("병준님 타임존이 어디야?");
-    let ko_out = recall_for_turn_with_backend(
+    let ko_out = recall_now(
         svc.as_ref(),
-        &ko_req,
+        &base_request("병준님 타임존이 어디야?"),
         &mut dedup,
         now,
-        NON_DEADLINE_TEST_BUDGET,
     )
     .await
-    .expect("2-char Korean name must recall cleanly");
+    .unwrap();
     assert!(ko_out.rendered_block.contains("people/jun.md#L"));
     assert!(ko_out.rendered_block.contains("2026-11-30 (2d ago)"));
     assert!(ko_out.rendered_block.contains("서울 타임존"));
@@ -411,7 +344,6 @@ async fn history_temporal_gating_session_dedup_and_korean_short_name_recall() {
 async fn bot_bidirectional_isolation_blocks_shared_reads_and_shared_writes() {
     let dir = tempfile::tempdir().unwrap();
     let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false).unwrap();
-
     fs::create_dir_all(svc.memory_root().join("projects")).unwrap();
     fs::write(
         svc.memory_root().join("projects/alpha.md"),
@@ -426,31 +358,22 @@ async fn bot_bidirectional_isolation_blocks_shared_reads_and_shared_writes() {
     .unwrap();
     svc.rebuild_index().await.unwrap();
 
-    let now = DateTime::parse_from_rfc3339("2026-12-02T09:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    let mut dedup = HashSet::new();
+    let now = ts("2026-12-02T09:00:00Z");
     let mut req = base_request("Check alpha_codename deploy steps");
     req.thread_kind = ThreadKind::Bot;
     req.bot_id = Some("isolated-bot".to_owned());
     req.exclude_shared_memory = true;
 
-    let out = recall_for_turn_with_backend(
-        svc.as_ref(),
-        &req,
-        &mut dedup,
-        now,
-        NON_DEADLINE_TEST_BUDGET,
-    )
-    .await
-    .expect("isolated bot recalls its own bot memory");
-
+    let out = recall_now(svc.as_ref(), &req, &mut HashSet::new(), now)
+        .await
+        .unwrap();
     assert!(out.rendered_block.contains("[Bot · 2026-11-29 (3d ago)]"));
     assert!(out.rendered_block.contains("bots/isolated-bot/MEMORY.md"));
-    assert!(!out.rendered_block.contains("projects/alpha.md"));
-    assert!(!out.rendered_block.contains("[Shared"));
+    assert!(
+        !out.rendered_block.contains("projects/alpha.md")
+            && !out.rendered_block.contains("[Shared")
+    );
 
-    // Post-session extraction for the isolated bot writes ONLY bot-local episodic memory.
     let digest = crate::memory::TurnDigest {
         source_kind: Default::default(),
         thread_id: "thr-iso-bot".to_owned(),
@@ -471,8 +394,12 @@ async fn bot_bidirectional_isolation_blocks_shared_reads_and_shared_writes() {
     let outcome =
         crate::memory::extract_digest_now(svc.memory_root(), "dev-test", true, &digest).unwrap();
     assert!(outcome.appended);
-    let shard = outcome.shard_path.expect("bot-local shard");
-    assert!(shard.starts_with("bots/isolated-bot/episodic/"), "{shard}");
+    assert!(
+        outcome
+            .shard_path
+            .unwrap()
+            .starts_with("bots/isolated-bot/episodic/")
+    );
     assert!(!svc.memory_root().join("episodic").exists());
 }
 
@@ -483,129 +410,87 @@ async fn pure_semantic_bekko_hits_survive_recall_while_low_cosine_noise_is_dropp
     fs::create_dir_all(root.join("concepts")).unwrap();
     fs::write(
         root.join("concepts/rollout.md"),
-        "---\nid: 01JE9SEMANT1C0000000000001\nkind: concept\n---\n\n\
-         ## Current\n\
-         <!-- fact:ops.rollout observed:2026-12-01 src:user -->\n\
-         - Production releases use blue-green canary stages in Tokyo.\n\n\
-         ## History\n\
-         <!-- fact:ops.rollout observed:2026-11-10 superseded:2026-12-01 src:user -->\n\
-         - Old manual FTP upload workflow.\n",
+        "---\nid: 01JE9SEMANT1C0000000000001\nkind: concept\n---\n\n## Current\n<!-- fact:ops.rollout observed:2026-12-01 src:user -->\n- Production releases use blue-green canary stages in Tokyo.\n\n## History\n<!-- fact:ops.rollout observed:2026-11-10 superseded:2026-12-01 src:user -->\n- Old manual FTP upload workflow.\n",
     )
     .unwrap();
     fs::write(
         root.join("concepts/noise.md"),
-        "---\nid: 01JE9N01SE0000000000000002\nkind: concept\n---\n\n\
-         ## Current\n\
-         - Unrelated recipe for sourdough bread hydration.\n",
+        "---\nid: 01JE9N01SE0000000000000002\nkind: concept\n---\n\n## Current\n- Unrelated recipe for sourdough bread hydration.\n",
     )
     .unwrap();
 
     let backend = SemanticTestBackend {
         root: root.clone(),
         hits: vec![
-            // Strong pure semantic hit (zero lexical overlap with query "배포 방식 알려줘" /
-            // "How do we ship software updates?").
-            RecallSearchHit {
-                hit: MemorySearchHit {
-                    external_source: None,
-                    path: "concepts/rollout.md".to_owned(),
-                    kind: MemoryFileKind::Concept,
-                    line: 7,
-                    end_line: 8,
-                    excerpt: "Production releases use blue-green canary stages in Tokyo."
-                        .to_owned(),
-                    match_kind: MemoryMatchKind::Semantic,
-                    score: 19_672,
-                    revision: "sha256:sem1".to_owned(),
-                    updated_at: "2026-12-02T00:00:00Z".to_owned(),
-                },
-                semantic_cosine_bps: cosine_to_bps(0.74),
-            },
-            // Low-cosine semantic noise below ABSOLUTE_COSINE_GATE (0.42) -> must be dropped!
-            RecallSearchHit {
-                hit: MemorySearchHit {
-                    external_source: None,
-                    path: "concepts/noise.md".to_owned(),
-                    kind: MemoryFileKind::Concept,
-                    line: 6,
-                    end_line: 6,
-                    excerpt: "Unrelated recipe for sourdough bread hydration.".to_owned(),
-                    match_kind: MemoryMatchKind::Semantic,
-                    score: 12_000,
-                    revision: "sha256:noise".to_owned(),
-                    updated_at: "2026-12-02T00:00:00Z".to_owned(),
-                },
-                semantic_cosine_bps: cosine_to_bps(0.28),
-            },
+            sem_hit(
+                "concepts/rollout.md",
+                MemoryFileKind::Concept,
+                7,
+                8,
+                "Production releases use blue-green canary stages in Tokyo.",
+                19_672,
+                0.74,
+            ),
+            sem_hit(
+                "concepts/noise.md",
+                MemoryFileKind::Concept,
+                6,
+                6,
+                "Unrelated recipe for sourdough bread hydration.",
+                12_000,
+                0.28,
+            ),
         ],
     };
-
-    let now = DateTime::parse_from_rfc3339("2026-12-02T09:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    let mut dedup = HashSet::new();
-    // Zero lexical overlap with "Production releases use blue-green canary stages in Tokyo."
-    let req = base_request("우리 서비스 배포 전략이 어떻게 돼?");
-    let out =
-        recall_for_turn_with_backend(&backend, &req, &mut dedup, now, NON_DEADLINE_TEST_BUDGET)
-            .await
-            .expect("strong pure semantic Bekko hit must survive recall relevance gate");
-
+    let now = ts("2026-12-02T09:00:00Z");
+    let out = recall_now(
+        &backend,
+        &base_request("우리 서비스 배포 전략이 어떻게 돼?"),
+        &mut HashSet::new(),
+        now,
+    )
+    .await
+    .unwrap();
     assert_eq!(out.chunks.len(), 1);
     assert_eq!(out.chunks[0].match_kind, MemoryMatchKind::Semantic);
     assert!(
         out.rendered_block
             .contains("blue-green canary stages in Tokyo")
+            && out.rendered_block.contains("2026-12-01 (1d ago)")
     );
-    assert!(out.rendered_block.contains("2026-12-01 (1d ago)"));
-    assert!(
-        !out.rendered_block.contains("sourdough"),
-        "low-cosine semantic noise must still be filtered out"
-    );
+    assert!(!out.rendered_block.contains("sourdough"));
 
-    // Pure semantic hit in `## History` is STILL gated when no temporal cue is present.
     let history_backend = SemanticTestBackend {
         root,
-        hits: vec![RecallSearchHit {
-            hit: MemorySearchHit {
-                external_source: None,
-                path: "concepts/rollout.md".to_owned(),
-                kind: MemoryFileKind::Concept,
-                line: 12,
-                end_line: 12,
-                excerpt: "Old manual FTP upload workflow.".to_owned(),
-                match_kind: MemoryMatchKind::Semantic,
-                score: 9_836,
-                revision: "sha256:sem-hist".to_owned(),
-                updated_at: "2026-12-02T00:00:00Z".to_owned(),
-            },
-            semantic_cosine_bps: cosine_to_bps(0.81),
-        }],
+        hits: vec![sem_hit(
+            "concepts/rollout.md",
+            MemoryFileKind::Concept,
+            12,
+            12,
+            "Old manual FTP upload workflow.",
+            9_836,
+            0.81,
+        )],
     };
     let mut dedup2 = HashSet::new();
-    let no_cue = base_request("How do we publish artifacts?");
     assert!(
-        recall_for_turn_with_backend(
+        recall_now(
             &history_backend,
-            &no_cue,
+            &base_request("How do we publish artifacts?"),
             &mut dedup2,
-            now,
-            NON_DEADLINE_TEST_BUDGET,
+            now
         )
         .await
-        .is_none(),
-        "pure semantic History chunk must still be omitted without a temporal cue"
+        .is_none()
     );
-    let with_cue = base_request("How did we previously publish artifacts?");
-    let hist_out = recall_for_turn_with_backend(
+    let hist_out = recall_now(
         &history_backend,
-        &with_cue,
+        &base_request("How did we previously publish artifacts?"),
         &mut dedup2,
         now,
-        NON_DEADLINE_TEST_BUDGET,
     )
     .await
-    .expect("pure semantic History chunk recalled when temporal cue is present");
+    .unwrap();
     assert!(
         hist_out
             .rendered_block
@@ -622,7 +507,6 @@ async fn pure_semantic_bekko_hits_survive_recall_while_low_cosine_noise_is_dropp
 async fn user_thread_launched_by_isolated_bot_still_enforces_exclude_shared_memory() {
     let dir = tempfile::tempdir().unwrap();
     let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false).unwrap();
-
     fs::create_dir_all(svc.memory_root().join("projects")).unwrap();
     fs::write(
         svc.memory_root().join("projects/alpha.md"),
@@ -637,158 +521,77 @@ async fn user_thread_launched_by_isolated_bot_still_enforces_exclude_shared_memo
     .unwrap();
     svc.rebuild_index().await.unwrap();
 
-    let now = DateTime::parse_from_rfc3339("2026-12-02T09:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    let mut dedup = HashSet::new();
     let mut req = base_request("Inspect alpha_launch_secret runbook");
-    // Launched top-level thread has ThreadKind::User, but resolved owning bot is isolated!
     req.thread_kind = ThreadKind::User;
     req.bot_id = Some("isolated-bot".to_owned());
     req.exclude_shared_memory = true;
-
-    let out = recall_for_turn_with_backend(
+    let out = recall_now(
         svc.as_ref(),
         &req,
-        &mut dedup,
-        now,
-        NON_DEADLINE_TEST_BUDGET,
+        &mut HashSet::new(),
+        ts("2026-12-02T09:00:00Z"),
     )
     .await
-    .expect("isolated launched thread recalls own bot memory");
+    .unwrap();
     assert!(out.rendered_block.contains("bots/isolated-bot/MEMORY.md"));
-    assert!(!out.rendered_block.contains("projects/alpha.md"));
-    assert!(!out.rendered_block.contains("[Shared"));
+    assert!(
+        !out.rendered_block.contains("projects/alpha.md")
+            && !out.rendered_block.contains("[Shared")
+    );
 }
 
 #[tokio::test]
 async fn red_first_unrelated_and_short_meta_queries_50_inject_zero_recalled_memories() {
     let dir = tempfile::tempdir().unwrap();
     let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false).unwrap();
-
     fs::create_dir_all(svc.memory_root().join("projects")).unwrap();
     fs::create_dir_all(svc.memory_root().join("episodic/2026-12-08")).unwrap();
     fs::write(
         svc.memory_root().join("projects/goat2.md"),
         "---\nid: 01JMETA0000000000000000001\n---\n\n## Current\n\
-         <!-- fact:deploy observed:2026-12-08 src:user -->\n\
-         - GOAT2 배포 상태 확인 작업은 mac-studio에서 테스트 빌드 후 진행합니다.\n\
-         <!-- fact:person observed:2026-12-08 src:user -->\n\
-         - 병준 팀장은 로마 출장 중이며 연락처는 사내 디렉터리에 있습니다.\n",
+         <!-- fact:deploy observed:2026-12-08 src:user -->\n- GOAT2 배포 상태 확인 작업은 mac-studio에서 테스트 빌드 후 진행합니다.\n\
+         <!-- fact:person observed:2026-12-08 src:user -->\n- 병준 팀장은 로마 출장 중이며 연락처는 사내 디렉터리에 있습니다.\n",
     )
     .unwrap();
     fs::write(
         svc.memory_root().join("episodic/2026-12-08/dev.md"),
-        "# Episodic Log — 2026-12-08 (device: dev)\n\n\
-         ## 10:00 UTC · thread:t1\n\
-         <!-- e:01JMETA0000000000000000002 src:user observed:2026-12-08 scope:shared -->\n\
-         - 코드 수정 후 파일 변경 내용 확인 및 테스트 실행 완료.\n",
+        "# Episodic Log — 2026-12-08 (device: dev)\n\n## 10:00 UTC · thread:t1\n<!-- e:01JMETA0000000000000000002 src:user observed:2026-12-08 scope:shared -->\n- 코드 수정 후 파일 변경 내용 확인 및 테스트 실행 완료.\n",
     )
     .unwrap();
     svc.rebuild_index().await.unwrap();
 
-    let now = DateTime::parse_from_rfc3339("2026-12-09T09:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let now = ts("2026-12-09T09:00:00Z");
+    let unrelated_raw = "\
+지금 상태 어때?|어떻게 됐어?|다 됐어?|확인해줘|진행 상황 어때?|작업 끝났어?|테스트 됐어?|빌드 어때?|수정 완료?|변경 사항 알려줘|\
+코드 확인해봐|파일 보여줘|에러 있어?|문제 없어?|계속 진행해|한번 더 해봐|잠깐만 확인|결과 어때?|지금 뭐하고 있어?|잘 되고 있어?|\
+다시 실행해줘|정리해줘|요약해줘|다음 단계 진행해|체크해봐|what's the status?|how is it going?|are we done?|any updates?|check the status|\
+looks good continue|please check this|try running again|show me the result|fix the error|check the build|run tests now|update the file|summarize changes|what happened next?|\
+is everything ok?|sounds good keep going|can you check?|done yet?|almost ready?|check code changes|review this diff|verify output|any issues left?|let's proceed";
+    let unrelated: Vec<&str> = unrelated_raw.split('|').collect();
+    assert_eq!(unrelated.len(), 50);
 
-    let unrelated_50 = [
-        "지금 상태 어때?",
-        "어떻게 됐어?",
-        "다 됐어?",
-        "확인해줘",
-        "진행 상황 어때?",
-        "작업 끝났어?",
-        "테스트 됐어?",
-        "빌드 어때?",
-        "수정 완료?",
-        "변경 사항 알려줘",
-        "코드 확인해봐",
-        "파일 보여줘",
-        "에러 있어?",
-        "문제 없어?",
-        "계속 진행해",
-        "한번 더 해봐",
-        "잠깐만 확인",
-        "결과 어때?",
-        "지금 뭐하고 있어?",
-        "잘 되고 있어?",
-        "다시 실행해줘",
-        "정리해줘",
-        "요약해줘",
-        "다음 단계 진행해",
-        "체크해봐",
-        "what's the status?",
-        "how is it going?",
-        "are we done?",
-        "any updates?",
-        "check the status",
-        "looks good continue",
-        "please check this",
-        "try running again",
-        "show me the result",
-        "fix the error",
-        "check the build",
-        "run tests now",
-        "update the file",
-        "summarize changes",
-        "what happened next?",
-        "is everything ok?",
-        "sounds good keep going",
-        "can you check?",
-        "done yet?",
-        "almost ready?",
-        "check code changes",
-        "review this diff",
-        "verify output",
-        "any issues left?",
-        "let's proceed",
-    ];
-    assert_eq!(unrelated_50.len(), 50);
-
-    let mut false_positives = Vec::new();
-    for q in unrelated_50 {
-        let mut dedup = HashSet::new();
+    for q in unrelated {
         let mut req = base_request(q);
-        req.project_key = Some("goat2".into()); // turn 0 (prior_recall_turns == 0)
-        if let Some(out) = recall_for_turn_with_backend(
-            svc.as_ref(),
-            &req,
-            &mut dedup,
-            now,
-            NON_DEADLINE_TEST_BUDGET,
-        )
-        .await
-        {
-            false_positives.push((q, out.rendered_block));
-        }
+        req.project_key = Some("goat2".into());
+        assert!(
+            recall_now(svc.as_ref(), &req, &mut HashSet::new(), now)
+                .await
+                .is_none(),
+            "false positive: {q}"
+        );
     }
-    assert!(
-        false_positives.is_empty(),
-        "expected 0/50 false-positive recalls on meta/status/unrelated turns, got {}: {:?}",
-        false_positives.len(),
-        false_positives
-    );
-
-    // Positive guardrails: 2-char Korean names & entity+status MUST still recall!
     for positive in [
         "병준 연락처 알려줘",
         "로마 출장 일정",
         "GOAT2 배포 상태 어때?",
     ] {
-        let mut dedup = HashSet::new();
         let mut req = base_request(positive);
         req.project_key = Some("goat2".into());
-        let out = recall_for_turn_with_backend(
-            svc.as_ref(),
-            &req,
-            &mut dedup,
-            now,
-            NON_DEADLINE_TEST_BUDGET,
-        )
-        .await;
         assert!(
-            out.is_some(),
-            "positive recall guardrail must still recall for query: {positive}"
+            recall_now(svc.as_ref(), &req, &mut HashSet::new(), now)
+                .await
+                .is_some(),
+            "missed: {positive}"
         );
     }
 }
@@ -801,68 +604,46 @@ async fn positive_recall_guardrails_preserve_crosslingual_042_050_and_gate_weak_
     fs::create_dir_all(root.join("episodic/2026-12-08")).unwrap();
     fs::write(
         root.join("concepts/deploy.md"),
-        "---\nid: 01JG0000000000000000000001\n---\n\n## Current\n\
-         <!-- fact:deploy observed:2026-12-08 src:user -->\n\
-         - Production canary ships via immutable Nix bundles in Tokyo.\n",
+        "---\nid: 01JG0000000000000000000001\n---\n\n## Current\n<!-- fact:deploy observed:2026-12-08 src:user -->\n- Production canary ships via immutable Nix bundles in Tokyo.\n",
     )
     .unwrap();
     fs::write(
         root.join("episodic/2026-12-08/dev.md"),
-        "# Episodic Log — 2026-12-08 (device: dev)\n\n\
-         ## 10:00 UTC · thread:t1\n\
-         <!-- e:01JG0000000000000000000002 src:user observed:2026-12-08 scope:shared -->\n\
-         - Routine deployment check noted without changes.\n",
+        "# Episodic Log — 2026-12-08 (device: dev)\n\n## 10:00 UTC · thread:t1\n<!-- e:01JG0000000000000000000002 src:user observed:2026-12-08 scope:shared -->\n- Routine deployment check noted without changes.\n",
     )
     .unwrap();
 
     let backend = SemanticTestBackend {
         root,
         hits: vec![
-            // Topic page cross-lingual semantic hit in [0.42, 0.50) -> MUST PASS!
-            RecallSearchHit {
-                hit: MemorySearchHit {
-                    external_source: None,
-                    path: "concepts/deploy.md".to_owned(),
-                    kind: MemoryFileKind::Concept,
-                    line: 7,
-                    end_line: 7,
-                    excerpt: "Production canary ships via immutable Nix bundles in Tokyo."
-                        .to_owned(),
-                    match_kind: MemoryMatchKind::Semantic,
-                    score: 18_000,
-                    revision: "sha256:t1".to_owned(),
-                    updated_at: "2026-12-08T00:00:00Z".to_owned(),
-                },
-                semantic_cosine_bps: cosine_to_bps(0.45),
-            },
-            // Episodic pure-semantic hit below 0.50 (at 0.45) -> MUST BE DROPPED!
-            RecallSearchHit {
-                hit: MemorySearchHit {
-                    external_source: None,
-                    path: "episodic/2026-12-08/dev.md".to_owned(),
-                    kind: MemoryFileKind::Episodic,
-                    line: 5,
-                    end_line: 5,
-                    excerpt: "Routine deployment check noted without changes.".to_owned(),
-                    match_kind: MemoryMatchKind::Semantic,
-                    score: 15_000,
-                    revision: "sha256:e1".to_owned(),
-                    updated_at: "2026-12-08T00:00:00Z".to_owned(),
-                },
-                semantic_cosine_bps: cosine_to_bps(0.45),
-            },
+            sem_hit(
+                "concepts/deploy.md",
+                MemoryFileKind::Concept,
+                7,
+                7,
+                "Production canary ships via immutable Nix bundles in Tokyo.",
+                18_000,
+                0.45,
+            ),
+            sem_hit(
+                "episodic/2026-12-08/dev.md",
+                MemoryFileKind::Episodic,
+                5,
+                5,
+                "Routine deployment check noted without changes.",
+                15_000,
+                0.45,
+            ),
         ],
     };
-
-    let now = DateTime::parse_from_rfc3339("2026-12-09T09:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    let mut dedup = HashSet::new();
-    let req = base_request("도쿄 카나리 배포 방식은?");
-    let out =
-        recall_for_turn_with_backend(&backend, &req, &mut dedup, now, NON_DEADLINE_TEST_BUDGET)
-            .await
-            .expect("topic cross-lingual semantic hit at 0.45 must survive");
+    let out = recall_now(
+        &backend,
+        &base_request("도쿄 카나리 배포 방식은?"),
+        &mut HashSet::new(),
+        ts("2026-12-09T09:00:00Z"),
+    )
+    .await
+    .unwrap();
     assert_eq!(out.chunks.len(), 1);
     assert_eq!(out.chunks[0].path, "concepts/deploy.md");
     assert!(!out.rendered_block.contains("Routine deployment check"));
@@ -873,65 +654,48 @@ async fn same_fact_on_two_pages_is_recalled_once_and_not_reinjected_later() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("memory");
     fs::create_dir_all(root.join("concepts")).unwrap();
-    let page = |id: &str| {
-        format!(
-            "---\nid: {id}\nkind: concept\n---\n\n## Current\n\
-             <!-- fact:ops.rollout observed:2026-12-01 src:user -->\n\
-             - Production releases use blue-green canary stages in Tokyo.\n"
+    let fact = "Production releases use blue-green canary stages in Tokyo.";
+    for (name, id) in [
+        ("rollout.md", "01JE9DUP0000000000000000A1"),
+        ("deploys.md", "01JE9DUP0000000000000000B2"),
+    ] {
+        fs::write(
+            root.join("concepts").join(name),
+            format!("---\nid: {id}\nkind: concept\n---\n\n## Current\n<!-- fact:ops.rollout observed:2026-12-01 src:user -->\n- {fact}\n"),
         )
-    };
-    fs::write(
-        root.join("concepts/rollout.md"),
-        page("01JE9DUP0000000000000000A1"),
-    )
-    .unwrap();
-    fs::write(
-        root.join("concepts/deploys.md"),
-        page("01JE9DUP0000000000000000B2"),
-    )
-    .unwrap();
-    let hit = |path: &str, score: i64, cos: f32| RecallSearchHit {
-        hit: MemorySearchHit {
-            external_source: None,
-            path: path.to_owned(),
-            kind: MemoryFileKind::Concept,
-            line: 7,
-            end_line: 7,
-            excerpt: "Production releases use blue-green canary stages in Tokyo.".to_owned(),
-            match_kind: MemoryMatchKind::Semantic,
-            score,
-            revision: format!("sha256:{path}"),
-            updated_at: "2026-12-02T00:00:00Z".to_owned(),
-        },
-        semantic_cosine_bps: cosine_to_bps(cos),
-    };
+        .unwrap();
+    }
     let backend = SemanticTestBackend {
         root,
         hits: vec![
-            hit("concepts/rollout.md", 19_672, 0.74),
-            hit("concepts/deploys.md", 19_000, 0.72),
+            sem_hit(
+                "concepts/rollout.md",
+                MemoryFileKind::Concept,
+                7,
+                7,
+                fact,
+                19_672,
+                0.74,
+            ),
+            sem_hit(
+                "concepts/deploys.md",
+                MemoryFileKind::Concept,
+                7,
+                7,
+                fact,
+                19_000,
+                0.72,
+            ),
         ],
     };
-    let now = DateTime::parse_from_rfc3339("2026-12-02T09:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let now = ts("2026-12-02T09:00:00Z");
     let mut dedup = HashSet::new();
     let req = base_request("How do production releases roll out in Tokyo?");
-    let out =
-        recall_for_turn_with_backend(&backend, &req, &mut dedup, now, NON_DEADLINE_TEST_BUDGET)
-            .await
-            .expect("the fact is relevant");
-    assert_eq!(out.chunks.len(), 1, "{:#?}", out.chunks);
+    let out = recall_now(&backend, &req, &mut dedup, now).await.unwrap();
+    assert_eq!(out.chunks.len(), 1);
     assert_eq!(out.chunks[0].path, "concepts/rollout.md");
     assert_eq!(out.rendered_block.matches("blue-green canary").count(), 1);
-
-    let again =
-        recall_for_turn_with_backend(&backend, &req, &mut dedup, now, NON_DEADLINE_TEST_BUDGET)
-            .await;
-    assert!(
-        again.is_none(),
-        "the copy on the second page must not be injected on a later turn"
-    );
+    assert!(recall_now(&backend, &req, &mut dedup, now).await.is_none());
 }
 
 mod utf8;

@@ -6,7 +6,7 @@ pub mod css_guard;
 #[cfg(test)]
 mod hooks_tests;
 pub mod open_vsx;
-pub mod sanitizer;
+pub use goat2_host_kit::appearance_sanitizer as sanitizer;
 pub mod store;
 mod theme_color;
 pub mod vscode_import;

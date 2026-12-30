@@ -17,34 +17,19 @@ fn refusal_reason(result: &SurfaceResult) -> Option<&str> {
 }
 
 fn mcp_send(target: &ThreadId, text: &str, mode: InputMode) -> ThreadSendArgs {
-    ThreadSendArgs {
-        thread_id: target.clone(),
-        host: None,
-        text: text.into(),
-        mode: Some(mode),
-        client_request_id: None,
-        wait_for_reply: None,
-        wait_timeout_ms: None,
-        reply_to: None,
-        attachments: None,
-    }
+    mcp_send_args(target.clone(), text, Some(mode), None)
 }
 
 #[tokio::test]
 async fn an_unknown_send_mode_is_refused_and_the_thread_keeps_taking_sends() {
     let (t, _fail, fail_type) = flaky_setup(manual()).await;
     let target = start_user_thread(&t, "bm-target", None).await;
-    let sender = start_user_thread(&t, "bm-sender", Some("go")).await;
-    eventually("sender running", || running(&t, &sender)).await;
+    let sender = t.start_running("bm-sender", "go", "sender running").await;
     let me = caller(&t, &sender).await;
     let unknown = || InputMode::Unknown("queue".into());
 
     // A person's send_input with a mode this build does not know.
-    let refused = t
-        .host
-        .command(send_frame(&target, "bm-1", unknown()))
-        .await
-        .unwrap_err();
+    let refused = t.command_err(send_frame(&target, "bm-1", unknown())).await;
     assert_eq!(refused.reason, "invalid_params", "{refused:?}");
     assert!(!refused.message.contains("queue"), "{refused:?}");
     // Another thread's thread.send with the same mode.
@@ -65,10 +50,8 @@ async fn an_unknown_send_mode_is_refused_and_the_thread_keeps_taking_sends() {
     );
 
     // The same thread takes a valid send from both and runs.
-    t.host
-        .command(send_frame(&target, "bm-3", InputMode::Followup))
-        .await
-        .unwrap();
+    t.command_ok(send_frame(&target, "bm-3", InputMode::Followup))
+        .await;
     eventually("target runs", || turns_of(&t, &target) == 1).await;
     let sent = t
         .host
@@ -81,17 +64,13 @@ async fn an_unknown_send_mode_is_refused_and_the_thread_keeps_taking_sends() {
     // A log write that really fails still fences the thread until the host restarts.
     *fail_type.lock().unwrap() = Some("input.accepted");
     let failed = t
-        .host
-        .command(send_frame(&target, "bm-5", InputMode::Followup))
-        .await
-        .unwrap_err();
+        .command_err(send_frame(&target, "bm-5", InputMode::Followup))
+        .await;
     assert_eq!(failed.reason, "restart_required", "{failed:?}");
     *fail_type.lock().unwrap() = None;
     let fenced = t
-        .host
-        .command(send_frame(&target, "bm-6", InputMode::Followup))
-        .await
-        .unwrap_err();
+        .command_err(send_frame(&target, "bm-6", InputMode::Followup))
+        .await;
     assert_eq!(fenced.reason, "restart_required", "{fenced:?}");
 }
 
@@ -110,19 +89,7 @@ async fn a_too_large_resume_of_a_completed_child_changes_neither_log() {
     send(&t, &parent, "resume-parent", "go", InputMode::Followup).await;
     eventually("parent running", || running(&t, &parent)).await;
     let me = caller(&t, &parent).await;
-    let child = child_id(
-        &t.host
-            .mcp()
-            .thread_start(
-                &me,
-                ThreadStartMcpInput {
-                    capabilities: None,
-                    task: "first child run".into(),
-                    ..thread_start_input("")
-                },
-            )
-            .await,
-    );
+    let child = t.child(&me, "first child run").await;
     eventually("child running", || running(&t, &child)).await;
     t.fake.finish_turn(&child, "first result");
     let child_running = || {
@@ -144,25 +111,12 @@ async fn a_too_large_resume_of_a_completed_child_changes_neither_log() {
     .await;
     let parent_lines = events(&t, &parent).len();
     let child_lines = events(&t, &child).len();
-    let resume = |key: &str, text: String| ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: format!("r-{key}"),
-        client_request_id: key.into(),
-        thread_id: child.clone(),
-        text,
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
+    let resume = |key: &str, text: String| {
+        send_input(&child, &format!("r-{key}"), key, text, InputMode::Followup)
     };
     let refused = t
-        .host
-        .command(resume("resume-big", "x".repeat(65_500)))
-        .await
-        .unwrap_err();
+        .command_err(resume("resume-big", "x".repeat(65_500)))
+        .await;
     assert_eq!(refused.reason, "payload_too_large", "{refused:?}");
     assert_eq!(
         events(&t, &parent).len(),
@@ -171,10 +125,8 @@ async fn a_too_large_resume_of_a_completed_child_changes_neither_log() {
     );
     assert_eq!(events(&t, &child).len(), child_lines, "child log unchanged");
     assert!(!child_running());
-    t.host
-        .command(resume("resume-ok", "second child run".into()))
-        .await
-        .unwrap();
+    t.command_ok(resume("resume-ok", "second child run".into()))
+        .await;
     eventually("child resumed", || running(&t, &child)).await;
     assert!(child_running());
 }
@@ -182,8 +134,7 @@ async fn a_too_large_resume_of_a_completed_child_changes_neither_log() {
 #[tokio::test]
 async fn a_queue_edit_too_large_for_the_log_is_refused_and_the_thread_keeps_working() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "big-edit", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("big-edit", "go", "running").await;
     let input_id = send(&t, &id, "big-edit-q", "queued", InputMode::Followup)
         .await
         .input_id
@@ -197,16 +148,9 @@ async fn a_queue_edit_too_large_for_the_log_is_refused_and_the_thread_keeps_work
         text,
         expected_queue_revision: None,
     };
-    let refused = t
-        .host
-        .command(edit("big-edit-1", oversized()))
-        .await
-        .unwrap_err();
+    let refused = t.command_err(edit("big-edit-1", oversized())).await;
     assert_eq!(refused.reason, "payload_too_large", "{refused:?}");
-    t.host
-        .command(edit("big-edit-2", "smaller".into()))
-        .await
-        .unwrap();
+    t.command_ok(edit("big-edit-2", "smaller".into())).await;
     let queued = t.host.store().fold(&id).unwrap().queued_inputs;
     assert_eq!(queued[0].text, "smaller");
 }
@@ -214,8 +158,7 @@ async fn a_queue_edit_too_large_for_the_log_is_refused_and_the_thread_keeps_work
 #[tokio::test]
 async fn an_answer_too_large_for_the_log_is_refused_before_the_engine_sees_it() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "big-answer", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("big-answer", "go", "running").await;
     t.fake.emit(
         &id,
         goat2_host::engine::EngineEvent::RequestOpened {
@@ -256,18 +199,12 @@ async fn an_answer_too_large_for_the_log_is_refused_before_the_engine_sees_it() 
             .filter(|c| matches!(c, FakeCall::Answer { key, .. } if key == "big-answer-key"))
             .count()
     };
-    let refused = t
-        .host
-        .command(answer("big-answer-1", oversized()))
-        .await
-        .unwrap_err();
+    let refused = t.command_err(answer("big-answer-1", oversized())).await;
     assert_eq!(refused.reason, "payload_too_large", "{refused:?}");
     assert_eq!(answered(), 0, "the engine never saw the answer");
     // Still open and answerable: the engine gets the smaller answer and the log records it.
-    t.host
-        .command(answer("big-answer-2", "this one".into()))
-        .await
-        .unwrap();
+    t.command_ok(answer("big-answer-2", "this one".into()))
+        .await;
     assert_eq!(answered(), 1);
     assert!(question().is_none());
 }

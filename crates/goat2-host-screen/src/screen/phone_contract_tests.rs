@@ -11,7 +11,6 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 
 use super::*;
-use crate::screen::child::CellRequest;
 use crate::screen::supervisor::Supervisor;
 
 const DEVICE: &str = "sim-contract";
@@ -102,25 +101,16 @@ fn reply(value: Value, effect: Effect) -> PhoneReply {
 async fn run_cell(engine: Arc<dyn PhoneEngine>, code: &str) -> Value {
     let supervisor = Supervisor::new(crate::screen::test_support::ensure_helper())
         .with_phone_engine(Some(engine));
-    let request = CellRequest {
-        run_id: "run-1",
-        turn_id: "turn-1",
-        cell_id: "cell-contract",
+    super::tests::run_cell(
+        &supervisor,
+        "t-contract",
+        "turn-1",
+        "cell-contract",
         code,
-        reset: false,
-        limits: json!({}),
-        wall_ms: 30_000,
-        mode: crate::screen::goat_port::CellMode::Screen,
-        code_ctx: None,
-        binding_hints: crate::screen::ScreenBindingHints::empty(),
-        upload_roots: &[],
-        brain_deadline: None,
-    };
-    supervisor
-        .run(supervisor.admit("t-contract").unwrap(), request)
-        .await
-        .unwrap()
-        .frame
+        json!({}),
+    )
+    .await
+    .frame
 }
 
 #[tokio::test]

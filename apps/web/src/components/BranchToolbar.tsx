@@ -1,5 +1,4 @@
 import { prefersReducedMotion } from "~/lib/reducedMotion.ts";
-import type { DraftSshDestination } from "../composerDraftStore";
 import { findSavedSshWorktreeOption, type SavedSshWorktreeOption } from "../lib/sshWorktree";
 import { WorkspaceMenuItems } from "./WorkspaceMenuItems";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
@@ -28,13 +27,15 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { type DraftId } from "../composerDraftStore";
+import { type DraftId, type DraftSshDestination } from "../composerDraftStore";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { useProject } from "../state/entities";
 import {
   ADD_TO_MACHINE_LABEL_CLASS,
   type EnvMode,
   type EnvironmentOption,
+  type MachineWithoutProject,
+  machineArrivalLabel,
   resolveContextStripLabelsCompact,
   resolveCurrentWorkspaceLabel,
   resolveWorkspaceChipLabel,
@@ -48,7 +49,6 @@ import {
 import { BranchToolbarEnvironmentSelector } from "./BranchToolbarEnvironmentSelector";
 import { openAddProjectToMachine } from "./AddProjectToMachineDialog";
 import { type AddProjectTarget, useAddProjectTargets } from "../hooks/useAddProjectTargets";
-import { type MachineWithoutProject, machineArrivalLabel } from "../lib/runOnArrival";
 import { BranchToolbarEnvModeSelector } from "./BranchToolbarEnvModeSelector";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
 import {
@@ -224,7 +224,6 @@ const RunContextSelector = memo(function RunContextSelector({
   const composerFloatingLayerProps = useComposerMenuProps();
   const activeEnvironment =
     availableEnvironments?.find((env) => env.environmentId === environmentId) ?? null;
-  // A folder no worktree can come from runs threads in place, whatever mode was requested.
   const forceNewWorktree = offersWorkspaceModes && requestedForceNewWorktree;
   const effectiveEnvMode = offersWorkspaceModes ? requestedEnvMode : "local";
   const WorkspaceIcon =
@@ -318,7 +317,6 @@ const RunContextSelector = memo(function RunContextSelector({
           {workspaceLabel}
         </ComposerContextLabel>
       ) : (
-        // The strip cuts this label when it is short of room, so hovering it shows the whole text.
         <Tooltip>
           <TooltipTrigger render={<span className="inline-flex min-w-0" />}>
             <ComposerContextLabel collapseWhenCompact={false}>{workspaceLabel}</ComposerContextLabel>
@@ -541,11 +539,7 @@ function animateLabelWidths(
   }
 }
 
-/**
- * Whether the strip's labels must collapse to icons. The strip is measured when
- * it, a control group or a hosted control resizes, when its text or children
- * change, and when fonts load, which covers everything the widths depend on.
- */
+/** Font loads and text changes can affect label fit even when the strip stays the same width. */
 function useLabelsOverflow(): readonly [
   attach: (element: HTMLDivElement | null) => (() => void) | undefined,
   overflows: boolean,

@@ -12,6 +12,7 @@ name = "aside-acp"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 futures-util.workspace = true
 goat2-engine-api = { path = "../goat2-engine-api" }
 goat2-secret-redaction = { path = "../goat2-secret-redaction" }

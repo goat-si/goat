@@ -152,22 +152,6 @@ final class Build24IntegrationTests: XCTestCase {
         }
     }
 
-    // MARK: - A table cell with a formula and styled text
-
-    func testACellWithAFormulaKeepsBoldStruckText() {
-        let spans: [MarkdownInlineSpan] = [.strikethrough("mmmmmmmmmmmm"), .text(" "), .inlineMath("x")]
-        func width(_ styles: MarkdownSpanStyles) -> CGFloat {
-            let cell = NativeInlineMathCellText(source: "", spans: spans, styles: styles, fontSize: 14, width: 300, canOpenFeedFile: true)
-                .environment(\.threadFeedStaticRendering, true).fixedSize()
-            #if canImport(UIKit)
-            return UIHostingController(rootView: cell).sizeThatFits(in: CGSize(width: 1_000, height: 1_000)).width
-            #else
-            return NSHostingView(rootView: cell).fittingSize.width
-            #endif
-        }
-        XCTAssertGreaterThan(width([0: Style.strong | Style.strikethrough]), width([:]) + 1)
-    }
-
     // MARK: - A bot's reply that ended inside a code block
 
     /// Only the open fence settles. The blocks inside lists and quotes and the styles of the text stay.

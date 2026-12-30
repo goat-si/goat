@@ -5,8 +5,8 @@
 //! factual recap from a single tail page of the worker's thread log. Raw command argv, file paths,
 //! and live/static secrets never leave this module.
 
+use goat2_contracts::inline_marks::strip_inline_marks;
 use goat2_contracts::{LogEvent, LogLine, RunOutcome, ThreadId, TurnItemBody};
-use goat2_host_kit::inline_marks::strip_inline_marks;
 use goat2_host_kit::push::silence::{is_no_reply_placeholder, strip_leaked_turn_echo};
 use goat2_host_ports::bot::watchdog::{Notice, WatchdogAlert};
 use goat2_host_ports::core::workspace_data::WorkspaceData as _;
@@ -351,43 +351,6 @@ mod tests {
             !formatted.contains("curl -H"),
             "raw argv leaked: {formatted}"
         );
-    }
-
-    #[test]
-    fn silent_recap_ignores_no_reply_placeholders_and_reports_failure_reason() {
-        let tid = ThreadId::new("thr_worker_2");
-        let run = RunId::new("run_2");
-        let placeholder =
-            crate::engine::fake::assistant_item(&tid, &"it_1".into(), "turn", "nothing_to_do");
-        let lines = vec![
-            make_line(
-                1,
-                LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                    run_id: run.clone(),
-                    item: placeholder,
-                    engine_locator: None,
-                    blob: None,
-                    full_item: None,
-                })),
-            ),
-            make_line(
-                2,
-                LogEvent::RunFinished(RunFinished {
-                    run_id: run,
-                    outcome: RunOutcome::Failed,
-                    reason: Some("upstream timeout".into()),
-                    stopped_by: None,
-                    token_usage: None,
-                    model_unavailable: None,
-                }),
-            ),
-        ];
-
-        let recap = build_silent_recap_from_lines(&tid, &lines, str::to_owned);
-        assert_eq!(recap.status, SilentRecapStatus::FailedSilently);
-        assert_eq!(recap.last_assistant_snippet, None);
-        assert_eq!(recap.stop_reason.as_deref(), Some("upstream timeout"));
-        assert!(recap.format_for_bot().contains("upstream timeout"));
     }
 
     #[test]

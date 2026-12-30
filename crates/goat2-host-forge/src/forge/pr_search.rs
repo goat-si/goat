@@ -1,4 +1,4 @@
-//! Cross-repository pull request search (lane L5, docs/design/forge-cross-repo-search.md).
+//! Cross-repository PR search (`docs/design/forge-cross-repo-search.md`).
 use super::*;
 use crate::forge::PullRequestSearchRef;
 

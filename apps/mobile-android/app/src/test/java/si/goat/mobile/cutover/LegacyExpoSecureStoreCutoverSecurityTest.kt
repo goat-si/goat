@@ -1,5 +1,6 @@
 package si.goat.mobile.cutover
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.content.Context
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
@@ -23,14 +24,13 @@ import javax.crypto.spec.GCMParameterSpec
 import si.goat.mobile.core.storage.KeyStoreLookup
 import si.goat.mobile.core.storage.LegacyExpoSecureStoreMigrator
 import si.goat.mobile.core.storage.MigrationFailureReason
-import si.goat.mobile.core.storage.SecureSecretStore
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class LegacyExpoSecureStoreCutoverSecurityTest {
 
     private lateinit var context: Context
-    private lateinit var targetStore: MapSecretStore
+    private lateinit var targetStore: InMemorySecretStore
     private lateinit var keyStore: MapKeyStoreLookup
 
     @Before
@@ -40,7 +40,7 @@ class LegacyExpoSecureStoreCutoverSecurityTest {
             .edit()
             .clear()
             .commit()
-        targetStore = MapSecretStore()
+        targetStore = InMemorySecretStore()
         keyStore = MapKeyStoreLookup()
     }
 
@@ -156,19 +156,6 @@ class LegacyExpoSecureStoreCutoverSecurityTest {
         }.toString()
     }
 
-    private class MapSecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun getString(key: String): String? = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean {
-            data.remove(key)
-            return true
-        }
-        override fun contains(key: String): Boolean = data.containsKey(key)
-    }
 
     private class MapKeyStoreLookup : KeyStoreLookup {
         val secretKeys = LinkedHashMap<String, SecretKey>()

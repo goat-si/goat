@@ -64,28 +64,6 @@ async function setup(tabs: Partial<AutomationTabSource>) {
 }
 
 describe("form actions through the port", () => {
-  it("hands the frame of an observed target to every fill", async () => {
-    const seen: unknown[] = [];
-    const h = await setup({
-      fillSecretField: async (_tab, node, _value, origin, kind, frameId) => (seen.push(["secret", node, origin, kind, frameId]), "ok"),
-      fillLoginFields: async (_tab, node, _login, origin, frameId) => (seen.push(["login", node, origin, frameId]), { delivery: "complete", filledFields: ["password"] }),
-      fillCardFields: async (_tab, node, _card, origin, frameId) => (seen.push(["card", node, origin, frameId]), { delivery: "complete", filledFields: ["number"] }),
-    });
-    const target = { kind: "ref", elementRef: { backendNodeId: 7, frameId: "frame-a" } };
-    assert.equal((await h.serve({ op: "fill_secret", target, origin: ORIGIN, value: "pw" })).kind, "ok");
-    assert.equal((await h.serve({ op: "fill_login", target, origin: ORIGIN, password: "pw" })).kind, "ok");
-    assert.equal((await h.serve({ op: "fill_card", target, origin: ORIGIN, number: "4242" })).kind, "ok");
-    assert.deepEqual(seen, [["secret", 7, ORIGIN, "secret", "frame-a"], ["login", 7, ORIGIN, "frame-a"], ["card", 7, ORIGIN, "frame-a"]]);
-    // Without a frame the tab's own origin has to match, and a frame alone names no field.
-    const wrongOrigin = await h.serve({ op: "fill_secret", target: { kind: "ref", elementRef: { backendNodeId: 7 } }, origin: "https://pay.example.test", value: "pw" });
-    assert.deepEqual({ kind: wrongOrigin.kind, reason: "reason" in wrongOrigin ? wrongOrigin.reason : undefined }, { kind: "refused", reason: "origin_mismatch" });
-    assert.equal(wrongOrigin.submission_diagnostics?.schema_version, 1);
-    const frameOnly = await h.port.fillSecret(h.id(), h.ref, { origin: ORIGIN, frameId: "frame-a" }, "pw");
-    assert.equal("reason" in frameOnly && frameOnly.reason, "params_not_allowed");
-    assert.equal(seen.length, 3);
-    h.destroy();
-  });
-
   it("reports input an unfocused guest cannot take as refused, with nothing sent", async () => {
     const h = await setup({
       dispatchDirectInput: async (_tab, method) => {

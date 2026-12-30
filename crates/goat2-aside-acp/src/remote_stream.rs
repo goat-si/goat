@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+use crate::citations::CitationStreamFilter;
 use crate::errors::{AsideError, sanitize_error_text};
 use crate::prompt::remote_content;
 use crate::remote::{RemoteControlClient, RemoteTurnRequest, SuspensionRequest};
@@ -130,6 +131,7 @@ impl RemoteControlClient {
             updates_tx,
             suspensions_tx,
             mut steers,
+            confirmed_local,
         } = req;
         // Writes have a task of their own, so a slow peer holds up neither reading nor a cancel. The set
         // ends the task when this turn is over.
@@ -167,6 +169,7 @@ impl RemoteControlClient {
         let mut steered: Option<bool> = None;
 
         let mut assistant_text = String::new();
+        let mut citations = CitationStreamFilter::default();
         // Drafts carried the text of the run.
         let mut drafted = false;
         let mut tool_calls = ToolCalls::new(updates_tx.clone());
@@ -183,6 +186,7 @@ impl RemoteControlClient {
                 for task in suspension_tasks.drain(..) {
                     task.abort();
                 }
+                flush_citations(&mut citations, &mut assistant_text, &updates_tx);
                 tool_calls.report_held();
                 media.flush();
                 // No answer comes to what was sent.
@@ -201,6 +205,7 @@ impl RemoteControlClient {
                 && sent.is_none()
                 && let Some(end) = ended.take()
             {
+                flush_citations(&mut citations, &mut assistant_text, &updates_tx);
                 return end.map(|stop_reason| (assistant_text, stop_reason));
             }
             tokio::select! {
@@ -222,7 +227,7 @@ impl RemoteControlClient {
                         "mode": "steer",
                         "message": {
                             "role": "user",
-                            "content": remote_content(&steer.text, &steer.images),
+                            "content": remote_content(&steer.for_remote(confirmed_local), &steer.images),
                             "timestamp": crate::state::now_epoch_ms(),
                             "metadata": { "steer": true }
                         }
@@ -271,6 +276,7 @@ impl RemoteControlClient {
                     for task in suspension_tasks.drain(..) {
                         task.abort();
                     }
+                    flush_citations(&mut citations, &mut assistant_text, &updates_tx);
                     tool_calls.report_held();
                     media.flush();
                     // Aside may still run a steer it has not acknowledged.
@@ -313,6 +319,7 @@ impl RemoteControlClient {
                             if let Some(end) = ended.take().or_else(|| early.take().map(|early| early.end)) {
                                 early = Some(EarlyEnd::new(end, START_WAIT));
                                 asking = None;
+                                flush_citations(&mut citations, &mut assistant_text, &updates_tx);
                                 drafted = false;
                             }
                             steered = Some(false);
@@ -333,12 +340,12 @@ impl RemoteControlClient {
                             asking = None;
                             ack_by = None;
                             steered = steered.map(|_| true);
-                            drafted |= handle_draft_frame(
-                                &frame,
-                                &mut assistant_text,
-                                &mut tool_calls,
-                                &updates_tx,
-                            );
+                            let mut out = TurnText {
+                                text: &mut assistant_text,
+                                citations: &mut citations,
+                                updates: &updates_tx,
+                            };
+                            drafted |= handle_draft_frame(&frame, &mut out, &mut tool_calls);
                         }
                         "event" => {
                             if let Some(ev) = frame.get("event") {
@@ -353,11 +360,15 @@ impl RemoteControlClient {
                                             ack_by = None;
                                             steered = steered.map(|_| true);
                                         }
+                                        let mut out = TurnText {
+                                            text: &mut assistant_text,
+                                            citations: &mut citations,
+                                            updates: &updates_tx,
+                                        };
                                         let names = handle_committed_message(
                                             ev,
-                                            &mut assistant_text,
+                                            &mut out,
                                             &mut drafted,
-                                            &updates_tx,
                                             &mut tool_calls,
                                             &mut gauge,
                                             &mut media,
@@ -384,6 +395,11 @@ impl RemoteControlClient {
                                         for task in suspension_tasks.drain(..) {
                                             task.abort();
                                         }
+                                        flush_citations(
+                                            &mut citations,
+                                            &mut assistant_text,
+                                            &updates_tx,
+                                        );
                                         tool_calls.report_held();
                                         gauge.turn_end(ev);
                                         let status = ev.get("status").and_then(Value::as_str).unwrap_or("completed");
@@ -658,28 +674,61 @@ fn connect_error(error: WsError) -> AsideError {
     }
 }
 
-/// Reports a draft. True when it was text of the answer.
-fn handle_draft_frame(
-    frame: &Value,
+struct TurnText<'a> {
+    text: &'a mut String,
+    citations: &'a mut CitationStreamFilter,
+    updates: &'a mpsc::UnboundedSender<Value>,
+}
+
+impl TurnText<'_> {
+    fn emit(&mut self, text: &str) {
+        emit_assistant_text(text, self.text, self.updates);
+    }
+
+    fn flush(&mut self) {
+        flush_citations(self.citations, self.text, self.updates);
+    }
+}
+
+fn emit_assistant_text(
+    text: &str,
     assistant_text: &mut String,
-    tool_calls: &mut ToolCalls,
     updates_tx: &mpsc::UnboundedSender<Value>,
-) -> bool {
+) {
+    if text.is_empty() {
+        return;
+    }
+    assistant_text.push_str(text);
+    let _ = updates_tx.send(json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": text }
+    }));
+}
+
+fn flush_citations(
+    citations: &mut CitationStreamFilter,
+    assistant_text: &mut String,
+    updates_tx: &mpsc::UnboundedSender<Value>,
+) {
+    let rest = citations.finish();
+    emit_assistant_text(&rest, assistant_text, updates_tx);
+}
+
+/// Reports a draft. True when it was text of the answer.
+fn handle_draft_frame(frame: &Value, out: &mut TurnText<'_>, tool_calls: &mut ToolCalls) -> bool {
     let channel = frame
         .get("channel")
         .and_then(Value::as_str)
         .unwrap_or_default();
     let op = frame.get("op").and_then(Value::as_str).unwrap_or_default();
     if channel.ends_with(":text") && op == "append" {
+        out.citations.ingest_value(frame);
         if let Some(chunk) = frame.get("chunk").and_then(Value::as_str) {
             if !chunk.is_empty() {
                 tool_calls.report_held();
             }
-            assistant_text.push_str(chunk);
-            let _ = updates_tx.send(json!({
-                "sessionUpdate": "agent_message_chunk",
-                "content": { "type": "text", "text": chunk }
-            }));
+            let clean = out.citations.push(chunk);
+            out.emit(&clean);
             return !chunk.is_empty();
         }
     } else if channel.ends_with(":thinking") && op == "append" {
@@ -687,7 +736,7 @@ fn handle_draft_frame(
             if !chunk.is_empty() {
                 tool_calls.report_held();
             }
-            let _ = updates_tx.send(json!({
+            let _ = out.updates.send(json!({
                 "sessionUpdate": "agent_thought_chunk",
                 "content": { "type": "text", "text": chunk }
             }));
@@ -702,7 +751,7 @@ fn handle_draft_frame(
         && let Some(update) = running_update(tool_id, &extract_tool_content_text(val), val)
     {
         tool_calls.started(tool_id);
-        let _ = updates_tx.send(update);
+        let _ = out.updates.send(update);
     }
     false
 }
@@ -710,9 +759,8 @@ fn handle_draft_frame(
 /// Reports a finished message, and returns the names of the images to ask for.
 fn handle_committed_message(
     ev: &Value,
-    assistant_text: &mut String,
+    out: &mut TurnText<'_>,
     drafted: &mut bool,
-    updates_tx: &mpsc::UnboundedSender<Value>,
     tool_calls: &mut ToolCalls,
     gauge: &mut ContextGauge,
     media: &mut TurnMedia,
@@ -723,6 +771,7 @@ fn handle_committed_message(
     let role = msg.get("role").and_then(Value::as_str).unwrap_or_default();
     match role {
         "toolResult" => {
+            out.citations.ingest_value(msg);
             let Some(id) = msg.get("toolCallId").and_then(Value::as_str) else {
                 return Vec::new();
             };
@@ -731,22 +780,23 @@ fn handle_committed_message(
             media.tool_result(id, is_err, extract_tool_content_text(msg), msg)
         }
         "assistant" => {
+            out.citations.ingest_value(msg);
             let blocks = msg.get("content").and_then(Value::as_array);
             // Drafts already carried the text, unless there were none.
-            if !*drafted {
+            if *drafted {
+                out.flush();
+            } else {
                 let mut said = false;
                 for block in blocks.into_iter().flatten() {
                     if block.get("type").and_then(Value::as_str) == Some("text")
                         && let Some(t) = block.get("text").and_then(Value::as_str)
                     {
-                        assistant_text.push_str(t);
                         said |= !t.is_empty();
-                        let _ = updates_tx.send(json!({
-                            "sessionUpdate": "agent_message_chunk",
-                            "content": { "type": "text", "text": t }
-                        }));
+                        let clean = out.citations.push(t);
+                        out.emit(&clean);
                     }
                 }
+                out.flush();
                 *drafted = said;
             }
             tool_calls.committed(msg);
@@ -858,6 +908,7 @@ mod tests {
                 ready: mpsc::channel(1).1,
                 prompts: TurnPrompts::new(None, mpsc::unbounded_channel().0),
             },
+            confirmed_local: true,
         }
     }
 

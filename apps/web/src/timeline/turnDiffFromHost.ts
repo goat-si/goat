@@ -31,13 +31,8 @@ export function turnDiffFromHost(summary: TurnDiffSummary, list: DiffList): Turn
 
 type CacheEntry = { list: DiffList } | { promise: Promise<DiffList> };
 
-/**
- * backlog P1.md:318: a host with checkpointRevertMarkers marks the turns a checkpoint file restore
- * undid in every vcs_diff list (TurnCheckpoint.reverted, kept in the host's reverts.json). The thread's
- * own turn list (useThreadCheckpoints, read again after a run, a rollback, a reconnect and when the
- * window comes back) decides, so another client or a reload sees the same turns. undefined for an
- * older host or before that list loaded: the browser's own record decides, as before.
- */
+/** Use the thread's vcs_diff revert markers so all clients agree after a restore.
+ * Return undefined for older hosts or a pending list so the browser's record applies. */
 export function hostRevertedMark(
   turns: ReadonlyArray<TurnCheckpoint> | undefined,
   runId: string,

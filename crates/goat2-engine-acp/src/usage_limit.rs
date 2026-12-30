@@ -2,7 +2,6 @@
 
 use serde_json::Value;
 
-use crate::agents::antigravity_recovery::is_valid_rfc3339_timestamp;
 use crate::flavor::PromptError;
 use crate::stderr::sanitize_error_text;
 
@@ -17,6 +16,12 @@ pub use aside::{
     ASIDE_AUTH_REQUIRED_CODE, ASIDE_RATE_LIMITED_CODE, classify_aside_prompt_auth_error,
     classify_aside_prompt_usage_limit,
 };
+
+/// True when `msg_lower` is explicitly framed as a tool, MCP server, plugin, or connector failure
+/// rather than the model provider's own error.
+pub(crate) fn is_explicit_mcp_or_tool_prefix(msg_lower: &str) -> bool {
+    aside::is_explicit_mcp_or_tool_prefix(msg_lower)
+}
 
 const TIMESTAMP_JSON_KEYS: &[&str] = &[
     "resetAt",
@@ -92,6 +97,17 @@ pub(crate) fn collect_json_strings(
     }
 }
 
+/// Collect `error.message` (bounded to `MAX_SCAN_BYTES`) followed by up to `MAX_JSON_NODES`
+/// non-empty strings from `error.data` (each bounded to 1024 bytes, depth capped at `MAX_JSON_DEPTH`).
+pub(crate) fn collect_prompt_error_texts(error: &PromptError) -> Vec<String> {
+    let mut texts = vec![bounded_slice(&error.message, MAX_SCAN_BYTES).to_owned()];
+    if let Some(data) = error.data.as_ref() {
+        let mut budget = MAX_JSON_NODES;
+        collect_json_strings(data, 0, &mut budget, &mut texts);
+    }
+    texts
+}
+
 fn sanitize_and_validate_timestamp(raw: &str, extra_secrets: &[String]) -> Option<String> {
     let scrubbed = sanitize_error_text(raw, extra_secrets);
     let cleaned: String = scrubbed
@@ -105,7 +121,18 @@ fn sanitize_and_validate_timestamp(raw: &str, extra_secrets: &[String]) -> Optio
     if trimmed.is_empty() || trimmed.contains("[redacted]") {
         return None;
     }
-    is_valid_rfc3339_timestamp(trimmed).then(|| trimmed.to_owned())
+    // Preserve strict RFC 3339 syntax (full `:SS`, hour 00..=23, year >= 1970, explicit timezone):
+    // `parse_rfc3339_ms` also accepts ISO-8601 `HH:MMZ`, `24:00:00`, and pre-epoch timestamps.
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 20
+        || bytes.len() > 40
+        || bytes.get(16) != Some(&b':')
+        || bytes.get(11..13) == Some(b"24")
+    {
+        return None;
+    }
+    (goat2_engine_api::parse_rfc3339_ms(trimmed).is_some() && &bytes[..4] >= b"1970".as_slice())
+        .then(|| trimmed.to_owned())
 }
 
 fn extract_timestamp_from_json(
@@ -201,29 +228,6 @@ pub fn extract_reset_at(
     extract_timestamp_from_text(message, extra_secrets)
 }
 
-fn has_http_429_marker(lower: &str) -> bool {
-    const MARKERS: &[&str] = &[
-        "http 429",
-        "http/1.1 429",
-        "http/2 429",
-        "status 429",
-        "status: 429",
-        "status=429",
-        "statuscode 429",
-        "statuscode: 429",
-        "status_code 429",
-        "status_code: 429",
-        "code 429",
-        "code: 429",
-        "code=429",
-        "error 429",
-        "429 too many",
-        "429 resource_exhausted",
-        "429 rate",
-    ];
-    MARKERS.iter().any(|m| lower.contains(m))
-}
-
 /// True when `code` or lowercased error text indicates a rate-limit or quota exhaustion error.
 pub fn is_rate_limit_or_quota(code: i32, lower: &str) -> bool {
     if code == 429 {
@@ -255,7 +259,9 @@ pub fn is_rate_limit_or_quota(code: i32, lower: &str) -> bool {
         "quotaresettimestamp",
         "quota_reset_timestamp",
     ];
-    if MARKERS.iter().any(|m| lower.contains(m)) || has_http_429_marker(lower) {
+    if MARKERS.iter().any(|m| lower.contains(m))
+        || goat2_engine_api::has_stated_http_status(lower, 429)
+    {
         return true;
     }
     lower.contains("rate limit")
@@ -304,7 +310,7 @@ const AUTH_REQUIRED_CODE: i32 = -32000;
 
 /// Whether the agent's message is itself a refused sign-in: its first sentence says that and nothing else. A
 /// message that only quotes one (a tool or an MCP server that was refused) is not.
-fn states_refused_sign_in(message: &str) -> bool {
+pub(crate) fn states_refused_sign_in(message: &str) -> bool {
     let first = message
         .split(['.', ',', '\n'])
         .next()
@@ -359,6 +365,12 @@ pub(crate) fn prompt_account_signal(
     } else {
         None
     };
+    if driver == "grok"
+        && error.code != GROK_RATE_LIMIT_CODE
+        && crate::agents::grok_auth::should_suppress_account_signal(error, usage_limit.is_some())
+    {
+        return None;
+    }
     // Antigravity names 401 and 403 only in its text, and they pause it for a minute at most.
     let read_error = if driver == "antigravity" {
         AccountSignal::from_error_text
@@ -480,19 +492,15 @@ pub fn classify_prompt_usage_limit(
 ) -> Option<(String, Option<String>)> {
     let safe_msg =
         sanitize_error_text(bounded_slice(&error.message, MAX_SCAN_BYTES), extra_secrets);
-    if error.code != 429 && aside::is_explicit_mcp_or_tool_prefix(&safe_msg.to_ascii_lowercase()) {
+    if error.code != 429 && is_explicit_mcp_or_tool_prefix(&safe_msg.to_ascii_lowercase()) {
         return None;
     }
-    let mut data_strings = Vec::new();
-    if let Some(data) = error.data.as_ref() {
-        let mut budget = MAX_JSON_NODES;
-        collect_json_strings(data, 0, &mut budget, &mut data_strings);
-    }
-    let combined = if data_strings.is_empty() {
+    let texts = collect_prompt_error_texts(error);
+    let combined = if texts.len() <= 1 {
         safe_msg
     } else {
         let joined = sanitize_error_text(
-            bounded_slice(&data_strings.join(" "), MAX_SCAN_BYTES),
+            bounded_slice(&texts[1..].join(" "), MAX_SCAN_BYTES),
             extra_secrets,
         );
         format!("{safe_msg} {joined}")

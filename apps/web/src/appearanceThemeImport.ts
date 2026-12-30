@@ -1,7 +1,6 @@
-// Helper for Appearance settings: built-in palette selection, editor/native theme JSON import,
-// localStorage cache persistence, strict WCAG contrast & alpha checks, and live CSS custom property
-// syncing across both lifted [data-v1] tokens and GOAT 2 --goat2-* shell chrome variables.
-import { clamp01, parseColorToRgba, type RgbTuple, type RgbaTuple } from "./lib/cssColorParse.ts";
+import { clamp01, contrastRatio, parseColorToRgba, type RgbTuple, type RgbaTuple } from "./lib/cssColorParse.ts";
+import { isRecord } from "./lib/records.ts";
+import { relativeLuminanceUnit } from "./lib/colorLuminance.ts";
 import { getDarkBrightness } from "./hooks/useDarkBrightness.ts";
 import { isSafeAppearance } from "./appearanceSafeMode.ts";
 import { syncPaletteScope } from "./appearancePaletteScope.ts";
@@ -18,7 +17,7 @@ import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
 import { readThemeExtras, type ThemeExtras } from "./appearance/themeExtras.ts";
 import { __resetThemeCssForTests, syncThemeCss } from "./themeCss.ts";
 
-export { parseColorToRgba };
+export { isRecord, parseColorToRgba };
 export type { RgbTuple, RgbaTuple };
 
 export const ACTIVE_THEME_PALETTE_STORAGE_KEY = "goat2:theme-palette";
@@ -175,10 +174,6 @@ export const APPLIED_CSS_PROPERTIES: ReadonlyArray<string> = [
   "--goat2-palette-sidebar",
 ];
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 const LIGHT_BACKDROP_RGB: RgbTuple = { r: 1, g: 1, b: 1 };
 const DARK_BACKDROP_RGB: RgbTuple = { r: 24 / 255, g: 24 / 255, b: 24 / 255 };
 
@@ -200,19 +195,6 @@ function compositeOver(foreground: RgbaTuple, background: RgbTuple): RgbTuple {
     g: foreground.g * a + background.g * inv,
     b: foreground.b * a + background.b * inv,
   };
-}
-
-function relativeLuminance(rgb: RgbTuple): number {
-  const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
-  return 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
-}
-
-function contrastRatio(a: RgbTuple, b: RgbTuple): number {
-  const l1 = relativeLuminance(a);
-  const l2 = relativeLuminance(b);
-  const hi = Math.max(l1, l2);
-  const lo = Math.min(l1, l2);
-  return (hi + 0.05) / (lo + 0.05);
 }
 
 /** Computes worst-case WCAG contrast ratio between canvas and text, compositing alpha accurately. */
@@ -248,16 +230,13 @@ function inferAppearance(rawType: unknown, canvasColor: string | undefined): The
     const rgba = parseColorToRgba(canvasColor);
     if (rgba) {
       const composited = compositeOver(rgba, DARK_BACKDROP_RGB);
-      return relativeLuminance(composited) >= 0.35 ? "light" : "dark";
+      return relativeLuminanceUnit(composited) >= 0.35 ? "light" : "dark";
     }
   }
   return "dark";
 }
 
-/**
- * A parsed GOAT 2 role JSON theme (a file that is neither a VS Code nor a GOAT 1 theme) as a palette. Reading the file and
- * GOAT 1's converter for VS Code and GOAT 1 files live in themeFileImport.ts (readThemeSource), off the boot path.
- */
+/** themeFileImport.ts handles VS Code and GOAT 1 conversion separately to keep it off the boot path. */
 export function readNativeThemeJson(parsed: Readonly<Record<string, unknown>>, fallbackName?: string): ThemeImportResult {
   const rawColors = parsed["colors"];
   if (!isRecord(rawColors)) {
@@ -547,7 +526,6 @@ export function applyDarkBrightness(root: HTMLElement, dark: boolean): void {
   }
 }
 
-/** Applies (or clears) the selected palette CSS custom properties (both [data-v1] and --goat2-* shell chrome) on documentElement. */
 export function applyThemePaletteToDom(
   requestedPaletteId: string,
   appearance: ThemeAppearance,

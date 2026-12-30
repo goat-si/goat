@@ -35,10 +35,8 @@ pub fn write_capability_manifest_atomic(
     Ok((path, capability_manifest_sha256(manifest_text)))
 }
 
-/// MCP session mode flags (`--compact` and `--read-only`).
-/// Never forwarded as CLI flags to external pinned `cua-driver`; enforced in GOAT's native helper
-/// (`McpNativeSession`) and across all `CuaDriver` transports (`McpStdio`, `EmbeddedDaemon`,
-/// shared helper sessions).
+/// Enforce `--compact` and `--read-only` in native helper sessions and every driver transport.
+/// Never forward them to the external pinned driver.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct McpSessionFlags {
     pub compact: bool,
@@ -89,12 +87,6 @@ fn test_versions() -> std::sync::MutexGuard<'static, std::collections::HashMap<P
     VERSIONS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Runs the driver of "state_dir" as if "version" were the pinned release, for tests of a later one.
-#[cfg(all(test, unix))]
-pub(crate) fn expect_driver_version_for_test(state_dir: &Path, version: &str) {
-    test_versions().insert(state_dir.to_owned(), version.to_owned());
-}
-
 /// Arguments of a driver on this process's stdio. --embedded also keeps the whole tool list: without it (or with
 /// --socket alone, trycua/cua#10593) mcp serves three packed tools the host does not speak.
 pub(super) const STDIO_ARGS: [&str; 3] = ["mcp", "--direct", "--embedded"];
@@ -122,11 +114,8 @@ pub struct DriverLaunch {
 }
 
 impl DriverLaunch {
-    /// Full async resolution for a host ([crate::cua::helper::resolve_helper]): GOAT 2's atomic managed
-    /// helper install at `<data_dir>/computer-use-helper/GOAT Computer Use.app` or its bundled
-    /// helper in `Contents/Helpers/` (zero legacy fallback), backed by the in-memory
-    /// stat-fingerprint cache (`DF-102`). Returns the resolved launch (if any) and an optional
-    /// diagnostic note.
+    /// Resolve a managed or bundled helper through [crate::cua::helper::resolve_helper] and its
+    /// stat cache, returning the launch and diagnostic when available. Never use legacy helpers.
     pub async fn resolve_for_host(
         data_dir: &Path,
         state_dir: impl Into<PathBuf>,
@@ -171,10 +160,8 @@ impl DriverLaunch {
         )
     }
 
-    /// [DriverLaunch::for_host]'s rule for a host at `host_exe`: its helper; else, for a
-    /// packaged host, nothing (the grants belong to the helper, never to the app: a packaged build
-    /// runs computer use only through its helper), so it answers `driver_unavailable` and never
-    /// runs a bare or inherited driver; else an unpackaged host's driver ([choose_executable]).
+    /// Packaged macOS grants belong to the helper. If missing, fail with `driver_unavailable`.
+    /// Outside the bundle, fall back to [choose_executable].
     pub(super) fn plan(
         host_exe: Option<&Path>,
         helper_env: Option<std::ffi::OsString>,
@@ -324,12 +311,9 @@ impl DriverLaunch {
     }
 }
 
-/// True when `host_exe` resides inside a packaged GOAT 2 install on any supported OS (`WL-103` /
-/// `WL-205`):
-/// - macOS `.app` bundle (`<X>.app/Contents/...`),
-/// - Windows or Linux packaged Electron app (`.../resources/bin/<exe>`, case-insensitive),
-/// - Linux ephemeral AppImage mount (`/tmp/.mount_*` or `/var/tmp/.mount_*`),
-/// - Packaged server core archive (`runtime-manifest.json` regular file beside `host_exe`).
+/// Recognize macOS `.app/Contents`, case-insensitive Electron `resources/bin`, Linux AppImage
+/// mounts under /tmp or /var/tmp and server archives with a regular adjacent
+/// `runtime-manifest.json`.
 pub fn is_packaged_executable(host_exe: &Path) -> bool {
     if crate::cua::provision::is_packaged_host(host_exe)
         || crate::cua::provision::is_ephemeral_appimage_mount(host_exe)
@@ -350,12 +334,8 @@ pub fn is_packaged_executable(host_exe: &Path) -> bool {
             .is_some_and(|n| n.eq_ignore_ascii_case("resources"))
 }
 
-/// [DriverLaunch::for_host]'s rule: a bundled driver that is a regular file wins; a host inside a
-/// packaged install (macOS `.app/Contents/`, Windows/Linux `resources/bin/`, Linux AppImage mount,
-/// or packaged server archive with `runtime-manifest.json`) runs its bundled driver or none, never
-/// one an inherited [DRIVER_ENV] names (a broken package answers `driver_unavailable`); any other
-/// host may use a non-empty [DRIVER_ENV] (cargo runs, the live tests). An unknown host path counts
-/// as packaged.
+/// Prefer a regular bundled driver. Packaged and unknown host paths fail closed without one. Only
+/// known unpackaged hosts may use a nonempty [DRIVER_ENV].
 pub(crate) fn choose_executable(
     host_exe: Option<&std::path::Path>,
     env: Option<std::ffi::OsString>,

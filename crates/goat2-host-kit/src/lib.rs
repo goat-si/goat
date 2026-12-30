@@ -43,7 +43,7 @@ pub mod harness;
 pub mod heap;
 pub mod http_guard;
 pub mod idle_reclaim;
-pub mod inline_marks;
+pub use goat2_contracts::inline_marks;
 pub mod keep_awake;
 pub mod lan_switch;
 // The lightweight background model catalog and the Auto ranker Dreaming and text generation share.
@@ -60,6 +60,7 @@ pub mod remote_audit;
 #[cfg(windows)]
 pub use goat2_engine_api::owner_acl;
 pub mod notification_dismiss;
+pub mod pdf_text;
 pub mod pid_wake_guard;
 pub mod power;
 pub mod presence;
@@ -73,6 +74,7 @@ pub mod pressure_events;
 #[cfg(target_os = "macos")]
 #[path = "pressure_events_macos.rs"]
 pub mod pressure_events;
+pub mod primitives;
 pub mod process_bg;
 // Next-prompt suggestions: the silence filter, the background prompt and its run context.
 pub mod prompt_suggestion;

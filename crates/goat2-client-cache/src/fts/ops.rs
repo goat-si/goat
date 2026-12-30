@@ -6,8 +6,7 @@ use crate::error::CacheError;
 use crate::fts::escape::build_safe_fts_query;
 use crate::fts::{DEFAULT_FTS_LIMIT, FtsHit, FtsSearchQuery, MAX_FTS_LIMIT};
 
-/// Executes a safe, bounded top-K FTS5 search over `shell_cards_fts`, ranked by weighted BM25
-/// (`title` 10.0, `subtitle` 4.0, `project_id` 2.0) with recency tie-breaking.
+/// Rank by BM25 (title 10, subtitle 4, project ID 2), breaking ties by recency.
 pub fn search_shell_cards(
     conn: &Connection,
     query: &FtsSearchQuery,
@@ -85,8 +84,7 @@ pub fn rebuild_fts_index(conn: &Connection) -> Result<(), CacheError> {
     Ok(())
 }
 
-/// Runs SQLite FTS5's external-content integrity check (`rank = 1`) verifying every indexed
-/// entry against the backing `shell_cards` content table.
+/// Check the index against its external content in `shell_cards` using FTS5 rank 1.
 pub fn verify_fts_integrity(conn: &Connection) -> Result<(), CacheError> {
     conn.execute(
         "INSERT INTO shell_cards_fts(shell_cards_fts, rank) VALUES('integrity-check', 1)",

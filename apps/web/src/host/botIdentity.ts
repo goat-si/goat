@@ -5,7 +5,7 @@ import { useContext, useRef, useSyncExternalStore } from "react";
 import type { BotFace, BotProfile, MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { TurnThreadContextNode } from "../state/turnThreadCardPlace.ts";
-import { cardRevision } from "./cardRevisions.ts";
+import { cardRevision } from "@goat2/client/card-sync";
 import { useOptionalHostClient } from "./HostProvider.tsx";
 import type { HostState } from "./store.ts";
 
@@ -92,10 +92,7 @@ function remoteIdentity(card: ThreadCard | null | undefined): BotIdentity | null
   return { botId, name: card.title.trim() || botId, role: botId === "main" ? "main" : "member", face: null, machine: card.machine };
 }
 
-/**
- * The bot whose thread this is (its session, a chat tab or a channel conversation), or null for any other thread.
- * `nodeId` names the machine the thread is on; null reads this machine first, then the one other machine holding it.
- */
+/** Without a node ID, prefer the local bot and accept a remote match only if it is unique. */
 export function botIdentityOfThread(state: Pick<HostState, "bots" | "cards">, threadId: string, nodeId: string | null): BotIdentity | null {
   if (nodeId !== null) return remoteIdentity(remoteBotIndex(state.cards).byThread.get(nodeId + " " + threadId));
   const profile = profileIndex(state.bots).get(threadId);

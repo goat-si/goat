@@ -1,5 +1,3 @@
-// Settings › Fleet: first-class Fleet overview, topology, Tailscale proxy routing, and activity analysis inside Settings.
-// Reuses FleetWorkspaceContent without leaving Settings or duplicating topbar/rail chrome.
 import type { MachineRef } from "@goat2/contracts-rs";
 import { FleetWorkspaceContent } from "../fleet/FleetMode.tsx";
 import type { MachinesSubpage } from "./MachinesSettingsPage.tsx";

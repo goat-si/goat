@@ -55,12 +55,9 @@ pub struct AntigravityProbeSettings {
 
 /// v1 `antigravityAuthLabel` (antigravityAuthSupport.ts:116-127).
 pub fn antigravity_auth_label(method: &str) -> &'static str {
-    match method {
-        "oauth-business" => "Gemini Enterprise",
-        "gemini-api-key" => "Gemini API key",
-        "agent-platform" => "Agent Platform",
-        _ => "Google account",
-    }
+    crate::agents::antigravity_auth::AntigravityAuthMethod::from_id(method)
+        .unwrap_or_default()
+        .label()
 }
 
 /// v1 `antigravityAuthConfigIssue` (antigravityAuthSupport.ts:129-144).
@@ -68,19 +65,19 @@ pub fn antigravity_auth_config_issue(
     method: &str,
     settings: &AntigravityProbeSettings,
 ) -> Option<&'static str> {
-    let gcp = !settings.gcp_project.is_empty() && !settings.gcp_location.is_empty();
-    match method {
-        "oauth-business" if !gcp => Some(
-            "Gemini Enterprise needs a GCP project and location in the Antigravity provider settings.",
-        ),
-        "gemini-api-key" if !settings.api_key_set => {
-            Some("Enter a Gemini API key in the Antigravity provider settings.")
-        }
-        "agent-platform" if !settings.api_key_set && !gcp => Some(
-            "Agent Platform needs an API key, or a GCP project and location, in the Antigravity provider settings.",
-        ),
-        _ => None,
+    let auth_method = crate::agents::antigravity_auth::AntigravityAuthMethod::from_id(method)?;
+    crate::agents::antigravity_auth::AntigravityAuthConfig {
+        auth_method,
+        api_key: if settings.api_key_set {
+            "set".to_owned()
+        } else {
+            String::new()
+        },
+        gcp_project: settings.gcp_project.clone(),
+        gcp_location: settings.gcp_location.clone(),
+        credential_storage: Default::default(),
     }
+    .issue()
 }
 
 /// v1 AntigravityInstallation.ts:282-307 and its `wrapFailure` / `completedRelease` details.

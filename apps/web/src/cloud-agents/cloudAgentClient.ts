@@ -59,7 +59,6 @@ async function expect<K extends CloudAgentResult["kind"]>(
   return value.kind === kind ? { ok: true, value: value as Extract<CloudAgentResult, { kind: K }> } : cloudFailure(undefined);
 }
 
-/** The session of an answer. Its conversation goes to where the open session reads it. */
 function sessionOf(client: CloudClient, machine: MachineRef | null, answer: CloudAnswer<Extract<CloudAgentResult, { kind: "session" }>>): CloudAnswer<CloudAgentSessionState> {
   if (!answer.ok) return answer;
   const { session, timeline } = answer.value;

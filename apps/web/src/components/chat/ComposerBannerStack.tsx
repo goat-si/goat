@@ -263,10 +263,8 @@ function isElementOverflowing(
 ): boolean {
   if (getComputedStyle(element).position === "absolute") return true;
   return [element, ...element.querySelectorAll("*")].some((node) => {
-    // A range spans laid-out content only; scrollWidth also counts positioned layers
-    // such as a link's touch hit area, which overflow without cutting any text.
-    // The two rects can disagree by float rounding (~0.00001px on phones); real
-    // overflow is at least one layout unit, 1/64 of a device pixel.
+    // A Range excludes positioned hit areas that inflate scrollWidth.
+    // Rounding noise is smaller than one layout unit (1/64 of a device pixel).
     range.selectNodeContents(node);
     return (
       range.getBoundingClientRect().width >

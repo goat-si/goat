@@ -8,7 +8,8 @@ use goat2_contracts::{ChatAttachment, ChatAttachmentType, InputId, RequestOutcom
 use goat2_engine_api::Instructions;
 use serde_json::{Value, json};
 
-use super::fake::{Fake, input, instant, params, settings, settings_mode, tick, with_mcp};
+use super::fake::{Fake, input, params, settings, settings_mode, tick, with_mcp};
+use super::recovery_tests::{instant_session, start_held_turn};
 use super::session_more_tests::*;
 use super::session_tests::{answer, answered, me, open, status, steer_status, turn_id};
 use crate::seam::{Backend, Input, StartParams};
@@ -139,11 +140,7 @@ async fn an_uncertain_steer_is_cancelled_before_any_later_prompt_and_cancellatio
 async fn native_subagent_lifecycle_keeps_one_identity_and_projects_its_terminal_result() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     fake.emit(
         "session.tool.input.started",
         json!({"sessionID": me(), "assistantMessageID": "m", "id": "task", "name": "subagent"}),
@@ -186,11 +183,7 @@ async fn native_subagent_lifecycle_keeps_one_identity_and_projects_its_terminal_
 async fn a_background_child_result_is_held_for_a_continuation_after_the_parent_finishes() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     fake.emit(
         "session.tool.input.started",
         json!({"sessionID": me(), "assistantMessageID": "m", "id": "task", "name": "subagent"}),
@@ -250,11 +243,7 @@ async fn maps_native_todo_tool_output_and_rejects_an_unmatched_tool_result() {
     for malformed in [false, true] {
         let fake = Fake::new().await;
         let (sink, session) = open(&fake).await;
-        assert_eq!(
-            status(&session.start_turn(input("i", "hold"), settings()).await),
-            "accepted"
-        );
-        tick().await;
+        start_held_turn(&session).await;
         if !malformed {
             fake.emit("session.tool.input.started", json!({"sessionID": me(), "assistantMessageID": "m", "id": "todo", "name": "todowrite"}));
             fake.emit("session.tool.called", json!({"sessionID": me(), "assistantMessageID": "m", "id": "todo", "input": {}, "executed": true}));
@@ -406,11 +395,7 @@ async fn child_approval_grants_stay_scoped_to_the_child_and_duplicate_replies_ar
 async fn shutdown_closes_the_runtime_even_if_native_interruption_stalls() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     let gate = fake.hold_interrupt(None);
     let started = std::time::Instant::now();
     session.shutdown().await;
@@ -432,13 +417,8 @@ async fn shutdown_closes_the_runtime_even_if_native_interruption_stalls() {
 #[tokio::test]
 async fn reconnect_restores_and_closes_requests_for_owned_active_child_sessions() {
     let fake = Fake::new().await;
-    let sink = RecordingSink::new();
-    let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    let (sink, session) = instant_session(&fake).await;
+    start_held_turn(&session).await;
     let prompt = fake.calls_of("session.prompt")[0]["id"].clone();
     fake.emit(
         "session.created",
@@ -486,13 +466,8 @@ async fn reconnect_restores_and_closes_requests_for_owned_active_child_sessions(
 #[tokio::test]
 async fn recovery_finishes_the_parent_and_offers_a_later_background_wake() {
     let fake = Fake::new().await;
-    let sink = RecordingSink::new();
-    let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    let (sink, session) = instant_session(&fake).await;
+    start_held_turn(&session).await;
     let prompt = fake.calls_of("session.prompt")[0]["id"].clone();
     fake.with(|st| {
         st.active = serde_json::from_value(json!({"child": {"type": "running"}})).unwrap();

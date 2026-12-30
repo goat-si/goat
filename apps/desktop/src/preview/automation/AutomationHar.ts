@@ -1,7 +1,4 @@
-// tab.exportHar() (Browser 4.1, 2026-12-09): a HAR 1.2 log built ONLY from the #4816 network record, which is already
-// scrubbed: urls without credentials, query values or fragments; header values only from the safe allowlist (every other
-// header is listed by name with the value "[redacted]"); no cookies, no request or response bodies. The caller then
-// passes the whole log through the thread's masking session.
+// Build HAR only from the scrubbed network record. The caller still masks the whole log.
 import type { HttpEntry } from "./AutomationNetworkRecorder.ts";
 
 export const HAR_REDACTED = "[redacted]";
@@ -46,7 +43,6 @@ function harHeaders(safe: HttpEntry["requestHeaders"] | undefined): HarHeader[] 
   return out;
 }
 
-/** Query parameter names of an already scrubbed url (their values were removed by the recorder). */
 function queryNames(url: string): HarHeader[] {
   try {
     return [...new URL(url).searchParams.keys()].slice(0, 64).map((name) => ({ name, value: "" }));

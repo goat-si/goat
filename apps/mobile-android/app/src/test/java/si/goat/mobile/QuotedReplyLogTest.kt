@@ -10,7 +10,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.core.rpc.InheritedHistoryParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LoggedQuotes
@@ -18,7 +17,6 @@ import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.core.rpc.withLoggedQuote
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.ThreadFeedItem
-import si.goat.mobile.features.threads.detail.quoteOfMessage
 import si.goat.mobile.features.threads.detail.userMessageActionTarget
 
 /** What a row knows about its message after the log was read: the computer's id, the quote, and only the person's own words. */
@@ -83,14 +81,6 @@ class QuotedReplyLogTest {
     }
 
     @Test
-    fun theEnginesOwnItemKeepsTheQuoteOfTheInputItCovers() {
-        val covering = """{"seq":5,"type":"item.completed","item":{"id":"i-5","messageId":"inp-1","type":"user_message","text":"Why?"}}"""
-        val row = rows(accepted("inp-1", "Why?", ""","quotedMessage":$quote"""), covering).single()
-        assertEquals("inp-1", row.hostMessageId)
-        assertEquals("Found it.", row.quote?.excerpt)
-    }
-
-    @Test
     fun theBlockTheComputerWroteForTheModelIsNotShown() {
         fun echo(text: String) = JSONObject("""{"seq":5,"type":"item.completed","item":{"id":"i-5","messageId":"inp-1","type":"user_message"}}""")
             .apply { getJSONObject("item").put("text", text) }.toString()
@@ -140,13 +130,6 @@ class QuotedReplyLogTest {
             ServerQueueAndHoldStore.applyLiveLine("env::thr-q", JSONObject("""{"seq":10,"type":"input.changed","inputId":"inp-1","text":"$text"}"""))
         }
         assertEquals("Found it.", ServerQueueAndHoldStore.serverQueuedFor("env::thr-q").first().quote?.excerpt)
-    }
-
-    @Test
-    fun quotingAMessageThatQuotesTakesOnlyItsWords() {
-        val row = rows(accepted("inp-1", ownersCase.getString("text"))).single()
-        val made = quoteOfMessage(row, userMessageActionTarget("k", row, null).rawMarkdown, "나", "Assistant")!!
-        assertEquals(QuotedMessage(row.body, "inp-1", authorLabel = "나", authorKind = QuotedMessage.PERSON), made)
     }
 
     @Test

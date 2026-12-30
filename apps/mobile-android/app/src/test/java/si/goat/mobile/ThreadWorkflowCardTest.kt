@@ -1,7 +1,5 @@
 package si.goat.mobile
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -73,7 +71,6 @@ import si.goat.mobile.features.threads.detail.ThreadLiveTaskRow
 import si.goat.mobile.features.threads.detail.ThreadStopState
 import si.goat.mobile.features.threads.detail.ThreadWakeDividerRow
 import si.goat.mobile.features.threads.detail.ThreadWorkflowCardView
-import si.goat.mobile.features.threads.detail.WorkflowAgentFacts
 import si.goat.mobile.features.threads.detail.WorkflowAgentSwitcher
 import si.goat.mobile.features.threads.detail.WorkflowMark
 import si.goat.mobile.features.threads.detail.WorkflowRowParts
@@ -83,7 +80,7 @@ import si.goat.mobile.features.threads.detail.wakeText
 import si.goat.mobile.features.threads.detail.workflowDuration
 import si.goat.mobile.features.threads.detail.workflowSiblings
 
-/** The workflow card, its agents and what woke a turn. WORKFLOW_RENDER_DIR=<folder> writes the renders as PNGs. */
+/** The workflow card, its agents and what woke a turn. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "en-rUS-w390dp-h1400dp-xhdpi")
@@ -342,49 +339,4 @@ class ThreadWorkflowCardTest {
         assertNotNull("The question has its card", items.firstOrNull { it.ask != null })
         assertNotNull("The approval has its card", items.firstOrNull { it.approval != null })
     }
-
-    // ---- evidence ----
-
-    private fun render(name: String, dark: Boolean, ko: Boolean) {
-        val stop = ThreadStopState(isStopping = false, problem = null) {}
-        show(dark) {
-            if (name == "stop") {
-                ThreadWorkflowCardView(run(ko = ko), stop, onOpenAgent = {})
-            } else if (name == "card") {
-                ThreadWorkflowCardView(run(ko = ko), stop, onOpenAgent = {})
-                ThreadWorkflowCardView(run(RustWorkflowRunStatus.COMPLETED, ko), null, onOpenAgent = {})
-                ThreadLiveTaskRow(live("task-2"), stop)
-                ThreadWakeDividerRow(ThreadWakeTrigger("Release review", RustWorkflowRunStatus.COMPLETED, 1))
-                if (ko) ThreadWakeDividerRow(ThreadWakeTrigger("릴리스 전 모바일 화면 전체 코드 검토", RustWorkflowRunStatus.COMPLETED, 1))
-            } else {
-                ThreadWorkflowCardView(run(ko = ko), stop, onOpenAgent = {}, showsAllAtFirst = true)
-                WorkflowAgentFacts(run(ko = ko).visibleAgents[0], run(ko = ko))
-                WorkflowAgentSwitcher(workflowSiblings(run(ko = ko)), runIsActive = true, place = 3) {}
-            }
-        }
-        if (name == "stop") click(if (ko) "릴리스 전 전체 코드 검토 중지" else "Stop Release review")
-        val dir = System.getenv("WORKFLOW_RENDER_DIR") ?: return
-        val decor = if (name == "stop") dialogs.last() else activity.window.decorView
-        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        decor.draw(Canvas(bitmap))
-        File(dir).mkdirs()
-        val file = "headless-android-workflow-$name-${if (ko) "ko" else "en"}-${if (dark) "dark" else "light"}.png"
-        File(dir, file).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-    }
-
-    @Test fun rendersTheStopQuestionInLight() = render("stop", dark = false, ko = false)
-    @Test fun rendersTheStopQuestionInDark() = render("stop", dark = true, ko = false)
-    @Test fun rendersTheCardInLight() = render("card", dark = false, ko = false)
-    @Test fun rendersTheCardInDark() = render("card", dark = true, ko = false)
-    @Test fun rendersTheAgentsInLight() = render("agents", dark = false, ko = false)
-    @Test fun rendersTheAgentsInDark() = render("agents", dark = true, ko = false)
-
-    @Config(sdk = [34], qualifiers = "ko-rKR-w390dp-h1400dp-xhdpi")
-    @Test fun rendersTheKoreanStopQuestion() = render("stop", dark = false, ko = true)
-
-    @Config(sdk = [34], qualifiers = "ko-rKR-w390dp-h1400dp-xhdpi")
-    @Test fun rendersKoreanInDark() = render("card", dark = true, ko = true)
-
-    @Config(sdk = [34], qualifiers = "ko-rKR-w390dp-h1400dp-xhdpi")
-    @Test fun rendersKoreanAgentsInLight() = render("agents", dark = false, ko = true)
 }

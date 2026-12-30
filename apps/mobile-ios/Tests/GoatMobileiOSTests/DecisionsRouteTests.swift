@@ -6,17 +6,8 @@ import XCTest
 /// (DecisionInboxRow.tsx, mounted in the split-view thread sidebar, ThreadNavigationSidebar.tsx:775).
 @MainActor
 final class DecisionsRouteTests: XCTestCase {
-    private func appWorkspace(client: any GoatCoreClientProtocol = PreviewGoatCoreClient()) -> WorkspaceViewModel {
-        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { route in
-            XCTFail("Unregistered route \(route.name.rawValue)")
-        })
-        let workspace = WorkspaceViewModel(client: client, identity: .preview, navigator: navigator)
-        GoatAppDestinations.register(into: navigator.registry, workspace: workspace)
-        return workspace
-    }
-
     func testDecisionsRouteIsRegisteredAndTheRowOpensIt() {
-        let workspace = appWorkspace()
+        let workspace = registeredAppWorkspace()
         XCTAssertTrue(workspace.navigator.canOpen(.decisions))
         DecisionInboxRow.open(workspace.navigator)
         XCTAssertEqual(workspace.navigator.path.last, .decisions)
@@ -55,7 +46,7 @@ final class DecisionsRouteTests: XCTestCase {
 
     /// The "Decision inbox and history" button shows only when SettingsDecisionInbox is registered (:146-150).
     func testHistoryButtonFollowsTheRegistry() {
-        XCTAssertTrue(DecisionsRouteScreen.showsHistoryButton(appWorkspace().navigator))
+        XCTAssertTrue(DecisionsRouteScreen.showsHistoryButton(registeredAppWorkspace().navigator))
         XCTAssertFalse(DecisionsRouteScreen.showsHistoryButton(GoatNavigator(registry: GoatDestinationRegistry())))
     }
 

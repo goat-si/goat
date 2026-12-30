@@ -25,7 +25,6 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -59,6 +58,7 @@ import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
 import si.goat.mobile.features.richcontent.code.resolveHighlightLanguage
 import si.goat.mobile.designsystem.components.GoatIconButton
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
+import si.goat.mobile.designsystem.components.GoatSpinner
 import si.goat.mobile.designsystem.components.GuardedClipboard
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -104,7 +104,7 @@ fun ArtifactsBrowser(
                         .padding(vertical = 20.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(
+                    GoatSpinner(
                         color = colors.foreground,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(24.dp),
@@ -333,7 +333,7 @@ private fun ArtifactStatusCard(text: String) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            CircularProgressIndicator(
+            GoatSpinner(
                 color = colors.foreground,
                 strokeWidth = 2.dp,
                 modifier = Modifier.size(18.dp),

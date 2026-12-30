@@ -1,11 +1,4 @@
-//! `relay serve`: run a relay on this machine. The flags are parsed and checked as Go's `parseServe` does (same
-//! flags, defaults, order of checks and messages); the relay is then served by `goat2_pen_relay::serve` backed by
-//! [`goat2_pen_relay::CoreRelayFactory`]. The verb never opens the home.
-//!
-//! Owner: lane P3-D (serve and extensions), wired to the concrete core in P3-INT. Ports: the command half of
-//! `pen/internal/cli/relaycmd.go:186-759,826-932` (`serveConfig`, `parseServe`, `runRelayServe`; `loopbackHost` and
-//! `parseTrafficNodes` are in `goat2_pen_relay::serve::flags`) and the flag checks of `relaycmd_security.go` (also
-//! there).
+//! Validate `relay serve` flags in Go order and run the relay without opening node state.
 
 use std::future::Future;
 use std::io::Write;
@@ -44,17 +37,14 @@ use super::goflag::{FlagSet, Parse};
 
 static CORE_FACTORY: CoreRelayFactory = CoreRelayFactory;
 
-/// The concrete relay core `relay serve` runs.
 fn relay_core() -> &'static dyn RelayFactory {
     &CORE_FACTORY
 }
 
-/// What `run_with` needs besides the arguments; the production values come from [`run`].
 pub(super) struct ServeEnv<'a> {
     pub core: &'a dyn RelayFactory,
     /// Ends the relay (Go's `signal.NotifyContext(os.Interrupt, syscall.SIGTERM)`); made inside the runtime.
     pub shutdown: Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>,
-    /// The operator log (stderr).
     pub log: LogSink,
     /// Optional fallible JSONL writer for traffic summaries (stderr under `relay serve`).
     pub traffic_writer: Option<TrafficWriter>,
@@ -79,8 +69,7 @@ pub(super) fn run(args: &[String], io: &mut Io<'_>) -> i32 {
     run_with(args, io, env)
 }
 
-/// Registers SIGINT and SIGTERM listeners synchronously before returning the future so signals arriving
-/// immediately after the `listening on` announcement are never missed.
+/// Install signal handlers before announcing readiness so immediate shutdown signals are caught.
 fn stop_signals() -> Pin<Box<dyn Future<Output = ()> + Send>> {
     #[cfg(unix)]
     {
@@ -118,7 +107,6 @@ fn stop_signals() -> Pin<Box<dyn Future<Output = ()> + Send>> {
     }
 }
 
-/// `runRelayServe`.
 pub(super) fn run_with(args: &[String], io: &mut Io<'_>, env: ServeEnv<'_>) -> i32 {
     let mut opts = match parse_serve(args, io.err) {
         Ok(opts) => opts,
@@ -160,7 +148,6 @@ pub(super) fn run_with(args: &[String], io: &mut Io<'_>, env: ServeEnv<'_>) -> i
     }
 }
 
-/// Why parsing stopped.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Failure {
     /// `-h` or `-help`: the usage was printed (exit 0).
@@ -596,7 +583,6 @@ pub(super) fn parse_serve(args: &[String], err: &mut dyn Write) -> Result<ServeO
     Ok(opts)
 }
 
-/// The `--webhook-offline-*` flags.
 fn offline_config(fs: &FlagSet) -> Result<OfflineConfig, Failure> {
     // A negative or huge value ends up outside what validate accepts.
     let count = |name: &str| usize::try_from(fs.num(name)).unwrap_or(0);

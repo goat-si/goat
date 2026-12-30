@@ -73,7 +73,6 @@ function CorrectionForm({ rowId, initial, onDone }: { readonly rowId: string; re
         onChange={(event) => setValue(event.target.value)}
         onKeyDown={(event) => {
           if (event.key !== "Escape" || isImeComposingEvent(event)) return;
-          // Escape closes the editor only; the panel keeps its own Escape for collapsing.
           event.stopPropagation();
           onDone(false);
         }}

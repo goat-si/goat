@@ -188,6 +188,8 @@ public struct PullRequestOverviewContentView: View {
                 onOpenChecks: { openURL($0) },
                 onFixFailingChecks: fixChecksHandler,
                 onViewCheckLog: checkLogHandler,
+                onRerunFailedChecks: isOpen && hasFailingCheck && viewModel.canWrite && !detail.entry.headSha.isEmpty && !viewModel.isPerformingAction
+                    ? { Task { await viewModel.rerunFailedChecks(locale: locale) } } : nil,
                 onRerunAllChecks: viewModel.canPerform(.rerunAllChecks) && !viewModel.isPerformingAction
                     ? { viewModel.requestForgeAction(.rerunAllChecks, locale: locale) } : nil
             )

@@ -1,5 +1,3 @@
-// Scoped <ProvidersProvider> bound to a remote machine's provider feed & commands (hostProviderPort(client, machine)).
-// Disposed cleanly when the selected remote machine changes or unmounts.
 import { useEffect, useState, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";

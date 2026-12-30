@@ -8,7 +8,7 @@ import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
-import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
+import { ThreadSidebarProjectsView, type ThreadSidebarProjectsViewProps } from "./ThreadSidebarProjectsView.tsx";
 import type { ThreadGroup } from "@goat2/contracts-rs";
 import { makeCard, makeProjectGroup } from "./testing/projectViewFixtures.ts";
 import { DeferredTopSectionList, DeferredThreadGroupSections } from "../orchestration/lazy.ts";
@@ -45,7 +45,13 @@ vi.mock("../hooks/useSettings.ts", async (importOriginal) => {
 const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
   `${thread.environmentId}::${thread.id}`;
 
-function buildShells(cards: ReadonlyArray<Goat2SidebarCard>) {
+const nowMs = Date.parse("2026-12-01T16:00:00.000Z");
+const alphaProject = () => makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha");
+
+function projectProps(
+  cards: ReadonlyArray<Goat2SidebarCard>,
+  projectGroups: SidebarProjectSnapshot[] = [alphaProject()],
+): ThreadSidebarProjectsViewProps {
   const byId = Object.fromEntries(cards.map((c) => [c.id, c]));
   const shells: EnvironmentThreadShell[] = [];
   const cardByKey = new Map<string, Goat2SidebarCard>();
@@ -55,8 +61,22 @@ function buildShells(cards: ReadonlyArray<Goat2SidebarCard>) {
     shells.push(shell);
     cardByKey.set(keyOf(shell), card);
   }
-  return { shells, cardByKey };
+  return {
+    roots: shells,
+    pinnedRows: [],
+    projectGroups,
+    scopedKeys: null,
+    cardByKey,
+    activeRootKey: null,
+    sidebarThreadSortOrder: "updated_at",
+    keyOf,
+    sectionOf: () => "settled",
+    renderRow: (t) => <li key={keyOf(t)} data-row-id={t.id}>{t.title}</li>,
+  };
 }
+
+const sectionRow: ThreadSidebarProjectsViewProps["renderRow"] = (t, section) =>
+  <li key={keyOf(t)} data-row-id={t.id} data-row-section={section}>{t.title}</li>;
 
 let cleanups: Array<() => void> = [];
 
@@ -108,24 +128,7 @@ describe("ThreadSidebarProjectsView", () => {
         updatedAt: "2026-12-01T11:00:00.000Z",
       }),
     ];
-    const { shells, cardByKey } = buildShells(cards);
-    const groups = [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")];
-
-    const { host } = mount(
-      createElement(ThreadSidebarProjectsView, {
-        roots: shells,
-        pinnedRows: [],
-        projectGroups: groups,
-        scopedKeys: null,
-        cardByKey,
-        activeRootKey: null,
-        sidebarThreadSortOrder: "updated_at",
-        nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
-        keyOf,
-        sectionOf: () => "settled" as const,
-        renderRow: (t) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
-      }),
-    );
+    const { host } = mount(<ThreadSidebarProjectsView {...projectProps(cards)} nowMs={nowMs} />);
 
     // Expanded with previewCount=2: urgent rows pinned at TOP, followed by first 2 idle (no duplicates), hiddenCount=1 (idle-third).
     const rowIds = () => [...host.querySelectorAll<HTMLElement>("[data-row-id]")].map((el) => el.dataset.rowId);
@@ -157,28 +160,20 @@ describe("ThreadSidebarProjectsView", () => {
         updatedAt: "2026-12-01T10:00:00.000Z",
       }),
     ];
-    const { shells, cardByKey } = buildShells(cards);
-    const groups = [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")];
+    const props = projectProps(cards);
     const onSnoozedOpenChange = vi.fn();
 
-    const makeProps = (snoozedOpen: boolean) => ({
-      roots: shells,
-      pinnedRows: [],
-      snoozedOpen,
-      onSnoozedOpenChange,
-      projectGroups: groups,
-      scopedKeys: null,
-      cardByKey,
-      activeRootKey: null,
-      sidebarThreadSortOrder: "updated_at" as const,
-      nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
-      keyOf,
-      sectionOf: (t: EnvironmentThreadShell) => (t.id.startsWith("snoozed") ? ("snoozed" as const) : ("settled" as const)),
-      renderRow: (t: EnvironmentThreadShell, section: string) =>
-        createElement("li", { key: keyOf(t), "data-row-id": t.id, "data-row-section": section }, t.title),
-    });
-
-    const { host, rerender } = mount(createElement(ThreadSidebarProjectsView, makeProps(false)));
+    const view = (snoozedOpen: boolean) => (
+      <ThreadSidebarProjectsView
+        {...props}
+        nowMs={nowMs}
+        snoozedOpen={snoozedOpen}
+        onSnoozedOpenChange={onSnoozedOpenChange}
+        sectionOf={(t) => t.id.startsWith("snoozed") ? "snoozed" : "settled"}
+        renderRow={sectionRow}
+      />
+    );
+    const { host, rerender } = mount(view(false));
 
     // Project group only lists active-1; snoozed threads are folded into Snoozed · 2.
     const alphaGroup = host.querySelector('[data-project-group="repo:proj-alpha"]');
@@ -195,7 +190,7 @@ describe("ThreadSidebarProjectsView", () => {
     act(() => snoozedToggle?.click());
     expect(onSnoozedOpenChange).toHaveBeenCalledWith(true);
 
-    rerender(createElement(ThreadSidebarProjectsView, makeProps(true)));
+    rerender(view(true));
     expect(host.querySelector('[data-projects-snoozed-toggle]')?.getAttribute("aria-expanded")).toBe("true");
     expect(host.querySelector('[data-row-id="snoozed-1"]')?.getAttribute("data-row-section")).toBe("snoozed");
     expect(host.querySelector('[data-row-id="snoozed-2"]')?.getAttribute("data-row-section")).toBe("snoozed");
@@ -207,8 +202,7 @@ describe("ThreadSidebarProjectsView", () => {
 
   it("renders sibling '+' new thread and overflow buttons (zero nested buttons) and executes all project menu actions", async () => {
     const cards = [makeCard("t1", { title: "Work item" })];
-    const { shells, cardByKey } = buildShells(cards);
-    const groups = [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")];
+    const props = projectProps(cards);
     const onNewThreadInProject = vi.fn();
     const onOpenProjectSettings = vi.fn();
     const onSetScopeKeys = vi.fn();
@@ -217,16 +211,8 @@ describe("ThreadSidebarProjectsView", () => {
 
     const { host } = mount(
       createElement(ThreadSidebarProjectsView, {
-        roots: shells,
-        pinnedRows: [],
-        projectGroups: groups,
-        scopedKeys: null,
+        ...props,
         activeScopeKeys: [],
-        cardByKey,
-        activeRootKey: null,
-        sidebarThreadSortOrder: "updated_at",
-        keyOf,
-        sectionOf: () => "settled" as const,
         renderRow: (t) => createElement("li", { key: keyOf(t) }, t.title),
         onNewThreadInProject,
         onOpenProjectSettings,
@@ -251,11 +237,14 @@ describe("ThreadSidebarProjectsView", () => {
     const overflowBtn = host.querySelector<HTMLButtonElement>('[data-project-overflow="repo:proj-alpha"]');
     expect(overflowBtn?.getAttribute("aria-label")).toBe("More actions for Alpha Repo");
 
-    mocks.showContextMenuFallback.mockResolvedValueOnce("toggle-filter");
-    await act(async () => {
-      overflowBtn?.click();
-      await Promise.resolve();
-    });
+    function chooseAction(id: string) {
+      mocks.showContextMenuFallback.mockResolvedValueOnce(id);
+      return act(async () => {
+        overflowBtn?.click();
+        await Promise.resolve();
+      });
+    }
+    await chooseAction("toggle-filter");
     expect(mocks.showContextMenuFallback).toHaveBeenCalledWith(
       [
         { id: "new-thread", label: "New thread in project" },
@@ -267,40 +256,19 @@ describe("ThreadSidebarProjectsView", () => {
     );
     expect(onSetScopeKeys).toHaveBeenCalledWith(["repo:proj-alpha"]);
 
-    // Click overflow "⋯" -> Project settings.
-    mocks.showContextMenuFallback.mockResolvedValueOnce("project-settings");
-    await act(async () => {
-      overflowBtn?.click();
-      await Promise.resolve();
-    });
+    await chooseAction("project-settings");
     expect(onOpenProjectSettings).toHaveBeenCalledWith("proj-alpha");
 
-    // Click overflow "⋯" -> Copy path.
-    mocks.showContextMenuFallback.mockResolvedValueOnce("copy-path");
-    await act(async () => {
-      overflowBtn?.click();
-      await Promise.resolve();
-    });
+    await chooseAction("copy-path");
     expect(writeText).toHaveBeenCalledWith("/work/alpha");
   });
 
   it("renders empty state with explicit Add project CTA and footer Add project button when non-empty", () => {
     const onAddProject = vi.fn();
-    const { host, rerender } = mount(
-      createElement(ThreadSidebarProjectsView, {
-        roots: [],
-        pinnedRows: [],
-        projectGroups: [],
-        scopedKeys: null,
-        cardByKey: new Map(),
-        activeRootKey: null,
-        sidebarThreadSortOrder: "updated_at",
-        keyOf,
-        sectionOf: () => "settled" as const,
-        renderRow: () => null,
-        onAddProject,
-      }),
+    const view = (groups: SidebarProjectSnapshot[]) => (
+      <ThreadSidebarProjectsView {...projectProps([], groups)} renderRow={() => null} onAddProject={onAddProject} />
     );
+    const { host, rerender } = mount(view([]));
 
     const emptyAdd = host.querySelector<HTMLButtonElement>("[data-projects-empty-add]");
     expect(emptyAdd).not.toBeNull();
@@ -308,22 +276,7 @@ describe("ThreadSidebarProjectsView", () => {
     act(() => emptyAdd?.click());
     expect(onAddProject).toHaveBeenCalledTimes(1);
 
-    const groups = [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")];
-    rerender(
-      createElement(ThreadSidebarProjectsView, {
-        roots: [],
-        pinnedRows: [],
-        projectGroups: groups,
-        scopedKeys: null,
-        cardByKey: new Map(),
-        activeRootKey: null,
-        sidebarThreadSortOrder: "updated_at",
-        keyOf,
-        sectionOf: () => "settled" as const,
-        renderRow: () => null,
-        onAddProject,
-      }),
-    );
+    rerender(view([alphaProject()]));
 
     const footerAdd = host.querySelector<HTMLButtonElement>("[data-projects-footer-add]");
     expect(footerAdd).not.toBeNull();
@@ -346,22 +299,7 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
     });
   const render = (cards: Goat2SidebarCard[], groups: SidebarProjectSnapshot[]) => {
     mocks.previewCount = 10;
-    const { shells, cardByKey } = buildShells(cards);
-    return mount(
-      createElement(ThreadSidebarProjectsView, {
-        roots: shells,
-        pinnedRows: [],
-        projectGroups: groups,
-        scopedKeys: null,
-        cardByKey,
-        activeRootKey: null,
-        sidebarThreadSortOrder: "updated_at",
-        nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
-        keyOf,
-        sectionOf: () => "settled" as const,
-        renderRow: (t) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
-      }),
-    ).host;
+    return mount(<ThreadSidebarProjectsView {...projectProps(cards, groups)} nowMs={nowMs} />).host;
   };
   const rowsOf = (host: HTMLElement, groupKey: string) =>
     [...host.querySelectorAll<HTMLElement>(`[data-project-group="${groupKey}"] [data-row-id]`)].map((el) => el.dataset.rowId);
@@ -375,7 +313,7 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
         // A lane started inside another lane's managed worktree: its root is that worktree.
         remote("lane-c", "/home/ubuntu/.goat2/worktrees/alpha/goat2_parent_lane-c130a847"),
       ],
-      [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha"), makeProjectGroup("proj-beta", "Beta", "/work/beta")],
+      [alphaProject(), makeProjectGroup("proj-beta", "Beta", "/work/beta")],
     );
     expect(rowsOf(host, "repo:proj-alpha").sort()).toEqual(["lane-a", "lane-b", "lane-c", "local-1"]);
     // No separate folder bucket for the remote repository.
@@ -385,7 +323,7 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
   it("keeps a remote lane in its own folder when no project here, or more than one, has that folder", () => {
     const host = render(
       [remote("lane-a", "/home/ubuntu/Developer/gamma"), remote("lane-b", "/home/ubuntu/Developer/alpha")],
-      [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha"), makeProjectGroup("proj-alpha-2", "Alpha fork", "/forks/alpha")],
+      [alphaProject(), makeProjectGroup("proj-alpha-2", "Alpha fork", "/forks/alpha")],
     );
     expect(rowsOf(host, "repo:proj-alpha")).toEqual([]);
     expect(rowsOf(host, "repo:proj-alpha-2")).toEqual([]);
@@ -407,7 +345,7 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
           checkout: { mainRoot: "/work/alpha" },
         }),
       ],
-      [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")],
+      [alphaProject()],
     );
     expect(rowsOf(host, "repo:proj-alpha")).toEqual(["held"]);
     expect(host.querySelector('[data-project-group^="folder:"]')).toBeNull();
@@ -564,22 +502,7 @@ describe("ThreadSidebarProjectsView Show more across a collapse", () => {
     Array.from({ length: count }, (_, k) =>
       makeCard(`idle-${k + 1}`, { title: `Idle ${k + 1}`, updatedAt: new Date(Date.parse("2026-12-01T15:00:00.000Z") - k * 60_000).toISOString() }),
     );
-  const view = (count: number) => {
-    const { shells, cardByKey } = buildShells(idleCards(count));
-    return createElement(ThreadSidebarProjectsView, {
-      roots: shells,
-      pinnedRows: [],
-      projectGroups: [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")],
-      scopedKeys: null,
-      cardByKey,
-      activeRootKey: null,
-      sidebarThreadSortOrder: "updated_at",
-      nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
-      keyOf,
-      sectionOf: () => "settled" as const,
-      renderRow: (t) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
-    });
-  };
+  const view = (count: number) => <ThreadSidebarProjectsView {...projectProps(idleCards(count))} nowMs={nowMs} />;
   const rowCount = (host: HTMLElement) => host.querySelectorAll("[data-row-id]").length;
   const showMore = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[data-project-show-more="repo:proj-alpha"]');
   const showLess = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[data-project-show-less="repo:proj-alpha"]');
@@ -643,25 +566,16 @@ describe("ThreadSidebarProjectsView pinned thread isolation", () => {
         updatedAt: "2026-12-01T12:00:00.000Z",
       }),
     ];
-    const { shells, cardByKey } = buildShells(cards);
-    const groups = [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")];
+    const props = projectProps(cards);
 
     // Simulate priority winning over pinned (caller passes empty pinnedRows because section === "priority").
     const { host } = mount(
       createElement(ThreadSidebarProjectsView, {
-        roots: shells,
-        pinnedRows: [],
-        urgentKeys: new Set(shells.slice(0, 2).map(keyOf)),
-        projectGroups: groups,
-        scopedKeys: null,
-        cardByKey,
-        activeRootKey: null,
-        sidebarThreadSortOrder: "updated_at",
-        nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
-        keyOf,
+        ...props,
+        urgentKeys: new Set(props.roots.slice(0, 2).map(keyOf)),
+        nowMs,
         sectionOf: (t) => (t.id.startsWith("pin-") ? "priority" : "settled"),
-        renderRow: (t, section) =>
-          createElement("li", { key: keyOf(t), "data-row-id": t.id, "data-row-section": section }, t.title),
+        renderRow: sectionRow,
       }),
     );
 
@@ -704,24 +618,16 @@ describe("ThreadSidebarProjectsView pinned thread isolation", () => {
         updatedAt: "2026-12-01T14:00:00.000Z",
       }),
     ];
-    const { shells, cardByKey } = buildShells(cards);
-    const groups = [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")];
+    const props = projectProps(cards);
 
     // Caller passes only the settled pin ("a1") in pinnedRows; the running pin ("a0") arrives via roots.
     const { host } = mount(
       createElement(ThreadSidebarProjectsView, {
-        roots: shells,
-        pinnedRows: [shells[1]!],
-        projectGroups: groups,
-        scopedKeys: null,
-        cardByKey,
-        activeRootKey: null,
-        sidebarThreadSortOrder: "updated_at",
-        nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
-        keyOf,
+        ...props,
+        pinnedRows: [props.roots[1]!],
+        nowMs,
         sectionOf: (t) => (t.id === "pin-first" ? "priority" : "pinned"),
-        renderRow: (t, section) =>
-          createElement("li", { key: keyOf(t), "data-row-id": t.id, "data-row-section": section }, t.title),
+        renderRow: sectionRow,
       }),
     );
 
@@ -739,24 +645,11 @@ describe("ThreadSidebarProjectsView Collapse all / Expand all", () => {
       makeCard("alpha-running", { title: "Alpha running", status: "running" }),
       makeCard("beta-idle", { title: "Beta idle", projectId: "proj-beta" }),
     ];
-    const { shells, cardByKey } = buildShells(cards);
     const groups = [
-      makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha"),
+      alphaProject(),
       makeProjectGroup("proj-beta", "Beta Repo", "/work/beta"),
     ];
-    const props = {
-      roots: shells,
-      pinnedRows: [],
-      projectGroups: groups,
-      scopedKeys: null,
-      cardByKey,
-      activeRootKey: null,
-      sidebarThreadSortOrder: "updated_at" as const,
-      nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
-      keyOf,
-      sectionOf: () => "settled" as const,
-      renderRow: (t: EnvironmentThreadShell) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
-    };
+    const props = { ...projectProps(cards, groups), nowMs };
     const { host } = mount(createElement(ThreadSidebarProjectsView, props));
     const toggleAll = () => host.querySelector<HTMLButtonElement>("[data-projects-toggle-all]");
     const expandedOf = (key: string) =>
@@ -799,24 +692,12 @@ describe("ThreadSidebarProjectsView Collapse all / Expand all", () => {
       makeCard("alpha-idle", { title: "Alpha idle" }),
       makeCard("beta-idle", { title: "Beta idle", projectId: "proj-beta" }),
     ];
-    const { shells, cardByKey } = buildShells(cards);
     const groups = [
-      makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha"),
+      alphaProject(),
       makeProjectGroup("proj-beta", "Beta Repo", "/work/beta"),
       makeProjectGroup("proj-gamma", "Gamma Repo", "/work/gamma"),
     ];
-    const base = {
-      roots: shells,
-      pinnedRows: [],
-      projectGroups: groups,
-      cardByKey,
-      activeRootKey: null,
-      sidebarThreadSortOrder: "updated_at" as const,
-      nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
-      keyOf,
-      sectionOf: () => "settled" as const,
-      renderRow: (t: EnvironmentThreadShell) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
-    };
+    const base = { ...projectProps(cards, groups), nowMs };
     const twoInScope = new Set([`${GOAT2_ENVIRONMENT_ID}:proj-alpha`, `${GOAT2_ENVIRONMENT_ID}:proj-beta`]);
     const { host, rerender } = mount(createElement(ThreadSidebarProjectsView, { ...base, scopedKeys: twoInScope }));
     const toggleAll = () => host.querySelector<HTMLButtonElement>("[data-projects-toggle-all]");
@@ -831,7 +712,7 @@ describe("ThreadSidebarProjectsView Collapse all / Expand all", () => {
     rerender(
       createElement(ThreadSidebarProjectsView, {
         ...base,
-        roots: shells.filter((shell) => shell.id === "alpha-idle"),
+        roots: base.roots.filter((shell) => shell.id === "alpha-idle"),
         scopedKeys: new Set([`${GOAT2_ENVIRONMENT_ID}:proj-alpha`]),
       }),
     );
@@ -849,7 +730,7 @@ describe("ThreadSidebarProjectsView thread group sections (P15-6, #5498)", () =>
       makeCard("b", { title: "Thread b", status: "running", updatedAt: "2026-12-01T14:00:00.000Z" }),
       makeCard("c", { title: "Thread c", updatedAt: "2026-12-01T13:00:00.000Z" }),
     ];
-    const { shells, cardByKey } = buildShells(cards);
+    const props = projectProps(cards);
     const section: ThreadGroup = {
       groupId: "g-writing", title: "Writing", ownerMachine: "local", createdBy: "person", rollbackOnEmpty: false, position: 0, revision: 1,
       createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z",
@@ -858,17 +739,8 @@ describe("ThreadSidebarProjectsView thread group sections (P15-6, #5498)", () =>
     const boards: string[] = [];
     const { host } = mount(
       createElement(ThreadSidebarProjectsView, {
-        roots: shells,
-        pinnedRows: [],
-        projectGroups: [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")],
-        scopedKeys: null,
-        cardByKey,
-        activeRootKey: null,
-        sidebarThreadSortOrder: "updated_at",
-        nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
-        keyOf,
-        sectionOf: () => "settled" as const,
-        renderRow: (t) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
+        ...props,
+        nowMs,
         threadGroups: [section],
         orchestration: { changeOrchestration: vi.fn(async () => ({ ok: true })) },
         onOpenBoard: (groupId: string) => boards.push(groupId),
@@ -910,7 +782,7 @@ describe("ThreadSidebarProjectsView thread group sections (P15-6, #5498)", () =>
       return k === key ? blocked() : setItem.call(this, k, v);
     });
     try {
-      const { shells, cardByKey } = buildShells([makeCard("a"), makeCard("b")]);
+      const props = projectProps([makeCard("a"), makeCard("b")]);
       const section: ThreadGroup = {
         groupId: "g-blocked", title: "Blocked", ownerMachine: "local", createdBy: "person", rollbackOnEmpty: false, position: 0, revision: 1,
         createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z",
@@ -918,9 +790,7 @@ describe("ThreadSidebarProjectsView thread group sections (P15-6, #5498)", () =>
       };
       const { host } = mount(
         createElement(ThreadSidebarProjectsView, {
-          roots: shells, pinnedRows: [], projectGroups: [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")], scopedKeys: null,
-          cardByKey, activeRootKey: null, sidebarThreadSortOrder: "updated_at", keyOf, sectionOf: () => "settled" as const,
-          renderRow: (t) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
+          ...props,
           threadGroups: [section],
           orchestration: { changeOrchestration: vi.fn(async () => ({ ok: true })) },
           onOpenBoard: () => undefined,
@@ -941,15 +811,8 @@ describe("ThreadSidebarProjectsView thread group sections (P15-6, #5498)", () =>
   });
 
   it("leaves the project's list as it was on a host without thread groups", () => {
-    const { shells, cardByKey } = buildShells([makeCard("a"), makeCard("b")]);
-    const { host } = mount(
-      createElement(ThreadSidebarProjectsView, {
-        roots: shells, pinnedRows: [], projectGroups: [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")], scopedKeys: null,
-        cardByKey, activeRootKey: null, sidebarThreadSortOrder: "updated_at", keyOf, sectionOf: () => "settled" as const,
-        renderRow: (t) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
-        threadGroups: null,
-      }),
-    );
+    const props = projectProps([makeCard("a"), makeCard("b")]);
+    const { host } = mount(<ThreadSidebarProjectsView {...props} threadGroups={null} />);
     expect(host.querySelector("[data-thread-sections]")).toBeNull();
     expect(host.querySelectorAll("[data-row-id]")).toHaveLength(2);
   });
@@ -962,7 +825,10 @@ it("projects local, remote and project-less shortcuts independently of host sect
   ];
   await DeferredTopSectionList.preload();
   const before = structuredClone(cards);
-  const { shells, cardByKey } = buildShells(cards);
+  const props = projectProps(cards, [
+    makeProjectGroup("proj-alpha", "Alpha", "/work/alpha"),
+    makeProjectGroup("beta", "Beta", "/work/beta"),
+  ]);
   const { threadKey } = await import("../host/threadIdentity.ts");
   const members = cards.map(card => threadKey(card.id, card.machine));
   localStorage.setItem("goat2:sidebar:top-sections:v1", JSON.stringify({
@@ -971,10 +837,7 @@ it("projects local, remote and project-less shortcuts independently of host sect
   await DeferredThreadGroupSections.preload();
   const changeOrchestration = vi.fn(async () => ({ ok: true }));
   const { host } = mount(createElement(ThreadSidebarProjectsView, {
-    roots: shells, pinnedRows: [], scopedKeys: null, cardByKey, activeRootKey: null,
-    projectGroups: [makeProjectGroup("proj-alpha", "Alpha", "/work/alpha"), makeProjectGroup("beta", "Beta", "/work/beta")],
-    sidebarThreadSortOrder: "updated_at", keyOf, sectionOf: () => "settled" as const,
-    renderRow: t => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
+    ...props,
     threadGroups: [{
       groupId: "writing", title: "Writing", ownerMachine: "local", createdBy: "person", rollbackOnEmpty: false,
       position: 0, revision: 1, createdAt: cards[0]!.updatedAt, updatedAt: cards[0]!.updatedAt, projectId: "proj-alpha",

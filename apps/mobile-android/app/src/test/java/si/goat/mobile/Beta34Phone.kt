@@ -13,9 +13,9 @@ import org.junit.Assert.assertEquals
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.testsupport.InMemorySecretStore
 
 /** The real client over a scripted bridge, paired with one computer, on the clock of the test. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -48,6 +48,8 @@ internal class Beta34Phone(private val scope: TestScope, val bridge: FakeNativeC
         assertEquals("The dial was still wanted", it, attached())
         frame("""{"type":"phone_hello","environmentId":"$HUB","label":"Mac Studio"}""")
     }
+    /** [socket] opens, whether or not the app still wants it. */
+    fun opens(socket: String) = state(socket, connected = true)
     fun drop(socket: String) = state(socket, connected = false)
     fun refuseDial(code: Int = 1006, refusal: String? = null) {
         bridge.emitCloseDetail(HUB, lastDial(), code, "refused", refusal)
@@ -84,19 +86,11 @@ internal class Beta34Phone(private val scope: TestScope, val bridge: FakeNativeC
         scope.runCurrent()
     }
 
-    private fun store() = object : SecureSecretStore {
-        private val data = HashMap<String, String>()
-        init {
-            data[LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS] = JSONArray().put(
-                JSONObject().put("environmentId", HUB).put("label", "Mac Studio").put("nodeId", "node-$HUB")
-                    .put("remoteNoisePubB64", "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=").put("deviceId", "phone-1")
-                    .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
-            ).toString()
-        }
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean { data[key] = value; return true }
-        override fun remove(key: String) = data.remove(key) != null
-        override fun contains(key: String) = key in data
+    private fun store() = InMemorySecretStore().apply {
+        val host = JSONObject().put("environmentId", HUB).put("label", "Mac Studio").put("nodeId", "node-$HUB")
+            .put("remoteNoisePubB64", "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=").put("deviceId", "phone-1")
+            .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray())
+        putString(LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS, JSONArray().put(host).toString())
     }
 
     companion object {

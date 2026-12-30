@@ -1,7 +1,6 @@
 use crate::error::CacheError;
 
-/// Most deltas one `AppendDeltas` may carry, ops one `Batch` may hold, and payload bytes one transaction may
-/// write. They keep every writer transaction short (p99 <= 20 ms) so a drain fits the background budget.
+/// Bound each write to keep transactions short enough for the suspension deadline.
 pub const MAX_DELTAS_PER_APPEND: usize = 256;
 pub const MAX_OPS_PER_BATCH: usize = 1024;
 pub const MAX_PAYLOAD_BYTES_PER_WRITE: usize = 8 * 1024 * 1024;
@@ -11,15 +10,13 @@ pub const MAX_KV_LIST_LIMIT: u32 = 1024;
 pub const MAX_SHELL_CARDS_PER_WRITE: usize = 512;
 pub const MAX_SHELL_CARDS_PAGE: u32 = 256;
 
-/// Most ordinary (non-bot) threads kept in `conversations.sqlite`. The byte budget below is the limit that matters. This
-/// one only bounds the number of rows when every page is tiny.
+/// Cap ordinary rows even when tiny pages fit the shared byte budget.
 pub const MAX_THREAD_BASELINE_ORDINARY_SCOPES: usize = 256;
 /// Total stored payload bytes across all kept threads (ordinary and bots combined).
 pub const MAX_THREAD_BASELINE_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 
 const BOT_THREAD_PREFIXES: &[&str] = &["goat-bot-session:", "channel-bot:", "channel-member-bot:"];
 
-/// Returns `true` when `thread_id` identifies a GOAT Bot conversation thread.
 pub(crate) fn is_bot_thread_id(thread_id: &str) -> bool {
     BOT_THREAD_PREFIXES
         .iter()
@@ -32,9 +29,7 @@ pub(crate) enum ThreadScopeClass {
     Bot,
 }
 
-/// Classifies a `scopes.scope` key as a thread baseline (canonical `"{env}:{thread}"` or legacy RN
-/// `["env","thread"]`), returning `None` for non-thread scopes such as `["bot-roster", 1, ...]` or
-/// generic unit-test scope keys.
+/// Recognize `env:thread` and legacy `["env","thread"]` keys, excluding non-thread scopes.
 pub(crate) fn classify_thread_baseline_scope(scope: &str) -> Option<ThreadScopeClass> {
     if scope.starts_with('[') && scope.ends_with(']') {
         let parsed: serde_json::Value = serde_json::from_str(scope).ok()?;
@@ -75,13 +70,8 @@ pub(crate) struct ScopeRetentionEntry {
     pub bot: bool,
 }
 
-/// Computes the scopes to evict (oldest first) to enforce `max_ordinary` and `max_total_bytes`,
-/// matching RN `touchThreadBaselineIndex` in `thread-baseline-retention.ts`:
-/// 1. Evict oldest ordinary threads while ordinary count exceeds `max_ordinary`.
-/// 2. Evict oldest ordinary threads while total bytes exceed `max_total_bytes`.
-/// 3. Evict oldest bot threads while total bytes still exceed `max_total_bytes`.
-///
-/// `protected_scope` is never evicted, even if it alone exceeds `max_total_bytes`.
+/// Evict oldest ordinary threads for count, then bytes, then oldest bots for remaining excess.
+/// Always retain `protected_scope`, even if it alone exceeds the budget.
 pub(crate) fn plan_thread_baseline_evictions(
     entries_oldest_first: &[ScopeRetentionEntry],
     protected_scope: &str,
@@ -138,7 +128,6 @@ pub const PRIORITY_FLAG_WOKE: u32 = 1 << 6;
 pub const PRIORITY_FLAG_REMOTE_DELEGATED: u32 = 1 << 7;
 pub const PRIORITY_RESCUE_MASK: u32 = 0x7F;
 
-/// Computes effective priority flags by merging explicit `priority_flags` with `needs_you` and `running`.
 pub const fn effective_priority_flags(priority_flags: u32, needs_you: bool, running: bool) -> u32 {
     priority_flags
         | if needs_you {
@@ -149,7 +138,6 @@ pub const fn effective_priority_flags(priority_flags: u32, needs_you: bool, runn
         | if running { PRIORITY_FLAG_RUNNING } else { 0 }
 }
 
-/// Returns whether a card belongs in the priority rescue slice (`!archived && (effective & PRIORITY_RESCUE_MASK) != 0`).
 pub const fn card_is_priority(archived: bool, effective_flags: u32) -> bool {
     !archived && (effective_flags & PRIORITY_RESCUE_MASK) != 0
 }
@@ -167,7 +155,6 @@ pub const fn card_child_sort_rank(effective_flags: u32) -> u8 {
     }
 }
 
-/// Whether a write may still be admitted while the app resigns active (`Quiescing`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteClass {
     /// Still admitted while quiescing (bounded; drained or interrupted by `quiesce_and_close`).
@@ -176,7 +163,6 @@ pub enum WriteClass {
     Optional,
 }
 
-/// Whether a read may still be admitted while the app resigns active.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadClass {
     Required,
@@ -190,7 +176,6 @@ pub struct Delta {
     pub payload: Vec<u8>,
 }
 
-/// One bounded KV metadata entry (`kv_entries`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KvEntry {
     pub key: String,
@@ -200,14 +185,12 @@ pub struct KvEntry {
     pub expires_at_ms: Option<i64>,
 }
 
-/// Primary key of one persisted mobile shell card (`shell_cards`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ShellCardKey {
     pub machine_id: String,
     pub thread_id: String,
 }
 
-/// One indexed mobile shell card persisted in `shell_cards`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellCardRecord {
     pub machine_id: String,
@@ -227,7 +210,6 @@ pub struct ShellCardRecord {
     pub priority_flags: u32,
 }
 
-/// Filter predicates for indexed `query_cards`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CardQueryFilter {
     pub machine_id: Option<String>,
@@ -242,8 +224,8 @@ pub struct CardQueryFilter {
     pub launcher_key: Option<String>,
 }
 
-/// Deterministic keyset cursor for `query_cards` (`updated_at_ms DESC, thread_id ASC, machine_id ASC`,
-/// or `child_sort_rank ASC, updated_at_ms DESC, thread_id ASC, machine_id ASC` when `launcher_key` is set).
+/// Within each search tier, order by newest update, then ascending thread and machine IDs.
+/// Launcher queries sort first by ascending child rank.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardQueryCursor {
     pub updated_at_ms: i64,
@@ -252,7 +234,6 @@ pub struct CardQueryCursor {
     pub sort_rank: Option<u8>,
 }
 
-/// One cursor-paged slice of indexed shell cards.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShellCardsPage {
     pub cards: Vec<ShellCardRecord>,
@@ -292,7 +273,6 @@ pub struct ProjectRootSummary {
     pub root_cards: u64,
 }
 
-/// Global, per-machine, per-launcher, and per-project shell card counts (`shell_summary`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShellSummary {
     pub total_cards: u64,
@@ -314,17 +294,15 @@ pub enum CacheWrite {
         seq: u64,
         payload: Vec<u8>,
     },
-    /// Replace a thread's saved page, but only while the row still holds `expected` (its baseline seq and content, or
-    /// `None` for no row). A page joined outside the transaction therefore never overwrites one it was not joined
-    /// with. Refused without change as `CacheError::CursorMismatch`.
+    /// Require the expected baseline sequence and content (or absence) to avoid overwriting
+    /// a concurrent update. A mismatch returns `CacheError::CursorMismatch` without writing.
     ReplaceThreadPage {
         scope: String,
         expected: Option<(u64, Vec<u8>)>,
         seq: u64,
         payload: Vec<u8>,
     },
-    /// Make a thread the most recently used one, so it is the last to leave a full cache. No change for a scope that
-    /// is not stored.
+    /// Mark a stored thread most recently used. Missing threads stay absent.
     TouchThread {
         scope: String,
     },
@@ -345,7 +323,6 @@ pub enum CacheWrite {
         updated_at_ms: i64,
         expires_at_ms: Option<i64>,
     },
-    /// Delete one KV entry by key.
     DeleteKv {
         key: String,
     },
@@ -353,33 +330,26 @@ pub enum CacheWrite {
     PruneExpiredKv {
         now_ms: i64,
     },
-    /// Delete all KV entries whose keys start with `prefix`.
     ClearKvPrefix {
         prefix: String,
     },
-    /// Delete all KV entries.
     ClearAllKv,
     /// Atomic delta upsert of shell cards; identical rows are skipped (0 WAL frames).
     UpsertShellCards {
         cards: Vec<ShellCardRecord>,
     },
-    /// Atomic delta delete of shell cards by `(machine_id, thread_id)`.
     DeleteShellCards {
         keys: Vec<ShellCardKey>,
     },
-    /// Remove all shell cards belonging to `machine_id`.
     ClearShellMachine {
         machine_id: String,
     },
-    /// Remove all shell cards across all machines.
     ClearAllShellCards,
-    /// Keep only the newest shell cards. When any goes, the KV entries under `clear_kv_prefix` go in the same
-    /// transaction.
+    /// Evict older cards and clear `clear_kv_prefix` atomically only if cards were removed.
     TrimShellCards {
         keep: u32,
         clear_kv_prefix: String,
     },
-    /// Several writes in one transaction.
     Batch(Vec<CacheWrite>),
 }
 
@@ -587,8 +557,7 @@ pub struct ScopeSnapshot {
     pub generation: u64,
 }
 
-/// A read result and the lifecycle generation it was admitted under. A result whose generation is older than
-/// `ClientCache::generation()` is a late completion from before a resume.
+/// A generation behind `ClientCache::generation()` identifies a late read from before resume.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stamped<T> {
     pub generation: u64,

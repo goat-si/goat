@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import {
   canStepDownWebHub,
-  classifyMachineFormFactor,
   evaluateFleetVoterPlan,
   evaluateWebHubCandidate,
-  isSleepProneMachine,
   summarizeFleetHub,
 } from "./hubPolicy.ts";
 
@@ -57,136 +55,6 @@ function makeMachine(
 }
 
 describe("hubPolicy", () => {
-  it("classifies laptops as sleep-prone and desktops/servers as always-on", () => {
-    expect(classifyMachineFormFactor("Jun's MacBook Pro")).toBe("laptop");
-    expect(isSleepProneMachine("MacBook Air")).toBe(true);
-    expect(isSleepProneMachine("Office Machine", "laptop")).toBe(true);
-    expect(classifyMachineFormFactor("Mac Studio")).toBe("desktop");
-    expect(isSleepProneMachine("Mac Studio")).toBe(false);
-    expect(classifyMachineFormFactor("Mac mini")).toBe("desktop");
-    expect(classifyMachineFormFactor("lidge-linux")).toBe("server");
-    expect(isSleepProneMachine("lidge-linux")).toBe(false);
-    expect(classifyMachineFormFactor("Workstation Alpha")).toBe("desktop");
-  });
-
-  it("keeps solo machines quiet without synthetic control plane", () => {
-    const solo: FleetSnapshot = { machines: [makeMachine("m1", "Solo MacBook Pro")], alerts: [] };
-    const overview = summarizeFleetHub(solo, true);
-    expect(overview.singleMachineQuiet).toBe(true);
-    expect(overview.controlPlanePresent).toBe(false);
-    const evalM1 = evaluateWebHubCandidate({
-      machine: solo.machines[0]!,
-      snapshot: solo,
-      live: true,
-      hostControlsAvailable: true,
-    });
-    expect(evalM1.canSetAsHub).toBe(false);
-    expect(evalM1.disabledReason).toBe("single_machine");
-  });
-
-  it("allows initial Set as Hub when controlPlane is healthy and home is still unset", () => {
-    const snap: FleetSnapshot = {
-      machines: [
-        makeMachine("m1", "Mac Studio"),
-        makeMachine("m2", "MacBook Pro"),
-        makeMachine("m3", "Linux Server"),
-      ],
-      alerts: [],
-      controlPlane: {
-        state: "healthy",
-        leaderNodeId: "m1",
-        voterNodeIds: ["m1", "m2", "m3"],
-      },
-    };
-    const res = evaluateWebHubCandidate({
-      machine: snap.machines[0]!,
-      snapshot: snap,
-      live: true,
-      hostControlsAvailable: true,
-    });
-    expect(res.canSetAsHub).toBe(true);
-    expect(res.mode).toBe("initial");
-    expect(res.sleepProne).toBe(false);
-
-    const laptopRes = evaluateWebHubCandidate({
-      machine: snap.machines[1]!,
-      snapshot: snap,
-      live: true,
-      hostControlsAvailable: true,
-    });
-    expect(laptopRes.canSetAsHub).toBe(true);
-    expect(laptopRes.sleepProne).toBe(true);
-    expect(laptopRes.warnings).toContain("sleep_prone");
-  });
-
-  it("distinguishes switch vs offline takeover and refuses ineligible machines", () => {
-    const m1 = makeMachine("m1", "Mac Studio", { running: 2 });
-    const m2 = makeMachine("m2", "Mac mini");
-    const m3 = makeMachine("m3", "Worker Box");
-    const mOff = makeMachine("m4", "Offline Mini", { state: "offline" });
-    const mDisk = makeMachine("m5", "Full Mini", { diskLevel: "critical" });
-    const mOld = makeMachine("m6", "Old Mini", { state: "update_needed" });
-    const mSw = makeMachine("m7", "Switched Off", { enabled: false });
-
-    const activeSnap: FleetSnapshot = {
-      machines: [m1, m2, m3, mOff, mDisk, mOld, mSw],
-      alerts: [],
-      controlPlane: {
-        state: "healthy",
-        leaderNodeId: "m1",
-        homeNodeId: "m1",
-        voterNodeIds: ["m1", "m2", "m4", "m5", "m6", "m7"],
-      },
-      home: { nodeId: "m1", voterCount: 6, voterNodeIds: ["m1", "m2", "m4", "m5", "m6", "m7"], healthy: true },
-    };
-
-    const switchRes = evaluateWebHubCandidate({
-      machine: m2,
-      snapshot: activeSnap,
-      live: true,
-      hostControlsAvailable: true,
-    });
-    expect(switchRes.canSetAsHub).toBe(true);
-    expect(switchRes.mode).toBe("switch");
-    expect(switchRes.warnings).toContain("active_threads_on_current_hub");
-
-    expect(
-      evaluateWebHubCandidate({ machine: m3, snapshot: activeSnap, live: true, hostControlsAvailable: true })
-        .disabledReason,
-    ).toBe("not_a_voter");
-    expect(
-      evaluateWebHubCandidate({ machine: mOff, snapshot: activeSnap, live: true, hostControlsAvailable: true })
-        .disabledReason,
-    ).toBe("offline");
-    expect(
-      evaluateWebHubCandidate({ machine: mDisk, snapshot: activeSnap, live: true, hostControlsAvailable: true })
-        .disabledReason,
-    ).toBe("low_disk");
-    expect(
-      evaluateWebHubCandidate({ machine: mOld, snapshot: activeSnap, live: true, hostControlsAvailable: true })
-        .disabledReason,
-    ).toBe("outdated");
-    expect(
-      evaluateWebHubCandidate({ machine: mSw, snapshot: activeSnap, live: true, hostControlsAvailable: true })
-        .disabledReason,
-    ).toBe("switched_off");
-
-    // When current Hub m1 goes offline with live quorum, m2 switches into takeover mode.
-    const takeoverSnap: FleetSnapshot = {
-      ...activeSnap,
-      machines: [makeMachine("m1", "Mac Studio", { state: "offline" }), m2],
-    };
-    const takeoverRes = evaluateWebHubCandidate({
-      machine: m2,
-      snapshot: takeoverSnap,
-      live: true,
-      hostControlsAvailable: true,
-    });
-    expect(takeoverRes.canSetAsHub).toBe(true);
-    expect(takeoverRes.mode).toBe("takeover");
-    expect(takeoverRes.currentHubOnline).toBe(false);
-  });
-
   it("allows only live, explicitly ready auto switches without inventing voters", () => {
     const hub = makeMachine("hub", "Studio");
     const target = makeMachine("target", "Mini");

@@ -137,11 +137,8 @@ function sanitizeDecodedDeepLinkId(raw: unknown): string | null {
   return id.length === 0 || id.length > MAX_THREAD_ID_LENGTH || id === "." || id === ".." || /[/\\?#]/.test(id) || CONTROL_OR_WHITESPACE_RE.test(id) ? null : id;
 }
 
-/**
- * #5665: the cards key of a linked thread, its id and machine each checked as a deep-link id; null when either is off.
- * A goat-thread id comes as written in the link (sanitizeDeepLinkThreadId checks its encoded form); the channel and
- * app-route links' ids, and every machine id, are already decoded and must not be decoded again.
- */
+/** Validate both IDs, but decode only goat-thread thread IDs.
+ * Channel and app-route thread IDs and all machine IDs arrive decoded. */
 export function deepLinkThreadKey(rawThreadId: unknown, rawMachineId: unknown, decoded = true): string | null {
   const threadId = decoded ? sanitizeDecodedDeepLinkId(rawThreadId) : sanitizeDeepLinkThreadId(rawThreadId);
   if (threadId === null) return null;
@@ -410,7 +407,7 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
   // Set by the ready effect after it drained the queue, so an event never jumps ahead of older queued ones.
   const deliverRef = useRef(false);
   const handleRef = useRef<((event: PendingDesktopEvent) => void) | null>(null);
-  // #5665: the /threads/<id> address this page was opened at, read once (a remount must not lose it).
+  // Read the initial thread URL once so it survives remounts.
   const startRef = useRef<ThreadStartPath | null | undefined>(undefined);
 
   const hasRunningLocal = "cards" in options ? hasActiveLocalRunningThread(options.cards) : options.hasRunningLocal;
@@ -437,9 +434,8 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
         const bots = options.readBots?.() ?? {};
         const bot = options.rows.find((row) => row.threadId === event.threadId);
         const pool = options.readPool?.();
-        // P15: a remote thread docked back from a popout before its card arrived opens on that machine by inference;
-        // RemoteThreadPending may move it to the machine locate_thread names, as a link opened in the thread would.
-        // #5910: a link to a thread this app does not hold shows not-found, never the new-thread composer.
+        // Infer the remote machine until locate_thread resolves a docked popout without a card.
+        // A missing thread must show not-found instead of opening the new-thread composer.
         const markUnknown = () => {
           if (cards[event.threadId] !== undefined) return;
           if (threadKeyNodeId(event.threadId) !== null) markInferredThreadKey(event.threadId);
@@ -486,8 +482,7 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
       if (pending.length > MAX_PENDING_DESKTOP_EVENTS) pending.splice(0, pending.length - MAX_PENDING_DESKTOP_EVENTS);
     };
 
-    // #5665: a page opened at /threads/<id>[?machine=<node>] (a thread link copied in a browser, the desktop's app-route
-    // form) opens that thread like a deep link, and the address goes back to the root with the page's other parameters.
+    // Treat /threads/<id>[?machine=<node>] as a deep link, then restore the root URL with unrelated parameters intact.
     if (startRef.current === undefined) {
       startRef.current = typeof window === "undefined" ? null : parseThreadStartPath(window.location);
       if (startRef.current !== null) {

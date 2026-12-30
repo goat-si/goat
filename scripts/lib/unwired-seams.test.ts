@@ -32,8 +32,6 @@ import {
 
 const repoOf = (files: Record<string, string>): SeamRepo => ({ files: Object.keys(files).sort(), read: (file) => files[file] });
 
-// ---------- Seam A ----------
-
 const phoneFiles = (extra: { port?: string; prelude?: string; engine?: string } = {}): Record<string, string> => ({
   [PHONE_PROTOCOL]: [
     "#[serde(tag = \"type\", rename_all = \"snake_case\")]",
@@ -64,39 +62,38 @@ const phoneFiles = (extra: { port?: string; prelude?: string; engine?: string } 
   [SCREEN_PRELUDE]: "const p = { observe: () => phoneCall('phone_observe', {}), tap: (t) => phoneCall('phone_tap', t), type: (t) => phoneCall(\"phone_type\", t) };" + (extra.prelude ?? ""),
 });
 
+const shakeBinding = {
+  port: ", PhoneMethod::D => \"phone_shake\"",
+  prelude: " const s = () => phoneCall('phone_shake', {});",
+};
+
 test("phone-command-wiring reports a PhoneCommand variant missing from each layer, and passes once it is wired", () => {
   assert.deepEqual(auditPhoneCommandWiring(repoOf(phoneFiles())), [
     "adapter:Shake",
     "screen_run:Shake (phone_shake)",
     "prelude:Shake (phone_shake)",
   ]);
-  const wired = phoneFiles({
-    engine: "fn s(c: PhoneCommand) { if let PhoneCommand::Shake = c {} }",
-    port: ", PhoneMethod::D => \"phone_shake\"",
-    prelude: " const s = () => phoneCall('phone_shake', {});",
-  });
+  const wired = phoneFiles({ ...shakeBinding, engine: "fn s(c: PhoneCommand) { if let PhoneCommand::Shake = c {} }" });
   assert.deepEqual(auditPhoneCommandWiring(repoOf(wired)), []);
 });
 
 test("phone-command-wiring reads adapter and engine submodules, but not their test files", () => {
-  const wiredElsewhere = {
-    port: ", PhoneMethod::D => \"phone_shake\"",
-    prelude: " const s = () => phoneCall('phone_shake', {});",
-  };
-  const inTests = { ...phoneFiles(wiredElsewhere), [PHONE_ADAPTER_DIRS[0] + "tests.rs"]: "fn t(c: PhoneCommand) { if let PhoneCommand::Shake = c {} }" };
+  const files = phoneFiles(shakeBinding);
+  const inTests = { ...files, [PHONE_ADAPTER_DIRS[0] + "tests.rs"]: "fn t(c: PhoneCommand) { if let PhoneCommand::Shake = c {} }" };
   assert.deepEqual(auditPhoneCommandWiring(repoOf(inTests)), ["adapter:Shake"]);
-  const inSubmodule = { ...phoneFiles(wiredElsewhere), [PHONE_ADAPTER_DIRS[0] + "actions.rs"]: "fn a(c: PhoneCommand) { if let PhoneCommand::Shake = c {} }" };
+  const inSubmodule = { ...files, [PHONE_ADAPTER_DIRS[0] + "actions.rs"]: "fn a(c: PhoneCommand) { if let PhoneCommand::Shake = c {} }" };
   assert.deepEqual(auditPhoneCommandWiring(repoOf(inSubmodule)), []);
 });
 
-// ---------- Seam B ----------
-
+const skillCores = [
+  "pub const SCREEN_CODE_SKILL_CORE: &str = \"<screen_code>\";",
+  "pub const NEW_THING_SKILL_CORE: &str = \"<new_thing>\";",
+  "pub fn computer_use_skill_core(p: Os) -> String { String::new() }",
+  "pub fn computer_use_skill_core_for_current_os() -> String { computer_use_skill_core(Os::Mac) }",
+];
 const skillFiles = (sessionUse: string, validatorExtra = ""): Record<string, string> => ({
   [SKILL_BUILTIN]: [
-    "pub const SCREEN_CODE_SKILL_CORE: &str = \"<screen_code>\";",
-    "pub const NEW_THING_SKILL_CORE: &str = \"<new_thing>\";",
-    "pub fn computer_use_skill_core(p: Os) -> String { String::new() }",
-    "pub fn computer_use_skill_core_for_current_os() -> String { computer_use_skill_core(Os::Mac) }",
+    ...skillCores,
     "pub const EXTRA_NAMED_BUILT_IN_SKILLS: &[(&str, &str, &str)] = &[(\"new-thing\", \"New Thing\", \"Built in.\")];",
     "pub fn is_registered_built_in_skill_name(name: &str) -> bool { parse_built_in_skill(name).is_some() || matches!(name, \"new-thing\") }",
     "pub fn parse_built_in_skill(name: &str) -> Option<S> { match name { \"screen-code\" => Some(S::A), \"computer-use\" => Some(S::B), _ => None } }",
@@ -114,10 +111,7 @@ test("builtin-skill-core-wiring groups core declarations by skill and ignores im
 test("builtin-skill-core-wiring reads the BUILT_IN_SKILL_REGISTRY slugs through canonical_built_in_skill_name", () => {
   const files = skillFiles(" out.push_str(NEW_THING_SKILL_CORE);");
   files[SKILL_BUILTIN] = [
-    "pub const SCREEN_CODE_SKILL_CORE: &str = \"<screen_code>\";",
-    "pub const NEW_THING_SKILL_CORE: &str = \"<new_thing>\";",
-    "pub fn computer_use_skill_core(p: Os) -> String { String::new() }",
-    "pub fn computer_use_skill_core_for_current_os() -> String { computer_use_skill_core(Os::Mac) }",
+    ...skillCores,
     "pub const BUILT_IN_SKILL_REGISTRY: &[BuiltInSkillEntry] = &[",
     "    BuiltInSkillEntry { slug: \"screen-code\", kind: K::Capability, description: \"Run cells.\" },",
     "    BuiltInSkillEntry { slug: \"computer-use\", kind: K::Capability, description: \"Operate apps.\" },",
@@ -135,8 +129,6 @@ test("builtin-skill-core-wiring reads the BUILT_IN_SKILL_REGISTRY slugs through 
   assert.deepEqual(auditBuiltinSkillCoreWiring(repoOf(files)), ["registry:new-thing", "set_enabled:new-thing"]);
 });
 
-// ---------- Seam C ----------
-
 const NATIVE_SOURCE = "apps/mobile-ios/Sources/Core/RPC/Frames.swift";
 const frameFiles = (rust: string, ts: string): Record<string, string> => ({
   [NATIVE_SOURCE]: "let topic = \"subscribe_fleet_summary\"; let frame = \"phone_alert\"",
@@ -152,6 +144,15 @@ const frameFiles = (rust: string, ts: string): Record<string, string> => ({
   "packages/contracts-rs/src/generated/HostFrame.ts": "type T = \"hello_there\" | \"shake\";",
 });
 
+function wiredFrames() {
+  const files = frameFiles(
+    " fn s() { let _ = DeviceActionInput::Shake { device_id: d }; let _ = ClientFrame::Hello {}; }",
+    ' act({ type: "shake" }); send({ type: "hello_there" });',
+  );
+  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), []);
+  return files;
+}
+
 test("frame parts list the variants they append and honor serde renames", () => {
   const variants = macroPartVariants(frameFiles("", "")[SUBSCRIBE_DIR + "client_frame_a.rs"] ?? "");
   assert.deepEqual(variants.map((v) => [v.name, variantTag(v, "snake")]), [["Ping", "ping"], ["SubscribeFleetSummary", "subscribe_fleet_summary"], ["Hello", "hello_there"]]);
@@ -164,20 +165,16 @@ test("device-action-and-frame-parity reports variants no production Rust or ship
     "rust:client_frame:Hello",
     "ts:client_frame:hello_there",
   ]);
-  const wired = frameFiles(" fn s() { let _ = DeviceActionInput::Shake { device_id: d }; let _ = ClientFrame::Hello {}; }", " act({ type: \"shake\" }); send({ type: \"hello_there\" });");
-  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(wired)), []);
+  wiredFrames();
 });
 
 test("a native-only frame needs a native production source instead of shipped TS, and a stale entry is reported", () => {
   for (const kind of ["client_frame", "host_frame"] as const) for (const reason of Object.values(NATIVE_ONLY_FRAMES[kind])) assert.ok(reason.length > 0);
-  assert.equal(isNativeClientCode("apps/mobile-ios/Sources/Core/RPC/Frames.swift"), true);
+  assert.equal(isNativeClientCode(NATIVE_SOURCE), true);
   assert.equal(isNativeClientCode("apps/mobile-ios/Tests/GoatMobileiOSTests/FramesTests.swift"), false);
   assert.equal(isNativeClientCode("apps/mobile-android/app/src/test/java/si/goat/mobile/FramesTest.kt"), false);
   assert.equal(isNativeClientCode("crates/goat2-client-core/src/rpc/remote_gates_tables.rs"), false);
-  const wiredTs = " act({ type: \"shake\" }); send({ type: \"hello_there\" });";
-  const wiredRust = " fn s() { let _ = DeviceActionInput::Shake { device_id: d }; let _ = ClientFrame::Hello {}; }";
-  const files = frameFiles(wiredRust, wiredTs);
-  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), []);
+  const files = wiredFrames();
   // A test, or a mention outside a string literal, does not count as native use.
   const swift = files[NATIVE_SOURCE] ?? "";
   files[NATIVE_SOURCE] = "// phone_alert and subscribe_fleet_summary";
@@ -191,15 +188,12 @@ test("a native-only frame needs a native production source instead of shipped TS
 
 test("a peer-only host frame needs no shipped TS use but still needs production Rust, and a stale exemption is reported", () => {
   assert.ok((PEER_ONLY_HOST_FRAMES.mesh_hello ?? "").length > 0, "mesh_hello carries a rationale");
-  const files = frameFiles(" fn s() { let _ = DeviceActionInput::Shake { device_id: d }; let _ = ClientFrame::Hello {}; }", " act({ type: \"shake\" }); send({ type: \"hello_there\" });");
-  assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), []);
+  const files = wiredFrames();
   delete files["crates/x/src/peer.rs"];
   assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), ["rust:host_frame:MeshHello"]);
   files[SUBSCRIBE_DIR + "host_frame_a.rs"] = (files[SUBSCRIBE_DIR + "host_frame_a.rs"] ?? "").replace("MeshHello { hello: u8 },", "");
   assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(files)), ["stale:host_frame:mesh_hello"]);
 });
-
-// ---------- Seam D ----------
 
 test("ts-not-implemented-stubs reports not-implemented throws outside tests", () => {
   const stub = "export async function stub() { throw new Error(\"Thing is not implemented yet\"); }";
@@ -217,8 +211,6 @@ test("placeholder ratchet counts contractions of 'not available yet' in TS and R
   const rust = analyzeRustSource("crates/a/src/lib.rs", "fn f() -> &'static str { \"Remote search isn't available yet\" }");
   assert.deepEqual(rust.filter((f) => f.ratchet === "unwired-stub-placeholders").map((f) => f.detail), ["isn't available yet"]);
 });
-
-// ---------- Ratchet ----------
 
 const results = (items: string[]): SeamResult[] => [
   { id: "phone-command-wiring", items },

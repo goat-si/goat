@@ -3,7 +3,8 @@
 // and gracefully no-ops in fake/demo/unit-test environments unless a preview fixture or test override is active.
 import { visibleInterval } from "../lib/visibleInterval.ts";
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
-import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import type { FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import { createHostHttpSource } from "../fleet/fleetStatusStore.ts";
 import { confirmHostAccount, syncHostAccount } from "../host/hostIdentity.ts";
 import { tokenMayBeOutdated } from "../host/hostRefusal.ts";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
@@ -98,8 +99,7 @@ let loginAbort: AbortController | null = null;
 let completeInFlight = false;
 let statusRefreshInFlight: string | null = null;
 let statusRead = 0;
-let testConfigOverride: FleetHostHttpConfig | null | undefined;
-let testFetchOverride: FetchLike | undefined;
+const { activeConfig, activeFetch, hasConfigOverride, resetHttpForTests } = createHostHttpSource();
 
 const PEN_RETRY_DELAYS_MS = [2000, 3000, 5000, 8000, 10000] as const;
 const BACKGROUND_FOCUS_COOLDOWN_MS = 8000;
@@ -195,15 +195,6 @@ function stopLoginTimers(): void {
   }
   completeInFlight = false;
   statusRefreshInFlight = null;
-}
-
-function activeConfig(): FleetHostHttpConfig | null {
-  if (testConfigOverride !== undefined) return testConfigOverride;
-  return resolveHostHttpConfig();
-}
-
-function activeFetch(): FetchLike {
-  return testFetchOverride ?? globalThis.fetch;
 }
 
 export function skipCloudAuthGateLocally(): void {
@@ -855,7 +846,7 @@ export async function signOutCloudAccount(): Promise<void> {
 }
 
 function attachStoreWatchers(): void {
-  if (stopDesktopEndpointWatch === null && testConfigOverride === undefined) {
+  if (stopDesktopEndpointWatch === null && !hasConfigOverride()) {
     stopDesktopEndpointWatch = subscribeDesktopHostEndpoint(() => {
       if (state.fakeMode !== null) return;
       const next = activeConfig();
@@ -993,8 +984,7 @@ export function __resetCloudAccountStoreForTests(opts?: {
   resetInitialRead();
   penRetryAttempts = 0;
   lastBackgroundRefreshAt = 0;
-  testConfigOverride = opts?.config;
-  testFetchOverride = opts?.fetchImpl;
+  resetHttpForTests(opts);
   resetCloudAccountManageStore();
   emit(opts?.snapshot ?? makeInitialSnapshot());
 }

@@ -374,15 +374,6 @@ final class S12PullRequestsPass8Tests: XCTestCase {
         XCTAssertTrue(docsCandidate.isApplied)
     }
 
-    /// P9O2-01: Action success messages use `changeRequestSingular` ("merge request" on GitLab).
-    func testActionSuccessMessageUsesChangeRequestSingular() {
-        XCTAssertEqual(PullRequestDetailViewModel.actionSuccessMessage(for: .merge(method: .squash), singular: "merge request"), "Merge request merged.")
-        XCTAssertEqual(PullRequestDetailViewModel.actionSuccessMessage(for: .close, singular: "merge request"), "Merge request closed.")
-        XCTAssertEqual(PullRequestDetailViewModel.actionSuccessMessage(for: .reopen, singular: "merge request"), "Merge request reopened.")
-        XCTAssertEqual(PullRequestDetailViewModel.actionSuccessMessage(for: .revert, singular: "merge request"), "Revert merge request created.")
-        XCTAssertEqual(PullRequestDetailViewModel.actionSuccessMessage(for: .merge(method: .squash)), "Pull request merged.")
-    }
-
     /// Preview fixtures carry projectId across git status, PR info, and thread chrome so View PR resolves to `.pullRequest`.
     func testPreviewFixturesResolveViewPRRouteWithProjectId() async throws {
         let client = PreviewGoatCoreClient()

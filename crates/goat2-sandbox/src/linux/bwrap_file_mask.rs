@@ -1,9 +1,5 @@
-//! Parent `(dev, ino)` identity verification and fail-closed cache for Linux `bwrap` `file_mask` entries.
-//!
-//! Caching `file_mask` destinations by lexical path alone is vulnerable to parent-directory swaps
-//! (rename/replace/symlink/bind-mount races) between planning and `exec`. Every cached `file_mask`
-//! entry pins its non-symlink parent directory's `(dev, ino)` identity and verifies it on cache
-//! lookup and before `bwrap` launch, evicting and failing closed on any mismatch.
+//! Paths cannot detect parent swaps. Pin each mask to its non-symlink parent `(dev, ino)` and
+//! verify on lookup and before launch. Evict and fail closed on mismatch.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,10 +21,7 @@ pub struct FileMaskCacheEntry {
     pub parent_identity: ParentDirIdentity,
 }
 
-/// Inspect `target`'s parent directory without following symlinks and return `(parent, (dev, ino))`.
-///
-/// Fails closed if `target` has no parent, the parent cannot be stat'd, the parent is a symlink,
-/// or the parent is not a directory.
+/// Return the parent and `(dev, ino)`. Reject absent, unreadable, symlink or non-directory parents.
 #[cfg(unix)]
 pub fn stat_parent_dir_identity(
     target: &Path,
@@ -72,8 +65,7 @@ pub fn stat_parent_dir_identity(
     ))
 }
 
-/// Verify that `target`'s current parent directory is still a non-symlink directory with the exact
-/// expected `(dev, ino)` identity.
+/// Require the same non-symlink parent directory `(dev, ino)`.
 pub fn verify_file_mask_parent_identity(
     target: &Path,
     expected: ParentDirIdentity,
@@ -91,8 +83,7 @@ pub fn verify_file_mask_parent_identity(
     Ok(())
 }
 
-/// Fail-closed cache of Linux `bwrap` `file_mask` entries keyed by normalized target path and
-/// pinned to each parent directory's `(dev, ino)`.
+/// File masks keyed by normalized target path and pinned to parent identity.
 #[derive(Debug, Default, Clone)]
 pub struct BwrapFileMaskCache {
     entries: BTreeMap<PathBuf, FileMaskCacheEntry>,
@@ -111,10 +102,7 @@ impl BwrapFileMaskCache {
         self.entries.is_empty()
     }
 
-    /// Record a `file_mask` target after verifying its non-symlink parent directory `(dev, ino)`.
-    ///
-    /// If the parent cannot be verified (missing, symlink, non-dir) or the live parent `(dev, ino)`
-    /// differs from an existing cached entry, evicts any stale entry and fails closed.
+    /// Verify the parent before insertion. Evict and fail on unverifiable or changed identity.
     pub fn insert_or_verify(
         &mut self,
         target: PathBuf,
@@ -149,9 +137,7 @@ impl BwrapFileMaskCache {
         Ok(entry)
     }
 
-    /// Look up a cached `file_mask` entry, verifying its live parent `(dev, ino)` identity before
-    /// returning a cache hit. Evicts and fails closed if the parent identity changed or became a
-    /// symlink/missing.
+    /// Verify before returning a hit. Evict and fail on missing, linked or changed parents.
     pub fn get_verified(
         &mut self,
         target: &Path,
@@ -182,9 +168,7 @@ impl BwrapFileMaskCache {
     }
 }
 
-/// Format a validated `/proc/self/fd/<fd>` path for Linux fd-passing.
-///
-/// Fails closed if `fd < 3` (stdin/stdout/stderr must never be repurposed for fd-passing).
+/// Format `/proc/self/fd/<fd>` for descriptors >= 3 to keep stdio reserved.
 pub fn proc_self_fd_path(fd: i32) -> Result<String, SandboxError> {
     if fd < 3 {
         return Err(SandboxError::InvalidPolicyFd(fd));
@@ -192,11 +176,8 @@ pub fn proc_self_fd_path(fd: i32) -> Result<String, SandboxError> {
     Ok(format!("/proc/self/fd/{fd}"))
 }
 
-/// Encode `bwrap` CLI arguments into the NUL-delimited byte stream expected by `bwrap --args <fd>`.
-///
-/// Accepts raw [`std::ffi::OsStr`] arguments (preserving non-UTF-8 Unix mount paths verbatim with
-/// zero `to_string_lossy()`), rejecting empty argument lists and any argument containing an
-/// interior NUL byte (which would inject unintended `bwrap` flags).
+/// Encode raw [`std::ffi::OsStr`] bytes for NUL-delimited `bwrap --args`. Reject empty lists and
+/// embedded NULs that could inject flags.
 pub fn encode_bwrap_args_fd<S: AsRef<std::ffi::OsStr>>(
     args: &[S],
 ) -> Result<Vec<u8>, SandboxError> {
@@ -234,8 +215,7 @@ pub fn encode_bwrap_args_fd<S: AsRef<std::ffi::OsStr>>(
     Ok(out)
 }
 
-/// Serialize compiled classic BPF instructions into little-endian `struct sock_filter[]` bytes
-/// for `bwrap --seccomp <fd>`.
+/// Encode `struct sock_filter[]` in little-endian order for `bwrap --seccomp`.
 pub fn encode_seccomp_bpf_bytes(instructions: &[crate::linux::BpfInstruction]) -> Vec<u8> {
     let mut out = Vec::with_capacity(instructions.len() * 8);
     for ins in instructions {

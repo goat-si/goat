@@ -15,6 +15,7 @@
 use goat2_contracts::{ModelSelection, ProviderOptionSelectionValue};
 use serde_json::{Map, Value, json};
 
+use super::grok_tools::non_empty;
 use crate::flavor::{ModelWrite, default_model_write};
 use crate::wire::{InitializeInfo, SessionSetup, find_model_config_option};
 
@@ -65,14 +66,6 @@ pub fn requested_effort(selection: &ModelSelection) -> Option<String> {
             ProviderOptionSelectionValue::Text(value) => Some(value.clone()),
             _ => None,
         })
-}
-
-fn non_empty(value: Option<&Value>) -> Option<String> {
-    value
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
 }
 
 /// v1 `grokReasoningOptionsFromModel` option values, in v1 order (by effort rank when every

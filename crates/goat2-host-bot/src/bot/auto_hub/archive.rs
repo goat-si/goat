@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::{BotId, BotProfile, BotRole, ThreadId};
+use goat2_host_kit::primitives::{hex_encode as hex, sha256_hex as hash};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::bot::{
     notes,
@@ -59,9 +59,6 @@ struct Member {
     channels: channels::Bindings,
 }
 
-fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
 fn canonical(value: &impl Serialize) -> ResultOf<Vec<u8>> {
     let mut value = serde_json::to_value(value).map_err(|_| "cannot encode Hub data")?;
     value.sort_all_objects();
@@ -116,15 +113,6 @@ pub(super) fn clean<T: Serialize + serde::de::DeserializeOwned>(
 fn portable(host: &Host, data: &[u8]) -> bool {
     let text = String::from_utf8_lossy(data);
     data.len() <= MAX_BLOB && redact(host, &text) == text
-}
-fn hex(data: &[u8]) -> String {
-    const HEX: &[u8] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(data.len() * 2);
-    for byte in data {
-        encoded.push(HEX[(byte >> 4) as usize] as char);
-        encoded.push(HEX[(byte & 15) as usize] as char);
-    }
-    encoded
 }
 fn add_blob(host: &Host, blobs: &mut BTreeMap<String, String>, data: &[u8]) -> ResultOf<String> {
     let key = hash(data);

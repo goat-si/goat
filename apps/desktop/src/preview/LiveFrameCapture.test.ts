@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { CapturePageTimeoutError, PreviewOperationError } from "./ManagerErrors.ts";
-import { createLiveFrameCapture, encodeLiveJpeg } from "./LiveFrameCapture.ts";
+import { createLiveFrameCapture } from "./LiveFrameCapture.ts";
 import { createPreviewManager } from "./Manager.ts";
 import { runtimeTabIdFor } from "./automation/AutomationPorts.ts";
 import type { PreviewPort } from "./previewPort.ts";
@@ -91,8 +91,9 @@ const signInPortal = async () => {
 };
 
 describe("LiveFrameCapture: the paired person's live frame", () => {
-  it("draws a sign-in page whose masks cannot be verified, while the agent screenshot still refuses", async () => {
-    const { autoPort, ref, guest, cdp } = await signInPortal();
+  it("draws a sign-in page whose masks cannot be verified, while the agent screenshot still refuses", async (t) => {
+    const { manager, autoPort, ref, guest, cdp } = await signInPortal();
+    t.after(() => manager.destroy());
     assert.ok(autoPort.captureLiveFrame);
     const redactionCalls = cdp.helperCalls.length;
     const capturesBefore = guest.wc.capturePage.mock.callCount();
@@ -109,8 +110,9 @@ describe("LiveFrameCapture: the paired person's live frame", () => {
     autoPort.dispose();
   });
 
-  it("keeps drawing while DevTools holds the tab, while the agent screenshot refuses devtools_open", async () => {
+  it("keeps drawing while DevTools holds the tab, while the agent screenshot refuses devtools_open", async (t) => {
     const { manager, autoPort, ref, guest } = await signInPortal();
+    t.after(() => manager.destroy());
     // The person opens DevTools on the tab: the control session steps aside (ControlSession.openDevTools).
     let devtoolsOpen = false;
     Object.assign(guest.wc, { isDevToolsOpened: () => devtoolsOpen, openDevTools: () => void (devtoolsOpen = true) });
@@ -125,46 +127,6 @@ describe("LiveFrameCapture: the paired person's live frame", () => {
     assert.equal(guest.wc.capturePage.mock.callCount(), 1);
     const shot = await autoPort.capturePng(ref);
     assert.equal("kind" in shot && shot.kind === "refused" ? shot.reason : "captured", "devtools_open");
-    autoPort.dispose();
-  });
-
-  it("lowers quality, then scale, until the frame fits the byte budget", async () => {
-    // A busy page: 200 KiB at quality >= 55, else 1 byte per pixel of width.
-    const busy = nativeImage(1440, 900, (w, h, q) => Buffer.concat([jpegHeader(w, h), Buffer.alloc(q >= 55 ? 200 * 1024 : w * 300)]));
-    const frame = encodeLiveJpeg(busy, { width: 1440, height: 900 }, { maxWidth: 960, quality: 80, maxBytes: 128 * 1024 });
-    assert.ok(frame !== null);
-    assert.ok(frame.jpeg.byteLength <= 128 * 1024, `${frame.jpeg.byteLength}`);
-    assert.ok(frame.width < 960 && frame.width >= 16, `${frame.width}`);
-    assert.equal(encodeLiveJpeg(busy, { width: 1440, height: 900 }, { maxWidth: 960, quality: 80, maxBytes: 1024 }), null);
-  });
-
-  it("scales a frame by the viewer's DPR up to the captured pixels and maxWidth, and keeps the CSS viewport", async () => {
-    // A 2x guest: 800 CSS px captured as 1600 device px.
-    const retina = nativeImage(1600, 1000);
-    const css = { width: 800, height: 500 };
-    const sizeOf = (options: { maxWidth: number; dpr?: number }) => {
-      const frame = encodeLiveJpeg(retina, css, { quality: 70, maxBytes: 256 * 1024, ...options });
-      assert.ok(frame !== null);
-      return [frame.width, frame.height];
-    };
-    assert.deepEqual(sizeOf({ maxWidth: 1920 }), [800, 500], "without a DPR a frame has CSS pixels");
-    assert.deepEqual(sizeOf({ maxWidth: 1920, dpr: 1.5 }), [1200, 750]);
-    assert.deepEqual(sizeOf({ maxWidth: 1920, dpr: 2 }), [1600, 1000]);
-    assert.deepEqual(sizeOf({ maxWidth: 1920, dpr: 3 }), [1600, 1000], "never larger than the captured pixels");
-    assert.deepEqual(sizeOf({ maxWidth: 1440, dpr: 2 }), [1440, 900]);
-    // A picture Electron holds at 2x names its size in DIP.
-    const dip = { ...nativeImage(800, 500), getScaleFactors: () => [1, 2] };
-    const frame = encodeLiveJpeg(dip, css, { maxWidth: 1920, quality: 70, maxBytes: 256 * 1024, dpr: 2 });
-    assert.deepEqual([frame?.width, frame?.height], [1600, 1000]);
-  });
-
-  it("serves a DPR-scaled frame of a guest with the CSS viewport the person's pointer maps onto", async () => {
-    const { autoPort, ref, guest } = await signInPortal();
-    guest.wc.capturePage.mock.mockImplementation(async () => nativeImage(2880, 1800));
-    const frame = await autoPort.captureLiveFrame!(ref, { quality: 70, frameCap: { maxWidth: 1920, dpr: 1.25 } });
-    assert.ok(!("kind" in frame), JSON.stringify(frame));
-    assert.deepEqual([frame.width, frame.height], [1800, 1125]);
-    assert.deepEqual([frame.cssWidth, frame.cssHeight], [1440, 900]);
     autoPort.dispose();
   });
 

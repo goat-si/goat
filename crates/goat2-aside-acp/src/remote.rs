@@ -9,9 +9,11 @@
 //! Every request, the WebSocket upgrade too, carries the token in its `Authorization` header.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use goat2_secret_redaction::{redact_exact_needles, replacement};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -55,11 +57,42 @@ pub struct RemoteHostInfo {
     pub id: String,
     #[serde(default)]
     pub device_name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_lenient_opt_string"
+    )]
+    pub hostname: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_lenient_opt_bool"
+    )]
+    pub is_local: Option<bool>,
     #[serde(default)]
     pub online: bool,
     #[serde(default)]
     pub remote_control_enabled: bool,
 }
+
+fn deserialize_lenient_opt_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Value>::deserialize(deserializer)?.and_then(|v| v.as_str().map(str::to_owned)))
+}
+
+fn deserialize_lenient_opt_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Value>::deserialize(deserializer)?.and_then(|v| v.as_bool()))
+}
+
+#[path = "remote_locality.rs"]
+mod locality;
+pub(crate) use locality::HostLocality;
+use locality::{CachedHostLocality, LocalMachineIdentity, resolve_local_host_id};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -186,6 +219,8 @@ pub struct RemoteTurnRequest<'a> {
     pub updates_tx: mpsc::UnboundedSender<Value>,
     pub suspensions_tx: mpsc::UnboundedSender<SuspensionRequest>,
     pub(crate) steers: SteerIntake,
+    /// Whether `host_id` is confirmed to be this local machine (gates attaching `goatTurn`).
+    pub(crate) confirmed_local: bool,
 }
 
 #[derive(Clone)]
@@ -194,6 +229,10 @@ pub struct RemoteControlClient {
     api_url: String,
     token: Arc<String>,
     preferred_host: Option<String>,
+    host_locality: Arc<Mutex<CachedHostLocality>>,
+    generic_name_warned: Arc<AtomicBool>,
+    #[cfg(test)]
+    local_identity_probe: Option<Arc<dyn Fn() -> LocalMachineIdentity + Send + Sync>>,
 }
 
 impl RemoteControlClient {
@@ -208,20 +247,20 @@ impl RemoteControlClient {
             api_url: cfg.api_url.trim_end_matches('/').to_owned(),
             token: Arc::new(token.to_owned()),
             preferred_host: cfg.host.clone(),
+            host_locality: Arc::new(Mutex::new(CachedHostLocality::default())),
+            generic_name_warned: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            local_identity_probe: None,
         })
-    }
-
-    fn scrub_token(&self, text: &str) -> String {
-        if self.token.is_empty() {
-            text.to_owned()
-        } else {
-            text.replace(self.token.as_str(), "[REDACTED]")
-        }
     }
 
     fn build_api_url(&self, segments: &[&str]) -> Result<Url, AsideError> {
         let mut parsed = Url::parse(&self.api_url).map_err(|e| {
-            AsideError::internal(self.scrub_token(&format!("invalid ASIDE_API_URL: {e}")))
+            AsideError::internal(redact_exact_needles(
+                &format!("invalid ASIDE_API_URL: {e}"),
+                &[self.token.as_str()],
+                replacement(),
+            ))
         })?;
         {
             let mut path = parsed
@@ -264,7 +303,10 @@ impl RemoteControlClient {
             .send()
             .await
             .map_err(|e| {
-                AsideError::remote_unavailable("NETWORK", self.scrub_token(&e.to_string()))
+                AsideError::remote_unavailable(
+                    "NETWORK",
+                    redact_exact_needles(&e.to_string(), &[self.token.as_str()], replacement()),
+                )
             })?;
         let status = resp.status();
         let body: Value = resp.json().await.unwrap_or(Value::Null);
@@ -282,21 +324,37 @@ impl RemoteControlClient {
                 .or_else(|| body.get("message"))
                 .and_then(Value::as_str)
                 .unwrap_or("Failed to list Aside remote hosts");
-            return Err(AsideError::remote_unavailable(code, self.scrub_token(msg)));
+            return Err(AsideError::remote_unavailable(
+                code,
+                redact_exact_needles(msg, &[self.token.as_str()], replacement()),
+            ));
         }
         let hosts: Vec<RemoteHostInfo> = body
             .get("hosts")
             .cloned()
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
+        let local = self.probe_local_identity_async().await;
+        self.record_host_locality_with(&hosts, &local);
         Ok(hosts)
     }
 
     /// Select the target online Remote Control host ID from a previously fetched host list.
     pub fn resolve_host_id_from(&self, hosts: &[RemoteHostInfo]) -> Result<String, AsideError> {
-        if let Some(pref) = self.preferred_host.as_deref()
-            && pref != "local"
-            && pref != "remote"
+        let local = self.probe_local_identity();
+        self.record_host_locality_with(hosts, &local);
+        self.resolve_host_id_with(hosts, &local)
+    }
+
+    fn resolve_host_id_with(
+        &self,
+        hosts: &[RemoteHostInfo],
+        local: &LocalMachineIdentity,
+    ) -> Result<String, AsideError> {
+        if let Some(pref) = self.preferred_host.as_deref().map(str::trim)
+            && !pref.is_empty()
+            && !pref.eq_ignore_ascii_case("local")
+            && !pref.eq_ignore_ascii_case("remote")
         {
             if let Some(found) = hosts.iter().find(|h| {
                 h.id == pref
@@ -329,6 +387,9 @@ impl RemoteControlClient {
             .iter()
             .filter(|h| h.online && h.remote_control_enabled)
             .collect();
+        if self.prefers_local_host() {
+            return resolve_local_host_id(hosts, &online, local);
+        }
         if let Some(first) = online.first() {
             validate_path_segment("host_id", &first.id)?;
             return Ok(first.id.clone());
@@ -339,10 +400,25 @@ impl RemoteControlClient {
         ))
     }
 
+    fn prefers_local_host(&self) -> bool {
+        self.preferred_host
+            .as_deref()
+            .is_some_and(|pref| pref.trim().eq_ignore_ascii_case("local"))
+    }
+
     /// Discover the target online Remote Control host ID.
     pub async fn discover_host_id(&self) -> Result<String, AsideError> {
         let hosts = self.list_hosts().await?;
-        self.resolve_host_id_from(&hosts)
+        let err = match self.resolve_host_id_from(&hosts) {
+            Ok(id) => return Ok(id),
+            Err(err) => err,
+        };
+        if self.prefers_local_host() && !self.cached_locality_is_complete() {
+            let local = self.force_reprobe_local_identity_async().await;
+            self.record_host_locality_with(&hosts, &local);
+            return self.resolve_host_id_with(&hosts, &local);
+        }
+        Err(err)
     }
 
     /// Invoke an allowlisted Remote Control tRPC procedure ([ALLOWED_PROCEDURES]).
@@ -368,7 +444,10 @@ impl RemoteControlClient {
             .send()
             .await
             .map_err(|e| {
-                AsideError::remote_unavailable("NETWORK", self.scrub_token(&e.to_string()))
+                AsideError::remote_unavailable(
+                    "NETWORK",
+                    redact_exact_needles(&e.to_string(), &[self.token.as_str()], replacement()),
+                )
             })?;
         let status = resp.status();
         let body: Value = resp.json().await.unwrap_or(Value::Null);
@@ -382,7 +461,7 @@ impl RemoteControlClient {
                 .or_else(|| body.get("message"))
                 .and_then(Value::as_str)
                 .unwrap_or("Remote Control RPC error");
-            let scrubbed = self.scrub_token(msg);
+            let scrubbed = redact_exact_needles(msg, &[self.token.as_str()], replacement());
             if matches!(
                 code,
                 "PAYMENT_REQUIRED"
@@ -427,7 +506,7 @@ impl RemoteControlClient {
         let reply = self
             .trpc_call(host_id, "settings.revokeFolderGrant", Value::Object(body))
             .await?;
-        check_revoke_reply(&reply, &|text| self.scrub_token(text))
+        check_revoke_reply(&reply, self.token.as_str())
     }
 
     /// Probe live dynamic models and billing usage over official Remote Control.
@@ -704,7 +783,7 @@ fn clean_opt_str(val: Option<&Value>, max_len: usize) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn check_revoke_reply(reply: &Value, scrub: &dyn Fn(&str) -> String) -> Result<(), AsideError> {
+fn check_revoke_reply(reply: &Value, token: &str) -> Result<(), AsideError> {
     if reply.is_null() {
         return Err(AsideError::remote_unavailable(
             "INVALID_REVOKE_RESPONSE",
@@ -723,7 +802,11 @@ fn check_revoke_reply(reply: &Value, scrub: &dyn Fn(&str) -> String) -> Result<(
                 .as_str()
                 .or_else(|| err_val.get("message").and_then(Value::as_str))
                 .unwrap_or("Aside Remote Control refused folder grant revocation.");
-            return Err(AsideError::classify(&scrub(msg)));
+            return Err(AsideError::classify(&redact_exact_needles(
+                msg,
+                &[token],
+                replacement(),
+            )));
         }
         for flag in ["revoked", "ok", "success"] {
             if obj.get(flag).and_then(Value::as_bool) == Some(false) {
@@ -836,15 +919,29 @@ mod tests {
     #[test]
     fn maps_ultrabrowse_and_speed_to_remote_model_selection() {
         let sel = SessionSelection {
-            model: "opencodex/gpt-6.1-terra".to_owned(),
-            effort: "ultrabrowse".to_owned(),
-            speed: "ultrafast".to_owned(),
-            mode: "full-access".to_owned(),
+            model: "opencodex/gpt-6.1-terra".into(),
+            effort: "ultrabrowse".into(),
+            speed: "ultrafast".into(),
+            mode: "full-access".into(),
         };
-        let wire = build_remote_model_selection(&sel).expect("wire model");
-        assert_eq!(wire["provider"], "opencodex");
-        assert_eq!(wire["modelId"], "gpt-6.1-terra");
-        assert_eq!(wire["thinkingLevel"], "max");
-        assert_eq!(wire["speed"], "ultrafast");
+        let w = build_remote_model_selection(&sel).expect("wire");
+        assert_eq!(
+            w,
+            json!({"provider":"opencodex","modelId":"gpt-6.1-terra","thinkingLevel":"max","speed":"ultrafast"})
+        );
+    }
+
+    #[test]
+    fn check_revoke_reply_scrubs_opaque_token_and_diagnostic_secrets() {
+        let tok = "opaque_revoke_tok_4455";
+        let err = format!("401 Unauthorized for {tok} with Bearer abcdefgh12345678");
+        let msg = check_revoke_reply(&json!({"error": err}), tok)
+            .unwrap_err()
+            .to_string();
+        assert!(!msg.contains(tok) && !msg.contains("abcdefgh12345678"));
+        assert_eq!(
+            msg,
+            "401 Unauthorized for [REDACTED] with Bearer [REDACTED]"
+        );
     }
 }

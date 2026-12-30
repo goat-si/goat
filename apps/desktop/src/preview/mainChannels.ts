@@ -1,5 +1,4 @@
-// Subset of preview IPC channels used in the desktop boot chunk (main.ts / mainReady.ts) so the
-// remaining 60+ preview channels stay out of the boot chunk (re-exported by ./channels.ts).
+// Keep startup channels here so main can start without loading the rest of channels.ts.
 export const MENU_ACTION_CHANNEL = "desktop:menu-action";
 export const PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL = "desktop:preview-create-local-file-url";
 export const PREVIEW_PERMISSION_RESPOND_CHANNEL = "desktop:preview-permission-respond";

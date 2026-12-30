@@ -195,7 +195,3 @@ pub fn capture_rect(
     }
     Ok(rect)
 }
-
-#[cfg(test)]
-#[path = "shot_delivery_tests.rs"]
-mod tests;

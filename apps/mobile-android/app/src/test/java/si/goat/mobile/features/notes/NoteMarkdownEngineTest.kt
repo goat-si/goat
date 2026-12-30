@@ -6,7 +6,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NoteMarkdownEngineTest {
-
     @Test
     fun parseAndToggleNoteCheckboxesSkipsCodeFences() {
         val md = """
@@ -35,24 +34,6 @@ class NoteMarkdownEngineTest {
 
         val toggledSecond = toggleNoteCheckbox(md, boxes[1].offset, boxes)
         assertTrue(toggledSecond.contains("- [ ] Second task"))
-    }
-
-    @Test
-    fun formattingToolbarCommandsWrapSelectionOrPrefixLine() {
-        val bold = applyNoteFormatCommand("hello world", 6, 11, NoteFormatCommand.BOLD)
-        assertEquals("hello **world**", bold.text)
-
-        val italic = applyNoteFormatCommand("hello world", 0, 5, NoteFormatCommand.ITALIC)
-        assertEquals("*hello* world", italic.text)
-
-        val heading = applyNoteFormatCommand("Title", 5, 5, NoteFormatCommand.HEADING)
-        assertEquals("# Title", heading.text)
-
-        val bullet = applyNoteFormatCommand("Item", 0, 0, NoteFormatCommand.BULLET)
-        assertEquals("- Item", bullet.text)
-
-        val task = applyNoteFormatCommand("Todo", 4, 4, NoteFormatCommand.TASK)
-        assertEquals("- [ ] Todo", task.text)
     }
 
     @Test

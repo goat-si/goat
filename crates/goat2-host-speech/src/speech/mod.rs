@@ -56,37 +56,28 @@ pub use warm_pool::{
     DEFAULT_WARM_IDLE_TTL, RespawnBackoff, WarmPoolConfig, WarmPoolStats, WarmWorkerPool, WorkerKey,
 };
 
-/// Hard per-session PCM16 backpressure bound (128 KiB = 131,072 bytes).
 pub const SPEECH_PCM_BACKPRESSURE_MAX_BYTES: usize = 128 * 1024;
 
-/// Maximum decoded audio payload accepted by `POST /api/speech/transcribe` (15 MiB).
 pub const SPEECH_HTTP_TRANSCRIBE_MAX_AUDIO_BYTES: usize = 15 * 1024 * 1024;
 
 /// Maximum HTTP request body accepted by `POST /api/speech/transcribe` (22 MiB, fits 15 MiB base64 JSON).
 pub const SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES: usize = 22 * 1024 * 1024;
 
-/// Maximum number of concurrent in-flight `POST /api/speech/transcribe` requests.
 pub const SPEECH_HTTP_TRANSCRIBE_MAX_CONCURRENT: usize = 4;
 
-/// Maximum number of concurrent active `/ws/speech/{session_id}` sessions.
 pub const SPEECH_WS_MAX_CONCURRENT: usize = 4;
 
 /// Safe relative models directory label returned by HTTP speech endpoints (never leaks host paths).
 pub const SPEECH_MODELS_RELATIVE_DIR: &str = "speech/models";
 
-/// Axum 0.8 route path for the authenticated voice PCM16 WebSocket relay.
 pub const SPEECH_WS_PATH: &str = "/ws/speech/{session_id}";
 
-/// Authenticated HTTP endpoint returning honest speech engine & installed model capability status.
 pub const SPEECH_STATUS_PATH: &str = "/api/speech/status";
 
-/// Authenticated HTTP endpoint returning installed local speech models from [ModelDownloadManager].
 pub const SPEECH_MODELS_PATH: &str = "/api/speech/models";
 
-/// Authenticated HTTP endpoint for bounded one-shot speech transcription.
 pub const SPEECH_TRANSCRIBE_PATH: &str = "/api/speech/transcribe";
 
-/// Honest availability state reported by `GET /api/speech/status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeechCapabilityState {
@@ -94,7 +85,6 @@ pub enum SpeechCapabilityState {
     Unavailable,
 }
 
-/// Structured response returned by `GET /api/speech/status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechCapabilityStatus {
@@ -110,12 +100,10 @@ pub struct SpeechCapabilityStatus {
     pub selected_model_id: String,
     pub helper_available: bool,
     pub download: Option<management::DownloadSnapshot>,
-    /// Unified realtime live voice capability snapshot (`Thread Live` vs `Bot Live`,
-    /// BYOS/BYOK/Composable availability, `consumerOauthProxyingAllowed: false`).
+    /// Thread and bot transports. Consumer OAuth proxying is always disabled.
     pub live_voice: goat2_contracts::LiveVoiceCapabilitiesSnapshot,
 }
 
-/// Structured response returned by `GET /api/speech/models`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechModelsResponse {
@@ -123,7 +111,6 @@ pub struct SpeechModelsResponse {
     pub models: Vec<InstalledSpeechModel>,
 }
 
-/// Bounded wait when draining active speech sessions during host shutdown.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Per-session speech configuration negotiated by the `start` control message.
@@ -146,7 +133,6 @@ impl Default for SpeechSessionConfig {
     }
 }
 
-/// Errors produced by a [SpeechBackend] implementation.
 #[derive(Debug, thiserror::Error)]
 pub enum SpeechBackendError {
     #[error("speech accelerator crashed: {}", .0.reason_label())]
@@ -155,7 +141,6 @@ pub enum SpeechBackendError {
     Failed(String),
 }
 
-/// Pluggable speech transcription backend consumed by [SpeechService].
 #[async_trait]
 pub trait SpeechBackend: Send + Sync {
     fn requires_installed_model(&self) -> bool {
@@ -192,18 +177,14 @@ pub trait SpeechBackend: Send + Sync {
 
     async fn cancel_session(&self, _session_id: &str) {}
 
-    /// Gracefully shuts down any idle resident workers (e.g. during host shutdown or before
-    /// deleting a downloaded model file).
+    /// Drain idle workers before host shutdown or model removal.
     async fn shutdown_idle_workers(&self) {}
 
-    /// Host shutdown, after the session drain timed out: end every engine process (and what it
-    /// started) now, so a session stuck in a request cannot keep one alive past the host.
+    /// Kill engine process trees after drain timeout so stuck requests cannot outlive the host.
     fn kill_all_sessions(&self) {}
 }
 
-/// Opt-in dev/test no-op relay backend (returns empty text) enabled only when
-/// `GOAT2_ENABLE_SPEECH_RELAY=1` is set. By default `SpeechService::new` attaches no backend
-/// (`backend_attached: false`).
+/// Empty transcription backend for dev and test only (`GOAT2_ENABLE_SPEECH_RELAY=1`).
 #[derive(Debug, Default)]
 pub struct LocalRelaySpeechBackend;
 
@@ -230,7 +211,6 @@ impl SpeechBackend for LocalRelaySpeechBackend {
     }
 }
 
-/// Reason a WebSocket speech session registration was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionRegisterError {
     ShuttingDown,
@@ -263,8 +243,6 @@ impl Drop for ActiveSessionGuard {
     }
 }
 
-/// Host-managed speech service owning active PCM16 relay sessions, resumable model downloads,
-/// GPU-to-CPU fallback state, and clean host shutdown hooks.
 pub struct SpeechService {
     data_dir: PathBuf,
     ui_token: String,
@@ -285,7 +263,6 @@ pub struct SpeechService {
     /// Serializes model removal against session admission, downloads, and standalone backend ops.
     model_removal_active: AtomicBool,
     active_backend_ops: AtomicUsize,
-    /// Unified Realtime Live Voice manager (`Thread Live` vs `Bot Live`).
     live_voice: Arc<realtime::LiveVoiceManager>,
     live_action: std::sync::OnceLock<Arc<dyn live_action::LiveActionPort>>,
 }
@@ -299,8 +276,7 @@ pub struct WorkerCommand {
 
 static WORKER_COMMAND: std::sync::OnceLock<WorkerCommand> = std::sync::OnceLock::new();
 
-/// Registers `<current exe> --speech-worker` as this process's speech worker (first call wins);
-/// `goat2-host` calls it before it serves. Without one the speech service has no local engine.
+/// Register this executable as the local engine worker before serving. First call wins.
 pub fn install_self_exec_worker() -> bool {
     match std::env::current_exe() {
         Ok(program) => WORKER_COMMAND
@@ -316,14 +292,11 @@ pub fn install_self_exec_worker() -> bool {
     }
 }
 
-/// The registered worker command, if any.
 pub fn installed_worker_command() -> Option<&'static WorkerCommand> {
     WORKER_COMMAND.get()
 }
 
-/// Names the native speech engine folder explicitly (development runs point it at an unpacked engine).
 pub const ENGINE_DIR_ENV: &str = "GOAT2_SPEECH_ENGINE_DIR";
-/// The engine folder beside `goat2-host` (desktop app and server core archive) or under `<data_dir>/tools`.
 pub const ENGINE_DIR_NAME: &str = "speech-engine";
 
 fn is_regular_non_symlink_file(path: &Path) -> bool {
@@ -331,8 +304,7 @@ fn is_regular_non_symlink_file(path: &Path) -> bool {
         .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_file())
 }
 
-/// Checks that `root/<segments...>` resolves to a regular non-symlink file with no symlinked
-/// intermediate directories under `root`.
+/// Require a regular file without symlinks anywhere below `root`.
 fn regular_non_symlink_relative(root: &Path, segments: &[&str]) -> Option<PathBuf> {
     let mut cur = root.to_path_buf();
     for (idx, seg) in segments.iter().enumerate() {
@@ -353,7 +325,6 @@ fn regular_non_symlink_relative(root: &Path, segments: &[&str]) -> Option<PathBu
     Some(cur)
 }
 
-/// True when any prefix of `root/<segments...>` exists on disk as a symlink.
 fn has_symlink_along_relative(root: &Path, segments: &[&str]) -> bool {
     let mut cur = root.to_path_buf();
     for seg in segments {
@@ -367,7 +338,6 @@ fn has_symlink_along_relative(root: &Path, segments: &[&str]) -> bool {
     false
 }
 
-/// True when `exe_dir` belongs to a packaged GOAT 2 desktop app or server core archive.
 fn is_packaged_host_dir(exe_dir: &Path) -> bool {
     if is_regular_non_symlink_file(&exe_dir.join("runtime-manifest.json")) {
         return true;
@@ -391,12 +361,8 @@ fn is_packaged_host_dir(exe_dir: &Path) -> bool {
     false
 }
 
-/// Resolves the native speech engine folder:
-/// 1. [ENGINE_DIR_ENV], when set, always wins.
-/// 2. Otherwise `<exe_dir>/speech-engine/` beside `goat2-host`, falling back to
-///    `<data_dir>/tools/speech-engine/` (capability packs).
-/// 3. Security invariant: an auto-discovered folder holds a regular, non-symlink contract.json and engine library
-///    under non-symlink folders; on packaged hosts a symlink anywhere along the bundled path fails closed.
+/// [ENGINE_DIR_ENV] overrides bundled and then data-dir discovery. Require regular contract
+/// and library files under symlink-free paths. Bundled symlinks on packaged hosts block fallback.
 pub(crate) fn resolve_speech_engine_from(
     data_dir: &Path,
     exe_dir: Option<&Path>,
@@ -428,16 +394,9 @@ pub(crate) fn resolve_speech_engine_from(
 }
 
 impl SpeechService {
-    /// Creates a new speech service.
-    ///
-    /// Resolution order:
-    /// - If [ENGINE_DIR_ENV] is set, attaches [helper::HelperSpeechBackend] for that engine folder.
-    /// - Otherwise, if `GOAT2_ENABLE_SPEECH_RELAY=1`, attaches the dev/test [LocalRelaySpeechBackend].
-    /// - Otherwise, auto-discovers the bundled `speech-engine/` folder beside `goat2-host` (or
-    ///   `<data_dir>/tools/speech-engine/`).
-    ///
-    /// The engine runs in the registered worker ([install_self_exec_worker]); without a worker command or an
-    /// engine the service fails closed (`backend_attached: false`, HTTP `503`).
+    /// Prefer [`ENGINE_DIR_ENV`], then the opt-in dev relay, then `speech-engine/` beside the host
+    /// or under `<data_dir>/tools`. Native speech requires [install_self_exec_worker] and an engine
+    /// to attach. Requests without a backend fail with HTTP 503.
     pub fn new(data_dir: PathBuf, ui_token: String) -> Arc<Self> {
         let exe_dir = goat2_engine_api::process::current_exe_dir();
         Self::new_with_env(
@@ -491,7 +450,6 @@ impl SpeechService {
         service
     }
 
-    /// Creates a speech service with an injectable [SpeechBackend] and [AccelerationStateMachine].
     pub fn with_components(
         data_dir: PathBuf,
         ui_token: String,
@@ -539,8 +497,7 @@ impl SpeechService {
         })
     }
 
-    /// Dynamically attaches (or replaces) the live [SpeechBackend] used for WebSocket and HTTP
-    /// transcription requests.
+    /// Replace the transcription backend for both HTTP and WebSocket requests.
     pub fn attach_backend(&self, backend: Arc<dyn SpeechBackend>) {
         let mut slot = self.backend.write().unwrap_or_else(|p| p.into_inner());
         *slot = Some(backend);
@@ -573,8 +530,7 @@ impl SpeechService {
             .ok()
     }
 
-    /// Returns `(ready, reason)` for the local speech transcription backend without recursing into
-    /// `capability_status()`.
+    /// Return readiness and reason without recursing into `capability_status()`.
     pub fn local_stt_readiness(&self) -> (bool, Option<String>) {
         if self.is_shutting_down() {
             return (false, Some("Speech service is shutting down.".to_owned()));
@@ -592,7 +548,6 @@ impl SpeechService {
         (true, None)
     }
 
-    /// Builds an honest capability and installed-model status snapshot for `GET /api/speech/status`.
     pub fn capability_status(&self) -> SpeechCapabilityStatus {
         let backend_attached = self.is_backend_attached();
         let selected_model_id = self.settings().model_id;
@@ -638,7 +593,6 @@ impl SpeechService {
         }
     }
 
-    /// Returns installed models snapshot for `GET /api/speech/models`.
     pub fn models_snapshot(&self) -> SpeechModelsResponse {
         SpeechModelsResponse {
             models_dir: SPEECH_MODELS_RELATIVE_DIR.to_owned(),
@@ -650,12 +604,10 @@ impl SpeechService {
         &self.data_dir
     }
 
-    /// Returns the cooperative audio capture lock path under this service's `data_dir`.
     pub fn audio_capture_lock_path(&self) -> PathBuf {
         audio_lock::default_lock_path(&self.data_dir)
     }
 
-    /// Attempts a non-blocking acquire of the host's cooperative audio capture lock.
     pub fn try_acquire_audio_capture_lock(
         &self,
         owner: AudioLockOwner,
@@ -704,7 +656,6 @@ impl SpeechService {
         &self.live_voice
     }
 
-    /// Returns the number of currently active `/ws/speech/{session_id}` sessions.
     pub fn active_session_count(&self) -> usize {
         self.active_sessions
             .lock()
@@ -729,8 +680,7 @@ impl SpeechService {
         self.model_removal_active.load(Ordering::SeqCst)
     }
 
-    /// Tracks an in-flight backend operation (including standalone direct `SpeechBackend` calls
-    /// without an `ActiveSessionGuard`) so model removal cannot race any live worker or check-in.
+    /// Block model removal through backend check-in, even for calls without a session guard.
     pub(crate) fn try_begin_backend_op(self: &Arc<Self>) -> Result<BackendOpGuard, &'static str> {
         let _sessions = self
             .active_sessions
@@ -745,8 +695,7 @@ impl SpeechService {
         })
     }
 
-    /// Acquires an exclusive removal gate when no sessions, standalone backend ops, or downloads
-    /// are active, blocking new admissions and check-ins until the returned guard drops.
+    /// Require no sessions, operations or downloads, then block admissions and check-ins until drop.
     pub(crate) fn try_begin_model_removal(
         self: &Arc<Self>,
     ) -> Result<ModelRemovalGuard, &'static str> {
@@ -838,8 +787,7 @@ impl SpeechService {
             .await
     }
 
-    /// Signals all active WebSocket relay sessions and in-flight downloads to stop and awaits a
-    /// bounded drain so no orphaned speech tasks remain when host shutdown completes.
+    /// Cancel sessions and downloads and wait up to the drain timeout.
     pub async fn shutdown(&self) {
         self.shutdown_tx.send_replace(true);
         self.live_voice.shutdown().await;
@@ -860,22 +808,18 @@ impl SpeechService {
                 remaining = self.active_session_count(),
                 "timed out waiting for speech sessions to drain during shutdown; ending their engines"
             );
-            // A session stuck in an engine request never sees the shutdown signal: end the
-            // engines so the stuck reads fail and the sessions unwind (#4771).
+            // Kill engines to unblock reads that cannot observe shutdown.
             if let Some(backend) = self.current_backend() {
                 backend.kill_all_sessions();
             }
         }
-        // Gracefully shut down any resident idle warm workers so zero child processes outlive
-        // host shutdown even when no dictation session was active.
         if let Some(backend) = self.current_backend() {
             backend.shutdown_idle_workers().await;
         }
     }
 }
 
-/// RAII guard decrementing [`SpeechService::active_backend_ops`] when an in-flight backend
-/// operation (and any worker check-in/retirement) finishes.
+/// Counts a backend operation until worker check-in or retirement completes.
 pub(crate) struct BackendOpGuard {
     service: Arc<SpeechService>,
 }
@@ -893,7 +837,6 @@ impl Drop for BackendOpGuard {
     }
 }
 
-/// RAII guard clearing [`SpeechService::model_removal_active`] on drop.
 pub(crate) struct ModelRemovalGuard {
     service: Arc<SpeechService>,
 }
@@ -906,14 +849,11 @@ impl Drop for ModelRemovalGuard {
     }
 }
 
-/// Builds the Axum router serving `/ws/speech/{session_id}` for `service`.
 pub fn router(service: Arc<SpeechService>) -> Router {
     relay::router(service)
 }
 
-/// Builds the Axum router serving `/ws/speech/{session_id}` for `service`, authenticating
-/// single-use `?ticket=` upgrade tokens against `tickets` (with origin binding) alongside
-/// `Authorization: Bearer` and legacy `?token=` credentials.
+/// Accept origin-bound single-use tickets, Bearer auth and legacy `?token=` credentials.
 pub fn router_with_tickets(
     service: Arc<SpeechService>,
     tickets: crate::auth::ws_ticket::WsTicketStore,
@@ -921,9 +861,7 @@ pub fn router_with_tickets(
     relay::router_with_tickets(service, tickets)
 }
 
-/// Builds the Axum router serving `/ws/speech/{session_id}` and `/api/speech/*` for `service`,
-/// authenticating WebSocket tickets via `tickets` and validating CORS `Origin` headers against
-/// `http_guard`.
+/// Serve speech HTTP and WebSocket routes with ticket and CORS origin validation.
 pub fn router_with_tickets_and_guard(
     service: Arc<SpeechService>,
     tickets: crate::auth::ws_ticket::WsTicketStore,

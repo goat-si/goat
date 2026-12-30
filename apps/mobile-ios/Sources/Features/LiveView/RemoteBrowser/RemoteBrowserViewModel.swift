@@ -58,6 +58,8 @@ public final class RemoteBrowserViewModel {
             if addressDraft != oldValue, addressError != nil { addressError = nil }
         }
     }
+    /// Locally navigated URLs keyed by tabId; invalidated on back/forward/click/agent steps so View Mode never shows stale URLs.
+    public internal(set) var knownURLsByTabId: [String: String] = [:]
 
     public var textDraft = ""
     /// Unsent text at the start of the field, so the next one that fails goes behind it.
@@ -192,17 +194,10 @@ public final class RemoteBrowserViewModel {
         loadState == .live && capabilities.canOperate && unavailableReason != .disconnected && isStopped
     }
 
-    /// Visibility for the Close Tab control (`PHIL-04`: stays stable while closing instead of disappearing). Only an agent
-    /// tab can be closed from the phone; the person's own tabs are theirs to close on the computer.
+    /// Visibility for the Close Tab control (`PHIL-04`: stays stable while closing instead of disappearing).
+    /// Backed by the unified `activeTabClosability` truth table (agent tabs, plus unlisted no-list live host tabs).
     public var showsCloseActiveTab: Bool {
-        surface == .browser
-            && loadState == .live
-            && capabilities.liveControl
-            && capabilities.canOperate
-            && liveAccess == .watchAndControl
-            && activeTabId != nil
-            && Self.isAgentTab(activeTabId, in: tabs)
-            && unavailableReason != .disconnected
+        activeTabClosability.isClosable
     }
 
     static func isAgentTab(_ tabId: String?, in tabs: [RemoteBrowserTab]) -> Bool {
@@ -261,8 +256,8 @@ public final class RemoteBrowserViewModel {
         return cursor
     }
 
-    public func tabLabel(at index: Int) -> String {
-        String(format: RemoteBrowserL10n.string(.tabLabel), Int64(index + 1))
+    public func tabLabel(at index: Int, locale: Locale = .current) -> String {
+        String(format: RemoteBrowserL10n.string(.tabLabel, locale: locale), Int64(index + 1))
     }
 
     // MARK: Lifecycle

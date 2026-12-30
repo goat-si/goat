@@ -2,13 +2,8 @@ import { useWebT } from "../../i18n/index.ts";
 import { Spinner } from "../ui/spinner";
 import type { TimelineHistoryChrome } from "./useEarlierHistoryPrefetch";
 
-/**
- * The top of a timeline with earlier turns. Scrolling up loads them by itself (useEarlierHistoryPrefetch), so a
- * scrollable list shows only a spinner while a page loads, and the error with Retry when one failed. Its Load
- * earlier button stays in the tab order for keyboard and screen reader users and appears when focused; a list too
- * short to scroll shows it, since no upward scroll can ask there. Idle, loading and done share one fixed-height
- * slot, so nothing above the row being read changes height when a page lands.
- */
+/** Keep Load earlier focusable and visible when scrolling is impossible.
+ * Reserve the same height while idle, loading or done so paging never shifts the row being read. */
 export function TimelineHistoryControl(props: TimelineHistoryChrome) {
   const t = useWebT();
   const state = props.loading

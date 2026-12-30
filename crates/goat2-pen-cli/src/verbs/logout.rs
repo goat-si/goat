@@ -1,11 +1,5 @@
-//! `logout`: forget this node at the login service and drop the local login state, the daemon's account and entitlement
-//! included; the node stays in its mesh (goat2-pen leave leaves it).
-//!
-//! With no daemon answering, the sign-out is left as `signout.pending` for the next daemon to honour, asked once more and
-//! awaited up to 2 s, as Go. A Go daemon is refused by the implementation check before it gets `account.logout`
-//! (exit 1; login.json stays, so the logout can run again).
-//!
-//! Owner: lane P2-G (account). Ports: `pen/internal/cli/login.go:546-627` (`RunLogout`, `signOutDaemon`, `signOutAnswer`).
+//! Forget the account and entitlement while keeping mesh membership.
+//! Leave `signout.pending` for an unreachable daemon. Refusal preserves login.json for retry.
 
 use std::io::{self, Write};
 use std::time::{Duration, Instant, SystemTime};
@@ -22,7 +16,6 @@ use super::revoke::{CallError, call};
 
 /// `signOutAnswer`: how long logout waits for a daemon its calls did not reach to take the request.
 pub(super) const SIGN_OUT_ANSWER: Duration = Duration::from_secs(2);
-/// The bound of the login service's `Forget`.
 const FORGET_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) fn run(inv: &Invocation<'_>) -> i32 {
@@ -50,16 +43,14 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     rt.block_on(run_with(&home, SIGN_OUT_ANSWER, &mut out, &mut err))
 }
 
-/// The saved login (Go's `loginState`): url, email and mesh.
 struct Saved {
     login_url: String,
     email: String,
     mesh_id: String,
 }
 
-/// `st.ReadJSON(loginFile, &ls)` (cli/login.go:56-60, 555; state.go:232-244): none when the file does not exist; Go's
-/// `json.Unmarshal` rules (member names matched by case folding, the last one winning, unknown members ignored) and its
-/// type errors, behind `state: login.json: `.
+/// A missing file means no login. Go matches keys case-insensitively, keeps the last value
+/// and ignores unknown fields.
 fn read_login(home: &Home) -> Result<Option<Saved>, String> {
     let Some(b) = home.read_bytes(LOGIN_FILE).map_err(|e| e.to_string())? else {
         return Ok(None);
@@ -77,7 +68,6 @@ fn read_login(home: &Home) -> Result<Option<Saved>, String> {
     }))
 }
 
-/// `RunLogout` after the flags parsed, `answer` being `signOutAnswer`: the exit code.
 pub(super) async fn run_with(
     home: &Home,
     answer: Duration,
@@ -95,7 +85,6 @@ pub(super) async fn run_with(
     if let Some(ls) = &saved {
         let id = match home.load_identity() {
             Ok(Some(id)) => id,
-            // Go's os.ErrNotExist
             Ok(None) => return fail(err, &"file does not exist"),
             Err(e) => return fail(err, &e),
         };
@@ -142,8 +131,7 @@ pub(super) async fn run_with(
     0
 }
 
-/// `signOutDaemon`: ends the daemon's own sign-in; with no daemon reached, leaves a request, asks once more and waits
-/// up to `answer` for a daemon to take it. `(hadAccount, pending)`.
+/// Return (hadAccount, pending). After writing a pending request, retry and wait for pickup.
 async fn sign_out_daemon(home: &Home, answer: Duration) -> Result<(bool, bool), String> {
     let call_logout = || match call(home, &json!({"op": "account.logout"}), Some(OP_TIMEOUT)) {
         Ok(r) => Ok(r["hadAccount"].as_bool().unwrap_or(false)),

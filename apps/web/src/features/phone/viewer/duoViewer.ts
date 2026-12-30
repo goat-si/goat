@@ -401,10 +401,8 @@ export function createDuoViewer(options: {
         (restFace === "cover") !== (next.screenId === 1) &&
         (requestedRotation || duoScreenSettled(next))
       ) {
-        // A sensor rotation can hand ownership to the other native display.
-        // Face that display without sending another rotation and creating a feedback loop.
-        // Native election can briefly flap to the display a fold does not show and
-        // back; neither is a handoff, and the view may still be easing into place.
+        // Ignore brief display switches during a fold.
+        // Follow sensor handoffs without sending another rotation, which would create a feedback loop.
         const snap = nearestDuoView(orbit.rotation, activeSnaps());
         if (snap) {
           restFace = snap.face;

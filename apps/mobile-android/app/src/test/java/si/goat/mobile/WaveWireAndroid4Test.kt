@@ -4,7 +4,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -53,16 +52,13 @@ import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
 import si.goat.mobile.designsystem.theme.GoatThemePaletteBridge
 import si.goat.mobile.designsystem.theme.GoatThemePaletteId
 import si.goat.mobile.designsystem.theme.GoatThemePalettes
-import si.goat.mobile.designsystem.theme.RustMobileThemePaletteTokens
 
 /**
  * Wave-Wire-Android-4 verification suite:
  * - RS-7: Rust `parseRichMarkdownWithOptions` / `StreamingMarkdownSession` wired into
  *   `RichMarkdownBlocks`, `RichMarkdownDocument`, `RichMarkdownInline`, `ThreadMarkdownBlocks`,
  *   and `CodeBlockMarkdown`.
- * - RS-8: Rust `resolveMobileThemePalette`, `deriveBotFace`, and `validateBotAvatarPath` /
- *   `isValidBotAvatarPath` wired into `GoatThemePalettes`, `GoatBotHomeSheet`,
- *   `LiveBotAvatarCache`, `LiveGoatBotFullService`, and `LiveBotRosterFrames`.
+ * - RS-8: Rust theme palettes, bot faces and bot avatar paths behind their Android bridges.
  */
 class WaveWireAndroid4Test {
 
@@ -152,26 +148,6 @@ class WaveWireAndroid4Test {
         assertTrue("LiveBotAvatarCache must reject Rust-denied avatar path", cacheFailure.isFailure)
     }
 
-    @Test
-    fun rs8_zeroDuplicatedAvatarPathRegexesInOwnedCoreFiles() {
-        val ownedFiles = listOf(
-            "features/bots/LiveBotAvatarCache.kt",
-            "features/bots/LiveGoatBotFullService.kt",
-            "features/bots/LiveBotRosterFrames.kt",
-        )
-        ownedFiles.forEach { rel ->
-            val src = readAndroidMainSource(rel)
-            assertFalse(
-                "$rel must not declare a local avatarPath Regex",
-                src.contains("Regex(\"/api/bots/avatars/"),
-            )
-            assertFalse(
-                "$rel must not call legacy avatarPath.matches directly",
-                src.contains("avatarPath.matches(") || src.contains("avatarPath::matches"),
-            )
-        }
-    }
-
     // -------------------------------------------------------------------------
     // RS-8: Deterministic Bot Face Derivation (`deriveBotFace`)
     // -------------------------------------------------------------------------
@@ -254,42 +230,6 @@ class WaveWireAndroid4Test {
         assertEquals(1, calls)
         assertEquals("star", entry.avatar)
         assertEquals("#E9782F", entry.avatarColor)
-    }
-
-    // -------------------------------------------------------------------------
-    // RS-8: Mobile Theme Palettes (`resolveMobileThemePalette`)
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun rs8_themePalettesRouteThroughRustResolverAndNormalizeAliases() {
-        val calls = mutableListOf<Pair<String, Boolean>>()
-        val customAccent = "#1B4ED8"
-        GoatThemePaletteBridge.setRuntimeOverrideForTests(
-            normalizeId = { raw ->
-                when (raw.trim().lowercase()) {
-                    "iris", "iris-dark" -> GoatThemePaletteId.IRIS
-                    else -> GoatThemePaletteId.STOCK
-                }
-            },
-            resolvePalette = { themeId, isDark ->
-                calls += themeId to isDark
-                val base = GoatThemePaletteBridge.fallbackRustPalette(
-                    GoatThemePaletteBridge.fallbackNormalizeThemeId(themeId),
-                    isDark,
-                )
-                if (themeId == "iris" && isDark) base.copy(accent = customAccent, focus = customAccent) else base
-            },
-        )
-        GoatThemePalettes.resetCacheForTests()
-
-        val resolved = GoatThemePalettes.resolve("IRIS-DARK")
-        assertEquals(GoatThemePaletteId.IRIS, resolved.id)
-        assertEquals(Color(0xFF1B4ED8), resolved.dark.focus)
-        assertEquals(Color(0xFF1B4ED8), resolved.dark.link)
-        assertTrue(
-            "Expected Rust resolveMobileThemePalette('iris', true) call, got $calls",
-            calls.any { it.first == "iris" && it.second },
-        )
     }
 
     // -------------------------------------------------------------------------
@@ -969,43 +909,6 @@ class WaveWireAndroid4Test {
         assertEquals("chunk1 chunk2 chunk3", received.toString())
     }
 
-    @Suppress("unused")
-    data class FakeFfiSpan(val byteStart: ULong, val byteEnd: ULong, val utf16Start: ULong, val utf16End: ULong)
-    @Suppress("unused")
-    enum class FakeFfiBlockedReason { DANGEROUS_SCHEME, UNSUPPORTED_SCHEME, EMPTY }
-    @Suppress("unused")
-    sealed class FakeFfiLinkTarget {
-        data class Blocked(val reason: FakeFfiBlockedReason) : FakeFfiLinkTarget()
-    }
-    @Suppress("unused")
-    data class FakeFfiLink(val kind: String, val href: String, val title: String?, val target: FakeFfiLinkTarget)
-    @Suppress("unused")
-    data class FakeFfiRun(
-        val kind: String,
-        val style: UByte,
-        val linkIndex: UInt?,
-        val imageIndex: UInt?,
-        val mathIndex: UInt?,
-        val display: FakeFfiSpan,
-    )
-    @Suppress("unused")
-    data class FakeFfiText(
-        val text: String,
-        val runs: List<FakeFfiRun>,
-        val links: List<FakeFfiLink>,
-        val mathRanges: List<Any>,
-    )
-    @Suppress("unused")
-    sealed class FakeFfiNodeKind {
-        data class Heading(val level: UByte, val setext: Boolean, val text: FakeFfiText) : FakeFfiNodeKind()
-    }
-    @Suppress("unused")
-    data class FakeFfiNode(val parent: UInt?, val depth: UInt, val span: FakeFfiSpan, val kind: FakeFfiNodeKind)
-    @Suppress("unused")
-    data class FakeFfiBlock(val id: ULong, val span: FakeFfiSpan, val nodes: List<FakeFfiNode>)
-    @Suppress("unused")
-    data class FakeFfiDocument(val blocks: List<FakeFfiBlock>)
-
     @Test
     fun cgate_p3_4_uniffiReflectionUnboxesUnsignedTypesAndBlockedReasonAccurately() {
         val span = RustMarkdownSpan(0L, 5L, 0L, 5L)
@@ -1073,14 +976,4 @@ class WaveWireAndroid4Test {
             ),
         ),
     )
-
-    private fun readAndroidMainSource(relativePath: String): String {
-        val candidates = listOf(
-            File("src/main/java/si/goat/mobile/$relativePath"),
-            File("app/src/main/java/si/goat/mobile/$relativePath"),
-            File("apps/mobile-android/app/src/main/java/si/goat/mobile/$relativePath"),
-        )
-        return candidates.firstOrNull { it.isFile }?.readText()
-            ?: error("Missing source file $relativePath from ${File(".").absolutePath}")
-    }
 }

@@ -167,6 +167,12 @@ impl FleetCache {
     }
 }
 
+/// Minimum pacing interval for full `subscribe_fleet` snapshots when push pacing (`set_push`) is
+/// active on the connection. Desktop negotiates `set_push { coalesceMs: 100 }` for streaming text
+/// and cards, which would otherwise resend every machine's full `FleetSnapshot` up to 10 Hz; compact
+/// `subscribe_fleet_summary` deltas remain at the connection's `policy.pace()`.
+const FULL_FLEET_MIN_PACE: Duration = Duration::from_secs(2);
+
 /// The whole fleet at subscribe and after every change (lane C's fleet frame; never stored).
 /// Wakes with the host status (each machine reading and admission change); an unchanged
 /// snapshot is not resent, so an idle machine costs one frame per changed reading.
@@ -196,7 +202,9 @@ pub(super) async fn fleet(
                     },
                 );
                 last = Some(snapshot);
-                policy.pace().await;
+                if let Some(window) = policy.window() {
+                    tokio::time::sleep(window.max(FULL_FLEET_MIN_PACE)).await;
+                }
             }
             // The feed is off on this host: refuse once with the reason, as an unserved feed does.
             Some(Err(reason)) => {

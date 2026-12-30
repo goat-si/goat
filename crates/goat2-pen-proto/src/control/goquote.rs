@@ -1,9 +1,7 @@
 //! Go's strconv.Quote, which fmt's %q uses for `unknown op %q` (pen/internal/daemon/control.go:588).
 
-/// strconv.IsPrint as inclusive code point ranges, flattened start, end, start, end, ...: letters, marks, numbers,
-/// punctuation, symbols and the ASCII space, as Go 1.26.0's Unicode 15.0.0 tables define them (the toolchain `pen/go.mod` names, which release and CI build
-/// goat2-pen with). The control corpus
-/// (`pen/conformance-vectors/host/proto-control.json`, member `print`) pins every range against Go.
+/// Inclusive `strconv.IsPrint` ranges from Go 1.26.0 (Unicode 15.0.0, `pen/go.mod`),
+/// checked against `print` in `pen/conformance-vectors/host/proto-control.json`.
 pub const PRINT_RANGES: &[u32] = &[
     0x20, 0x7e, 0xa1, 0xac, 0xae, 0x377, 0x37a, 0x37f, 0x384, 0x38a, 0x38c, 0x38c, 0x38e, 0x3a1,
     0x3a3, 0x52f, 0x531, 0x556, 0x559, 0x58a, 0x58d, 0x58f, 0x591, 0x5c7, 0x5d0, 0x5ea, 0x5ef,

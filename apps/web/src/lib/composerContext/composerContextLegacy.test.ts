@@ -3,8 +3,15 @@ import { describe, expect, it } from "vitest";
 import { upgradeLegacyContextMessage } from "./composerContextLegacy.ts";
 
 describe("upgradeLegacyContextMessage", () => {
-  const review =
-    '<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">note</review_comment>';
+  const reviewBlock = (body: string) =>
+    `<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">${body}</review_comment>`;
+  const review = reviewBlock("note");
+  const terminal = (...lines: string[]) => ["<terminal_context>", ...lines, "</terminal_context>"].join("\n");
+  const element = (...lines: string[]) => ["<element_context>", ...lines, "</element_context>"].join("\n");
+  const preview = (...lines: string[]) => ["<preview_annotation>", ...lines, "</preview_annotation>"].join("\n");
+  const buildOutput = terminal("- Build line 7:", "  output");
+  const buildDone = "- Build line 7:\n  7 | done";
+  const checkoutLink = "[Checkout](goat-context://v1/preview-annotation/legacy_preview-annotation_1)";
 
   it.each([
     {
@@ -49,7 +56,7 @@ describe("upgradeLegacyContextMessage", () => {
   it.each([3, 4, 6])("preserves closing review tags inside a %i-backtick fence", (length) => {
     const fence = "`".repeat(length);
     const diff = '+ const tag = "</review_comment>";\n</review_comment>\n+ final line';
-    const block = `<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">\nComment\n${fence}diff\n${diff}\n${fence}\n</review_comment>`;
+    const block = reviewBlock(`\nComment\n${fence}diff\n${diff}\n${fence}\n`);
     const result = upgradeLegacyContextMessage(`Before ${block} between ${review} after`);
     expect(result.text).toBe(
       "Before [f.ts line](goat-context://v1/review-comment/legacy_review-comment_1) between [f.ts line](goat-context://v1/review-comment/legacy_review-comment_2) after",
@@ -69,13 +76,12 @@ describe("upgradeLegacyContextMessage", () => {
 
   it("does not close a review fence at a shorter backtick run", () => {
     const diff = "```\n</review_comment>\n+ remaining source";
-    const text = `<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">\nNote\n\`\`\`\`diff\n${diff}\n\`\`\`\`\n</review_comment>`;
+    const text = reviewBlock(`\nNote\n\`\`\`\`diff\n${diff}\n\`\`\`\`\n`);
     expect(upgradeLegacyContextMessage(text).records[0]).toMatchObject({ text: "Note", diff });
   });
 
   it("preserves a review with an unterminated fence", () => {
-    const text =
-      '<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">\nNote\n```diff\n+ source\n</review_comment>';
+    const text = reviewBlock('\nNote\n```diff\n+ source\n');
     expect(upgradeLegacyContextMessage(text)).toEqual({ text, records: [] });
   });
 
@@ -85,7 +91,7 @@ describe("upgradeLegacyContextMessage", () => {
     "- Build lines 9-1:\n  output",
     Array.from({ length: 201 }, () => "- Build line 1:\n  output").join("\n"),
   ])("keeps terminal source when conversion exceeds the wire contract", (body) => {
-    const text = `Prompt\n<terminal_context>\n${body}\n</terminal_context>`;
+    const text = `Prompt\n${terminal(body)}`;
     expect(upgradeLegacyContextMessage(text)).toEqual({ text, records: [] });
   });
 
@@ -101,9 +107,7 @@ describe("upgradeLegacyContextMessage", () => {
     "@build:7..foo",
     "@build:7.é",
   ])("does not replace terminal labels embedded in %s", (prompt) => {
-    const upgraded = upgradeLegacyContextMessage(
-      `${prompt}\n<terminal_context>\n- Build line 7:\n  output\n</terminal_context>`,
-    );
+    const upgraded = upgradeLegacyContextMessage(`${prompt}\n${buildOutput}`);
     expect(upgraded.text).toBe(
       `${prompt}\n\n[Build line 7](goat-context://v1/terminal/legacy_terminal_1)`,
     );
@@ -141,14 +145,12 @@ describe("upgradeLegacyContextMessage", () => {
   it.each(["x".repeat(16_001), `note\n\`\`\`diff\n${"+x".repeat(16_001)}\n\`\`\``])(
     "preserves oversized legacy reviews instead of creating dangling references",
     (body) => {
-      const text = `<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">${body}</review_comment>`;
+      const text = reviewBlock(body);
       expect(upgradeLegacyContextMessage(text)).toEqual({ text, records: [] });
     },
   );
 
   it("preserves literal review tokens even beside real review blocks", () => {
-    const review =
-      '<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">note</review_comment>';
     const upgraded = upgradeLegacyContextMessage(
       `Literal \uE0000\uE000 before ${review} after \uE0007\uE000`,
     );
@@ -162,52 +164,31 @@ describe("upgradeLegacyContextMessage", () => {
   });
 
   it("matches complete terminal line ranges rather than numeric prefixes", () => {
-    const upgraded = upgradeLegacyContextMessage(
-      [
-        "Compare @terminal:10 and @terminal:1-2 with @terminal:1",
-        "<terminal_context>",
-        "- Terminal line 1:",
-        "  1 | one",
-        "- Terminal line 10:",
-        "  10 | ten",
-        "- Terminal lines 1-2:",
-        "  1 | one",
-        "  2 | two",
-        "</terminal_context>",
-      ].join("\n"),
+    const entries = terminal(
+      "- Terminal line 1:\n  1 | one",
+      "- Terminal line 10:\n  10 | ten",
+      "- Terminal lines 1-2:\n  1 | one\n  2 | two",
     );
+    const upgraded = upgradeLegacyContextMessage(`Compare @terminal:10 and @terminal:1-2 with @terminal:1\n${entries}`);
     expect(upgraded.text).toBe(
       "Compare [Terminal line 10](goat-context://v1/terminal/legacy_terminal_2) and [Terminal lines 1-2](goat-context://v1/terminal/legacy_terminal_3) with [Terminal line 1](goat-context://v1/terminal/legacy_terminal_1)",
     );
   });
 
   it("preserves Markdown hard breaks while removing legacy context", () => {
-    const text = [
-      "Line with hard break  ",
-      "next",
-      "",
-      "<terminal_context>",
-      "- Build line 7:",
-      "  7 | done",
-      "</terminal_context>",
-    ].join("\n");
-
+    const text = `Line with hard break  \nnext\n\n${terminal(buildDone)}`;
     expect(upgradeLegacyContextMessage(text).text).toContain("Line with hard break  \nnext");
   });
 
   it("binds U+FFFC placeholders to trailing terminal entries in order", () => {
-    const text = [
-      "Look at ￼ and ￼ please",
-      "",
-      "<terminal_context>",
+    const entries = terminal(
       "- Terminal 1 lines 509-510:",
       "  509 | error: boom",
       "  510 |   at main.ts:1",
       "",
-      "- Build line 7:",
-      "  7 | done",
-      "</terminal_context>",
-    ].join("\n");
+      buildDone,
+    );
+    const text = `Look at ￼ and ￼ please\n\n${entries}`;
     const upgraded = upgradeLegacyContextMessage(text);
     expect(upgraded.text).toBe(
       "Look at [Terminal 1 lines 509-510](goat-context://v1/terminal/legacy_terminal_1) and [Build line 7](goat-context://v1/terminal/legacy_terminal_2) please",
@@ -239,21 +220,14 @@ describe("upgradeLegacyContextMessage", () => {
   });
 
   it("appends references for terminal entries without placeholders and drops extra placeholders", () => {
-    const text = "￼ and ￼\n\n<terminal_context>\n- T line 1:\n  1 | x\n</terminal_context>";
-    expect(upgradeLegacyContextMessage(text).text).toBe(
-      "[T line 1](goat-context://v1/terminal/legacy_terminal_1) and",
-    );
-    const noPlaceholder = "hi\n\n<terminal_context>\n- T line 1:\n  1 | x\n</terminal_context>";
-    expect(upgradeLegacyContextMessage(noPlaceholder).text).toBe(
-      "hi\n\n[T line 1](goat-context://v1/terminal/legacy_terminal_1)",
-    );
+    const entries = terminal("- T line 1:", "  1 | x");
+    const link = "[T line 1](goat-context://v1/terminal/legacy_terminal_1)";
+    expect(upgradeLegacyContextMessage(`￼ and ￼\n\n${entries}`).text).toBe(`${link} and`);
+    expect(upgradeLegacyContextMessage(`hi\n\n${entries}`).text).toBe(`hi\n\n${link}`);
   });
 
   it("upgrades a trailing element block into element records", () => {
-    const text = [
-      "fix this",
-      "",
-      "<element_context>",
+    const button = element(
       "- <Button> (Button.tsx:12):",
       "  url: http://localhost:3000/checkout",
       "  selector: #pay",
@@ -262,9 +236,8 @@ describe("upgradeLegacyContextMessage", () => {
       '    <button id="pay">Pay</button>',
       "  styles:",
       "    color: red;",
-      "</element_context>",
-    ].join("\n");
-    const upgraded = upgradeLegacyContextMessage(text);
+    );
+    const upgraded = upgradeLegacyContextMessage(`fix this\n\n${button}`);
     expect(upgraded.text).toBe(
       "fix this\n\n[<Button>](goat-context://v1/element/legacy_element_1)",
     );
@@ -287,17 +260,14 @@ describe("upgradeLegacyContextMessage", () => {
   });
 
   it("keeps every line of a multiline legacy annotation comment", () => {
-    const text = [
-      "<preview_annotation>",
+    const upgraded = upgradeLegacyContextMessage(preview(
       "Preview annotation:",
       "Id: ann_2",
       "Page: Checkout",
       "Comment: First instruction",
       "Second instruction",
       "Targets: 1 selected element.",
-      "</preview_annotation>",
-    ].join("\n");
-    const upgraded = upgradeLegacyContextMessage(text);
+    ));
     expect(upgraded.records[0]).toMatchObject({
       kind: "preview-annotation",
       comment: "First instruction\nSecond instruction",
@@ -305,24 +275,14 @@ describe("upgradeLegacyContextMessage", () => {
   });
 
   it("keeps markup inside a legacy annotation comment", () => {
-    const text = [
-      "<preview_annotation>",
-      "Preview annotation:",
-      "Comment: Change this",
-      "<div>keep me</div>",
-      "and this too",
-      "</preview_annotation>",
-    ].join("\n");
+    const text = preview("Preview annotation:", "Comment: Change this", "<div>keep me</div>", "and this too");
     expect(upgradeLegacyContextMessage(text).records[0]).toMatchObject({
       comment: "Change this\n<div>keep me</div>\nand this too",
     });
   });
 
   it("upgrades trailing preview annotation blocks", () => {
-    const text = [
-      "bigger",
-      "",
-      "<preview_annotation>",
+    const annotation = preview(
       "Preview annotation:",
       "Id: ann_1",
       "Page: Checkout",
@@ -331,20 +291,17 @@ describe("upgradeLegacyContextMessage", () => {
       "Requested visual changes:",
       "- font-size: 12px → 20px",
       "The attached screenshot is the annotated preview crop.",
-      "<element_context>",
-      "- <button>:",
-      "  url: http://localhost:3000/",
-      "  selector: #pay",
-      "  source: src/Pay.tsx:12:3",
-      "  html:",
-      "    <button>Pay</button>",
-      "</element_context>",
-      "</preview_annotation>",
-    ].join("\n");
-    const upgraded = upgradeLegacyContextMessage(text);
-    expect(upgraded.text).toBe(
-      "bigger\n\n[Checkout](goat-context://v1/preview-annotation/legacy_preview-annotation_1)",
+      element(
+        "- <button>:",
+        "  url: http://localhost:3000/",
+        "  selector: #pay",
+        "  source: src/Pay.tsx:12:3",
+        "  html:",
+        "    <button>Pay</button>",
+      ),
     );
+    const upgraded = upgradeLegacyContextMessage(`bigger\n\n${annotation}`);
+    expect(upgraded.text).toBe(`bigger\n\n${checkoutLink}`);
     expect(upgraded.records).toEqual([
       {
         version: 1,
@@ -379,20 +336,14 @@ describe("upgradeLegacyContextMessage", () => {
   });
 
   it("keeps a literal preview opening tag inside its annotation comment", () => {
-    const upgraded = upgradeLegacyContextMessage(
-      [
-        "Explain this",
-        "<preview_annotation>",
-        "Id: annotation-1",
-        "Page: Checkout",
-        "Comment: Render <preview_annotation>",
-        "Targets: 1 selected element.",
-        "</preview_annotation>",
-      ].join("\n"),
+    const annotation = preview(
+      "Id: annotation-1",
+      "Page: Checkout",
+      "Comment: Render <preview_annotation>",
+      "Targets: 1 selected element.",
     );
-    expect(upgraded.text).toBe(
-      "Explain this\n\n[Checkout](goat-context://v1/preview-annotation/legacy_preview-annotation_1)",
-    );
+    const upgraded = upgradeLegacyContextMessage(`Explain this\n${annotation}`);
+    expect(upgraded.text).toBe(`Explain this\n\n${checkoutLink}`);
     expect(upgraded.records).toHaveLength(1);
     expect(upgraded.records[0]).toMatchObject({
       annotationId: "annotation-1",
@@ -402,21 +353,9 @@ describe("upgradeLegacyContextMessage", () => {
   });
 
   it("keeps adjacent preview annotations separate and in their original order", () => {
-    const upgraded = upgradeLegacyContextMessage(
-      [
-        "Compare",
-        "<preview_annotation>",
-        "Id: annotation-1",
-        "Page: First",
-        "Comment: First comment",
-        "</preview_annotation>",
-        "<preview_annotation>",
-        "Id: annotation-2",
-        "Page: Second",
-        "Comment: Second comment",
-        "</preview_annotation>",
-      ].join("\n"),
-    );
+    const first = preview("Id: annotation-1", "Page: First", "Comment: First comment");
+    const second = preview("Id: annotation-2", "Page: Second", "Comment: Second comment");
+    const upgraded = upgradeLegacyContextMessage(`Compare\n${first}\n${second}`);
     expect(upgraded.text).toBe(
       "Compare\n\n[First](goat-context://v1/preview-annotation/legacy_preview-annotation_1) [Second](goat-context://v1/preview-annotation/legacy_preview-annotation_2)",
     );
@@ -461,9 +400,7 @@ describe("upgradeLegacyContextMessage", () => {
   });
 
   it("keeps a trailing review beside a terminal chip whose payload follows it", () => {
-    const upgraded = upgradeLegacyContextMessage(
-      `@build:7 ${review}\n\n<terminal_context>\n- Build line 7:\n  output\n</terminal_context>`,
-    );
+    const upgraded = upgradeLegacyContextMessage(`@build:7 ${review}\n\n${buildOutput}`);
     expect(upgraded.text).toBe(
       "[Build line 7](goat-context://v1/terminal/legacy_terminal_1) [f.ts line](goat-context://v1/review-comment/legacy_review-comment_1)",
     );
@@ -472,28 +409,13 @@ describe("upgradeLegacyContextMessage", () => {
   it("handles the combined legacy send order: terminal, element, preview, review", () => {
     const text = [
       "See ￼",
-      '<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">',
-      "note",
-      "```diff",
-      "+x",
-      "```",
-      "</review_comment>",
+      reviewBlock("\nnote\n```diff\n+x\n```\n"),
       "",
-      "<terminal_context>",
-      "- T line 1:",
-      "  1 | a",
-      "</terminal_context>",
+      terminal("- T line 1:", "  1 | a"),
       "",
-      "<element_context>",
-      "- <div>:",
-      "  url: http://x/",
-      "</element_context>",
+      element("- <div>:", "  url: http://x/"),
       "",
-      "<preview_annotation>",
-      "Preview annotation:",
-      "Id: p1",
-      "Page: P",
-      "</preview_annotation>",
+      preview("Preview annotation:", "Id: p1", "Page: P"),
     ].join("\n");
     const upgraded = upgradeLegacyContextMessage(text);
     expect(upgraded.text).toBe(

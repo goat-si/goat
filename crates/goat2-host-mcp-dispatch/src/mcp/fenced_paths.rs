@@ -1,5 +1,6 @@
 //! The paths that an agent behind the Vault fence passes to GOAT's tools: their check and the answer for a refusal.
 
+use crate::mcp::refusal;
 use std::path::Path;
 
 use goat2_host_kit::data_folders::FolderRefusal;
@@ -27,20 +28,11 @@ pub(crate) fn refusal(refusal: &FolderRefusal) -> SurfaceResult {
         return rule_refusal(rule);
     }
     match refusal {
-        FolderRefusal::Missing => {
-            SurfaceResult::err(ErrorCode::NotFound, "not_found", "Path not found", false)
-        }
-        FolderRefusal::NotAFile => SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "path_not_file",
-            "The path is not a file.",
-            false,
-        ),
-        _ => SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        FolderRefusal::Missing => refusal::not_found("not_found", "Path not found"),
+        FolderRefusal::NotAFile => refusal::invalid("path_not_file", "The path is not a file."),
+        _ => refusal::denied(
             "invalid_workspace_path",
             "The workspace path could not be read safely",
-            false,
         ),
     }
 }

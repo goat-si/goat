@@ -12,7 +12,7 @@ use super::skills::SkillRefresh;
 use super::tasks::{BackgroundTasks, FinishedItems};
 use crate::muse::approvals::ShownQuestion;
 use crate::muse::items::BoundedDelta;
-use crate::muse::usage::ThreadUsage;
+use goat2_usage::muse::usage::ThreadUsage;
 
 /// index.ts: a turn's inbox and a held wake turn's buffer stop at this many events.
 pub(super) const EVENT_BUFFER_CAP: usize = 2048;

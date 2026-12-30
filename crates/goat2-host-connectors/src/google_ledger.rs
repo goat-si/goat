@@ -7,8 +7,7 @@
 //! and a time, never content.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -233,15 +232,8 @@ impl GoogleAccessLedger {
             return Err(std::io::Error::other("the thread id is not a file name"));
         }
         let path = self.path(&entry.connector_id, &entry.thread_id);
-        let partial = path.with_extension("partial");
-        let mut file = File::create(&partial)?;
-        file.write_all(&serde_json::to_vec(entry)?)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&partial, &path)?;
-        #[cfg(unix)]
-        File::open(&self.dir)?.sync_all()?;
-        Ok(())
+        let bytes = serde_json::to_vec(entry)?;
+        goat2_host_kit::durable_fs::write_file_atomic(&path, &bytes)
     }
 }
 

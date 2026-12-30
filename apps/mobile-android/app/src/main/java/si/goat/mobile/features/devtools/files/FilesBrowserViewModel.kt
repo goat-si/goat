@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools.files
 
+import si.goat.mobile.core.rpc.freshCid
 import si.goat.mobile.features.git.WorkspaceSearchContentsResult
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -28,7 +29,6 @@ import si.goat.mobile.features.devtools.FilesSnapshot
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevParsers
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
 import si.goat.mobile.features.liveview.LiveViewHostRpc
-import java.util.UUID
 
 class FilesBrowserViewModel(
     private val threadId: String? = null,
@@ -75,8 +75,6 @@ class FilesBrowserViewModel(
     private val targets = LiveFilesTargets({ activeClient }, threadId, environmentId, projectId, explicitCwd, machineId)
 
     internal fun resolveLiveFilesTarget(): LiveFilesTarget = targets.resolve()
-
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private suspend fun listEntriesLive(
         liveRpc: LiveViewHostRpc,

@@ -1,19 +1,14 @@
-//! Local Git status, commit, push, and stacked PR workflow (Part 3, lane P3-G).
-//! Fork-head/base selection behavior adapted from T3 Code (MIT, Copyright (c) 2026 T3 Tools Inc.).
+//! Git status, commit, push and stacked PRs via `crate::worktree::git::Git`.
+//! Fork-head/base selection behavior adapted from T3 Code (MIT, Copyright (c) 2026 T3 Tools
+//! Inc.).
 //!
-//! Ported to Rust from GOAT v1 @ 916b5ccc1b2 using the host's async `git` CLI runner
-//! (`crate::worktree::git::Git`, never libgit2):
-//! - `apps/server/src/vcs/GitVcsDriverCore.ts:2040-2235` (`statusDetails`: index.lock check,
-//!   `status --porcelain=2 --branch -z`, `diff-index -M --numstat -z HEAD --` with unborn HEAD
-//!   fallback, primary remote & default branch, ahead/behind counts)
-//! - `apps/server/src/vcs/GitVcsDriverCore.ts:2361-2430,2518-2680` (`stageCommitChanges`: reject
-//!   partial commits during merge/cherry-pick/revert, isolate selected paths from pre-staged
-//!   index entries, literal repo-top pathspecs; `commit`, `pushCurrentBranch`,
-//!   `recordPushedUpstream`)
-//! - `apps/server/src/git/GitManager.ts:2102-2347,2955-3150` (`runCommitStep`, `runPrStep`,
-//!   `ensurePrHeadIsNotBase`, `runStackedAction`)
-//! - `apps/server/src/vcs/refuseOptionLikeRefName.ts` (never pass option-like user refs or paths
-//!   to git without `--` and validation).
+//! GOAT v1 @ 916b5ccc1b2, `apps/server/src/`:
+//! - `vcs/GitVcsDriverCore.ts:2040-2235` (index lock, porcelain v2, unborn HEAD fallback, remotes
+//!   and divergence), `:2361-2430,2518-2680` (partial commit isolation, literal repo-top paths,
+//!   operation guards, push and upstream).
+//! - `git/GitManager.ts:2102-2347,2955-3150` (commit, distinct PR head and base, stacked
+//!   actions).
+//! - `vcs/refuseOptionLikeRefName.ts` (validate option-like input and use `--`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -68,19 +63,11 @@ mod push;
 #[cfg(test)]
 mod push_tests;
 #[cfg(all(test, unix))]
-mod restat_index_tests;
-#[cfg(all(test, unix))]
-mod status_cache_tests;
-#[cfg(all(test, unix))]
 mod status_singleflight_tests;
-#[cfg(test)]
-mod text_action_tests;
 mod text_context;
 #[cfg(test)]
 mod text_context_tests;
 pub mod text_generation;
-#[cfg(test)]
-mod text_generation_tests;
 mod trace2;
 mod upstream;
 #[cfg(test)]
@@ -121,10 +108,7 @@ pub enum PublishRepositoryLookup {
     ConfirmedAbsent,
 }
 
-/// Abstract PR readiness, lookup, and creation seam for [`run_stacked_action`].
-///
-/// Production uses the host's forge adapter; tests inject a deterministic in-memory fake with
-/// zero network calls.
+/// PR readiness, lookup and creation for [`run_stacked_action`].
 #[async_trait]
 pub trait ForgePrDriver: Send + Sync + 'static {
     /// Read an exact pushed branch on host/owner/repository. Only confirmed absence is None.
@@ -171,9 +155,7 @@ pub trait ForgePrDriver: Send + Sync + 'static {
     /// Preflight check run BEFORE mutating the repository when an action will create/open a PR.
     async fn check_ready(&self, cwd: &Path) -> Result<(), GitActionError>;
 
-    /// Preflight for a PR action whose pull request will target `base_remote`, run before any commit
-    /// or push. A driver that cannot create pull requests where that remote lives refuses here, so the
-    /// action never commits and pushes only to fail at the create step.
+    /// Reject unsupported `base_remote` targets before committing or pushing.
     async fn check_ready_for_base(
         &self,
         cwd: &Path,
@@ -332,9 +314,7 @@ pub enum GitActionError {
     ForgeFailed(String),
 }
 
-/// Structured outcome when [`run_stacked_action`] fails, preserving whether any repository
-/// mutation occurred and every completed step so callers can invalidate caches and surface
-/// partial-failure progress safely.
+/// Preserve mutation status and completed steps for cache invalidation and partial progress.
 #[derive(Debug, Clone)]
 pub struct GitActionFailure {
     pub error: GitActionError,
@@ -541,9 +521,8 @@ async fn resolve_repo_root(git: &Git, cwd: &Path) -> Result<PathBuf, GitActionEr
     Ok(PathBuf::from(raw))
 }
 
-/// Reject partial commits while a merge, cherry-pick, or revert is in progress
-/// (v1 @ 064e2b2814d `GitVcsDriverCore.ts:1840-1892`: state files, reftable operation refs and an
-/// open `sequencer/`, see [`partial_commit::in_progress_operation`]).
+/// Reject partial commits during operations detected by [`partial_commit::in_progress_operation`]
+/// (v1 @ 064e2b2814d `GitVcsDriverCore.ts:1840-1892`).
 async fn check_no_partial_commit_conflict_state(
     git: &Git,
     cwd: &Path,
@@ -773,9 +752,8 @@ async fn resolve_remote_default_branch(
         })
 }
 
-/// Maximum number of tracked paths and total argument bytes passed as literal pathspecs to
-/// `git diff-index`. Above either threshold we fall back to an unscoped `diff-index HEAD --` to
-/// stay well within OS `ARG_MAX` and Windows `CreateProcess` (32,767-char) command-line limits.
+/// Fall back to unscoped `diff-index HEAD --` above either limit to respect OS `ARG_MAX` and the
+/// Windows `CreateProcess` limit of 32,767 characters.
 const MAX_SCOPED_DIFF_INDEX_PATHS: usize = 256;
 const MAX_SCOPED_DIFF_INDEX_BYTES: usize = 16 * 1024;
 

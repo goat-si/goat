@@ -1,4 +1,11 @@
+import {
+  contrastRatio,
+  relativeLuminance,
+  relativeLuminanceUnit,
+} from "../../lib/colorLuminance";
 import type { GhosttyColor } from "./core";
+
+export { contrastRatio, relativeLuminance, relativeLuminanceUnit };
 
 export function blend(foreground: GhosttyColor, background: GhosttyColor): GhosttyColor {
   const channel = (front: number, back: number) => Math.floor((front * 155 + back * 100) / 255);
@@ -44,24 +51,7 @@ export function compositeOver(top: TranslucentColor, bottom: GhosttyColor): Ghos
   return { r: channel(top.r, bottom.r), g: channel(top.g, bottom.g), b: channel(top.b, bottom.b) };
 }
 
-/** WCAG 2.2 relative luminance of an sRGB color. */
-export function relativeLuminance(color: GhosttyColor): number {
-  const linear = (value: number) => {
-    const channel = value / 255;
-    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
-}
-
-export function contrastRatio(a: GhosttyColor, b: GhosttyColor): number {
-  const [low, high] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => x - y) as [number, number];
-  return (high + 0.05) / (low + 0.05);
-}
-
-/**
- * The text color of a selected cell: its own while that stays readable on the selection, else the theme's text or
- * background color, else white or black. One of the last two always reaches 4.5:1.
- */
+/** If cell and theme colors fail contrast, black or white always reaches a ratio of 4.5 to 1. */
 export function resolveSelectionForeground(
   foreground: GhosttyColor,
   cellBackground: GhosttyColor,

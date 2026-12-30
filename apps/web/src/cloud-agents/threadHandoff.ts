@@ -1,4 +1,3 @@
-// "Continue in the cloud" in a thread's menu: the handoff dialog for that thread's folder.
 import type { MachineRef, RepositoryIdentity, ThreadCard } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";

@@ -54,7 +54,6 @@ export function choiceGone(choices: CloudChoices, can: CloudAgentCapabilities | 
 const SYSTEMS: Readonly<Record<string, string>> = { linux: "Linux", macos: "macOS", windows: "Windows" };
 export const systemLabel = (id: string): string => (Object.hasOwn(SYSTEMS, id) ? SYSTEMS[id] ?? id : id);
 
-/** "4 vCPU · 16 GB · 100 GB disk · A100", from what the provider said. */
 export function presetFacts(preset: CloudAgentVmPreset, disk: (gb: number) => string): string {
   return [
     preset.cpus === undefined ? null : preset.cpus + " vCPU",

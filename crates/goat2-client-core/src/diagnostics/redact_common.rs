@@ -1,5 +1,8 @@
 //! Shared, dependency-free redaction primitives and sensitivity predicates (`M1-G`).
 
+pub(super) use crate::text_util::truncate_utf8;
+use crate::text_util::{decode_hex_pair, hex_nibble};
+
 /// Replacement marker substituted for all redacted secret values.
 pub const REDACTED_PLACEHOLDER: &str = "[REDACTED]";
 pub(super) const REDACTED_BYTES: &[u8] = REDACTED_PLACEHOLDER.as_bytes();
@@ -308,32 +311,6 @@ fn decode_hex_u16(slice: &[u8]) -> Option<u16> {
     let b2 = u16::from(hex_nibble(slice[2])?);
     let b3 = u16::from(hex_nibble(slice[3])?);
     Some((b0 << 12) | (b1 << 8) | (b2 << 4) | b3)
-}
-
-fn decode_hex_pair(hi: u8, lo: u8) -> Option<u8> {
-    let h = hex_nibble(hi)?;
-    let l = hex_nibble(lo)?;
-    Some((h << 4) | l)
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-pub(super) fn truncate_utf8(input: &str, max_bytes: usize) -> String {
-    if input.len() <= max_bytes {
-        return input.to_owned();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !input.is_char_boundary(end) {
-        end -= 1;
-    }
-    input[..end].to_owned()
 }
 
 pub(super) fn next_char_len(s: &str, pos: usize) -> usize {

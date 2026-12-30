@@ -48,6 +48,7 @@ data class RemoteBrowserUiState(
     val takeInFlight: Boolean = false,
     /** The tab a close is under way for; one close runs at a time (web hostBrowserTabClose.ts:7). */
     val closingTabId: String? = null,
+    val knownUrlsByTabId: Map<String, String> = emptyMap(),
     val errorMessage: Wave11FText? = null,
 ) {
     /** RN BrowserPreviewRouteScreen.tsx:323-337: stopped and OFF take precedence over stream reasons. */
@@ -87,15 +88,44 @@ data class RemoteBrowserUiState(
     val canReleaseControl: Boolean
         get() = hasControlLease && pendingReleaseCount == 0 && !addressOpening && !stopInFlight
 
+    val agentTabs: List<RemoteBrowserTab>
+        get() = tabs.filter { it.owner == RemoteBrowserTabOwner.AGENT }
+
+    val activeTabClosability: RemoteBrowserTabClosability
+        get() = closabilityFor(selectedTabId)
+
+    fun closabilityFor(tabId: String?): RemoteBrowserTabClosability =
+        RemoteBrowserTabClosability.resolve(
+            surface = control.surface,
+            phoneMayOperate = phoneMayOperate,
+            hostAdvertisesControl = hostAdvertisesControl,
+            liveAccess = liveAccess,
+            tabId = tabId,
+            tabs = tabs,
+            ownersReady = ownersReady,
+            unavailableReason = unavailableReason,
+        )
+
     /**
-     * The host closes a tab only for a caller with live control access (Rust connection/dispatch.rs LiveViewCloseTab).
-     * A view opened without a tab id follows the thread's newest tab (headless_browser/fallback.rs:320-337), so it cannot
-     * name the one on screen and offers no close.
+     * Unified 1:1 closability: agent tabs (and unlisted tabs when `!ownersReady` on no-list hosts) are closable;
+     * personal PC tabs (`PERSON`) stay visible in UI with an explainer (`activeTabClosability == BLOCKED_PERSONAL_PC_TAB`).
      */
     val canCloseTab: Boolean
-        get() = control.surface == RemoteBrowserSurface.BROWSER && !selectedTabId.isNullOrBlank() && closingTabId == null &&
-            phoneMayOperate && hostAdvertisesControl && liveAccess == RemoteBrowserLiveAccess.CONTROL &&
-            unavailableReason != "windowGone" && unavailableReason != "disconnected"
+        get() = activeTabClosability.isClosable && closingTabId == null
+
+    val showsTabsSheetTrigger: Boolean
+        get() = control.surface == RemoteBrowserSurface.BROWSER && (tabs.isNotEmpty() || canOpenPage || canCloseTab)
+
+    val activeTabKnownUrl: String?
+        get() {
+            if (control.surface != RemoteBrowserSurface.BROWSER) return null
+            val tabId = selectedTabId ?: return null
+            val fromTab = tabs.firstOrNull { it.tabId == tabId }?.url?.trim()?.takeIf { it.isNotEmpty() }
+            return fromTab ?: knownUrlsByTabId[tabId]
+        }
+
+    val activeTabDisplayHost: String?
+        get() = RemoteBrowserHostUrl.displayHost(activeTabKnownUrl)
 
     val canInteract: Boolean
         get() = hasControlLease && phoneMayOperate && hostAdvertisesControl &&
@@ -118,6 +148,10 @@ data class RemoteBrowserUiState(
     val showsAddressBar: Boolean
         get() = !showsOpenPageForm && !hasNothingToControl && control.surface == RemoteBrowserSurface.BROWSER &&
             phoneMayOperate && hostAdvertisesControl && liveAccess != RemoteBrowserLiveAccess.VIEW
+
+    /** Dock renders the interactive address input only while in Direct Control (`PHIL-02` clean View Mode). */
+    val showsInteractiveAddressBar: Boolean
+        get() = showsAddressBar && hasControlLease
 
     val canStop: Boolean
         get() = hostAdvertisesStop && phoneMayOperate && unavailableReason != "disconnected" && !desktopStopped && !browserStopped

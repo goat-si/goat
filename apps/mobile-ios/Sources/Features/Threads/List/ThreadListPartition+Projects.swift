@@ -67,8 +67,7 @@ extension ThreadListPartition {
 
     struct ProjectBlock { let header: ThreadProjectHeaderModel, rows: [ProjectThread], more: ThreadProjectMoreModel?, hasFailed: Bool }
 
-    static func projectThread(_ thread: ThreadSummary, life: ThreadListLifecycle, lift: LaunchLift?, isQuiet: Bool, canSettle: Bool) -> ProjectThread {
-        let rank = liftedPriorityRank(priorityRank(thread, lifecycle: life, settled: life.settled, heldSettled: nil), lift: lift)
+    static func projectThread(_ thread: ThreadSummary, life: ThreadListLifecycle, lift: LaunchLift?, rank: Int?, isQuiet: Bool, canSettle: Bool) -> ProjectThread {
         let needsYou = rank == 0 || thread.status == .request
         let isRunning = !needsYou && (rank == 1 || thread.status == .working || thread.status == .waiting)
         let isUnread = thread.unreadCount > 0 || life.isMarkedUnread || lift == .unseen

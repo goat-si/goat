@@ -1,11 +1,8 @@
-//! Long built-in skill guides: `goat-discipline`, `goat-docs`, `artifacts`, `code-mode`,
-//! `screen-code` and `browser` `SKILL.md` bodies (split out of `builtin.rs`, no behavior change).
-//! The resident skill cores stay in `builtin.rs`, where the prompt-budget ratchet measures them.
+//! Full guides. Keep resident cores in `builtin.rs` for the prompt budget check.
 
 use super::browser_skill_core;
 
-/// v1 `GOAT_DISCIPLINE_SKILL` (`packages/provider-core/src/server/builtinSkills/goatDiscipline.ts`),
-/// verbatim. Contains no currency-sigil words.
+/// Keep currency sigils out of the guide to avoid accidental skill mentions.
 pub const GOAT_DISCIPLINE_SKILL: &str = r#"# Development discipline (GOAT built-in skill)
 
 The repository's own instructions and the user's requests win over this guidance.
@@ -42,8 +39,7 @@ No filler, placeholders, TODO-only changes, stubs presented as working, or fallb
 ## Briefing a lane
 A subagent or delegated task does not see your conversation. Its brief states the problem, the base branch, the class and its verification floor; the acceptance criteria and the commands that prove them; the research expected, with sources; which subagents it may use; and how far delivery goes and what counts as done. When it names a provider or model for the child, it writes the exact call shape, e.g. task.create with target:{providerInstanceId:"codex", model:"gpt-6.1-terra", options:[{id:"reasoningEffort", value:"xhigh"}]} (thread.launch takes modelSelection:{instanceId, model, options}). Check what it reports against the diff and a fresh run."#;
 
-/// GOAT Docs built-in skill (ported from v1 `goatDocs.ts`), tailored accurately to which paths
-/// this host actually lists so it never sends agents to unserved tools.
+/// Describe only documentation tools listed by this host.
 pub fn goat_docs_skill(listed: impl Fn(&str) -> bool) -> String {
     let has_docs = listed("docs.search") && listed("docs.read");
     let has_settings = listed("environment.settings_read") && listed("environment.settings_update");
@@ -197,24 +193,21 @@ its pinned ones.
     };
 }
 
-/// Full `artifacts/SKILL.md` written to `<dataDir>/builtin-skills/artifacts/SKILL.md` when Code
-/// Mode is off (the baseline guide without Code-Mode-only tool recommendations).
+/// Baseline guide for sessions without Code Mode.
 pub const ARTIFACTS_SKILL_MD: &str = concat!(
     artifacts_skill_prefix!(),
     "Call every path through `goat_call`.",
     artifacts_skill_body!()
 );
 
-/// Full `artifacts/SKILL.md` written to `<dataDir>/builtin-skills/code-mode-variants/artifacts/SKILL.md`
-/// when Code Mode is on.
+/// Keep the Code Mode variant under `code-mode-variants/artifacts/`.
 const ARTIFACTS_SKILL_CODE_MODE_MD: &str = concat!(
     artifacts_skill_prefix!(),
     "Call every path through `goat_call` (or `goat.call` inside a `goat_run` code cell when Code Mode is enabled; never inside `goat_screen_run`).",
     artifacts_skill_body!()
 );
 
-/// Full `artifacts/SKILL.md` tailored to whether Code Mode (`goat_run` / `code.run`) is enabled
-/// for this session so Code-Mode-off sessions are never directed to `goat.call`.
+/// Recommend `goat.call` only in sessions with Code Mode enabled.
 pub fn artifacts_skill_md(code_mode_enabled: bool) -> String {
     if code_mode_enabled {
         ARTIFACTS_SKILL_CODE_MODE_MD.to_owned()
@@ -223,8 +216,7 @@ pub fn artifacts_skill_md(code_mode_enabled: bool) -> String {
     }
 }
 
-/// Full `code-mode/SKILL.md` written to `<dataDir>/builtin-skills/code-mode/SKILL.md`.
-/// Contains no currency-sigil mentions.
+/// Keep the Code Mode guide free of skill mentions.
 pub const CODE_MODE_SKILL_MD: &str = r#"---
 name: code-mode
 description: Default to goat_run whenever chaining >=2 GOAT calls, fanning out parallel reads (`goat.parallel`), or filtering/summarizing large tool outputs in one JavaScript cell (`goat.call`, `goat.parallel`, `goat.describe`, `goat.task`). Read before the first cell.
@@ -401,7 +393,6 @@ Use `tab.screenshot({ fullPage: true, path: "page.png", includeImage: false })` 
     };
 }
 
-/// Full installed screen-code guide.
 pub const SCREEN_CODE_SKILL_MD: &str = concat!(
     r#"---
 name: screen-code

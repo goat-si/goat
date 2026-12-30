@@ -1,6 +1,6 @@
 //! The shared cases of inline marks (`fixtures/inline_marks_vectors.json`).
 
-use goat2_host_kit::inline_marks::{
+use goat2_contracts::inline_marks::{
     parse_inline_marks, parse_inline_marks_streaming, strip_inline_marks,
     strip_inline_marks_streaming,
 };

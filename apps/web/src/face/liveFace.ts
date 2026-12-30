@@ -65,7 +65,6 @@ function faceWorker(): Worker {
 }
 
 export class LiveFace {
-  /** The person holds the head. */
   held = false;
   /** Told true when the shared worker is gone, and false when only this face cannot be drawn. */
   readonly fail: (wholePage: boolean) => void;
@@ -101,7 +100,6 @@ export class LiveFace {
     this.watchZoom();
   }
 
-  /** The canvas has a picture and takes over from the still one. */
   show(): void {
     this.host.dataset.faceLive = "";
   }

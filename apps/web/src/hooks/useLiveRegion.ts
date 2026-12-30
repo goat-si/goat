@@ -2,11 +2,7 @@ import { useState } from "react";
 
 import { CLEAR_SPOKEN_AFTER_MS } from "../lib/announce";
 
-/**
- * A polite live region written straight to the DOM, so speaking never
- * re-renders. `attach` is the region element's ref callback; writes while no
- * region is attached are dropped.
- */
+/** Direct DOM writes avoid re-rendering on announcements. Drop writes while the region is detached. */
 export function createLiveRegion() {
   let region: HTMLElement | null = null;
   let clearTimer: ReturnType<typeof setTimeout> | null = null;

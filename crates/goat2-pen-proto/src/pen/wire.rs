@@ -50,6 +50,15 @@ pub const PING_INTERVAL: Duration = Duration::from_secs(30);
 pub const INBOUND_SILENCE_WATCHDOG: Duration = Duration::from_secs(60);
 pub const TUNNEL_IDLE_CLOSE: Duration = Duration::from_secs(30);
 
+/// Header of a direct upgrade. A phone sends it to ask for adaptive pings, and a node that has them answers with the same
+/// one. An older node ignores it, and without it a node pings as it always did.
+pub const DIRECT_KEEPALIVE_HEADER: &str = "pen-direct-keepalive";
+pub const DIRECT_KEEPALIVE_ADAPTIVE: &str = "adaptive/1";
+/// Text messages of a phone on a socket where both sides sent the header: whether a turn or a request runs on it. Such a
+/// socket starts active. An older node closes a socket with a text it does not know, so nobody sends them without the header.
+pub const DIRECT_LINK_ACTIVE: &str = "active";
+pub const DIRECT_LINK_IDLE: &str = "idle";
+
 /// Pre-confirmation Pen link receive queue cap (1 MiB) and post-confirmation cap (16 MiB).
 pub const PRE_CONFIRM_RECV_QUEUE_BYTES: usize = 1 << 20;
 pub const POST_CONFIRM_RECV_QUEUE_BYTES: usize = 16 << 20;

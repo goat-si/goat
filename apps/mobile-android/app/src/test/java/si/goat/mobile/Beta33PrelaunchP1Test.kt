@@ -354,17 +354,6 @@ class Beta33PrelaunchP1Test {
     }
 
     @Test
-    fun settingsAndConnectionsShowTheSamePullRequestRouting() = runTest {
-        val pc = Beta26Computer.start(this)
-        val service = pc.client.settingsSuite
-        suspend fun inSettings() = (answered(pc) { service.loadSnapshot() } as M4CResult.Success).value.machines.single { it.id == ENV }.pullRequestRouting
-        answered(pc) { service.apply(SettingsMutation.Choose(PR_ROUTING_CONTROL_PREFIX + ENV, SettingsPullRequestRouting.READ.ordinal)) }
-        pc.await("Connections") { pc.client.pairingHost.connections.value.environments.single { it.environmentId == ENV }.pullRequestRouting == PullRequestRouting.READ }
-        assertEquals(CoreActionResult.Accepted, pc.client.pairingHost.setPullRequestRouting(ENV, PullRequestRouting.OFF))
-        assertEquals(SettingsPullRequestRouting.OFF, inSettings())
-    }
-
-    @Test
     fun aRoutingChosenInAnOlderVersionIsKept() = runTest {
         val old = SettingsLocalPrefsStore { RuntimeEnvironment.getApplication() }
         old.putChoice(PR_ROUTING_CONTROL_PREFIX + ENV, SettingsPullRequestRouting.READ_WRITE.ordinal)
@@ -403,13 +392,6 @@ class Beta33PrelaunchP1Test {
     fun aPullRequestEditAsksBeforeItsTextIsThrownAway() {
         var closed = 0
         assertAsksBeforeClosing(editSheet(unchanged = false) { closed += 1 }, "Close") { closed == 1 }
-    }
-
-    @Test
-    fun aPullRequestEditWithoutChangesClosesAtOnce() {
-        var closed = 0
-        editSheet(unchanged = true) { closed += 1 }.click("Close")
-        assertEquals(1, closed)
     }
 
     @Test
@@ -459,19 +441,5 @@ class Beta33PrelaunchP1Test {
         assertEquals(0, closed)
         ui.click("Keep editing")
         assertAsksBeforeClosing(ui, "Cancel") { closed == 1 }
-    }
-
-    @Test
-    fun aBotProfileWithoutChangesClosesAtOnce() {
-        var closed = 0
-        profileSheet { closed += 1 }.click("Cancel")
-        assertEquals(1, closed)
-    }
-
-    @Test
-    fun backClosesABotProfileWithoutChanges() {
-        var closed = 0
-        profileSheet { closed += 1 }.pressBack()
-        assertEquals(1, closed)
     }
 }

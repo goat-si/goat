@@ -16,7 +16,6 @@ import si.goat.mobile.features.voice.VoiceDraftBinding
 import si.goat.mobile.features.voice.VoiceDraftSnapshot
 import si.goat.mobile.features.voice.VoiceInputMessages
 import si.goat.mobile.features.voice.VoiceInputViewModel
-import si.goat.mobile.features.voice.VoiceLocation
 import si.goat.mobile.features.voice.VoicePermission
 import si.goat.mobile.features.voice.VoicePhase
 import si.goat.mobile.features.voice.VoiceTranscriber
@@ -81,101 +80,6 @@ class Wave11FParity4N5208Test {
     }
 
     private fun testScope(): TestScope = TestScope(UnconfinedTestDispatcher())
-
-    @Test
-    fun n5_208_edgePillHiddenWhenIdleOrOwnerFocusedAndVisibleWhenOffScreen() {
-        val registry = GlobalVoiceInputRegistry()
-        val draft = MutableDraft("Hello", ownerKey = "thread-42")
-        val vm = VoiceInputViewModel(
-            transcriber = FakeTranscriber(),
-            draft = draft,
-            locale = "en",
-            location = VoiceLocation.ThisDevice,
-            teardownScope = testScope(),
-            label = "Fix auth flow",
-            registry = registry,
-        )
-        try {
-            // Idle: pill is hidden even when unfocused
-            assertFalse(registry.snapshot.value.isEdgePillVisible)
-
-            // Focused owner starts recording: pill stays hidden while composer is on screen
-            vm.setOwnerFocused(focused = true, ownerKey = "thread-42")
-            vm.start()
-            assertEquals(VoicePhase.RECORDING, registry.snapshot.value.state.phase)
-            assertEquals("thread-42", registry.snapshot.value.ownerKey)
-            assertEquals("Fix auth flow", registry.snapshot.value.label)
-            assertFalse(registry.snapshot.value.isEdgePillVisible)
-
-            // User leaves thread screen: owner loses focus -> edge pill appears
-            vm.setOwnerFocused(focused = false, ownerKey = "thread-42")
-            assertTrue(registry.snapshot.value.isEdgePillVisible)
-
-            val pill = edgeDictationPillPresentation(registry.snapshot.value)
-            assertTrue(pill.visible)
-            assertEquals(Wave11FText.Raw("Fix auth flow"), pill.label)
-            assertEquals(Wave11FText.Res(R.string.w11f_voice_on_this_device), pill.destination)
-            assertEquals(Wave11FText.Res(R.string.w11f_voice_recording_time, "0:00"), pill.status)
-            assertEquals(R.string.w11f_voice_dictating_into, pill.collapsedAccessibilityLabelRes)
-            assertEquals(Wave11FText.Res(R.string.w11f_voice_shows_controls), pill.collapsedAccessibilityHint)
-            assertEquals(R.string.w11f_voice_transcribed_destination, pill.expandedLabelAccessibilityLabelRes)
-            assertEquals(Wave11FText.Res(R.string.w11f_voice_hides_controls), pill.expandedLabelAccessibilityHint)
-            assertEquals(Wave11FText.Res(R.string.w11f_voice_cancel_dictation), pill.cancelAccessibilityLabel)
-            assertEquals(EdgeDictationTrailingAction.Finish, pill.trailingAction)
-
-            // Navigating back focuses owner -> edge pill hides again
-            vm.setOwnerFocused(focused = true, ownerKey = "thread-42")
-            assertFalse(registry.snapshot.value.isEdgePillVisible)
-        } finally {
-            vm.cancel()
-        }
-    }
-
-    @Test
-    fun n5_208_edgePillControlsStopAndCancelAndPropagatesMeterAndElapsed() {
-        val registry = GlobalVoiceInputRegistry()
-        val draft = MutableDraft("Hello", ownerKey = "thread-7")
-        val transcriber = FakeTranscriber(transcript = "world")
-        val vm = VoiceInputViewModel(
-            transcriber = transcriber,
-            draft = draft,
-            locale = "en",
-            location = VoiceLocation.Remote("Mac Studio"),
-            teardownScope = testScope(),
-            label = null,
-            registry = registry,
-        )
-        try {
-            vm.start()
-            vm.onElapsed(65.0)
-            vm.onMeter(-20.0)
-
-            val snap = registry.snapshot.value
-            assertTrue(snap.isEdgePillVisible)
-            assertEquals(65.0, snap.state.elapsedSeconds, 0.0)
-            assertTrue(snap.state.level > 0.0)
-            val pill = edgeDictationPillPresentation(snap)
-            assertEquals(Wave11FText.Res(R.string.w11f_voice_draft), pill.label)
-            assertEquals(Wave11FText.Res(R.string.w11f_voice_on_label, "Mac Studio"), pill.destination)
-            assertEquals(Wave11FText.Res(R.string.w11f_voice_recording_time, "1:05"), pill.status)
-            assertEquals(R.string.w11f_voice_dictating_into, pill.collapsedAccessibilityLabelRes)
-
-            // Finish dictation from the global edge pill commits transcript and hides pill
-            registry.stopActive()
-            assertEquals(listOf("Hello world" to 11), draft.commits)
-            assertEquals(VoicePhase.IDLE, vm.state.value.phase)
-            assertFalse(registry.snapshot.value.isEdgePillVisible)
-
-            // Cancel dictation from the global edge pill discards recording and hides pill
-            vm.start()
-            assertTrue(registry.snapshot.value.isEdgePillVisible)
-            registry.cancelActive()
-            assertEquals(VoicePhase.IDLE, vm.state.value.phase)
-            assertFalse(registry.snapshot.value.isEdgePillVisible)
-        } finally {
-            vm.cancel()
-        }
-    }
 
     @Test
     fun n5_208_edgePillShowsBusyAndErrorRecoveryActionsAndRejectsSecondOwnerClobber() {

@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use goat2_contracts::{BoardEvent, LogLine, ThreadCard, ThreadId};
+use goat2_host_kit::primitives::now_ms;
 use tokio::sync::mpsc;
 
 use super::dispatcher::system_clock;
@@ -36,12 +37,6 @@ impl std::fmt::Debug for OutboundWebhooks {
             .field("installed", &self.installed.get().is_some())
             .finish()
     }
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 impl OutboundWebhooks {

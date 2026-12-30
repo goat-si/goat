@@ -1,7 +1,5 @@
-// Fetches Office viewer pack files for the renderer. They are GitHub release assets, which send no CORS header, so the page asks
-// its own origin (/office-packs/<content hash>) and the main process relays the answer. The page cannot choose an address: only
-// names listed in the packaged office-packs.json are served, each from its one release. The page checks every file against the
-// hash in its own signed bundle before use, so this relay is not what makes a file trusted.
+// GitHub release assets lack CORS headers. Only relay manifest entries and let the page
+// verify the bytes against the hash in the signed bundle.
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { GOAT2_RELEASES_REPOSITORY } from "../app/desktopChannel.ts";
@@ -14,10 +12,8 @@ const RANGE = /^bytes=\d+-$/u;
 export type RelayFetch = (url: string, init: { headers: Record<string, string>; signal: AbortSignal }) => Promise<Response>;
 
 export interface OfficePackRelayOptions {
-  /** The packaged web build, which holds office-packs.json. */
   readonly assetDirectory: string;
   readonly fetch: RelayFetch;
-  /** A stand-in release server for development. See officePackBaseUrl. */
   readonly baseUrl?: string | undefined;
 }
 

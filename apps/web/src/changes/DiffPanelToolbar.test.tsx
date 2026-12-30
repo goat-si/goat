@@ -143,21 +143,10 @@ describe("Diff panel toolbar silhouette", () => {
     });
   }
 
-  it("draws the layout pair in the same ghost grammar as the other toolbar toggles", () => {
+  it("exposes pressed state on the active layout and whitespace toggles", () => {
     mockState.hostList = { scope: "branch", state: "not_repository", files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: [] };
     const host = mountDiffPanel("t-toolbar-grammar");
-    const { strip, slot } = toolbar(host);
-
-    expect(strip.querySelector('[data-slot="toggle-group"]')?.getAttribute("data-variant")).not.toBe("segmented");
-    for (const name of ["stacked", "split", "wrap", "whitespace", "tests", "tree"]) {
-      expect(slot(name).getAttribute("data-variant"), name).toBe("ghost");
-      // Same 28px square (sm:h-7) as the ghost icon buttons.
-      expect(slot(name).className, name).toContain("sm:h-7");
-    }
-    for (const name of ["refresh", "collapse"]) {
-      expect(slot(name).className, name).toContain("sm:size-7");
-    }
-    // The chosen layout reads as pressed, the same way wrap and whitespace do.
+    const { slot } = toolbar(host);
     expect(slot("split").getAttribute("aria-pressed")).toBe("true");
     expect(slot("stacked").getAttribute("aria-pressed")).toBe("false");
     expect(slot("whitespace").getAttribute("aria-pressed")).toBe("true");

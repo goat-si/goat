@@ -117,6 +117,10 @@ class CiSelectRustCratesTests(unittest.TestCase):
         # crates/goat2-host-cli/src/cli/domains/doctor_audits.rs embeds it, and Cargo.toml does not say so.
         self.assertIn("goat2-host-cli", json.loads(proc.stdout)["crates"])
 
+    def test_genui_changes_also_select_the_rich_client(self) -> None:
+        proc = self.run_cached("--changed-stdin", stdin_text="crates/goat2-contracts/src/genui/validate.rs\n")
+        self.assertEqual(json.loads(proc.stdout)["touched"], ["goat2-client-rich", "goat2-contracts"])
+
     def test_core_contract_crate_includes_wide_reverse_dep_closure(self) -> None:
         proc = self.run_cached(
             "--changed-stdin",
@@ -596,7 +600,10 @@ class PrRustTestShardTests(unittest.TestCase):
         self.assertIn("host-lib", self.plan("pen/protocol/vectors/mesh.json"))
 
     def test_shared_test_folders_run_only_the_targets_that_use_them(self) -> None:
-        self.assertEqual(self.targets_of(self.plan("crates/goat2-host/tests/support/vcs_ready.rs")), ["forge_wiring", "remote_panels"])
+        support_targets = self.targets_of(self.plan("crates/goat2-host/tests/support/vcs_ready.rs"))
+        self.assertIn("forge_wiring", support_targets)
+        self.assertIn("remote_panels", support_targets)
+        self.assertNotIn("code_mode", support_targets)
         self.assertIn("code_mode", self.targets_of(self.plan("crates/goat2-host/tests/fixtures/legacy_plan_runtime.jsonl")))
         self.assertEqual(self.targets_of(self.plan("crates/goat2-host/tests/core_behaviour/cross_thread.rs")), ["core_behaviour"])
 

@@ -18,6 +18,7 @@ pub mod part5_ops;
 pub mod pen_pairing;
 pub(crate) mod project_secrets;
 pub(crate) mod provider_lifecycle;
+pub(crate) mod refusal;
 pub(crate) mod ssh_connect;
 pub(crate) mod thread_cleanup;
 pub(crate) mod thread_groups;

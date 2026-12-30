@@ -15,14 +15,10 @@ pub(super) fn cache_filename_for_source(
     hasher.update(source.size.to_le_bytes());
     hasher.update(b"\0");
     hasher.update(source.mtime_nanos.to_le_bytes());
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(68);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    hex.push_str(".png");
-    hex
+    format!(
+        "{}.png",
+        goat2_host_kit::primitives::hex_encode(&hasher.finalize())
+    )
 }
 
 pub(super) fn locate_bundle_icon_source(
@@ -513,9 +509,4 @@ pub(super) fn ensure_cache_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(super) fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
+pub(super) use goat2_host_kit::primitives::now_ms as now_epoch_ms;

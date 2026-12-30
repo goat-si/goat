@@ -24,7 +24,6 @@ export interface UsageScopeContextValue {
   readonly onSelectMachine: (nodeId: string | null) => void;
   /** Multi-machine account-grouped quota view across the fleet (built from sanctioned host metadata). */
   readonly fleetView: FleetQuotaView | null;
-  /** Summary for the currently scoped single machine, if any. */
   readonly selectedMachine: FleetMachineSummary | null;
   /** Entries for the currently scoped single machine (null while loading or offline). */
   readonly selectedMachineEntries: ReadonlyArray<ServerProviderEntry> | null;

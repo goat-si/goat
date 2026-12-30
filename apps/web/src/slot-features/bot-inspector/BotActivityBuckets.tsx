@@ -1,6 +1,4 @@
-// Activity at a glance (owner 2026-12-10): one quiet line of four counts above the bot's lists (Needs you, Running, Slack,
-// Done), so the person sees what waits on them and what runs without reading the chat. Each count filters the lists to what
-// it counted and gives them back when pressed again (#7221). A zero count has nothing to say or to press, so it is not drawn.
+// Hide zero counts because they would offer filters with no results.
 import { useWebT } from "../../i18n/index.ts";
 import type { BotActivityBucket, BotActivityCounts } from "../../bot-home/botActivity.ts";
 import { SlackLogo } from "../../bot-home/BotChromeChips.tsx";
@@ -8,7 +6,6 @@ import "../../bot-home/botHome.css";
 
 export function BotActivityBuckets({ counts, selected, onSelect }: {
   readonly counts: BotActivityCounts;
-  /** The bucket the lists are filtered to; null shows everything. */
   readonly selected: BotActivityBucket | null;
   readonly onSelect: (bucket: BotActivityBucket | null) => void;
 }) {

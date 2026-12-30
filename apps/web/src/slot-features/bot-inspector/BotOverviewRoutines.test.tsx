@@ -23,17 +23,31 @@ async function flush() {
   });
 }
 
-function render(props: BotOverviewRoutinesProps) {
+type RoutineOptions = Partial<Omit<BotOverviewRoutinesProps, "store">>;
+
+function render(store: RoutinesStorePort, { locale = "en", ...props }: RoutineOptions & { locale?: "en" | "ko" } = {}) {
+  setWebLocaleForTest(locale);
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  const rerender = (next: BotOverviewRoutinesProps) => act(() => root.render(createElement(BotOverviewRoutines, next)));
-  rerender(props);
+  const rerender = (next: Partial<BotOverviewRoutinesProps> = {}) => {
+    const defaults: BotOverviewRoutinesProps = {
+      store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(),
+    };
+    act(() => root.render(createElement(BotOverviewRoutines, { ...defaults, ...props, ...next })));
+  };
+  rerender();
   cleanup = () => {
     act(() => root.unmount());
     host.remove();
   };
   return { host, rerender };
+}
+
+async function show(...args: Parameters<typeof render>) {
+  const view = render(...args);
+  await flush();
+  return view;
 }
 
 function routine(id: string, patch: Partial<RoutineEntry> = {}): RoutineEntry {
@@ -59,7 +73,21 @@ function routine(id: string, patch: Partial<RoutineEntry> = {}): RoutineEntry {
   };
 }
 
-function fakeStore(list: () => Promise<RoutinesListResult>, toggle?: (id: string, enabled: boolean) => Promise<RoutinesMutationResult<RoutineEntry>>) {
+function oneTimeRoutine() {
+  return {
+    enabled: false, runCount: 1, lastRunStatus: "succeeded", lastRunAt: "2026-12-03T09:00:05Z",
+    expiresAt: "2026-12-03T10:00:00Z", schedule: { type: "fixed_time", timeOfDay: "09:00" },
+  } as const;
+}
+
+function singleRoutine(patch: Partial<RoutineEntry> = {}) {
+  return async (): Promise<RoutinesListResult> => ({ ok: true, routines: [routine("r1", patch)] });
+}
+
+function fakeStore(
+  list: () => Promise<RoutinesListResult>,
+  toggle?: (id: string, enabled: boolean) => Promise<RoutinesMutationResult<RoutineEntry>>,
+) {
   const unused = () => Promise.reject(new Error("not used by the Home card"));
   return {
     listRoutines: vi.fn(list),
@@ -81,19 +109,13 @@ function switches(host: HTMLElement) {
 
 describe("BotOverviewRoutines", () => {
   it("lists two routines with a schedule switch and last-run text, and Show more reveals the rest", async () => {
-    setWebLocaleForTest("en");
     const routines = [
       routine("r1", { lastRunStatus: "succeeded", lastRunAt: "2026-12-04T09:30:00Z" }),
       routine("r2", { lastRunStatus: "failed", lastRunAt: "2026-12-03T09:30:00Z" }),
       routine("r3", { enabled: false }),
-      routine("r4"),
-      routine("r5"),
-      routine("r6"),
-      routine("r7"),
+      ...["r4", "r5", "r6", "r7"].map((id) => routine(id)),
     ];
-    const store = fakeStore(() => Promise.resolve({ ok: true, routines }));
-    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
-    await flush();
+    const { host } = await show(fakeStore(async () => ({ ok: true, routines })));
     expect(BOT_ROUTINES_ROW_LIMIT).toBe(2);
     expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(2);
     expect(host.querySelector("[data-routines-count]")?.textContent).toBe("7");
@@ -120,12 +142,9 @@ describe("BotOverviewRoutines", () => {
   });
 
   it("folds a completed one-time routine under a count that opens and closes it, and leaves every other in view", async () => {
-    setWebLocaleForTest("en");
-    const once = { enabled: false, runCount: 1, lastRunStatus: "succeeded", lastRunAt: "2026-12-03T09:00:05Z", expiresAt: "2026-12-03T10:00:00Z", schedule: { type: "fixed_time", timeOfDay: "09:00" } } as const;
+    const once = oneTimeRoutine();
     const routines = [routine("done", once), routine("failed", { ...once, lastRunStatus: "failed" }), routine("live")];
-    const store = fakeStore(() => Promise.resolve({ ok: true, routines, timeZone: "UTC" }));
-    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
-    await flush();
+    const { host } = await show(fakeStore(async () => ({ ok: true, routines, timeZone: "UTC" })));
     const rows = () => [...host.querySelectorAll<HTMLElement>("[data-routine-row]")].map((r) => r.dataset.routineRow);
     const toggle = host.querySelector<HTMLButtonElement>("[data-routines-completed]");
     expect(rows()).toEqual(["failed", "live"]);
@@ -139,11 +158,9 @@ describe("BotOverviewRoutines", () => {
   });
 
   it("says when a routine that has not run yet starts, until that time comes", async () => {
-    setWebLocaleForTest("en");
     const starts = { startsAt: "2027-01-18T12:00:00Z", schedule: { type: "fixed_time", timeOfDay: "12:30", weekdays: [1] } } as const;
     const routines = [routine("ahead", starts), routine("begun", { startsAt: "2026-01-18T12:00:00Z" }), routine("paused", { ...starts, enabled: false })];
-    const { host } = render({ store: fakeStore(() => Promise.resolve({ ok: true, routines })), botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
-    await flush();
+    const { host } = await show(fakeStore(async () => ({ ok: true, routines })));
     act(() => host.querySelector<HTMLButtonElement>("button[data-routines-more]")?.click());
     const status = (id: string) => host.querySelector(`[data-routine-row="${id}"] [data-routine-status]`)?.textContent;
     expect(status("ahead")).toContain("Starts Jan 18");
@@ -152,30 +169,23 @@ describe("BotOverviewRoutines", () => {
   });
 
   it("folds nothing while the host's time zone is unknown", async () => {
-    setWebLocaleForTest("en");
-    const once = routine("done", { enabled: false, runCount: 1, lastRunStatus: "succeeded", lastRunAt: "2026-12-03T09:00:05Z", expiresAt: "2026-12-03T10:00:00Z", schedule: { type: "fixed_time", timeOfDay: "09:00" } });
-    const { host } = render({ store: fakeStore(() => Promise.resolve({ ok: true, routines: [once] })), botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
-    await flush();
+    const once = routine("done", oneTimeRoutine());
+    const { host } = await show(fakeStore(async () => ({ ok: true, routines: [once] })));
     expect(host.querySelector("[data-routines-completed]")).toBeNull();
     expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(1);
   });
 
   it("sends the enable command from the switch and shows the host's answer", async () => {
-    setWebLocaleForTest("en");
-    let resolveToggle: (value: RoutinesMutationResult<RoutineEntry>) => void = () => {};
-    const store = fakeStore(
-      () => Promise.resolve({ ok: true, routines: [routine("r1")] }),
-      () => new Promise((resolve) => { resolveToggle = resolve; }),
-    );
-    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
-    await flush();
+    const toggle = Promise.withResolvers<RoutinesMutationResult<RoutineEntry>>();
+    const store = fakeStore(singleRoutine(), () => toggle.promise);
+    const { host } = await show(store);
     const sw = switches(host)[0];
     act(() => sw?.click());
     expect(store.setRoutineEnabled).toHaveBeenCalledWith("r1", false);
     expect(sw?.disabled).toBe(true);
     expect(sw?.getAttribute("aria-busy")).toBe("true");
     await act(async () => {
-      resolveToggle({ ok: true, routine: routine("r1", { enabled: false }) });
+      toggle.resolve({ ok: true, routine: routine("r1", { enabled: false }) });
       await Promise.resolve();
     });
     expect(switches(host)[0]?.getAttribute("aria-checked")).toBe("false");
@@ -184,13 +194,8 @@ describe("BotOverviewRoutines", () => {
   });
 
   it("keeps the old state and says why when the host refuses the toggle", async () => {
-    setWebLocaleForTest("en");
-    const store = fakeStore(
-      () => Promise.resolve({ ok: true, routines: [routine("r1")] }),
-      () => Promise.resolve({ ok: false, message: "scheduler busy" }),
-    );
-    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
-    await flush();
+    const store = fakeStore(singleRoutine(), async () => ({ ok: false, message: "scheduler busy" }));
+    const { host } = await show(store);
     act(() => switches(host)[0]?.click());
     await flush();
     expect(switches(host)[0]?.getAttribute("aria-checked")).toBe("true");
@@ -198,9 +203,8 @@ describe("BotOverviewRoutines", () => {
   });
 
   it("shows a skeleton while loading, never the empty state", () => {
-    setWebLocaleForTest("en");
     const store = fakeStore(() => new Promise(() => {}));
-    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
+    const { host } = render(store);
     const loading = host.querySelector('[data-routines-loading][role="status"]');
     expect(loading?.getAttribute("aria-label")).toBe("Loading routines");
     expect(loading?.getAttribute("aria-busy")).toBe("true");
@@ -208,11 +212,8 @@ describe("BotOverviewRoutines", () => {
   });
 
   it("renders one New routine link and no section when there are no routines", async () => {
-    setWebLocaleForTest("en");
     const onOpenRoutines = vi.fn();
-    const store = fakeStore(() => Promise.resolve({ ok: true, routines: [] }));
-    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines });
-    await flush();
+    const { host } = await show(fakeStore(async () => ({ ok: true, routines: [] })), { onOpenRoutines });
     expect(host.querySelector("h3, .bh-group-card")).toBeNull();
     expect(host.querySelectorAll("button")).toHaveLength(1);
     const create = host.querySelector<HTMLButtonElement>("button[data-routines-new]");
@@ -224,14 +225,9 @@ describe("BotOverviewRoutines", () => {
   });
 
   it("shows an alert with Retry on a load error, and Retry loads again", async () => {
-    setWebLocaleForTest("en");
-    let calls = 0;
-    const store = fakeStore(() => {
-      calls += 1;
-      return calls === 1 ? Promise.resolve({ ok: false, kind: "error", message: "boom" }) : Promise.resolve({ ok: true, routines: [routine("r1")] });
-    });
-    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
-    await flush();
+    const store = fakeStore(singleRoutine());
+    store.listRoutines.mockResolvedValueOnce({ ok: false, kind: "error", message: "boom" });
+    const { host } = await show(store);
     const alert = host.querySelector('[data-routines-error][role="alert"]');
     expect(alert?.textContent).toContain("Couldn't load routines.");
     expect(host.querySelector("[data-routines-empty]")).toBeNull();
@@ -243,9 +239,8 @@ describe("BotOverviewRoutines", () => {
   });
 
   it("says the host is out of reach when offline without asking it, and keeps saved rows read-only after a drop", async () => {
-    setWebLocaleForTest("en");
-    const store = fakeStore(() => Promise.resolve({ ok: true, routines: [routine("r1")] }));
-    const offline = render({ store, botThreadId: BOT, connection: "offline", now: NOW, onOpenRoutines: vi.fn() });
+    const store = fakeStore(singleRoutine());
+    const offline = render(store, { connection: "offline" });
     expect(store.listRoutines).not.toHaveBeenCalled();
     expect(offline.host.querySelector('[data-routines-offline][role="status"]')?.textContent).toBe(
       "Can't reach your host. Routines show here when it reconnects.",
@@ -253,32 +248,25 @@ describe("BotOverviewRoutines", () => {
     cleanup?.();
     cleanup = null;
 
-    const live = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
-    await flush();
-    live.rerender({ store, botThreadId: BOT, connection: "offline", now: NOW, onOpenRoutines: vi.fn() });
+    const live = await show(store);
+    live.rerender({ connection: "offline" });
     expect(live.host.querySelector('[data-routines-offline][role="status"]')?.textContent).toBe("Offline · showing saved routines");
     expect(live.host.querySelectorAll("[data-routine-row]")).toHaveLength(1);
     expect(switches(live.host)[0]?.disabled).toBe(true);
-    live.rerender({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
+    live.rerender();
     await flush();
     expect(store.listRoutines).toHaveBeenCalledTimes(2);
     expect(switches(live.host)[0]?.disabled).toBe(false);
   });
 
   it("says in one line, without a section, when the host does not support routines", async () => {
-    setWebLocaleForTest("en");
-    const store = fakeStore(() => Promise.resolve({ ok: false, kind: "unavailable" }));
-    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
-    await flush();
+    const { host } = await show(fakeStore(async () => ({ ok: false, kind: "unavailable" })));
     expect(host.querySelector('[data-routines-unavailable][role="status"]')?.textContent).toBe("This host doesn't support routines.");
     expect(host.querySelector("[data-routines-empty], h3, button")).toBeNull();
   });
 
   it("spins a running routine's glyph only while it is visible", async () => {
-    setWebLocaleForTest("en");
-    const store = fakeStore(() => Promise.resolve({ ok: true, routines: [routine("r1", { lastRunStatus: "running" })] }));
-    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
-    await flush();
+    const { host } = await show(fakeStore(singleRoutine({ lastRunStatus: "running" })));
     const glyph = host.querySelector<HTMLElement>('[data-routine-row="r1"] [data-routine-glyph="running"]');
     expect(glyph?.classList.contains("goat2-visible-animate-spin")).toBe(true);
     expect(glyph?.style.getPropertyValue("--visible-animation-state")).toBe("paused");
@@ -286,39 +274,39 @@ describe("BotOverviewRoutines", () => {
   });
 
   it("localizes in Korean", async () => {
-    setWebLocaleForTest("ko");
-    const store = fakeStore(() => Promise.resolve({ ok: true, routines: [routine("r1", { enabled: false })] }));
-    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
-    await flush();
+    const { host } = await show(fakeStore(singleRoutine({ enabled: false })), { locale: "ko" });
     expect(host.querySelector('[data-routine-row="r1"] [data-routine-status]')?.textContent).toContain("일시정지");
     expect(switches(host)[0]?.getAttribute("aria-label")).toBe("Routine r1 예약 실행");
   });
 });
 
 describe("BotOverviewRoutines across stores and over time", () => {
-  it("drops another store's rows, switches and late answers when the store changes", async () => {
-    setWebLocaleForTest("en");
-    let resolveOld: (value: RoutinesMutationResult<RoutineEntry>) => void = () => {};
-    const oldStore = fakeStore(
-      () => Promise.resolve({ ok: true, routines: [routine("r1", { title: "Old host routine" })] }),
-      () => new Promise((resolve) => { resolveOld = resolve; }),
-    );
-    let resolveNewList: (value: RoutinesListResult) => void = () => {};
-    const newStore = fakeStore(() => new Promise((resolve) => { resolveNewList = resolve; }));
-    const { host, rerender } = render({ store: oldStore, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
+  async function advanceRefresh() {
+    await act(async () => {
+      vi.advanceTimersByTime(BOT_ROUTINES_REFRESH_MS);
+      await Promise.resolve();
+    });
     await flush();
+  }
+
+  it("drops another store's rows, switches and late answers when the store changes", async () => {
+    const oldToggle = Promise.withResolvers<RoutinesMutationResult<RoutineEntry>>();
+    const oldStore = fakeStore(singleRoutine({ title: "Old host routine" }), () => oldToggle.promise);
+    const newList = Promise.withResolvers<RoutinesListResult>();
+    const newStore = fakeStore(() => newList.promise);
+    const { host, rerender } = await show(oldStore);
     act(() => switches(host)[0]?.click());
     expect(oldStore.setRoutineEnabled).toHaveBeenCalledWith("r1", false);
 
-    rerender({ store: newStore, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
+    rerender({ store: newStore });
     // Nothing of the old host is left to click while the new one loads.
     expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(0);
     expect(switches(host)).toHaveLength(0);
     expect(host.querySelector("[data-routines-loading]")).not.toBeNull();
 
     await act(async () => {
-      resolveOld({ ok: true, routine: routine("r1", { title: "Old host routine", enabled: false }) });
-      resolveNewList({ ok: true, routines: [routine("r1", { title: "New host routine" })] });
+      oldToggle.resolve({ ok: true, routine: routine("r1", { title: "Old host routine", enabled: false }) });
+      newList.resolve({ ok: true, routines: [routine("r1", { title: "New host routine" })] });
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -334,22 +322,13 @@ describe("BotOverviewRoutines across stores and over time", () => {
     let visibility: DocumentVisibilityState = "visible";
     const visibilitySpy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
     try {
-      setWebLocaleForTest("en");
-      let calls = 0;
-      const store = fakeStore(() => {
-        calls += 1;
-        return Promise.resolve({ ok: true, routines: [routine("r1", { lastRunStatus: calls === 1 ? "running" : "succeeded" })] });
-      });
-      const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
-      await flush();
+      const store = fakeStore(singleRoutine({ lastRunStatus: "succeeded" }));
+      store.listRoutines.mockResolvedValueOnce({ ok: true, routines: [routine("r1", { lastRunStatus: "running" })] });
+      const { host } = await show(store);
       expect(store.listRoutines).toHaveBeenCalledTimes(1);
       expect(host.querySelector('[data-routine-row="r1"] [data-routine-status]')?.textContent).toContain("Running now");
 
-      await act(async () => {
-        vi.advanceTimersByTime(BOT_ROUTINES_REFRESH_MS);
-        await Promise.resolve();
-      });
-      await flush();
+      await advanceRefresh();
       expect(store.listRoutines).toHaveBeenCalledTimes(2);
       expect(host.querySelector('[data-routine-row="r1"] [data-routine-status]')?.textContent).toContain("Last run succeeded");
 
@@ -377,19 +356,10 @@ describe("BotOverviewRoutines across stores and over time", () => {
   it("keeps the shown rows when a background refresh fails", async () => {
     vi.useFakeTimers();
     try {
-      setWebLocaleForTest("en");
-      let calls = 0;
-      const store = fakeStore(() => {
-        calls += 1;
-        return calls === 1 ? Promise.resolve({ ok: true, routines: [routine("r1")] }) : Promise.resolve({ ok: false, kind: "error", message: "blip" });
-      });
-      const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
-      await flush();
-      await act(async () => {
-        vi.advanceTimersByTime(BOT_ROUTINES_REFRESH_MS);
-        await Promise.resolve();
-      });
-      await flush();
+      const store = fakeStore(async () => ({ ok: false, kind: "error", message: "blip" }));
+      store.listRoutines.mockResolvedValueOnce({ ok: true, routines: [routine("r1")] });
+      const { host } = await show(store);
+      await advanceRefresh();
       expect(store.listRoutines).toHaveBeenCalledTimes(2);
       expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(1);
       expect(host.querySelector("[data-routines-error]")).toBeNull();
@@ -409,12 +379,11 @@ describe("BotOverviewRoutines belongs to one bot", () => {
     routine("theirs", { title: "Other bot digest", boundThreadId: "t-other-bot" }),
   ];
 
+  const hostStore = () => fakeStore(async () => ({ ok: true, routines: hostRoutines() }));
+
   it("shows only routines bound to this bot's chat and reports only their count", async () => {
-    setWebLocaleForTest("en");
     const onRoutineCount = vi.fn();
-    const store = fakeStore(() => Promise.resolve({ ok: true, routines: hostRoutines() }));
-    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(), onRoutineCount });
-    await flush();
+    const { host } = await show(hostStore(), { onRoutineCount });
     expect([...host.querySelectorAll("[data-routine-row]")].map((row) => row.getAttribute("data-routine-row"))).toEqual(["mine"]);
     expect(host.querySelector("[data-routines-count]")?.textContent).toBe("1");
     expect(host.textContent).not.toContain("Nightly update");
@@ -423,38 +392,32 @@ describe("BotOverviewRoutines belongs to one bot", () => {
   });
 
   it("reports zero and offers a new routine when only other threads have routines", async () => {
-    setWebLocaleForTest("en");
     const onRoutineCount = vi.fn();
     const others = hostRoutines().filter((r) => r.boundThreadId !== BOT);
-    const store = fakeStore(() => Promise.resolve({ ok: true, routines: others }));
-    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(), onRoutineCount });
-    await flush();
+    const { host } = await show(fakeStore(async () => ({ ok: true, routines: others })), { onRoutineCount });
     expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(0);
     expect(host.querySelector("[data-routines-empty]")?.textContent).toBe("New routine");
     expect(onRoutineCount).toHaveBeenLastCalledWith(0);
   });
 
   it("shows none for a bot that has no chat yet", async () => {
-    setWebLocaleForTest("en");
     const onRoutineCount = vi.fn();
-    const store = fakeStore(() => Promise.resolve({ ok: true, routines: hostRoutines() }));
-    const { host } = render({ store, botThreadId: null, connection: "open", now: NOW, onOpenRoutines: vi.fn(), onRoutineCount });
-    await flush();
+    const { host } = await show(hostStore(), { botThreadId: null, onRoutineCount });
     expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(0);
     expect(onRoutineCount).toHaveBeenLastCalledWith(0);
   });
 
   it("follows a bot switch: its rows, its count, and Show more starts collapsed again", async () => {
-    setWebLocaleForTest("en");
     const onRoutineCount = vi.fn();
     const many = Array.from({ length: 7 }, (_, i) => routine(`a${i}`, { boundThreadId: BOT }));
-    const store = fakeStore(() => Promise.resolve({ ok: true, routines: [...many, routine("b1", { title: "Other bot digest", boundThreadId: "t-other-bot" })] }));
-    const { host, rerender } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(), onRoutineCount });
-    await flush();
+    const store = fakeStore(async () => ({
+      ok: true, routines: [...many, routine("b1", { title: "Other bot digest", boundThreadId: "t-other-bot" })],
+    }));
+    const { host, rerender } = await show(store, { onRoutineCount });
     act(() => host.querySelector<HTMLButtonElement>("button[data-routines-more]")?.click());
     expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(7);
 
-    rerender({ store, botThreadId: "t-other-bot", connection: "open", now: NOW, onOpenRoutines: vi.fn(), onRoutineCount });
+    rerender({ botThreadId: "t-other-bot" });
     // The other bot's rows show at once, never this bot's.
     expect([...host.querySelectorAll("[data-routine-row]")].map((row) => row.getAttribute("data-routine-row"))).toEqual(["b1"]);
     await flush();
@@ -462,7 +425,7 @@ describe("BotOverviewRoutines belongs to one bot", () => {
     expect(onRoutineCount).toHaveBeenLastCalledWith(1);
     expect(host.querySelector("button[data-routines-more]")).toBeNull();
 
-    rerender({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(), onRoutineCount });
+    rerender();
     await flush();
     expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(BOT_ROUTINES_ROW_LIMIT);
     expect(host.querySelector("button[data-routines-more]")?.getAttribute("aria-expanded")).toBe("false");

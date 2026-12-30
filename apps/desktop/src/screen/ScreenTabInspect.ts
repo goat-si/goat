@@ -1,6 +1,3 @@
-// tab.network, tab.wsFrames and tab.analyze (2026-12-09): request checks, serving through the automation port, and the
-// one-call site analysis built from the port's redacted snapshot. The record itself and every debugger call live in
-// ../preview/automation (AutomationNetworkRecorder.ts, AutomationInspectActions.ts).
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import type { HttpEntry, NetworkQuery, WsEntry, WsQuery } from "../preview/automation/AutomationNetworkRecorder.ts";
 import type { SiteSnapshot } from "../preview/automation/AutomationInspectActions.ts";
@@ -21,7 +18,6 @@ const filterText = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= MAX_FILTER_CHARS && !/[\u0000-\u001f\u007f]/.test(value);
 const limitOk = (value: unknown) => value === undefined || (Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= INSPECT_LIMIT_MAX);
 
-/** The checked network filters (the contract's bounds again), or null. */
 export function parseNetworkQuery(raw: unknown): NetworkQuery | null {
   if (!isPlainObject(raw) || Object.keys(raw).some((key) => !NETWORK_KEYS.has(key))) return null;
   const { url, method, status, resourceType, failedOnly, limit } = raw;
@@ -56,7 +52,6 @@ export function parseWsQuery(raw: unknown): WsQuery | null {
 
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
 
-/** Entries cut from the oldest until the reply fits; truncated says so. */
 function fitEntries<T>(entries: ReadonlyArray<T>, extra: Record<string, unknown>, maxBytes: number): Record<string, unknown> {
   let kept = [...entries];
   let value: Record<string, unknown> = { entries: kept, ...extra, truncated: false };
@@ -166,7 +161,6 @@ function webSockets(frames: ReadonlyArray<WsEntry>): Array<Record<string, unknow
   return [...sockets.entries()].slice(0, MAX_HOSTS).map(([url, info]) => ({ url, ...info }));
 }
 
-/** The one-call site analysis: page, timing, endpoints, failures, resource totals, DOM, storage key names, emulation. */
 export function buildSiteAnalysis(snapshot: SiteSnapshot): Record<string, unknown> {
   const failures = snapshot.http.filter((entry) => entry.failed !== undefined || (entry.status ?? 0) >= 400);
   const byType: Record<string, number> = {};

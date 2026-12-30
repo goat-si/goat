@@ -148,4 +148,77 @@ public enum RemoteBrowserL10n {
             locale: locale
         )
     }
+
+    public static func collapseViewLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Hide view", ko: "접기", locale: locale)
+    }
+
+    public static func personalPcTabExplainer(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("PC browser tab — close on computer", ko: "내 컴퓨터 탭은 PC에서 닫기", locale: locale)
+    }
+
+    public static func agentTabBadge(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Agent tab", ko: "에이전트 탭", locale: locale)
+    }
+
+    public static func unknownTabBadge(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Browser tab", ko: "브라우저 탭", locale: locale)
+    }
+
+    public static func closeNamedTabLabel(_ title: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Close \(title)", ko: "\(title) 닫기", locale: locale)
+    }
+
+    public static func closeAllAgentTabsLabel(_ count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Close all agent tabs (\(count))", ko: "에이전트 탭 모두 닫기 (\(count))", locale: locale)
+    }
+
+    public static func closeAllAgentTabsConfirmTitle(_ count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Close \(count) agent tabs on the computer?", ko: "컴퓨터에서 에이전트 탭 \(count)개를 모두 닫을까요?", locale: locale)
+    }
+
+    public static func closeAllAgentTabsConfirmMessage(
+        machineName: String?,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
+        let trimmed = machineName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let machine = (trimmed?.isEmpty == false) ? trimmed! : defaultMachineLabel(locale: locale)
+        return pick(
+            "All agent browser tabs on \(machine) will close. Personal computer tabs stay open.",
+            ko: "\(machine)의 에이전트 브라우저 탭이 모두 닫혀요. 내 컴퓨터 탭은 그대로 유지돼요.",
+            locale: locale
+        )
+    }
+
+    public static func copiedURLNotice(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Copied URL", ko: "주소를 복사했어요", locale: locale)
+    }
+
+    public static func copyPageURLAccessibility(host: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Copy page address \(host)", ko: "\(host) 주소 복사", locale: locale)
+    }
+
+    public static func openInBrowserLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Open in browser", ko: "브라우저에서 열기", locale: locale)
+    }
+
+    public static func resetZoomLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Reset zoom to 100%", ko: "확대 100%로 되돌리기", locale: locale)
+    }
+
+    public static func controllingActivePill(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Controlling", ko: "제어 중", locale: locale)
+    }
+
+    public static func releaseShortLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Release", ko: "놓기", locale: locale)
+    }
+
+    public static func showPreviewLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Show preview", ko: "미리보기 다시 보기", locale: locale)
+    }
+
+    public static func browserOpenStatus(_ count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Browser open (\(count))", ko: "브라우저 열림 (\(count))", locale: locale)
+    }
 }

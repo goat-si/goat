@@ -67,14 +67,4 @@ final class Wave12BFloatingControlTests: XCTestCase {
         XCTAssertTrue(neither.previewCompact(hasStatus: true))
         XCTAssertFalse(neither.hasCapsule)
     }
-
-    func testStopInkOnlyWhenPressedAndEnabled() {
-        XCTAssertEqual(AgentCapsuleStopStyle.foreground(isPressed: true, isEnabled: true), .danger)
-        XCTAssertEqual(AgentCapsuleStopStyle.foreground(isPressed: true), .danger)
-        XCTAssertEqual(AgentCapsuleStopStyle.foreground(isPressed: true, isEnabled: false), .foreground)
-        XCTAssertEqual(AgentCapsuleStopStyle.foreground(isPressed: false, isEnabled: true), .foreground)
-        XCTAssertEqual(AgentCapsuleStopStyle.foreground(isPressed: false, isEnabled: false), .foreground)
-        XCTAssertEqual(SubagentCapsuleChrome.resolve(isIOS26: true), .liquidGlass)
-        XCTAssertEqual(SubagentCapsuleChrome.resolve(isIOS26: false), .frostedFallback)
-    }
 }

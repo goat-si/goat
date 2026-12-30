@@ -1,7 +1,4 @@
-// The scale of a tab's newest screenshot: how its pixels map to the page the next input goes to.
-//
-// The host converts a pixel of whatever picture the agent looked at into pixels of the newest capture. A capture belongs
-// to one document: after a navigation its pixels name nothing, so they are refused and never taken for page points.
+// Screenshot pixels belong to one document. Reject them after navigation.
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import { zoomedViewport, type CaptureViewport } from "../preview/screencastCrop.ts";
 
@@ -65,10 +62,7 @@ function mapScreenshotPoint(port: AutomationPort, tabRef: AgentTabRef, point: Po
   };
 }
 
-/**
- * Visual-viewport CSS coordinates for Input.dispatchMouseEvent (Chromium adds the visualViewport offset internally), or
- * null for a screenshot pixel of an earlier page.
- */
+// Chromium adds the visual viewport offset itself for Input.dispatchMouseEvent.
 export function toCssPoint(port: AutomationPort, tabRef: AgentTabRef, point: PointWithSpace): Point | null {
   return mapScreenshotPoint(port, tabRef, point, false);
 }

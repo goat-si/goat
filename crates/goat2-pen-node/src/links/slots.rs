@@ -764,6 +764,12 @@ impl Links {
     pub fn redial_uplinks(&self, core: &Core) {
         self.redial(core, |_| true);
     }
+
+    /// Wakes disconnected/backed-off uplinks (e.g. relays in long 404/410 backoff) without
+    /// disturbing healthy connected uplinks.
+    pub fn redial_disconnected(&self, core: &Core) {
+        self.redial(core, |s| !s.connected.load(Ordering::SeqCst));
+    }
 }
 
 /// Wraps a callback so it holds neither the links nor the slot alive (the slot owns the uplink that owns it).

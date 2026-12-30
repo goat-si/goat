@@ -22,6 +22,7 @@ import type {
   MediaSaveOutputResult,
   MediaVideoKeyframe,
 } from "@goat2/contracts-rs";
+import { recordOrUndefined as asRecord } from "./shared/records.ts";
 
 export type {
   CompactMediaGenRef,
@@ -166,12 +167,6 @@ export function isMediaGenToolName(name: string | null | undefined): boolean {
     return true;
   }
   return normalized.endsWith(".generate_image") || normalized.endsWith(".edit_image") || normalized.endsWith(".generate_video");
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 function strField(obj: Record<string, unknown> | undefined, keys: readonly string[]): string | undefined {

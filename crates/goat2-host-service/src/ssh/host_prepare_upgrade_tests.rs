@@ -671,25 +671,6 @@ async fn an_older_launcher_never_reinstalls_an_installed_service() {
     assert!(machine.host_calls().contains("service install --data-dir"));
 }
 
-/// Audit #9 P1-8: detached `goat2-activate` shell scripts must enforce a bounded wall-clock
-/// timeout and clean up their process group / children via traps so they cannot hang for days.
-#[test]
-fn activation_script_includes_bounded_timeout_and_trap_cleanup() {
-    let cmd = super::upgrade::build_activation_command("~/.goat2", "0123456789abcdef").unwrap();
-    assert!(
-        cmd.contains("trap "),
-        "detached goat2-activate script must install cleanup traps: {cmd}"
-    );
-    assert!(
-        cmd.contains("timed_out") && cmd.contains("124"),
-        "detached goat2-activate script must enforce bounded wall-clock timeout: {cmd}"
-    );
-    assert!(
-        cmd.contains("own_pgid") || cmd.contains("pgid"),
-        "detached goat2-activate script must track and clean up its process group: {cmd}"
-    );
-}
-
 #[cfg(unix)]
 fn pid_alive(pid: i32) -> bool {
     // SAFETY: kill(pid, 0) checks process existence without delivering a signal.

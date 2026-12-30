@@ -45,6 +45,7 @@ mod lifecycle;
 mod link_health;
 mod manager;
 mod progress;
+mod session_work;
 mod terminal_binary;
 #[cfg(test)]
 mod tests;

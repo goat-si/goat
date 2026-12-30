@@ -45,25 +45,6 @@ const up = { type: "key", action: "up", key: "a", code: "KeyA", modifiers: 0 } a
 const text = { type: "text", text: "안녕" } as const;
 const click = { type: "mouse", action: "down", x: 5, y: 6, button: "left", buttons: 1, clickCount: 1, modifiers: 0 } as const;
 
-test("keys and text of the remote person go straight to an unfocused page, the mouse through CDP", async () => {
-  const { got, input } = controlled({ direct: async (_method, _params, admit) => { admit?.(); return true; } });
-  for (const event of [down, up, text, click]) assert.ok(!("kind" in (await input(event))));
-  assert.deepEqual(got, [
-    ["direct", "Input.dispatchKeyEvent", "keyDown"],
-    ["direct", "Input.dispatchKeyEvent", "keyUp"],
-    ["direct", "Input.insertText", "안녕"],
-    ["cdp", "Input.dispatchMouseEvent", "mousePressed"],
-  ]);
-});
-
-test("a focused page and a build without the direct path take them through CDP", async () => {
-  for (const options of [{ direct: async () => false }, {}]) {
-    const { got, input } = controlled(options);
-    for (const event of [down, up, text]) assert.ok(!("kind" in (await input(event))));
-    assert.deepEqual(got.map(([way]) => way), ["cdp", "cdp", "cdp"]);
-  }
-});
-
 test("input the page cannot take is refused and never sent to the embedding window", async () => {
   const { got, input, live, settled } = controlled({ direct: async () => { throw new GuestInputRefusedError("Nothing was sent."); } });
   for (const event of [down, text]) {

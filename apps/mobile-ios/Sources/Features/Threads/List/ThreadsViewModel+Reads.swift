@@ -42,8 +42,39 @@ extension ThreadsViewModel {
         let currentLayout = layout(threads: threads, selectedThreadID: nil)
         let threadsByID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var plan = PriorityReadPlanBuilder(layout: currentLayout, lifecycle: lifecycle, threadsByID: threadsByID)
-        for thread in currentLayout.priorityThreadIDs.compactMap({ threadsByID[$0] }) { plan.add(thread) }
-        return plan.plan
+        for thread in currentLayout.everyPriorityThreadID.compactMap({ threadsByID[$0] }) { plan.add(thread) }
+        return addingUnloadedProjects(to: plan.plan, threads: threads)
+    }
+
+    /// Adds the projects whose unread threads the phone does not all hold. The host reads every unread thread of such a project,
+    /// so one with a loaded unread thread that stays unread, as a pinned one does, is left out.
+    private func addingUnloadedProjects(to plan: ThreadsPriorityClearPlan, threads: [ThreadSummary]) -> ThreadsPriorityClearPlan {
+        let counted = lifecycle.unreadProjects.filter { selectedMachineID == nil || $0.machineID == selectedMachineID }
+        guard !plan.isEmpty, !counted.isEmpty else { return plan }
+        struct Place: Hashable { let machineID, key: String }
+        let covered = Set(plan.markReadIDs), project = selectedProjectName
+        var held: [Place: (example: ThreadSummary, unread: Int, isWhole: Bool)] = [:]
+        for thread in threads where thread.isTopLevelRoot && !thread.isArchived {
+            let place = Place(machineID: thread.machineID, key: LiveGoatCoreClientFrames.topLevelGroupKey(thread))
+            var entry = held[place] ?? (thread, 0, true)
+            if thread.unreadCount > 0 {
+                entry.unread += 1
+                if !covered.contains(thread.id) { entry.isWhole = false }
+            }
+            held[place] = entry
+        }
+        var plan = plan
+        for group in counted {
+            let entry = held[Place(machineID: group.machineID, key: group.group.groupKey)]
+            guard entry?.isWhole ?? true, group.group.counts.unread > UInt64(entry?.unread ?? 0) else { continue }
+            if let project {
+                guard let example = entry?.example, projectRepositoryCatalog.matches(thread: example, selectedProjectKey: project) else { continue }
+            }
+            plan.groups.append(ThreadGroupReadPlan(
+                threadID: group.group.groupKey, machineID: group.machineID, children: [], groups: [group], isCountedByHost: true
+            ))
+        }
+        return plan
     }
 
     public func canMarkAllRead(threads: [ThreadSummary]) -> Bool {
@@ -65,7 +96,7 @@ extension ThreadsViewModel {
     /// now among every row the header shows (else now), and a row whose visit fails comes back.
     private func runPriorityRead(_ plan: ThreadsPriorityClearPlan, threads: [ThreadSummary], client: any GoatCoreClientProtocol,
                                  refresh: @escaping @MainActor () async -> Void) async {
-        let shown = layout(threads: threads, selectedThreadID: nil).priorityThreadIDs
+        let shown = layout(threads: threads, selectedThreadID: nil).everyPriorityThreadID
         let released = Dictionary(plan.releaseIDs.compactMap { id in priorityHolds[id].map { (id, $0) } }, uniquingKeysWith: { _, latest in latest })
         let sequences = Dictionary(threads.map { ($0.id, $0.cardSequence) }, uniquingKeysWith: { first, _ in first })
         let reads = noteReads(of: plan.markReadIDs, sequences: sequences, client: client) + plan.groups.flatMap { noteReads(of: $0, client: client) }
@@ -129,7 +160,7 @@ extension ThreadsViewModel {
         var failed: Set<String> = []
         var isAnyRead = false, isHalted = false
         for read in reads {
-            if isHalted {
+            if isHalted, !read.request.isWaiting {
                 failed.formUnion(read.rows(failing: nil))
                 continue
             }
@@ -142,7 +173,7 @@ extension ThreadsViewModel {
                 if let partial, partial.threadIDs.count < read.request.threadIDs.count { isAnyRead = true }
                 let message = GoatCoreError.userFacingMessage(for: cause, fallback: ThreadOrganizeCopy.tryAgain)
                 alert = ThreadsAlert(title: GoatL10n.sourceText("Mark thread as read"), message: message)
-                isHalted = GoatCoreError.isTransportBackpressure(cause)
+                isHalted = isHalted || GoatCoreError.isTransportBackpressure(cause)
             }
         }
         if isAnyRead {

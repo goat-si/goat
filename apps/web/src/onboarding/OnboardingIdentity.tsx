@@ -1,8 +1,5 @@
-// Part 10 first run J0 (PRD part10 identity.md "첫 실행", "세 가지 이름"): the owner's name (Pen's signed owner record,
-// shared by every machine) and this machine's name (its Pen name, the SSH alias pen-<name>). Sign-in needs the GOAT
-// cloud service, which does not run yet, so the screen says what is true today: no account, Tailscale only. A machine
-// name many machines share (an image hostname like Cursor Cloud's "cursor", or another tailnet device's name) is
-// never kept by a plain Continue: the person changes it or keeps it on purpose.
+// Pen shares the signed owner name across machines. The machine name forms its pen-<name> SSH alias,
+// so keeping a generic or duplicate name requires explicit confirmation.
 import { useId, useState, type FormEvent } from "react";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";

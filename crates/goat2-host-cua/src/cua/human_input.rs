@@ -1,25 +1,15 @@
-//! A person's own keyboard and pointer use while computer use runs. The monitor exists only while
-//! the engine holds it (`ensure_input_monitor_locked`, dropped on stop), so nothing polls while
-//! computer use is idle, and nothing listens after the monitor is dropped.
+//! Monitor keyboard and pointer activity only while the engine holds the monitor. Stop drops it.
+//! `ScreenPause` distinguishes agent input using call spans (v1 agentInputLog.ts).
 //!
-//! - macOS: port of the polling path of v1
-//!   apps/desktop/native/computer-use-helper/HumanInput.swift @ 916b5ccc1b2 (InputActivity,
-//!   PolledKind). Each kind's newest event is read every [POLL] from the window server
-//!   (CGEventSourceSecondsSinceLastEventType, HID system state), which needs no grant.
-//! - Linux (X11): the MIT-SCREEN-SAVER extension's time since the last user input
-//!   (XScreenSaverQueryInfo, libXss) plus XQueryPointer for the kind, both loaded at run time so
-//!   a host without X still starts. Xlib would exit the process when the X server goes away; the
-//!   monitor needs libX11 1.7's XSetIOErrorExitHandler to stop on its own instead, and refuses to
-//!   start without it. No X display, a Wayland session (XWayland only sees X clients' input) or a
-//!   missing library start nothing: `None`, reported by the caller.
-//! - Windows: GetLastInputInfo (the session's last keyboard or pointer input) plus GetCursorPos
-//!   and the mouse buttons' state for the kind.
-//!
-//! Linux and Windows report one "any input" time, so each new event's kind comes from the pointer:
-//! moved or a button held is pointer, else keyboard ([AnyInputPoll]). Input the driver posts
-//! itself is told apart by the screen pause from the agents' call spans (cua::leases::ScreenPause,
-//! v1 agentInputLog.ts), as on macOS.
+//! macOS polls each HID event kind every [POLL] via `CGEventSourceSecondsSinceLastEventType`
+//! without grants (v1 apps/desktop/native/computer-use-helper/HumanInput.swift @ 916b5ccc1b2).
+//! Linux dynamically loads X11 and libXss for `XScreenSaverQueryInfo`. Require libX11 1.7's
+//! `XSetIOErrorExitHandler` to survive display loss. Missing libraries, no display and Wayland
+//! disable monitoring because XWayland sees only X clients. Windows uses `GetLastInputInfo`. Both
+//! single-clock sources report [EITHER].
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -38,15 +28,10 @@ pub const POLL: Duration = Duration::from_millis(25);
 /// never re-reports the same pre-existing event while genuine new events fire on the next tick.
 const POLL_SLACK_SECS: f64 = 0.005;
 
-/// One kind's monotonic bracketed poll of its newest event (v1 PolledKind), kept free of the
-/// system so it can be tested: the system keeps only each kind's newest event, so a poll reports
-/// at most one.
-///
-/// Interval bracketing proof: sampling monotonic `before` and `after` around `seconds_since(s)`
-/// bounds the true event time `E` to `[before - s, after - s]`. Keeping `latest_upper` at least
-/// `start_mono` and at least `after_prev - s_prev` guarantees that an unchanged event (or any
-/// event before monitor start) always satisfies `before - s <= E <= latest_upper`, regardless of
-/// CoreGraphics IPC latency jitter, thread preemption, or wall-clock NTP adjustments.
+/// Each poll sees at most the latest event per kind. Bracket the age query `s` with monotonic
+/// timestamps so `before - s <= E <= after - s`. Keeping `latest_upper` at least the monitor start
+/// and previous upper bound excludes unchanged and pre-start events despite IPC jitter, preemption
+/// or wall-clock changes.
 #[derive(Debug, Clone, Copy)]
 pub struct PolledKind {
     latest_upper: f64,
@@ -150,10 +135,12 @@ fn wall_millis() -> i64 {
 pub struct InputMonitor {
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     _stop: PollStop,
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    alive: Arc<AtomicBool>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
-struct PollStop(Arc<(Mutex<bool>, Condvar)>);
+pub(super) struct PollStop(pub(super) Arc<(Mutex<bool>, Condvar)>);
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 impl Drop for PollStop {
@@ -165,11 +152,21 @@ impl Drop for PollStop {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
+pub(super) struct AliveGuard(pub(super) Arc<AtomicBool>);
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 fn polling_loop(
     stop: Arc<(Mutex<bool>, Condvar)>,
     interval: Duration,
     mut waiting: impl FnMut(),
-    mut poll: impl FnMut(),
+    mut poll: impl FnMut() -> bool,
 ) {
     let (lock, wake) = &*stop;
     let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -184,13 +181,27 @@ fn polling_loop(
         }
         if result.timed_out() {
             drop(stopped);
-            poll();
+            if !poll() {
+                break;
+            }
             stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
         }
     }
 }
 
 impl InputMonitor {
+    /// True while the background polling thread is still running.
+    pub fn is_alive(&self) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+        {
+            self.alive.load(Ordering::Acquire)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        {
+            false
+        }
+    }
+
     /// True when OS-level host human-input polling is implemented on this platform (it can still
     /// not start: a headless or Wayland Linux session, a missing X library).
     pub const fn is_supported() -> bool {
@@ -210,20 +221,30 @@ impl InputMonitor {
     /// Starts polling; returns `None` when OS-level human-input monitoring is unavailable on this
     /// platform or the polling thread cannot start (then nothing pauses on a person's input, which
     /// the caller reports honestly).
+    #[allow(dead_code)]
     pub fn start(report: impl Fn(i64, &'static [InputKind]) + Send + 'static) -> Option<Self> {
+        Self::start_while(|| true, report)
+    }
+
+    /// Starts polling and automatically exits the polling thread once `keep_running` returns
+    /// `false` so idle hosts never keep a 40 Hz polling thread alive after live-control ends.
+    pub fn start_while(
+        keep_running: impl Fn() -> bool + Send + 'static,
+        report: impl Fn(i64, &'static [InputKind]) + Send + 'static,
+    ) -> Option<Self> {
         #[cfg(target_os = "linux")]
         {
-            any_input::start_any_input(any_input::x11::X11Source::open, report)
-                .map(|stop| Self { _stop: stop })
+            any_input::start_any_input(any_input::x11::X11Source::open, keep_running, report)
+                .map(|(stop, alive)| Self { _stop: stop, alive })
         }
         #[cfg(target_os = "windows")]
         {
-            any_input::start_any_input(any_input::win32::Win32Source::open, report)
-                .map(|stop| Self { _stop: stop })
+            any_input::start_any_input(any_input::win32::Win32Source::open, keep_running, report)
+                .map(|(stop, alive)| Self { _stop: stop, alive })
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
-            let _ = report;
+            let _ = (keep_running, report);
             tracing::debug!(
                 target: "goat2_host::cua::human_input",
                 os = std::env::consts::OS,
@@ -234,12 +255,15 @@ impl InputMonitor {
         #[cfg(target_os = "macos")]
         {
             let stop = PollStop(Arc::new((Mutex::new(false), Condvar::new())));
+            let alive = Arc::new(AtomicBool::new(true));
             let thread_stop = stop.0.clone();
+            let thread_alive = alive.clone();
             static KINDS: [InputKind; 2] = [InputKind::Keyboard, InputKind::Pointer];
             let kinds = [(&KINDS[0], KEYBOARD), (&KINDS[1], POINTER)];
             std::thread::Builder::new()
                 .name("cua-human-input".into())
                 .spawn(move || {
+                    let _alive_guard = AliveGuard(thread_alive);
                     let epoch = Instant::now();
                     let mut polled: Vec<(&'static InputKind, &[u32], PolledKind)> = kinds
                         .iter()
@@ -254,6 +278,9 @@ impl InputMonitor {
                         POLL,
                         || {},
                         || {
+                            if !keep_running() {
+                                return false;
+                            }
                             for (kind, types, state) in polled.iter_mut() {
                                 let before = epoch.elapsed().as_secs_f64();
                                 let s = seconds_since(types);
@@ -268,11 +295,12 @@ impl InputMonitor {
                                     );
                                 }
                             }
+                            true
                         },
                     );
                 })
                 .ok()?;
-            Some(Self { _stop: stop })
+            Some(Self { _stop: stop, alive })
         }
     }
 }
@@ -306,6 +334,29 @@ mod tests {
             .recv_timeout(Duration::from_millis(50))
             .expect("worker did not wake");
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn polling_loop_exits_promptly_when_poll_returns_false() {
+        let shared = Arc::new((Mutex::new(false), Condvar::new()));
+        let _stop = PollStop(shared.clone());
+        let ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ticks_worker = ticks.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            polling_loop(
+                shared,
+                Duration::from_millis(5),
+                || {},
+                move || ticks_worker.fetch_add(1, Ordering::SeqCst) < 1,
+            );
+            done_tx.send(()).unwrap();
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("polling_loop did not stop when poll returned false");
+        worker.join().unwrap();
+        assert_eq!(ticks.load(Ordering::SeqCst), 2);
     }
 
     #[test]

@@ -4,10 +4,9 @@ use zeroize::Zeroizing;
 
 use super::*;
 
-// ---- typed decoding in Go's order ---------------------------------------------------------------------------
+// A duplicate can fail type checking even if a later value would overwrite it.
 
-/// An object's members grouped by the struct field they reach under Go's matching: an exact name first, else a folded
-/// one. Members that reach no field are dropped (Go ignores them).
+/// Group members by exact field name, then folded name. Ignore unmatched members.
 pub struct Fields<'a> {
     names: &'a [&'a str],
     hits: Vec<Vec<&'a Value>>,
@@ -49,8 +48,7 @@ impl<'a> Fields<'a> {
         self.get(name).to_vec()
     }
 
-    /// A `string` field, validated in order without quadratic full-capacity wipes on duplicate members,
-    /// cloned once into [`Zeroizing`] storage.
+    /// Validate duplicates in order and clone once into [`Zeroizing`] to avoid quadratic wipes.
     pub fn string_zeroizing(&self, name: &str) -> Result<Zeroizing<String>, Error> {
         let mut last: Option<&str> = None;
         for v in self.get(name) {
@@ -63,13 +61,11 @@ impl<'a> Fields<'a> {
         Ok(Zeroizing::new(last.unwrap_or_default().to_owned()))
     }
 
-    /// A `string` field.
     pub fn string(&self, name: &str) -> Result<String, Error> {
         self.string_zeroizing(name)
             .map(|mut z| std::mem::take(&mut *z))
     }
 
-    /// A `*string` field.
     pub fn opt_string(&self, name: &str) -> Result<Option<String>, Error> {
         let mut out = None;
         for v in self.get(name) {
@@ -82,7 +78,6 @@ impl<'a> Fields<'a> {
         Ok(out)
     }
 
-    /// A `bool` field.
     pub fn bool(&self, name: &str) -> Result<bool, Error> {
         let mut out = false;
         for v in self.get(name) {
@@ -95,7 +90,6 @@ impl<'a> Fields<'a> {
         Ok(out)
     }
 
-    /// A `*bool` field.
     pub fn opt_bool(&self, name: &str) -> Result<Option<bool>, Error> {
         let mut out = None;
         for v in self.get(name) {
@@ -108,7 +102,6 @@ impl<'a> Fields<'a> {
         Ok(out)
     }
 
-    /// An `int`/`int64` field.
     pub fn i64(&self, name: &str) -> Result<i64, Error> {
         let mut out = 0;
         for v in self.get(name) {
@@ -121,7 +114,6 @@ impl<'a> Fields<'a> {
         Ok(out)
     }
 
-    /// A `*int64` field.
     pub fn opt_i64(&self, name: &str) -> Result<Option<i64>, Error> {
         let mut out = None;
         for v in self.get(name) {
@@ -136,7 +128,6 @@ impl<'a> Fields<'a> {
         Ok(out)
     }
 
-    /// A `uint64` field.
     pub fn u64(&self, name: &str) -> Result<u64, Error> {
         let mut out = 0;
         for v in self.get(name) {
@@ -149,7 +140,6 @@ impl<'a> Fields<'a> {
         Ok(out)
     }
 
-    /// A `*uint64` field.
     pub fn opt_u64(&self, name: &str) -> Result<Option<u64>, Error> {
         let mut out = None;
         for v in self.get(name) {
@@ -164,9 +154,8 @@ impl<'a> Fields<'a> {
         Ok(out)
     }
 
-    /// A §[]string§ field: §None§ is Go's nil slice (absent or §null§), §Some(vec![])§ an empty one. A repeated
-    /// member decodes into the slice the earlier one left, so a §null§ element keeps the earlier element at its index
-    /// (Go also reuses spare capacity past the earlier length; that is not modelled).
+    /// `[]string` distinguishes nil (absent or `null`) from empty. On repeat, `null` elements keep
+    /// their prior values. Only Go reuses spare capacity beyond the previous length.
     pub fn strings(&self, name: &str) -> Result<Option<Vec<String>>, Error> {
         let mut out: Option<Vec<String>> = None;
         for v in self.get(name) {
@@ -230,15 +219,13 @@ impl<'a> Fields<'a> {
         Ok(out)
     }
 
-    /// A §[]byte§ field: padded standard base64 as §encoding/json§ reads it (CR and LF skipped, trailing bits
-    /// accepted), or a JSON array of numbers 0 to 255 (a §null§ element keeps the earlier byte at its index).
+    /// Accept padded base64 (ignore CR/LF, allow trailing bits) or byte arrays (`null` keeps prior bytes).
     pub fn bytes(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
         self.bytes_zeroizing(name)
             .map(|opt| opt.map(|mut z| std::mem::take(&mut *z)))
     }
 
-    /// A slice field of elements with their own decoder (`[]T`): `None` is nil; `elem` decodes one element (a `null`
-    /// element included, which Go leaves as the zero value or hands to the element's `UnmarshalJSON`).
+    /// `[]T` uses `None` for nil. `elem` sees even `null` (zero value or `UnmarshalJSON` in Go).
     pub fn list<T>(
         &self,
         name: &str,
@@ -257,8 +244,7 @@ impl<'a> Fields<'a> {
         Ok(out)
     }
 
-    /// A `map[string]V` field: `None` is a nil map; objects merge into the map (Go keeps earlier keys), and `null`
-    /// clears it. `elem` decodes one value (`null` included, which Go stores as the zero value).
+    /// `map[string]V` merges objects and resets to nil on `null`. `elem` sees null values (zero in Go).
     #[allow(clippy::type_complexity)] // reason: Go's ordered map of decoded values, used by two codecs only
     pub fn map<V>(
         &self,
@@ -287,8 +273,7 @@ impl<'a> Fields<'a> {
 }
 
 impl Value {
-    /// Go's decode of this value into an `int`/`int64`: an integer literal (`strconv.ParseInt`, no fraction or
-    /// exponent) in range; anything else is a type error.
+    /// `strconv.ParseInt` requires an in-range integer literal without fraction or exponent.
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Value::Number(s) => s.parse::<i64>().ok(),
@@ -304,12 +289,10 @@ impl Value {
         }
     }
 
-    /// An integer value.
     pub fn int(n: impl fmt::Display) -> Value {
         Value::Number(n.to_string())
     }
 
-    /// A string value.
     pub fn str(s: impl Into<String>) -> Value {
         Value::String(s.into())
     }
@@ -337,7 +320,7 @@ impl Value {
     }
 }
 
-// ---- encoding/json's []byte base64 (StdEncoding with padding) ----------------------------------------------------
+// Go's padded `base64.StdEncoding` for `[]byte`.
 
 const STD_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 

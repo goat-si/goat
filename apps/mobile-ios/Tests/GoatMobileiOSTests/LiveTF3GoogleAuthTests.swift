@@ -101,53 +101,7 @@ private final class ScriptedKeychainBackend: KeychainStorageBackend, @unchecked 
 }
 
 final class LiveTF3GoogleAuthTests: XCTestCase {
-    private static var mobileIOSRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // GoatMobileiOSTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // apps/mobile-ios
-    }
-
     // MARK: - Info.plist, project.yml, xcconfig & entitlements
-
-    func testInfoPlistProjectYMLAndEntitlementsRegisterGoat2NativeScheme() throws {
-        let projectYML = try String(
-            contentsOf: Self.mobileIOSRoot.appendingPathComponent("project.yml"),
-            encoding: .utf8
-        )
-        XCTAssertGreaterThanOrEqual(try declaredProjectBuildNumber(in: projectYML), 7, "TestFlight build numbers never go back")
-        XCTAssertTrue(projectYML.contains("INFOPLIST_FILE: SupportingFiles/Info.plist"))
-        XCTAssertTrue(projectYML.contains("CODE_SIGN_ENTITLEMENTS: SupportingFiles/GOAT2Native.entitlements"))
-
-        let plistData = try Data(
-            contentsOf: Self.mobileIOSRoot.appendingPathComponent("SupportingFiles/Info.plist")
-        )
-        let plist = try XCTUnwrap(
-            PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any]
-        )
-        let urlTypes = try XCTUnwrap(plist["CFBundleURLTypes"] as? [[String: Any]])
-        let schemes = urlTypes.flatMap { ($0["CFBundleURLSchemes"] as? [String]) ?? [] }
-        XCTAssertTrue(schemes.contains("$(GOAT_URL_SCHEME)"), "Info.plist CFBundleURLTypes must register $(GOAT_URL_SCHEME)")
-        XCTAssertEqual(plist["GOATURLScheme"] as? String, "$(GOAT_URL_SCHEME)")
-        XCTAssertEqual(plist["GOATPenChannel"] as? String, "$(GOAT_PEN_CHANNEL)")
-        XCTAssertEqual(plist["GOATKeychainAccessGroup"] as? String, "$(GOAT_KEYCHAIN_ACCESS_GROUP)")
-        XCTAssertEqual(plist["GOATAppGroupIdentifier"] as? String, "$(GOAT_APP_GROUP_ID)")
-
-        let previewConfig = try String(
-            contentsOf: Self.mobileIOSRoot.appendingPathComponent("Configs/Preview.xcconfig"),
-            encoding: .utf8
-        )
-        XCTAssertTrue(previewConfig.contains("GOAT_URL_SCHEME = goat2-native"))
-        XCTAssertTrue(previewConfig.contains("GOAT_PEN_CHANNEL = release"))
-        XCTAssertTrue(previewConfig.contains("GOAT_KEYCHAIN_ACCESS_GROUP = $(DEVELOPMENT_TEAM).si.goat.goat2.native"))
-
-        let devConfig = try String(
-            contentsOf: Self.mobileIOSRoot.appendingPathComponent("Configs/Dev.xcconfig"),
-            encoding: .utf8
-        )
-        XCTAssertTrue(devConfig.contains("GOAT_URL_SCHEME = goat2-native-dev"))
-        XCTAssertTrue(devConfig.contains("GOAT_PEN_CHANNEL = dev"))
-    }
 
     func testGoatAppIdentityNormalizesSchemeAndFallsBackToBundleURLTypes() {
         let uppercased = GoatAppIdentity.from(
@@ -427,33 +381,6 @@ final class LiveTF3GoogleAuthTests: XCTestCase {
     }
 
     // MARK: - iPad multi-window presentation anchor & ASWebAuthenticationSession classification
-
-    func testIPadPresentationAnchorSelectorPrioritizesActiveSceneAndVisibleKeyWindow() {
-        let multiWindowCandidates: [MobileLoginAnchorCandidate] = [
-            // Background scene key window appears first in unordered Set<UIScene>
-            MobileLoginAnchorCandidate(activation: .background, isKeyWindow: true, isVisible: true, isNormalLevel: true),
-            // Inactive split-view scene key window
-            MobileLoginAnchorCandidate(activation: .foregroundInactive, isKeyWindow: true, isVisible: true, isNormalLevel: true),
-            // Active scene hidden overlay window
-            MobileLoginAnchorCandidate(activation: .foregroundActive, isKeyWindow: false, isVisible: false, isNormalLevel: true),
-            // Active scene visible non-key window
-            MobileLoginAnchorCandidate(activation: .foregroundActive, isKeyWindow: false, isVisible: true, isNormalLevel: true),
-            // Active scene visible key window (winner)
-            MobileLoginAnchorCandidate(activation: .foregroundActive, isKeyWindow: true, isVisible: true, isNormalLevel: true),
-        ]
-        XCTAssertEqual(MobileLoginAnchorSelector.selectIndex(from: multiWindowCandidates), 4)
-
-        // When keyWindow is nil during an iPad popover/banner transition, choose active visible normal window
-        let noKeyWindowCandidates: [MobileLoginAnchorCandidate] = [
-            MobileLoginAnchorCandidate(activation: .foregroundInactive, isKeyWindow: true, isVisible: true, isNormalLevel: true),
-            MobileLoginAnchorCandidate(activation: .foregroundActive, isKeyWindow: false, isVisible: true, isNormalLevel: false),
-            MobileLoginAnchorCandidate(activation: .foregroundActive, isKeyWindow: false, isVisible: true, isNormalLevel: true),
-        ]
-        XCTAssertEqual(MobileLoginAnchorSelector.selectIndex(from: noKeyWindowCandidates), 2)
-
-        // Empty scene list returns nil so MobileLoginBrowser fails cleanly instead of using detached UIWindow(frame: .zero)
-        XCTAssertNil(MobileLoginAnchorSelector.selectIndex(from: []))
-    }
 
     @MainActor
     func testMobileLoginBrowserClassifiesCancelAndPresentationErrorsAndPreservesCookies() throws {

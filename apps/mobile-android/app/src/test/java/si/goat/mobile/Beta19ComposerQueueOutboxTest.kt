@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.net.Uri
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +26,6 @@ import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.CutoverPairedMachineRecord
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ChatApprovalBinding
@@ -69,16 +69,6 @@ class Beta19ComposerQueueOutboxTest {
             .idleFor(java.time.Duration.ofMillis(16))
     }
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
-    }
 
     private fun attachHubClient(
         bridge: FakeNativeClientBridge,

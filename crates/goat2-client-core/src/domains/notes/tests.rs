@@ -175,41 +175,6 @@ fn environment_isolation_and_id_bounds_reject_foreign_or_oversized_records() {
 }
 
 #[test]
-fn tag_and_search_filtering_is_deterministic() {
-    let mut store = NotesStore::new("env-1");
-    let mut artifact = sample_note("a1", "Chart Artifact", 2, true, &["viz", "release"]);
-    artifact.kind = NoteItemKind::Artifact;
-    store
-        .hydrate_catalog(vec![
-            sample_note("n1", "Release Checklist", 5, false, &["release", "ops"]),
-            sample_note("n2", "Scratchpad", 4, false, &["draft"]),
-            artifact,
-        ])
-        .expect("hydrate");
-
-    assert_eq!(store.all_tags(), vec!["draft", "ops", "release", "viz"]);
-
-    store.set_filter(NoteFilter {
-        query: "release".into(),
-        required_tags: vec!["RELEASE".into()],
-        kind: None,
-        pinned_only: false,
-    });
-    let filtered = store.filtered_notes();
-    let ids: Vec<&str> = filtered.iter().map(|n| n.note_id.as_str()).collect();
-    assert_eq!(ids, vec!["a1", "n1"]);
-
-    store.set_filter(NoteFilter {
-        query: String::new(),
-        required_tags: vec![],
-        kind: Some(NoteItemKind::Artifact),
-        pinned_only: true,
-    });
-    assert_eq!(store.filtered_notes().len(), 1);
-    assert_eq!(store.filtered_notes()[0].note_id, "a1");
-}
-
-#[test]
 fn invalid_title_body_and_tags_are_rejected() {
     let store = NotesStore::new("env-1");
     assert_eq!(

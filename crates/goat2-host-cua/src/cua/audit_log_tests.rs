@@ -22,6 +22,14 @@ fn context() -> AppCallCtx {
     }
 }
 
+fn assert_writer_locked(dir: &Path) {
+    let other = AuditLog::open_detailed(dir).err().unwrap();
+    assert_eq!(
+        (other.operation, other.io_kind),
+        ("lock", io::ErrorKind::WouldBlock)
+    );
+}
+
 #[test]
 fn failed_open_keeps_the_directory_lock_for_the_next_attempt() {
     let dir = tempfile::tempdir().unwrap();
@@ -37,21 +45,13 @@ fn failed_open_keeps_the_directory_lock_for_the_next_attempt() {
         "a failed open hands its directory lock back"
     );
     // While the owner keeps it, no other writer can take the directory.
-    let other = AuditLog::open_detailed(dir.path()).err().unwrap();
-    assert_eq!(
-        (other.operation, other.io_kind),
-        ("lock", io::ErrorKind::WouldBlock)
-    );
+    assert_writer_locked(dir.path());
     // The repaired directory opens with the kept lock.
     std::fs::remove_dir(dir.path().join(ACTIVE)).unwrap();
     let log = AuditLog::open_detailed_with_status(dir.path(), status.clone(), &mut held).unwrap();
     assert!(held.is_none());
     assert!(status.lock().unwrap().is_none());
-    let other = AuditLog::open_detailed(dir.path()).err().unwrap();
-    assert_eq!(
-        (other.operation, other.io_kind),
-        ("lock", io::ErrorKind::WouldBlock)
-    );
+    assert_writer_locked(dir.path());
     drop(log);
 }
 
@@ -71,11 +71,7 @@ fn a_kept_lock_on_a_replaced_lock_file_is_not_reused() {
         AuditLog::open_detailed_with_status(dir.path(), Arc::new(Mutex::new(None)), &mut held)
             .unwrap();
     // The writer took the new lock file, so a second writer is refused there.
-    let other = AuditLog::open_detailed(dir.path()).err().unwrap();
-    assert_eq!(
-        (other.operation, other.io_kind),
-        ("lock", io::ErrorKind::WouldBlock)
-    );
+    assert_writer_locked(dir.path());
     drop(log);
 }
 
@@ -352,13 +348,18 @@ fn partial_write_rolls_back_before_next_record() {
     }
 }
 
+fn full_log(dir: &Path) -> (AuditLog, Record, u64) {
+    let record = Record::new(&context(), AppMethod::Click, None, false, None);
+    let size = serde_json::to_vec(&record).unwrap().len() as u64 + 1;
+    let log = AuditLog::open_with_limit(dir, size).unwrap();
+    log.append(&record).unwrap();
+    (log, record, size)
+}
+
 #[test]
 fn failed_write_after_rotation_does_not_extend_new_file() {
     let dir = tempfile::tempdir().unwrap();
-    let record = Record::new(&context(), AppMethod::Click, None, false, None);
-    let size = serde_json::to_vec(&record).unwrap().len() as u64 + 1;
-    let log = AuditLog::open_with_limit(dir.path(), size).unwrap();
-    log.append(&record).unwrap();
+    let (log, record, _) = full_log(dir.path());
     set_fault(&log, TestFault::PartialWrite);
     assert!(log.append(&record).is_err());
     assert_eq!(log.error_code(), Some(AuditErrorCode::AuditWriteFailed));
@@ -442,10 +443,7 @@ fn generation_exhaustion_fails_closed_within_cap() {
 #[test]
 fn runtime_generation_exhaustion_fails_closed_within_cap() {
     let dir = tempfile::tempdir().unwrap();
-    let record = Record::new(&context(), AppMethod::Click, None, false, None);
-    let size = serde_json::to_vec(&record).unwrap().len() as u64 + 1;
-    let log = AuditLog::open_with_limit(dir.path(), size).unwrap();
-    log.append(&record).unwrap();
+    let (log, record, _) = full_log(dir.path());
     let before = std::fs::read(dir.path().join(ACTIVE)).unwrap();
     std::fs::write(
         dir.path().join(format!("{PREFIX}{:020}", u64::MAX)),
@@ -475,10 +473,7 @@ fn unwritable_directory_rotation_fails_closed_within_cap() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let record = Record::new(&context(), AppMethod::Click, None, false, None);
-    let size = serde_json::to_vec(&record).unwrap().len() as u64 + 1;
-    let log = AuditLog::open_with_limit(dir.path(), size).unwrap();
-    log.append(&record).unwrap();
+    let (log, record, _) = full_log(dir.path());
     let before = std::fs::read(dir.path().join(ACTIVE)).unwrap();
 
     let ((res1, res2), logs) = {
@@ -521,10 +516,7 @@ fn unwritable_directory_rotation_fails_closed_within_cap() {
 #[test]
 fn obstructed_rotation_target_fails_closed_within_cap() {
     let dir = tempfile::tempdir().unwrap();
-    let record = Record::new(&context(), AppMethod::Click, None, false, None);
-    let size = serde_json::to_vec(&record).unwrap().len() as u64 + 1;
-    let log = AuditLog::open_with_limit(dir.path(), size).unwrap();
-    log.append(&record).unwrap();
+    let (log, record, _) = full_log(dir.path());
     let before = std::fs::read(dir.path().join(ACTIVE)).unwrap();
 
     let blocker = dir.path().join(format!("{PREFIX}{:020}", 1));
@@ -658,10 +650,7 @@ fn full_directory_prune_failure_fails_closed_without_unbounded_generations() {
 #[test]
 fn rotation_sync_dir_failure_blocks_writes_until_synced() {
     let dir = tempfile::tempdir().unwrap();
-    let record = Record::new(&context(), AppMethod::Click, None, false, None);
-    let size = serde_json::to_vec(&record).unwrap().len() as u64 + 1;
-    let log = AuditLog::open_with_limit(dir.path(), size).unwrap();
-    log.append(&record).unwrap();
+    let (log, record, size) = full_log(dir.path());
 
     set_fault(&log, TestFault::SyncDirFail);
     let (err, logs) = capture_logs(|| log.append(&record).unwrap_err());
@@ -695,10 +684,7 @@ fn rotation_sync_dir_failure_blocks_writes_until_synced() {
 #[test]
 fn full_directory_storage_full_on_create_active_restores_and_stays_bounded() {
     let dir = tempfile::tempdir().unwrap();
-    let record = Record::new(&context(), AppMethod::Click, None, false, None);
-    let size = serde_json::to_vec(&record).unwrap().len() as u64 + 1;
-    let log = AuditLog::open_with_limit(dir.path(), size).unwrap();
-    log.append(&record).unwrap();
+    let (log, record, _) = full_log(dir.path());
     let before = std::fs::read(dir.path().join(ACTIVE)).unwrap();
 
     set_fault(&log, TestFault::CreateActiveFull);
@@ -725,10 +711,7 @@ fn full_directory_storage_full_on_create_active_restores_and_stays_bounded() {
 #[test]
 fn full_directory_restore_failure_fails_closed_until_reopen_recovers() {
     let dir = tempfile::tempdir().unwrap();
-    let record = Record::new(&context(), AppMethod::Click, None, false, None);
-    let size = serde_json::to_vec(&record).unwrap().len() as u64 + 1;
-    let log = AuditLog::open_with_limit(dir.path(), size).unwrap();
-    log.append(&record).unwrap();
+    let (log, record, size) = full_log(dir.path());
 
     set_fault(&log, TestFault::CreateActiveAndRestoreFail);
     let err1 = log.append(&record).unwrap_err();
@@ -762,10 +745,7 @@ fn full_directory_restore_failure_fails_closed_until_reopen_recovers() {
 #[test]
 fn full_directory_storage_full_on_rename_stays_bounded_and_recovers() {
     let dir = tempfile::tempdir().unwrap();
-    let record = Record::new(&context(), AppMethod::Click, None, false, None);
-    let size = serde_json::to_vec(&record).unwrap().len() as u64 + 1;
-    let log = AuditLog::open_with_limit(dir.path(), size).unwrap();
-    log.append(&record).unwrap();
+    let (log, record, _) = full_log(dir.path());
     let before = std::fs::read(dir.path().join(ACTIVE)).unwrap();
 
     set_fault(&log, TestFault::RenameFull);
@@ -785,10 +765,7 @@ fn full_directory_storage_full_on_rename_stays_bounded_and_recovers() {
 #[test]
 fn post_rotate_prune_failure_blocks_writes_until_pruned() {
     let dir = tempfile::tempdir().unwrap();
-    let record = Record::new(&context(), AppMethod::Click, None, false, None);
-    let size = serde_json::to_vec(&record).unwrap().len() as u64 + 1;
-    let log = AuditLog::open_with_limit(dir.path(), size).unwrap();
-    log.append(&record).unwrap();
+    let (log, record, size) = full_log(dir.path());
 
     set_fault(&log, TestFault::PostRotatePruneFail);
     let (err, logs) = capture_logs(|| log.append(&record).unwrap_err());

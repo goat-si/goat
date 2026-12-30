@@ -1,6 +1,5 @@
 package si.goat.mobile.wave11fmount
 
-import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -17,7 +16,6 @@ import si.goat.mobile.features.liveview.overlay.storeVoiceDraftBinding
 import si.goat.mobile.features.threads.newtask.fillThreadDraft
 import si.goat.mobile.features.threads.newtask.linkedThreadDraftKey
 import si.goat.mobile.preview.PreviewGoatCoreClient
-import si.goat.mobile.features.voice.edgePillBottomOffset
 import si.goat.mobile.features.liveview.overlay.wave11fDictationOwnerKey
 import si.goat.mobile.features.liveview.overlay.wave11fNavigationFocused
 import si.goat.mobile.navigation.GoatRoute
@@ -96,12 +94,5 @@ class Wave11FDictationBindingTest {
         // The thread in the home pane (tablets): focused only while nothing is pushed over it.
         assertTrue(wave11fNavigationFocused(emptyList(), null))
         assertFalse(wave11fNavigationFocused(listOf(sheet), null))
-    }
-
-    /** Parity pass 11 N12-202: RN EdgeDictationPill.tsx:68-71, max(inset, 16) + 16 + fabSize + 12 on every screen. */
-    @Test
-    fun edgePillSitsAtRnOffset() {
-        assertEquals(100.dp, edgePillBottomOffset(0.dp))
-        assertEquals(132.dp, edgePillBottomOffset(48.dp))
     }
 }

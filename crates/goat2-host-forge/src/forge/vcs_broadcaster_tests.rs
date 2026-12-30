@@ -52,6 +52,16 @@ pub(super) fn init_repo(dir: &Path) {
     run_git(dir, &["commit", "-m", "initial"]);
 }
 
+fn broadcaster_with_interval(interval: u32) -> (watch::Sender<u32>, Arc<VcsStatusBroadcaster>) {
+    let (tx, rx) = watch::channel(interval);
+    let broadcaster = VcsStatusBroadcaster::new(
+        Git::default(),
+        Arc::new(UpstreamFetchCoordinator::new()),
+        rx,
+    );
+    (tx, broadcaster)
+}
+
 pub(super) async fn recv_until(
     sub: &mut VcsStatusSubscription,
     timeout: Duration,
@@ -369,12 +379,7 @@ async fn clean_repo_local_replay_emits_no_spurious_status_update() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
 
-    let (_interval_tx, interval_rx) = watch::channel(0u32);
-    let broadcaster = VcsStatusBroadcaster::new(
-        Git::default(),
-        Arc::new(UpstreamFetchCoordinator::new()),
-        interval_rx,
-    );
+    let (_interval_tx, broadcaster) = broadcaster_with_interval(0);
 
     let mut sub = broadcaster
         .subscribe_status(dir.path(), false)
@@ -442,12 +447,7 @@ async fn subdir_edit_same_line_count_edit_and_new_subdir_push_live_revisions() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
 
-    let (_interval_tx, interval_rx) = watch::channel(0u32);
-    let broadcaster = VcsStatusBroadcaster::new(
-        Git::default(),
-        Arc::new(UpstreamFetchCoordinator::new()),
-        interval_rx,
-    );
+    let (_interval_tx, broadcaster) = broadcaster_with_interval(0);
 
     let mut sub = broadcaster
         .subscribe_status(dir.path(), true)
@@ -540,12 +540,7 @@ async fn tracked_files_under_common_build_dir_names_refresh_live_while_ignored_b
     run_git(dir.path(), &["add", "-f", "build/nested/force_tracked.txt"]);
     run_git(dir.path(), &["commit", "-m", "add tracked dist and build"]);
 
-    let (_interval_tx, interval_rx) = watch::channel(0u32);
-    let broadcaster = VcsStatusBroadcaster::new(
-        Git::default(),
-        Arc::new(UpstreamFetchCoordinator::new()),
-        interval_rx,
-    );
+    let (_interval_tx, broadcaster) = broadcaster_with_interval(0);
 
     let mut sub = broadcaster
         .subscribe_status(dir.path(), false)
@@ -614,12 +609,7 @@ async fn cli_git_stage_commit_and_branch_checkout_stream_status_and_branch() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
 
-    let (_interval_tx, interval_rx) = watch::channel(0u32);
-    let broadcaster = VcsStatusBroadcaster::new(
-        Git::default(),
-        Arc::new(UpstreamFetchCoordinator::new()),
-        interval_rx,
-    );
+    let (_interval_tx, broadcaster) = broadcaster_with_interval(0);
 
     let mut status_sub = broadcaster
         .subscribe_status(dir.path(), false)
@@ -740,12 +730,7 @@ async fn automatic_fetch_interval_lifecycle_enables_disables_and_manual_refreshe
     run_git(&peer, &["config", "user.name", "Peer"]);
     run_git(&peer, &["config", "user.email", "peer@example.com"]);
 
-    let (interval_tx, interval_rx) = watch::channel(150u32);
-    let broadcaster = VcsStatusBroadcaster::new(
-        Git::default(),
-        Arc::new(UpstreamFetchCoordinator::new()),
-        interval_rx,
-    );
+    let (interval_tx, broadcaster) = broadcaster_with_interval(150);
 
     let mut sub = broadcaster.subscribe_status(&work, false).await.unwrap();
     let initial = sub.take_initial().unwrap();
@@ -880,4 +865,123 @@ fn status_watches_do_not_reupgrade_when_remote_ref_dir_is_absent() {
         assert!(bundle.watching_refs_remotes);
         assert!(bundle.watching_reftable);
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn batched_noisy_dir_policy_resolves_many_dirs_in_two_git_spawns_and_debounce_is_bounded() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use crate::forge::vcs_broadcaster_loops::LOCAL_DEBOUNCE;
+    use crate::forge::vcs_noisy_policy::resolve_noisy_dir_policies_batch;
+
+    assert!(
+        (Duration::from_millis(250)..=Duration::from_millis(500)).contains(&LOCAL_DEBOUNCE),
+        "LOCAL_DEBOUNCE should stay in 250..=500ms, got {LOCAL_DEBOUNCE:?}"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    init_repo(dir.path());
+    std::fs::write(
+        dir.path().join(".gitignore"),
+        "target/\nnode_modules/\nbuild/\n.turbo/\n",
+    )
+    .unwrap();
+    for rel in [
+        "target/debug",
+        "node_modules/pkg",
+        "build/nested",
+        "dist",
+        "apps/a/target",
+        "apps/b/node_modules",
+        ".turbo",
+    ] {
+        std::fs::create_dir_all(dir.path().join(rel)).unwrap();
+    }
+    std::fs::write(dir.path().join("build/nested/keep.txt"), "tracked\n").unwrap();
+    std::fs::write(dir.path().join("dist/app.js"), "unignored\n").unwrap();
+    run_git(dir.path(), &["add", ".gitignore", "dist/app.js"]);
+    run_git(dir.path(), &["add", "-f", "build/nested/keep.txt"]);
+    run_git(dir.path(), &["commit", "-m", "add noisy dirs"]);
+
+    let log_dir = tempfile::tempdir().unwrap();
+    let spawn_log_path = log_dir.path().join("spawns.log");
+    let wrapper_path = log_dir.path().join("git-wrapper.sh");
+    std::fs::write(
+        &wrapper_path,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n",
+            spawn_log_path.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let git = Git::new(wrapper_path.to_string_lossy().into_owned());
+    let prefixes = vec![
+        PathBuf::from("target"),
+        PathBuf::from("node_modules"),
+        PathBuf::from("build"),
+        PathBuf::from("dist"),
+        PathBuf::from("apps/a/target"),
+        PathBuf::from("apps/b/node_modules"),
+        PathBuf::from(".turbo"),
+    ];
+    let policies = resolve_noisy_dir_policies_batch(&git, dir.path(), &prefixes).await;
+
+    assert_eq!(
+        policies.get(Path::new("target")),
+        Some(&NoisyDirPolicy::IgnoreAll)
+    );
+    assert_eq!(
+        policies.get(Path::new("node_modules")),
+        Some(&NoisyDirPolicy::IgnoreAll)
+    );
+    assert_eq!(
+        policies.get(Path::new("apps/a/target")),
+        Some(&NoisyDirPolicy::IgnoreAll)
+    );
+    assert_eq!(
+        policies.get(Path::new("apps/b/node_modules")),
+        Some(&NoisyDirPolicy::IgnoreAll)
+    );
+    assert_eq!(
+        policies.get(Path::new(".turbo")),
+        Some(&NoisyDirPolicy::IgnoreAll)
+    );
+    assert_eq!(
+        policies.get(Path::new("dist")),
+        Some(&NoisyDirPolicy::WatchAll)
+    );
+    assert_eq!(
+        policies.get(Path::new("build")),
+        Some(&NoisyDirPolicy::TrackedOnly {
+            tracked_files: HashSet::from([PathBuf::from("build/nested/keep.txt")]),
+            tracked_ancestors: HashSet::from([
+                PathBuf::from("build"),
+                PathBuf::from("build/nested")
+            ]),
+        })
+    );
+
+    let spawns: Vec<String> = std::fs::read_to_string(&spawn_log_path)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        spawns.len(),
+        2,
+        "7 noisy dirs should resolve in 1 check-ignore --stdin + 1 batched ls-files, got: {spawns:?}"
+    );
+    assert!(
+        spawns[0].contains("check-ignore") && spawns[0].contains("--stdin"),
+        "expected batched check-ignore --stdin, got: {:?}",
+        spawns[0]
+    );
+    assert!(
+        spawns[1].contains("ls-files"),
+        "expected single batched ls-files, got: {:?}",
+        spawns[1]
+    );
 }

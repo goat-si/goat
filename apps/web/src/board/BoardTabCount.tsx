@@ -15,7 +15,6 @@ export interface BoardTabCountProps {
   /** The element id the Board tab or the panel toggle names in aria-describedby ("tab", "toggle"). */
   readonly id?: string | undefined;
   readonly placement: "tab" | "toggle" | "chip";
-  /** "chip": opens the thread's Board tab. */
   readonly onOpen?: (() => void) | undefined;
 }
 

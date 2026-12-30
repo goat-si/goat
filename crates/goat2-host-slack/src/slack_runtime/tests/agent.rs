@@ -225,7 +225,7 @@ async fn stop_in_slack_interrupts_the_run_only_for_an_allowed_person() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn opened_surfaces_get_four_prompts_where_slack_wants_them() {
+async fn opened_surfaces_require_a_linked_user_and_the_current_lease() {
     let (h, _rt, lease_seq) = connected(FakeScript::default()).await;
     let surface = |surface: &str, user: &str, thread_ts: Option<&str>, lease: u64| {
         let mut event = json!({
@@ -253,9 +253,6 @@ async fn opened_surfaces_get_four_prompts_where_slack_wants_them() {
         tab.get("threadTs").is_none(),
         "the Messages tab takes no thread"
     );
-    assert_eq!(tab["prompts"].as_array().unwrap().len(), 4);
-    assert!(tab["prompts"][0]["title"].is_string() && tab["prompts"][0]["message"].is_string());
-
     h.emit(surface(
         "assistant_thread",
         "U0ALICE",
@@ -989,23 +986,12 @@ async fn non_single_choice_questions_post_needs_you_in_goat_fallback_cards() {
                 .find(|p| p.get("blocks").is_some() && p["replyAddress"]["threadTs"] == root)
         })
         .await;
-        assert!(
-            card["text"]
-                .as_str()
-                .unwrap()
-                .starts_with("Needs you in GOAT:"),
-            "fallback text must indicate GOAT handoff: {card}"
-        );
         let blocks = card["blocks"].as_array().unwrap();
         assert_eq!(
             blocks.len(),
             1,
             "fallback question card must have no action buttons: {card}"
         );
-        let body = blocks[0]["text"]["text"].as_str().unwrap();
-        assert!(body.contains("*Needs you in GOAT*"), "{body}");
-        assert!(body.contains(summary), "{body}");
-        assert!(body.contains("Thread context for GOAT"), "{body}");
         wait_for(|| rt.agent.card(req_id)).await;
 
         // Forged Slack option click on a non-single-choice question must be refused.

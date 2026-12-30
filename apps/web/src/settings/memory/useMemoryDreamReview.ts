@@ -18,11 +18,8 @@ export interface MemoryDreamReviewState {
   readonly resolve: (approve: boolean) => Promise<boolean>;
 }
 
-/**
- * Which staged proposals a status frame announces (run id and file of each), plus the last finished
- * run, for hosts that do not announce proposals. Status frames arrive several times a second while
- * Dreaming runs; the proposal only needs reloading when this changes.
- */
+/** Avoid reloading proposals on every status frame.
+ * Include the last completed run for hosts that omit proposal details. */
 export function pendingApprovalsKey(status: MemoryStatusSnapshot | null): string {
   const approvals = status?.pendingL1Approvals ?? (status?.pendingL1Approval ? [status.pendingL1Approval] : []);
   const staged = approvals.map((approval) => `${approval.path ?? "MEMORY.md"}@${approval.runId}`).join("|");

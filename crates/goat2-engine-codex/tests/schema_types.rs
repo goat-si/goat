@@ -1,25 +1,30 @@
-//! The hand-written types serialize to frames the pinned codex 0.180.0 schema accepts, and
-//! deliberately wrong frames fail (so the validator and the definition paths are live).
+//! Hand-written protocol types and Codex 0.179.0/0.180.0 wire additions validated against the
+//! pinned codex 0.180.0 schema, plus negative controls ensuring bad frames fail validation.
 
 mod support;
 
 use std::path::PathBuf;
 
+use goat2_contracts::{ThreadId, TurnItemBody, TurnItemStatus};
+use goat2_engine_codex::items::{ItemContext, completed_item, started_item};
 use goat2_engine_codex::protocol::client::{
-    InitializeParams, ThreadMetadataListParams, ThreadOptions, ThreadSettingsUpdateParams,
-    ThreadTurnsListParams, TurnInterruptParams, TurnSettingsUpdateParams, UserInput,
+    InitializeParams, ThreadMetadataListParams, ThreadMetadataListResponse, ThreadOptions,
+    ThreadSettingsUpdateParams, ThreadTurnsListParams, TurnInterruptParams,
+    TurnSettingsUpdateParams, TurnStartParams, TurnStatusWire, TurnsListResponse, UserInput,
     turn_start_params, turn_steer_params,
 };
 use goat2_engine_codex::protocol::server::{
     CommandApprovalResponse, CommandDecision, ElicitationAction, ElicitationResponse,
-    FileChangeApprovalResponse, FileChangeDecision, NetworkPolicyAmendment,
-    PermissionsApprovalResponse, UserInputResponse,
+    FileChangeApprovalResponse, FileChangeDecision, NetworkPolicyAmendment, Notification,
+    ParsedRequest, PermissionsApprovalResponse, ServerRequest, ThreadItem, UserInputResponse,
+    parse_notification, parse_server_request,
 };
 use goat2_engine_codex::protocol::{RpcId, methods, notification_frame, request_frame};
 use goat2_engine_codex::realtime::{
-    RealtimeConversationVersion, RealtimeOutputModality, ThreadRealtimeListVoicesParams,
-    ThreadRealtimeStartParams, ThreadRealtimeStartTransport,
+    RealtimeConversationVersion, RealtimeNotification, RealtimeOutputModality,
+    ThreadRealtimeListVoicesParams, ThreadRealtimeStartParams, ThreadRealtimeStartTransport,
 };
+use goat2_usage::codex::usage;
 use serde_json::{Value, json};
 use support::schema::SchemaBook;
 
@@ -48,21 +53,53 @@ fn options(mcp: bool) -> ThreadOptions {
     }
 }
 
+fn realtime_start(voice: Option<&str>, session_id: &str) -> ThreadRealtimeStartParams {
+    ThreadRealtimeStartParams {
+        thread_id: "t".into(),
+        output_modality: RealtimeOutputModality::Audio,
+        version: Some(RealtimeConversationVersion::V3),
+        transport: Some(ThreadRealtimeStartTransport::Webrtc {
+            sdp: "v=0\r\n".into(),
+        }),
+        voice: voice.map(str::to_owned),
+        model: None,
+        prompt: None,
+        realtime_session_id: None,
+        voice_session_id: Some(session_id.into()),
+        initial_items: None,
+        backend_reasoning_status: None,
+        include_startup_context: Some(true),
+    }
+}
+
+fn item_ctx(thread_id: &ThreadId) -> ItemContext<'_> {
+    ItemContext {
+        thread_id,
+        codex_thread_id: "codex-thr",
+        turn_id: "turn_1",
+        ordinal: 1,
+        started_at_ms: Some(1_700_000_000_000),
+        completed_at_ms: 1_700_000_001_000,
+        root: Some("/workspace"),
+    }
+}
+
+fn completed_notif(item: Value) -> Value {
+    json!({"method": "item/completed", "params": {"threadId": "codex-thr", "turnId": "turn_1", "completedAtMs": 1_700_000_001_000i64, "item": item}})
+}
+
 #[test]
-fn every_outbound_request_type_is_schema_valid() {
+fn pinned_schema_and_outbound_requests_are_valid() {
+    assert_eq!(goat2_engine_codex::CODEX_SCHEMA_VERSION, "0.180.0");
+    assert!(support::schema::bundle_path().is_file());
     let mut book = SchemaBook::load();
+    let tid = "01a22232-ada4-7c81-9bb6-b71d391de842";
     let frames = vec![
         as_request(methods::INITIALIZE, InitializeParams::goat("0.0.0")),
         as_request(methods::THREAD_START, options(true).start_params()),
         as_request(methods::THREAD_START, options(false).start_params()),
-        as_request(
-            methods::THREAD_RESUME,
-            options(true).resume_params("01a22232-ada4-7c81-9bb6-b71d391de842"),
-        ),
-        as_request(
-            methods::THREAD_FORK,
-            options(true).fork_params("01a22232-ada4-7c81-9bb6-b71d391de842"),
-        ),
+        as_request(methods::THREAD_RESUME, options(true).resume_params(tid)),
+        as_request(methods::THREAD_FORK, options(true).fork_params(tid)),
         as_request(
             methods::THREAD_TURNS_LIST,
             ThreadTurnsListParams::recent("t"),
@@ -100,7 +137,7 @@ fn every_outbound_request_type_is_schema_valid() {
         ),
         as_request(
             methods::TURN_START,
-            goat2_engine_codex::protocol::client::TurnStartParams {
+            TurnStartParams {
                 client_turn_id: Some("run-1".into()),
                 additional_context: goat2_engine_codex::context::additional_context(
                     "## GOAT rules\n\nBe careful.",
@@ -147,44 +184,10 @@ fn every_outbound_request_type_is_schema_valid() {
             methods::THREAD_REALTIME_LIST_VOICES,
             ThreadRealtimeListVoicesParams {},
         ),
+        as_request(methods::THREAD_REALTIME_START, realtime_start(None, "vs_1")),
         as_request(
             methods::THREAD_REALTIME_START,
-            ThreadRealtimeStartParams {
-                thread_id: "t".into(),
-                output_modality: RealtimeOutputModality::Audio,
-                version: Some(RealtimeConversationVersion::V3),
-                transport: Some(ThreadRealtimeStartTransport::Webrtc {
-                    sdp: "v=0\r\n".into(),
-                }),
-                voice: None,
-                model: None,
-                prompt: None,
-                realtime_session_id: None,
-                voice_session_id: Some("vs_1".into()),
-                initial_items: None,
-                backend_reasoning_status: None,
-                include_startup_context: Some(true),
-            },
-        ),
-        // 0.167.0 compatibility: sending `voice` still passes 0.179.0 schema validation.
-        as_request(
-            methods::THREAD_REALTIME_START,
-            ThreadRealtimeStartParams {
-                thread_id: "t".into(),
-                output_modality: RealtimeOutputModality::Audio,
-                version: Some(RealtimeConversationVersion::V3),
-                transport: Some(ThreadRealtimeStartTransport::Webrtc {
-                    sdp: "v=0\r\n".into(),
-                }),
-                voice: Some("marin".into()),
-                model: None,
-                prompt: None,
-                realtime_session_id: None,
-                voice_session_id: Some("vs_2".into()),
-                initial_items: None,
-                backend_reasoning_status: None,
-                include_startup_context: Some(true),
-            },
+            realtime_start(Some("marin"), "vs_2"),
         ),
     ];
     for frame in frames {
@@ -201,7 +204,7 @@ fn every_outbound_request_type_is_schema_valid() {
 #[test]
 fn every_response_body_is_schema_valid() {
     let mut book = SchemaBook::load();
-    let command_decisions = [
+    for decision in [
         CommandDecision::Accept,
         CommandDecision::AcceptForSession,
         CommandDecision::AcceptWithExecpolicyAmendment {
@@ -215,8 +218,7 @@ fn every_response_body_is_schema_valid() {
         },
         CommandDecision::Decline,
         CommandDecision::Cancel,
-    ];
-    for decision in command_decisions {
+    ] {
         let body = serde_json::to_value(CommandApprovalResponse { decision }).unwrap();
         book.validate("CommandExecutionRequestApprovalResponse", &body)
             .unwrap_or_else(|e| panic!("{body}: {e}"));
@@ -237,9 +239,11 @@ fn every_response_body_is_schema_valid() {
         PermissionsApprovalResponse::grant(&requested, true),
         PermissionsApprovalResponse::decline(),
     ] {
-        let body = serde_json::to_value(body).unwrap();
-        book.validate("PermissionsRequestApprovalResponse", &body)
-            .unwrap_or_else(|e| panic!("{body}: {e}"));
+        book.validate(
+            "PermissionsRequestApprovalResponse",
+            &serde_json::to_value(body).unwrap(),
+        )
+        .unwrap();
     }
     let answers = serde_json::to_value(UserInputResponse::new([(
         "q1".to_string(),
@@ -253,38 +257,48 @@ fn every_response_body_is_schema_valid() {
         (ElicitationAction::Decline, None),
         (ElicitationAction::Cancel, None),
     ] {
-        let body = serde_json::to_value(ElicitationResponse { action, content }).unwrap();
-        book.validate("McpServerElicitationRequestResponse", &body)
-            .unwrap_or_else(|e| panic!("{body}: {e}"));
+        book.validate(
+            "McpServerElicitationRequestResponse",
+            &serde_json::to_value(ElicitationResponse { action, content }).unwrap(),
+        )
+        .unwrap();
     }
 }
 
 #[test]
 fn negative_controls_fail() {
     let mut book = SchemaBook::load();
-    let steer_without_expected =
-        json!({"id": 1, "method": "turn/steer", "params": {"threadId": "t", "input": []}});
     assert!(
-        book.validate("ClientRequest", &steer_without_expected)
-            .is_err()
+        book.validate(
+            "ClientRequest",
+            &json!({"id": 1, "method": "turn/steer", "params": {"threadId": "t", "input": []}})
+        )
+        .is_err()
     );
-    let bad_decision = json!({"decision": "approve"});
     assert!(
-        book.validate("CommandExecutionRequestApprovalResponse", &bad_decision)
-            .is_err()
+        book.validate(
+            "CommandExecutionRequestApprovalResponse",
+            &json!({"decision": "approve"})
+        )
+        .is_err()
     );
-    let unknown_method = json!({"id": 1, "method": "thread/explode", "params": {}});
-    assert!(book.validate("ClientRequest", &unknown_method).is_err());
+    assert!(
+        book.validate(
+            "ClientRequest",
+            &json!({"id": 1, "method": "thread/explode", "params": {}})
+        )
+        .is_err()
+    );
     assert!(book.validate("v2/NoSuchType", &json!({})).is_err());
 }
 
 #[test]
-fn consumed_inbound_shapes_decode_from_schema_valid_samples() {
-    use goat2_engine_codex::protocol::server::{
-        Notification, ParsedRequest, parse_notification, parse_server_request,
-    };
+fn consumed_inbound_shapes_and_0_179_0_180_additions_validate_and_decode() {
     let mut book = SchemaBook::load();
-    let samples = [
+    let tid = ThreadId::new("thr");
+    let ctx = item_ctx(&tid);
+
+    let known_notifs = [
         json!({"method": "turn/started", "params": {"threadId": "t", "turn": {"id": "u", "items": [], "status": "inProgress", "error": null, "startedAt": null, "completedAt": null, "durationMs": null, "itemsView": "notLoaded"}}}),
         json!({"method": "item/agentMessage/delta", "params": {"threadId": "t", "turnId": "u", "itemId": "msg_1", "delta": "hi"}}),
         json!({"method": "turn/plan/updated", "params": {"threadId": "t", "turnId": "u", "explanation": null, "plan": [{"step": "one", "status": "pending"}]}}),
@@ -296,8 +310,9 @@ fn consumed_inbound_shapes_decode_from_schema_valid_samples() {
         json!({"method": "model/rerouted", "params": {"threadId": "t", "turnId": "u", "fromModel": "a", "toModel": "b", "reason": "highRiskCyberActivity"}}),
         json!({"method": "model/safetyBuffering/updated", "params": {"threadId": "t", "turnId": "u", "model": "a", "reasons": [], "useCases": [], "showBufferingUi": true}}),
         json!({"method": "mcpServer/startupStatus/updated", "params": {"threadId": null, "name": "docs", "status": "failed", "error": "exit 1"}}),
+        json!({"method": "error", "params": {"threadId": "thr_1", "turnId": "turn_1", "willRetry": true, "error": {"message": "Gateway spend limit exceeded", "codexErrorInfo": "gatewaySpendLimitExceeded", "additionalDetails": null}}}),
     ];
-    for sample in samples {
+    for sample in known_notifs {
         book.validate("ServerNotification", &sample)
             .unwrap_or_else(|e| panic!("{sample}: {e}"));
         let parsed =
@@ -310,10 +325,167 @@ fn consumed_inbound_shapes_decode_from_schema_valid_samples() {
             "{sample} -> {parsed:?}"
         );
     }
-    let request = json!({"id": 0, "method": "item/fileChange/requestApproval", "params": {"threadId": "t", "turnId": "u", "itemId": "i", "startedAtMs": 1, "reason": null}});
-    book.validate("ServerRequest", &request).unwrap();
-    assert!(matches!(
-        parse_server_request("item/fileChange/requestApproval", request["params"].clone()),
-        ParsedRequest::Known(_)
-    ));
+
+    // 0.179.0 unknown notifications & realtime non-frame items validate and skip cleanly.
+    for sample in [
+        json!({"method": "thread/sample/textDelta", "params": {"requestId": 7, "delta": "provisional"}}),
+        json!({"method": "thread/search/partial", "params": {"requestId": "req-1", "data": []}}),
+        json!({"method": "thread/realtime/item/completed", "params": {"threadId": "thr_rt", "item": {"id": "rt_2", "realtimeSessionId": "s1", "observedAtMs": 1_700_000_003_000i64, "type": "turnInputAccepted", "handoff_id": "ho_1", "input": "run tests", "input_item_id": "in_1", "mode": "start", "source_event_ids": ["ev_1"], "turn_id": "turn_2"}}}),
+        json!({"method": "thread/realtime/item/completed", "params": {"threadId": "thr_rt", "item": {"id": "rt_3", "realtimeSessionId": "s1", "type": "sessionInputSaved", "input": "tail", "input_item_id": "in_2", "reason": "sessionEnd", "source_event_ids": ["ev_2"]}}}),
+    ] {
+        book.validate("ServerNotification", &sample)
+            .unwrap_or_else(|e| panic!("{sample}: {e}"));
+        let method = sample["method"].as_str().unwrap();
+        assert_eq!(
+            parse_notification(method, sample["params"].clone()),
+            Notification::Unknown {
+                method: method.into()
+            }
+        );
+    }
+
+    // 0.179.0 realtime voice_transcript frame with observedAtMs.
+    let rt_frame = json!({"method": "thread/realtime/item/completed", "params": {"threadId": "thr_rt", "item": {"id": "rt_1", "realtimeSessionId": "s1", "observedAtMs": 1_700_000_002_000i64, "type": "frame", "channels": {"voice_transcript": {"role": "assistant", "text": "Spoken reply"}}}}});
+    book.validate("ServerNotification", &rt_frame).unwrap();
+    assert_eq!(
+        parse_notification("thread/realtime/item/completed", rt_frame["params"].clone()),
+        Notification::Realtime(RealtimeNotification::ItemTranscript {
+            thread_id: "thr_rt".into(),
+            item_id: "rt_1".into(),
+            role: "assistant".into(),
+            text: "Spoken reply".into(),
+            done: true,
+        })
+    );
+
+    // 0.179.0 SpendControlLimitSnapshot unlimited + unit fields validate and map cleanly.
+    for (limit, rem, plan, expected_id) in [
+        ("unlimited", 100, "finserv", "primary"),
+        ("200.00", 75, "law", "individual"),
+    ] {
+        let mut rl = json!({"limitId": "codex", "planType": plan, "individualLimit": {"limit": limit, "used": "50.00", "remainingPercent": rem, "resetsAt": 1_900_090_000, "unit": "usd"}});
+        if limit == "unlimited" {
+            rl["primary"] =
+                json!({"usedPercent": 15, "windowDurationMins": 300, "resetsAt": 1_900_003_600});
+        }
+        let notif = json!({"method": "account/rateLimits/updated", "params": {"rateLimits": rl}});
+        book.validate("ServerNotification", &notif).unwrap();
+        let Notification::RateLimitsUpdated(snap) =
+            parse_notification("account/rateLimits/updated", notif["params"].clone())
+        else {
+            panic!()
+        };
+        let w = usage::windows(&snap);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].id, expected_id);
+    }
+
+    // 0.179.0 item/completed additions (moderation, contentTokenCount, environmentId, imageMetadata)
+    // and 0.180.0 agentMessage.fileEnvironment + classified functionCallOutput.
+    let agent = json!({"method": "item/completed", "params": {"threadId": "codex-thr", "turnId": "turn_1", "completedAtMs": 1_700_000_001_000i64, "contentTokenCount": 42, "item": {"type": "agentMessage", "id": "msg_1", "text": "Hello", "phase": "final_answer", "moderation": {"moderated": false, "display": null, "promptWellbeingResults": null}}}});
+    let mcp = completed_notif(
+        json!({"type": "mcpToolCall", "id": "mcp_1", "server": "goat", "tool": "goat_call", "status": "completed", "arguments": {"path": "thread.list", "args": {}}, "environmentId": "env_1", "result": {"content": [{"type": "text", "text": "ok"}]}}),
+    );
+    let img = completed_notif(
+        json!({"type": "imageGeneration", "id": "img_1", "status": "completed", "result": "", "savedPath": "/tmp/out.png", "imageMetadata": {"width": 1024, "height": 1024}}),
+    );
+    for frame in [&agent, &mcp, &img] {
+        book.validate("ServerNotification", frame).unwrap();
+        let Notification::ItemCompleted(n) =
+            parse_notification("item/completed", frame["params"].clone())
+        else {
+            panic!()
+        };
+        assert_eq!(
+            completed_item(&n.item, &ctx).unwrap().status,
+            TurnItemStatus::Completed
+        );
+    }
+    for env in [
+        json!({"environmentId": "env_1", "workspaceRoots": ["/workspace"], "cwd": "/workspace/app"}),
+        json!({"environmentId": "env_1", "workspaceRoots": []}),
+        Value::Null,
+    ] {
+        let frame = completed_notif(
+            json!({"type": "agentMessage", "id": "msg_1", "text": "See src/lib.rs", "phase": "final_answer", "fileEnvironment": env}),
+        );
+        book.validate("ServerNotification", &frame).unwrap();
+        let Notification::ItemCompleted(n) =
+            parse_notification("item/completed", frame["params"].clone())
+        else {
+            panic!()
+        };
+        assert!(
+            matches!(completed_item(&n.item, &ctx).unwrap().body, TurnItemBody::AssistantMessage { ref text, .. } if text == "See src/lib.rs")
+        );
+    }
+    for kind in ["toolResult", "delegation", "automation"] {
+        let frame = completed_notif(
+            json!({"type": "functionCallOutput", "id": "out_1", "name": "automation", "namespace": null, "output": "Check", "kind": kind, "isSteer": true}),
+        );
+        book.validate("ServerNotification", &frame).unwrap();
+        let Notification::ItemCompleted(n) =
+            parse_notification("item/completed", frame["params"].clone())
+        else {
+            panic!()
+        };
+        assert_eq!(n.item.id(), Some("out_1"));
+        assert_eq!(started_item(&n.item, &ctx), None);
+        assert_eq!(completed_item(&n.item, &ctx), None);
+    }
+    let later = completed_notif(
+        json!({"type": "functionCallOutput", "id": "out_2", "name": "later", "output": [{"type": "inputText", "text": "x"}], "kind": "somethingLater", "laterField": {"a": 1}}),
+    );
+    let Notification::ItemCompleted(n) =
+        parse_notification("item/completed", later["params"].clone())
+    else {
+        panic!()
+    };
+    assert_eq!(n.item.id(), Some("out_2"));
+
+    // 0.179.0 ThreadTurnsListResponse, ThreadMetadataListResponse, ThreadItemsReadResponse.
+    let file_edit_rec = json!({"turnId": "turn_1", "firstSeenOrdinal": 1, "sourceItemId": "msg_1", "record": {"type": "fileEdits", "cwd": "/workspace", "files": [{"path": "src/lib.rs", "added": 4, "removed": 1, "renamedTo": null}]}});
+    let turns_resp = json!({"data": [{"id": "turn_1", "clientTurnId": "run_0179", "rootTurnId": "turn_1", "status": "completed", "items": [], "itemsView": "summary", "error": null, "startedAt": 1_700_000_000, "completedAt": 1_700_000_005, "durationMs": 5000, "metadata": {"data": [file_edit_rec], "nextCursor": "cur_2"}}], "nextCursor": null, "backwardsCursor": null, "itemsRevision": "rev_1"});
+    book.validate("v2/ThreadTurnsListResponse", &turns_resp)
+        .unwrap();
+    let decoded_turns: TurnsListResponse = serde_json::from_value(turns_resp).unwrap();
+    assert_eq!(
+        decoded_turns.data[0].client_turn_id.as_deref(),
+        Some("run_0179")
+    );
+    assert_eq!(
+        decoded_turns.data[0].status,
+        Some(TurnStatusWire::Completed)
+    );
+    assert_eq!(
+        decoded_turns.data[0]
+            .metadata
+            .as_ref()
+            .and_then(|m| m.next_cursor.as_deref()),
+        Some("cur_2")
+    );
+
+    let meta_resp = json!({"data": [file_edit_rec], "nextCursor": null, "unavailableTurnIds": []});
+    book.validate("v2/ThreadMetadataListResponse", &meta_resp)
+        .unwrap();
+    let decoded_meta: ThreadMetadataListResponse = serde_json::from_value(meta_resp).unwrap();
+    assert_eq!(decoded_meta.data.len(), 1);
+
+    let items_resp = json!({"data": [{"turnId": "turn_1", "startedAtMs": 1_700_000_000_000i64, "completedAtMs": 1_700_000_001_000i64, "outputDeferred": false, "item": {"type": "imageGeneration", "id": "img_def", "status": "completed", "imageRef": {"turnId": "turn_1", "itemId": "img_def", "index": 0, "width": 512, "height": 512, "sourceKey": null}, "imageMetadata": {"format": "png"}}}]});
+    book.validate("v2/ThreadItemsReadResponse", &items_resp)
+        .unwrap();
+    let native: ThreadItem = serde_json::from_value(items_resp["data"][0]["item"].clone()).unwrap();
+    assert_eq!(native.id(), Some("img_def"));
+
+    // ServerRequest samples (including 0.179.0 elicitation.environmentId).
+    for req in [
+        json!({"id": 0, "method": "item/fileChange/requestApproval", "params": {"threadId": "t", "turnId": "u", "itemId": "i", "startedAtMs": 1, "reason": null}}),
+        json!({"id": 42, "method": "mcpServer/elicitation/request", "params": {"threadId": "thr_1", "turnId": "turn_1", "serverName": "goat", "environmentId": "env_1", "mode": "form", "message": "Confirm", "requestedSchema": {"type": "object", "properties": {"approval": {"type": "string", "enum": ["once", "always"]}}, "required": ["approval"]}}}),
+    ] {
+        book.validate("ServerRequest", &req).unwrap();
+        let parsed = parse_server_request(req["method"].as_str().unwrap(), req["params"].clone());
+        assert!(
+            matches!(parsed, ParsedRequest::Known(ref r) if req["method"] != "mcpServer/elicitation/request" || matches!(r.as_ref(), ServerRequest::Elicitation(p) if p.server_name == "goat"))
+        );
+    }
 }

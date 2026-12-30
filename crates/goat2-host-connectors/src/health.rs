@@ -6,7 +6,6 @@ use std::sync::Mutex;
 
 use goat2_contracts::{ConnectorFailureHint, ConnectorHealthStatus, ConnectorHintKind};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 /// Consecutive transient errors before transitioning to `Unreachable`.
 const UNREACHABLE_THRESHOLD: u32 = 2;
@@ -37,8 +36,7 @@ impl ConnectorHealthMonitor {
             "envKeys": sorted_env,
         });
         let bytes = serde_json::to_vec(&payload).unwrap_or_default();
-        let digest = Sha256::digest(&bytes);
-        digest.iter().map(|b| format!("{b:02x}")).collect()
+        goat2_host_kit::primitives::sha256_hex(&bytes)
     }
 
     /// Records a successful probe, resetting consecutive error counters.

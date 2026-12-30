@@ -17,8 +17,7 @@ use crate::policy::SandboxPolicy;
 /// Canonical non-retryable error code emitted when the immutable safety gate denies an action.
 pub const ERR_IMMUTABLE_SAFETY_GATE_DENIED: &str = "immutable_safety_gate_denied";
 
-/// Environment variable names (ASCII case-insensitive) that represent prohibited safety-gate
-/// or sandbox bypass attempts.
+/// Prohibited bypass environment keys, matched ASCII case-insensitively.
 const PROHIBITED_BYPASS_ENV_KEYS: &[&str] = &[
     "GOAT2_DISABLE_SAFETY_GATE",
     "GOAT2_BYPASS_SAFETY_GATE",
@@ -70,10 +69,7 @@ impl std::fmt::Display for SafetyGateViolation {
 
 impl std::error::Error for SafetyGateViolation {}
 
-/// Opaque, monotonic-only safety gate sealing mandatory security controls.
-///
-/// All fields are private so external crates can inspect or tighten the gate,
-/// never mutate or weaken an active protection.
+/// Callers can inspect or tighten mandatory protections but cannot weaken them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImmutableSafetyGate {
     require_credential_masking: bool,
@@ -107,8 +103,7 @@ impl ImmutableSafetyGate {
         GLOBAL.get_or_init(Self::strict)
     }
 
-    /// Monotonic combination: every protection enabled in either `self` or `other` remains
-    /// enabled in the returned gate. Protections can never be turned off.
+    /// Retain every protection enabled in either gate.
     pub const fn tighten(self, other: Self) -> Self {
         Self {
             require_credential_masking: self.require_credential_masking
@@ -206,10 +201,7 @@ impl ImmutableSafetyGate {
         Ok(())
     }
 
-    /// Reject any attempt to set a prohibited bypass flag in a JSON argument/settings object.
-    ///
-    /// Walks objects and arrays recursively (failing closed past depth 64) so nested override
-    /// fields cannot sneak past the gate.
+    /// Reject prohibited bypass flags anywhere in JSON objects and arrays. Fail beyond depth 64.
     pub fn check_json_bypass_attempt(
         &self,
         value: &serde_json::Value,

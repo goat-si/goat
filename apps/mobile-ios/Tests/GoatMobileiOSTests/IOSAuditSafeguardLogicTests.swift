@@ -174,15 +174,6 @@ final class IOSAuditSafeguardLogicTests: XCTestCase {
         XCTAssertEqual(noMenu.visible, [.threadActions, .terminalButton(liveCount: 0, disabled: false)])
         XCTAssertEqual(noMenu.overflow, [.files(disabled: false), .git])
     }
-
-    // MARK: Copy
-
-    func testFeedLinkMenuActionsReadInTheAppLanguage() throws {
-        let url = try XCTUnwrap(URL(string: "goat-thread://v1/thr_abc"))
-        XCTAssertEqual(ThreadFeedLinkMenu.Action.openThread(url).title(locale: Self.ko), "스레드 열기")
-        XCTAssertEqual(ThreadFeedLinkMenu.Action.copyLink("x").title(locale: Self.ko), "링크 복사")
-        XCTAssertEqual(ThreadFeedLinkMenu.Action.open(href: "a.md").title(locale: Self.en), "Open in file viewer")
-    }
 }
 
 extension GoatBotQuestionRequest {

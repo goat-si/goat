@@ -50,7 +50,7 @@ fn encoded(bytes: &[u8]) -> String {
 
 /// A phone with one shared file. It hands out `served`, which may not be what it announced.
 fn sharing(announced: &'static [u8], served: &'static [u8]) -> AndroidBridgeSession {
-    let sha = hex(&Sha256::digest(announced));
+    let sha = sha256_hex(announced);
     session(move |op, params| match op {
         "file_list" => Ok(json!({ "files": [
             { "id": ID, "name": "a.txt", "size": announced.len(), "sha256": sha, "sharedAtMs": 5 },
@@ -87,7 +87,7 @@ async fn a_shared_file_arrives_in_parts_and_only_as_it_was_announced() {
 #[tokio::test]
 async fn a_file_for_the_phone_goes_in_parts_that_fit_a_request() {
     let bytes: Vec<u8> = (0..PUT_BYTES * 2 + 7).map(|n| n as u8).collect();
-    let expected = hex(&Sha256::digest(&bytes));
+    let expected = sha256_hex(&bytes);
     let mut got: Vec<u8> = Vec::new();
     let total = bytes.len();
     let phone = session(move |op, params| {
@@ -103,7 +103,7 @@ async fn a_file_for_the_phone_goes_in_parts_that_fit_a_request() {
         if got.len() < total {
             return Ok(json!({ "received": got.len() }));
         }
-        assert_eq!(hex(&Sha256::digest(&got)), expected);
+        assert_eq!(sha256_hex(&got), expected);
         Ok(json!({ "received": got.len(), "savedAs": "n (1).bin" }))
     });
     assert_eq!(

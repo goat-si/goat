@@ -945,6 +945,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     },
     sweepLeftovers,
     checkBundleUnlinked(): boolean {
+      if (updates.getState().status === "unlinked_bundle_restart_required") return true;
       const unlinked = isPathUnlinkedOrReplacedSync(startupTargetPath, startupDevIno);
       if (unlinked) updates.markBundleUnlinked();
       return unlinked;

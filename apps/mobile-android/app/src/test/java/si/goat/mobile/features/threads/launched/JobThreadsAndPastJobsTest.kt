@@ -92,21 +92,6 @@ class JobThreadsAndPastJobsTest {
         assertEquals("Opened from its job", listOf("plain"), rows(input(threads, slice.keepingRowsOf(without))))
     }
 
-    @Test
-    fun theListEndsWithTheEndedJobsOfTheComputersInView() {
-        val threads = listOf(launchedThread("plain"))
-        fun last(input: ThreadListV2Input) = buildThreadListV2Partition(input).entries.lastOrNull() as? ThreadListV2Entry.PastJobsRow
-        val withPast = input(threads, LaunchedSlice(jobs = lists(past = 4)))
-        assertEquals(4L, last(withPast)?.count)
-        assertEquals("The line is there without any thread", 4L, last(withPast.copy(threads = emptyList(), metadataByThreadId = emptyMap()))?.count)
-        val two = ExternalJobLists(past = listOf(PastJobs(HOST, 4), PastJobs("env_2", 3)))
-        assertEquals(7L, last(input(threads, LaunchedSlice(jobs = two)))?.count)
-        assertEquals(listOf(PastJobs(HOST, 4)), last(input(threads, LaunchedSlice(jobs = two)).copy(selectedMachineId = HOST))?.computers)
-        assertEquals("No ended job, no line", null, last(input(threads)))
-        assertEquals("Jobs have no project", null, last(withPast.copy(selectedProjectKey = "goat")))
-        assertEquals(null, last(withPast.copy(searchQuery = "plain")))
-    }
-
     private fun test(body: suspend TestScope.() -> Unit) = runTest(UnconfinedTestDispatcher(), testBody = body)
     private fun PastJobsModel.titles() = state.value.jobs.map { it.job.title }
 

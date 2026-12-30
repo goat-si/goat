@@ -112,11 +112,8 @@ export async function findChatFileLinkMatch(
   return pickWorkspaceLinkMatch(normalized, cwd, entries);
 }
 
-/**
- * BD-217: Resolves a local media file's effective workspace root against registered local projects
- * on the same environment using normalized path-containment (`workspaceRelativeFilePath`, rejecting
- * `..` traversals and non-`local-exec` environments).
- */
+/** In local-exec only, accept media under a registered root in the same
+ * environment after normalizing paths and rejecting traversal. */
 export function resolveCrossProjectLocalMediaCwd(input: {
   readonly resolvedFilePath: string | undefined;
   readonly cwd: string | undefined;

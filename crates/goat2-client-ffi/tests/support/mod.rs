@@ -377,3 +377,181 @@ pub struct PageNext {
     pub entries: Vec<WindowEntry>,
     pub next: Option<WindowCursor>,
 }
+
+// The mobile transport tests also include pen_support directly, without the FFI crate.
+#[cfg(unix)]
+#[path = "../pen_support/mod.rs"]
+pub mod pen_support;
+
+#[cfg(unix)]
+pub mod pen {
+    use super::pen_support::{Node, NodeOptions, Registration, Relay, Root};
+    use goat2_client_ffi::{
+        PenChannel, PenCloseEvent, PenIdentityKeys, PenListenerError, PenOpenOptions, PenPathKind,
+        PenPqMode, PenSocketListener, PenTransportConfig, PenTransportManager, pen_new_identity,
+    };
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    pub fn relay_node(tunnel: bool, direct: bool) -> (Root, Relay, Node) {
+        let root = Root::new();
+        let relay = Relay::start_with(&root, tunnel);
+        let node = Node::start(
+            &root,
+            "n",
+            &NodeOptions {
+                relays: vec![relay.url()],
+                direct,
+                ..NodeOptions::default()
+            },
+        );
+        node.wait_uplinks(&[relay.url()]);
+        (root, relay, node)
+    }
+
+    pub fn phone() -> PenIdentityKeys {
+        pen_new_identity().expect("phone identity")
+    }
+
+    pub fn list(reg: &mut Registration, phones: &[&PenIdentityKeys], vouch: bool) {
+        let clients: Vec<(String, String)> = phones
+            .iter()
+            .map(|p| (p.node_id.clone(), p.noise_pub_b64.clone()))
+            .collect();
+        reg.set_clients(&clients);
+        if vouch {
+            reg.vouch();
+        }
+    }
+
+    pub fn config(channel: PenChannel, pq: PenPqMode) -> PenTransportConfig {
+        PenTransportConfig {
+            channel,
+            pq_mode: pq,
+            allow_loopback_direct: true,
+            enforce_relay_allowlist: false,
+            ..PenTransportConfig::default()
+        }
+    }
+
+    pub fn ws_manager() -> Arc<PenTransportManager> {
+        PenTransportManager::new(config(PenChannel::Release, PenPqMode::Prefer)).unwrap()
+    }
+
+    #[derive(Debug)]
+    enum Ev {
+        Open(PenPathKind),
+        Text(String),
+        Binary,
+        Close(PenCloseEvent),
+    }
+
+    struct Listener(mpsc::Sender<Ev>);
+
+    impl PenSocketListener for Listener {
+        fn on_open(&self, _: String, _: u64, path: PenPathKind) -> Result<(), PenListenerError> {
+            let _ = self.0.send(Ev::Open(path));
+            Ok(())
+        }
+        fn on_text_frame(&self, _: String, _: u64, text: String) -> Result<(), PenListenerError> {
+            let _ = self.0.send(Ev::Text(text));
+            Ok(())
+        }
+        fn on_binary_frame(&self, _: String, _: u64, _: Vec<u8>) -> Result<(), PenListenerError> {
+            let _ = self.0.send(Ev::Binary);
+            Ok(())
+        }
+        fn on_close(&self, event: PenCloseEvent) -> Result<(), PenListenerError> {
+            let _ = self.0.send(Ev::Close(event));
+            Ok(())
+        }
+    }
+
+    pub struct Sock {
+        pub id: String,
+        rx: mpsc::Receiver<Ev>,
+    }
+
+    pub fn next_id() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub fn open(
+        mgr: &PenTransportManager,
+        phone: &PenIdentityKeys,
+        node: &Node,
+        relays: Vec<String>,
+        direct: Vec<String>,
+    ) -> Sock {
+        let n = next_id();
+        let id = format!("s{n}");
+        let (tx, rx) = mpsc::channel();
+        mgr.open_socket(
+            PenOpenOptions {
+                socket_id: id.clone(),
+                generation: n,
+                node_id: node.node_id.clone(),
+                remote_noise_pub_b64: node.noise_pub_b64.clone(),
+                local_noise_key_b64: phone.noise_key_b64.clone(),
+                local_sign_key_b64: phone.sign_key_b64.clone(),
+                relays,
+                fallback_relays: Vec::new(),
+                direct,
+                service: "goat2".into(),
+                ws_path: "/ws".into(),
+                timeout_ms: 15_000,
+            },
+            Arc::new(Listener(tx)),
+        )
+        .expect("open_socket accepted");
+        Sock { id, rx }
+    }
+
+    impl Sock {
+        pub fn assert_idle(&self, reason: &str) {
+            if let Ok(event) = self.rx.try_recv() {
+                panic!("{reason}: unexpected {event:?} on {}", self.id);
+            }
+        }
+
+        fn next(&self) -> Ev {
+            self.rx
+                .recv_timeout(Duration::from_secs(20))
+                .expect("a socket event within 20 s")
+        }
+        pub fn opened(&self) -> PenPathKind {
+            match self.next() {
+                Ev::Open(path) => path,
+                other => panic!("socket {} did not open: {other:?}", self.id),
+            }
+        }
+        pub fn closed(&self) -> PenCloseEvent {
+            loop {
+                match self.next() {
+                    Ev::Close(ev) => return ev,
+                    Ev::Open(_) => panic!("socket {} opened where it must not", self.id),
+                    _ => {}
+                }
+            }
+        }
+        pub fn text(&self) -> String {
+            match self.next() {
+                Ev::Text(t) => t,
+                other => panic!("no text: {other:?}"),
+            }
+        }
+        pub fn echo(&self, mgr: &PenTransportManager, text: &str) {
+            mgr.send_text(self.id.clone(), text.to_owned())
+                .expect("send");
+            let back = self.text();
+            assert!(
+                back == text,
+                "echo of {} bytes came back as {} bytes",
+                text.len(),
+                back.len()
+            );
+        }
+    }
+}

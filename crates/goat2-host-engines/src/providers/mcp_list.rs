@@ -21,9 +21,9 @@ pub struct McpProviderListInput<'a> {
     pub local_providers: &'a Providers,
     pub remote_machine: Option<Value>,
     pub redaction_values: Vec<String>,
-    pub parent_thread_id: &'a str,
-    pub inherited: &'a ModelSelection,
-    pub runtime_mode: &'a goat2_contracts::RuntimeMode,
+    pub parent_thread_id: Option<&'a str>,
+    pub inherited: Option<&'a ModelSelection>,
+    pub runtime_mode: Option<&'a goat2_contracts::RuntimeMode>,
     pub is_plan_mode: bool,
     pub caller_kind: ThreadKind,
     pub search: &'a str,
@@ -207,15 +207,14 @@ fn closed_text(provider: &ServerProviderEntry) -> Option<String> {
     ))
 }
 
-/// Redact any substring matching a stored provider secret (>= `MIN_SECRET_CHARS`) in `text`.
+/// Redact any substring matching a stored provider secret (>= `MIN_SECRET_CHARS`) in `text`
+/// in a single longest-first pass (replacement markers are never re-scanned).
 pub fn redact_provider_text(text: &str, secrets: &[String]) -> String {
-    let mut out = text.to_owned();
-    for secret in secrets {
-        if !secret.is_empty() && out.contains(secret.as_str()) {
-            out = out.replace(secret.as_str(), "[REDACTED]");
-        }
-    }
-    out
+    goat2_secret_redaction::redact_exact_needles(
+        text,
+        secrets,
+        goat2_secret_redaction::replacement(),
+    )
 }
 
 /// Recursively redact stored provider secrets and pattern-matched credentials from a JSON value.
@@ -247,11 +246,10 @@ pub fn build_mcp_provider_list(
     input: McpProviderListInput<'_>,
     redact_log: impl Fn(&str) -> String,
 ) -> Value {
-    let (mut secrets, short): (Vec<_>, Vec<_>) = input
+    let (secrets, short): (Vec<_>, Vec<_>) = input
         .redaction_values
         .into_iter()
         .partition(|value| value.chars().count() >= MIN_SECRET_CHARS);
-    secrets.sort_unstable_by_key(|value| std::cmp::Reverse(value.len()));
     let redact_text = |value: &str| redact_log(&redact_provider_text(value, &secrets));
     let safe = |value: &str| !short.iter().any(|s| s == value) && redact_text(value) == value;
     let safe_opt = |value: Option<&str>| -> Option<String> {
@@ -262,16 +260,17 @@ pub fn build_mcp_provider_list(
     };
 
     let inherited = input.inherited;
-    let descriptors = input
-        .providers
-        .iter()
-        .find(|p| p.instance_id == inherited.instance_id)
-        .and_then(|p| p.probe.models.iter().find(|m| m.slug == inherited.model))
-        .and_then(|m| m.capabilities.as_ref())
-        .and_then(|c| c.option_descriptors.as_ref());
+    let descriptors = inherited.and_then(|inherited| {
+        input
+            .providers
+            .iter()
+            .find(|p| p.instance_id == inherited.instance_id)
+            .and_then(|p| p.probe.models.iter().find(|m| m.slug == inherited.model))
+            .and_then(|m| m.capabilities.as_ref())
+            .and_then(|c| c.option_descriptors.as_ref())
+    });
     let inherited_options: Vec<&ProviderOptionSelection> = inherited
-        .options
-        .as_deref()
+        .and_then(|inherited| inherited.options.as_deref())
         .unwrap_or_default()
         .iter()
         .filter(|selection| {
@@ -351,8 +350,10 @@ pub fn build_mcp_provider_list(
                     };
                     if show_current
                         || model.is_custom
-                        || (provider.instance_id == inherited.instance_id
-                            && model.slug == inherited.model)
+                        || inherited.is_some_and(|inherited| {
+                            provider.instance_id == inherited.instance_id
+                                && model.slug == inherited.model
+                        })
                     {
                         listed.push(model);
                     }
@@ -535,8 +536,8 @@ pub fn build_mcp_provider_list(
 
     let mut answer = json!({
         "parentThreadId": input.parent_thread_id,
-        "inheritedProviderInstanceId": safe(inherited.instance_id.as_str()).then_some(&inherited.instance_id),
-        "inheritedModel": safe(&inherited.model).then_some(&inherited.model),
+        "inheritedProviderInstanceId": inherited.and_then(|inherited| safe(inherited.instance_id.as_str()).then_some(&inherited.instance_id)),
+        "inheritedModel": inherited.and_then(|inherited| safe(&inherited.model).then_some(&inherited.model)),
         "inheritedOptions": inherited_options,
         "runtimeMode": input.runtime_mode,
         "interactionMode": if input.is_plan_mode { "plan" } else { "default" },
@@ -791,9 +792,9 @@ fn a_closed_account_shows_its_reason_credits_and_still_runs_named_work() {
                 local_providers: &local,
                 remote_machine: Some(json!({"nodeId": "device-b", "name": "Mac B"})),
                 redaction_values: Vec::new(),
-                parent_thread_id: "t",
-                inherited: &inherited,
-                runtime_mode: &goat2_contracts::RuntimeMode::FullAccess,
+                parent_thread_id: Some("t"),
+                inherited: Some(&inherited),
+                runtime_mode: Some(&goat2_contracts::RuntimeMode::FullAccess),
                 is_plan_mode: false,
                 caller_kind: ThreadKind::User,
                 search: "",
@@ -837,5 +838,18 @@ fn a_closed_account_shows_its_reason_credits_and_still_runs_named_work() {
     assert_eq!(
         (&row["isDriverDefault"], &row["paused"]),
         (&Value::Null, &Value::Null)
+    );
+}
+
+#[test]
+fn redact_provider_text_is_single_pass_longest_first_and_never_rescans_markers() {
+    let secrets = vec![
+        "secret".to_owned(),
+        "secret-longer-value".to_owned(),
+        "REDACTED".to_owned(),
+    ];
+    assert_eq!(
+        redact_provider_text("prefix secret-longer-value and secret end", &secrets),
+        "prefix [REDACTED] and [REDACTED] end"
     );
 }

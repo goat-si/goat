@@ -32,7 +32,7 @@ import { SidebarProvider } from "../components/ui/sidebar";
 import { SidebarMenuButton } from "../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { effectiveShortcutsForCommand, formatShortcutLabel } from "../keybindings";
-import { selectProjectGroupingSettings } from "../logicalProject";
+import { selectProjectGroupingSettings } from "@goat2/client/runtime/state/projectGrouping";
 import { useClientSettings } from "../hooks/useSettings";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";

@@ -1,4 +1,3 @@
-// The composer's model control while the draft runs in a cloud: the same control as for a machine, over the cloud accounts.
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
 import { ModelChip } from "../providers/ModelChip.tsx";

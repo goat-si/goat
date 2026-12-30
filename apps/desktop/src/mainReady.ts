@@ -102,15 +102,14 @@ export function beginDesktopHostStart(input: {
   readonly DATA_DIR: string;
 }): { readonly startHost: () => void; readonly restartHost: () => void } {
   const { log, shellEnvironment, hostEnv, externalLauncher, passkeyBridgeServer, shippedHostVersionReady, supervisor, mainWindow, DATA_DIR } = input;
-  // The last login-shell answer is in the host env at once; the probe refreshes it for later starts.
-  // Without one (first launch, new shell), every host start waits for the probe, the menu's Start
-  // Host included: started from Finder the host would otherwise not find codex & co, and a running
-  // host cannot take the answer later (review shellenv-4).
-  // v1 retries a login shell that does not answer (30 s, 2 min, 10 min, review shellenv2-1); a later
-  // answer reaches the next host start, and Restart Host… applies it to the running one.
-  // With a cached answer a host start still gives the login shell a bounded wait (hostStartReady): credentials and
-  // proxies are never cached, and an export added since the cache was written must reach this host (#5591, #5613).
+  // Apply the last cached login-shell answer (plus well-known CLI dirs and macOS UTF-8 LC_CTYPE)
+  // at once and warm/refresh the login shell asynchronously in the background (with v1's bounded
+  // retries: 30 s, 2 min, 10 min). Attaching to an already-running host never waits on the login
+  // shell or passkey bridge (only shippedHostVersionReady). Spawning a new host awaits only fast
+  // session-CA recovery on warm caches without owed live-only settings, a bounded cold-launch wait
+  // when uncached, or LIVE_ANSWER_WAIT_MS when the cache names uncached credentials/proxies (#5591, #5613).
   const cached = shellEnvironment.installCached(hostEnv);
+  let spawnGateSettled = false;
   const discovery = shellEnvironment.startDiscovery(hostEnv, {
     onLateAnswer: () => {
       void externalLauncher.getAvailableEditors({ forceRefresh: true }).catch(() => undefined);
@@ -119,10 +118,12 @@ export function beginDesktopHostStart(input: {
   });
   void discovery.first.then((answered) => {
     if (answered) void externalLauncher.getAvailableEditors({ forceRefresh: true }).catch(() => undefined);
-    log(`shell environment: ${answered ? "login shell answered" : "login shell did not answer (retrying)"}`);
+    log(
+      `shell environment: ${answered && !cached && spawnGateSettled ? "login shell answered late (Restart Host applies it)" : answered ? "login shell answered" : "no answer (retrying)"}`,
+    );
   });
   log(
-    `shell environment: ${cached ? (shellEnvironment.needsLiveAnswer ? "cached answer applied, waiting for the login shell's uncached settings" : "cached answer applied") : "no cached answer, waiting for the login shell"}`,
+    `shell environment: ${cached ? (shellEnvironment.needsLiveAnswer ? "cached, waiting for uncached settings" : "cached, refreshing in background") : "uncached, bounded wait"}`,
   );
   const passkeyBridgeReady: Promise<unknown> =
     process.platform === "darwin"
@@ -131,10 +132,16 @@ export function beginDesktopHostStart(input: {
           return null;
         })
       : Promise.resolve(null);
-  // Only host starts wait for these; the window below loads at once.
-  const hostEnvironmentReady: Promise<unknown> = Promise.all([
+  // Attaching to an already-running host only needs the shipped host version; spawning a new host
+  // waits for session CA / bounded login-shell readiness and the passkey bridge. Windows load at once.
+  const hostSpawnReady: Promise<unknown> = Promise.all([
     shellEnvironment.hostStartReady(discovery.first, cached),
     passkeyBridgeReady,
+  ]).finally(() => {
+    spawnGateSettled = true;
+  });
+  supervisor.setSpawnReady(hostSpawnReady);
+  const hostEnvironmentReady: Promise<unknown> = Promise.all([
     shippedHostVersionReady,
   ]);
   const startHost = () => void hostEnvironmentReady.then(() => supervisor.start());

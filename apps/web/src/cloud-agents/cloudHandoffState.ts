@@ -49,7 +49,6 @@ export function closeCloudHandoff(): void {
   if (last && last.request !== started) last.request.done(false);
 }
 
-/** link: the thread the work came from, and its session. */
 export function handoffStarted(request: HandoffRequest, link: CloudThreadLink | null): void {
   started = request;
   if (link) linkCloudThread(link);

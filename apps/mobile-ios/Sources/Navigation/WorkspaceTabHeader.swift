@@ -24,12 +24,27 @@ public struct WorkspaceTabHeaderAction: Identifiable {
     }
 }
 
+/// Pure width threshold for folding extra tab-header actions (Search + Connect Apps) into `...`
+/// inside a narrow split-view sidebar (< 320pt, matching Android's <= 315dp Bots header rule).
+public enum WorkspaceTabHeaderLayout {
+    public static let foldThresholdWidth: CGFloat = 320
+
+    public static func foldsExtraActions(
+        containerWidth: CGFloat,
+        extraActionCount: Int,
+        allowFolding: Bool = true
+    ) -> Bool {
+        allowFolding && extraActionCount >= 2 && containerWidth > 0 && containerWidth < foldThresholdWidth
+    }
+}
+
 /// Shared `52pt` top header across Bots, Threads, Inbox, and Library tabs so tab switches never shift chrome.
 /// Mirrors `apps/mobile/src/features/workspace/WorkspaceTabHeader.tsx:21-91` 1:1 (zero full-width bottom divider)
 /// while preserving the single-generic `WorkspaceTabHeader<CenterContent>` public API signature.
 public struct WorkspaceTabHeader<CenterContent: View>: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @State private var measuredWidth: CGFloat = 0
 
     public let accountInitials: String
     public let trailingSymbol: String
@@ -41,6 +56,8 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
     public let trailingVisible: Bool
     /// More buttons before the trailing one. They sit closer together, so three still leave room for the centre.
     public let extraActions: [WorkspaceTabHeaderAction]
+    /// False keeps actions unfolded (e.g. while inline search is open so Cancel stays directly tappable).
+    public let allowExtraActionFolding: Bool
     public let centerAlignment: Alignment
     @ViewBuilder public let center: () -> CenterContent
 
@@ -50,6 +67,7 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
         trailingAccessibilityLabel: String,
         trailingVisible: Bool = true,
         extraActions: [WorkspaceTabHeaderAction] = [],
+        allowExtraActionFolding: Bool = true,
         centerAlignment: Alignment = .center,
         onAccountTap: @escaping () -> Void,
         onTrailingTap: @escaping () -> Void,
@@ -60,6 +78,7 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
         self.trailingAccessibilityLabel = trailingAccessibilityLabel
         self.trailingVisible = trailingVisible
         self.extraActions = extraActions
+        self.allowExtraActionFolding = allowExtraActionFolding
         self.centerAlignment = centerAlignment
         self.onAccountTap = onAccountTap
         self.onTrailingTap = onTrailingTap
@@ -67,6 +86,22 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
     }
 
     public var body: some View {
+        let foldExtraActions = WorkspaceTabHeaderLayout.foldsExtraActions(
+            containerWidth: measuredWidth,
+            extraActionCount: extraActions.count,
+            allowFolding: allowExtraActionFolding
+        )
+        headerRow(foldExtraActions: foldExtraActions)
+            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+            .frame(height: GoatTokens.Layout.workspaceHeaderHeight)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+                if abs(measuredWidth - width) > 0.5 {
+                    measuredWidth = width
+                }
+            }
+    }
+
+    private func headerRow(foldExtraActions: Bool) -> some View {
         HStack(spacing: 8) {
             Button(action: onAccountTap) {
                 ZStack(alignment: .leading) {
@@ -96,6 +131,35 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
                 .frame(maxWidth: .infinity, alignment: centerAlignment)
 
             HStack(spacing: 0) {
+            if foldExtraActions {
+                let anyDot = extraActions.contains(where: \.showsDot)
+                let attentionValues = extraActions.map(\.accessibilityValue).filter { !$0.isEmpty }.joined(separator: ", ")
+                Menu {
+                    ForEach(extraActions) { item in
+                        Button(action: item.action) {
+                            Text(item.accessibilityLabel)
+                        }
+                        .accessibilityLabel(item.accessibilityLabel)
+                        .accessibilityValue(item.accessibilityValue)
+                    }
+                } label: {
+                    circle { glyph(.symbol("ellipsis")) }
+                        .overlay(alignment: .topTrailing) {
+                            if anyDot {
+                                Circle()
+                                    .fill(palette.attention.color)
+                                    .frame(width: GoatTokens.Layout.attentionDotSize, height: GoatTokens.Layout.attentionDotSize)
+                                    .padding(1.5)
+                                    .background(palette.screen.color, in: Circle())
+                            }
+                        }
+                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(GoatL10n.sourceText("More actions", ko: "더 보기", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                .accessibilityValue(attentionValues)
+            } else {
             ForEach(extraActions) { item in
                 Button(action: item.action) {
                     circle { glyph(item.glyph) }
@@ -114,6 +178,7 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(item.accessibilityLabel)
                 .accessibilityValue(item.accessibilityValue)
+            }
             }
             if trailingVisible {
             Button(action: onTrailingTap) {
@@ -136,8 +201,6 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
             }
             }
         }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-        .frame(height: GoatTokens.Layout.workspaceHeaderHeight)
     }
 
     /// RN `WorkspaceTabHeaderButton` sits on `GlassSurface`.
@@ -420,6 +483,7 @@ public struct WorkspaceMachinePill: View {
                         .accessibilityHidden(true)
                 }
             }
+            .frame(maxWidth: 210)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel(locale: effectiveLocale))
@@ -446,6 +510,7 @@ public struct WorkspaceMachinePill: View {
                     .foregroundStyle(isActive ? palette.primaryForeground.color : palette.iconMuted.color)
             }
             .padding(.horizontal, 12)
+            .frame(maxWidth: 168)
             .frame(minHeight: GoatTokens.Layout.headerActionButtonSize)
             .modifier(CompactMachinePillSurface(isActive: isActive))
             .frame(minHeight: GoatTokens.Layout.minTouchTarget)

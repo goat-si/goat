@@ -1,13 +1,4 @@
-//! The skills a provider row lists (phone composer report 2026-12-03).
-//!
-//! GOAT 2 engines do not list skills (codex probe.rs: "Not carried: skills"), so the host adds
-//! the ones its send path resolves a `$name` from for a thread on that provider: GOAT 1 asked
-//! codex for `skills/list` and merged GOAT's global skills into every row
-//! (apps/server/src/skills/GlobalSkillsRegistry.ts mergeGlobalSkills). A row lists every root the
-//! send path searches (actor.rs apply_turn_skills_and_sender): workspace, GOAT, its own harness
-//! (with that harness's plugins), `.agents`, then the other harnesses, each skill's scope naming
-//! its root so clients can group the other harnesses apart. Built-in skills stay out: clients
-//! add them by driver.
+//! Provider rows follow the same root order as turn resolution. Clients add built-ins by driver.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -16,9 +7,7 @@ use goat2_contracts::{GlobalSkillEntry, ServerProviderSkill, SkillSource};
 
 use super::{GlobalSkills, SkillListOptions, skill_source_for_driver};
 
-/// The skills a thread on a provider instance of `driver` can name with `$` in `cwd`
-/// (machine-wide ones when `cwd` is `None` or not absolute). Disabled skills stay listed with
-/// `enabled: false`, as GOAT 1's rows did; clients leave them out of the menu.
+/// List mentionable skills, including disabled entries. Only absolute paths add workspace skills.
 pub fn list_for_provider(
     skills: &GlobalSkills,
     disabled_global_skills: &[String],
@@ -38,10 +27,7 @@ pub fn list_for_provider(
     provider_skills(skills.list_unified_for(&opts, active).skills)
 }
 
-/// Each entry's `$` token, in send-path order: the first entry with a name owns it. A later one
-/// from a plugin is offered as `$<plugin>:<slug>` (which the send path resolves to that plugin);
-/// any other later one is left out, since `$name` would reach the earlier skill. So is a second one of
-/// that name from a plugin called the same: both names would reach the first.
+/// The first entry owns the bare name. Offer later plugins by qualified name only when unique.
 fn provider_skills(entries: Vec<GlobalSkillEntry>) -> Vec<ServerProviderSkill> {
     let mut taken = HashSet::new();
     let mut of_plugin = HashSet::new();
@@ -69,8 +55,7 @@ fn provider_skills(entries: Vec<GlobalSkillEntry>) -> Vec<ServerProviderSkill> {
     out
 }
 
-/// The host's skills first (they win a name, as on the send path), then any the driver listed
-/// itself under another name. `None` stays `None` when neither side has any.
+/// Host names win over driver names. Preserve `None` when both are absent.
 pub fn merge_provider_skills(
     host: Vec<ServerProviderSkill>,
     own: Option<Vec<ServerProviderSkill>>,

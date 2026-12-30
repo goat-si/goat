@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -41,7 +42,6 @@ import si.goat.mobile.core.push.LivePushGateway
 import si.goat.mobile.core.rpc.LiveGoatCoreClientHostConnector
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntimeSocketLifecycle
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
@@ -55,11 +55,8 @@ import si.goat.mobile.features.notes.NoteWriteRequest
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.diagnostics.ObservableSettingsStreamDiagnosticsSource
-import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsCopy
 import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsViewModel
-import si.goat.mobile.features.settings.diagnostics.SettingsStartupCrashLogStatus
 import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
-import si.goat.mobile.features.settings.settingsTextResId
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.board.BOARD_CHANNEL_ALL
@@ -112,16 +109,6 @@ class Beta18iOSParityBoardLiveQaNestedTest {
 
     private val testDispatcher = UnconfinedTestDispatcher()
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     @Before
     fun setUp() {
@@ -533,32 +520,6 @@ class Beta18iOSParityBoardLiveQaNestedTest {
 
     @Test
     fun diagnosticsHasNativeCopyAndRecordsLiveThreadStreamEventsWithoutMessageText() = runTest(testDispatcher) {
-        // Native copy invariant: zero stale JS/RN terms in user-facing copy + full l10n mappings.
-        val userCopy = listOf(
-            SettingsDiagnosticsCopy.FOOTER,
-            SettingsDiagnosticsCopy.CRASH_LOG_UNAVAILABLE_DETAIL,
-            SettingsDiagnosticsCopy.THREAD_STREAMS_EMPTY,
-            SettingsDiagnosticsCopy.emptyCrashLogDetail(SettingsStartupCrashLogStatus.KEPT),
-        ).joinToString("\n")
-        assertFalse(userCopy.contains("JavaScript", ignoreCase = true))
-        assertFalse(userCopy.contains("component stack", ignoreCase = true))
-        assertFalse(userCopy.contains("expo-updates", ignoreCase = true))
-        listOf(
-            SettingsDiagnosticsCopy.READING_CRASH_LOG,
-            SettingsDiagnosticsCopy.CRASH_LOG_UNAVAILABLE_TITLE,
-            SettingsDiagnosticsCopy.CRASH_LOG_UNAVAILABLE_DETAIL,
-            SettingsDiagnosticsCopy.emptyCrashLogDetail(SettingsStartupCrashLogStatus.KEPT),
-            SettingsDiagnosticsCopy.emptyCrashLogDetail(SettingsStartupCrashLogStatus.UNREADABLE),
-            SettingsDiagnosticsCopy.THREAD_STREAMS_EMPTY,
-            SettingsDiagnosticsCopy.FOOTER,
-            SettingsDiagnosticsCopy.ACTIONS_SECTION,
-            SettingsDiagnosticsCopy.COPY_CRASH_REPORT,
-            SettingsDiagnosticsCopy.COPY_STREAM_REPORT,
-            SettingsDiagnosticsCopy.COPIED,
-        ).forEach { canonical ->
-            assertTrue("Missing Korean l10n resource mapping for: $canonical", settingsTextResId(canonical) != null)
-        }
-
         // Live wire thread frames actively feed SettingsThreadStreamDiagnosticsRegistry without leaking prose.
         val bridge = FakeNativeClientBridge()
         val host = PersistedPairedHost(

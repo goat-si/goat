@@ -177,17 +177,21 @@ impl SearchIndex {
         vacuum(&conn, SQLITE_INCREMENTAL_VACUUM_PAGES)
     }
 
+    pub(super) fn has_merge_pending(&self) -> bool {
+        self.merge_pending
+            .iter()
+            .any(|flag| flag.load(Ordering::Acquire))
+    }
+
     pub(super) fn schedule_merges(&self) {
         for pending in &self.merge_pending {
-            pending.store(true, Ordering::Relaxed);
+            pending.store(true, Ordering::Release);
         }
+        self.wake_indexer();
     }
 
     pub(super) fn merge_if_idle(&self) {
-        if self
-            .merge_pending
-            .iter()
-            .any(|flag| flag.load(Ordering::Relaxed))
+        if self.has_merge_pending()
             && let Ok(conn) = self.write.try_lock()
         {
             self.merge_step(&conn);
@@ -204,12 +208,25 @@ impl SearchIndex {
                 if started.elapsed() >= MERGE_BUDGET {
                     break;
                 }
-                if pending.swap(false, Ordering::Relaxed) {
-                    // Work done, or a step stopped by its time limit or a busy writer: the next
-                    // idle tick tries this table again.
+                if pending.swap(false, Ordering::AcqRel) {
+                    // Re-arm only when more merge work remains or a transient lock/deadline
+                    // interrupted the step; permanent SQLite errors (corrupt, read-only, disk
+                    // full) stay cleared so the idle indexer never spins.
                     let more = merge(conn, sql, MERGE_PAGES);
-                    if !matches!(more, Ok(false)) {
-                        pending.store(true, Ordering::Relaxed);
+                    let rearm = match &more {
+                        Ok(true) => true,
+                        Ok(false) => false,
+                        Err(err) => matches!(
+                            err.sqlite_error_code(),
+                            Some(
+                                rusqlite::ErrorCode::OperationInterrupted
+                                    | rusqlite::ErrorCode::DatabaseBusy
+                                    | rusqlite::ErrorCode::DatabaseLocked
+                            )
+                        ),
+                    };
+                    if rearm {
+                        pending.store(true, Ordering::Release);
                     }
                     more?;
                 }
@@ -221,22 +238,7 @@ impl SearchIndex {
     }
 }
 
-pub(super) fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
-    if let Err(why) = vacuum(conn, vacuum_pages) {
-        tracing::debug!(%why, "search index incremental vacuum deferred");
-    }
-    let passive: rusqlite::Result<(i64, i64, i64)> =
-        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        });
-    let can_truncate = match passive {
-        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
-        Err(_) => false,
-    };
-    if can_truncate {
-        let _ = nonblocking(conn, || truncate_wal(conn));
-    }
-}
+pub(super) use goat2_host_kit::sqlite_journal::maintain_sqlite;
 
 /// True unless `message_search` exists with a tokenizer other than [MESSAGE_TOKENIZER].
 pub(super) fn message_tokenizer_ok(conn: &Connection) -> rusqlite::Result<bool> {

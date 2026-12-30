@@ -3,6 +3,7 @@
 use std::borrow::Borrow;
 use std::fmt;
 
+use base64::Engine as _;
 use goat2_engine_api::tool_media;
 use serde_json::{Value, json};
 
@@ -61,7 +62,13 @@ impl Image {
         if data.len() > tool_media::MAX_BASE64_CHARS {
             return Err(ImageError::TooLarge);
         }
-        Self::from_bytes(decode_base64(data).ok_or(ImageError::Data)?)
+        let bytes = if data.ends_with('=') {
+            base64::engine::general_purpose::STANDARD.decode(data)
+        } else {
+            base64::engine::general_purpose::STANDARD_NO_PAD.decode(data)
+        }
+        .map_err(|_| ImageError::Data)?;
+        Self::from_bytes(bytes)
     }
 
     /// The block both ACP and Aside use.
@@ -121,49 +128,44 @@ pub(crate) fn tool_content(text: &str, images: &[impl Borrow<Image>]) -> Vec<Val
     content
 }
 
-/// Standard base64, its padding optional.
-fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    let digits = text.trim_end_matches('=');
-    let padding = text.len() - digits.len();
-    if padding > 2 || (padding > 0 && !text.len().is_multiple_of(4)) || digits.len() % 4 == 1 {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(digits.len() / 4 * 3 + 2);
-    for group in digits.as_bytes().chunks(4) {
-        let mut bits = 0u32;
-        for digit in group {
-            let value = match digit {
-                b'A'..=b'Z' => digit - b'A',
-                b'a'..=b'z' => digit - b'a' + 26,
-                b'0'..=b'9' => digit - b'0' + 52,
-                b'+' => 62,
-                b'/' => 63,
-                _ => return None,
-            };
-            bits = bits << 6 | u32::from(value);
-        }
-        bits <<= 6 * (4 - group.len());
-        bytes.extend_from_slice(&bits.to_be_bytes()[1..group.len()]);
-    }
-    Some(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn base64_of_every_length_is_read_and_damaged_text_is_not() {
-        let bytes: Vec<u8> = (0..=255).collect();
-        for length in 1..bytes.len() {
-            let block = tool_media::image_block("image/png", &bytes[..length]);
+    fn base64_of_every_length_is_read_with_optional_padding_and_damaged_text_is_not() {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend(0u8..=255);
+        for length in 8..=png.len() {
+            let payload = &png[..length];
+            let block = tool_media::image_block("image/png", payload);
             let text = block["data"].as_str().expect("data");
-            assert_eq!(decode_base64(text).as_deref(), Some(&bytes[..length]));
+            assert_eq!(
+                Image::from_base64(Some(text)).expect("padded").bytes,
+                payload
+            );
             let bare = text.trim_end_matches('=');
-            assert_eq!(decode_base64(bare).as_deref(), Some(&bytes[..length]));
+            assert_eq!(
+                Image::from_base64(Some(bare)).expect("unpadded").bytes,
+                payload
+            );
+            if text.ends_with("==") {
+                let partial = format!("{bare}=");
+                assert_eq!(
+                    Image::from_base64(Some(&partial)),
+                    Err(ImageError::Data),
+                    "partial padding must be refused"
+                );
+            }
         }
-        for damaged in ["A", "AAAAA", "AA=", "A===", "AA=A", "AA A", "AA-_", "é"] {
-            assert_eq!(decode_base64(damaged), None, "{damaged}");
+        for damaged in [
+            "A", "AAAAA", "AA=", "A===", "AA=A", "AA A", "AA-_", "é", "=", "==", "====",
+        ] {
+            assert_eq!(
+                Image::from_base64(Some(damaged)),
+                Err(ImageError::Data),
+                "{damaged}"
+            );
         }
     }
 

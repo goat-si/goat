@@ -37,15 +37,15 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
-#[cfg(test)]
-use goat2_contracts::RunOutcome;
 use goat2_contracts::{
-    InputId, LogEvent, NotificationSource, NotifyKind, RunId, ThreadId, TurnItemBody, UserNotified,
+    InputId, LogEvent, NotificationSource, NotifyKind, RunId, RunOutcome, ThreadId, TurnItemBody,
+    UserNotified,
 };
 
 use crate::bot::HostBots as _;
 use crate::core::Host;
-use goat2_host_kit::push::silence::visible_bot_reply;
+use goat2_host_kit::push::silence::{is_no_reply_placeholder, visible_bot_reply};
+use goat2_host_ports::bot::empty_prompt::EmptyPromptFilter;
 
 use super::receipt_lang::ReceiptLang;
 pub use goat2_host_core::bot::guards::GuardOptions;
@@ -148,31 +148,13 @@ pub struct Guards {
     held_watched: HashSet<ThreadId>,
 }
 
-mod finish;
 pub mod held_results;
-mod observer;
 mod policy_stop;
 mod promise;
 pub mod reply_sink;
-mod timer;
-
-pub(crate) use finish::run_finished;
-pub use finish::{SESSION_FAILED, SESSION_NO_REPLY};
-#[cfg(test)]
-use finish::{answer_text, retry_line};
-use finish::{work_handed_on, write_later};
 pub use held_results::{format_child_fallback, watch_child_report};
-#[cfg(test)]
-use observer::observe;
-pub use observer::seen_batches;
-pub(crate) use observer::{Seen, observed, start};
 use policy_stop::PolicyStop;
 pub use promise::{check_promise, mark_fast_tier, schedule_created, schedule_finished};
-#[doc(hidden)]
-pub use timer::replay_commit_after_unbind;
-#[cfg(test)]
-use timer::{Checked, Committed, check, commit, commit_at, fixed, queued_at};
-pub use timer::{Progress, Step, final_text, progress_line, watch, work_step};
 
 #[derive(Debug)]
 struct ChainState {
@@ -184,8 +166,8 @@ const MAX_PROMISE_CHAINS: usize = 1024;
 
 /// Inputs of a bot thread a log line cancelled (`input.changed {cancelled: true}`), noted while
 /// that line is published ([observed]), so no guard writes a line for them after the cancel is
-/// on disk ([timer::commit], [forget_cancelled]). Its own lock, never held while the guards lock
-/// is taken: [observed] runs inside an append the guards lock may be holding. Bounded: cancelled
+/// on disk ([commit], [forget_cancelled]). Its own lock, never held while the guards lock is
+/// taken: [observed] runs inside an append the guards lock may be holding. Bounded: cancelled
 /// inputs no guard watched (a worker's report, a wake) leave oldest first.
 #[derive(Debug, Default)]
 pub struct Cancelled {
@@ -217,7 +199,7 @@ impl Cancelled {
 }
 
 /// Whether a published line cancelled this input. Read inside the append's publication order, so
-/// a cancel appended before the receipt line is always seen ([timer::commit]).
+/// a cancel appended before the receipt line is always seen ([commit]).
 fn is_cancelled(host: &Host, input: &InputId) -> bool {
     host.bot_services()
         .cancelled
@@ -290,14 +272,12 @@ fn reset_promise_chain(guards: &mut Guards, thread: &ThreadId, anchor: InputId) 
         .promise_nudged_chains
         .insert(thread.clone(), ChainState::new(anchor));
 }
-
 #[derive(Debug, PartialEq, Eq)]
 enum PromiseAction {
     Nudge,
     Notice,
     None,
 }
-
 impl ChainState {
     fn new(anchor: InputId) -> Self {
         Self {
@@ -319,15 +299,157 @@ impl ChainState {
     }
 }
 
+/// Items of a bot run seen in the log, in order, for [observe].
+#[derive(Debug)]
+pub(crate) enum Seen {
+    Message {
+        run: RunId,
+        text: String,
+    },
+    Work {
+        thread: ThreadId,
+        run: RunId,
+    },
+    /// Queued inputs a log line cancelled ([note_cancelled]).
+    Cancelled {
+        inputs: Vec<InputId>,
+    },
+}
+
+/// Hook (every appended batch, inside Host::publish): pass the run items on to the observer
+/// task. Takes no lock here, since a receipt is written while the guards lock is held and that
+/// append publishes again. Only a bot's own session thread is looked at (a cheap memory check
+/// first), so other threads' items are never copied; the channel is unbounded and carries only
+/// those threads' items.
+pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[goat2_contracts::LogLine]) {
+    reply_sink::observe_inputs(host, thread, lines);
+    held_results::observe_inputs(host, lines);
+    crate::bot::work_ledger::observe_person_resume(host, thread, lines);
+    note_cancelled(host, thread, lines);
+    if !lines
+        .iter()
+        .any(|l| matches!(l.event, LogEvent::ItemCompleted(_)))
+        || !super::registry::is_bot_thread(host, thread)
+    {
+        return;
+    }
+    let mut seen = Vec::new();
+    for line in lines {
+        let LogEvent::ItemCompleted(done) = &line.event else {
+            continue;
+        };
+        match &done.item.body {
+            TurnItemBody::AssistantMessage { text, .. } => {
+                if done.item.parent_item_id.is_none() {
+                    seen.push(Seen::Message {
+                        run: done.run_id.clone(),
+                        text: text.clone(),
+                    });
+                }
+            }
+            TurnItemBody::Reasoning { .. } => {}
+            _ => seen.push(Seen::Work {
+                thread: thread.clone(),
+                run: done.run_id.clone(),
+            }),
+        }
+    }
+    if seen.is_empty() {
+        return;
+    }
+    if let Some(tx) = host
+        .bot_services()
+        .seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        && tx.send(seen).is_ok()
+    {
+        host.bot_services()
+            .seen_batches
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// [observed]: the queued inputs of a bot thread this batch cancelled. Takes only the
+/// [Cancelled] lock; [Seen::Cancelled] then ends their guards at once on the observer task.
+fn note_cancelled(host: &Host, thread: &ThreadId, lines: &[goat2_contracts::LogLine]) {
+    let ids: Vec<InputId> = lines
+        .iter()
+        .filter_map(|l| match &l.event {
+            LogEvent::InputChanged(c) if c.cancelled == Some(true) => Some(c.input_id.clone()),
+            _ => None,
+        })
+        .collect();
+    // Every thread whose person's messages get a guard ([crate::bot::input_accepted]): the
+    // session, its tabs and channel conversations.
+    if ids.is_empty() || !host.is_bot_conversation(thread) {
+        return;
+    }
+    {
+        let mut cancelled = host
+            .bot_services()
+            .cancelled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for id in &ids {
+            cancelled.note(id);
+        }
+    }
+    if let Some(tx) = host
+        .bot_services()
+        .seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        let _ = tx.send(vec![Seen::Cancelled { inputs: ids }]);
+    }
+}
+
+/// Batches [observed] passed on (tests: other threads' appends pass nothing).
+pub fn seen_batches(host: &Host) -> u64 {
+    host.bot_services()
+        .seen_batches
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Host start: the one task that turns a session's first message into its receipt, in log order.
+pub(crate) fn start(host: &Host) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<Seen>>();
+    *host
+        .bot_services()
+        .seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx);
+    let h = host.clone();
+    let task = tokio::spawn(async move {
+        while let Some(batch) = rx.recv().await {
+            for seen in batch {
+                observe(&h, seen).await;
+            }
+        }
+    });
+    host.track(&task);
+    reply_sink::start(host);
+    held_results::start(host);
+}
+
+fn guards(host: &Host) -> std::sync::MutexGuard<'_, Guards> {
+    host.bot_services()
+        .guards
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+mod receipts;
+pub use receipts::*;
+
 /// The inputs a run carries (start or accepted steer).
 pub(crate) fn bind(host: &Host, run: &RunId, inputs: &[InputId]) {
     reply_sink::bind_marks(host, run, inputs);
     held_results::bind(host, run, inputs);
-    let mut guards = host
-        .bot_services()
-        .guards
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guards = guards(host);
     let mut bound = Vec::new();
     for id in inputs {
         if let Some(p) = guards.pending.get_mut(id) {
@@ -351,11 +473,7 @@ pub(crate) fn bind(host: &Host, run: &RunId, inputs: &[InputId]) {
 /// (their guard goes on as queued, a receipt already sent stays).
 pub(crate) fn unbind(host: &Host, run: &RunId, inputs: &[InputId]) {
     held_results::unbind(host, run, inputs);
-    let mut guards = host
-        .bot_services()
-        .guards
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guards = guards(host);
     for id in inputs {
         if let Some(p) = guards.pending.get_mut(id)
             && p.run.as_ref() == Some(run)
@@ -371,11 +489,7 @@ pub(crate) fn unbind(host: &Host, run: &RunId, inputs: &[InputId]) {
 /// answers): their guards end without a line.
 pub(crate) fn drop_inputs(host: &Host, run: &RunId, inputs: &[InputId]) {
     held_results::unbind(host, run, inputs);
-    let mut guards = host
-        .bot_services()
-        .guards
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guards = guards(host);
     for id in inputs {
         guards.pending.remove(id);
     }
@@ -429,11 +543,7 @@ pub(crate) fn is_firing(host: &Host, run: &RunId) -> bool {
 /// newest answered message, up to [MAX_RESULT_BUBBLES] each. A run with no person's message (a
 /// worker's wake) sends one ack and up to [MAX_RESULT_BUBBLES] results, or one result for a routine.
 pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
-    let guards = host
-        .bot_services()
-        .guards
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let guards = guards(host);
     // An internal execution never writes to the person, whatever it asks ([reply_sink]).
     if !reply_sink::sink_in(&guards, run).allows(reply_sink::DeliveryTarget::UserChat) {
         return false;
@@ -468,11 +578,7 @@ pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
 
 /// The session sent a line for `run` (under the fence, after it was written).
 pub(crate) fn sent(host: &Host, thread: &ThreadId, run: &RunId, kind: NotifyKind, text: &str) {
-    let mut guards = host
-        .bot_services()
-        .guards
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guards = guards(host);
     let is_result = kind == NotifyKind::Result;
     let Guards { pending, runs, .. } = &mut *guards;
     let state = runs.entry(run.clone()).or_default();
@@ -524,24 +630,315 @@ pub(crate) fn sent(host: &Host, thread: &ThreadId, run: &RunId, kind: NotifyKind
     }
 }
 
+/// The line for a bot run that failed before it answered a message (GOAT 2: v1 has no session
+/// failure line; this keeps "every message gets a receipt" without claiming work goes on).
+pub const SESSION_FAILED: &str =
+    "I couldn't finish that. Open my thread in GOAT to see what happened.";
+
+/// The line for a person's message whose bot run completed without a reply and handed no work
+/// on (no worker, ask, watch or schedule left running): the person hears that the bot finished
+/// without one, never silence, and never a placeholder the model wrote instead ("NO_REPLY",
+/// "No response."). English; [ReceiptLang::session_no_reply] writes it in the person's language.
+pub const SESSION_NO_REPLY: &str = "I finished without writing a reply. Please ask me again.";
+
+/// A bot run ended (inside finish_run, under the fence, after `run.finished`): a final answer
+/// still owed to a message of the run is sent as its result; a run that failed (or whose start
+/// is unknown) without one says so; a run the person or the host stopped sends nothing. The
+/// run's guards end either way, so no working line follows.
+///
+/// A final message that only says "nothing" ([is_no_reply_placeholder]: `NO_REPLY`,
+/// "No response.", a silent marker) is no answer and never reaches the person. A person's
+/// message whose run completed with no answer is never left in silence: with work handed on
+/// ([work_handed_on]) the worker reports later, so only a message nobody acknowledged gets the
+/// working line; with nothing handed on the person hears that the bot finished without a reply.
+/// A run GOAT's permissions stopped says that instead of asking the person to ask again, or
+/// beside its answer ([policy_stop]).
+pub(crate) fn run_finished(
+    host: &Host,
+    thread: &ThreadId,
+    run: &RunId,
+    outcome: &RunOutcome,
+    last_answer: &str,
+) {
+    // An internal execution's answer is withheld; the person's messages it carried stay owed.
+    if reply_sink::finish_internal(host, thread, run) {
+        return;
+    }
+    // A run someone stopped needs no reason.
+    let mut stop = match outcome {
+        RunOutcome::Interrupted => None,
+        _ => PolicyStop::of_run(host, thread, run),
+    };
+    let replied = run_lines(host, thread, run, outcome, last_answer, &mut stop);
+    reply_sink::after_run(host, thread, run, outcome, replied, &mut stop);
+    if let Some(stop) = stop {
+        stop.notice(host, thread, run);
+    }
+}
+
+/// [run_finished]'s lines for a run that may reach the person. Returns whether a result reached
+/// the person in this run (sent by the session, or written now) or is still being written.
+fn run_lines(
+    host: &Host,
+    thread: &ThreadId,
+    run: &RunId,
+    outcome: &RunOutcome,
+    last_answer: &str,
+    stop: &mut Option<PolicyStop>,
+) -> reply_sink::Reply {
+    use reply_sink::Reply;
+    let sent = |state: &RunState| {
+        if state.results > 0 {
+            Reply::Sent
+        } else {
+            Reply::None
+        }
+    };
+    let (state, text, owed, unacknowledged, lang, scheduled) = {
+        let mut guards = guards(host);
+        let state = guards.runs.remove(run).unwrap_or_default();
+        // The run's messages in the order they joined it: the oldest one's language, and whether
+        // one of them has no receipt yet.
+        let owned: Vec<(ReceiptLang, bool)> = state
+            .inputs
+            .iter()
+            .filter_map(|id| guards.pending.get(id))
+            .map(|p| (p.lang, p.owes_receipt()))
+            .collect();
+        let unacknowledged = owned.iter().find(|(_, none)| *none).map(|(lang, _)| *lang);
+        let lang = owned.first().map(|(lang, _)| *lang).unwrap_or_default();
+        let scheduled = guards.scheduled_runs.contains(run);
+        guards.pending.retain(|_, p| p.run.as_ref() != Some(run));
+        let text = answer_text(state.ack.as_deref(), last_answer);
+        let owed = if state.inputs.is_empty() {
+            state.results == 0
+        } else {
+            state.inputs.iter().any(|i| !state.answered.contains(i))
+        };
+        (state, text, owed, unacknowledged, lang, scheduled)
+    };
+    let persons = !state.inputs.is_empty();
+    if !owed {
+        // A run whose results were all sent earlier settles held results with a real final
+        // answer. A result still owed settles them only once it is written (below); a placeholder
+        // or an answer that only repeats the ack never does.
+        if !text.is_empty() {
+            held_results::answered(host, thread, run);
+        }
+        return sent(&state);
+    }
+    let (text, source, kind) = if !text.is_empty() {
+        // The bot's own final answer (v1 commit source "session").
+        (text, NotificationSource::Session, NotifyKind::Result)
+    } else {
+        match outcome {
+            // The engine failed on a worker's wake: the lines of the results it carried say so
+            // more usefully than a failure the person did not cause.
+            RunOutcome::Failed | RunOutcome::KnownUnknown
+                if !persons && held_results::run_failed(host, run) =>
+            {
+                return sent(&state);
+            }
+            RunOutcome::Failed | RunOutcome::KnownUnknown => (
+                SESSION_FAILED.to_owned(),
+                NotificationSource::Fixed,
+                NotifyKind::Result,
+            ),
+            // The last result came after every message still open, so it can have answered them all.
+            RunOutcome::Completed
+                if !state.inputs.is_empty()
+                    && (state.inputs.iter())
+                        .all(|i| state.answered.contains(i) || state.heard.contains(i)) =>
+            {
+                return sent(&state);
+            }
+            // A person's message the run completed without answering.
+            RunOutcome::Completed if !state.inputs.is_empty() => {
+                if scheduled || work_handed_on(host, thread) {
+                    let Some(lang) = unacknowledged else {
+                        return sent(&state);
+                    };
+                    (
+                        lang.session_working().to_owned(),
+                        NotificationSource::Fixed,
+                        NotifyKind::Ack,
+                    )
+                } else {
+                    // Taken here: this line is tried again until it is written.
+                    let text = stop.take().map_or_else(
+                        || lang.session_no_reply().to_owned(),
+                        |stop| stop.text(lang),
+                    );
+                    (text, NotificationSource::Fixed, NotifyKind::Result)
+                }
+            }
+            // A worker's wake with nothing to say (its results stay held, [held_results]), or stopped:
+            // no line.
+            RunOutcome::Completed | RunOutcome::Interrupted | RunOutcome::Unknown(_) => {
+                return sent(&state);
+            }
+        }
+    };
+    let session_answer = source == NotificationSource::Session;
+    let result_line = kind == NotifyKind::Result;
+    let event = LogEvent::UserNotified(UserNotified {
+        work: None,
+        stall: None,
+        webhook: None,
+        run_id: Some(run.clone()),
+        kind,
+        text,
+        source: Some(source),
+    });
+    if let Err(err) = host.append(thread, vec![event.clone()]) {
+        // The run's only remaining obligation.
+        tracing::warn!(target: "goat2_host_core::bot::guards", %thread, %err, "bot result not written; retrying");
+        write_later(host, thread, run, event, move |host, thread, run| {
+            if session_answer {
+                held_results::answered(host, thread, run);
+            }
+            if result_line {
+                reply_sink::late_reply(host, thread, run);
+            }
+        });
+        return if result_line {
+            Reply::Pending
+        } else {
+            sent(&state)
+        };
+    } else if session_answer {
+        held_results::answered(host, thread, run);
+    }
+    if result_line {
+        Reply::Sent
+    } else {
+        sent(&state)
+    }
+}
+
+/// Write a run's line that could not be written: tried again a few times, then given up loudly.
+fn write_later(
+    host: &Host,
+    thread: &ThreadId,
+    run: &RunId,
+    event: LogEvent,
+    written: impl FnOnce(&Host, &ThreadId, &RunId) + Send + 'static,
+) {
+    let (host, thread, run) = (host.clone(), thread.clone(), run.clone());
+    // A scheduled fallback can settle this result before the retry. Only count
+    // deliveries since this attempt: earlier bubbles may answer other inputs.
+    let after = host.store().last_seq(&thread).unwrap_or_default();
+    let tracker = host.clone();
+    let task = tokio::spawn(async move {
+        let every = host.options().bot_guards.check_every;
+        for _ in 0..RESULT_RETRIES {
+            tokio::time::sleep(every).await;
+            match retry_line(&host, &thread, &run, after, &event).await {
+                Ok(()) => return written(&host, &thread, &run),
+                Err(err) => {
+                    tracing::warn!(target: "goat2_host_core::bot::guards", %thread, %err, "bot result not written")
+                }
+            }
+        }
+        tracing::error!(target: "goat2_host_core::bot::guards", %thread, "bot result never written");
+    });
+    tracker.track(&task);
+}
+
+/// Race a late result only under the same fence as the scheduler. If the log
+/// cannot be checked, retry later instead of assuming the result is absent.
+async fn retry_line(
+    host: &Host,
+    thread: &ThreadId,
+    run: &RunId,
+    after: u64,
+    event: &LogEvent,
+) -> goat2_host_core::store::StoreResult<()> {
+    let _fenced = host.fence_lock(thread).lock_owned().await;
+    if matches!(event, LogEvent::UserNotified(n) if n.kind == NotifyKind::Result)
+        && reply_sink::result_in_log(host, thread, run, after)?
+    {
+        return Ok(());
+    }
+    host.append(thread, vec![event.clone()]).map(|_| ())
+}
+
+/// How often a bot run's final line is tried again after a failed write.
+const RESULT_RETRIES: usize = 12;
+
+/// What of a run's final message reaches the person: the text after the ack line it repeats
+/// ([final_text]) without a closing footer that asks nothing (`NEEDS INPUT: none`,
+/// [EmptyPromptFilter]), and nothing when that is only a placeholder ([is_no_reply_placeholder])
+/// or only such a footer. A turn echo the agent leaked into its answer (`user` then
+/// `<USER_REQUEST>...</USER_REQUEST>`, [visible_bot_reply]) is taken out first: a marker
+/// with only an echo after it says nothing, and the answer around an echo is kept.
+fn answer_text(ack: Option<&str>, last_answer: &str) -> String {
+    let Some(text) = visible_bot_reply(last_answer) else {
+        return String::new();
+    };
+    let text = goat2_contracts::leaf_directives::strip_leaf_directives(&text, false);
+    let text = final_text(ack, &text);
+    let text = EmptyPromptFilter::strip_empty_footer(&text).into_owned();
+    if is_no_reply_placeholder(&text) {
+        String::new()
+    } else {
+        text
+    }
+}
+
+/// Whether the bot's thread still has work it handed on that reports back by itself: a child
+/// thread at work (a run going, or its card queued, running or waiting on the person; an idle
+/// child that has not ended is no work), a running or queued work-ledger entry of its bot, an ask
+/// waiting for the person, or a pull request watch (the obligations [check_promise] counts).
+fn work_handed_on(host: &Host, thread: &ThreadId) -> bool {
+    let Some(fold) = host.store().fold(thread) else {
+        return false;
+    };
+    let child_at_work = |id: &ThreadId| {
+        host.runtime_of(id)
+            .is_some_and(|rt| rt.active_run.is_some())
+            || host.store().card(id).is_some_and(|card| {
+                matches!(
+                    card.status,
+                    goat2_contracts::ThreadStatus::Queued
+                        | goat2_contracts::ThreadStatus::Running
+                        | goat2_contracts::ThreadStatus::NeedsYou
+                )
+            })
+    };
+    if fold.running_child_ids.iter().any(child_at_work)
+        || fold
+            .open_requests
+            .iter()
+            .any(crate::bot::asks::is_agent_ask)
+        || host.pr_watch_count(thread) > 0
+    {
+        return true;
+    }
+    crate::bot::registry::bot_of_thread(host, thread).is_some_and(|bot| {
+        crate::bot::work_ledger::with(host, |ledger| {
+            ledger.entries.iter().any(|e| {
+                e.bot_id == bot.bot_id
+                    && matches!(
+                        e.state,
+                        crate::bot::work_ledger::WorkState::Running
+                            | crate::bot::work_ledger::WorkState::Queued
+                    )
+            })
+        })
+    })
+}
+
 /// How many messages and runs the guards track now (tests).
 #[doc(hidden)]
 pub fn tracked(host: &Host) -> (usize, usize) {
-    let guards = host
-        .bot_services()
-        .guards
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let guards = guards(host);
     (guards.pending.len(), guards.runs.len())
 }
 
 /// Person messages still owed a receipt: no session line and no host line yet (tests).
 pub fn owed(host: &Host) -> usize {
-    let guards = host
-        .bot_services()
-        .guards
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let guards = guards(host);
     guards.pending.values().filter(|p| p.owes_receipt()).count()
 }
 

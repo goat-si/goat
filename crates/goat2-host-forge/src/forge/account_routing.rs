@@ -1,12 +1,5 @@
-//! Fail-closed owner/repo multi-account routing for GitHub CLI credentials.
-//!
-//! Resolves an opt-in routing map (`selector -> GitHub login`) with strict precedence:
-//! 1. Exact repository: `<host>/<owner>/<repo>`
-//! 2. Owner / organization: `<host>/<owner>`
-//! 3. Host fallback: `<host>` (reconciled against legacy host choices)
-//!
-//! All errors and `Debug` representations are strictly value-free and never log tokens or raw
-//! misconfigured secrets.
+//! Opt-in GitHub CLI account routing. Prefer repository, then owner, then host. Fail closed on
+//! ambiguity. Errors and Debug output never include supplied values, even malformed secrets.
 
 use std::collections::HashMap;
 
@@ -60,9 +53,8 @@ pub enum AccountRouteSelector {
 }
 
 impl AccountRouteSelector {
-    /// Parse `<host>`, `<host>/<owner>`, or `<host>/<owner>/<repo>` into a canonical lowercase
-    /// selector. Rejects schemes, queries, fragments, wildcards, traversal segments, and control
-    /// characters.
+    /// Normalize host, owner or repository selectors to lowercase. Reject schemes, queries,
+    /// fragments, wildcards, traversal and controls.
     pub fn parse(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
         if trimmed.is_empty()
@@ -140,16 +132,9 @@ pub fn parse_owner_repo(repository: &str) -> Option<(String, String)> {
     ))
 }
 
-/// Resolve the effective account choice for `(host, repository)` across opt-in `repo_routes` and
-/// legacy per-host `legacy_host_choices`.
-///
-/// Precedence:
-/// 1. `<host>/<owner>/<repo>` in `repo_routes`
-/// 2. `<host>/<owner>` in `repo_routes`
-/// 3. `<host>` across `repo_routes` and `legacy_host_choices` (conflicting logins fail closed)
-///
-/// Fails closed on malformed route keys, duplicate normalized selectors, conflicting host rules,
-/// malformed repository names when repo/owner routes exist for `host`, or invalid matched logins.
+/// Resolve `<host>/<owner>/<repo>` before `<host>/<owner>` before `<host>`. Host rules must agree
+/// with legacy choices. Reject malformed or duplicate normalized selectors, invalid matched
+/// logins and malformed repositories on hosts with narrower routes.
 pub fn resolve_effective_choice(
     repo_routes: Option<&HashMap<String, String>>,
     legacy_host_choices: Option<&HashMap<String, String>>,
@@ -331,9 +316,8 @@ fn parse_api_endpoint_repo(raw_endpoint: &str) -> Result<Option<String>, Account
     Ok(Some(format!("{owner}/{repo}")))
 }
 
-/// Extract `(host, Option<owner/repo>)` from `gh` CLI arguments so `GhCliPrDriver` selects the
-/// matching routed account for `--repo`/`-R`, `gh api repos/<owner>/<repo>`, `gh repo create`,
-/// `--hostname`, or delegates to `remote.origin.url`.
+/// Route gh by `--repo`/`-R`, API repository, repo creation target or `--hostname`, falling back
+/// to `remote.origin.url`.
 pub fn extract_gh_cli_target(args: &[&str]) -> Result<GhCliTarget, AccountRoutingError> {
     // 1. Explicit --repo / -R flag takes precedence across gh subcommands.
     let mut i = 0;

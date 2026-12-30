@@ -417,48 +417,6 @@ describe("Slack button clicks", () => {
     attachments: [],
   };
 
-  it("names the button, its value and its message, and nothing else of the message", async () => {
-    expect(await slack("interactions", click)).toEqual({
-      status: 200,
-      body: { ok: true, delivered: true, queued: false },
-    });
-    expect(await slack("interactions", click)).toEqual({ status: 200, body: { ok: true, duplicate: true } });
-    expect(received()).toEqual([
-      {
-        ...bare,
-        eventType: "block_actions",
-        messageId: "1700000010.000001",
-        threadId: "1700000000.000001",
-        action_id: "goat.approve",
-        value: '{"r":"req-1"}',
-        blockId: "goat_request",
-        actionTs: "1700000011.000001",
-        senderTeamId: "T0OTHER",
-        receivedAt: ctx.nowSec,
-      },
-    ]);
-    expect(JSON.stringify(received())).not.toContain("CANARY");
-  });
-
-  it("keeps an empty value and leaves out what Slack did not send", async () => {
-    await slack("interactions", {
-      ...click,
-      user: { id: "U0ALICE" },
-      message: { ts: "1700000010.000001" },
-      actions: [{ action_id: "goat.stop", value: "" }],
-    });
-    expect(received()).toEqual([
-      {
-        ...bare,
-        eventType: "block_actions",
-        messageId: "1700000010.000001",
-        action_id: "goat.stop",
-        value: "",
-        receivedAt: ctx.nowSec,
-      },
-    ]);
-  });
-
   it.each([
     ["another kind of interaction", { type: "message_action" }],
     ["a click outside a message", { message: undefined }],

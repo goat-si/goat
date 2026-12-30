@@ -85,13 +85,6 @@ function runWorkflowBash(
   }
 }
 
-function runResolveTargetBash(
-  script: string,
-  envOverrides: Record<string, string>,
-): { readonly status: number; readonly outputFile: string; readonly stderr: string } {
-  return runWorkflowBash(script, envOverrides);
-}
-
 beforeEach(() => {
   __resetHostedWorkspaceStoreForTests();
 });
@@ -123,63 +116,32 @@ describe("Wave 9 P1-5: web-app-deploy.yml bash & GITHUB_OUTPUT injection hardeni
     const yaml = fs.readFileSync(deployWorkflowPath, "utf8");
     const { runScript } = extractResolveTargetStep(yaml);
 
-    // Command substitution / shell metacharacter injection
-    const cmdSub = runResolveTargetBash(runScript, {
+    const dispatch = (channel: string, sha: string) => runWorkflowBash(runScript, {
       EVENT_NAME: "workflow_dispatch",
-      INPUT_CHANNEL: "nightly",
-      INPUT_SHA: "$(id)",
+      INPUT_CHANNEL: channel,
+      INPUT_SHA: sha,
       REF_NAME: "goat2",
     });
-    expect(cmdSub.status).not.toBe(0);
-    expect(cmdSub.outputFile).toBe("");
+    const pushTag = (tag: string) => runWorkflowBash(runScript, {
+      EVENT_NAME: "push",
+      INPUT_CHANNEL: "",
+      INPUT_SHA: "",
+      REF_NAME: tag,
+    });
 
-    // GITHUB_OUTPUT newline injection attempting to overwrite project/branch
-    const newlineInject = runResolveTargetBash(runScript, {
-      EVENT_NAME: "workflow_dispatch",
-      INPUT_CHANNEL: "nightly",
-      INPUT_SHA: "abc1234\nproject=evil-project",
-      REF_NAME: "goat2",
-    });
-    expect(newlineInject.status).not.toBe(0);
-    expect(newlineInject.outputFile).toBe("");
+    for (const { channel, sha } of [
+      { channel: "nightly", sha: "$(id)" },
+      { channel: "nightly", sha: "abc1234\nproject=evil-project" },
+      { channel: "nightly", sha: "main..evil" },
+      { channel: "nightly", sha: "--upload-pack=evil" },
+      { channel: "staging", sha: "abc1234" },
+    ]) {
+      const result = dispatch(channel, sha);
+      expect(result.status, sha).not.toBe(0);
+      expect(result.outputFile, sha).toBe("");
+    }
 
-    // Traversal sequence ".."
-    const dotdot = runResolveTargetBash(runScript, {
-      EVENT_NAME: "workflow_dispatch",
-      INPUT_CHANNEL: "nightly",
-      INPUT_SHA: "main..evil",
-      REF_NAME: "goat2",
-    });
-    expect(dotdot.status).not.toBe(0);
-    expect(dotdot.outputFile).toBe("");
-
-    // Whitespace / option-like ref
-    const leadingDash = runResolveTargetBash(runScript, {
-      EVENT_NAME: "workflow_dispatch",
-      INPUT_CHANNEL: "nightly",
-      INPUT_SHA: "--upload-pack=evil",
-      REF_NAME: "goat2",
-    });
-    expect(leadingDash.status).not.toBe(0);
-    expect(leadingDash.outputFile).toBe("");
-
-    // Invalid channel
-    const badChannel = runResolveTargetBash(runScript, {
-      EVENT_NAME: "workflow_dispatch",
-      INPUT_CHANNEL: "staging",
-      INPUT_SHA: "abc1234",
-      REF_NAME: "goat2",
-    });
-    expect(badChannel.status).not.toBe(0);
-    expect(badChannel.outputFile).toBe("");
-
-    // Valid workflow_dispatch with explicit SHA
-    const validDispatch = runResolveTargetBash(runScript, {
-      EVENT_NAME: "workflow_dispatch",
-      INPUT_CHANNEL: "production",
-      INPUT_SHA: "95cad9adcc1",
-      REF_NAME: "goat2",
-    });
+    const validDispatch = dispatch("production", "95cad9adcc1");
     expect(validDispatch.status).toBe(0);
     expect(validDispatch.outputFile).toContain("channel=production\n");
     expect(validDispatch.outputFile).toContain("project=goat2-web\n");
@@ -188,33 +150,18 @@ describe("Wave 9 P1-5: web-app-deploy.yml bash & GITHUB_OUTPUT injection hardeni
     expect(validDispatch.outputFile).toContain("ref=95cad9adcc1\n");
 
     // Valid workflow_dispatch with empty optional SHA
-    const validEmptySha = runResolveTargetBash(runScript, {
-      EVENT_NAME: "workflow_dispatch",
-      INPUT_CHANNEL: "nightly",
-      INPUT_SHA: "",
-      REF_NAME: "goat2",
-    });
+    const validEmptySha = dispatch("nightly", "");
     expect(validEmptySha.status).toBe(0);
     expect(validEmptySha.outputFile).toContain("channel=nightly\n");
     expect(validEmptySha.outputFile).toContain("ref=\n");
 
     // Valid tag push (nightly prerelease vs stable production)
-    const validPrereleaseTag = runResolveTargetBash(runScript, {
-      EVENT_NAME: "push",
-      INPUT_CHANNEL: "",
-      INPUT_SHA: "",
-      REF_NAME: "goat2-v0.1.0-nightly.1",
-    });
+    const validPrereleaseTag = pushTag("goat2-v0.1.0-nightly.1");
     expect(validPrereleaseTag.status).toBe(0);
     expect(validPrereleaseTag.outputFile).toContain("channel=nightly\n");
     expect(validPrereleaseTag.outputFile).toContain("ref=goat2-v0.1.0-nightly.1\n");
 
-    const validStableTag = runResolveTargetBash(runScript, {
-      EVENT_NAME: "push",
-      INPUT_CHANNEL: "",
-      INPUT_SHA: "",
-      REF_NAME: "goat2-v0.1.0",
-    });
+    const validStableTag = pushTag("goat2-v0.1.0");
     expect(validStableTag.status).toBe(0);
     expect(validStableTag.outputFile).toContain("channel=production\n");
     expect(validStableTag.outputFile).toContain("ref=goat2-v0.1.0\n");
@@ -379,29 +326,18 @@ describe("Wave 9 P2-3: #fragment validation & disabling ?fake= on hosted origins
     expect(replaceState).toHaveBeenCalledWith(null, "", "/workspace");
     expect(consumePendingPairingFragment()).toEqual(valid);
 
-    // Invalid nodeId is rejected AND #fragment is still scrubbed
-    const replaceBadNode = vi.fn();
-    const badNode = extractAndStripPairingFragment(
-      {
-        pathname: "/workspace",
-        search: "?a=1",
-        hash: "#node=node-mbp-hub&pair=sec_leak",
-      },
-      { replaceState: replaceBadNode },
-    );
-    expect(badNode).toBeNull();
-    expect(replaceBadNode).toHaveBeenCalledWith(null, "", "/workspace?a=1");
-    expect(consumePendingPairingFragment()).toBeNull();
+    function expectRejected(hash: string, pathname = "/", search = "", expectedUrl = "/") {
+      const replaceState = vi.fn();
+      expect(extractAndStripPairingFragment({ pathname, search, hash }, { replaceState })).toBeNull();
+      expect(replaceState).toHaveBeenCalledWith(null, "", expectedUrl);
+    }
 
-    // Missing nodeId with leaked secret STILL scrubs #fragment
-    const replaceMissingNode = vi.fn();
-    expect(
-      extractAndStripPairingFragment(
-        { pathname: "/", search: "", hash: "#pair=leaked_only" },
-        { replaceState: replaceMissingNode },
-      ),
-    ).toBeNull();
-    expect(replaceMissingNode).toHaveBeenCalledWith(null, "", "/");
+    // Invalid and missing node ids must still scrub the leaked secret.
+    expectRejected("#node=node-mbp-hub&pair=sec_leak", "/workspace", "?a=1", "/workspace?a=1");
+    expect(consumePendingPairingFragment()).toBeNull();
+    expectRejected("#pair=leaked_only");
+
+    const relayHash = (url: string) => `#node=${VALID_NODE_ID}&pair=sec_98765&relay=${encodeURIComponent(url)}`;
 
     // Untrusted relay URLs are rejected AND #fragment is still scrubbed
     for (const untrusted of [
@@ -411,47 +347,19 @@ describe("Wave 9 P2-3: #fragment validation & disabling ?fake= on hosted origins
       "https://1.2.3.4.sslip.io",
       "https://eviltrygoat.ai",
     ]) {
-      const replaceUntrusted = vi.fn();
-      const res = extractAndStripPairingFragment(
-        {
-          pathname: "/",
-          search: "",
-          hash: `#node=${VALID_NODE_ID}&pair=sec_98765&relay=${encodeURIComponent(untrusted)}`,
-        },
-        { replaceState: replaceUntrusted },
-      );
-      expect(res).toBeNull();
-      expect(replaceUntrusted).toHaveBeenCalledWith(null, "", "/");
+      expectRejected(relayHash(untrusted));
       expect(consumePendingPairingFragment()).toBeNull();
     }
 
     // Loopback http:// relay is rejected on hosted origins, allowed in non-hosted local dev
     vi.stubEnv("VITE_GOAT2_HOSTED", "1");
-    const replaceHostedLoopback = vi.fn();
-    expect(
-      extractAndStripPairingFragment(
-        {
-          pathname: "/",
-          search: "",
-          hash: `#node=${VALID_NODE_ID}&pair=sec_98765&relay=${encodeURIComponent("http://127.0.0.1:8080")}`,
-        },
-        { replaceState: replaceHostedLoopback },
-      ),
-    ).toBeNull();
-    expect(replaceHostedLoopback).toHaveBeenCalledWith(null, "", "/");
+    expectRejected(relayHash("http://127.0.0.1:8080"));
 
     vi.stubEnv("VITE_GOAT2_HOSTED", "");
-    const replaceLocalLoopback = vi.fn();
-    expect(
-      extractAndStripPairingFragment(
-        {
-          pathname: "/",
-          search: "",
-          hash: `#node=${VALID_NODE_ID}&pair=sec_98765&relay=${encodeURIComponent("http://127.0.0.1:8080")}`,
-        },
-        { replaceState: replaceLocalLoopback },
-      ),
-    ).toEqual({
+    expect(extractAndStripPairingFragment(
+      { pathname: "/", search: "", hash: relayHash("http://127.0.0.1:8080") },
+      { replaceState: vi.fn() },
+    )).toEqual({
       nodeId: VALID_NODE_ID,
       secret: "sec_98765",
       relayUrl: "http://127.0.0.1:8080",

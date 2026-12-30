@@ -1,4 +1,3 @@
-// Project names by id from the host's projects feed, for rows that name a project override (device settings, Fleet).
 import { useEffect, useState } from "react";
 import type { Project } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "./HostProvider.tsx";

@@ -10,7 +10,6 @@ use goat2_contracts::ClientFrame;
 use goat2_host::api::WsHost;
 use goat2_host::core::Host;
 use goat2_host::ws::peer::{MESH_CAPABILITIES, PeerRole};
-use goat2_host::ws::router;
 use serde_json::{Value, json};
 
 mod remote_settings_support;
@@ -315,11 +314,7 @@ async fn an_older_computer_is_asked_nothing() {
     assert_eq!(known.len() + 1, MESH_CAPABILITIES.len());
     let a = open_test_host("device-a", "Mac A").await;
     a.host.set_peer_dialer(Arc::new(CapsDialer(known)));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
-    let app = router(Arc::new(a.host.clone()));
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    let (mut ws, server) = connect_ui(&a.host).await;
     for asking in [
         frame("list_scheduled_tasks", "l", json!({})),
         frame("run_scheduled_task", "r", json!({"scheduledTaskId": "s1"})),

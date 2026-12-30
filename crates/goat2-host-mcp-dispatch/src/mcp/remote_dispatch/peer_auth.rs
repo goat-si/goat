@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 /// Strictly verify that `(peer.node_id, caller_thread_id)` is authorized to access `thread_id` on
 /// this host. Never leaks whether an unauthorized thread exists.
@@ -30,19 +31,15 @@ pub(super) fn authorize_peer_thread_with_ceiling(
             .map(|b| b.runtime_mode_ceiling.clone())
     };
     let Some(binding_ceiling) = binding_ceiling else {
-        return Err(Box::new(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return Err(Box::new(refusal::denied(
             "not_authorized",
             "Peer caller is not authorized to access this thread",
-            false,
         )));
     };
     let card = host.store().card(thread_id).ok_or_else(|| {
-        Box::new(SurfaceResult::err(
-            ErrorCode::NotFound,
+        Box::new(refusal::not_found(
             "thread_not_found",
             "remote thread not found",
-            false,
         ))
     })?;
     Ok((card, binding_ceiling))
@@ -91,11 +88,9 @@ pub(super) fn authorize_bound_peer(
     {
         Ok(())
     } else {
-        Err(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        Err(refusal::denied(
             "not_authorized",
             "Peer caller is not an authorized bound mesh member",
-            false,
         ))
     }
 }
@@ -122,13 +117,11 @@ pub async fn carry_agent_files(
 ) -> Result<AgentFiles, SurfaceResult> {
     let name = client.peer_name.clone();
     if !client.supports_agent_attachments {
-        return Err(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return Err(refusal::precondition(
             "remote_outdated",
             format!(
                 "Update GOAT 2 on {name} to send it attachments: it cannot take them yet, so nothing was sent"
             ),
-            false,
         ));
     }
     let (files, refusal) = match admitted {
@@ -194,11 +187,9 @@ pub(super) fn granted_files(
         return Ok(None);
     }
     let refused = || {
-        SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        refusal::denied(
             "attachment_not_granted",
             "these attachments were not prepared for this call; send it again",
-            false,
         )
     };
     let Some(id) = files.grant.as_deref() else {
@@ -301,12 +292,7 @@ pub(super) async fn handle_agent_attachment_prepare(
                 || m.size_bytes > goat2_contracts::limits::ATTACHMENT_FILE_MAX_BYTES
         })
     {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "invalid attachment manifest",
-            false,
-        );
+        return refusal::invalid_params("invalid attachment manifest");
     }
     let (target, done) = match &op {
         AgentAttachmentOp::Send { thread_id } => {
@@ -330,12 +316,7 @@ pub(super) async fn handle_agent_attachment_prepare(
         }
         AgentAttachmentOp::Launch { correlation_id } => {
             if !valid_id_token(correlation_id) {
-                return SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_params",
-                    "invalid correlationId",
-                    false,
-                );
+                return refusal::invalid_params("invalid correlationId");
             }
             let dedupe = format!("{}:{}:launch:{key}", peer.node_id, caller_thread_id);
             // A launch under this key names its files: others are a mismatch, for a reservation
@@ -354,11 +335,9 @@ pub(super) async fn handle_agent_attachment_prepare(
                 && (*pending || !manifest.is_empty())
                 && *stored != manifest_digest(&manifest)
             {
-                return SurfaceResult::err(
-                    ErrorCode::Conflict,
+                return refusal::conflict(
                     "idempotency_mismatch",
                     "clientRequestId already used with other attachments",
-                    false,
                 );
             }
             (None, receipt.is_some_and(|(pending, _)| !pending))
@@ -369,11 +348,9 @@ pub(super) async fn handle_agent_attachment_prepare(
         } => {
             // The report's own thread, for a dispatch of this peer, as delivery checks it.
             let not_authorized = || {
-                SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                refusal::denied(
                     "not_authorized",
                     "Remote peer is not authorized for this report",
-                    false,
                 )
             };
             if remote_thread_id != &caller_thread_id || !valid_id_token(correlation_id) {
@@ -398,12 +375,7 @@ pub(super) async fn handle_agent_attachment_prepare(
                 return not_authorized();
             };
             if host.store().card(&dispatched.origin_thread_id).is_none() {
-                return SurfaceResult::err(
-                    ErrorCode::NotFound,
-                    "thread_not_found",
-                    "origin thread no longer exists",
-                    false,
-                );
+                return refusal::not_found("thread_not_found", "origin thread no longer exists");
             }
             // An origin that takes no reports gets no files (answered as suppressed); an inbox
             // report with files wakes it with them (B-14).
@@ -474,29 +446,25 @@ pub(super) fn remote_write_target(
     match authorize_peer_thread_with_ceiling(host, peer, caller_thread_id, thread_id) {
         Ok((card, binding_ceiling)) => {
             if crate::bot::routing::exceeds(&binding_ceiling, &card.engine.runtime_mode) {
-                return Err(Box::new(SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return Err(Box::new(refusal::denied(
                     "runtime_mode_escalation_denied",
                     format!(
                         "target thread runtime mode {} exceeds launch binding ceiling {}",
                         card.engine.runtime_mode.as_str(),
                         binding_ceiling.as_str()
                     ),
-                    false,
                 )));
             }
             if let Some(ref caller_mode) = caller_runtime_mode
                 && crate::bot::routing::exceeds(caller_mode, &card.engine.runtime_mode)
             {
-                return Err(Box::new(SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return Err(Box::new(refusal::denied(
                     "runtime_mode_escalation_denied",
                     format!(
                         "target thread runtime mode {} exceeds caller runtime mode {}",
                         card.engine.runtime_mode.as_str(),
                         caller_mode.as_str()
                     ),
-                    false,
                 )));
             }
             let ceiling = strictest_runtime_mode(binding_ceiling, caller_runtime_mode);
@@ -507,20 +475,16 @@ pub(super) fn remote_write_target(
                 return Err(e);
             }
             let Some(card) = host.store().card(thread_id) else {
-                return Err(Box::new(SurfaceResult::err(
-                    ErrorCode::NotFound,
+                return Err(Box::new(refusal::not_found(
                     "thread_not_found",
                     "remote thread not found",
-                    false,
                 )));
             };
             let ceiling = caller_runtime_mode.unwrap_or(RuntimeMode::ApprovalRequired);
             if crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode) {
-                return Err(Box::new(SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return Err(Box::new(refusal::denied(
                     "runtime_mode_escalation_denied",
                     "target runtime mode exceeds the caller runtime mode",
-                    false,
                 )));
             }
             Ok((card, ceiling, false))

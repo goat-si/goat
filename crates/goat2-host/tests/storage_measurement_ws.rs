@@ -1,31 +1,21 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
+use std::sync::Arc;
+use std::time::Duration;
+
 use futures_util::{SinkExt, StreamExt};
-use goat2_host::{
-    config::{EngineChoice, HostConfig},
-    engine::fake::{FakeEngine, FakeScript},
-};
+use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host_testkit as _;
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
 use tokio_tungstenite::tungstenite::Message;
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+use fake_config::fake_config;
 
 #[tokio::test]
 async fn storage_measurement_requires_auth_and_uses_live_host() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
+    let cfg = fake_config(dir.path());
     let running = goat2_host::server::start_with_engine(
         cfg,
         Some(Arc::new(FakeEngine::new(FakeScript::default()))),

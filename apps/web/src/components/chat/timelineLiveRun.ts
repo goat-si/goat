@@ -10,7 +10,6 @@ function providerTurnEnded(latestRun: LatestRun | null, runningRunId: RunId | nu
   );
 }
 
-/** Whether the timeline shows live work: Working, Thinking and unfolded active turns. */
 export function timelineIsWorking(input: {
   readonly isWorking: boolean;
   readonly latestRun?: LatestRun | null | undefined;

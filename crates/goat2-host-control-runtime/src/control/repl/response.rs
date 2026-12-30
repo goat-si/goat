@@ -1,6 +1,3 @@
-//! HTTP response formatting, CORS/no-store headers, and receipt scrubbing for `POST /api/repl/run`
-//! (split from control/repl.rs).
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;

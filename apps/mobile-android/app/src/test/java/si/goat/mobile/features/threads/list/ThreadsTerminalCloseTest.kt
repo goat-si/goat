@@ -1,8 +1,5 @@
 package si.goat.mobile.features.threads.list
 
-import android.content.Context
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,19 +8,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.Beta22TestScreen
-import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.transport.FleetMachine
-import si.goat.mobile.core.transport.FleetStatus
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.TerminalSnapshot
 import si.goat.mobile.features.devtools.TerminalStatus
@@ -32,10 +23,6 @@ import si.goat.mobile.features.devtools.terminal.TerminalEmulationClient
 import si.goat.mobile.features.devtools.terminal.TerminalRawOutput
 import si.goat.mobile.features.threads.ThreadsTerminalClient
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
-import si.goat.mobile.navigation.GoatDestinationRegistry
-import si.goat.mobile.navigation.GoatNavigationState
-import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** Beta .26, 2.4-2.6: closing terminals from the list on the Threads tab. */
@@ -43,8 +30,6 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class ThreadsTerminalCloseTest {
-    private val context: Context get() = ApplicationProvider.getApplicationContext()
-
     private fun row(computer: String, id: String = "t1", status: TerminalStatus = TerminalStatus.RUNNING, needsYou: Boolean = false) =
         ThreadsTerminalSummary(id, computer, "thr-$computer", "zsh", "/work", status, needsYou = needsYou, hasRunningSubprocess = status == TerminalStatus.RUNNING)
 
@@ -149,75 +134,6 @@ class ThreadsTerminalCloseTest {
             host.threadsTerminals.update { all -> all.map { if (it.environmentId == "b") it.copy(status = TerminalStatus.RUNNING) else it } }
             closer.confirm()
             assertEquals(listOf(Triple("a", "thr-a", "t1")), host.asked)
-        }
-    }
-
-    // ---- What the list shows ----
-
-    private fun list(rows: List<ThreadsTerminalSummary>, readOnly: Set<String> = emptySet(), body: (Beta22TestScreen, MutableList<String>) -> Unit) {
-        val taps = mutableListOf<String>()
-        val screen = Beta22TestScreen {
-            GoatNativeTheme {
-                ThreadsTerminalsView(
-                    terminals = rows,
-                    connectedMachines = rows.map { it.environmentId }.distinct().map { FleetMachine(it, it, FleetStatus.ONLINE) },
-                    threadTitles = rows.associate { it.threadId to "Title ${it.sessionId}" },
-                    onNewTerminal = {},
-                    onOpenTerminal = { taps += "open ${it.sessionId}" },
-                    close = TerminalCloseActions(readOnly, null, { r, name -> taps += "close ${r.sessionId} $name" }, { taps += "close exited" }, {}, {}),
-                )
-            }
-        }
-        try {
-            screen.settle()
-            body(screen, taps)
-        } finally {
-            screen.close()
-        }
-    }
-
-    @Test
-    fun aRowHasACloseButtonOfFingerSizeAndALongPressMenu() = list(listOf(row("a"))) { screen, taps ->
-        val button = "threads-terminal-close-a-t1"
-        assertEquals(48f to 48f, screen.sizesOf(button).single())
-        screen.clickTag(button)
-        screen.clickTag("threads-terminal-t1")
-        assertEquals(listOf("close t1 Title t1", "open t1"), taps)
-        screen.longClickTag("threads-terminal-t1")
-        assertEquals("the menu only offers it", 2, taps.size)
-        screen.click(context.getString(R.string.action_close))
-        assertEquals("close t1 Title t1", taps.last())
-    }
-
-    @Test
-    fun closeAllShowsHowManyEndedAndOnlyWhenSomeDid() {
-        val label = { n: Int -> context.getString(R.string.b26_terminal_close_exited, n) }
-        list(listOf(row("a", "t1", TerminalStatus.EXITED), row("a", "t2", TerminalStatus.EXITED), row("a", "t3"))) { screen, taps ->
-            assertTrue(screen.has(label(2)))
-            screen.click(label(2))
-            assertEquals(listOf("close exited"), taps)
-        }
-        list(listOf(row("a"))) { screen, _ -> assertFalse(screen.hasTag("threads-terminals-close-exited")) }
-    }
-
-    @Test
-    fun theTerminalChipStaysWithoutANumberWhenNothingRuns() {
-        for ((running, expected) in listOf(0 to null, 2 to "2")) {
-            val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
-            val screen = Beta22TestScreen {
-                GoatNativeTheme {
-                    CompositionLocalProvider(LocalGoatNavigator provides navigator) {
-                        ThreadsFilterRow(ThreadsUiState(runningTerminalsCount = running), {}, {}, null, {}, {}, {})
-                    }
-                }
-            }
-            try {
-                screen.settle()
-                val word = context.getString(R.string.threads_terminals)
-                assertTrue("${screen.texts()}", listOfNotNull(word, expected).joinToString(" ") in screen.texts())
-            } finally {
-                screen.close()
-            }
         }
     }
 

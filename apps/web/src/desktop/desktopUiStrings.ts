@@ -3,7 +3,6 @@
 import "../i18n/groups/desktopSandbox.ts";
 import { webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 
-/** Sends every string of the desktop list (DESKTOP_TEXT_EN) in this language to the native process. */
 export function sendDesktopUiStrings(list: Readonly<Record<string, string>>, locale: WebLocale): void {
   const strings: Record<string, string> = {};
   for (const id of Object.keys(list)) strings[id] = webT(`desktop.${id}` as WebTranslationKey, undefined, locale);

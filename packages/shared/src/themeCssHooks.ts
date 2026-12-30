@@ -1,8 +1,8 @@
 // The selectors theme CSS may rely on. A release keeps every one of them: themeCssHooks.test.ts in apps/web finds each in
 // live source, and the host documents the same list to agents (THEME_CSS_HOOKS in goat2-host-kit).
 
-export const THEME_CSS_HOOK_AREAS = ["sidebar", "conversation", "message", "composer", "panels", "controls"] as const;
-export type ThemeCssHookArea = (typeof THEME_CSS_HOOK_AREAS)[number];
+const THEME_CSS_HOOK_AREAS = ["sidebar", "conversation", "message", "composer", "panels", "controls"] as const;
+type ThemeCssHookArea = (typeof THEME_CSS_HOOK_AREAS)[number];
 
 export interface ThemeCssHook {
   readonly selector: string;

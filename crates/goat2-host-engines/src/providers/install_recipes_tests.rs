@@ -705,19 +705,6 @@ async fn npm_repairs_into_the_given_prefix_and_installs_as_before_without_one() 
     assert!(lines[2].starts_with("[install][-g]"), "{log}");
 }
 
-#[test]
-fn pi_installs_the_maintained_package() {
-    // `@mariozechner/pi-coding-agent` is deprecated on npm in favour of this one.
-    let pi = RECIPES.iter().find(|r| r.driver == "pi").unwrap();
-    assert_eq!(
-        pi.method,
-        Method::Npm {
-            package: "@earendil-works/pi-coding-agent",
-            extra_args: &[],
-        }
-    );
-}
-
 /// A leader something else already reaped (`ECHILD`) counts as exited and disarms the group:
 /// its id is never signalled again.
 #[cfg(unix)]

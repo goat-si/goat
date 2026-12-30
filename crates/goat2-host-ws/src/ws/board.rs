@@ -75,7 +75,7 @@ pub(crate) struct BoardHub {
     runtime: Arc<HostBoardRuntime>,
     watched: Arc<Mutex<Watched>>,
     listener: BoardEffectListenerId,
-    ticker: Mutex<Option<JoinHandle<()>>>,
+    ticker: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 /// The listener registered on the host's effect hub; it only nudges.
@@ -128,7 +128,7 @@ impl BoardHub {
             runtime,
             watched,
             listener,
-            ticker: Mutex::new(None),
+            ticker: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -152,8 +152,20 @@ impl BoardHub {
             .count()
     }
 
+    /// Whether the background summary-poll ticker task is currently spawned (tests).
+    #[cfg(test)]
+    pub(crate) fn ticker_running(&self) -> bool {
+        self.ticker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
     /// A receiver nudged on every change of `board_id`; starts the tick on first use.
     fn watch(&self, board_id: &BoardId) -> watch::Receiver<u64> {
+        // Lock order is always `ticker` -> `watched` so `tick` cannot clear `ticker` while a
+        // new watcher is being inserted.
+        let mut ticker = self.ticker.lock().unwrap_or_else(PoisonError::into_inner);
         let rx = self
             .watched
             .lock()
@@ -162,11 +174,11 @@ impl BoardHub {
             .or_insert_with(Watch::new)
             .nudge
             .subscribe();
-        let mut ticker = self.ticker.lock().unwrap_or_else(PoisonError::into_inner);
-        if ticker.is_none() {
+        if ticker.as_ref().is_none_or(|h| h.is_finished()) {
             *ticker = Some(tokio::spawn(tick(
                 Arc::downgrade(&self.watched),
                 Arc::downgrade(&self.runtime),
+                Arc::downgrade(&self.ticker),
             )));
         }
         rx
@@ -198,16 +210,31 @@ impl Drop for BoardHub {
     }
 }
 
-/// Every [BOARD_TICK]: forget boards nobody watches, and nudge a watched board whose summary changed.
-async fn tick(watched: Weak<Mutex<Watched>>, runtime: Weak<HostBoardRuntime>) {
+/// Every [BOARD_TICK]: forget boards nobody watches, nudge any watched board whose summary
+/// changed, and exit cleanly (0 Hz idle) once no connection watches any board.
+async fn tick(
+    watched: Weak<Mutex<Watched>>,
+    runtime: Weak<HostBoardRuntime>,
+    ticker: Weak<Mutex<Option<JoinHandle<()>>>>,
+) {
     loop {
         tokio::time::sleep(BOARD_TICK).await;
-        let (Some(map), Some(runtime)) = (watched.upgrade(), runtime.upgrade()) else {
+        let (Some(map), Some(runtime), Some(ticker_slot)) =
+            (watched.upgrade(), runtime.upgrade(), ticker.upgrade())
+        else {
             return;
         };
         let boards: Vec<BoardId> = {
+            // Same lock order as `BoardHub::watch` (`ticker` -> `watched`) so clearing the
+            // ticker when empty cannot race with a concurrent `watch()` insertion.
+            let mut slot = ticker_slot.lock().unwrap_or_else(PoisonError::into_inner);
             let mut map = map.lock().unwrap_or_else(PoisonError::into_inner);
             map.retain(|_, watch| watch.nudge.receiver_count() > 0);
+            if map.is_empty() {
+                map.shrink_to_fit();
+                *slot = None;
+                return;
+            }
             map.keys().cloned().collect()
         };
         for board in boards {

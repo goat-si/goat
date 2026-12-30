@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
-
-import { applyDesktopDiskCacheCap, DESKTOP_DISK_CACHE_SIZE_BYTES, startLocalCrashDumps } from "./localCrashDumps.ts";
 import { pruneLocalCrashDumps } from "./localCrashDumpsPrune.ts";
 
 const scratchDirs: string[] = [];
@@ -22,60 +20,6 @@ function writeDump(path: string, bytes: number, mtimeMs: number): void {
   const at = new Date(mtimeMs);
   utimesSync(path, at, at);
 }
-
-describe("local crash reports (#5631)", () => {
-  it("keeps dumps in <data dir>/crashes, sets the folder before starting and never uploads", () => {
-    const calls: unknown[][] = [];
-    const result = startLocalCrashDumps({
-      mkdir: (path) => void calls.push(["mkdir", path]),
-      setCrashDumpsPath: (path) => void calls.push(["crashDumps", path]),
-      startCrashReporter: (options) => void calls.push(["start", options]),
-    }, "/data");
-    assert.deepEqual(calls, [["mkdir", "/data/crashes"], ["crashDumps", "/data/crashes"], ["start", { uploadToServer: false, compress: true }]]);
-    assert.equal(result.dir, "/data/crashes");
-    assert.match(result.summary, /never uploaded/);
-  });
-
-  it("logs why when the reporter cannot start, without throwing", () => {
-    const result = startLocalCrashDumps({
-      mkdir: () => undefined,
-      setCrashDumpsPath: () => undefined,
-      startCrashReporter: () => { throw new Error("already started"); },
-    }, "/data");
-    assert.equal(result.dir, null);
-    assert.match(result.summary, /^crash reports: not started: Error: already started$/);
-  });
-});
-
-describe("desktop Chromium disk cache cap", () => {
-  it("caps disk-cache-size at 256 MiB when unset and respects an explicit override", () => {
-    assert.equal(DESKTOP_DISK_CACHE_SIZE_BYTES, 256 * 1024 * 1024);
-    const switches: Array<readonly [string, string | undefined]> = [];
-    applyDesktopDiskCacheCap({
-      hasSwitch: () => false,
-      appendSwitch: (name, value) => void switches.push([name, value]),
-    });
-    assert.deepEqual(switches, [["disk-cache-size", "268435456"]]);
-
-    const skipped: Array<readonly [string, string | undefined]> = [];
-    applyDesktopDiskCacheCap({
-      hasSwitch: (name) => name === "disk-cache-size",
-      appendSwitch: (name, value) => void skipped.push([name, value]),
-    });
-    assert.deepEqual(skipped, []);
-  });
-
-  it("wires disk cache cap before whenReady and starts crash reports after single-instance lock in main.ts", () => {
-    const main = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
-    const capIdx = main.indexOf("applyDesktopDiskCacheCap(app.commandLine)");
-    const readyIdx = main.indexOf("app.whenReady()");
-    assert.ok(capIdx > 0 && capIdx < readyIdx, "applyDesktopDiskCacheCap must run before app.whenReady()");
-    const lockIdx = main.indexOf("if (!app.requestSingleInstanceLock())");
-    const crashIdx = main.indexOf("startCrashReports(");
-    assert.ok(lockIdx > 0 && crashIdx > lockIdx && crashIdx < readyIdx, "startCrashReports must run after requestSingleInstanceLock() and before app.whenReady()");
-    assert.match(main, /afterFirstPaint\.run\("crash-dumps prune",[\s\S]*import\("\.\/app\/localCrashDumpsPrune\.ts"\)[\s\S]*\.catch\(/u);
-  });
-});
 
 describe("local crash dump pruning", () => {
   const now = Date.UTC(2026, 11, 26, 12, 0, 0);

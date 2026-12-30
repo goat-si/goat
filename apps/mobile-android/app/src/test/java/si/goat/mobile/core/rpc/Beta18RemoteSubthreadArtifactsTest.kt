@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -27,7 +28,6 @@ import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.storage.CutoverPairedMachineRecord
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.threads.LiveThreadModels
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
@@ -56,16 +56,6 @@ class Beta18RemoteSubthreadArtifactsTest {
             .idleFor(java.time.Duration.ofMillis(16))
     }
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
-    }
 
     private fun attachHubWithRemotePeer(
         bridge: FakeNativeClientBridge,

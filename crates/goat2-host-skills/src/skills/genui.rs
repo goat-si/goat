@@ -1,22 +1,13 @@
-//! First-class built-in `genui` skill: concise authoring guide for zero-egress interactive GenUI
-//! cards validated by `goat2_contracts::validate_genui_card`.
-//!
-//! Contains zero currency-sigil characters so downstream skill parsers never misread skill prose
-//! as skill mentions.
+//! Keep the offline GenUI guide free of currency sigils to avoid accidental skill mentions.
 
 use std::path::{Path, PathBuf};
 
 use crate::skills::builtin::BUILTIN_SKILLS_DIR_NAME;
 use crate::skills::skill_tree::{Installer, SkillFiles};
 
-/// Canonical kebab-case slug for the built-in GenUI authoring skill.
 pub const GENUI_SKILL_SLUG: &str = "genui";
 
-/// Full `genui/SKILL.md` written to `<dataDir>/builtin-skills/genui/SKILL.md` and loadable on
-/// demand via built-in skill resolution (`named_built_in_skill_body_by_name`).
-///
-/// Every fenced `genui` JSON example below is validated by unit tests against
-/// `goat2_contracts::validate_genui_card`.
+/// Tests check every fenced example against `goat2_contracts::validate_genui_card`.
 pub const GENUI_SKILL_MD: &str = r#"---
 name: genui
 description: Author zero-egress, CSP-safe interactive GenUI cards using fenced genui JSON blocks validated by validate_genui_card.
@@ -270,7 +261,6 @@ Emit a single JSON object inside a fenced `genui` code block:
 ```
 "#;
 
-/// Returns the rendered body for the built-in `genui` skill.
 pub fn genui_skill_md() -> String {
     GENUI_SKILL_MD.to_owned()
 }

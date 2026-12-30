@@ -29,8 +29,7 @@ impl PeerDialer for Counting {
 
 #[tokio::test]
 async fn one_request_marks_every_thread_of_the_machine() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let (a, b) = unlinked_pair(manual_script()).await;
     let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
     dialer.register("peer-b", "peer-b", b.streams.clone());
     let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -38,8 +37,7 @@ async fn one_request_marks_every_thread_of_the_machine() {
         .set_peer_dialer(Arc::new(Counting(dialer, opened.clone())));
     let mut entries = Vec::new();
     for key in ["many-1", "many-2", "many-3"] {
-        let (id, _) =
-            create_active_thread(&b.host, &b.fake, key, "Remote", RuntimeMode::Auto).await;
+        let (id, _) = b.active_thread(key, "Remote", RuntimeMode::Auto).await;
         let seq = b.host.store().card(&id).unwrap().applied_seq;
         entries.push(serde_json::json!({"threadId": id, "seq": seq}));
     }
@@ -64,56 +62,15 @@ async fn one_request_marks_every_thread_of_the_machine() {
 /// The machine takes single read marks only: the person's client sends those instead.
 #[tokio::test]
 async fn an_older_machine_is_refused_before_sending() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_THREAD_CONTROL,
     };
-    use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for OlderPeer {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                            MESH_CAP_UI_MARK_READ.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
-    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let (a, frames) = with_older_peer(&[
+        MESH_CAP_REMOTE_DISPATCH,
+        MESH_CAP_UI_THREAD_CONTROL,
+        MESH_CAP_UI_MARK_READ,
+    ])
+    .await;
     let entries = serde_json::json!([{"threadId": "t", "seq": 3}]);
     let error = a
         .host

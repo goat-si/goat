@@ -1,6 +1,3 @@
-// Seam (G20) for v1 apps/web/src/components/goatBot/goatBotPaletteItems.tsx @916b5ccc1b2:
-// Bridges live GOAT 2 bots from PaletteHostPort into CommandPalette actions (main bot) and search (member bots),
-// matching GOAT 1 goatBotPaletteItems.tsx:78-117.
 import { createElement } from "react";
 import { displayBotPurpose } from "../../bot-home/copy.ts";
 import { webT } from "../../i18n/index.ts";

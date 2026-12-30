@@ -15,13 +15,17 @@ use std::time::{Duration, Instant};
 use goat2_contracts::{
     BranchExecutionMode, ClientFrame, EngineConfig, FollowUpMode, LogEvent, ModelSelection,
     NativeRefStrength, ProviderCapabilities, ProviderInstanceId, RunId, RuntimeMode, ThreadCreated,
-    ThreadId, ThreadKind,
+    ThreadId,
 };
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+use thread_created::thread_created;
 
 async fn open(path: &Path, generation: u64, fake: &FakeEngine) -> Host {
     let opts = HostOptions {
@@ -48,19 +52,6 @@ fn create_thread(path: &Path, id: &ThreadId) {
         .create(
             id,
             ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "branch-test".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
                 engine: EngineConfig {
                     additional_workspace_roots: None,
                     interaction_mode: None,
@@ -74,8 +65,7 @@ fn create_thread(path: &Path, id: &ThreadId) {
                     cwd: "/tmp".into(),
                 },
                 follow_up_mode: FollowUpMode::Followup,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
+                ..thread_created("branch-test")
             },
         )
         .unwrap();

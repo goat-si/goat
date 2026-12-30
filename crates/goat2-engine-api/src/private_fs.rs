@@ -247,15 +247,28 @@ pub fn is_private_as_made(path: &Path) -> io::Result<bool> {
 /// Windows: the file is pinned (no rename or delete, links refused), checked or created with the
 /// exact owner-only descriptor, and the append handle is opened while pinned and checked to be it.
 pub fn open_private_append(path: &Path) -> io::Result<File> {
+    open_private_existing_or_create(path, true)
+}
+
+/// Open `path` for writing (without truncating), creating it this user's alone when missing.
+/// An existing file must already be this user's alone, and links are never followed.
+/// Useful for private lock files (`File::lock` requires write access on Windows).
+pub fn open_private_write(path: &Path) -> io::Result<File> {
+    open_private_existing_or_create(path, false)
+}
+
+fn open_private_existing_or_create(path: &Path, append: bool) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let file = std::fs::OpenOptions::new()
-            .append(true)
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .append(append)
+            .write(!append)
             .create(true)
             .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)?;
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let file = options.open(path)?;
         let meta = file.metadata()?;
         if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
             return Err(not_private(path));
@@ -279,10 +292,12 @@ pub fn open_private_append(path: &Path) -> io::Result<File> {
             }
             Err(e) => return Err(e),
         };
-        let file = std::fs::OpenOptions::new()
-            .append(true)
-            .custom_flags(OPEN_REPARSE_POINT)
-            .open(path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .append(append)
+            .write(!append)
+            .custom_flags(OPEN_REPARSE_POINT);
+        let file = options.open(path)?;
         if !pin.same_file(&file)? {
             return Err(io::Error::other(format!(
                 "{} changed while it was being opened",
@@ -293,8 +308,166 @@ pub fn open_private_append(path: &Path) -> io::Result<File> {
     }
     #[cfg(not(any(unix, windows)))]
     {
+        let _ = append;
         Err(unsupported(path))
     }
+}
+
+fn open_no_follow(path: &Path, dir: bool) -> io::Result<File> {
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        let _ = dir;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT (| FILE_FLAG_BACKUP_SEMANTICS for directories).
+        options.custom_flags(if dir { 0x0220_0000 } else { 0x0020_0000 });
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = dir;
+    options.open(path)
+}
+
+/// True when `dir` is a real directory (never a symlink or Windows reparse point/junction),
+/// opened without following links or blocking on FIFOs.
+pub fn is_real_dir_no_follow(dir: &Path) -> bool {
+    open_no_follow(dir, true).is_ok_and(|file| {
+        file.metadata()
+            .is_ok_and(|meta| meta.file_type().is_dir() && !is_link_or_reparse_point(&meta))
+    })
+}
+
+/// Read a bounded regular file without following symlinks/reparse points or blocking on FIFOs.
+/// Returns `Ok(None)` when absent (`NotFound` / `NotADirectory`), and `Err` for symlinks,
+/// non-regular files, oversized files (`> max_bytes`), or I/O errors.
+pub fn read_regular_file_no_follow(path: &Path, max_bytes: u64) -> io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let file = match open_no_follow(path, false) {
+        Ok(file) => file,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() || is_link_or_reparse_point(&meta) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let too_big = || io::Error::new(io::ErrorKind::InvalidData, "file exceeds size limit");
+    if meta.len() > max_bytes {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(too_big());
+    }
+    Ok(Some(bytes))
+}
+
+/// Atomically write `bytes` to `path` with owner-only permissions (0600 on Unix, exact owner-only
+/// DACL on Windows) via a synced sibling temp file. Refuses links and non-regular destinations.
+pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    reject_non_regular_dest(path)?;
+    let (parent, tmp) = write_private_temp(path, bytes)?;
+    if let Err(err) = reject_non_regular_dest(path).and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    sync_parent_dir(&parent);
+    Ok(())
+}
+
+/// Atomically create `path` with `bytes` and owner-only permissions only if absent (via synced
+/// private temp file + `hard_link`). Returns `Ok(true)` if created, `Ok(false)` if it existed.
+pub fn write_private_new(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    let (parent, tmp) = write_private_temp(path, bytes)?;
+    let linked = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => {
+            sync_parent_dir(&parent);
+            Ok(true)
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn reject_non_regular_dest(path: &Path) -> io::Result<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && (is_link_or_reparse_point(&meta) || !meta.is_file())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "destination is a link or not a regular file",
+        ));
+    }
+    Ok(())
+}
+
+fn write_private_temp(
+    path: &Path,
+    bytes: &[u8],
+) -> io::Result<(std::path::PathBuf, std::path::PathBuf)> {
+    use std::io::Write;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    for _ in 0..8 {
+        let mut name = std::ffi::OsString::from(".");
+        name.push(file_name);
+        name.push(format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let tmp = parent.join(name);
+        let mut file = match create_private_file(&tmp) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        };
+        let written = file.write_all(bytes).and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(err) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+        return Ok((parent, tmp));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate unique temp file",
+    ))
+}
+
+fn sync_parent_dir(parent: &Path) {
+    #[cfg(unix)]
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = parent;
 }
 
 /// Make the existing folder `dir` this user's alone ([restrict_dir]) and, on Windows, every file and
@@ -771,5 +944,50 @@ mod tests {
             restrict_dir(&parent).unwrap();
         }
         hold_private_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_private_atomic_and_new_and_no_follow_readers_work_and_refuse_links() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sub");
+        create_private_dir_all(&dir).unwrap();
+        assert!(is_real_dir_no_follow(&dir));
+        assert!(!is_real_dir_no_follow(&root.path().join("missing")));
+
+        let target = dir.join("token");
+        assert_eq!(read_regular_file_no_follow(&target, 64).unwrap(), None);
+        assert!(write_private_new(&target, b"first").unwrap());
+        assert!(!write_private_new(&target, b"second").unwrap());
+        assert!(is_private(&target).unwrap());
+        assert_eq!(
+            read_regular_file_no_follow(&target, 64).unwrap().as_deref(),
+            Some(&b"first"[..])
+        );
+        assert!(read_regular_file_no_follow(&target, 4).is_err());
+
+        write_private_atomic(&target, b"updated").unwrap();
+        assert!(is_private(&target).unwrap());
+        assert_eq!(
+            read_regular_file_no_follow(&target, 64).unwrap().as_deref(),
+            Some(&b"updated"[..])
+        );
+
+        let lock = open_private_write(&dir.join(".lock")).unwrap();
+        lock.lock().unwrap();
+        assert!(is_private(&dir.join(".lock")).unwrap());
+        drop(lock);
+
+        #[cfg(unix)]
+        {
+            let link_dir = root.path().join("link-dir");
+            std::os::unix::fs::symlink(&dir, &link_dir).unwrap();
+            assert!(!is_real_dir_no_follow(&link_dir));
+            let link_file = dir.join("link-file");
+            std::os::unix::fs::symlink(&target, &link_file).unwrap();
+            assert!(read_regular_file_no_follow(&link_file, 64).is_err());
+            assert!(write_private_atomic(&link_file, b"nope").is_err());
+            assert!(!write_private_new(&link_file, b"nope").unwrap());
+            assert_eq!(std::fs::read(&target).unwrap(), b"updated");
+        }
     }
 }

@@ -88,8 +88,10 @@ public enum SettingsHubModel {
         if capabilities.account == true {
             connections.append(page(.settingsAccount, "person.crop.circle", localized(.settingsAccount)))
         }
+        let directPairedCount = input.machines.filter(\.isDirectPaired).count
+        let derivedFleetCount: Int? = input.machines.count > directPairedCount ? input.machines.count : capabilities.fleetMachineCount
         connections.append(page(.settingsEnvironments, "desktopcomputer", copy(en: "Paired hosts", ko: "연결된 호스트"),
-                                value: pairedHostsValue(paired: input.machines.count, fleet: capabilities.fleetMachineCount, locale: effectiveLocale)))
+                                value: pairedHostsValue(paired: directPairedCount, fleet: derivedFleetCount, locale: effectiveLocale)))
         connections.append(page(.settingsNotifications, "bell.badge", localized(.notificationsTitle)))
 
         // Interface (SettingsRouteScreen.tsx:313-326).

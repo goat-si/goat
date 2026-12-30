@@ -1,17 +1,10 @@
-//! Unit & integration tests for GOAT 2 multi-turn Agentic Dreaming:
-//! 1. Priority Auto chain (`codex/gpt-6-luna` -> `claudeAgent/claude-haiku-5-5` ->
-//!    `antigravity/gemini-4-hydrogen` -> T3 lightweight sub-model -> Tier 0 fallback) + Pinned override.
-//! 2. `DreamMemorySandbox`: 4 memory-only tools (`list`, `read`, `search`, `propose_edit`),
-//!    anti-junk slug refusal (`playbooks/할-수-있.md`), secret refusal, L1 budget enforcement,
-//!    and claim-level diff gate self-correction loop.
-//! 3. End-to-end transactional Agentic Dreaming run with `require_l1_approval = true` covering
-//!    BOTH `MEMORY.md` and `USER.md`, plus clean Tier 0 fallback on agent failure.
+//! Unit & integration tests for GOAT 2 multi-turn Agentic Dreaming.
 
 use super::*;
 use crate::memory::service::MemoryService;
 use goat2_contracts::{MemoryDreamModelConfig, MemoryDreamModelMode, ModelSelection};
 
-fn cand(id: &str, driver: &str, models: &[&str]) -> DreamProviderCandidate {
+pub(super) fn cand(id: &str, driver: &str, models: &[&str]) -> DreamProviderCandidate {
     DreamProviderCandidate {
         provider_instance_id: id.to_owned(),
         driver_kind: driver.to_owned(),
@@ -30,9 +23,81 @@ fn cand(id: &str, driver: &str, models: &[&str]) -> DreamProviderCandidate {
     }
 }
 
-/// The shared Auto ranker (goat2-host-kit `lightweight_model`) keeps Dreaming's tie-breaks: the same chain step on
-/// two providers goes to the earlier one, two spellings of one step on a provider to the first listed, and equal
-/// lowest-tier models to the earlier provider.
+pub(super) struct StaticCandidates(pub Vec<DreamProviderCandidate>);
+
+impl DreamProviderPool for StaticCandidates {
+    fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
+        self.0.clone()
+    }
+}
+
+pub(super) fn open_svc(dev: &str) -> (tempfile::TempDir, Arc<MemoryService>) {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), dev, true, false).unwrap();
+    (dir, svc)
+}
+
+pub(super) fn seed_shard(svc: &MemoryService, date: &str, dev: &str, content: &str) {
+    let dir = svc.memory_root().join("episodic").join(date);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{dev}.md")), content).unwrap();
+}
+
+pub(super) fn write_legacy_cursor(root: &Path, json: &str) {
+    fs::create_dir_all(root.join(".dream")).unwrap();
+    fs::write(root.join(".dream/cursor.json"), json).unwrap();
+}
+
+pub(super) fn pending_l1(
+    run_id: &str,
+    path: &str,
+    base: &str,
+    proposed: &str,
+) -> PendingL1Approval {
+    PendingL1Approval {
+        run_id: run_id.to_owned(),
+        at: (Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
+        path: Some(path.to_owned()),
+        base_sha256: goat2_memory::io::sha256_hex(base.as_bytes()),
+        proposed_content: proposed.to_owned(),
+        unified_diff: "+1".to_owned(),
+    }
+}
+
+pub(super) fn agent_out(
+    sandbox: &DreamMemorySandbox,
+    turns: u32,
+    summary: Option<&str>,
+) -> AgenticDreamOutput {
+    AgenticDreamOutput {
+        staged_edits: sandbox.snapshot_staged_edits(),
+        turns,
+        tool_calls: sandbox.tool_call_count(),
+        duration_ms: 100,
+        input_tokens: Some(500),
+        output_tokens: Some(120),
+        summary: summary.map(str::to_owned),
+    }
+}
+
+pub(super) async fn write_file(svc: &MemoryService, path: &str, content: &str) {
+    svc.write_file(EditRequest {
+        path: path.to_owned(),
+        content: content.to_owned(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    })
+    .await
+    .unwrap();
+}
+
+pub(super) async fn read_file(svc: &MemoryService, path: &str) -> String {
+    svc.read_file(path.to_owned(), false).await.unwrap().content
+}
+
 #[test]
 fn auto_ties_keep_the_pool_order() {
     let pick = |pool: &[DreamProviderCandidate]| match resolve_agentic_dream_model(
@@ -40,7 +105,7 @@ fn auto_ties_keep_the_pool_order() {
         &DreamModelConsentConfig {
             authorized_providers: pool
                 .iter()
-                .map(|candidate| candidate.provider_instance_id.clone())
+                .map(|c| c.provider_instance_id.clone())
                 .collect(),
             ..Default::default()
         },
@@ -107,89 +172,65 @@ fn priority_auto_chain_resolves_luna_then_haiku_then_hydrogen_then_t3_submodel()
         &["gemini-4-neon", "gemini-4-hydrogen"],
     );
     let grok = cand("grok", "grok", &["grok-5-pro", "grok-4-fast"]);
-    let consent = DreamModelConsentConfig {
+    let mut consent = DreamModelConsentConfig {
         authorized_providers: ["codex", "claudeAgent", "antigravity", "grok"]
             .map(str::to_owned)
             .into(),
         ..Default::default()
     };
+    let assert_t1 =
+        |res: DreamModelResolution, prov: &str, model: &str, prefix: &str| match res.tier {
+            DreamExecutionTier::Tier1AutoProvider {
+                provider_instance_id,
+                model_id,
+                selection_reason,
+                ..
+            } => {
+                assert_eq!(
+                    (provider_instance_id.as_str(), model_id.as_str()),
+                    (prov, model)
+                );
+                assert!(selection_reason.starts_with(prefix), "{selection_reason}");
+            }
+            other => panic!("expected Tier 1, got {other:?}"),
+        };
 
-    // 1. All connected -> Priority 1: codex / gpt-6-luna
-    let r1 = resolve_agentic_dream_model(
-        &DreamModelPolicy::Auto,
-        &consent,
-        &[grok.clone(), agy.clone(), claude.clone(), codex.clone()],
+    assert_t1(
+        resolve_agentic_dream_model(
+            &DreamModelPolicy::Auto,
+            &consent,
+            &[grok.clone(), agy.clone(), claude.clone(), codex.clone()],
+        ),
+        "codex",
+        "gpt-6-luna",
+        "priority_1_gpt_6_luna",
     );
-    assert!(matches!(
-        r1.tier,
-        DreamExecutionTier::Tier1AutoProvider {
-            ref provider_instance_id,
-            ref model_id,
-            ref selection_reason,
-            ..
-        } if provider_instance_id == "codex"
-            && model_id == "gpt-6-luna"
-            && selection_reason == "priority_1_gpt_6_luna"
-    ));
 
-    // 2. Revoke Codex while it remains ready -> Priority 2: claudeAgent / claude-haiku-5-5
-    let mut consent = consent;
     consent.authorized_providers.remove("codex");
     consent.revoked_providers.insert("codex".to_owned());
-    let r2 = resolve_agentic_dream_model(
-        &DreamModelPolicy::Auto,
-        &consent,
-        &[grok.clone(), agy.clone(), claude.clone(), codex.clone()],
+    assert_t1(
+        resolve_agentic_dream_model(
+            &DreamModelPolicy::Auto,
+            &consent,
+            &[grok.clone(), agy.clone(), claude.clone(), codex],
+        ),
+        "claudeAgent",
+        "claude-haiku-5-5",
+        "priority_2_claude_haiku_5_5",
     );
-    assert!(matches!(
-        r2.tier,
-        DreamExecutionTier::Tier1AutoProvider {
-            ref provider_instance_id,
-            ref model_id,
-            ref selection_reason,
-            ..
-        } if provider_instance_id == "claudeAgent"
-            && model_id == "claude-haiku-5-5"
-            && selection_reason == "priority_2_claude_haiku_5_5"
-    ));
-
-    // 3. No codex or claude -> Priority 3: antigravity / gemini-4-hydrogen
-    let r3 = resolve_agentic_dream_model(
-        &DreamModelPolicy::Auto,
-        &consent,
-        &[grok.clone(), agy.clone()],
+    assert_t1(
+        resolve_agentic_dream_model(&DreamModelPolicy::Auto, &consent, &[grok.clone(), agy]),
+        "antigravity",
+        "gemini-4-hydrogen",
+        "priority_3_gemini_4_hydrogen",
     );
-    assert!(matches!(
-        r3.tier,
-        DreamExecutionTier::Tier1AutoProvider {
-            ref provider_instance_id,
-            ref model_id,
-            ref selection_reason,
-            ..
-        } if provider_instance_id == "antigravity"
-            && model_id == "gemini-4-hydrogen"
-            && selection_reason == "priority_3_gemini_4_hydrogen"
-    ));
-
-    // 4. Only other provider -> Priority 4: T3-style lightweight sub-model (`grok-4-fast`)
-    let r4 = resolve_agentic_dream_model(
-        &DreamModelPolicy::Auto,
-        &consent,
-        std::slice::from_ref(&grok),
+    assert_t1(
+        resolve_agentic_dream_model(&DreamModelPolicy::Auto, &consent, &[grok]),
+        "grok",
+        "grok-4-fast",
+        "t3_submodel_",
     );
-    assert!(matches!(
-        r4.tier,
-        DreamExecutionTier::Tier1AutoProvider {
-            ref provider_instance_id,
-            ref model_id,
-            ref selection_reason,
-            ..
-        } if provider_instance_id == "grok"
-            && model_id == "grok-4-fast"
-            && selection_reason.starts_with("t3_submodel_")
-    ));
 
-    // 5. Explicit Pinned override picks the exact user choice (e.g., Opus 5.5)
     let pinned_cfg = MemoryDreamModelConfig {
         mode: MemoryDreamModelMode::Pinned,
         selection: Some(ModelSelection {
@@ -211,7 +252,6 @@ fn priority_auto_chain_resolves_luna_then_haiku_then_hydrogen_then_t3_submodel()
         }
     );
 
-    // 6. Zero providers -> Tier 0 deterministic with honest fallback_reason
     let r6 = resolve_agentic_dream_model(&DreamModelPolicy::Auto, &consent, &[]);
     assert_eq!(r6.tier, DreamExecutionTier::Tier0Deterministic);
     assert_eq!(
@@ -229,29 +269,33 @@ fn priority_auto_chain_resolves_luna_then_haiku_then_hydrogen_then_t3_submodel()
     assert_eq!(pinned.tier, DreamExecutionTier::Tier0Deterministic);
     assert_eq!(
         pinned.fallback_reason.as_deref(),
-        Some("pinned_provider_egress_not_authorized"),
+        Some("pinned_provider_egress_not_authorized")
     );
 }
 
 #[test]
 fn dream_target_path_and_garbage_filters_block_junk_slugs_and_chatter() {
-    assert!(validate_dream_target_path("USER.md").is_ok());
-    assert!(validate_dream_target_path("MEMORY.md").is_ok());
-    assert!(validate_dream_target_path("entities/korea-university.md").is_ok());
-    assert!(validate_dream_target_path("playbooks/cargo-kache.md").is_ok());
-    assert!(validate_dream_target_path("projects/goat2/architecture.md").is_ok());
-
-    // Junk / fragment / traversal / read-only paths MUST fail closed.
-    assert!(validate_dream_target_path("playbooks/할-수-있.md").is_err());
-    assert!(validate_dream_target_path("entities/확인.md").is_err());
-    assert!(validate_dream_target_path("entities/misc.md").is_err());
-    assert!(validate_dream_target_path("episodic/2026-12-12/dev.md").is_err());
-    assert!(validate_dream_target_path(".dream/cursor.json").is_err());
-    assert!(validate_dream_target_path("../secrets.md").is_err());
-    assert!(validate_dream_target_path("forgotten.jsonl").is_err());
-    assert!(validate_dream_target_path("unknown_root/foo.md").is_err());
-
-    // Assistant narration & ultra-short fragments are filtered out; durable user facts survive.
+    for ok in [
+        "USER.md",
+        "MEMORY.md",
+        "entities/korea-university.md",
+        "playbooks/cargo-kache.md",
+        "projects/goat2/architecture.md",
+    ] {
+        assert!(validate_dream_target_path(ok).is_ok(), "{ok}");
+    }
+    for bad in [
+        "playbooks/할-수-있.md",
+        "entities/확인.md",
+        "entities/misc.md",
+        "episodic/2026-12-12/dev.md",
+        ".dream/cursor.json",
+        "../secrets.md",
+        "forgotten.jsonl",
+        "unknown_root/foo.md",
+    ] {
+        assert!(validate_dream_target_path(bad).is_err(), "{bad}");
+    }
     assert!(filter_episodic_bullet_for_agent("확인하겠습니다.", false).is_none());
     assert!(filter_episodic_bullet_for_agent("I'll check the files now.", false).is_none());
     assert!(filter_episodic_bullet_for_agent("ok", true).is_none());
@@ -263,100 +307,69 @@ fn dream_target_path_and_garbage_filters_block_junk_slugs_and_chatter() {
 
 #[tokio::test]
 async fn transactional_dream_skips_ready_provider_after_egress_revocation() {
-    let dir = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
-    let shard = svc.memory_root().join("episodic/2026-12-12/home-mac.md");
-    fs::create_dir_all(shard.parent().unwrap()).unwrap();
-    fs::write(
-        shard,
-        "# Episodic Log — 2026-12-12 (device: home-mac)\n\n\
-         ## 10:00 UTC · thread:thr_demo\n\
-         <!-- e:01JAGENTIC0000000000000001 src:user observed:2026-12-12 scope:shared -->\n\
-         - GOAT project switched from npm to pnpm.\n",
-    )
-    .unwrap();
-
-    struct ClaudePool;
-    impl DreamProviderPool for ClaudePool {
-        fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
-            vec![cand("claudeAgent", "claudeAgent", &["claude-haiku-5-5"])]
-        }
-    }
+    let (_dir, svc) = open_svc("home-mac");
+    seed_shard(
+        &svc,
+        "2026-12-12",
+        "home-mac",
+        "# Episodic Log — 2026-12-12 (device: home-mac)\n\n## 10:00 UTC · thread:thr_demo\n<!-- e:01JAGENTIC0000000000000001 src:user observed:2026-12-12 scope:shared -->\n- GOAT project switched from npm to pnpm.\n",
+    );
     struct UncalledRunner;
     #[async_trait]
     impl DreamAgenticRunner for UncalledRunner {
         async fn run_agentic_dream(
             &self,
-            _req: AgenticDreamRequest,
+            _: AgenticDreamRequest,
         ) -> Result<AgenticDreamOutput, DreamSemanticError> {
             panic!("Dreaming must not call a provider after consent is revoked");
         }
     }
-
     let engine = svc.dream_engine();
-    engine.set_provider_pool(Arc::new(ClaudePool));
+    engine.set_provider_pool(Arc::new(StaticCandidates(vec![cand(
+        "claudeAgent",
+        "claudeAgent",
+        &["claude-haiku-5-5"],
+    )])));
     engine.set_agentic_runner(Arc::new(UncalledRunner));
     let auto = MemoryDreamModelConfig::default();
     assert_eq!(engine.resolve_effective_model(&auto).1, "agentic");
     svc.sync_dream_authorized_providers(&["!claudeAgent".into()]);
     assert_eq!(engine.resolve_effective_model(&auto).1, "agentic");
 
-    let outcome = svc
+    let out = svc
         .run_transactional_dream_now(TransactionalDreamOptions {
             force: true,
             ..Default::default()
         })
         .await
         .unwrap();
-    assert_eq!(outcome.report.status, MemoryDreamStatus::Failed);
-    assert_eq!(outcome.executed_mode, "agentic");
-    assert_eq!(outcome.entries_consumed, 0);
-    assert!(outcome.file_changes.is_empty());
+    assert_eq!(out.report.status, MemoryDreamStatus::Failed);
+    assert_eq!(out.executed_mode, "agentic");
+    assert_eq!(out.entries_consumed, 0);
+    assert!(out.file_changes.is_empty());
     assert_eq!(
-        outcome.report.fallback_reason.as_deref(),
-        Some("no_authorized_memory_egress_provider"),
+        out.report.fallback_reason.as_deref(),
+        Some("no_authorized_memory_egress_provider")
     );
 }
 
 #[tokio::test]
 async fn sandbox_enforces_claim_gate_self_correction_and_agentic_run_covers_both_l1_approvals() {
-    let dir = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
-
-    // Seed an existing entity page so the multi-turn agent must inspect it, keep History, and
-    // move superseded Current facts into History instead of silently dropping them.
-    svc.write_file(EditRequest {
-        path: "entities/goat-project.md".to_owned(),
-        content: "# GOAT Project\n\n## Current\n- Default build tool is npm.\n\n## History\n- [2026-11-01] Initialized repository.\n".to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: false,
-        actor: "ui".to_owned(),
-        source: None,
-    })
-    .await
-    .unwrap();
-
-    // Seed an episodic shard with new facts.
-    let ep_dir = svc.memory_root().join("episodic/2026-12-12");
-    fs::create_dir_all(&ep_dir).unwrap();
-    fs::write(
-        ep_dir.join("home-mac.md"),
-        "# Episodic Log — 2026-12-12 (device: home-mac)\n\n\
-         ## 10:00 UTC · thread:thr_demo\n\
-         <!-- e:01JAGENTIC0000000000000001 src:user observed:2026-12-12 scope:shared -->\n\
-         - GOAT project switched from npm to pnpm.\n\
-         - I prefer concise plain Korean reports.\n\
-         - Always verify tests before merging.\n",
+    let (_dir, svc) = open_svc("home-mac");
+    write_file(
+        &svc,
+        "entities/goat-project.md",
+        "# GOAT Project\n\n## Current\n- Default build tool is npm.\n\n## History\n- [2026-11-01] Initialized repository.\n",
     )
-    .unwrap();
-
-    struct MockPool;
-    impl DreamProviderPool for MockPool {
-        fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
-            vec![cand("codex", "codex", &["gpt-6-luna"])]
-        }
-    }
+    .await;
+    seed_shard(
+        &svc,
+        "2026-12-12",
+        "home-mac",
+        "# Episodic Log — 2026-12-12 (device: home-mac)\n\n## 10:00 UTC · thread:thr_demo\n\
+         <!-- e:01JAGENTIC0000000000000001 src:user observed:2026-12-12 scope:shared -->\n\
+         - GOAT project switched from npm to pnpm.\n- I prefer concise plain Korean reports.\n- Always verify tests before merging.\n",
+    );
 
     struct MultiTurnFakeAgentRunner;
     #[async_trait]
@@ -365,12 +378,7 @@ async fn sandbox_enforces_claim_gate_self_correction_and_agentic_run_covers_both
             &self,
             req: AgenticDreamRequest,
         ) -> Result<AgenticDreamOutput, DreamSemanticError> {
-            // Turn 1: Orient & Read existing file
-            let list = req
-                .sandbox
-                .list_files(None)
-                .await
-                .expect("list_files succeeds");
+            let list = req.sandbox.list_files(None).await.expect("list_files");
             assert!(
                 list["files"]
                     .as_array()
@@ -382,7 +390,7 @@ async fn sandbox_enforces_claim_gate_self_correction_and_agentic_run_covers_both
                 .sandbox
                 .read_file("entities/goat-project.md".to_owned())
                 .await
-                .expect("read_file succeeds");
+                .expect("read_file");
             assert!(
                 existing["content"]
                     .as_str()
@@ -390,36 +398,28 @@ async fn sandbox_enforces_claim_gate_self_correction_and_agentic_run_covers_both
                     .contains("Default build tool is npm.")
             );
 
-            // Turn 2: Attempt catastrophic blanking of Current -> sandbox MUST reject!
-            let bad_drop = req
-                .sandbox
-                .propose_edit(
-                    "entities/goat-project.md".to_owned(),
-                    "# GOAT Project\n\n## Current\n\n## History\n- [2026-11-01] Initialized repository.\n".to_owned(),
-                    Some("bad blanking".to_owned()),
-                )
-                .await;
+            // Blanking Current and junk slug MUST fail.
             assert!(
-                bad_drop.is_err(),
-                "blanking Current on active main page must be rejected by anti-wipeout guard"
+                req.sandbox
+                    .propose_edit(
+                        "entities/goat-project.md".to_owned(),
+                        "# GOAT Project\n\n## Current\n\n## History\n- [2026-11-01] Initialized repository.\n".to_owned(),
+                        Some("bad blanking".to_owned()),
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(
+                req.sandbox
+                    .propose_edit(
+                        "playbooks/할-수-있.md".to_owned(),
+                        "# Junk\n\n## Current\n- noise\n".to_owned(),
+                        None
+                    )
+                    .await
+                    .is_err()
             );
 
-            // Attempt a junk slug -> sandbox MUST reject!
-            let bad_slug = req
-                .sandbox
-                .propose_edit(
-                    "playbooks/할-수-있.md".to_owned(),
-                    "# Junk\n\n## Current\n- noise\n".to_owned(),
-                    None,
-                )
-                .await;
-            assert!(
-                bad_slug.is_err(),
-                "junk Korean fragment slug must be rejected"
-            );
-
-            // Turn 3: Self-correct by moving old fact into ## History with provenance, and propose
-            // updates to BOTH USER.md and MEMORY.md.
             req.sandbox
                 .propose_edit(
                     "entities/goat-project.md".to_owned(),
@@ -427,221 +427,149 @@ async fn sandbox_enforces_claim_gate_self_correction_and_agentic_run_covers_both
                     Some("Reconciled pnpm migration".to_owned()),
                 )
                 .await
-                .expect("reconciled edit passes claim gate");
-
+                .unwrap();
             req.sandbox
                 .propose_edit(
                     "USER.md".to_owned(),
                     "# User Profile\n\n- [2026-12-12] Prefers concise plain Korean reports.\n"
                         .to_owned(),
-                    Some("Added Korean preference".to_owned()),
+                    None,
                 )
                 .await
-                .expect("USER.md edit passes");
-
+                .unwrap();
             req.sandbox
-                .propose_edit(
-                    "MEMORY.md".to_owned(),
-                    "# Global Operating Rules\n\n- [2026-12-12] Always verify tests before merging.\n"
-                        .to_owned(),
-                    Some("Added verification rule".to_owned()),
-                )
+                .propose_edit("MEMORY.md".to_owned(), "# Global Operating Rules\n\n- [2026-12-12] Always verify tests before merging.\n".to_owned(), None)
                 .await
-                .expect("MEMORY.md edit passes");
-
-            Ok(AgenticDreamOutput {
-                staged_edits: req.sandbox.snapshot_staged_edits(),
-                turns: 3,
-                tool_calls: req.sandbox.tool_call_count(),
-                duration_ms: 420,
-                input_tokens: Some(1_200),
-                output_tokens: Some(350),
-                summary: Some("Consolidated goat-project and staged L1 updates.".to_owned()),
-            })
+                .unwrap();
+            Ok(agent_out(
+                &req.sandbox,
+                3,
+                Some("Consolidated goat-project and staged L1 updates."),
+            ))
         }
     }
 
-    svc.dream_engine().set_provider_pool(Arc::new(MockPool));
-    svc.dream_engine()
-        .set_agentic_runner(Arc::new(MultiTurnFakeAgentRunner));
+    let engine = svc.dream_engine();
+    engine.set_provider_pool(Arc::new(StaticCandidates(vec![cand(
+        "codex",
+        "codex",
+        &["gpt-6-luna"],
+    )])));
+    engine.set_agentic_runner(Arc::new(MultiTurnFakeAgentRunner));
 
-    // Connected providers are authorized by default; revoking blocks the agentic run.
-    let (_resolution_default, mode_default) = svc
-        .dream_engine()
-        .resolve_effective_model(&MemoryDreamModelConfig::default());
-    assert_eq!(mode_default, "agentic");
-    svc.dream_engine()
+    let auto = MemoryDreamModelConfig::default();
+    assert_eq!(engine.resolve_effective_model(&auto).1, "agentic");
+    engine
         .model_consent_store()
         .revoke_provider_egress("codex")
         .unwrap();
-    let (resolution, mode) = svc
-        .dream_engine()
-        .resolve_effective_model(&MemoryDreamModelConfig::default());
+    let (resolution, mode) = engine.resolve_effective_model(&auto);
     assert_eq!(mode, "agentic");
     assert_eq!(
         resolution.fallback_reason.as_deref(),
-        Some("no_authorized_memory_egress_provider"),
+        Some("no_authorized_memory_egress_provider")
     );
-    svc.dream_engine()
+    engine
         .model_consent_store()
         .grant_provider_egress("codex")
         .unwrap();
 
-    let outcome = svc
+    let out = svc
         .run_transactional_dream_now(TransactionalDreamOptions {
             force: true,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
-            ..TransactionalDreamOptions::default()
+            ..Default::default()
         })
         .await
         .unwrap();
-
-    assert_eq!(outcome.report.status, MemoryDreamStatus::Completed);
-    assert_eq!(outcome.executed_mode, "agentic");
-    assert_eq!(outcome.resolved_model.as_deref(), Some("codex/gpt-6-luna"));
-    assert_eq!(outcome.agent_turns, Some(3));
-    assert_eq!(outcome.report.executed_tier.as_deref(), Some("agentic"));
+    assert_eq!(out.report.status, MemoryDreamStatus::Completed);
+    assert_eq!(out.executed_mode, "agentic");
+    assert_eq!(out.resolved_model.as_deref(), Some("codex/gpt-6-luna"));
+    assert_eq!(out.agent_turns, Some(3));
+    assert_eq!(out.report.executed_tier.as_deref(), Some("agentic"));
     assert_eq!(
-        outcome.report.resolved_model.as_deref(),
+        out.report.resolved_model.as_deref(),
         Some("codex/gpt-6-luna")
     );
 
-    // Topic page committed immediately with Current + History reconciliation.
-    let entity = svc
-        .read_file("entities/goat-project.md".to_owned(), false)
-        .await
-        .unwrap();
-    assert!(entity.content.contains("Default build tool is pnpm"));
-    assert!(
-        entity
-            .content
-            .contains("Superseded: Default build tool is npm.")
-    );
-
-    // BOTH MEMORY.md and USER.md were gated behind pending_l1_approvals (NOT written yet!).
+    let entity = read_file(&svc, "entities/goat-project.md").await;
+    assert!(entity.contains("Default build tool is pnpm"));
+    assert!(entity.contains("Superseded: Default build tool is npm."));
     assert!(svc.read_file("MEMORY.md".to_owned(), false).await.is_err());
     assert!(svc.read_file("USER.md".to_owned(), false).await.is_err());
-    assert_eq!(outcome.pending_l1_approvals.len(), 2);
+    assert_eq!(out.pending_l1_approvals.len(), 2);
 
-    // Approving pending L1 applies BOTH files atomically!
-    let approved = svc.approve_pending_l1_approval(None).await.unwrap();
-    assert!(approved.applied);
+    assert!(svc.approve_pending_l1_approval(None).await.unwrap().applied);
     assert!(
-        svc.read_file("MEMORY.md".to_owned(), false)
+        read_file(&svc, "MEMORY.md")
             .await
-            .unwrap()
-            .content
             .contains("Always verify tests before merging.")
     );
     assert!(
-        svc.read_file("USER.md".to_owned(), false)
+        read_file(&svc, "USER.md")
             .await
-            .unwrap()
-            .content
             .contains("Prefers concise plain Korean reports.")
     );
 
-    // History log recorded the Agentic tier + model and is revertible!
     let runs = svc
         .list_history_runs(Some(10), Some(MemoryHistoryRunKind::Dreaming))
         .await
         .unwrap();
     assert!(
         runs.iter()
-            .any(|r| r.summary.contains("Agentic") && r.summary.contains("codex/gpt-6-luna")),
-        "expected Agentic + codex/gpt-6-luna in history runs: {runs:?}"
+            .any(|r| r.summary.contains("Agentic") && r.summary.contains("codex/gpt-6-luna"))
     );
 }
 
 #[tokio::test]
 async fn legacy_cleanup_migration_repairs_offline_store_idempotently_and_supports_revert() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(
-        tmp.path().to_path_buf(),
-        "dev-legacy".to_owned(),
-        true,
-        false,
-    )
-    .expect("open memory service");
-
-    // Seed pre-20261212.2 polluted files on disk.
+    let (_tmp, svc) = open_svc("dev-legacy");
     let root = svc.memory_root();
-    std::fs::write(
+    fs::write(
         root.join("USER.md"),
-        "# User Profile\n\n\
-         - Prefers concise plain Korean.\n\
-         <!-- dream:l1 src:user -->\n\
-         - [2026-12-10] 2.\n\
-         <!-- dream:l1 src:user -->\n\
-         - [2026-12-10] 확인하겠습니다. 바로 점검할게요.\n",
+        "# User Profile\n\n- Prefers concise plain Korean.\n<!-- dream:l1 src:user -->\n- [2026-12-10] 2.\n<!-- dream:l1 src:user -->\n- [2026-12-10] 확인하겠습니다. 바로 점검할게요.\n",
     )
-    .expect("write polluted USER.md");
-    std::fs::create_dir_all(root.join("projects")).expect("mkdir projects");
-    std::fs::write(
+    .unwrap();
+    fs::create_dir_all(root.join("projects")).unwrap();
+    fs::write(
         root.join("projects/goat.md"),
         "# GOAT\n\n## Current\n\
-         <!-- fact:--------- src:user observed:2026-12-10 -->\n\
-         - [2026-12-10] 기본 모델은 루나를 사용한다.\n\
-         <!-- fact:--------- src:user observed:2026-12-10 -->\n\
-         - [2026-12-10] 기본 모델은 루나를 사용한다.\n\
-         <!-- fact:--------- src:user observed:2026-12-11 -->\n\
-         - [2026-12-11] 한국어 설명을 선호한다.\n",
+         <!-- fact:--------- src:user observed:2026-12-10 -->\n- [2026-12-10] 기본 모델은 루나를 사용한다.\n\
+         <!-- fact:--------- src:user observed:2026-12-10 -->\n- [2026-12-10] 기본 모델은 루나를 사용한다.\n\
+         <!-- fact:--------- src:user observed:2026-12-11 -->\n- [2026-12-11] 한국어 설명을 선호한다.\n",
     )
-    .expect("write polluted projects/goat.md");
-    std::fs::create_dir_all(root.join("playbooks")).expect("mkdir playbooks");
-    std::fs::write(
+    .unwrap();
+    fs::create_dir_all(root.join("playbooks")).unwrap();
+    fs::write(
         root.join("playbooks/할-수-있.md"),
         "# 할 수 있\n\n## Current\n- [2026-12-10] 테스트 방법\n",
     )
-    .expect("write junk playbook");
-
-    // Seed legacy cursor.json with completedSessionsSinceDream == 0 and NO cleanupMigrationVersion.
-    std::fs::create_dir_all(root.join(".dream")).expect("mkdir .dream");
-    std::fs::write(
-        root.join(".dream/cursor.json"),
+    .unwrap();
+    write_legacy_cursor(
+        root,
         r#"{"version":1,"dreamEpoch":2,"lastDreamAt":"2026-12-12T07:00:00Z","completedSessionsSinceDream":0,"consumedEntryIds":["e-old-1"]}"#,
-    )
-    .expect("write legacy cursor");
+    );
 
-    // 1. Automatic run (force = false, 0 new sessions!) MUST trigger one-time cleanup migration!
     let opts = TransactionalDreamOptions {
         model_policy: Some(DreamModelPolicy::DeterministicOnly),
         force: false,
         require_l1_approval: true,
         ..Default::default()
     };
-    let r1 = svc
-        .run_transactional_dream_now(opts.clone())
-        .await
-        .expect("cleanup run 1 succeeds");
+    let r1 = svc.run_transactional_dream_now(opts.clone()).await.unwrap();
     assert_eq!(r1.report.status, MemoryDreamStatus::Completed);
 
-    // Broken `fact:---------` re-keyed and exact duplicate collapsed, while unique Korean fact survives!
-    let goat_md = std::fs::read_to_string(root.join("projects/goat.md")).expect("read goat.md");
-    assert!(
-        !goat_md.contains("fact:---------"),
-        "broken dash-only fact marker must be re-keyed: {goat_md}"
-    );
-    assert_eq!(
-        goat_md.matches("기본 모델은 루나를 사용한다.").count(),
-        1,
-        "exact duplicate must collapse to 1: {goat_md}"
-    );
-    assert!(
-        goat_md.contains("한국어 설명을 선호한다."),
-        "unique fact must never be deleted: {goat_md}"
-    );
+    let goat_md = fs::read_to_string(root.join("projects/goat.md")).unwrap();
+    assert!(!goat_md.contains("fact:---------"));
+    assert_eq!(goat_md.matches("기본 모델은 루나를 사용한다.").count(), 1);
+    assert!(goat_md.contains("한국어 설명을 선호한다."));
 
-    // USER.md cleanup proposal MUST be staged for L1 approval (not blindly overwritten).
-    let pending = svc
-        .dream_engine()
-        .pending_l1_approvals()
-        .expect("list pending");
+    let pending = svc.dream_engine().pending_l1_approvals().unwrap();
     let user_pending = pending
         .iter()
         .find(|p| p.path.as_deref() == Some("USER.md"))
-        .expect("USER.md cleanup must be queued in pending L1 approvals");
+        .unwrap();
     assert!(
         user_pending
             .proposed_content
@@ -649,180 +577,134 @@ async fn legacy_cleanup_migration_repairs_offline_store_idempotently_and_support
     );
     assert!(!user_pending.proposed_content.contains("- [2026-12-10] 2."));
     assert!(!user_pending.proposed_content.contains("확인하겠습니다"));
-
-    // Cursor MUST now be stamped cleanupMigrationVersion == 1.
-    let saved_cursor = svc
-        .dream_engine()
-        .cursor_store()
-        .load()
-        .expect("load cursor");
     assert_eq!(
-        saved_cursor.cleanup_migration_version,
+        svc.dream_engine()
+            .cursor_store()
+            .load()
+            .unwrap()
+            .cleanup_migration_version,
         DREAM_CLEANUP_MIGRATION_VERSION
     );
 
-    // 2. Second automatic run with 0 new sessions MUST be an idempotent no-op!
-    let r2 = svc
-        .run_transactional_dream_now(opts)
-        .await
-        .expect("cleanup run 2 succeeds");
+    let r2 = svc.run_transactional_dream_now(opts).await.unwrap();
     assert_eq!(r2.report.status, MemoryDreamStatus::Skipped);
     assert_eq!(r2.note.as_deref(), Some("auto_gate_not_met"));
 
-    // 3. History run is recorded and 1-click revert restores pre-cleanup projects/goat.md cleanly!
     let runs = svc
         .list_history_runs(Some(10), Some(MemoryHistoryRunKind::Dreaming))
         .await
-        .expect("list history runs");
-    let cleanup_run = runs
-        .iter()
-        .find(|r| r.run_id == r1.report.run_id)
-        .expect("cleanup run must be logged in .history/runs.jsonl");
+        .unwrap();
+    let cleanup_run = runs.iter().find(|r| r.run_id == r1.report.run_id).unwrap();
     assert!(cleanup_run.revertible);
     svc.revert_run(cleanup_run.run_id.clone(), None)
         .await
-        .expect("1-click revert succeeds");
-    let reverted_goat = std::fs::read_to_string(root.join("projects/goat.md")).expect("read");
+        .unwrap();
     assert!(
-        reverted_goat.contains("fact:---------"),
-        "1-click revert must restore original pre-cleanup file"
+        fs::read_to_string(root.join("projects/goat.md"))
+            .unwrap()
+            .contains("fact:---------")
     );
 }
 
 #[tokio::test]
 async fn agentic_store_audit_runs_on_legacy_migration_allows_relocation_and_blocks_silent_drop() {
     struct CleanupAuditAgent;
-
-    #[async_trait::async_trait]
+    #[async_trait]
     impl DreamAgenticRunner for CleanupAuditAgent {
         fn is_configured(&self) -> bool {
             true
         }
-
         async fn run_agentic_dream(
             &self,
             req: AgenticDreamRequest,
         ) -> Result<AgenticDreamOutput, DreamSemanticError> {
-            assert!(
-                req.cleanup_migration_mode,
-                "cleanup_migration_mode must be true"
-            );
+            assert!(req.cleanup_migration_mode);
             assert!(
                 req.cleanup_flagged_pages
                     .iter()
-                    .any(|p| p == "tasks/open.md"),
-                "flagged pages must include tasks/open.md: {:?}",
-                req.cleanup_flagged_pages
+                    .any(|p| p == "tasks/open.md")
             );
-            let prompt = build_agentic_dream_turn_prompt(&req);
-            assert!(prompt.contains("ONE-TIME LEGACY STORE AUDIT & CLEANUP MODE"));
-
-            // Attempting to blank active `tasks/open.md` to an empty shell MUST STILL FAIL!
-            let bad_drop = req
-                .sandbox
-                .propose_edit(
-                    "tasks/open.md".to_owned(),
-                    "# Open Tasks\n\n## Current\n".to_owned(),
-                    None,
-                )
-                .await;
             assert!(
-                bad_drop.is_err(),
-                "blanking active tasks/open.md must remain blocked by anti-wipeout guard"
+                build_agentic_dream_turn_prompt(&req)
+                    .contains("ONE-TIME LEGACY STORE AUDIT & CLEANUP MODE")
+            );
+            assert!(
+                req.sandbox
+                    .propose_edit(
+                        "tasks/open.md".to_owned(),
+                        "# Open Tasks\n\n## Current\n".to_owned(),
+                        None
+                    )
+                    .await
+                    .is_err()
             );
 
-            // Stage destination page FIRST (`concepts/workflow.md`) with relocated rule, then remove
-            // it from `tasks/open.md` -> cross-file preservation proves no fact was lost!
             req.sandbox
                 .propose_edit(
                     "concepts/workflow.md".to_owned(),
                     "# Workflow Rules\n\n## Current\n- [2026-12-10] Always finish PABCD review in 2 rounds.\n".to_owned(),
-                    Some("Relocated permanent workflow rule from tasks/open.md".to_owned()),
+                    Some("Relocated permanent workflow rule".to_owned()),
                 )
                 .await
-                .expect("destination concept page staged");
-
+                .unwrap();
             req.sandbox
                 .propose_edit(
                     "tasks/open.md".to_owned(),
                     "# Open Tasks\n\n## Current\n- [2026-12-10] Ship release v2.\n".to_owned(),
-                    Some("Removed misfiled permanent rule after relocation".to_owned()),
+                    Some("Removed misfiled rule".to_owned()),
                 )
                 .await
-                .expect("cross-file relocated removal passes Claim Gate");
-
-            Ok(AgenticDreamOutput {
-                staged_edits: req.sandbox.snapshot_staged_edits(),
-                turns: 2,
-                tool_calls: req.sandbox.tool_call_count(),
-                duration_ms: 420,
-                input_tokens: Some(900),
-                output_tokens: Some(250),
-                summary: Some("Relocated misfiled rule".to_owned()),
-            })
+                .unwrap();
+            Ok(agent_out(&req.sandbox, 2, Some("Relocated misfiled rule")))
         }
     }
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(
-        tmp.path().to_path_buf(),
-        "dev-audit".to_owned(),
-        true,
-        false,
-    )
-    .expect("open");
+    let (_tmp, svc) = open_svc("dev-audit");
     let root = svc.memory_root();
-    std::fs::create_dir_all(root.join("tasks")).expect("mkdir tasks");
-    std::fs::write(
+    fs::create_dir_all(root.join("tasks")).unwrap();
+    fs::write(
         root.join("tasks/open.md"),
-        "# Open Tasks\n\n## Current\n\
-         - [2026-12-10] Always finish PABCD review in 2 rounds.\n\
-         - [2026-12-10] Ship release v2.\n",
+        "# Open Tasks\n\n## Current\n- [2026-12-10] Always finish PABCD review in 2 rounds.\n- [2026-12-10] Ship release v2.\n",
     )
-    .expect("write tasks/open.md");
-    std::fs::create_dir_all(root.join(".dream")).expect("mkdir .dream");
-    std::fs::write(
-        root.join(".dream/cursor.json"),
+    .unwrap();
+    write_legacy_cursor(
+        root,
         r#"{"version":1,"dreamEpoch":1,"lastDreamAt":"2026-12-12T06:00:00Z","completedSessionsSinceDream":0}"#,
-    )
-    .expect("write legacy cursor");
+    );
 
-    struct CleanupPool;
-    impl DreamProviderPool for CleanupPool {
-        fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
-            vec![cand("codex", "codex", &["gpt-6-luna"])]
-        }
-    }
-    svc.dream_engine().set_provider_pool(Arc::new(CleanupPool));
+    svc.dream_engine()
+        .set_provider_pool(Arc::new(StaticCandidates(vec![cand(
+            "codex",
+            "codex",
+            &["gpt-6-luna"],
+        )])));
     svc.dream_engine()
         .set_agentic_runner(Arc::new(CleanupAuditAgent));
     svc.sync_dream_authorized_providers(&["codex".into()]);
 
-    let outcome = svc
+    let out = svc
         .run_transactional_dream_now(TransactionalDreamOptions {
             force: false,
             require_l1_approval: true,
             ..Default::default()
         })
         .await
-        .expect("agentic cleanup run succeeds");
-    assert_eq!(outcome.report.status, MemoryDreamStatus::Completed);
-    assert_eq!(outcome.report.executed_tier.as_deref(), Some("agentic"));
+        .unwrap();
+    assert_eq!(out.report.status, MemoryDreamStatus::Completed);
+    assert_eq!(out.report.executed_tier.as_deref(), Some("agentic"));
     assert_eq!(
-        outcome.report.resolved_model.as_deref(),
+        out.report.resolved_model.as_deref(),
         Some("codex/gpt-6-luna")
     );
     assert!(root.join("concepts/workflow.md").exists());
-    let tasks_md = std::fs::read_to_string(root.join("tasks/open.md")).expect("read tasks");
-    assert!(tasks_md.contains("Ship release v2."));
-    assert!(!tasks_md.contains("PABCD review"));
+    let tasks_md = fs::read_to_string(root.join("tasks/open.md")).unwrap();
+    assert!(tasks_md.contains("Ship release v2.") && !tasks_md.contains("PABCD review"));
 }
 
 #[tokio::test]
 async fn cleanup_migration_protects_unapproved_l1_relocations_approves_staged_l1_and_honors_policy()
 {
     struct UnapprovedL1RelocationAgent;
-
     #[async_trait]
     impl DreamAgenticRunner for UnapprovedL1RelocationAgent {
         fn is_configured(&self) -> bool {
@@ -832,147 +714,112 @@ async fn cleanup_migration_protects_unapproved_l1_relocations_approves_staged_l1
             &self,
             req: AgenticDreamRequest,
         ) -> Result<AgenticDreamOutput, DreamSemanticError> {
-            // Propose moving a rule from tasks/open.md into MEMORY.md (unapproved L1) AND
-            // cleaning a broken dream stub from USER.md.
             req.sandbox
                 .propose_edit(
                     "MEMORY.md".to_owned(),
                     "# Operating Rules\n\n## Current\n- [2026-12-10] Never force-push main.\n"
                         .to_owned(),
-                    Some("Promote rule to MEMORY.md".to_owned()),
+                    None,
                 )
                 .await
-                .expect("stage MEMORY.md");
+                .unwrap();
             req.sandbox
                 .propose_edit(
                     "USER.md".to_owned(),
                     "# User Profile\n\n## Current\n- Name: Jun\n".to_owned(),
-                    Some("Remove broken dream stub 2.".to_owned()),
+                    None,
                 )
                 .await
-                .expect("stage USER.md");
-            // Blanking active `tasks/open.md` to an empty shell is still rejected in-loop.
-            let bad_reloc = req
-                .sandbox
-                .propose_edit(
-                    "tasks/open.md".to_owned(),
-                    "# Open Tasks\n\n## Current\n".to_owned(),
-                    Some("Blank tasks/open.md".to_owned()),
-                )
-                .await;
+                .unwrap();
             assert!(
-                bad_reloc.is_err(),
-                "blanking active tasks/open.md must be rejected in-loop"
+                req.sandbox
+                    .propose_edit(
+                        "tasks/open.md".to_owned(),
+                        "# Open Tasks\n\n## Current\n".to_owned(),
+                        None
+                    )
+                    .await
+                    .is_err()
             );
-            Ok(AgenticDreamOutput {
-                staged_edits: req.sandbox.snapshot_staged_edits(),
-                turns: 2,
-                tool_calls: 3,
-                duration_ms: 210,
-                input_tokens: Some(500),
-                output_tokens: Some(120),
-                summary: None,
-            })
+            Ok(agent_out(&req.sandbox, 2, None))
         }
     }
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(
-        tmp.path().to_path_buf(),
-        "dev-r1-reg".to_owned(),
-        true,
-        false,
-    )
-    .expect("open");
+    let (_tmp, svc) = open_svc("dev-r1-reg");
     let root = svc.memory_root();
-    std::fs::write(
+    fs::write(
         root.join("USER.md"),
         "# User Profile\n\n## Current\n- Name: Jun\n<!-- dream:l1 fact:stub -->\n- 2.\n",
     )
-    .expect("write USER.md");
-    std::fs::write(root.join("MEMORY.md"), "# Operating Rules\n\n## Current\n")
-        .expect("write MEMORY.md");
-    std::fs::create_dir_all(root.join("tasks")).expect("mkdir tasks");
-    std::fs::write(
-        root.join("tasks/open.md"),
-        "# Open Tasks\n\n## Current\n- [2026-12-10] Never force-push main.\n- [2026-12-10] Ship release v2.\n",
-    )
-    .expect("write tasks/open.md");
-    std::fs::create_dir_all(root.join(".dream")).expect("mkdir .dream");
-    std::fs::write(
-        root.join(".dream/cursor.json"),
+    .unwrap();
+    fs::write(root.join("MEMORY.md"), "# Operating Rules\n\n## Current\n").unwrap();
+    fs::create_dir_all(root.join("tasks")).unwrap();
+    fs::write(root.join("tasks/open.md"), "# Open Tasks\n\n## Current\n- [2026-12-10] Never force-push main.\n- [2026-12-10] Ship release v2.\n").unwrap();
+    write_legacy_cursor(
+        root,
         r#"{"version":1,"dreamEpoch":1,"lastDreamAt":"2026-12-12T06:00:00Z","completedSessionsSinceDream":0}"#,
-    )
-    .expect("write legacy cursor");
+    );
 
-    // P1-6: persisted `.dream/model_policy.json` DeterministicOnly is honored when settings carry default Auto.
-    let det_consent = DreamModelConsentConfig {
-        policy: DreamModelPolicy::DeterministicOnly,
-        ..Default::default()
-    };
+    // Persisted DeterministicOnly policy is honored during hydration, and explicit switch updates it.
     svc.dream_engine()
         .model_consent_store()
-        .save(&det_consent)
-        .expect("save deterministic policy");
+        .save(&DreamModelConsentConfig {
+            policy: DreamModelPolicy::DeterministicOnly,
+            ..Default::default()
+        })
+        .unwrap();
     svc.hydrate_dream_model_from_settings(MemoryDreamModelConfig::default());
     assert_eq!(
         svc.dream_model_config().mode,
-        MemoryDreamModelMode::DeterministicOnly,
-        "boot hydration must preserve persisted DeterministicOnly policy"
+        MemoryDreamModelMode::DeterministicOnly
     );
-    // Explicit user switch to Auto updates both memory and `.dream/model_policy.json`.
     svc.update_dream_model(MemoryDreamModelConfig::default());
     assert_eq!(svc.dream_model_config().mode, MemoryDreamModelMode::Auto);
 
-    struct Pool;
-    impl DreamProviderPool for Pool {
-        fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
-            vec![cand("codex", "codex", &["gpt-6-luna"])]
-        }
-    }
-    svc.dream_engine().set_provider_pool(Arc::new(Pool));
+    svc.dream_engine()
+        .set_provider_pool(Arc::new(StaticCandidates(vec![cand(
+            "codex",
+            "codex",
+            &["gpt-6-luna"],
+        )])));
     svc.dream_engine()
         .set_agentic_runner(Arc::new(UnapprovedL1RelocationAgent));
     svc.sync_dream_authorized_providers(&["codex".into()]);
 
-    let outcome = svc
+    let out = svc
         .run_transactional_dream_now(TransactionalDreamOptions {
             force: false,
             require_l1_approval: true,
             ..Default::default()
         })
         .await
-        .expect("run succeeds");
-
-    // P0-3: tasks/open.md MUST keep "Never force-push main." because MEMORY.md is only pending L1 approval!
-    let tasks_after = std::fs::read_to_string(root.join("tasks/open.md")).expect("read tasks");
+        .unwrap();
     assert!(
-        tasks_after.contains("Never force-push main."),
-        "unapproved L1 relocation must NOT delete fact from tasks/open.md: {tasks_after}"
+        fs::read_to_string(root.join("tasks/open.md"))
+            .unwrap()
+            .contains("Never force-push main.")
     );
-    // P1-6: because tasks/open.md was skipped by claim gate, cleanup_migration_version must NOT advance to 1 yet.
-    let cursor_after = svc
-        .dream_engine()
-        .cursor_store()
-        .load()
-        .expect("load cursor");
-    assert_eq!(cursor_after.cleanup_migration_version, 0);
+    assert_eq!(
+        svc.dream_engine()
+            .cursor_store()
+            .load()
+            .unwrap()
+            .cleanup_migration_version,
+        0
+    );
 
-    // P1-1: both MEMORY.md and USER.md are queued, and approving them SUCCEEDS atomically even
-    // though USER.md removes the broken dream stub `2.`.
-    let pending = svc
-        .dream_engine()
-        .pending_l1_approvals()
-        .expect("load pending approvals");
-    assert_eq!(pending.len(), 2);
-    let approve_res = svc
-        .approve_pending_l1_approval(Some(outcome.report.run_id.clone()))
-        .await
-        .expect("approving cleanup-migration L1 proposals must succeed");
-    assert!(approve_res.applied);
-    let user_after = std::fs::read_to_string(root.join("USER.md")).expect("read USER.md");
-    assert!(!user_after.contains("- 2."));
-    assert!(user_after.contains("Name: Jun"));
-    let mem_after = std::fs::read_to_string(root.join("MEMORY.md")).expect("read MEMORY.md");
-    assert!(mem_after.contains("Never force-push main."));
+    assert_eq!(svc.dream_engine().pending_l1_approvals().unwrap().len(), 2);
+    assert!(
+        svc.approve_pending_l1_approval(Some(out.report.run_id))
+            .await
+            .unwrap()
+            .applied
+    );
+    let user_after = fs::read_to_string(root.join("USER.md")).unwrap();
+    assert!(!user_after.contains("- 2.") && user_after.contains("Name: Jun"));
+    assert!(
+        fs::read_to_string(root.join("MEMORY.md"))
+            .unwrap()
+            .contains("Never force-push main.")
+    );
 }

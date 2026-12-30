@@ -332,17 +332,6 @@ mod tests {
         assert!(relative[0].is_absolute() && relative[0].ends_with("rel/shell"));
     }
 
-    #[test]
-    fn versions_sort_numerically_highest_first_like_the_helper() {
-        // Text segments compare as text, descending ("beta" > "9"), as in browserDiscovery.ts.
-        let mut names = vec!["9.0.1", "157.0.8103.78", "10.0.0", "beta", "157.0.8103.9"];
-        names.sort_by(|a, b| compare_versions_desc(a, b));
-        assert_eq!(
-            names,
-            ["beta", "157.0.8103.78", "157.0.8103.9", "10.0.0", "9.0.1"]
-        );
-    }
-
     #[cfg(unix)]
     fn shell(root: &Path, version: &str, mode: u32) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;

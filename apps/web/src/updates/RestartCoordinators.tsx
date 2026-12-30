@@ -68,7 +68,6 @@ function restartStepKey(state: DesktopUpdateState):
 
 type InstallAnswer = "force" | "when-work-finishes" | "ui-only";
 
-/** One answer as a 2-line row: what it is called and what it does to the work, the app and the host core. */
 function AnswerRow({
   title,
   body,
@@ -100,11 +99,7 @@ function AnswerRow({
   );
 }
 
-/**
- * Asks what happens to running work before an update restarts anything ("restarting_confirm_active"). Every answer says
- * what it does to the host core, so none leaves it on the old version unannounced.
- * Safe Focus Rule: initial focus (data-slot="dialog-action") lands on waiting, never on an answer that stops work.
- */
+/** Explain each choice's effect on the host core. Focus Wait first so Enter cannot stop active work. */
 export function RestartActiveWorkDialog({
   store,
 }: {
@@ -172,12 +167,7 @@ export function RestartActiveWorkDialog({
   );
 }
 
-/**
- * Full-window restart screen shown while stopping active work / swapping / relaunching. It is the boot surface
- * (shell/BootScreen.tsx: shell background, GOAT mark, hairline), so the restart and the relaunched window's
- * first frames read as one screen.
- * Steps: 0-500ms live copy -> >5s elapsed counter + Cancel -> >15s Escape Hatch bar.
- */
+/** Match BootScreen so the overlay and the relaunched window look continuous. */
 export function RestartProgressOverlay({
   store,
   nowMs = Date.now,
@@ -329,10 +319,7 @@ export function RestartProgressOverlay({
   );
 }
 
-/**
- * The restart overlay is modal: focus moves into it when it appears and goes back where it was when it goes. A module
- * function, so React calls it once per mount (a ref callback's returned cleanup runs on unmount).
- */
+/** Keep this ref callback stable so focus moves on mount and returns on unmount, even as the overlay updates. */
 function holdFocus(node: HTMLDivElement | null): (() => void) | undefined {
   if (node === null) return undefined;
   const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -342,10 +329,7 @@ function holdFocus(node: HTMLDivElement | null): (() => void) | undefined {
   };
 }
 
-/**
- * Keeps Tab inside the restart overlay: the workspace behind it is covered and must not take focus. Runs on the window,
- * so focus that fell to the body (the focused Cancel disappears when the restart stalls) comes back into the overlay.
- */
+/** Trap Tab at the window because losing the Cancel button during a stall can move focus to the body. */
 function containTab(event: KeyboardEvent): void {
   if (event.key !== "Tab") return;
   const overlay = document.querySelector<HTMLElement>("[data-restart-progress-overlay]");
@@ -370,11 +354,7 @@ function containTab(event: KeyboardEvent): void {
   }
 }
 
-/**
- * Root recovery banner mounted alongside OlderHostBanner for unlinked-bundle recovery,
- * failed update applications, and translocated/read-only environment guidance.
- * Enforces a 500ms mount accidental-click guard on restart/quit CTAs.
- */
+/** Guard restart and quit for the first 500 ms to prevent accidental clicks as the recovery banner appears. */
 export function UpdateRecoveryBanner({
   store,
   nowMs = Date.now,
@@ -525,7 +505,6 @@ function UpdateRecoveryBannerContent({
   );
 }
 
-/** App-root mount rendering both active-work confirmation and restart progress overlays. */
 export function DesktopRestartCoordinator({
   store,
 }: {

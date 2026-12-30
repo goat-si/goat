@@ -1,8 +1,3 @@
-// GOAT 2 seam (#6C): local font enumeration fallback for verbatim-lifted FontFamilyPicker.tsx & appearanceFonts.ts.
-// In browsers with native window.queryLocalFonts (Chromium / Electron), the native API is tried first so users get
-// their full OS font catalog when granted. When window.queryLocalFonts is unsupported (Safari / Firefox / WKWebView /
-// jsdom) or permission is denied/unavailable, this falls back honestly to a curated list of macOS, Windows, and Linux
-// proportional and monospace fonts (filtered to locally available faces when 2D canvas probing works).
 import { isFontFamilyAvailable } from "../appearanceFonts";
 
 export interface LocalFontDataLike {
@@ -104,12 +99,8 @@ function isApplePlatform(): boolean {
   return /mac|iphone|ipad|ipod/i.test(navigator.platform ?? "");
 }
 
-/**
- * Returns the curated font list for environments where native local font enumeration is unavailable.
- * When canvas 2D font probing works in a real browser, filters to faces actually present on the device
- * (keeping macOS synthetic labels "SF Pro" and "SF Mono"); falls back to the full curated catalog when
- * canvas metrics are unavailable (e.g. headless/jsdom).
- */
+/** Filter the curated list with canvas metrics when available, retaining synthetic SF Pro and SF Mono labels.
+ * Without metrics, offer the full list. */
 export function resolveCuratedFallbackFonts(): readonly LocalFontDataLike[] {
   const apple = isApplePlatform();
   const probed = CURATED_SYSTEM_FONT_FAMILIES.filter((family) => {
@@ -124,10 +115,7 @@ export function hasNativeLocalFontsApi(): boolean {
   return nativeQueryLocalFonts !== null;
 }
 
-/**
- * Installs a native-first wrapper on window.queryLocalFonts so verbatim FontFamilyPicker works cleanly
- * across Chromium, Safari, Firefox, WKWebView, and jsdom without modifying lifted files.
- */
+/** Try native enumeration first so FontFamilyPicker can show the full catalog when permission is granted. */
 export function installLocalFontsFallback(targetWindow?: WindowWithLocalFonts): void {
   const win = targetWindow ?? (typeof window !== "undefined" ? (window as WindowWithLocalFonts) : undefined);
   if (!win) return;

@@ -1,7 +1,3 @@
-// GOAT 2 seam (lane RP + Track 2 multi-machine Add Project parity): the machine Add project works on.
-// Supports both (1) New chat's Run on machine fast path and (2) picking ANY online fleet machine from
-// Sidebar +, Command Palette, Empty state, or NewThreadMachinePicker, browsing/creating folders on that
-// machine, and landing directly in New Chat targeted to that machine + project.
 import { EnvironmentId } from "@goat2/contracts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
@@ -12,7 +8,6 @@ import { newThreadMachineRows, readMachineProjects, setMachineProjects, projectT
 import type { HostClient } from "../host/client.ts";
 import { currentPalettePort } from "./palettePort";
 
-/** Explicit machine requested via openCommandPalette({ open: "add-project", machine }). */
 let pendingAddProjectMachine: MachineRef | null = null;
 let remoteResolveGen = 0;
 let remoteResolvePendingNodeId: string | null = null;
@@ -41,7 +36,6 @@ export function finishRemoteAddProjectResolve(nodeId: string, gen: number): bool
   return remoteResolveGen === gen;
 }
 
-/** Invalidates any in-flight remote Add Project lookup (on view pop or cancel). */
 export function cancelRemoteAddProjectResolve(): void {
   remoteResolveGen += 1;
   remoteResolvePendingNodeId = null;
@@ -116,7 +110,6 @@ export async function resolveRemoteAddProjectTarget(
   }
 }
 
-/** All online fleet remote machines that can be offered in the palette's Add Project machine picker. */
 export function onlineFleetRemoteMachines(): ReadonlyArray<MachineRef> {
   const { snapshot, live } = readLatestFleetFeed();
   if (!snapshot || !live) return [];

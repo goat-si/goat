@@ -1,5 +1,3 @@
-// Advanced SSH onboarding tab: preserves full ~/.ssh/config picker, Username/Port options, key-only note,
-// Saved in GOAT 2-step forget, host-key trust review, failure recovery (with Pen 2 escape hatch), and success view.
 import { useId, useState } from "react";
 import type { SshHostList } from "@goat2/contracts-rs";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";

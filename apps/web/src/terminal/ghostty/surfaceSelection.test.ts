@@ -20,7 +20,18 @@ import {
   terminalSelectionAutoscrollRows,
   terminalWheelDeltaRows,
 } from "./surface";
+
 describe("GhosttyTerminalSurface visibility", () => {
+  type Harness = ReturnType<typeof createHarness>;
+
+  function startRowDrag(harness: Harness, surface: Awaited<ReturnType<Harness["create"]>>) {
+    const rows = Array.from({ length: 10 }, (_, index) => `row ${index}`);
+    surface.write(`\x1b[?1049h\x1b[H${rows.join("\r\n")}`);
+    harness.flushFrame();
+    harness.pointer("pointerdown", 5, 1, {}, 0, 50);
+    harness.pointer("pointermove", 45, 1, {}, 0, 50);
+  }
+
   it("keeps a selection through redraws until the selected text changes", async () => {
     const harness = createHarness();
     const surface = await harness.create();
@@ -102,11 +113,7 @@ describe("GhosttyTerminalSurface visibility", () => {
   it("reports where a selection sits after output scrolls it", async () => {
     const harness = createHarness();
     const surface = await harness.create();
-    const rows = Array.from({ length: 10 }, (_, index) => `row ${index}`);
-    surface.write(`\x1b[?1049h\x1b[H${rows.join("\r\n")}`);
-    harness.flushFrame();
-    harness.pointer("pointerdown", 5, 1, {}, 0, 50);
-    harness.pointer("pointermove", 45, 1, {}, 0, 50);
+    startRowDrag(harness, surface);
     harness.pointer("pointerup", 45, 0, {}, 0, 50);
     const text = surface.getSelection();
     const before = surface.getSelectionPosition();
@@ -120,17 +127,27 @@ describe("GhosttyTerminalSurface visibility", () => {
   it("keeps a drag anchored to its text when output scrolls it mid-drag", async () => {
     const harness = createHarness();
     const surface = await harness.create();
-    const rows = Array.from({ length: 10 }, (_, index) => `row ${index}`);
-    surface.write(`\x1b[?1049h\x1b[H${rows.join("\r\n")}`);
-    harness.flushFrame();
-    harness.pointer("pointerdown", 5, 1, {}, 0, 50);
-    harness.pointer("pointermove", 45, 1, {}, 0, 50);
+    startRowDrag(harness, surface);
     expect(surface.getSelection()).toBe("row 6");
 
     // The pointer stays over the row that output scrolls "row 8" into.
     surface.write("\r\nrow 10\r\nrow 11");
     harness.pointer("pointermove", 53, 1, {}, 0, 50);
     expect(surface.getSelection()).toBe("row 6\nrow 7\nrow 8");
+  });
+
+  it("stops extending the selection when another element takes pointer capture", async () => {
+    const harness = createHarness();
+    const onSelectionChange = vi.fn();
+    startRowDrag(harness, await harness.create({ onSelectionChange }));
+    harness.pointer("pointermove", 45, 1, {}, 0, -10);
+    onSelectionChange.mockClear();
+    vi.advanceTimersByTime(80);
+    expect(onSelectionChange).toHaveBeenCalledOnce();
+    harness.canvas.releasePointerCapture(1);
+    harness.pointer("lostpointercapture", 45, 1);
+    vi.advanceTimersByTime(800);
+    expect(onSelectionChange).toHaveBeenCalledOnce();
   });
 
   it("does not activate a link replaced before pointer release", async () => {
@@ -163,10 +180,7 @@ describe("GhosttyTerminalSurface visibility", () => {
     async ({ scenario, exists }) => {
       vi.stubGlobal("navigator", { platform: "Linux x86_64" });
       const harness = createHarness();
-      let resolveValidation!: (exists: boolean) => void;
-      const validation = new Promise<boolean>((resolve) => {
-        resolveValidation = resolve;
-      });
+      const { promise: validation, resolve: resolveValidation } = Promise.withResolvers<boolean>();
       const validateLink = vi.fn(() => validation);
       const onLinkActivate = vi.fn();
       const surface = await harness.create({
@@ -250,76 +264,67 @@ describe("GhosttyTerminalSurface visibility", () => {
     const harness = createHarness();
     const onLinkHover = vi.fn();
     const surface = await harness.create({ onLinkHover, canActivateLink: () => false });
-    surface.write("\x1b[?1049h\x1b[Hsrc/first.ts");
-    harness.flushFrame();
-    vi.advanceTimersByTime(250);
+    const writeFrame = (data: string, elapsed?: number) => {
+      surface.write(data);
+      harness.flushFrame();
+      if (elapsed !== undefined) vi.advanceTimersByTime(elapsed);
+    };
+    const visibleHovers = () => onLinkHover.mock.calls.filter(([text]) => text !== null);
+
+    writeFrame("\x1b[?1049h\x1b[Hsrc/first.ts", 250);
     expect(onLinkHover).not.toHaveBeenCalled();
 
     harness.pointer("pointermove", 5, 0);
     expect(onLinkHover).toHaveBeenLastCalledWith("src/first.ts");
     onLinkHover.mockClear();
     for (let index = 0; index < 100; index++) {
-      surface.write(`\r\x1b[2Ksrc/file-${index}.ts`);
-      harness.flushFrame();
-      vi.advanceTimersByTime(10);
+      writeFrame(`\r\x1b[2Ksrc/file-${index}.ts`, 10);
     }
     vi.advanceTimersByTime(239);
-    expect(onLinkHover.mock.calls.filter(([text]) => text !== null)).toEqual([]);
+    expect(visibleHovers()).toEqual([]);
     vi.advanceTimersByTime(1);
     harness.flushFrame();
     vi.advanceTimersByTime(1_000);
-    expect(onLinkHover.mock.calls.filter(([text]) => text !== null)).toEqual([["src/file-99.ts"]]);
+    expect(visibleHovers()).toEqual([["src/file-99.ts"]]);
     onLinkHover.mockClear();
 
     harness.pointer("pointerleave", 5, 0);
-    surface.write("\r\x1b[2Ksrc/recent.ts");
-    harness.flushFrame();
-    vi.advanceTimersByTime(150);
+    writeFrame("\r\x1b[2Ksrc/recent.ts", 150);
     harness.pointer("pointermove", 5, 0);
     vi.advanceTimersByTime(99);
-    expect(onLinkHover.mock.calls.filter(([text]) => text !== null)).toEqual([]);
+    expect(visibleHovers()).toEqual([]);
     vi.advanceTimersByTime(1);
     expect(onLinkHover).toHaveBeenLastCalledWith("src/recent.ts");
     onLinkHover.mockClear();
 
     harness.pointer("pointerleave", 5, 0);
-    surface.write("\r\x1b[2Ksrc/still.ts");
-    harness.flushFrame();
-    vi.advanceTimersByTime(250);
-    surface.write("\x1b[2;1Hother output");
-    harness.flushFrame();
+    writeFrame("\r\x1b[2Ksrc/still.ts", 250);
+    writeFrame("\x1b[2;1Hother output");
     harness.pointer("pointermove", 5, 0);
     expect(onLinkHover).toHaveBeenLastCalledWith("src/still.ts");
     onLinkHover.mockClear();
 
-    surface.write("\x1b[H\x1b[2Ksrc/move.ts");
-    harness.flushFrame();
+    writeFrame("\x1b[H\x1b[2Ksrc/move.ts");
     harness.pointer("pointermove", 45, 0);
     vi.advanceTimersByTime(150);
-    surface.write("\r\x1b[2K src/move.ts");
-    harness.flushFrame();
-    vi.advanceTimersByTime(249);
-    expect(onLinkHover.mock.calls.filter(([text]) => text !== null)).toEqual([]);
+    writeFrame("\r\x1b[2K src/move.ts", 249);
+    expect(visibleHovers()).toEqual([]);
     vi.advanceTimersByTime(1);
     expect(onLinkHover).toHaveBeenLastCalledWith("src/move.ts");
     onLinkHover.mockClear();
 
     for (const [index, cancel] of [
-      () => {
-        surface.write("\r\x1b[2Kplain text");
-        harness.flushFrame();
-      },
+      () => writeFrame("\r\x1b[2Kplain text"),
       () => harness.pointer("pointerleave", 5, 0),
       () => surface.setVisible(false),
       () => surface.dispose(),
     ].entries()) {
       surface.setVisible(true);
-      surface.write(`\x1b[H\x1b[2Ksrc/next-${index}.ts`);
-      harness.flushFrame();
+      writeFrame(`\x1b[H\x1b[2Ksrc/next-${index}.ts`);
       harness.pointer("pointermove", 5, 0);
       cancel();
       vi.advanceTimersByTime(250);
-      expect(onLinkHover.mock.calls.filter(([text]) => text !== null)).toEqual([]);
+      expect(visibleHovers()).toEqual([]);
     }
   });
 
@@ -327,14 +332,8 @@ describe("GhosttyTerminalSurface visibility", () => {
     "uses visibility %s if it changes while WASM initializes",
     async (visible) => {
       const harness = createHarness();
-      let markCreated!: () => void;
-      const created = new Promise<void>((resolve) => {
-        markCreated = resolve;
-      });
-      let finishLoading!: () => void;
-      const release = new Promise<void>((resolve) => {
-        finishLoading = resolve;
-      });
+      const { promise: created, resolve: markCreated } = Promise.withResolvers<void>();
+      const { promise: release, resolve: finishLoading } = Promise.withResolvers<void>();
       const create = GhosttyTerminalCore.create;
       vi.spyOn(GhosttyTerminalCore, "create").mockImplementation(async (...args) => {
         const core = await create(...args);
@@ -392,17 +391,13 @@ describe("isTerminalCopyShortcut", () => {
 });
 
 describe("applyTerminalCopyEvent", () => {
+  const fallback = { preventDefault: false, claimWriteFallback: false };
+
   // regression: #7678 copying a terminal selection produced a blank clipboard
   it("leaves the writeText fallback alive when clipboardData is missing", () => {
     // Electron menu Copy often omits clipboardData.
-    expect(applyTerminalCopyEvent("ls -la", null)).toEqual({
-      preventDefault: false,
-      claimWriteFallback: false,
-    });
-    expect(applyTerminalCopyEvent("", { setData: vi.fn() })).toEqual({
-      preventDefault: false,
-      claimWriteFallback: false,
-    });
+    expect(applyTerminalCopyEvent("ls -la", null)).toEqual(fallback);
+    expect(applyTerminalCopyEvent("", { setData: vi.fn() })).toEqual(fallback);
   });
 
   it("primes the current selection before a copy event with no clipboardData", () => {
@@ -416,10 +411,7 @@ describe("applyTerminalCopyEvent", () => {
       },
     };
     primeTerminalCopyInput(input, "git status");
-    expect(applyTerminalCopyEvent("git status", null)).toEqual({
-      preventDefault: false,
-      claimWriteFallback: false,
-    });
+    expect(applyTerminalCopyEvent("git status", null)).toEqual(fallback);
     expect(input.value).toBe("git status");
     expect(input.selectionStart).toBe(0);
     expect(input.selectionEnd).toBe(10);
@@ -499,35 +491,17 @@ describe("terminalWheelDeltaRows", () => {
 // regression: #19492 drag selection scrolled one row per tick however far past the edge
 describe("terminalSelectionAutoscrollRows", () => {
   it("scrolls more rows per tick the farther the pointer is past an edge", () => {
-    const top = 100;
-    const bottom = 500;
-    expect(terminalSelectionAutoscrollRows(300, top, bottom)).toBe(0);
-    expect(terminalSelectionAutoscrollRows(99, top, bottom)).toBe(-1);
-    expect(terminalSelectionAutoscrollRows(75, top, bottom)).toBe(-8);
-    expect(terminalSelectionAutoscrollRows(501, top, bottom)).toBe(1);
-    expect(terminalSelectionAutoscrollRows(525, top, bottom)).toBe(8);
-    expect(terminalSelectionAutoscrollRows(550, top, bottom)).toBe(15);
-    expect(terminalSelectionAutoscrollRows(2_000, top, bottom)).toBe(15);
+    const positions = [300, 99, 75, 501, 525, 550, 2_000];
+    expect(positions.map(y => terminalSelectionAutoscrollRows(y, 100, 500))).toEqual([0, -1, -8, 1, 8, 15, 15]);
   });
 });
 
 describe("advanceTerminalSelectionClickSequence", () => {
   it("recognizes stationary double and triple pointer presses without PointerEvent.detail", () => {
-    const first = advanceTerminalSelectionClickSequence(null, {
-      clientX: 20,
-      clientY: 30,
-      timeStamp: 1_000,
-    });
-    const second = advanceTerminalSelectionClickSequence(first, {
-      clientX: 22,
-      clientY: 29,
-      timeStamp: 1_200,
-    });
-    const third = advanceTerminalSelectionClickSequence(second, {
-      clientX: 21,
-      clientY: 31,
-      timeStamp: 1_400,
-    });
+    const press = (clientX: number, clientY: number, timeStamp: number) => ({ clientX, clientY, timeStamp });
+    const first = advanceTerminalSelectionClickSequence(null, press(20, 30, 1_000));
+    const second = advanceTerminalSelectionClickSequence(first, press(22, 29, 1_200));
+    const third = advanceTerminalSelectionClickSequence(second, press(21, 31, 1_400));
 
     expect([first.count, second.count, third.count]).toEqual([1, 2, 3]);
   });

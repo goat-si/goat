@@ -17,8 +17,7 @@ use crate::unix_paths::is_static_forbidden_write_root_bytes;
 const MAX_SECRET_ENTRIES: usize = 20_000;
 /// Most files and folders looked at for other names of a program.
 const MAX_INSTALL_ENTRIES: usize = 4_096;
-/// The host's secret store links a new file to its name and then removes the first name, so a second
-/// name can exist for a moment.
+/// Secret creation briefly adds a hard link before removing the original name.
 const HARD_LINK_TRIES: u32 = 3;
 const HARD_LINK_PAUSE: std::time::Duration = std::time::Duration::from_millis(30);
 
@@ -73,7 +72,6 @@ pub(crate) fn plan_for_homes(
     }
     let covers = &data.covers;
 
-    // Kept as they are, but read-only.
     let mut protected: BTreeSet<PathBuf> = BTreeSet::new();
     for given in &policy.read_only_paths {
         let Found::At(real) = find(given)? else {
@@ -89,11 +87,10 @@ pub(crate) fn plan_for_homes(
         protected.insert(real);
     }
 
-    // Folders to show again. A path in both lists ends up read-only. What cannot be shown in a data folder that is
-    // not the host's own stays hidden: an agent may have put it there to stop later sessions.
+    // Read-only wins when both lists name a path. Leave invalid entries in other data folders
+    // hidden so planted paths cannot block future sessions.
     let mut shown: BTreeMap<PathBuf, bool> = BTreeMap::new();
     let mut links: BTreeMap<PathBuf, (PathBuf, bool)> = BTreeMap::new();
-    // The entries of the host's own data folder.
     let mut own: BTreeSet<PathBuf> = BTreeSet::new();
     for (given, read_only) in (policy.read_only_subdirs.iter().map(|dir| (dir, true)))
         .chain(policy.visible_subdirs.iter().map(|dir| (dir, false)))
@@ -136,7 +133,6 @@ pub(crate) fn plan_for_homes(
         denied.insert(given.clone());
         let is_own = is_own(policy, given);
         let found = match find(given) {
-            // It stays hidden with its data folder.
             Err(_) if !is_own => continue,
             found => found?,
         };
@@ -222,7 +218,6 @@ pub(crate) fn plan_for_homes(
             continue;
         }
         if let Some(listed) = shown.get_mut(target) {
-            // The same folder under another name in the data folder.
             *listed = true;
         } else if holds_home(target, homes) {
             return Err(FenceRefusal::unsupported(format!(
@@ -311,8 +306,7 @@ fn prefixes(given: &[PathBuf]) -> Result<Vec<PathBuf>, FenceRefusal> {
     Ok(all.into_iter().collect())
 }
 
-/// Whether `given` belongs to the running host: it lies in the host's data folder and not in another one below that,
-/// or in no data folder at all.
+/// Inside the active data folder but outside nested ones, or outside all data folders.
 fn is_own(policy: &VaultFencePolicy, given: &Path) -> bool {
     (policy.data_dirs.iter().enumerate())
         .filter(|(_, dir)| given.starts_with(&dir.path))
@@ -320,9 +314,7 @@ fn is_own(policy: &VaultFencePolicy, given: &Path) -> bool {
         .is_none_or(|(i, _)| i == 0)
 }
 
-/// The data folders that are links from or to a place that has to do with another data folder. The names of
-/// subfolders to show again would then count in a folder where they mean something else, or a cover would lie over
-/// more than a data folder.
+/// Find links across data folders that could expose unrelated children or hide extra paths.
 fn leading_elsewhere(policy: &VaultFencePolicy) -> Result<BTreeSet<usize>, FenceRefusal> {
     let mut found: Vec<(usize, PathBuf, bool)> = Vec::new();
     for (i, dir) in policy.data_dirs.iter().enumerate() {
@@ -400,8 +392,7 @@ fn add_data_folder(
                 data.covers.insert(real);
             }
             Err(refusal) if is_own => return Err(refusal),
-            // No host keeps its data there. An agent may have put it there, before or after this host
-            // started, to stop later sessions. So hide the name and go on.
+            // Hide the planted name without letting it block later sessions.
             Err(refusal) => {
                 let entry = entry_itself(given)?;
                 let kind = match entry.symlink_metadata() {
@@ -464,8 +455,7 @@ fn holds_home(folder: &Path, homes: &[PathBuf]) -> bool {
         .any(|home| holds(folder, home) || real_path(home).is_ok_and(|home| holds(folder, &home)))
 }
 
-/// Whether `path` is the folder of all threads in `data_dir`, or the whole folder of one thread. The host
-/// takes the log and the card in it for its own.
+/// Protect thread roots and the threads directory because the host trusts logs and cards.
 fn holds_thread_log(path: &Path, data_dir: &Path) -> bool {
     path.strip_prefix(data_dir.join("threads"))
         .is_ok_and(|rest| rest.components().count() < 2)
@@ -557,7 +547,6 @@ fn visible_place(
     }
     match real_path(&path) {
         Ok(target) => Ok(Some(Place::Link { path, target })),
-        // Nothing to show.
         Err(err) if is_missing(&err) => Ok(None),
         Err(err) => Err(cannot("resolve", &path, &err)),
     }
@@ -583,8 +572,7 @@ fn drop_overlaps(
     });
 }
 
-/// Leave out links of other data folders whose target would make a writable folder of the host's own read-only. An agent
-/// can write to that target anyway.
+/// Skip foreign links that would restrict a target already writable in the active data folder.
 fn keep_own_writable(
     shown: &BTreeMap<PathBuf, bool>,
     links: &mut BTreeMap<PathBuf, (PathBuf, bool)>,
@@ -665,8 +653,7 @@ fn check_link_targets(
     Ok(())
 }
 
-/// Parents first, and only what still makes a difference: what lies in a cover is hidden already, unless a
-/// shown folder is in between.
+/// Mount parents first. Skip covered paths unless intervening mounts expose them again.
 fn ordered(mut steps: Vec<FenceMount>) -> Vec<FenceMount> {
     steps.sort_by_cached_key(|step| {
         let path = step_path(step);
@@ -677,7 +664,6 @@ fn ordered(mut steps: Vec<FenceMount>) -> Vec<FenceMount> {
     let mut mounts: Vec<FenceMount> = Vec::new();
     for mut step in steps {
         let above = deepest_above(&mounts, step_path(&step));
-        // Whether the agent can still change what is here now.
         let writable = matches!(
             above,
             None | Some(FenceMount::Show {
@@ -793,8 +779,8 @@ pub(super) fn check_program_names(plan: &FencePlan, program: &Path) -> Result<()
     )))
 }
 
-/// the secret store leaves two there when the host stops while it creates a file. Other data folders are not
-/// searched, because an agent could have filled them to stop later sessions.
+/// A stopped secret write may leave two links. Skip other data folders to bound agent-controlled
+/// work.
 fn find_hard_links(
     policy: &VaultFencePolicy,
     data: &DataFolders,

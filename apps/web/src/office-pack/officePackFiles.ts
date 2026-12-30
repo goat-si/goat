@@ -28,10 +28,7 @@ function damage(): PreviewError {
   return damaged;
 }
 
-/**
- * Throws when a pack file turned out wrong. The engines treat a font that fails to load as a font they do not have and draw
- * without it, so each worker asks here after every call instead of relying on the error to reach the page.
- */
+/** Check after each engine call because engines silently render without fonts that fail to load. */
 export function assertOfficePackIntact(): void {
   if (damaged) throw damaged;
 }

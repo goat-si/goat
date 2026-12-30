@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DesktopUpdateState, Goat2DesktopBridge, UpdateActionResult } from "../env.d.ts";
+import type { DesktopUpdateRestartPhase, DesktopUpdateState, Goat2DesktopBridge, UpdateActionResult } from "../env.d.ts";
 import { ConfirmUpdateWorkspace, resetConfirmUpdateWorkspaceForTests } from "./ConfirmUpdateWorkspace.tsx";
 import { createDesktopUpdatesStore, describeDesktopUpdateStatus } from "./desktopUpdates.ts";
 import {
@@ -61,22 +61,65 @@ function mount(element: React.ReactElement) {
   container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => {
-    root.render(element);
-  });
-  return {
-    container,
-    rerender: (next: React.ReactElement) => {
-      act(() => {
-        root.render(next);
-      });
-    },
-    unmount: () => {
-      act(() => {
-        root.unmount();
-      });
-    },
+  const rerender = (next: React.ReactElement) => {
+    act(() => root.render(next));
   };
+  rerender(element);
+  function unmount() {
+    act(() => root.unmount());
+  }
+  return { container, rerender, unmount };
+}
+
+function subscribedStore(getBridge: () => Partial<Goat2DesktopBridge>) {
+  const store = createDesktopUpdatesStore(getBridge);
+  const unsub = store.subscribe(() => {});
+  return { store, unsub };
+}
+
+function forceQuitAction() {
+  return vi.fn(async () => ({ accepted: true, completed: true, state: makeState({ status: "relaunching" }) }));
+}
+
+function progressState(seq: number, stoppingStep: NonNullable<DesktopUpdateRestartPhase["stoppingStep"]>, stalled = false) {
+  const swapping = stoppingStep === "swapping";
+  return makeState({
+    seq,
+    status: swapping ? "restarting_swapping" : "restarting_stopping_work",
+    restart: {
+      attemptId: swapping ? "a3" : "a2",
+      startedAtMs: 10_000,
+      deadlineMs: 25_000,
+      activeWorkCount: 0,
+      stoppingStep,
+      preStaged: true,
+      ...(stalled ? { stalled: true } : {}),
+    },
+  });
+}
+
+async function progressOverlay(initial: () => DesktopUpdateState, now: () => number) {
+  const forceQuitSpy = forceQuitAction();
+  const openLogSpy = vi.fn(async () => true);
+  let pushState: ((s: DesktopUpdateState) => void) | null = null;
+  const bridge: Partial<Goat2DesktopBridge> = {
+    getUpdateState: async () => initial(),
+    onUpdateState: (listener) => {
+      pushState = listener;
+      return () => { pushState = null; };
+    },
+    forceQuitAndRelaunchUpdate: forceQuitSpy,
+    openUpdateLog: openLogSpy,
+  };
+  const store = createDesktopUpdatesStore(() => bridge);
+  await store.refresh();
+  const overlay = () => <RestartProgressOverlay store={store} nowMs={() => now()} />;
+  const mounted = mount(overlay());
+  function update(state: DesktopUpdateState) {
+    act(() => pushState?.(state));
+    mounted.rerender(overlay());
+  }
+  return { mounted, update, forceQuitSpy, openLogSpy };
 }
 
 describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
@@ -84,8 +127,14 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
     let now = 1000;
     let push: ((state: DesktopUpdateState) => void) | undefined;
     const install = vi.fn(async () => ({ accepted: true, completed: false, state: makeState() }));
-    const store = createDesktopUpdatesStore(() => ({ getUpdateState: async () => makeState(), onUpdateState: (listener: (state: DesktopUpdateState) => void) => { push = listener; return () => {}; }, installUpdate: install } as unknown as Goat2DesktopBridge));
-    const unsub = store.subscribe(() => {});
+    const { store, unsub } = subscribedStore(() => ({
+      getUpdateState: async () => makeState(),
+      onUpdateState(listener) {
+        push = listener;
+        return () => {};
+      },
+      installUpdate: install,
+    }));
     await store.refresh();
     const view = mount(<UpdateReadyBanner store={store} nowMs={() => now} />);
     now += 1000;
@@ -105,8 +154,10 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
   });
   it("keeps a failed install hidden after the recovery notice is dismissed", async () => {
     const state = makeState({ notAppliedVersion: "2.1.0" });
-    const store = createDesktopUpdatesStore(() => ({ getUpdateState: async () => state, onUpdateState: () => () => {} } as unknown as Goat2DesktopBridge));
-    const unsub = store.subscribe(() => {});
+    const { store, unsub } = subscribedStore(() => ({
+      getUpdateState: async () => state,
+      onUpdateState: () => () => {},
+    }));
     await store.refresh();
     const view = mount(<><UpdateRecoveryBanner store={store} /><UpdateReadyBanner store={store} /></>);
     act(() => view.container.querySelector<HTMLButtonElement>("[data-recovery-dismiss]")?.click());
@@ -117,8 +168,11 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
   it("shows a ready update and guards restart at 499ms, allowing it at 500ms", async () => {
     let now = 1000;
     const install = vi.fn(async () => ({ accepted: true, completed: false, state: makeState() }));
-    const store = createDesktopUpdatesStore(() => ({ getUpdateState: async () => makeState(), onUpdateState: () => () => {}, installUpdate: install } as unknown as Goat2DesktopBridge));
-    const unsub = store.subscribe(() => {});
+    const { store, unsub } = subscribedStore(() => ({
+      getUpdateState: async () => makeState(),
+      onUpdateState: () => () => {},
+      installUpdate: install,
+    }));
     await store.refresh();
     const view = mount(<UpdateReadyBanner store={store} nowMs={() => now} />);
     const button = view.container.querySelector<HTMLButtonElement>('[data-update-ready-restart]');
@@ -147,8 +201,7 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
         };
       },
     };
-    const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
-    const unsub = store.subscribe(() => {});
+    const { store, unsub } = subscribedStore(() => bridge);
 
     // Newer push arrives on epoch-1 seq 5.
     holder.push?.(makeState({ epoch: "epoch-1", seq: 5, status: "ready" }));
@@ -185,8 +238,7 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
       onUpdateState: () => () => {},
       installUpdate: installSpy,
     };
-    const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
-    const unsub = store.subscribe(() => {});
+    const { store, unsub } = subscribedStore(() => bridge);
     await store.refresh();
 
     // First click sets pendingAction synchronously at t=0ms.
@@ -227,7 +279,7 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
       onUpdateState: () => () => {},
       installUpdate: installSpy,
     };
-    const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
+    const store = createDesktopUpdatesStore(() => bridge);
     await store.refresh();
     return { installSpy, mounted: mount(<RestartActiveWorkDialog store={store} />) };
   };
@@ -270,8 +322,7 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
       onUpdateState: (listener) => { push = listener; return () => {}; },
       installUpdate: () => new Promise<UpdateActionResult>(() => {}),
     };
-    const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
-    const unsub = store.subscribe(() => {});
+    const { store, unsub } = subscribedStore(() => bridge);
     await store.refresh();
     void store.installUpdate({ mode: "ui-only" });
     expect(store.getStoreSnapshot().pendingAction?.kind).toBe("restart");
@@ -282,58 +333,23 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
 
   it("RestartProgressOverlay transitions 0-500ms -> >5s elapsed -> >15s Escape Hatch bar", async () => {
     let fakeClock = 10_000;
-    const forceQuitSpy = vi.fn(async () => ({ accepted: true, completed: true, state: makeState({ status: "relaunching" }) }));
-    const openLogSpy = vi.fn(async () => true);
-    let pushState: ((s: DesktopUpdateState) => void) | null = null;
-    const bridge: Partial<Goat2DesktopBridge> = {
-      getUpdateState: async () =>
-        makeState({
-          seq: 1,
-          status: "restarting_stopping_work",
-          restart: { attemptId: "a2", startedAtMs: 10_000, deadlineMs: 25_000, activeWorkCount: 0, stoppingStep: "pausing_runs", preStaged: true },
-        }),
-      onUpdateState: (listener) => {
-        pushState = listener;
-        return () => { pushState = null; };
-      },
-      forceQuitAndRelaunchUpdate: forceQuitSpy,
-      openUpdateLog: openLogSpy,
-    };
-    const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
-    await store.refresh();
-
-    const mounted = mount(<RestartProgressOverlay store={store} nowMs={() => fakeClock} />);
+    const { mounted, update, forceQuitSpy, openLogSpy } = await progressOverlay(
+      () => progressState(1, "pausing_runs"),
+      () => fakeClock,
+    );
     expect(document.querySelector("[data-restart-step-copy]")?.textContent).toContain("Stopping active tasks");
     expect(document.querySelector("[data-restart-elapsed]")).toBeNull();
     expect(document.querySelector("[data-restart-escape-hatch]")).toBeNull();
 
     // >5s reveals elapsed counter and cancel button.
     fakeClock = 16_500;
-    act(() => {
-      pushState?.(
-        makeState({
-          seq: 2,
-          status: "restarting_stopping_work",
-          restart: { attemptId: "a2", startedAtMs: 10_000, deadlineMs: 25_000, activeWorkCount: 0, stoppingStep: "flushing_threads", preStaged: true },
-        }),
-      );
-    });
-    mounted.rerender(<RestartProgressOverlay store={store} nowMs={() => fakeClock} />);
+    update(progressState(2, "flushing_threads"));
     expect(document.querySelector("[data-restart-elapsed]")?.textContent).toContain("6s");
     expect(document.querySelector("[data-restart-overlay-cancel]")).not.toBeNull();
 
     // >15s / stalled reveals Escape Hatch bar.
     fakeClock = 26_000;
-    act(() => {
-      pushState?.(
-        makeState({
-          seq: 3,
-          status: "restarting_stopping_work",
-          restart: { attemptId: "a2", startedAtMs: 10_000, deadlineMs: 25_000, activeWorkCount: 0, stoppingStep: "closing_helpers", preStaged: true, stalled: true },
-        }),
-      );
-    });
-    mounted.rerender(<RestartProgressOverlay store={store} nowMs={() => fakeClock} />);
+    update(progressState(3, "closing_helpers", true));
     expect(document.querySelector("[data-restart-escape-hatch]")).not.toBeNull();
     act(() => {
       (document.querySelector("[data-restart-force-quit]") as HTMLButtonElement).click();
@@ -345,33 +361,14 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
   });
 
   it("RestartProgressOverlay offers Force quit during a swap only once the app marked it stalled", async () => {
-    const swapping = (seq: number, stalled: boolean) =>
-      makeState({
-        seq,
-        status: "restarting_swapping",
-        restart: { attemptId: "a3", startedAtMs: 10_000, deadlineMs: 25_000, activeWorkCount: 0, stoppingStep: "swapping", preStaged: true, ...(stalled ? { stalled: true } : {}) },
-      });
-    let pushState: ((s: DesktopUpdateState) => void) | null = null;
-    const bridge: Partial<Goat2DesktopBridge> = {
-      getUpdateState: async () => swapping(1, false),
-      onUpdateState: (listener) => {
-        pushState = listener;
-        return () => { pushState = null; };
-      },
-      forceQuitAndRelaunchUpdate: vi.fn(async () => ({ accepted: true, completed: true, state: makeState({ status: "relaunching" }) })),
-      openUpdateLog: vi.fn(async () => true),
-    };
-    const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
-    await store.refresh();
-    const mounted = mount(<RestartProgressOverlay store={store} nowMs={() => 30_000} />);
+    const { mounted, update } = await progressOverlay(() => progressState(1, "swapping"), () => 30_000);
     // 20 s into a swap an installer helper may own the relaunch (Windows): the app would refuse a force quit.
     expect(document.querySelector("[data-restart-escape-hatch]")).not.toBeNull();
     expect(document.querySelector("[data-restart-force-quit]")).toBeNull();
     expect(document.querySelector("[data-restart-open-log]")).not.toBeNull();
     expect(document.querySelector("[data-restart-escape-hatch]")?.textContent).toContain("The installer reopens GOAT when it finishes");
     expect(document.querySelector("[data-restart-escape-hatch]")?.textContent).not.toContain("force quit");
-    act(() => { pushState?.(swapping(2, true)); });
-    mounted.rerender(<RestartProgressOverlay store={store} nowMs={() => 30_000} />);
+    update(progressState(2, "swapping", true));
     expect(document.querySelector("[data-restart-force-quit]")).not.toBeNull();
     expect(document.querySelector("[data-restart-escape-hatch]")?.textContent).toContain("You can force quit and reopen");
     mounted.unmount();
@@ -403,13 +400,13 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
 
   it("UpdateRecoveryBanner renders role=alert for unlinked bundle and enforces 500ms accidental-click guard", async () => {
     let fakeClock = 50_000;
-    const forceQuitSpy = vi.fn(async () => ({ accepted: true, completed: true, state: makeState({ status: "relaunching" }) }));
+    const forceQuitSpy = forceQuitAction();
     const bridge: Partial<Goat2DesktopBridge> = {
       getUpdateState: async () => makeState({ status: "unlinked_bundle_restart_required" }),
       onUpdateState: () => () => {},
       forceQuitAndRelaunchUpdate: forceQuitSpy,
     };
-    const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
+    const store = createDesktopUpdatesStore(() => bridge);
     await store.refresh();
 
     const mounted = mount(<UpdateRecoveryBanner store={store} nowMs={() => fakeClock} />);

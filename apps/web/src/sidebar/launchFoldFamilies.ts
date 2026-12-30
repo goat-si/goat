@@ -86,7 +86,6 @@ export function foldLaunchedThreadsByFamily<T extends LaunchFoldThread>(input: F
   };
 }
 
-/** True when a launched child thread needs user attention (pending approval, input, or lifted attention state). */
 export function launchChildNeedsAttention<T extends LaunchFoldThread>(
   thread: T,
   stateByKey?: ReadonlyMap<string, LaunchChildState>,
@@ -112,10 +111,8 @@ export interface ShownLaunchChildrenOptions<T extends LaunchFoldThread> {
   readonly attentionPrefix?: number;
 }
 
-/**
- * Children rendered inside a launch group: preserves the collapsible fold and 5-item cap for normal
- * children while exempting every child needing user attention (`needs_you`). Preserves order with zero duplicates.
- */
+/** In an expanded group, keep every child needing attention visible
+ * in its original position even past the five-row limit. */
 export function shownLaunchChildrenWithAttention<T extends LaunchFoldThread>(
   children: readonly T[],
   options: ShownLaunchChildrenOptions<T>,

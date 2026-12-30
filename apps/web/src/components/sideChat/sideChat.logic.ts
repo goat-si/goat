@@ -1,17 +1,10 @@
-import { isSideChatThread } from "@goat2/contracts";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { ScopedThreadRef } from "@goat2/contracts";
-import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
-import { useRightPanelStore } from "../../rightPanelStore";
-import { useSideChatStore } from "./sideChatStore";
 import type { WebTranslationKey } from "../../i18n/index.ts";
 
 export { parseSideChatCommand } from "@goat2/client/unsent-question-answers";
 
-/**
- * The side chat a thread shows: its newest live one. Clearing a side chat deletes it, so
- * older live ones only exist when another client started one at the same time.
- */
+/** Clearing deletes a side chat, so multiple live chats mean clients started them concurrently. The newest wins. */
 export function findSideChatThread(
   shells: ReadonlyArray<EnvironmentThreadShell>,
   parent: ScopedThreadRef,
@@ -32,26 +25,8 @@ export function findSideChatThread(
   return latest;
 }
 
-export function resolveSideChatOpen(
-  ref: ScopedThreadRef,
-  thread: { readonly sideChatOf?: ScopedThreadRef["threadId"] | null | undefined } | null,
-): ScopedThreadRef {
-  if (!thread?.sideChatOf) return ref;
-  const parent = scopeThreadRef(ref.environmentId, thread.sideChatOf);
-  useSideChatStore.getState().selectSideChat(scopedThreadKey(parent), ref.threadId);
-  useRightPanelStore.getState().open(parent, "side-chat");
-  return parent;
-}
-
-export function canOpenSideChat(
-  thread: { readonly sideChatOf?: ScopedThreadRef["threadId"] | null | undefined } | null,
-): boolean {
-  return thread !== null && !isSideChatThread(thread);
-}
-
 export type SideChatParentTone = "active" | "attention" | "idle" | "error";
 
-/** What the side chat's header says the main thread is doing right now. */
 export function sideChatParentStatus(
   parent: Pick<
     EnvironmentThreadShell,
@@ -80,7 +55,6 @@ export function sideChatParentStatus(
   }
 }
 
-/** sideChatParentStatus's labels in the interface language. */
 export const PARENT_STATUS_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   "Needs approval": "sideChat.parentNeedsApproval",
   "Needs input": "sideChat.parentNeedsInput",

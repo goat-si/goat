@@ -1,5 +1,4 @@
-// Bounded tab.evaluate() results: the page's value copied within node, depth and size caps, every string and key
-// masked and admitted through the DeliverySession, and what the caps left out counted so a cut result says so.
+// Mask object keys as well as values before delivering the bounded result.
 import type { createDeliverySessions } from "./DeliverySession.ts";
 import { refusal, type AutomationRefusal } from "./AutomationPort.ts";
 import { DEFAULT_OBSERVATION_LIMITS, maskAndCapSlots, TRUNCATION_MARKER, type Slot } from "./Observation.ts";
@@ -9,19 +8,16 @@ const MAX_EVALUATE_KEY_CHARS = 256;
 const MAX_EVALUATE_DEPTH = 32;
 const MAX_EVALUATE_NODES = 4_096;
 
-/** What a bounded evaluate result left out: string characters past the caps and values past the node or depth caps. */
 export interface EvaluateTruncation {
   /** Characters of every string value before the caps (object keys not counted). */
   readonly totalChars: number;
   /** Characters of those strings that came back (cut markers not counted). */
   readonly returnedChars: number;
-  /** Strings that came back cut or emptied. */
   readonly cutStrings: number;
   /** Array items, object entries and nested values dropped or replaced by null at the node or depth caps. */
   readonly omittedValues: number;
 }
 
-/** The reply fields of a cut evaluate result (tab.evaluate() then answers an explicit partial envelope). */
 export function evaluateTruncationFields(cut: EvaluateTruncation | undefined): Record<string, number | boolean> {
   if (cut === undefined) return {};
   return {
@@ -81,7 +77,6 @@ function toBoundedNode(value: unknown, depth: number, counter: { count: number; 
   return { kind: "prim", value: null };
 }
 
-/** Every string value node (keys excluded) with its text before masking and caps. */
 function collectStrings(node: BoundedNode, out: Array<{ readonly node: { value: string }; readonly before: string }>): void {
   if (node.kind === "str") out.push({ node, before: node.value });
   else if (node.kind === "arr") for (const item of node.items) collectStrings(item, out);

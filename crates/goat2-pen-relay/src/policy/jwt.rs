@@ -1,10 +1,5 @@
-//! Revocation and owner-lineage JWTs: compact HS256 or EdDSA tokens a WebSocket upgrade carries in
-//! [`super::REVOCATION_AUTHORIZATION_HEADER`] (never `Authorization`, which holds the entitlement), and the bearer
-//! rules of the revocation and owner-slot control routes.
-//!
-//! Ports: `pen/internal/relayserver/revocation.go` (`JWTClaims`, `JWTVerifier`, `SignHMACJWT`, `SignEd25519JWT`,
-//! `NewHMACJWTVerifier*`, `NewEd25519JWTVerifier*`, `extractBearerFromHeader`, `extractRevocationBearerToken`,
-//! `extractRevocationControlBearerToken`, `verifyCompactJWT`, `firstNonEmpty`).
+//! HS256 or EdDSA revocation and owner-lineage JWTs (`pen/internal/relayserver/revocation.go`). Upgrades use
+//! [`super::REVOCATION_AUTHORIZATION_HEADER`] because `Authorization` carries the entitlement.
 
 use std::fmt;
 use std::time::Duration;
@@ -118,8 +113,7 @@ pub struct Ed25519JwtVerifier {
 }
 
 impl Ed25519JwtVerifier {
-    /// `NewEd25519JWTVerifier` (`max_life` zero) or `NewEd25519JWTVerifierWithMaxLifetime`; a key that is not 32
-    /// bytes refuses every token.
+    /// Zero `max_life` disables the lifetime bound. Keys other than 32 bytes reject every token.
     pub fn new(public: &[u8], max_life: Duration) -> Self {
         Ed25519JwtVerifier {
             key: public.to_vec(),
@@ -147,8 +141,7 @@ impl JwtVerifier for Ed25519JwtVerifier {
     }
 }
 
-/// `extractBearerFromHeader`: `Ok(None)` when the header is absent or blank; two values, a scheme other than
-/// `Bearer` or an empty token are [`InvalidJwt`].
+/// Absent or blank means `None`. Reject duplicates, non-Bearer schemes and empty tokens.
 pub fn extract_bearer_from_header(
     headers: &HeaderMap,
     name: &str,
@@ -182,8 +175,7 @@ pub fn extract_revocation_bearer_token(headers: &HeaderMap) -> Result<Option<Vec
     extract_bearer_from_header(headers, REVOCATION_AUTHORIZATION_HEADER)
 }
 
-/// `extractRevocationControlBearerToken`: [`REVOCATION_AUTHORIZATION_HEADER`] when present (a blank one is an
-/// error, never a fall back), else `Authorization`.
+/// Use `Authorization` only if [`REVOCATION_AUTHORIZATION_HEADER`] is absent. Blank is an error.
 pub fn extract_revocation_control_bearer_token(
     headers: &HeaderMap,
 ) -> Result<Option<Vec<u8>>, InvalidJwt> {

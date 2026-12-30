@@ -1,7 +1,5 @@
 // Parity-Pair: crates/goat2-client-core/src/feed_projection/replay_gap.rs
 // Parity-Pair: crates/goat2-client-core/src/steer_order.rs
-// Pure folds over host frames (docs/structure/30_wire.md, crates/goat2-contracts subscribe.rs + log.rs).
-// No I/O here: HostClient feeds frames in and sends whatever `apply` asks for (resync_item).
 import type {
   BotProfile, CardCursor, ClientFrame, Fold, FoldedTurnDigest, HostFrame, LogLine, ProactiveStatusSnapshot, ReplayGap, ThreadCard,
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
@@ -60,19 +58,14 @@ export interface ThreadView {
   subId: string | null;
   caughtUp: boolean;
   cursor: ThreadCursor | null;
-  /** Finished log lines, ascending by seq, no duplicates. */
   lines: LogLine[];
-  /** True when lines before the first one exist (replay started at a checkpoint). */
   hasOlder: boolean;
   /** Child-local pages must be exhausted before sending an inherited cursor. */
   childHasOlder?: boolean;
-  /** True once older history pages were explicitly loaded into this view (pauses live checkpoint trimming so scroll-back is never undone). */
+  /** Pauses live checkpoint trimming once older history pages are loaded. */
   loadedOlder?: boolean;
-  /** reqId of the read_page in flight, if any; other page answers are stale. */
   pageReqId: string | null;
-  /** reqId of the history_backfill in flight, if any; other backfill answers are stale. */
   backfillReqId?: string | null | undefined;
-  /** Structured omitted range from an over-budget replay (`thread_caught_up.replayGap`). */
   replayGap?: ReplayGap | null | undefined;
   pageBeforeSeq?: number | undefined;
   clearedGapBefores?: ReadonlyArray<number> | undefined;
@@ -80,67 +73,29 @@ export interface ThreadView {
   pageError?: string | null;
   subscriptionError?: string | null;
   subscriptionErrorCode?: string | null;
-  /** Ancestry is independent of this thread's sequence and fold. */
   inherited?: InheritedHistoryState;
   inheritedStatus?: "idle" | "loading" | "complete" | "incomplete" | "error";
-  /** Live text for unfinished items, by itemId (UTF-16 lengths match the host offsets). */
+  /** Live text for unfinished items, by itemId (UTF-16 lengths match host offsets). */
   streaming: Record<string, string>;
-  /** What each unfinished item streams (text_append streamKind; the first delta fixes it, absent = assistant_text). */
   streamKinds: Record<string, ContentStreamKind>;
-  /**
-   * Tool items still running (HostFrame item_started, live only, never logged; P3-R). Keyed by item id, so a start the
-   * host sends twice (snapshot + live, lane E review of ec28262) replaces itself. Dropped when the item's item.completed
-   * line arrives, when its run finishes, on thread_reset, and when the card stops running (the host clears its own
-   * set silently on interrupt / session drop).
-   */
+  /** Live running tool items keyed by item id; cleared on item.completed, run finish, reset, or ended card. */
   running: Record<string, TurnItem>;
-  /**
-   * When each live row and each steer this client sent first showed (firstSeen.ts): the timeline keeps a steer below
-   * what showed before it and above what showed after (steerOrder.ts). Live only, dropped with the view and on reset.
-   */
   firstSeen?: FirstSeen | undefined;
-  /**
-   * How many thread_reset frames this view has taken (P3-A request). A reset and its replay can reach listeners in one
-   * coalesced notification with the same epoch and cursor, so a controller that must drop state derived from the
-   * pre-reset history watches this instead. Kept across the reset itself; 0 for a new view.
-   */
+  /** Monotonic count of accepted thread_reset frames (detects coalesced reset+replay with same cursor). */
   resetCount: number;
-  /** Latest live token usage (thread_usage frame, not stored by the host); the card's contextUsage is the fallback. */
   usage: { usage: ThreadTokenUsageSnapshot; updatedAt: string } | null;
-  /**
-   * The host's next-prompt suggestion for this thread (prompt_suggestion frame, live only, never stored); null when it
-   * has none. A reset drops it and the host sends the current one again after its replay.
-   */
   promptSuggestion?: PromptSuggestion | null;
-  /**
-   * The native subagents and workflows that run now (thread_live_work frame, live only, never stored), also with no turn
-   * running; null when none do. The host sends the current list after each thread_caught_up, and none when nothing runs.
-   */
   liveWork?: ThreadLiveWork | null;
-  /** Work that left `liveWork` and whose stored item is still to come (endingWork.ts). */
   endingWork?: ReadonlyArray<LiveWorkItem> | null;
-  /** Fold restored from the latest checkpoint line, if the replay started there. */
   checkpointFold: Fold | null;
-  /**
-   * Bot threads: what the lines a thread_reset dropped showed about delivered results. The replay starts at a
-   * checkpoint, which says nothing about results, so the run's closing words would otherwise show again.
-   */
+  /** Bot watermark state preserved across thread_reset checkpoint replays. */
   botResultSeed?: BotResultWatermarkSeed | undefined;
   nativeAgents?: NativeAgentSummary[] | undefined;
   nativeAgentsTruncated?: number | undefined;
   nativeAgentsFrom?: number | undefined;
-  /** The newest turn that finished: from its line, a checkpoint or thread_caught_up. Absent = none known. */
   lastSettledTurnId?: string | undefined;
-  /** The host's replay rule from the last thread_caught_up (absent = 0, or lines restored from a cache saved before it
-   * was kept). HostClient drops lines kept under another rule (G28). */
   replayRule?: number | undefined;
-  /**
-   * Settled turns the host's fresh replay sent without their work (thread_caught_up.foldedTurns, subscribe_thread
-   * foldSettledTurns; Perf-R6a), oldest first. A turn leaves the list once expandFoldedTurn loaded its range. A cursor
-   * resume sends none and keeps these; a reset or fresh replay starts without. Absent = nothing folded.
-   */
   foldedTurns?: readonly FoldedTurnDigest[] | undefined;
-  /** Folded turns being expanded, by runId (read_page pages kept apart from scroll-back's pageReqId). */
   foldPages?: Readonly<Record<string, FoldPage>> | undefined;
 }
 
@@ -166,46 +121,30 @@ function mergeInherited(old: InheritedHistoryState | undefined, page: InheritedH
 export interface HostState {
   cardsSubId: string | null;
   cardsCaughtUp: boolean;
-  /** Counts accepted cards_reset frames: a reset and its replay can reach a listener in one animation frame on the same
-   * subscription, so readers that must know a reset happened (P5-N notifications) compare this. */
+  /** Monotonic count of accepted cards_reset frames (detects coalesced reset+replay). */
   cardsResets?: number;
-  /** Machines whose cards a machine-scoped cards_reset dropped and the host is sending again (R-D): their cards are
-   * missing only until the next cards_caught_up, which ends the replay (contracts subscribe.rs CardsReset). */
+  /** Machines currently replaying cards after a machine-scoped cards_reset. */
   machinesReplaying?: readonly string[];
   cardCursor: CardCursor | null;
   cards: Record<string, ThreadCard>;
   bots: Record<string, BotProfile>;
-  /** Each bot's work rows from the host's work ledger (goat2_p7_host_events S5, `bot_work_changed` on the cards
-   * subscription, sent again with every cards answer). Absent until the host sends any (a host without the ledger). */
   botWork?: Readonly<Record<string, ReadonlyArray<BotWorkRow>>>;
-  /** Latest Proactive Bot status snapshot from `proactive_changed` on the cards subscription. */
   proactiveStatus?: ProactiveStatusSnapshot;
   threads: Record<string, ThreadView>;
-  /**
-   * Live output of unfinished tool items (text_append command_output / file_change_output), by threadId then itemId.
-   * Kept out of ThreadView on purpose: a delta never replaces the thread's view, so the timeline (which selects the
-   * view) does not re-project, and HostClient wakes listeners for these deltas at most every TOOL_OUTPUT_BATCH_MS
-   * (PRD part3/toolcalls.md 6.6). Cleared when the item completes, the thread resets or is closed.
-   */
+  /** Live tool output kept outside ThreadView so deltas avoid timeline re-projection. */
   toolOutput: Record<string, Record<string, ToolOutput>>;
 }
 
-/** base: UTF-16 units of the stream before text that are not kept (a command's output keeps its last
- * COMMAND_OUTPUT_TAIL_UTF16 units, as the host does); omitted when text is the whole stream. rev: how many times the
- * host replaced this output (text_append replace, or an older host's offset-0 snapshot); a reader that holds a view of
- * the text builds it again when rev changes, since a replacement may change text it already showed. Omitted when 0. */
+/** Live tool output; base is dropped UTF-16 prefix length, rev increments on full replacement. */
 export interface ToolOutput {
   kind: ToolOutputKind;
   text: string;
   base?: number;
   rev?: number;
-  /** Its item (or run) ended and the log holds no copy of this output: kept for the row as its only copy, under the run
-   * it belongs to (owner P1 2026-12-01: keep live output until a persisted blob exists). */
+  /** Retained after item/run end when the log holds no persisted copy. */
   finishedRunId?: string;
 }
 
-/** Marks one item's live output (or every live output of the thread) finished under runId, keeping it as the row's copy
- * while the log has none; the oldest finished ones past FINISHED_OUTPUTS_KEPT go. */
 export function finishToolOutput(state: HostState, threadId: string, runId: string, itemId?: string): HostState {
   const outputs = state.toolOutput[threadId];
   if (!outputs) return state;
@@ -214,7 +153,6 @@ export function finishToolOutput(state: HostState, threadId: string, runId: stri
   return { ...state, toolOutput: { ...state.toolOutput, [threadId]: next as Record<string, ToolOutput> } };
 }
 
-/** Preserves Web's mutable `{ base, text }` return signature over `@goat2/client`'s `appendStream`. */
 export function appendStream(
   held: { base: number; text: string } | null,
   frame: { offset: number; text: string; replace?: boolean | undefined },
@@ -222,7 +160,6 @@ export function appendStream(
   return sharedAppendStream(held, frame);
 }
 
-/** Preserves Web's mutable `{ base, text }` return signature over `@goat2/client`'s `keepTail`. */
 export function keepTail(
   stream: { base: number; text: string },
   max: number,
@@ -230,8 +167,6 @@ export function keepTail(
   return sharedKeepTail(stream, max);
 }
 
-/** The units of a command's live output kept: the host's tail (contracts limits.ts, E2 48c281a2850; v1
- * TERMINAL_OUTPUT_TAIL_CHARS, packages/shared/src/terminalOutput.ts:42 @916b5ccc1b2). */
 export {
   COMMAND_OUTPUT_TAIL_UTF16,
   cardsSettled,
@@ -252,7 +187,6 @@ export const emptyThread = (threadId: string, subId: string | null): ThreadView 
 
 export interface ApplyResult {
   state: HostState;
-  /** Frames the client must send in response (resync_item). */
   outgoing: ClientFrame[];
 }
 
@@ -269,13 +203,11 @@ function hasKeys(record: Record<string, unknown>): boolean {
   return false;
 }
 
-/** The run whose folded-turn page `reqId` is, or null for any other page. */
 function foldPageRun(view: ThreadView, reqId: string): string | null {
   for (const runId in view.foldPages) if (view.foldPages[runId]?.reqId === reqId) return runId;
   return null;
 }
 
-/** The view without one folded turn's page and, when `loaded`, without its digest. */
 function withoutFoldPage(view: ThreadView, runId: string, loaded: boolean): ThreadView {
   const { [runId]: _done, ...pages } = view.foldPages ?? {};
   const foldedTurns = loaded ? view.foldedTurns?.filter((digest) => digest.runId !== runId) : view.foldedTurns;
@@ -285,20 +217,10 @@ function withoutFoldPage(view: ThreadView, runId: string, loaded: boolean): Thre
   return next;
 }
 
-/**
- * The folded turns thread find starts loading (Perf-R6a), newest first: every one without a page in flight, failed ones
- * included (find asks again only when it retries).
- */
 export function foldedTurnsToLoad(view: Pick<ThreadView, "foldedTurns" | "foldPages">): string[] {
   return (view.foldedTurns ?? []).filter((turn) => view.foldPages?.[turn.runId]?.reqId == null).map((turn) => turn.runId).reverse();
 }
 
-/**
- * Starts (or retries) loading one folded turn's omitted lines (Perf-R6a): the read_page for its newest part and the view
- * that waits for it, or null when the turn is not folded, a page for it is already out, or a remote thread's machine is
- * not known yet. `reqId` is a fresh client id; later pages are named `reqId:before`. The answers merge by seq (page
- * frame) without touching scroll-back.
- */
 export function expandFoldedTurn(state: HostState, threadKey: string, runId: string, reqId: string): { readonly state: HostState; readonly frame: Extract<ClientFrame, { type: "read_page" }> } | null {
   const view = state.threads[threadKey];
   const digest = view?.foldedTurns?.find((turn) => turn.runId === runId);
@@ -313,8 +235,6 @@ export function expandFoldedTurn(state: HostState, threadKey: string, runId: str
   return { state: next, frame };
 }
 
-/** A folded turn's page arrived: its lines merge in (scroll-back and live trimming leave them be), and either the next
- * page goes out or the turn is loaded and its digest is dropped. */
 function foldedTurnPage(state: HostState, frame: Extract<HostFrame, { type: "page" }>, runId: string): ApplyResult {
   const view = state.threads[frame.threadId];
   const digest = view?.foldedTurns?.find((turn) => turn.runId === runId);
@@ -329,7 +249,6 @@ function foldedTurnPage(state: HostState, frame: Extract<HostFrame, { type: "pag
   return { state: withThread(merged, frame.threadId, (v) => ({ ...v, foldPages: { ...v.foldPages, [runId]: { reqId: next.reqId, base, before } } })), outgoing: [next] };
 }
 
-/** A view's lines cut to the live window, with what the cut changes beside them. */
 function windowedLines(v: ThreadView, appended: LogLine[]): Partial<ThreadView> & Pick<ThreadView, "lines"> {
   const { lines, trimmed } = trimLiveLines(appended);
   if (!trimmed) return { lines };
@@ -343,10 +262,6 @@ function windowedLines(v: ThreadView, appended: LogLine[]): Partial<ThreadView> 
   };
 }
 
-/**
- * Nobody reads the older lines loaded into this thread any more: its live window applies again, now and for what streams
- * next. A thread that is still reading a page keeps them.
- */
 export function releaseOlderLines(state: HostState, threadId: string): HostState {
   const view = state.threads[threadId];
   if (!view?.loadedOlder || view.pageReqId !== null || view.backfillReqId != null) return state;
@@ -354,14 +269,11 @@ export function releaseOlderLines(state: HostState, threadId: string): HostState
   return withThread(state, threadId, (v) => ({ ...v, ...windowedLines(v, v.lines), loadedOlder: false }));
 }
 
-/** The newest run.started's runId in these lines, or the given runId when none started (its own start never arrived). */
 function newestRunStartedOf(lines: ReadonlyArray<LogLine>, fallback: string): string {
   return newestRunId(lines) ?? fallback;
 }
 
-/** Whether a completion of run runId belongs to the thread's newest run (or no run start is held): only then does it end
- * the live stream and tool output, which are always the newest run's. A late completion of an older run whose engine
- * reused the item id leaves them (owner P1 2026-11-30). */
+// Late completions from an older run must not clear live streams when an engine reuses item ids.
 function completesNewestRun(lines: ThreadView["lines"], runId: string): boolean {
   const newest = newestRunId(lines);
   return newest === null || newest === runId;
@@ -375,8 +287,7 @@ function cardPassedNewestRun(view: ThreadView, card: Pick<ThreadCard, "appliedSe
   return card.appliedSeq >= (view.lines.at(-1)?.seq ?? 0);
 }
 
-/** Clears transient live state (running items, partial streaming text, tool output) for an ended thread run, when the
- * ended card has applied the thread's newest run (else the live state is a newer run's and stays). */
+/** Clears transient live state for an ended run only when the card has applied the thread's newest run. */
 export function clearEndedThreadTransient(state: HostState, threadId: string, card: Pick<ThreadCard, "appliedSeq">): HostState {
   const view = state.threads[threadId];
   if (view && !cardPassedNewestRun(view, card)) return state;
@@ -414,11 +325,9 @@ export function clearEndedThreadTransient(state: HostState, threadId: string, ca
       }
     }
   }
-  // The ended run's outputs stay as their rows' copies until the log holds them (owner P1 2026-12-01).
   return finishToolOutput(next, threadId, (view && newestRunId(view.lines)) ?? "");
 }
 
-/** The state without one thread's tool output (or one item of it); the same object when there is none. */
 export function dropToolOutput(state: HostState, threadId: string, itemId?: string): HostState {
   const outputs = state.toolOutput[threadId];
   if (!outputs || (itemId !== undefined && outputs[itemId] === undefined)) return state;
@@ -428,13 +337,12 @@ export function dropToolOutput(state: HostState, threadId: string, itemId?: stri
   return { ...state, toolOutput: hasKeys(items) ? { ...rest, [threadId]: items } : rest };
 }
 
-/** True when the frame only changes HostState.toolOutput (HostClient batches its wake-up). */
 export function isToolOutputFrame(state: HostState, frame: HostFrame): boolean {
   return frame.type === "text_append" &&
     (isToolOutputKind(frame.streamKind) || state.toolOutput[frame.threadId]?.[frame.itemId] !== undefined);
 }
 
-/** Apply one host frame. Frames for a subscription that is not current are ignored. */
+/** Apply one host frame; frames for non-current subscriptions are ignored. */
 export function apply(state: HostState, frame: HostFrame): ApplyResult {
   const none = (s: HostState): ApplyResult => ({ state: s, outgoing: [] });
   if (frame.type !== "card_removed" && "threadId" in frame && "machine" in frame && frame.machine && typeof frame.threadId === "string" && !threadKeyParts(frame.threadId)) {
@@ -444,11 +352,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "cards_reset": {
       if (frame.subId !== state.cardsSubId) return none(state);
       const cardsResets = (state.cardsResets ?? 0) + 1;
-      // A machine-scoped reset (R-D remote cards, subscribe_cards includeRemote): only that machine's cards and its
-      // cursor entry start over; local cards, bots and the caught-up state stay (contracts subscribe.rs CardsReset).
       if (frame.machine) {
         const nodeId = frame.machine.nodeId;
-        // Zero-allocation check first: keep the same cards object when the machine had none (100-machine fan-out).
+        // Zero-allocation fast path when this machine has no cards.
         let hasMachineCard = false;
         for (const id in state.cards) {
           if (state.cards[id]?.machine?.nodeId === nodeId) {
@@ -482,9 +388,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         return none(isEndedCardStatus(nextCard.status) ? clearEndedThreadTransient(state, key, nextCard) : state);
       }
       const cards = { ...state.cards, [key]: nextCard };
-      // The run ended: the host may have cleared its running/streaming state without a line (interrupt, session drop).
-      // needs_you keeps them: an approval or question opens while the run (and the tool awaiting it) is still live,
-      // and the host does not resend the start after the answer (review P1 on a273536).
+      // needs_you keeps live items: approvals/asks occur mid-run and the host does not resend item_started.
       if (isEndedCardStatus(nextCard.status)) {
         return none(clearEndedThreadTransient({ ...state, cards }, key, nextCard));
       }
@@ -499,8 +403,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     }
     case "cards_caught_up":
       if (frame.subId !== state.cardsSubId) return none(state);
-      // A steady feed catches up after every push. The list is compared by identity (a change of it sends every card watcher
-      // back to look at everything), so an empty one stays the same empty one.
+      // Preserve empty-array identity so card watchers do not re-scan on steady catch-ups.
       return none({ ...state, cardsCaughtUp: true, cardCursor: frame.cursor, machinesReplaying: state.machinesReplaying?.length === 0 ? state.machinesReplaying : [] });
     case "bot_changed":
       if (frame.subId !== state.cardsSubId) return none(state);
@@ -529,17 +432,14 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
       const line = frame.line;
-      // A run.finished for a run older than the newest run.started held is late: the newer run is live.
       const lateFinish = line.type === "run.finished" && newestRunStartedOf(t.lines, line.runId) !== line.runId;
       const updated = withThread(state, frame.threadId, (v) => {
-        // In order (the live stream and a replay): append; only an out-of-order line pays for the merge and sort.
         const last = v.lines[v.lines.length - 1];
         const appended = !last || line.seq > last.seq ? [...v.lines, line] : mergeLines(v.lines, [line]);
         const reading = v.loadedOlder || v.pageReqId !== null || v.backfillReqId != null;
         const next: ThreadView = { ...v, ...(reading ? { lines: appended } : windowedLines(v, appended)) };
         if (next.endingWork) next.endingWork = endingWorkWithLine(next.endingWork, line) ?? null;
         if (line.type === "checkpoint") {
-          // Replay after a reset starts here; earlier lines are only reachable by read_page.
           if (v.lines.length === 0) { next.hasOlder = line.seq > 1; next.childHasOlder = line.seq > 1; }
           next.checkpointFold = line.fold;
           next.nativeAgents = line.fold.nativeAgents;
@@ -547,8 +447,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           next.nativeAgentsFrom = line.fold.nativeAgentsFrom;
           if (line.fold.lastSettledTurnId !== undefined) next.lastSettledTurnId = line.fold.lastSettledTurnId;
         }
-        // Items are (runId, itemId): an engine may reuse an id in a later run (owner P1 2026-11-30, ACP ids), so a
-        // completion ends only its own run's live row and stream.
+        // Items are scoped by (runId, itemId) since engines may reuse item ids across runs.
         if (line.type === "item.completed") {
           const runningItem = next.running[line.item.id];
           if (runningItem !== undefined && (runningItem.runId ?? line.runId) === line.runId) {
@@ -565,8 +464,6 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           }
         }
         if (line.type === "run.finished") {
-          // Only that run's running rows; a late run.finished (a newer run has started since) leaves the newer run's
-          // rows, text and tool output alone (lane E's G12 review P2 on 8a5139c).
           if (hasKeys(next.running)) {
             let removed = false;
             const kept: Record<string, TurnItem> = {};
@@ -586,8 +483,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         }
         return next;
       });
-      // A finished item's live output goes once its line holds the output (inline or a blob); otherwise it stays as the
-      // row's only copy (owner P1 2026-12-01: the host kept no copy of omitted tool output).
+      // Keep live tool output when the completed line carries no persisted copy.
       if (line.type === "item.completed") {
         if (!completesNewestRun(updated.threads[frame.threadId]?.lines ?? [], line.runId)) return none(updated);
         return none(outputPersisted(line) ? dropToolOutput(updated, frame.threadId, line.item.id) : finishToolOutput(updated, frame.threadId, line.runId, line.item.id));
@@ -596,8 +492,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       return none(updated);
     }
     case "thread_event_batch": {
-      // Single-pass CoW fold for replay batches (acceptBatches): identical semantics to sequential thread_event frames,
-      // with one lines array allocation and one ThreadView/threads/HostState copy per batch instead of N copies.
+      // Single-pass CoW fold equivalent to sequential thread_event frames.
       if (frame.lines.length === 0) return none(state);
       if (frame.lines.length === 1) {
         const only = frame.lines[0];
@@ -763,10 +658,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           nativeAgentsFrom: frame.nativeAgentsFrom ?? v.checkpointFold?.nativeAgentsFrom,
           ...(frame.lastSettledTurnId !== undefined ? { lastSettledTurnId: frame.lastSettledTurnId } : {}),
           replayRule: frame.replayRule ?? 0,
-          // What runs now follows this frame. Work that ended while the client was away does not.
           liveWork: null,
           endingWork: null,
-          // Only a fresh or reset replay folds; a cursor resume sends no digests and the held ones still stand.
+          // Only fresh/reset replays fold; cursor resumes keep held digests.
           ...(frame.foldedTurns !== undefined && frame.foldedTurns.length > 0 ? { foldedTurns: frame.foldedTurns } : {}),
         };
       }));
@@ -844,8 +738,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
       if (t.running[frame.item.id] === frame.item) return none(state);
-      // Its item.completed already arrived (a start replayed late): the finished item wins.
-      // Its own run's completion only: a later run may reuse the id (owner P1 2026-11-30).
+      // Completed item in the same run wins over a late item_started replay.
       if (hasCompletedItem(t.lines, frame.item.id, frame.item.runId) && !reopenedNative(frame.item, t.lines)) return none(state);
       return none(withThread(state, frame.threadId, (v) => withFirstSeen(
         { ...v, running: { ...v.running, [frame.item.id]: frame.item } },
@@ -865,11 +758,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         const value: ToolOutput = { ...update.value };
         return none({ ...state, toolOutput: { ...state.toolOutput, [frame.threadId]: { ...state.toolOutput[frame.threadId], [update.itemId]: value } } });
       }
-      // The item's first delta fixes its kind; reuse streamKinds reference on every subsequent delta.
       const nextStreamKinds = update.streamKindChanged ? { ...t.streamKinds, [update.itemId]: update.streamKind } : t.streamKinds;
       return none(withThread(state, frame.threadId, (v) => {
         const streamed = { ...v, streaming: { ...v.streaming, [update.itemId]: update.text }, streamKinds: nextStreamKinds };
-        // A stream's first text is when its row shows (the timeline draws a live stream in the newest run).
         return update.isFirstDelta ? withFirstSeen(streamed, itemSeenKey(newestRunId(v.lines), update.itemId)) : streamed;
       }));
     }
@@ -894,7 +785,6 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "terminal_status":
     case "terminal_resume":
     case "providers":
-      // Terminal and provider subscriptions are handled directly by HostClient.
       return none(state);
     case "inbox":
     case "attention":
@@ -902,12 +792,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "projects":
     case "host_status":
     case "fleet":
-      // These feeds belong to their own views; the thread store ignores them.
       return none(state);
     case "ping":
       return { state, outgoing: [{ type: "pong", at: frame.at }] };
     case "error":
-      // C5-28: payload_too_large skips one oversized line and keeps the subscription open; it is not a view failure.
+      // payload_too_large skips one oversized line without failing the subscription.
       if (frame.subId && frame.code !== "payload_too_large") {
         for (const id in state.threads) {
           const thread = state.threads[id];
@@ -935,7 +824,6 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "command_result":
       return none(state);
     default:
-      // Future host frames and feeds not yet consumed by this UI are ignored.
       return none(state);
   }
 }

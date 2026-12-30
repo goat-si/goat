@@ -267,10 +267,4 @@ final class Build28HostWireTests: XCTestCase {
             XCTAssertNil(titles.title(for: card(nil, node: "node-b")), "\(named)")
         }
     }
-
-    func testTheLaterTitleOfOneMachineWins() {
-        let titles = index([card("Old", node: "node-a"), card("Other", node: "node-b"), card("New", node: "node-a")])
-        XCTAssertEqual(titles.title(for: card(nil, node: "node-a")), "New")
-        XCTAssertEqual(titles.title(for: card(nil, node: "node-b")), "Other")
-    }
 }

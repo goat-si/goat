@@ -385,9 +385,29 @@ impl BoundedHistory {
         }
         let mut data = self.take_resident();
         self.end_position = end;
+        // Pre-drop front bytes before extending when incoming bytes fit within `max_bytes` so
+        // `VecDeque` does not double its allocation past `max_bytes` (e.g. 16 MiB for an 8 MiB cap).
+        if bytes.len() <= self.max_bytes {
+            let overflow = data
+                .len()
+                .saturating_add(bytes.len())
+                .saturating_sub(self.max_bytes);
+            for _ in 0..overflow {
+                self.drop_front(&mut data);
+            }
+        }
         data.extend(bytes);
         self.line_breaks += bytes.iter().filter(|&&b| b == b'\n').count();
         self.trim(&mut data);
+        // Release oversized capacity when `max_lines` or a large single chunk trimmed the buffer
+        // well below its allocated capacity.
+        const SHRINK_MIN_CAP: usize = 256 * 1024;
+        if data.capacity() > self.max_bytes.saturating_mul(2).max(SHRINK_MIN_CAP)
+            || (data.capacity() >= SHRINK_MIN_CAP
+                && data.len().saturating_mul(4) <= data.capacity())
+        {
+            data.shrink_to(data.len().max(64 * 1024).min(self.max_bytes));
+        }
         self.buffer = HistoryBuffer::Resident(data);
         self.revision = self.revision.wrapping_add(1);
     }

@@ -54,7 +54,8 @@ public final class ThreadChromeViewModel {
         guard case .loaded(let detail) = loadState else { return }
         let trimmedParent = detail.summary.sideChatOfThreadID?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let parentID = trimmedParent, !parentID.isEmpty {
-            let canArchive = !detail.isMachineOffline && !isRemoteMachineThread
+            let existingCanArchive: Bool = if case .sideChat(_, let canArchive, _) = snapshot.sideChat { canArchive } else { true }
+            let canArchive = existingCanArchive && !detail.isMachineOffline && !isRemoteMachineThread
             let existingSubtitle: String? = if case .sideChat(_, _, let subtitle) = snapshot.sideChat { subtitle } else { nil }
             syncedDetailSideChat = (.sideChat(hasParent: true, canArchive: canArchive, subtitle: existingSubtitle), parentID)
         } else {

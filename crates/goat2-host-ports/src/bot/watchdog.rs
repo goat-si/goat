@@ -684,5 +684,5 @@ pub fn switch_on(value: Option<&str>) -> bool {
 }
 
 pub fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    goat2_host_kit::primitives::now_ms_i64()
 }

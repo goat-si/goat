@@ -50,6 +50,41 @@ pub(super) fn tab_ref(thread_key: &str, tab_id: &str, generation: u64) -> Screen
     }
 }
 
+async fn observe(port: &FallbackTabPort, tab_ref: ScreenTabRef) -> TabSend {
+    let request = ScreenTabRequest::Observe {
+        interactive_only: None,
+        full_page: None,
+        scope: None,
+        query: None,
+        tab_ref,
+        limits: None,
+    };
+    port.send(&ThreadId::new("t1"), request, soon()).await
+}
+
+fn attach_desktop(relay: &Arc<TabRelay>, id: &'static str) -> FakeDesktop {
+    FakeDesktop::attach(relay, move |req| {
+        Some(ScreenTabOutcome::Ok {
+            tab_ref: matches!(req, ScreenTabRequest::Open { .. }).then(|| tab_ref("env:t1", id, 1)),
+            value: None,
+            truncated: false,
+            receipt: None,
+        })
+    })
+}
+
+async fn open_tab(port: &FallbackTabPort, url: &str, expected_id: &str) -> ScreenTabRef {
+    match port.send(&ThreadId::new("t1"), open_req(url), soon()).await {
+        TabSend::Answered(ScreenTabOutcome::Ok {
+            tab_ref: Some(tab), ..
+        }) => {
+            assert_eq!(tab.tab_id.as_str(), expected_id);
+            tab
+        }
+        other => panic!("expected to open {url} as {expected_id}, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn fallback_desktop_attached_wins_and_never_starts_the_headless_browser() {
     let dir = TempDir::new().unwrap();
@@ -142,20 +177,7 @@ async fn fallback_cross_thread_tab_ref_refused_before_the_headless_browser() {
     let port = FallbackTabPort::new(relay, Some(headless.clone()));
 
     let foreign_tab = tab_ref("env:other-thread", "tab-9", 1);
-    let sent = port
-        .send(
-            &ThreadId::new("t1"),
-            ScreenTabRequest::Observe {
-                interactive_only: None,
-                full_page: None,
-                scope: None,
-                query: None,
-                tab_ref: foreign_tab,
-                limits: None,
-            },
-            soon(),
-        )
-        .await;
+    let sent = observe(&port, foreign_tab).await;
     assert!(matches!(
         sent,
         TabSend::Answered(ScreenTabOutcome::Refused {
@@ -307,39 +329,11 @@ async fn fallback_tab_owner_affinity_prevents_cross_backend_routing() {
     let dir = TempDir::new().unwrap();
     let headless = scripted_browser(&dir);
     let relay = make_relay(true);
-    let desktop1 = FakeDesktop::attach(&relay, |req| match req {
-        ScreenTabRequest::Open { .. } => Some(ScreenTabOutcome::Ok {
-            tab_ref: Some(tab_ref("env:t1", "desktop-tab-1", 1)),
-            value: None,
-            truncated: false,
-            receipt: None,
-        }),
-        _ => Some(ScreenTabOutcome::Ok {
-            tab_ref: None,
-            value: None,
-            truncated: false,
-            receipt: None,
-        }),
-    });
+    let desktop1 = attach_desktop(&relay, "desktop-tab-1");
     let port = FallbackTabPort::new(relay.clone(), Some(headless.clone()));
 
     // 1. Open tab on attached desktop -> recorded as desktop-owned, the headless browser never called.
-    let desktop_tab = match port
-        .send(
-            &ThreadId::new("t1"),
-            open_req("https://desktop.test"),
-            soon(),
-        )
-        .await
-    {
-        TabSend::Answered(ScreenTabOutcome::Ok {
-            tab_ref: Some(tab), ..
-        }) => {
-            assert_eq!(tab.tab_id.as_str(), "desktop-tab-1");
-            tab
-        }
-        other => panic!("expected desktop Open Ok, got {other:?}"),
-    };
+    let desktop_tab = open_tab(&port, "https://desktop.test", "desktop-tab-1").await;
     assert_eq!(desktop1.requests().len(), 1);
     assert!(headless.scripted_calls() == 0);
 
@@ -347,20 +341,7 @@ async fn fallback_tab_owner_affinity_prevents_cross_backend_routing() {
     // NEVER routes to the headless browser.
     relay.detach(desktop1.seq);
     assert!(!port.desktop_ready());
-    let detached_obs = port
-        .send(
-            &ThreadId::new("t1"),
-            ScreenTabRequest::Observe {
-                interactive_only: None,
-                full_page: None,
-                scope: None,
-                query: None,
-                tab_ref: desktop_tab,
-                limits: None,
-            },
-            soon(),
-        )
-        .await;
+    let detached_obs = observe(&port, desktop_tab).await;
     assert!(matches!(
         detached_obs,
         TabSend::Answered(ScreenTabOutcome::Refused {
@@ -375,72 +356,16 @@ async fn fallback_tab_owner_affinity_prevents_cross_backend_routing() {
     );
 
     // 3. Open two tabs on headless while desktop is detached -> recorded as headless-owned.
-    let headless_tab = match port
-        .send(
-            &ThreadId::new("t1"),
-            open_req("https://headless.test"),
-            soon(),
-        )
-        .await
-    {
-        TabSend::Answered(ScreenTabOutcome::Ok {
-            tab_ref: Some(tab), ..
-        }) => {
-            assert_eq!(tab.tab_id.as_str(), "tab-1");
-            tab
-        }
-        other => panic!("expected headless Open Ok, got {other:?}"),
-    };
-    let headless_tab_2 = match port
-        .send(
-            &ThreadId::new("t1"),
-            open_req("https://headless2.test"),
-            soon(),
-        )
-        .await
-    {
-        TabSend::Answered(ScreenTabOutcome::Ok {
-            tab_ref: Some(tab), ..
-        }) => {
-            assert_eq!(tab.tab_id.as_str(), "tab-2");
-            tab
-        }
-        other => panic!("expected second headless Open Ok, got {other:?}"),
-    };
+    let headless_tab = open_tab(&port, "https://headless.test", "tab-1").await;
+    let headless_tab_2 = open_tab(&port, "https://headless2.test", "tab-2").await;
     assert!(headless.scripted_calls() > 0);
 
     // 4. Reattach desktop -> operation on headless tabRef STILL routes to headless (never hits
     // desktop!), while a new tabless Open goes to desktop.
-    let desktop2 = FakeDesktop::attach(&relay, |req| match req {
-        ScreenTabRequest::Open { .. } => Some(ScreenTabOutcome::Ok {
-            tab_ref: Some(tab_ref("env:t1", "desktop-tab-2", 1)),
-            value: None,
-            truncated: false,
-            receipt: None,
-        }),
-        _ => Some(ScreenTabOutcome::Ok {
-            tab_ref: None,
-            value: None,
-            truncated: false,
-            receipt: None,
-        }),
-    });
+    let desktop2 = attach_desktop(&relay, "desktop-tab-2");
     assert!(port.desktop_ready());
 
-    let headless_obs = port
-        .send(
-            &ThreadId::new("t1"),
-            ScreenTabRequest::Observe {
-                interactive_only: None,
-                full_page: None,
-                scope: None,
-                query: None,
-                tab_ref: headless_tab.clone(),
-                limits: None,
-            },
-            soon(),
-        )
-        .await;
+    let headless_obs = observe(&port, headless_tab.clone()).await;
     match headless_obs {
         TabSend::Answered(ScreenTabOutcome::Ok {
             value: Some(val), ..
@@ -454,21 +379,7 @@ async fn fallback_tab_owner_affinity_prevents_cross_backend_routing() {
         "headless-owned tabRef must never route to reattached desktop"
     );
 
-    let new_desktop_tab = port
-        .send(
-            &ThreadId::new("t1"),
-            open_req("https://desktop2.test"),
-            soon(),
-        )
-        .await;
-    match new_desktop_tab {
-        TabSend::Answered(ScreenTabOutcome::Ok {
-            tab_ref: Some(tab), ..
-        }) => {
-            assert_eq!(tab.tab_id.as_str(), "desktop-tab-2");
-        }
-        other => panic!("expected new Open to route to desktop, got {other:?}"),
-    }
+    open_tab(&port, "https://desktop2.test", "desktop-tab-2").await;
     assert_eq!(desktop2.requests().len(), 1);
 
     // 5. Closing headless tab routes to headless and forgets ownership; headless shutdown refuses
@@ -490,20 +401,7 @@ async fn fallback_tab_owner_affinity_prevents_cross_backend_routing() {
     assert_eq!(desktop2.requests().len(), 1);
 
     port.shutdown().await;
-    let closed_headless_obs = port
-        .send(
-            &ThreadId::new("t1"),
-            ScreenTabRequest::Observe {
-                interactive_only: None,
-                full_page: None,
-                scope: None,
-                query: None,
-                tab_ref: headless_tab_2,
-                limits: None,
-            },
-            soon(),
-        )
-        .await;
+    let closed_headless_obs = observe(&port, headless_tab_2).await;
     assert!(matches!(
         closed_headless_obs,
         TabSend::Answered(ScreenTabOutcome::Refused {
@@ -577,6 +475,20 @@ fn policy_relay(blocked_hosts: bool) -> (Arc<TabRelay>, u64, HeldFrames) {
     (relay, seq, frames)
 }
 
+fn watch_settings(
+    port: &Arc<FallbackTabPort>,
+    settings: goat2_contracts::HostSettings,
+) -> tokio::sync::watch::Sender<goat2_contracts::HostSettings> {
+    let (tx, rx) = tokio::sync::watch::channel(settings);
+    port.set_browser_policy(
+        Arc::new(crate::screen::browser_policy::SettingsBrowserPolicy::new(
+            rx.clone(),
+        )),
+        rx,
+    );
+    tx
+}
+
 async fn settle_policy() {
     for _ in 0..20 {
         tokio::task::yield_now().await;
@@ -590,13 +502,7 @@ async fn settle_policy() {
 async fn settings_changes_are_pushed_to_a_capable_desktop_with_growing_generations() {
     let (relay, _, frames) = policy_relay(true);
     let port = Arc::new(FallbackTabPort::new(relay, None));
-    let (tx, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings::default());
-    port.set_browser_policy(
-        Arc::new(crate::screen::browser_policy::SettingsBrowserPolicy::new(
-            rx.clone(),
-        )),
-        rx,
-    );
+    let tx = watch_settings(&port, Default::default());
     settle_policy().await;
     tx.send_modify(|s| s.blocked_browser_hosts = vec!["example.com".to_owned()]);
     settle_policy().await;
@@ -640,13 +546,7 @@ async fn settings_changes_reach_the_headless_browser_before_its_next_call() {
         make_relay(false),
         Some(headless.clone()),
     ));
-    let (tx, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings::default());
-    port.set_browser_policy(
-        Arc::new(crate::screen::browser_policy::SettingsBrowserPolicy::new(
-            rx.clone(),
-        )),
-        rx,
-    );
+    let tx = watch_settings(&port, Default::default());
     tx.send_modify(|s| s.blocked_browser_hosts = vec!["example.com".to_owned()]);
     let sent = port
         .send(
@@ -683,11 +583,7 @@ async fn settings_changes_reach_the_headless_browser_before_its_next_call() {
 async fn an_incapable_desktop_has_its_agent_tabs_closed_when_the_policy_turns_restrictive() {
     let (relay, seq, frames) = policy_relay(false);
     let key = goat2_contracts::screen_relay::ScreenRelayThreadKey::new("env:t".to_owned()).unwrap();
-    let tab_ref = goat2_contracts::screen_relay::ScreenTabRef {
-        thread_id: goat2_contracts::ThreadId::new("env:t"),
-        tab_id: ScreenRelayTabId::new("tab-1").unwrap(),
-        generation: 1,
-    };
+    let tab_ref = tab_ref("env:t", "tab-1", 1);
     assert!(relay.event(
         seq,
         &key,
@@ -696,13 +592,7 @@ async fn an_incapable_desktop_has_its_agent_tabs_closed_when_the_policy_turns_re
         None
     ));
     let port = Arc::new(FallbackTabPort::new(relay, None));
-    let (tx, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings::default());
-    port.set_browser_policy(
-        Arc::new(crate::screen::browser_policy::SettingsBrowserPolicy::new(
-            rx.clone(),
-        )),
-        rx,
-    );
+    let tx = watch_settings(&port, Default::default());
     settle_policy().await;
     assert!(
         frames.lock().unwrap().is_empty(),
@@ -727,11 +617,7 @@ async fn an_incapable_desktop_has_its_agent_tabs_closed_when_the_policy_turns_re
 async fn an_incapable_desktop_attaching_under_a_restrictive_policy_has_its_agent_tabs_closed() {
     let (relay, seq, _frames) = policy_relay(false);
     let key = goat2_contracts::screen_relay::ScreenRelayThreadKey::new("env:t".to_owned()).unwrap();
-    let tab_ref = goat2_contracts::screen_relay::ScreenTabRef {
-        thread_id: goat2_contracts::ThreadId::new("env:t"),
-        tab_id: ScreenRelayTabId::new("tab-2").unwrap(),
-        generation: 1,
-    };
+    let tab_ref = tab_ref("env:t", "tab-2", 1);
     assert!(relay.event(
         seq,
         &key,
@@ -741,15 +627,12 @@ async fn an_incapable_desktop_attaching_under_a_restrictive_policy_has_its_agent
     ));
     relay.detach(seq);
     let port = Arc::new(FallbackTabPort::new(relay.clone(), None));
-    let (_tx, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings {
-        blocked_browser_hosts: vec!["example.com".to_owned()],
-        ..Default::default()
-    });
-    port.set_browser_policy(
-        Arc::new(crate::screen::browser_policy::SettingsBrowserPolicy::new(
-            rx.clone(),
-        )),
-        rx,
+    let _tx = watch_settings(
+        &port,
+        goat2_contracts::HostSettings {
+            blocked_browser_hosts: vec!["example.com".to_owned()],
+            ..Default::default()
+        },
     );
     settle_policy().await;
     let again: HeldFrames = Arc::default();

@@ -24,6 +24,7 @@ const STUDIO: MachineRef = { nodeId: "studio-node", name: "Mac Studio" };
 const entries = demoProviderEntries("2026-12-22T00:00:00.000Z").filter((e) => e.enabled);
 const withClaude = (patch: (e: ServerProviderEntry) => ServerProviderEntry) => entries.map((e) => (e.instanceId === "claudeAgent" ? patch(e) : e));
 const notInstalled = withClaude((e) => ({ ...e, probe: { ...e.probe, installed: false, cli: "missing" } }));
+const noSetup = () => withClaude((e) => ({ ...e, setup: { canAuthenticate: false, canInstall: false } }));
 const broken = (message?: string) => withClaude((e) => {
   const { message: _message, ...probe } = e.probe;
   return { ...e, probe: { ...probe, status: "error", auth: { status: "authenticated" }, ...(message ? { message } : {}) } };
@@ -61,7 +62,7 @@ interface Options {
 
 function mount(node: ReactNode, options: Options = {}) {
   const list = options.list ?? entries;
-  const call = options.call ?? (vi.fn(async () => ({})) as unknown as HostProviderPort["call"]);
+  const call: HostProviderPort["call"] = options.call ?? vi.fn(async () => ({}));
   const port = {
     subscribe: (cb: (l: ReadonlyArray<ServerProviderEntry>) => void) => { cb(list); return () => {}; },
     onRefused: () => () => {}, watchState: () => () => {}, call,
@@ -82,7 +83,7 @@ function mount(node: ReactNode, options: Options = {}) {
     </HostProvider>,
   ));
   cleanup = () => { act(() => root.unmount()); host.remove(); };
-  return { call: call as unknown as ReturnType<typeof vi.fn> };
+  return { call };
 }
 
 function picker(options: Options = {}) {
@@ -96,16 +97,22 @@ function picker(options: Options = {}) {
   return { call, onClose };
 }
 
+function reopenPicker(options: Options) {
+  cleanup?.();
+  return picker(options);
+}
+
 const strip = () => document.querySelector<HTMLElement>('[data-needs-you="claudeAgent"]')!;
 const copy = () => strip().querySelector("[data-needs-you-copy]")?.textContent;
 const buttons = () => [...strip().querySelectorAll("button")];
+const buttonLabels = () => buttons().map((b) => b.textContent);
 const press = async () => { await act(async () => { buttons()[0]!.click(); await Promise.resolve(); }); };
 
 describe("this machine", () => {
   it("shows one sentence and one button, with no second Sign in label in the header", () => {
     picker();
     expect(copy()).toBe("Sign in to Claude to use these models.");
-    expect(buttons().map((b) => b.textContent)).toEqual(["Sign in"]);
+    expect(buttonLabels()).toEqual(["Sign in"]);
     expect(document.querySelector('[data-model-section="claudeAgent"] [data-provider-login-badge]')).toBeNull();
   });
 
@@ -125,7 +132,7 @@ describe("this machine", () => {
   });
 
   it("shows why the sign-in did not start and stays open", async () => {
-    const { onClose } = picker({ call: vi.fn(async () => { throw new Error("Auth start failed"); }) as unknown as HostProviderPort["call"] });
+    const { onClose } = picker({ call: vi.fn(async () => { throw new Error("Auth start failed"); }) });
     await press();
     expect(strip().querySelector('[role="alert"]')?.textContent).toBe("Auth start failed");
     expect(onClose).not.toHaveBeenCalled();
@@ -135,17 +142,15 @@ describe("this machine", () => {
   it("installs, reinstalls, or opens Providers when the step can't start here", async () => {
     picker({ list: notInstalled });
     expect(copy()).toBe("Install Claude to use these models.");
-    expect(buttons().map((b) => b.textContent)).toEqual(["Install"]);
-    cleanup?.();
-    picker({ list: broken("Runtime target missing.") });
+    expect(buttonLabels()).toEqual(["Install"]);
+    reopenPicker({ list: broken("Runtime target missing.") });
     expect(copy()).toBe("Claude needs repair: Runtime target missing.");
-    expect(buttons().map((b) => b.textContent)).toEqual(["Reinstall"]);
-    cleanup?.();
-    picker({ list: broken() });
+    expect(buttonLabels()).toEqual(["Reinstall"]);
+    reopenPicker({ list: broken() });
     expect(copy()).toBe("Repair Claude to use these models.");
     cleanup?.();
-    const { call } = picker({ list: withClaude((e) => ({ ...e, setup: { canAuthenticate: false, canInstall: false } as NonNullable<ServerProviderEntry["setup"]> })) });
-    expect(buttons().map((b) => b.textContent)).toEqual(["Open Providers"]);
+    const { call } = picker({ list: noSetup() });
+    expect(buttonLabels()).toEqual(["Open Providers"]);
     await press();
     expect(call).not.toHaveBeenCalled();
     expect(opened).toEqual([{ instanceId: "claudeAgent", scopeMachine: null }]);
@@ -158,7 +163,7 @@ describe("another machine", () => {
   it("names the machine and opens Settings there without starting a sign-in", async () => {
     const { call, onClose } = picker(remote);
     expect(copy()).toBe("Sign in to Claude on Mac Studio to use these models.");
-    expect(buttons().map((b) => b.textContent)).toEqual(["Sign in on Mac Studio"]);
+    expect(buttonLabels()).toEqual(["Sign in on Mac Studio"]);
     expect(document.querySelector('[data-model-section="claudeAgent"] [data-provider-login-badge]')).toBeNull();
     await press();
     expect(call).not.toHaveBeenCalled();
@@ -169,13 +174,11 @@ describe("another machine", () => {
   it("names the machine for install and repair", () => {
     picker({ ...remote, list: notInstalled });
     expect(copy()).toBe("Install Claude on Mac Studio to use these models.");
-    expect(buttons().map((b) => b.textContent)).toEqual(["Set up on Mac Studio"]);
-    cleanup?.();
-    picker({ ...remote, list: broken("Runtime target missing.") });
+    expect(buttonLabels()).toEqual(["Set up on Mac Studio"]);
+    reopenPicker({ ...remote, list: broken("Runtime target missing.") });
     expect(copy()).toBe("Claude needs repair on Mac Studio: Runtime target missing.");
-    cleanup?.();
-    picker({ ...remote, list: withClaude((e) => ({ ...e, setup: { canAuthenticate: false, canInstall: false } as NonNullable<ServerProviderEntry["setup"]> })) });
-    expect(buttons().map((b) => b.textContent)).toEqual(["Open on Mac Studio"]);
+    reopenPicker({ ...remote, list: noSetup() });
+    expect(buttonLabels()).toEqual(["Open on Mac Studio"]);
   });
 
   it.each([
@@ -194,15 +197,14 @@ describe("another machine", () => {
 
   it("asks the host only for the step it needs", () => {
     picker({ ...remote, list: notInstalled, flags: { remoteProviderSetup: true } });
-    expect(buttons().map((b) => b.textContent)).toEqual(["Set up on Mac Studio"]);
-    cleanup?.();
-    picker({ ...remote, list: notInstalled, flags: { remoteProviderFlows: true } });
+    expect(buttonLabels()).toEqual(["Set up on Mac Studio"]);
+    reopenPicker({ ...remote, list: notInstalled, flags: { remoteProviderFlows: true } });
     expect(buttons()).toEqual([]);
   });
 
   it("offers the button while the machine's state is not known yet", () => {
     picker({ ...remote, fleet: null, remoteSettings: null });
-    expect(buttons().map((b) => b.textContent)).toEqual(["Sign in on Mac Studio"]);
+    expect(buttonLabels()).toEqual(["Sign in on Mac Studio"]);
   });
 
   it("uses the generic sentence only when no machine is known", () => {
@@ -353,20 +355,23 @@ describe("Favorites of a provider that needs a step", () => {
     expect(buttons()).toEqual([]);
   });
 
+  const starBothAccounts = () => star(["claudeAgent", "claude-opus-5-5"], ["claude_work", "claude-opus-5-5"]);
+
   it("says which account a strip is about when the provider has several", () => {
-    star(["claudeAgent", "claude-opus-5-5"], ["claude_work", "claude-opus-5-5"]);
+    starBothAccounts();
     favorites({ list: withSecondClaude(entries) });
     expect(strips()).toEqual(["claudeAgent", "claude_work"]);
     expect(accountTitles()).toEqual(["Claude", "Claude · Work"]);
     cleanup?.();
     // Only one of the two needs it: the other one's rows stay usable, so the name matters just as much.
-    favorites({ list: withSecondClaude(entries.map((e) => (e.instanceId === "claudeAgent" ? signedIn(e) : e)), { probe: entries.find((e) => e.instanceId === "claudeAgent")!.probe }) });
+    const probe = entries.find((e) => e.instanceId === "claudeAgent")!.probe;
+    favorites({ list: withSecondClaude(withClaude(signedIn), { probe }) });
     expect(strips()).toEqual(["claude_work"]);
     expect(accountTitles()).toEqual(["Claude · Work"]);
   });
 
   it("asks once for a program two accounts share, and separately for an account with its own program path", () => {
-    star(["claudeAgent", "claude-opus-5-5"], ["claude_work", "claude-opus-5-5"]);
+    starBothAccounts();
     favorites({ list: withSecondClaude(notInstalled) });
     expect(strips()).toEqual(["claudeAgent"]);
     expect(rows()).toEqual([["Claude Opus 5.5 · Claude", true], ["Claude Opus 5.5 · Claude · Work", true]]);
@@ -394,24 +399,28 @@ describe("two accounts that wait for the same program", () => {
 });
 
 describe("a ready provider that lists no models", () => {
-  const empty = (e: ServerProviderEntry): ServerProviderEntry => ({ ...signedIn(e), probe: { ...signedIn(e).probe, models: [] } });
+  const empty = (e: ServerProviderEntry): ServerProviderEntry => {
+    const ready = signedIn(e);
+    return { ...ready, probe: { ...ready.probe, models: [] } };
+  };
   const noModels = () => document.querySelector<HTMLElement>("[data-no-models]")!;
+  const refresh = () => act(async () => noModels().querySelector("button")!.click());
   const actions = () => [...noModels().querySelectorAll("button")].map((b) => b.textContent);
 
   it("checks it again, shows that it is checking, and says why a check failed", async () => {
     let settle: (error?: Error) => void = () => {};
     const call = vi.fn(() => new Promise((resolve, reject) => { settle = (error) => (error ? reject(error) : resolve({})); }));
-    picker({ list: withClaude(empty), call: call as unknown as HostProviderPort["call"] });
+    picker({ list: withClaude(empty), call });
     expect(noModels().textContent).toContain("This provider has not reported its models yet.");
     expect(actions()).toEqual(["Refresh models", "Open Providers"]);
-    await act(async () => noModels().querySelector("button")!.click());
+    await refresh();
     expect(call).toHaveBeenCalledWith("server.refreshProviders", { instanceId: "claudeAgent" });
     expect(actions()[0]).toBe("Refreshing…");
     expect(noModels().querySelector("button")!.disabled).toBe(true);
     await act(async () => settle(new Error("The check timed out")));
     expect(noModels().querySelector('[role="alert"]')?.textContent).toBe("The check timed out");
     expect(actions()[0]).toBe("Refresh models");
-    await act(async () => noModels().querySelector("button")!.click());
+    await refresh();
     await act(async () => settle());
     expect(noModels().querySelector('[role="alert"]')).toBeNull();
   });
@@ -424,9 +433,9 @@ describe("a ready provider that lists no models", () => {
   });
 
   it("keeps one account's failed check off the other account", async () => {
-    const call = vi.fn(async () => { throw new Error("The check timed out"); }) as unknown as HostProviderPort["call"];
+    const call = vi.fn(async () => { throw new Error("The check timed out"); });
     picker({ list: withSecondClaude(withClaude(empty)), call });
-    await act(async () => noModels().querySelector("button")!.click());
+    await refresh();
     expect(noModels().querySelector('[role="alert"]')).not.toBeNull();
     click("[data-account-pill]");
     act(() => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((b) => b.textContent?.includes("Work"))!.click());
@@ -440,8 +449,7 @@ describe("a ready provider that lists no models", () => {
     act(() => noModels().querySelector("button")!.click());
     expect(opened).toEqual([{ instanceId: "claudeAgent", scopeMachine: "studio-node" }]);
     expect(call).not.toHaveBeenCalled();
-    cleanup?.();
-    picker({ list: withClaude(empty), machine: STUDIO, remote: true });
+    reopenPicker({ list: withClaude(empty), machine: STUDIO, remote: true });
     expect(actions()).toEqual([]);
   });
 
@@ -449,8 +457,7 @@ describe("a ready provider that lists no models", () => {
     setProvidersOpener(null);
     picker({ list: withClaude(empty) });
     expect(actions()).toEqual(["Refresh models"]);
-    cleanup?.();
-    picker({ list: withClaude((e) => ({ ...empty(e), install: { driver: "claudeAgent", operationId: "op", phase: "downloading", downloadedBytes: 1, totalBytes: 2, version: "1", installedVersion: "1", canRemove: false, message: null } })) });
+    reopenPicker({ list: withClaude((e) => ({ ...empty(e), install: { driver: "claudeAgent", operationId: "op", phase: "downloading", downloadedBytes: 1, totalBytes: 2, version: "1", installedVersion: "1", canRemove: false, message: null } })) });
     expect(actions()).toEqual([]);
   });
 });

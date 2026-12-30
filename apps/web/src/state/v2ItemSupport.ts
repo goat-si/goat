@@ -144,10 +144,7 @@ const NON_FORKABLE_CAPABILITIES = Object.freeze(makeCapabilities(false, false));
 
 const VALID_DRIVER_SLUG_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 
-/**
- * Resolves the canonical `ProviderDriverKind` for a thread card from `engineRef.driver` (when present)
- * or its `providerInstanceId`, avoiding misclassifying non-Codex providers as `"codex"`.
- */
+/** Prefer the explicit driver, then infer it from the instance ID to avoid treating other providers as Codex. */
 export function resolveProviderDriver(card: ThreadCard | null): ProviderDriverKind {
   const refDriver = card?.engineRef?.driver;
   if (typeof refDriver === "string") {

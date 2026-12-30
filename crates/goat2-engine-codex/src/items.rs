@@ -4,6 +4,7 @@ use crate::contract::{
     NativeRefStrength, PlanId, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use crate::protocol::server::ThreadItem;
+pub use goat2_engine_api::tool_redaction::scrub_unified_patch_with;
 use serde_json::{Value, json};
 
 pub struct ItemContext<'a> {
@@ -21,80 +22,6 @@ pub struct ItemContext<'a> {
 /// Maximum UTF-8 byte length of a unified `patch` carried inline on a `FileChange` item
 /// (matches Claude mid-turn inline diff cap).
 pub const FILE_CHANGE_PATCH_MAX_BYTES: usize = 64 * 1024;
-
-/// Redacts a unified diff patch through `redact`, preserving diff prefixes while scrubbing both
-/// individual body lines and reconstructed old/new hunk sides so multi-line secrets and column-0
-/// deleted secrets never leak.
-pub fn scrub_unified_patch_with(patch: &str, mut redact: impl FnMut(&str) -> String) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    let mut hunk_body_indices: Vec<usize> = Vec::new();
-
-    let scrub_hunk_sides =
-        |lines: &mut [String], indices: &mut Vec<usize>, redact: &mut dyn FnMut(&str) -> String| {
-            if indices.is_empty() {
-                return;
-            }
-            for include_prefix in [b'-', b'+'] {
-                let side: Vec<(usize, u8)> = indices
-                    .iter()
-                    .copied()
-                    .filter_map(|idx| {
-                        let first = lines[idx].as_bytes().first().copied()?;
-                        (first == b' ' || first == include_prefix).then_some((idx, first))
-                    })
-                    .collect();
-                if side.len() < 2 {
-                    continue;
-                }
-                let view = side
-                    .iter()
-                    .map(|&(idx, _)| &lines[idx][1..])
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let scrubbed = redact(&view);
-                if scrubbed == view {
-                    continue;
-                }
-                let scrubbed_lines: Vec<&str> = scrubbed.split('\n').collect();
-                if scrubbed_lines.len() == side.len() {
-                    for (&(idx, prefix), new_body) in side.iter().zip(scrubbed_lines) {
-                        if &lines[idx][1..] != new_body {
-                            let mut rebuilt = String::with_capacity(1 + new_body.len());
-                            rebuilt.push(prefix as char);
-                            rebuilt.push_str(new_body);
-                            lines[idx] = rebuilt;
-                        }
-                    }
-                }
-            }
-            indices.clear();
-        };
-
-    for line in patch.split('\n') {
-        let is_header = line.starts_with("--- ")
-            || line.starts_with("+++ ")
-            || line.starts_with("diff --git ")
-            || line.starts_with("@@ ");
-        if !is_header
-            && let Some(first) = line.as_bytes().first().copied()
-            && matches!(first, b'+' | b'-' | b' ')
-        {
-            let scrubbed = redact(&line[1..]);
-            let mut rebuilt = String::with_capacity(1 + scrubbed.len());
-            rebuilt.push(first as char);
-            rebuilt.push_str(&scrubbed);
-            hunk_body_indices.push(lines.len());
-            lines.push(rebuilt);
-        } else {
-            if is_header {
-                scrub_hunk_sides(&mut lines, &mut hunk_body_indices, &mut redact);
-            }
-            lines.push(redact(line));
-        }
-    }
-    scrub_hunk_sides(&mut lines, &mut hunk_body_indices, &mut redact);
-    redact(&lines.join("\n"))
-}
 
 fn bounded_inline_patch(raw: Option<String>) -> (Option<String>, Option<bool>) {
     let Some(raw) = raw else {
@@ -159,11 +86,8 @@ pub const SUMMARY_MAX_CHARS: usize = 200;
 /// Most entries a stored tool item keeps in a list (changed files, search patterns).
 pub const MAX_SUMMARY_ENTRIES: usize = 50;
 
-/// A tool call is stored as name, summary and engine locator only (docs/lanes/PART1.md fixed
-/// decisions; goat2-contracts ItemCompleted): every string that describes a call is cut to its
-/// first non-empty line and at most [SUMMARY_MAX_CHARS] characters, the last being "…" when
-/// anything was dropped. The full text stays in Codex's own record, reachable through the
-/// locator.
+/// Limit summaries to one nonempty line of [SUMMARY_MAX_CHARS] characters including the truncation
+/// ellipsis. The locator preserves access to full detail.
 pub fn summary_line(text: &str) -> String {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let Some(first) = lines.next() else {
@@ -218,13 +142,8 @@ fn command_actions(actions: &[Value]) -> Vec<CommandAction> {
     mapped
 }
 
-// v1: apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:318-348, except the input:
-// GOAT 2 keeps a tool call as name, summary and engine locator (docs/lanes/PART1.md fixed
-// decisions; goat2-contracts ItemCompleted). Arguments and prompts stay in Codex's own record,
-// reachable through the locator, and are never stored; the one exception is the target a
-// goat_call names ([goat_call_target]). The finished call carries its output ([kept_json]) and
-// its compact metadata (`output_meta`, v1 compactDynamicToolOutput): the host writes the output
-// to the thread's blobs and keeps the metadata in the log (owner data rule 2026-12-01).
+// Keep prompts and arguments in Codex, except the dispatch target ([goat_call_target]). The host
+// stores completed output ([kept_json]) in blobs and compact metadata in the log.
 fn dynamic(name: String, summary: Option<String>, completed: bool) -> TurnItemBody {
     tool_call(name, Value::Null, summary, None, None, completed)
 }
@@ -247,14 +166,10 @@ fn tool_call(
     }
 }
 
-/// Most output a finished tool item carries: [goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES]
-/// (64 MiB), the store's read bound, counted in UTF-8 bytes of a
-/// command's text, or of every string and key of a tool's JSON. Up to it the output goes to the
-/// store whole: the store reads all of it through the secret rules and then makes the one visible
-/// cut at 256 KiB (a command keeps its end, v1 CommandOutputHub.ts persistedCommandOutput :85-101;
-/// a tool its start, v1 WireProjection.ts truncateDetail :45). Over it the output is omitted, never
-/// cut: a cut piece could start inside a secret whose context the rules then cannot see (lane E,
-/// slice 1 round 2).
+/// Count UTF-8 bytes including JSON keys against
+/// [goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES]. Omit oversized output entirely.
+/// Pre-cutting could hide a secret's context from the store's redactor. Only after redaction does
+/// the store retain the command tail or tool prefix.
 pub const OUTPUT_KEEP_BYTES: usize = goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES;
 
 /// A command's output as the finished item carries it: whole up to [OUTPUT_KEEP_BYTES], else none.
@@ -279,17 +194,10 @@ fn json_text_bytes(value: &Value) -> usize {
     }
 }
 
-/// The GOAT tool a goat_call to GOAT's own server ran, as `path`: v1's fold of the call's
-/// spellings (packages/contracts/src/agentSurface/callArguments.ts:11-13,58-99: `path`, `name`,
-/// `tool`, or `resource` with `verb`). Every spelling present must name the same string target and
-/// the argument spellings (`args`, `arguments`, `input`) must agree, else the server refused the call
-/// and nothing is kept; v1 also counts two spellings that resolve to the same surface entry as
-/// agreeing, which needs the surface registry, so here they must be equal as written. Kept only as
-/// a one-line string of at most [SUMMARY_MAX_CHARS] characters; the client resolves it as v1's
-/// goatCallTarget does to label the row and find an html-render page. The call's args are never
-/// kept (the expanded view reads them back from Codex through read_item). Nested `surface.call`
-/// and `goat_call` dispatchers are folded at each level before their arguments are discarded;
-/// an unresolved dispatcher keeps no target, so screen classification remains fail-closed.
+/// Resolve nested dispatchers before discarding arguments. Target aliases must match literally and
+/// argument spellings must agree (callArguments.ts:11-13,58-99). Without the surface registry we
+/// cannot equate aliases. Keep only a one-line target within [SUMMARY_MAX_CHARS]. An unresolved
+/// dispatcher must not classify as a screen call.
 fn goat_call_target(server: &str, tool: &str, arguments: &Value) -> Value {
     let is_goat_server = matches!(
         server,
@@ -321,10 +229,8 @@ pub fn completed_item(item: &ThreadItem, ctx: &ItemContext<'_>) -> Option<TurnIt
     project(item, ctx, true)
 }
 
-/// Project the engine's full record for an explicit detail read: the whole command line, a
-/// tool's arguments, the change set as a patch and the output also past [OUTPUT_KEEP_BYTES]. The
-/// regular event projection carries the output only within that bound (the host keeps it in the
-/// thread's blobs); the rest never enters the thread log.
+/// Explicit detail reads include arguments, patches and output beyond [OUTPUT_KEEP_BYTES]. Keep
+/// these details out of the thread log.
 pub fn read_item(
     item: &ThreadItem,
     raw: &Value,
@@ -347,9 +253,8 @@ pub fn read_item(
                     *output = Some(text.clone());
                     *output_omitted = None;
                 }
-                // On detail re-read (`read_item`), only an explicit empty string confirms empty
-                // output; null/absent preserves `output_omitted` so a previously omitted or
-                // truncated command is never misreported as empty (#5532).
+                // On reread, only an explicit empty string confirms no output. Missing or null
+                // values preserve output_omitted.
                 _ => {
                     *output = None;
                     *output_omitted = Some(true);
@@ -495,10 +400,8 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
                 (None, None)
             } else {
                 match aggregated_output.as_deref() {
-                    // Codex sends null / omits aggregatedOutput (or sends "") when a command
-                    // produced no output; keep an explicit empty string so empty output renders as
-                    // "No output." rather than "output was not kept" (#5532). Only outputs over
-                    // OUTPUT_KEEP_BYTES are genuinely omitted.
+                    // At completion, normalize absent or null output to empty. Reserve omission for
+                    // oversized output.
                     None | Some("") => (Some(String::new()), None),
                     Some(text) => match kept_text(text) {
                         Some(kept) => (Some(kept), None),

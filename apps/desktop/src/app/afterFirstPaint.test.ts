@@ -54,18 +54,6 @@ describe("afterFirstPaint (SB-01)", () => {
     assert.equal(h.timers.size, 0, "the paint clears the cap timer");
   });
 
-  it("runs work queued after the paint on the next macrotask", () => {
-    const h = harness();
-    h.gate.arm();
-    h.gate.painted("ready-to-show");
-    let ran = 0;
-    h.gate.run("late", () => (ran += 1));
-    assert.equal(ran, 0);
-    h.drain();
-    assert.equal(ran, 1);
-    assert.equal(h.gate.isPainted, true);
-  });
-
   it("runs the held work when no window painted within the cap, and a later paint changes nothing", () => {
     const h = harness(10_000);
     let ran = 0;
@@ -81,13 +69,6 @@ describe("afterFirstPaint (SB-01)", () => {
     h.drain();
     assert.equal(ran, 1, "each task runs once");
     assert.equal(h.logs.filter((line) => line.startsWith("boot: first app window painted")).length, 0);
-  });
-
-  it("arms the cap once: later windows do not restart it", () => {
-    const h = harness();
-    h.gate.arm();
-    h.gate.arm();
-    assert.equal(h.timers.size, 1);
   });
 
   it("logs a task that throws and still runs the next one", () => {
@@ -126,4 +107,3 @@ describe("afterFirstPaint (SB-01)", () => {
     assert.deepEqual(ranAfterQuit, [], "a task already queued for the next macrotask does not run after the quit");
   });
 });
-

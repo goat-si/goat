@@ -1,8 +1,5 @@
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { HostErrorText } from "../../i18n/HostErrorText";
-// Remote-machine and "All environments" support for Settings > Memory (P1 machine-scoped settings).
-// Keeps MemorySettingsPage.tsx well under the 1000-line ratchet while letting people configure all six
-// HostSettings memory fields on a remote machine or across "All environments".
 import { useRef, useState } from "react";
 import type { MemoryDreamModelConfig, MemoryEpisodicRetention, ModelSelection } from "@goat2/contracts-rs";
 import { V1Boundary } from "../../surfaces.ts";
@@ -47,11 +44,8 @@ export function isRemoteOrUnavailableMemoryScope(
   return scopeCtx.scope.kind === "environment" && !scopeCtx.scope.isLocal;
 }
 
-/**
- * When Settings > Memory is in "All environments" mode with an online local machine, the local host
- * has already been updated via `updateMemorySettings`. Fan out the same HostSettings memory fields to
- * every online remote machine and show GOAT 1's partial-failure toast if any target refuses.
- */
+/** The caller already attempted the local save. Include that result when reporting
+ * partial failures across all online machines, but only write to remotes here. */
 export async function fanOutRemoteMemorySettings(
   client: Pick<HostClient, "command">,
   scopeCtx: SettingsMachineScopeContextValue | null,

@@ -9,8 +9,10 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(goat2_contract_schema)]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+#[cfg(goat2_contract_schema)]
 use ts_rs::TS;
 
 /// Current wire protocol version for declarative GenUI interactive cards.
@@ -33,14 +35,18 @@ pub const MAX_GENUI_STRING_CHARS: usize = 4_096;
 pub const MAX_GENUI_COLLECTION_ITEMS: usize = 100;
 
 /// Exact count of supported declarative GenUI node types.
+#[cfg(goat2_contract_schema)]
 pub const GENUI_NODE_TYPE_COUNT: usize = 22;
 /// Exact count of supported declarative GenUI state binding kinds.
+#[cfg(goat2_contract_schema)]
 pub const GENUI_STATE_BINDING_COUNT: usize = 5;
 /// Exact count of supported declarative GenUI typed intent kinds.
+#[cfg(goat2_contract_schema)]
 pub const GENUI_INTENT_KIND_COUNT: usize = 8;
 
 /// Scalar value stored in local GenUI card state.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(untagged)]
 pub enum GenUiStateValue {
     Null,
@@ -51,7 +57,8 @@ pub enum GenUiStateValue {
 }
 
 /// Top-level declarative GenUI Interactive Card document.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct GenUiCardSpec {
     pub version: u32,
@@ -72,7 +79,8 @@ pub struct GenUiCardSpec {
 }
 
 /// Closed layout spacing token (no raw pixel/CSS injection).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GenUiSpacing {
     Compact,
@@ -81,7 +89,8 @@ pub enum GenUiSpacing {
 }
 
 /// Closed flex direction token for `stack`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GenUiDirection {
     Vertical,
@@ -89,7 +98,8 @@ pub enum GenUiDirection {
 }
 
 /// Closed cross-axis alignment token.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GenUiAlign {
     Start,
@@ -99,7 +109,8 @@ pub enum GenUiAlign {
 }
 
 /// Closed main-axis justification token.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GenUiJustify {
     Start,
@@ -109,7 +120,8 @@ pub enum GenUiJustify {
 }
 
 /// Closed semantic tone token (`FE-COLOR-RESTRAINT-01`: neutral default, signal only when semantic).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GenUiTone {
     Neutral,
@@ -119,7 +131,8 @@ pub enum GenUiTone {
 }
 
 /// Closed button visual variant token (`primary` = monochrome ink keycap).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GenUiButtonVariant {
     Primary,
@@ -129,7 +142,8 @@ pub enum GenUiButtonVariant {
 }
 
 /// Closed text presentation style token.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GenUiTextStyle {
     Body,
@@ -139,7 +153,8 @@ pub enum GenUiTextStyle {
 }
 
 /// Closed list display style token.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GenUiListStyle {
     Unordered,
@@ -148,7 +163,8 @@ pub enum GenUiListStyle {
 }
 
 /// One tab pane inside a `tabs` node.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct GenUiTabItem {
     pub id: String,
@@ -157,7 +173,8 @@ pub struct GenUiTabItem {
 }
 
 /// One key/value entry inside a `key_value` node.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct GenUiKeyValueItem {
     pub key: String,
@@ -167,7 +184,8 @@ pub struct GenUiKeyValueItem {
 }
 
 /// One column header in a `table` node.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct GenUiTableColumn {
     pub key: String,
@@ -179,7 +197,8 @@ pub struct GenUiTableColumn {
 }
 
 /// One item in a `list` node.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct GenUiListItem {
     pub text: String,
@@ -188,7 +207,8 @@ pub struct GenUiListItem {
 }
 
 /// One choice option for `select` or `radio_group`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct GenUiSelectOption {
     pub value: String,
@@ -198,7 +218,8 @@ pub struct GenUiSelectOption {
 }
 
 /// All 22 declarative GenUI interactive card node types.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum GenUiNode {
     // --- Layout & Structure (6) ---
@@ -419,7 +440,8 @@ pub enum GenUiNode {
 }
 
 /// Closed predicate operators for conditional state bindings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GenUiConditionOp {
     Truthy,
@@ -429,7 +451,8 @@ pub enum GenUiConditionOp {
 }
 
 /// Closed deterministic pure operations for `computed` state bindings (zero eval).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GenUiComputedOp {
     Count,
@@ -442,7 +465,8 @@ pub enum GenUiComputedOp {
 }
 
 /// All 5 declarative GenUI state binding kinds.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GenUiStateBinding {
     /// 1. Two-way value binding between a node and a state key.
@@ -486,7 +510,8 @@ pub enum GenUiStateBinding {
 }
 
 /// All 8 declarative GenUI typed intents (user-gesture gated, zero auto-execution).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(goat2_contract_schema, derive(TS, JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GenUiIntent {
     /// 1. Sends a rendered plain-text follow-up prompt to the active thread.
@@ -533,5 +558,5 @@ pub enum GenUiIntent {
 mod validate;
 pub use validate::{GenUiValidationError, validate_genui_card, validate_genui_relative_path};
 
-#[cfg(test)]
+#[cfg(all(test, goat2_contract_schema))]
 mod tests;

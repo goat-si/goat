@@ -14,6 +14,7 @@ import { formatElapsedDurationLabel, formatRelativeTimeLabel } from "../timestam
 import { machineLoadPercent } from "./hostMetrics";
 import type { Goat2FleetView } from "./fleetAdapter";
 import { fleetMachineState } from "@goat2/client";
+import { resolveFallbackProviderDriver } from "@goat2/client/subagents";
 import { CARD_SURFACE } from "../cardSurface.ts";
 
 const FONT = 'var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif)';
@@ -129,18 +130,6 @@ export function selectMachineSessions(
   return items;
 }
 
-const KNOWN_DRIVER_PREFIXES: ReadonlyArray<readonly [string, string]> = [
-  ["codex", "codex"],
-  ["claudeagent", "claudeAgent"],
-  ["claude-agent", "claudeAgent"],
-  ["claude", "claudeAgent"],
-  ["antigravity", "antigravity"],
-  ["gemini", "gemini"],
-  ["opencode", "opencode"],
-  ["grok", "grok"],
-  ["pi", "pi"],
-];
-
 function resolveDriverKind(
   card: ThreadCard,
   providersById: ReadonlyMap<string, ProviderDriverKind>,
@@ -150,20 +139,14 @@ function resolveDriverKind(
     const known = providersById.get(instanceId);
     if (known) return known;
   }
-  const candidates = [
-    (card.engine?.modelSelection as { provider?: unknown } | undefined)?.provider,
-    instanceId,
-  ];
-  for (const raw of candidates) {
-    if (typeof raw !== "string" || raw.trim() === "") continue;
-    const lower = raw.trim().toLowerCase();
-    for (const [prefix, driver] of KNOWN_DRIVER_PREFIXES) {
-      if (lower === prefix || lower.startsWith(`${prefix}:`) || lower.startsWith(`${prefix}-`) || lower.startsWith(`${prefix}_`)) {
-        return ProviderDriverKind.make(driver);
-      }
-    }
-  }
-  return null;
+  const selectionProvider = (card.engine?.modelSelection as { provider?: unknown } | undefined)?.provider;
+  const fallback = resolveFallbackProviderDriver({
+    driver: card.engineRef?.driver,
+    providerInstanceId: instanceId,
+    providerName: typeof selectionProvider === "string" ? selectionProvider : null,
+    model: card.engine?.modelSelection?.model,
+  });
+  return fallback !== null ? ProviderDriverKind.make(fallback) : null;
 }
 
 function buildProviderDriverMap(

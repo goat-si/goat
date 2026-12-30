@@ -29,6 +29,11 @@ const card = (over: Partial<Goat2SidebarCard> = {}): Goat2SidebarCard => ({
   updatedAt: "2026-11-30T08:00:00Z",
   ...over,
 });
+const sleepingPin = () => ({
+  pinnedAt: "2026-11-30T07:00:00Z",
+  settledOverride: "settled",
+  snoozedUntil: "2026-11-30T10:00:00Z",
+});
 const flat = (items: ReadonlyArray<ContextMenuItem<string>>): ContextMenuItem<string>[] =>
   items.flatMap((item) => [item, ...flat(item.children ?? [])]);
 const byId = (items: ReadonlyArray<ContextMenuItem<string>>, id: string) => flat(items).find((item) => item.id === id);
@@ -38,6 +43,19 @@ const live = (items: ReadonlyArray<ContextMenuItem<string>>, id: string) => {
   expect(item, id).toBeDefined();
   expect(item?.disabled ?? false, id).toBe(false);
 };
+
+function recordActions() {
+  const calls: unknown[][] = [];
+  const rec = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
+  const actions: ThreadMenuActions = {
+    pin: rec("pin"), unpin: rec("unpin"), settle: rec("settle"), unsettle: rec("unsettle"),
+    snooze: rec("snooze"), customSnooze: rec("customSnooze"), unsnooze: rec("unsnooze"),
+    setAutoSettle: rec("setAutoSettle"), rename: rec("rename"), regenerateTitle: rec("regenerateTitle"),
+    markUnread: rec("markUnread"), archive: rec("archive"), delete: rec("delete"), copy: rec("copy"),
+    openProjectSettings: rec("openProjectSettings"),
+  };
+  return { calls, actions };
+}
 
 describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)", () => {
   afterEach(() => {
@@ -54,11 +72,11 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
   });
 
   it("reads snooze with the notifications' rule: a newer question woke the thread, so it offers Snooze, not Wake", () => {
-    const asleep = card({ snoozedUntil: "2026-11-30T12:00:00Z", snoozedAt: "2026-11-30T08:30:00Z" });
+    const snooze = { snoozedUntil: "2026-11-30T12:00:00Z", snoozedAt: "2026-11-30T08:30:00Z" };
+    const asleep = card(snooze);
     expect(byId(threadMenuItems(asleep, NOW).items, "unsnooze")).toBeDefined();
     const woken = card({
-      snoozedUntil: "2026-11-30T12:00:00Z",
-      snoozedAt: "2026-11-30T08:30:00Z",
+      ...snooze,
       needsYou: { kind: "question", summary: "Which branch?" },
       needsYouAt: "2026-11-30T08:50:00Z",
       openAsks: 1,
@@ -203,7 +221,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     live(threadMenuItems(remote, NOW, { ...options, remoteThreadCommands: true }).items, "clear-session");
     // Archive and delete run on the thread's machine (host_status.remoteDeleteArchive; HostClient refuses an older host).
     for (const id of ["find", "mark-unread", "filter-by-project", "copy", "copy-path", "copy-branch", "copy-thread", "copy-thread-id", "archive", "delete"]) live(items, id);
-    const alternate = threadMenuItems(card({ ...remote, pinnedAt: "2026-11-30T07:00:00Z", settledOverride: "settled", snoozedUntil: "2026-11-30T10:00:00Z" }), NOW).items;
+    const alternate = threadMenuItems(card({ ...remote, ...sleepingPin() }), NOW).items;
     for (const id of ["unpin", "unsettle", "unsnooze"]) expect(byId(alternate, id)?.disabled).toBe(true);
     const invoked: string[] = [];
     const actions = new Proxy({}, { get: (_target, name) => () => invoked.push(String(name)) }) as ThreadMenuActions;
@@ -266,16 +284,11 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
   });
 
   it("follows the card: pinned, settled, snoozed, auto-settle off, running", () => {
-    const { items } = threadMenuItems(
-      card({
-        pinnedAt: "2026-11-30T07:00:00Z",
-        settledOverride: "settled",
-        snoozedUntil: "2026-11-30T10:00:00Z",
-        autoSettleDisabledAt: "2026-11-30T06:00:00Z",
-        status: "running",
-      }),
-      NOW,
-    );
+    const { items } = threadMenuItems(card({
+      ...sleepingPin(),
+      autoSettleDisabledAt: "2026-11-30T06:00:00Z",
+      status: "running",
+    }), NOW);
     expect(byId(items, "unpin")?.label).toBe("Unpin thread");
     expect(byId(items, "unsettle")?.label).toBe("Reopen");
     expect(byId(items, "unsnooze")?.label).toBe("Wake thread");
@@ -291,13 +304,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
   });
 
   it("runs each pick as its host command with the card's values", () => {
-    const calls: unknown[][] = [];
-    const rec = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
-    const actions: ThreadMenuActions = {
-      pin: rec("pin"), unpin: rec("unpin"), settle: rec("settle"), unsettle: rec("unsettle"), snooze: rec("snooze"), customSnooze: rec("customSnooze"),
-      unsnooze: rec("unsnooze"), setAutoSettle: rec("setAutoSettle"), rename: rec("rename"), regenerateTitle: rec("regenerateTitle"), markUnread: rec("markUnread"),
-      archive: rec("archive"), delete: rec("delete"), copy: rec("copy"), openProjectSettings: rec("openProjectSettings"),
-    };
+    const { calls, actions } = recordActions();
     const presets = resolveSnoozePresets(NOW);
     for (const id of ["pin", "unpin", "settle", "unsettle", "unsnooze", "auto-settle:enabled", "auto-settle:disabled", "rename", "regenerate-title", "archive", "copy-path", "copy-thread", "copy-thread-id", "project-settings", "delete", "mark-unread"]) {
       runThreadMenuPick(id, card(), presets, NOW, actions);
@@ -339,13 +346,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     ]);
     for (const child of children) live(items, child.id);
 
-    const calls: unknown[][] = [];
-    const rec = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
-    const actions: ThreadMenuActions = {
-      pin: rec("pin"), unpin: rec("unpin"), settle: rec("settle"), unsettle: rec("unsettle"), snooze: rec("snooze"), customSnooze: rec("customSnooze"),
-      unsnooze: rec("unsnooze"), setAutoSettle: rec("setAutoSettle"), rename: rec("rename"), regenerateTitle: rec("regenerateTitle"), markUnread: rec("markUnread"),
-      archive: rec("archive"), delete: rec("delete"), copy: rec("copy"), openProjectSettings: rec("openProjectSettings"),
-    };
+    const { calls, actions } = recordActions();
 
     // Clicking a custom duration preset 2 minutes after menu open re-resolves from click time (pickNow + 25m).
     const pickNow = new Date(NOW.getTime() + 2 * 60_000);
@@ -497,45 +498,31 @@ describe("pinned reorder across machines (S4 review P2, v1 checkThreadOperations
 });
 
 describe("active-thread context menu shortcut hints", () => {
-  const findItem = (
-    items: ReturnType<typeof threadMenuItems>["items"],
-    id: string,
-  ): (typeof items)[number] | undefined => {
-    for (const item of items) {
-      if (item.id === id) return item;
-      if (item.children) {
-        const nested = findItem(item.children, id);
-        if (nested) return nested;
-      }
-    }
-    return undefined;
-  };
-
   it("attaches resolved shortcut labels only for the active thread and omits them for inactive rows", () => {
     const active = threadMenuItems(card(), NOW, { isActiveThread: true }).items;
-    expect(findItem(active, "find")?.detail).toBeTruthy();
-    expect(findItem(active, "pin")?.detail).toBeTruthy();
-    expect(findItem(active, "rename")?.detail).toBeTruthy();
+    expect(byId(active, "find")?.detail).toBeTruthy();
+    expect(byId(active, "pin")?.detail).toBeTruthy();
+    expect(byId(active, "rename")?.detail).toBeTruthy();
     expect(active.find((item) => item.id === "copy-thread")?.detail).toBeTruthy();
 
     const inactive = threadMenuItems(card(), NOW, { isActiveThread: false }).items;
-    expect(findItem(inactive, "find")?.detail).toBeUndefined();
-    expect(findItem(inactive, "pin")?.detail).toBeUndefined();
-    expect(findItem(inactive, "rename")?.detail).toBeUndefined();
+    expect(byId(inactive, "find")?.detail).toBeUndefined();
+    expect(byId(inactive, "pin")?.detail).toBeUndefined();
+    expect(byId(inactive, "rename")?.detail).toBeUndefined();
     expect(inactive.find((item) => item.id === "copy-thread")?.detail).toBeUndefined();
   });
 
   it("never places shortcut hints on disabled rename (fromSearch) or remote-disabled items", () => {
     const fromSearch = threadMenuItems(card(), NOW, { isActiveThread: true, fromSearch: true }).items;
-    expect(findItem(fromSearch, "rename")?.disabled).toBe(true);
-    expect(findItem(fromSearch, "rename")?.detail).toBeUndefined();
+    expect(byId(fromSearch, "rename")?.disabled).toBe(true);
+    expect(byId(fromSearch, "rename")?.detail).toBeUndefined();
 
     const remoteDisabled = threadMenuItems(
       card({ machine: { nodeId: "studio-node", name: "mac-studio" } }),
       NOW,
       { isActiveThread: true, remoteThreadCommands: false },
     ).items;
-    const remotePin = findItem(remoteDisabled, "pin");
+    const remotePin = byId(remoteDisabled, "pin");
     expect(remotePin?.disabled).toBe(true);
     expect(remotePin?.detail).toContain("mac-studio");
   });

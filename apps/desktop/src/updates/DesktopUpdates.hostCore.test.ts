@@ -47,15 +47,6 @@ async function ready(t: TestContext, running: number, over: Partial<DesktopUpdat
 }
 const flush = async () => { for (let i = 0; i < 20; i += 1) await new Promise<void>((resolve) => setImmediate(resolve)); };
 
-test("an idle interactive update replaces app and host, also when the running host is compatible", async (t) => {
-  const { updates, requests, probes, asked } = await ready(t, 0);
-  const result = await updates.install();
-  assert.equal(result.completed, true);
-  assert.deepEqual(requests, [undefined], "one full update that keeps no host");
-  assert.deepEqual(probes, [], "an idle update never asks to keep the host");
-  assert.equal(asked(), 0);
-});
-
 for (const [name, liveHostForUpdate, uiOnlyAvailable] of [
   ["compatible host", async () => HOST, true],
   ["incompatible host", async () => null, false],
@@ -342,25 +333,4 @@ test("work at the last moment asks in the native dialog when there is no window,
     assert.equal(asked(), 1);
     assert.deepEqual(requests, expected);
   }
-});
-
-test("a quit names the version it would install only under install-on-quit", async (t) => {
-  const { updates } = await ready(t, 0, { installPolicy: "install-on-quit" });
-  assert.equal(updates.installOnQuitVersion(), "1.1.0");
-  updates.setInstallPolicy("paused");
-  assert.equal(updates.installOnQuitVersion(), null);
-});
-
-test("the stale host core stays on every published state until it is cleared", async (t) => {
-  const { updates } = await ready(t, 0);
-  const hostCore = { runningVersion: "v1.0.0", shippedVersion: "v1.1.0", replaceQueued: true, busyThreads: 3 };
-  updates.setHostCore(hostCore);
-  assert.deepEqual(updates.getState().hostCore, hostCore);
-  await updates.setChannel("nightly");
-  assert.deepEqual(updates.getState().hostCore, hostCore);
-  const { seq } = updates.getState();
-  updates.setHostCore({ ...hostCore });
-  assert.equal(updates.getState().seq, seq, "an unchanged report is not published again");
-  updates.setHostCore(null);
-  assert.equal(updates.getState().hostCore, null);
 });

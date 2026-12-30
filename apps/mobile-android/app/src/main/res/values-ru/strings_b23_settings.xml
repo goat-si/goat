@@ -1173,6 +1173,6 @@
     <string name="b23_state_open">Ожидает ответа</string>
     <string name="b23_prov_aside_uses_cli_or_token">Использует вход через Aside CLI (aside login) или API-токен Remote Control в настройках на компьютере.</string>
     <string name="b23_prov_aside_share_thread">Делиться активным тредом GOAT</string>
-    <string name="b23_prov_aside_share_thread_hint">Пока выполняется ход Aside, его MCP-сервер goat2 действует от имени этого треда GOAT. Это может и всё остальное, что использует тот же браузер или токен GOAT с полным доступом.</string>
+    <string name="b23_prov_aside_share_thread_hint">Пока выполняется ход Aside, его MCP-сервер goat2 действует от имени этого треда GOAT. У каждого хода свой ID, поэтому другие беседы и программы не могут действовать от имени этого треда.</string>
     <string name="b23_prov_aside_desktop_managed">Измените это в настройках GOAT на компьютере.</string>
 </resources>

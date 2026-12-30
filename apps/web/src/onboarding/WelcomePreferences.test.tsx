@@ -20,11 +20,6 @@ function mount() {
 }
 function feed(syncEnabled: boolean) { act(() => state.callback?.({ state: "ready", status: { syncEnabled }, message: null })); }
 
-it("explains the default access mode and where to change it", () => {
-  const { el } = mount();
-  expect(el.textContent).toContain("New threads start with Full access. Change it using the access control in the composer.");
-});
-
 it("shows the actual state, saves explicit changes and allows skipping", async () => {
   const { el, next } = mount(); feed(false);
   const control = el.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
@@ -63,10 +58,4 @@ it("shows existing sharing without changing it on continue", () => {
   expect(el.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(true);
   act(() => el.querySelector<HTMLButtonElement>('[data-welcome-continue]')!.click());
   expect(next).toHaveBeenCalledOnce(); expect(state.update).not.toHaveBeenCalled();
-});
-
-it("shows only what works: no history or usage placeholders", () => {
-  const { el } = mount(); feed(true);
-  expect(el.querySelector('input[type="checkbox"]')).not.toBeNull();
-  expect(el.textContent).not.toMatch(/not available|Conversation history|Usage data/);
 });

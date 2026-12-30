@@ -38,9 +38,8 @@ impl ControlNode {
         self.auto_change(None, false).await
     }
 
-    /// [`Self::auto_resume_voters`] for a caller that asks every few seconds: with nothing pending
-    /// in this node's own applied view there is nothing to resume, and the leadership check (a
-    /// heartbeat to every member) is skipped. When that view cannot tell, it is not.
+    /// Skip the leadership heartbeat only when local applied state proves no transition
+    /// is pending. Otherwise run [`Self::auto_resume_voters`].
     pub async fn auto_resume_pending_voters(
         &self,
     ) -> Result<Option<BTreeMap<String, String>>, ProposeError> {
@@ -332,9 +331,7 @@ impl ControlNode {
             openraft::metrics::WaitError::Timeout(..) => "learner replication timed out",
             openraft::metrics::WaitError::ShuttingDown => "control node shutting down",
         };
-        // Only undo the admission this attempt appended. An existing learner
-        // that is behind (for example after an election) is left to the
-        // coordinator's sustained-evidence reconciliation.
+        // Undo only this admission. The coordinator handles lagging learners that predate it.
         if !appended {
             return Err(refused(format!("existing learner not caught up: {cause}")));
         }

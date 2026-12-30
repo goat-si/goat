@@ -551,12 +551,6 @@ impl WorkLedger {
 
     /// Write the ledger whole (a unique temp file, then rename).
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension(format!("{}.tmp", crate::util::new_id("w")));
-        std::fs::write(&tmp, bytes)
-            .and_then(|()| std::fs::rename(&tmp, path))
-            .inspect_err(|_| {
-                let _ = std::fs::remove_file(&tmp);
-            })
+        goat2_host_kit::durable_fs::write_json_atomic(path, self, true)
     }
 }

@@ -86,7 +86,7 @@ impl HostBreaker {
     }
 }
 
-pub(super) fn github_item(
+fn github_item(
     cause_key: String,
     urgency: ProactiveUrgencyTier,
     repo: &str,

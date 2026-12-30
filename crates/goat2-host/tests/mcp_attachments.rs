@@ -398,6 +398,19 @@ impl T {
         self.send_many(caller, target, &[id], key).await
     }
 
+    async fn expect_not_uploaded(
+        &self,
+        caller: &Caller,
+        target: Option<&ThreadId>,
+        id: &str,
+        key: &str,
+    ) {
+        assert_eq!(
+            reason(self.send(caller, target, id, key).await),
+            "attachment_not_uploaded"
+        );
+    }
+
     async fn send_many(
         &self,
         caller: &Caller,
@@ -417,15 +430,17 @@ impl T {
         self.host.mcp().thread_send_attachments(caller, args).await
     }
 
-    async fn put(&self, url: &str, body: &[u8]) -> u16 {
+    async fn put_response(&self, url: &str, body: &[u8]) -> reqwest::Response {
         reqwest::Client::new()
             .put(format!("{}{url}", self.base))
             .body(body.to_vec())
             .send()
             .await
             .unwrap()
-            .status()
-            .as_u16()
+    }
+
+    async fn put(&self, url: &str, body: &[u8]) -> u16 {
+        self.put_response(url, body).await.status().as_u16()
     }
 
     fn inputs(&self, thread: &ThreadId) -> Vec<goat2_contracts::InputAccepted> {
@@ -441,13 +456,15 @@ impl T {
             .collect()
     }
 
+    async fn put_png(&self, prepared: &Value) {
+        let url = prepared["relativeUrl"].as_str().unwrap();
+        assert_eq!(self.put(url, PNG).await, 200);
+    }
+
     /// An uploaded upload of the caller's own thread: its attachmentId.
     async fn uploaded(&self, caller: &Caller, key: &str) -> String {
         let up = ok(self.prepare(caller, key, PNG.len()).await);
-        assert_eq!(
-            self.put(up["relativeUrl"].as_str().unwrap(), PNG).await,
-            200
-        );
+        self.put_png(&up).await;
         up["attachmentId"].as_str().unwrap().to_string()
     }
 
@@ -554,14 +571,9 @@ async fn an_upload_prepared_over_mcp_reaches_the_engine() {
     // and the upload stays the owner's, unsent.
     let (owner_inputs, stranger_inputs) =
         (t.inputs(&thread).len(), t.inputs(&stranger_thread).len());
-    assert_eq!(
-        reason(t.send(&stranger, Some(&thread), &id, "x1").await),
-        "attachment_not_uploaded"
-    );
-    assert_eq!(
-        reason(t.send(&stranger, None, &id, "x2").await),
-        "attachment_not_uploaded"
-    );
+    t.expect_not_uploaded(&stranger, Some(&thread), &id, "x1")
+        .await;
+    t.expect_not_uploaded(&stranger, None, &id, "x2").await;
     assert_eq!(t.inputs(&thread).len(), owner_inputs);
     assert_eq!(t.inputs(&stranger_thread).len(), stranger_inputs);
     assert_eq!(
@@ -615,7 +627,7 @@ async fn a_discarded_upload_keeps_its_key() {
     let (_, caller) = t.running("a").await;
     let up = ok(t.prepare(&caller, "k2", PNG.len()).await);
     let id = up["attachmentId"].as_str().unwrap().to_string();
-    assert_eq!(t.put(up["relativeUrl"].as_str().unwrap(), PNG).await, 200);
+    t.put_png(&up).await;
     assert_eq!(ok(t.discard(&caller, &id).await), json!({}));
     assert!(t.pending(&caller).await.is_empty());
     assert_eq!(reason(t.discard(&caller, &id).await), "discarded");
@@ -626,10 +638,7 @@ async fn a_discarded_upload_keeps_its_key() {
         t.put(again["relativeUrl"].as_str().unwrap(), PNG).await,
         404
     );
-    assert_eq!(
-        reason(t.send(&caller, None, &id, "s2").await),
-        "attachment_not_uploaded"
-    );
+    t.expect_not_uploaded(&caller, None, &id, "s2").await;
     t.host.shutdown().await;
 }
 
@@ -640,25 +649,15 @@ async fn a_parent_sends_an_upload_to_its_child_once() {
     let t = setup().await;
     let (thread, caller) = t.running("a").await;
     let child = t.child(&thread, "child");
-    assert_eq!(
-        reason(
-            t.send(&caller, Some(&child), "att_missing", "missing")
-                .await
-        ),
-        "attachment_not_uploaded"
-    );
+    t.expect_not_uploaded(&caller, Some(&child), "att_missing", "missing")
+        .await;
     let unfinished = ok(t.prepare(&caller, "unfinished", PNG.len()).await);
     let unfinished_id = unfinished["attachmentId"].as_str().unwrap().to_string();
-    assert_eq!(
-        reason(
-            t.send(&caller, Some(&child), &unfinished_id, "unfinished-send")
-                .await
-        ),
-        "attachment_not_uploaded"
-    );
+    t.expect_not_uploaded(&caller, Some(&child), &unfinished_id, "unfinished-send")
+        .await;
     let up = ok(t.prepare(&caller, "k3", PNG.len()).await);
     let id = up["attachmentId"].as_str().unwrap().to_string();
-    assert_eq!(t.put(up["relativeUrl"].as_str().unwrap(), PNG).await, 200);
+    t.put_png(&up).await;
     let sent = ok(t.send(&caller, Some(&child), &id, "c1").await);
     let inputs = t.inputs(&child);
     assert_eq!(inputs.len(), 1);
@@ -740,10 +739,7 @@ async fn ended_runs_change_nothing() {
     // upload stays pending (and discardable) with the first one.
     let other = ok(t.prepare(&caller, "k5", PNG.len()).await);
     let other_id = other["attachmentId"].as_str().unwrap().to_string();
-    assert_eq!(
-        t.put(other["relativeUrl"].as_str().unwrap(), PNG).await,
-        200
-    );
+    t.put_png(&other).await;
     let stale = Caller {
         process_generation: caller.process_generation + 1,
         ..caller.clone()
@@ -755,21 +751,7 @@ async fn ended_runs_change_nothing() {
     assert_eq!(t.inputs(&thread).len(), inputs, "the actor wrote nothing");
     assert_eq!(t.pending(&caller).await.len(), 2, "nothing was marked sent");
     // End the caller's run.
-    assert!(t.fake.finish_turn(&thread, "done"));
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while t
-            .host
-            .store()
-            .read_after(&thread, 0)
-            .unwrap()
-            .iter()
-            .all(|l| !matches!(l.event, LogEvent::RunFinished(_)))
-        {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    t.finish_run(&thread).await;
     assert_eq!(
         reason(t.send(&caller, None, &id, "s3").await),
         "no_active_run"
@@ -925,6 +907,21 @@ fn synthetic_webm_1s_32x24() -> Vec<u8> {
     [ebml, seg].concat()
 }
 
+fn find_attachment<'a>(lines: &'a [Value], id: &str) -> Option<&'a Value> {
+    lines
+        .iter()
+        .filter_map(|l| l.get("attachments").and_then(Value::as_array))
+        .flatten()
+        .find(|a| a["id"] == json!(id))
+}
+
+#[track_caller]
+fn assert_video_metadata(attachment: &Value, duration_ms: u64, width: u64, height: u64) {
+    assert_eq!(attachment["durationMs"], json!(duration_ms));
+    assert_eq!(attachment["width"], json!(width));
+    assert_eq!(attachment["height"], json!(height));
+}
+
 /// Video attachments expose sniffed durationMs, width and height on attachment.pending_list and
 /// thread.read (both uploaded MP4s and legacy/pre-existing WebM thread blobs), while corrupt video
 /// payloads degrade gracefully without failing uploads or reads.
@@ -933,45 +930,34 @@ async fn video_upload_exposes_duration_and_resolution_on_pending_list_and_thread
     let t = setup().await;
     let (thread, caller) = t.running("vid").await;
 
+    let prepare_mp4 = async |name: &str, size: usize, key: &str| {
+        let args = AttachmentPrepareUploadArgs {
+            upload: serde_json::from_value(json!({
+                "type": "file",
+                "name": name,
+                "mimeType": "video/mp4",
+                "sizeBytes": size,
+            }))
+            .unwrap(),
+            client_request_id: key.into(),
+        };
+        ok(t.host.mcp().attachment_prepare_upload(&caller, args).await)
+    };
+
     // 1. Valid synthetic MP4 (15s, 1280x720) through prepare_upload -> PUT -> pending_list -> send -> thread.read
     let mp4 = synthetic_mp4_15s_1280x720();
-    let prep = ok(t
-        .host
-        .mcp()
-        .attachment_prepare_upload(
-            &caller,
-            AttachmentPrepareUploadArgs {
-                upload: serde_json::from_value(json!({
-                    "type": "file",
-                    "name": "regression.mp4",
-                    "mimeType": "video/mp4",
-                    "sizeBytes": mp4.len(),
-                }))
-                .unwrap(),
-                client_request_id: "vid-mp4-1".into(),
-            },
-        )
-        .await);
+    let prep = prepare_mp4("regression.mp4", mp4.len(), "vid-mp4-1").await;
     let mp4_id = prep["attachmentId"].as_str().unwrap().to_string();
     let mp4_url = prep["relativeUrl"].as_str().unwrap().to_string();
-    let put_resp = reqwest::Client::new()
-        .put(format!("{}{mp4_url}", t.base))
-        .body(mp4.clone())
-        .send()
-        .await
-        .unwrap();
+    let put_resp = t.put_response(&mp4_url, &mp4).await;
     assert_eq!(put_resp.status().as_u16(), 200);
     let put_attachment: Value = put_resp.json().await.unwrap();
-    assert_eq!(put_attachment["durationMs"], json!(15_000));
-    assert_eq!(put_attachment["width"], json!(1280));
-    assert_eq!(put_attachment["height"], json!(720));
+    assert_video_metadata(&put_attachment, 15_000, 1280, 720);
 
     let pending = t.pending(&caller).await;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0]["attachmentId"], json!(mp4_id));
-    assert_eq!(pending[0]["durationMs"], json!(15_000));
-    assert_eq!(pending[0]["width"], json!(1280));
-    assert_eq!(pending[0]["height"], json!(720));
+    assert_video_metadata(&pending[0], 15_000, 1280, 720);
 
     // Forwarding the exact PUT response JSON (including durationMs/width/height) directly into
     // thread.send_attachments must succeed and remain authoritative to the host's record.
@@ -988,23 +974,7 @@ async fn video_upload_exposes_duration_and_resolution_on_pending_list_and_thread
 
     // 2. Corrupt video upload succeeds cleanly with metadata omitted (no crash / no tool error).
     let corrupt = b"not-a-valid-mp4-header-payload";
-    let bad_prep = ok(t
-        .host
-        .mcp()
-        .attachment_prepare_upload(
-            &caller,
-            AttachmentPrepareUploadArgs {
-                upload: serde_json::from_value(json!({
-                    "type": "file",
-                    "name": "corrupt.mp4",
-                    "mimeType": "video/mp4",
-                    "sizeBytes": corrupt.len(),
-                }))
-                .unwrap(),
-                client_request_id: "vid-corrupt-1".into(),
-            },
-        )
-        .await);
+    let bad_prep = prepare_mp4("corrupt.mp4", corrupt.len(), "vid-corrupt-1").await;
     let bad_id = bad_prep["attachmentId"].as_str().unwrap().to_string();
     assert_eq!(
         t.put(bad_prep["relativeUrl"].as_str().unwrap(), corrupt)
@@ -1049,44 +1019,32 @@ async fn video_upload_exposes_duration_and_resolution_on_pending_list_and_thread
         .append(&thread, vec![LogEvent::InputAccepted(legacy_input)])
         .unwrap();
 
-    let read = ok(t
-        .host
-        .mcp()
-        .thread_read(
-            &caller,
-            goat2_host::api::ThreadReadArgs {
-                thread_id: thread.clone(),
-                host: None,
-                before: None,
-                limit: Some(50),
-                view: None,
-                tail: None,
-                after_position: None,
-                run_limit: None,
-                max_chars_per_item: None,
-            },
-        )
-        .await);
+    let read_thread = async |view: Option<String>, after_position: Option<u64>| {
+        let args = goat2_host::api::ThreadReadArgs {
+            thread_id: thread.clone(),
+            host: None,
+            before: None,
+            limit: Some(50),
+            view,
+            tail: None,
+            after_position,
+            run_limit: None,
+            max_chars_per_item: None,
+        };
+        ok(t.host.mcp().thread_read(&caller, args).await)
+    };
+    let read = read_thread(None, None).await;
     let lines = read["lines"].as_array().unwrap();
-    let find_att = |id: &str| -> Value {
-        lines
-            .iter()
-            .filter_map(|l| l.get("attachments").and_then(Value::as_array))
-            .flatten()
-            .find(|a| a["id"] == json!(id))
-            .cloned()
+    let read_attachment = |id: &str| {
+        find_attachment(lines, id)
             .unwrap_or_else(|| panic!("attachment {id} missing from thread.read lines: {lines:?}"))
     };
 
-    let read_mp4 = find_att(&mp4_id);
-    assert_eq!(read_mp4["durationMs"], json!(15_000));
-    assert_eq!(read_mp4["width"], json!(1280));
-    assert_eq!(read_mp4["height"], json!(720));
+    let read_mp4 = read_attachment(&mp4_id);
+    assert_video_metadata(read_mp4, 15_000, 1280, 720);
 
-    let read_webm = find_att("att_legacy_webm");
-    assert_eq!(read_webm["durationMs"], json!(1_000));
-    assert_eq!(read_webm["width"], json!(32));
-    assert_eq!(read_webm["height"], json!(24));
+    let read_webm = read_attachment("att_legacy_webm");
+    assert_video_metadata(read_webm, 1_000, 32, 24);
 
     // Incremental read (`afterPosition`) filters before enrichment and still enriches the kept line.
     let prev_seq = lines
@@ -1098,34 +1056,11 @@ async fn video_upload_exposes_duration_and_resolution_on_pending_list_and_thread
         })
         .and_then(|l| l["seq"].as_u64())
         .unwrap();
-    let incremental = ok(t
-        .host
-        .mcp()
-        .thread_read(
-            &caller,
-            goat2_host::api::ThreadReadArgs {
-                thread_id: thread.clone(),
-                host: None,
-                before: None,
-                limit: Some(50),
-                view: Some("messages".into()),
-                tail: None,
-                after_position: Some(prev_seq),
-                run_limit: None,
-                max_chars_per_item: None,
-            },
-        )
-        .await);
+    let incremental = read_thread(Some("messages".into()), Some(prev_seq)).await;
     let inc_lines = incremental["lines"].as_array().unwrap();
-    let inc_webm = inc_lines
-        .iter()
-        .filter_map(|l| l.get("attachments").and_then(Value::as_array))
-        .flatten()
-        .find(|a| a["id"] == json!("att_legacy_webm"))
+    let inc_webm = find_attachment(inc_lines, "att_legacy_webm")
         .expect("legacy webm in incremental messages read");
-    assert_eq!(inc_webm["durationMs"], json!(1_000));
-    assert_eq!(inc_webm["width"], json!(32));
-    assert_eq!(inc_webm["height"], json!(24));
+    assert_video_metadata(inc_webm, 1_000, 32, 24);
 
     t.host.shutdown().await;
 }

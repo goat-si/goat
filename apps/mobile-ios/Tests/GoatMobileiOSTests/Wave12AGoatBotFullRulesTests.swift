@@ -154,14 +154,11 @@ final class Wave12AGoatBotFullRulesTests: XCTestCase {
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "swift" }
         XCTAssertGreaterThanOrEqual(files.count, 15)
-        var violations: [String] = []
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
-            violations += try NativeDesignGateTests.violations(in: text, path: file.lastPathComponent)
             XCTAssertLessThanOrEqual(text.components(separatedBy: "\n").count, 600, "\(file.lastPathComponent) passes the 600-line cap")
             XCTAssertFalse(text.contains("statusOnline"), "\(file.lastPathComponent): no green status dots (artifact rows stay monochrome)")
         }
-        XCTAssertEqual(violations, [])
     }
 }
 

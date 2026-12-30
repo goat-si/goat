@@ -1,8 +1,9 @@
 //! Routes for the desktop shell's stage (the window an agent holds in front, beside GOAT) and for the last
 //! picture of a finished run. Same bearer token as the UI's other routes; nothing here is cached.
 
-use crate::account_http::{attach_origin_cors, cors_preflight_response};
 use crate::cua::engine::{CuaAppEngine, ForegroundWindow, StageRequest};
+use crate::http_common::{ErrorEnvelope, HttpSurfaceGuard, allow_origin, is_authorized, preflight};
+use crate::http_guard::HttpGuard;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -19,13 +20,23 @@ const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(30);
 struct Stage {
     engine: Option<Arc<CuaAppEngine>>,
     ui_token: String,
-    http_guard: crate::http_guard::HttpGuard,
+    http_guard: HttpGuard,
+}
+
+impl HttpSurfaceGuard for Stage {
+    const ENVELOPE: ErrorEnvelope = ErrorEnvelope::StatusOnly;
+    fn http_guard(&self) -> Option<&HttpGuard> {
+        Some(&self.http_guard)
+    }
+    fn ui_token(&self) -> Option<&str> {
+        Some(&self.ui_token)
+    }
 }
 
 pub fn router(
     engine: Option<Arc<CuaAppEngine>>,
     ui_token: String,
-    http_guard: crate::http_guard::HttpGuard,
+    http_guard: HttpGuard,
 ) -> Router {
     Router::new()
         .route("/api/computer-use/stage/foreground", get(foreground))
@@ -33,7 +44,7 @@ pub fn router(
         .route("/api/computer-use/stage/restore", post(restore))
         .route(
             "/api/threads/{thread_id}/computer-use/final-frame",
-            get(final_frame).options(preflight),
+            get(final_frame).options(allow),
         )
         .layer(DefaultBodyLimit::max(4 * 1024))
         .with_state(Stage {
@@ -44,17 +55,9 @@ pub fn router(
 }
 
 impl Stage {
-    fn authorized(&self, headers: &HeaderMap) -> bool {
-        headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .is_some_and(|presented| crate::util::token_eq(presented, &self.ui_token))
-    }
-
     /// The engine, or why there is no answer.
     fn engine(&self, headers: &HeaderMap) -> Result<Arc<CuaAppEngine>, StatusCode> {
-        if !self.authorized(headers) {
+        if !is_authorized(self, headers) {
             return Err(StatusCode::UNAUTHORIZED);
         }
         self.engine.clone().ok_or(StatusCode::NOT_FOUND)
@@ -126,8 +129,8 @@ async fn restore(State(stage): State<Stage>, headers: HeaderMap) -> Response {
     }
 }
 
-async fn preflight(State(stage): State<Stage>, headers: HeaderMap) -> Response {
-    cors_preflight_response(&stage.http_guard, &headers, "GET, OPTIONS", "authorization")
+async fn allow(State(stage): State<Stage>, headers: HeaderMap) -> Response {
+    preflight(&stage, &headers, "GET, OPTIONS", "authorization")
 }
 
 /// The image, once; 204 when there is none.
@@ -136,7 +139,7 @@ async fn final_frame(
     UrlPath(thread_id): UrlPath<String>,
     headers: HeaderMap,
 ) -> Response {
-    let mut answer = if !stage.authorized(&headers) {
+    let mut answer = if !is_authorized(&stage, &headers) {
         no_store(StatusCode::UNAUTHORIZED)
     } else {
         let thread = goat2_contracts::ThreadId::new(thread_id);
@@ -155,6 +158,6 @@ async fn final_frame(
             )),
         }
     };
-    attach_origin_cors(&stage.http_guard, &headers, &mut answer);
+    allow_origin(&stage, &headers, &mut answer);
     answer
 }

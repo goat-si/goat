@@ -1,14 +1,10 @@
-//! Azure DevOps login of the user, for forge reads when GOAT stores no credential for the host.
+//! Azure DevOps Services fallback after stored credentials (`docs/design/forge-azure-devops.md`
+//! §2). DevOps Server requires a stored login. Reread AZURE_DEVOPS_EXT_PAT before trying the `az
+//! login` Entra token for Azure DevOps on each snapshot.
 //!
-//! Only Azure DevOps Services hosts (dev.azure.com, <org>.visualstudio.com); an Azure DevOps Server
-//! host needs a stored credential. Order, as 'az devops' resolves it: AZURE_DEVOPS_EXT_PAT from the
-//! host environment, then the 'az login' Entra ID token for the Azure DevOps resource. The token's
-//! account is established by asking the organization itself (_apis/connectionData on the snapshot's
-//! own origin, redirects refused, as Orca (MIT, Copyright (c) 2026 Lovecast Inc.)
-//! src/main/azure-devops/client.ts:130-160 @ 1ff2ea4ccf43
-//! reads it); without a verified account there is no snapshot. Every snapshot reads the token again
-//! (CredentialSource contract, credentials.rs). No token reaches an error, a log, argv or Debug.
-//! Plan: docs/design/forge-azure-devops.md section 2.
+//! Require account verification at the organization's own `_apis/connectionData` origin without
+//! redirects. Never expose tokens in errors, logs, argv or Debug. See Orca (MIT, Copyright (c)
+//! 2026 Lovecast Inc.) `src/main/azure-devops/client.ts:130-160` @ 1ff2ea4ccf43.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -287,8 +283,7 @@ fn target(host: &str, repository: Option<&str>) -> Option<Target> {
         return None;
     }
     if let Some(parts) = &parts {
-        // Only DefaultCollection may stand before the project; another first segment names a
-        // collection (or organization) this host does not serve.
+        // Only DefaultCollection may precede the project on this host.
         let fits = match parts.len() {
             2 | 3 => true,
             4 => parts[0].eq_ignore_ascii_case("defaultcollection"),
@@ -339,8 +334,7 @@ impl std::fmt::Debug for AzureCredentials {
 impl AzureCredentials {
     pub fn new(config: AzureCredentialConfig) -> Arc<Self> {
         let probe = config.probe.clone().unwrap_or_else(|| {
-            // A client without the redirect refusal, HTTPS-only rule and timeout is never used:
-            // if it cannot be built, no identity can be verified and no snapshot is made.
+            // Without HTTPS, redirect refusal and a timeout, refuse the snapshot.
             match reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(PROBE_TIMEOUT)
@@ -358,9 +352,8 @@ impl AzureCredentials {
         })
     }
 
-    /// A source for an Azure DevOps Services host, or None when this host gets no CLI/env login
-    /// (another forge, an Azure DevOps Server host, or dev.azure.com without a repository naming
-    /// the organization). The source reads the login again for every snapshot.
+    /// Reread the login per snapshot. Require Azure DevOps Services and a repository identifying
+    /// the organization on dev.azure.com.
     pub fn source(
         self: &Arc<Self>,
         host: &str,
@@ -410,8 +403,7 @@ impl AzureCredentials {
         }
     }
 
-    /// az devops' own variable. It only ever reaches dev.azure.com or <org>.visualstudio.com:
-    /// 'target' admits no other host.
+    /// Only dev.azure.com and `<org>.visualstudio.com` may receive this PAT.
     fn environment_pat(&self) -> Option<String> {
         let value = self.var(PAT_VARIABLE)?.into_string().ok()?;
         let value = value.trim();
@@ -661,10 +653,9 @@ fn is_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
-/// Arguments for the bundled interpreter on Windows (v1 AzureDevOpsCli.ts:416). `-I` (isolated mode) implies `-E`,
-/// so Python ignores PYTHONUTF8 and PYTHONIOENCODING and its stdio would use the ANSI code page; `-X utf8` is an
-/// option, which isolated mode keeps, so az's output and errors stay UTF-8
-/// (fuck-powershell python-isolated-mode-ignores-utf8-env).
+/// Windows Python `-I` implies `-E` and ignores PYTHONUTF8 and PYTHONIOENCODING. Use `-X utf8` to
+/// avoid ANSI stdio (v1 AzureDevOpsCli.ts:416, fuck-powershell
+/// python-isolated-mode-ignores-utf8-env).
 pub(super) const WINDOWS_AZ_ARGS: &[&str] = &["-X", "utf8", "-IBm", "azure.cli"];
 
 /// v1/T3 azureCliLauncher.ts:20-45: the MSI and ZIP builds launch '<install>\python.exe -IBm

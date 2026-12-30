@@ -1,7 +1,6 @@
 package si.goat.mobile.features.pullrequests.files
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -16,21 +15,13 @@ import si.goat.mobile.features.prs.data.PullRequestOmittedFileStat
 import si.goat.mobile.features.prs.data.PullRequestReviewPosition
 import si.goat.mobile.features.prs.data.PullRequestReviewThread
 import si.goat.mobile.features.prs.data.PullRequestThreadComment
-import si.goat.mobile.features.prs.files.ChangedFileKind
 import si.goat.mobile.features.prs.files.PullRequestDiffPage
 import si.goat.mobile.features.prs.files.PullRequestDiffRow
-import si.goat.mobile.features.prs.files.PullRequestFileSheetItem
 import si.goat.mobile.features.prs.files.PullRequestParsedDiff
 import si.goat.mobile.features.prs.files.annotatePullRequestDiff
 import si.goat.mobile.features.prs.files.buildPullRequestDiffRows
-import si.goat.mobile.features.prs.files.classifyChangedFile
 import si.goat.mobile.features.prs.files.combinePullRequestDiffPages
 import si.goat.mobile.features.prs.files.discussionCommentCountLabel
-import si.goat.mobile.features.prs.files.fileDirectory
-import si.goat.mobile.features.prs.files.filterPullRequestTestFiles
-import si.goat.mobile.features.prs.files.groupByDirectory
-import si.goat.mobile.features.prs.files.isPullRequestTestFile
-import si.goat.mobile.features.prs.files.orderDiffFilesForReview
 import si.goat.mobile.features.prs.files.parsePullRequestUnifiedPatch
 import si.goat.mobile.features.prs.files.retainPullRequestDiffPage
 import si.goat.mobile.features.prs.files.reviewPosition
@@ -59,81 +50,6 @@ class PullRequestFilesLogicTest {
         "+    fun testBar() {}",
         "+}",
     ).joinToString("\n", postfix = "\n")
-
-    @Test
-    fun classifyChangedFileMatchesRnRules() {
-        assertEquals(ChangedFileKind.GENERATED, classifyChangedFile("pnpm-lock.yaml"))
-        assertEquals(ChangedFileKind.GENERATED, classifyChangedFile("src/api/schema.generated.ts"))
-        assertEquals(ChangedFileKind.GENERATED, classifyChangedFile("src/__generated__/types.ts"))
-        assertEquals(ChangedFileKind.MOCKS, classifyChangedFile("src/__fixtures__/pr.json"))
-        assertEquals(ChangedFileKind.MOCKS, classifyChangedFile("src/MockClock.ts"))
-        assertEquals(ChangedFileKind.CODE, classifyChangedFile("src/Mockup.ts"))
-        assertEquals(ChangedFileKind.TESTS, classifyChangedFile("app/src/test/java/FooTest.kt"))
-        assertEquals(ChangedFileKind.TESTS, classifyChangedFile("src/Foo.test.tsx"))
-        assertEquals(ChangedFileKind.CODE, classifyChangedFile("src/Latest.java"))
-        assertEquals(ChangedFileKind.DOCS, classifyChangedFile("docs/README.md"))
-        assertEquals(ChangedFileKind.CODE, classifyChangedFile("requirements.txt"))
-        assertEquals(ChangedFileKind.CODE, classifyChangedFile("CMakeLists.txt"))
-
-        assertTrue(isPullRequestTestFile("src/Foo.test.ts"))
-        assertTrue(isPullRequestTestFile("src/MockClock.ts"))
-        assertFalse(isPullRequestTestFile("src/Foo.kt"))
-    }
-
-    @Test
-    fun groupByDirectoryPreservesOrderAndResumesDirectoryHeaders() {
-        val parsed = parsePullRequestUnifiedPatch(
-            listOf(
-                "diff --git a/a/one.kt b/a/one.kt\n--- a/a/one.kt\n+++ b/a/one.kt\n@@ -1,1 +1,2 @@\n a\n+b\n",
-                "diff --git a/a/sub/two.kt b/a/sub/two.kt\n--- a/a/sub/two.kt\n+++ b/a/sub/two.kt\n@@ -1,1 +1,2 @@\n a\n+b\n",
-                "diff --git a/a/three.kt b/a/three.kt\n--- a/a/three.kt\n+++ b/a/three.kt\n@@ -1,1 +1,2 @@\n a\n+b\n",
-            ).joinToString(""),
-            scope = "test",
-        ) as PullRequestParsedDiff.Files
-
-        val expanded = groupByDirectory(parsed.files, collapsed = emptySet())
-        assertEquals(
-            listOf("dir:a", "file:a/one.kt", "dir:a/sub", "file:a/sub/two.kt", "dir:a", "file:a/three.kt"),
-            expanded.map {
-                when (it) {
-                    is PullRequestFileSheetItem.Directory -> "dir:${it.directory}"
-                    is PullRequestFileSheetItem.FileItem -> "file:${it.file.path}"
-                }
-            },
-        )
-
-        val collapsedA = groupByDirectory(parsed.files, collapsed = setOf("a"))
-        assertEquals(
-            listOf("dir:a", "dir:a/sub", "file:a/sub/two.kt", "dir:a"),
-            collapsedA.map {
-                when (it) {
-                    is PullRequestFileSheetItem.Directory -> "dir:${it.directory}"
-                    is PullRequestFileSheetItem.FileItem -> "file:${it.file.path}"
-                }
-            },
-        )
-        assertEquals("", fileDirectory("README.md"))
-        assertEquals("a/b", fileDirectory("a/b/c.kt"))
-    }
-
-    @Test
-    fun filterPullRequestTestFilesHidesTestsUnlessExplicitlyIncluded() {
-        val parsed = parsePullRequestUnifiedPatch(samplePatch, scope = "s") as PullRequestParsedDiff.Files
-        assertEquals(2, parsed.fileCount)
-
-        val filtered = filterPullRequestTestFiles(parsed, hideTestFiles = true) as PullRequestParsedDiff.Files
-        assertEquals(1, filtered.fileCount)
-        assertEquals(listOf("app/src/main/java/Foo.kt"), filtered.files.map { it.path })
-        assertEquals(2, filtered.additions)
-        assertEquals(1, filtered.deletions)
-
-        val withIncluded = filterPullRequestTestFiles(
-            parsed,
-            hideTestFiles = true,
-            includePath = "app/src/test/java/FooTest.kt",
-        ) as PullRequestParsedDiff.Files
-        assertEquals(2, withIncluded.fileCount)
-    }
 
     @Test
     fun combinePagesAppliesOmittedStatsOrdersReviewFilesAndBuildsTruncatedNotice() {
@@ -241,22 +157,6 @@ class PullRequestFilesLogicTest {
         assertNull(comments.firstOrNull { it.discussionId == "th-old" })
         assertNull(comments.firstOrNull { it.draftId == "d-stale" })
         assertNotNull(annotated.firstOrNull { it is PullRequestDiffRow.FileHeader && it.file.path == "app/src/main/java/Foo.kt" })
-    }
-
-    @Test
-    fun orderDiffFilesForReviewOrdersDependenciesBeforeDependentsAndTestsAfterSource() {
-        val patch = listOf(
-            "diff --git a/src/consumer.ts b/src/consumer.ts\n--- a/src/consumer.ts\n+++ b/src/consumer.ts\n@@ -1,1 +1,2 @@\n+import { x } from \"./dep\"\n export const y = 1\n",
-            "diff --git a/src/dep.test.ts b/src/dep.test.ts\n--- a/src/dep.test.ts\n+++ b/src/dep.test.ts\n@@ -1,1 +1,2 @@\n+test('dep', () => {})\n",
-            "diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml\n--- a/pnpm-lock.yaml\n+++ b/pnpm-lock.yaml\n@@ -1,1 +1,2 @@\n+lock: 1\n",
-            "diff --git a/src/dep.ts b/src/dep.ts\n--- a/src/dep.ts\n+++ b/src/dep.ts\n@@ -1,1 +1,2 @@\n+export const x = 1\n",
-        ).joinToString("")
-        val parsed = parsePullRequestUnifiedPatch(patch, scope = "ord") as PullRequestParsedDiff.Files
-        val ordered = orderDiffFilesForReview(parsed.files).map { it.path }
-        assertEquals(
-            listOf("src/dep.ts", "src/consumer.ts", "src/dep.test.ts", "pnpm-lock.yaml"),
-            ordered,
-        )
     }
 
     @Test

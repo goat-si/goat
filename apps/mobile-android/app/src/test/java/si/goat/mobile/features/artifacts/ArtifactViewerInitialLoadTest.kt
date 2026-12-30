@@ -1,5 +1,6 @@
 package si.goat.mobile.features.artifacts
 
+import si.goat.mobile.testsupport.MemoryKv
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -12,13 +13,6 @@ import si.goat.mobile.core.media.HostCallError
 import si.goat.mobile.core.media.HostCallResult
 
 class ArtifactViewerInitialLoadTest {
-    private class MemoryKv : ArtifactKeyValueStore {
-        val map = linkedMapOf<String, String>()
-        override fun read(key: String): String? = map[key]
-        override fun write(key: String, value: String) { map[key] = value }
-        override fun remove(key: String) { map.remove(key) }
-        override fun keys(prefix: String): List<String> = map.keys.filter { it.startsWith(prefix) }
-    }
 
     private val args = ArtifactViewerRouteArgs(environmentId = "env-1", machineLabel = "Mac mini", artifactId = "art_1")
     private val other = ArtifactRecord(

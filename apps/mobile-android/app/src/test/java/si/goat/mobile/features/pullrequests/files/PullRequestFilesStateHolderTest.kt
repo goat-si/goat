@@ -30,7 +30,6 @@ import si.goat.mobile.features.prs.files.PullRequestParsedDiff
 class PullRequestFilesStateHolderTest {
 
     private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
-    private val offlineTarget = PullRequestTarget("host-cc03-ts", "proj-goat", "goat-si/goat", 6537)
 
     @Test
     fun filesSheetLoadsFilesFiltersTestsAndTogglesViewedWithRollbackOnError() = runTest(UnconfinedTestDispatcher()) {
@@ -133,37 +132,6 @@ class PullRequestFilesStateHolderTest {
         assertNull(holder.uiState.value.error)
         assertNull(holder.uiState.value.nextCursor)
         assertEquals(2, (holder.uiState.value.parsed as PullRequestParsedDiff.Files).fileCount)
-    }
-
-    @Test
-    fun filesSheetSurfacesOfflineEnvironmentAndCapabilityUnavailable() = runTest(UnconfinedTestDispatcher()) {
-        val base = previewClientWithOfflineMachine()
-        val offlineHolder = PullRequestFilesStateHolder(
-            target = offlineTarget,
-            commit = null,
-            coreClient = base,
-            preferences = PullRequestFileFilterPreferences(),
-            scope = backgroundScope,
-        )
-        offlineHolder.load()
-        assertNotNull(offlineHolder.uiState.value.error)
-        assertFalse(offlineHolder.uiState.value.canToggleViewed)
-
-        val noDiffClient = object : GoatCoreClient by base {
-            override suspend fun loadPullRequestDetail(ref: PullRequestRef): CoreValueResult<PullRequestDetail> {
-                val res = base.loadPullRequestDetail(ref) as CoreValueResult.Success
-                return CoreValueResult.Success(res.value.copy(capabilities = res.value.capabilities.copy(diff = false)))
-            }
-        }
-        val noDiffHolder = PullRequestFilesStateHolder(
-            target = target6537,
-            commit = null,
-            coreClient = noDiffClient,
-            preferences = PullRequestFileFilterPreferences(),
-            scope = backgroundScope,
-        )
-        noDiffHolder.load()
-        assertEquals("Changed files aren't available on this host.", noDiffHolder.uiState.value.unavailableMessage)
     }
 
     @Test

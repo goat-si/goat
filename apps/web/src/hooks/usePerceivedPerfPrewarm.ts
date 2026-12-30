@@ -4,7 +4,6 @@ import { useState } from "react";
 import { createPrewarmIntentController, type PerceivedPerfHookId } from "~/lib/perceivedPerfPrewarm";
 import { useStableCallback } from "./useStableCallback";
 
-/** Hover/focus prewarm controller for single controls and lists (rail, settings nav, bot/thread sidebars, right-panel tabs). */
 export function usePerceivedPerfPrewarmList<K extends string = string>(
   hook: PerceivedPerfHookId,
   onPrewarm: ((key: K) => void) | undefined,

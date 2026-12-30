@@ -1,7 +1,4 @@
-// The composer's `$` skill sources for one thread, shared by the composer menu and the sent-message bubbles (owner bug
-// 2026-12-04: a sent `$skill` showed as plain text on the desktop while the phone drew a chip). Lifted out of
-// useComposerTriggerSources.ts unchanged: the same feeds, the same remote-machine rules and the same disabled lists,
-// so a bubble draws a chip for exactly the skills the composer offers.
+// Share the thread's skill sources so sent messages render chips for the same skills the composer offers.
 import { useEffect } from "react";
 import type { GlobalSkillEntry, MachineRef } from "@goat2/contracts-rs";
 import type { ComposerSkillEntry } from "@goat2/client";
@@ -73,7 +70,6 @@ export function useComposerSkillSources(input: ComposerSkillSourcesInput): Compo
   const ownerSkillsScope = useOwnerSkillsScope(client, targetMachine, threadId);
   const composerSkillsFeed = useComposerSkillCatalogFeed(client, localCwd, ownerSkillsScope);
 
-  // Lazy-refresh skill catalogs (30s TTL).
   // oxlint-disable-next-line goat/react-effect-budget -- reads the host's skill catalogs (an RPC) when a caller needs them
   useEffect(() => {
     if (!client) return;
@@ -92,7 +88,7 @@ export function useComposerSkillSources(input: ComposerSkillSourcesInput): Compo
   // With remoteSkills its own catalog replaces this one; otherwise only provider skills (the thread machine's catalog)
   // and GOAT's built-ins (on every host) stay, and with nothing left the skill trigger says why.
   const remoteSkillsMachine = ownerSkillsScope !== undefined ? null : machine;
-  // Overrides are the caller's catalog for this thread (tests, a future owner-catalog route): taken as given.
+  // Overrides already belong to this thread.
   const catalogSkills =
     composerSkillsOverride !== undefined
       ? composerSkillsOverride

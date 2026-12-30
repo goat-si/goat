@@ -13,7 +13,6 @@ type CloudCode = typeof import("./sidebarCloud.ts");
 let code: CloudCode | null = null;
 let loading: Promise<CloudCode> | null = null;
 
-/** The chunk once it is here. */
 export const cloudCode = (): CloudCode | null => code;
 
 function load(): Promise<CloudCode> {
@@ -45,7 +44,6 @@ export function useCloudRows(client: HostClient): { readonly rows: ReadonlyArray
   return { rows, marks };
 }
 
-/** createCloudCards for one mounted list. */
 export function createCloudPlacer(): ReturnType<CloudCode["createCloudCards"]> {
   let place: ReturnType<CloudCode["createCloudCards"]> | null = null;
   return (cards, rows, marks, text, searching) => {
@@ -62,6 +60,5 @@ const NO_TEXT = { untitled: (provider: string) => provider };
 export const cloudCardText = () => code?.cardText ?? NO_TEXT;
 
 const placeForPalette = createCloudPlacer();
-/** The threads and cloud sessions that the command palette finds. */
 export const withCloudCards = (client: HostClient, cards: Readonly<Record<string, ThreadCard>>): Readonly<Record<string, ThreadCard>> =>
   code ? placeForPalette(cards, code.readCloudSessions(client), code.readCloudMarks(), code.cardText) : cards;

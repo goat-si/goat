@@ -3,10 +3,8 @@
 import { resolveThreadGroup, threadKey, type ThreadGroupsFeed } from "@goat2/client";
 import type { ClientFrame, MachineRef, OrchestrationRequest, ThreadCard, ThreadGroup } from "@goat2/contracts-rs";
 
-/** The HostClient calls the board makes. */
 export interface BoardClient {
   readonly watchThreadGroups: (cb: (feed: ThreadGroupsFeed) => void) => () => void;
-  /** The client's state (its cards), read while a board is open. */
   readonly subscribe: (cb: () => void) => () => void;
   readonly subscribeCards?: (cb: () => void) => () => void;
   readonly getSnapshot: () => { readonly state: { readonly cards: Readonly<Record<string, ThreadCard>> } };
@@ -74,7 +72,6 @@ export function boardView(group: ThreadGroup, cards: Readonly<Record<string, Thr
   };
 }
 
-/** The members whose cards this client does not have. */
 export const missingMembers = (group: ThreadGroup, cards: Readonly<Record<string, ThreadCard>>): readonly string[] =>
   boardView(group, cards).machines.flatMap((m) => m.members).flatMap((member) => (member.card ? [] : [member.key]));
 
@@ -87,12 +84,10 @@ export function formatCost(amount: number, currency: string): string {
   }
 }
 
-/** Whether a member's card shows something a stop can end. */
 export function stoppable(card: ThreadCard | undefined): boolean {
   return card !== undefined && (card.status === "running" || card.status === "queued" || card.activeRunId != null);
 }
 
-/** The board's status label key of a card status. */
 export function statusKey(status: string | undefined): "running" | "queued" | "needsYou" | "failed" | "idle" | "unknown" {
   switch (status) {
     case "running": case "queued": case "failed": case "idle":

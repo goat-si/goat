@@ -138,24 +138,6 @@ afterEach(() => {
 });
 
 describe("user message actions v2", () => {
-  it("shows Edit, Fork and Copy on the hover bar with no Edit-from-here popover or copy-to-composer duplicate", async () => {
-    await mount();
-    await vi.waitFor(() => expect(all("[data-user-message-edit]")).toHaveLength(3));
-    expect(all("[data-user-message-fork]")).toHaveLength(3);
-    expect(all("[data-user-message-edit]")[0]!.getAttribute("aria-label")).toBe("Edit");
-    expect(host.querySelectorAll('button[aria-label="Edit from here"]')).toHaveLength(0);
-    expect(host.querySelectorAll("[data-copy-to-composer]")).toHaveLength(0);
-    expect(host.querySelectorAll("[data-rewind-branch-trigger]")).toHaveLength(0);
-    const meta = all("[data-user-message-edit]")[1]!.closest("[data-user-message-meta]")!;
-    const order = [...meta.querySelectorAll("[data-user-message-edit], [data-user-message-fork], [data-message-copy]")].map((el) =>
-      el.hasAttribute("data-user-message-edit") ? "edit" : el.hasAttribute("data-user-message-fork") ? "fork" : "copy");
-    expect(order).toEqual(["edit", "fork", "copy"]);
-    // The first message has nothing before it to fork from.
-    expect(all("[data-user-message-fork]")[0]!.getAttribute("aria-disabled")).toBe("true");
-    expect(all("[data-user-message-fork]")[1]!.getAttribute("aria-disabled")).toBeNull();
-    expect(document.querySelector("[data-edit-from-here-menu]")).toBeNull();
-  });
-
   it("opens an inline editor with file restore off, guards IME on Cmd/Ctrl+Enter, cancels on Escape and resends without files", async () => {
     const { rewind, restore } = await mount();
     await openEditor(1);

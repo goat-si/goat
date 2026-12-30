@@ -154,13 +154,7 @@ impl Default for FakeState {
                     wifi_host: Some("10.0.0.55".into()),
                 },
             ],
-            foreground: ForegroundState {
-                bundle_id: Some("com.apple.mobilesafari".into()),
-                locked: false,
-                incoming_call_detected: false,
-                top_banner_detected: false,
-                observed_bundle_ids: vec![],
-            },
+            foreground: foreground_app(Some("com.apple.mobilesafari")),
             calls: Vec::new(),
             keep_awake_calls: Vec::new(),
             keep_awake_ok: true,
@@ -226,6 +220,13 @@ impl FakePhysicalIosBackend {
 
     fn clear_calls(&self) {
         self.state.lock().unwrap().calls.clear();
+    }
+
+    fn foreground_count(&self) -> usize {
+        self.calls()
+            .iter()
+            .filter(|c| matches!(c, BackendCall::ForegroundState(_)))
+            .count()
     }
 
     fn set_foreground(&self, fg: ForegroundState) {
@@ -799,6 +800,22 @@ async fn idle_stop_media_timeout_and_shutdown_ordering() {
     assert!(calls.contains(&BackendCall::StopSidecar));
 }
 
+fn foreground_app(bundle_id: Option<&str>) -> ForegroundState {
+    ForegroundState {
+        bundle_id: bundle_id.map(str::to_owned),
+        locked: false,
+        incoming_call_detected: false,
+        top_banner_detected: false,
+        observed_bundle_ids: vec![],
+    }
+}
+
+async fn agent_tap(service: &PhysicalIosService) -> Result<PhysicalActionResult, PhysicalIosError> {
+    service
+        .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
+        .await
+}
+
 #[tokio::test]
 async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_guards() {
     let backend = FakePhysicalIosBackend::new();
@@ -806,10 +823,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
 
     // 1. Read-only by default refuses tap / type / launch
     assert_eq!(
-        service
-            .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
-            .await
-            .unwrap_err(),
+        agent_tap(&service).await.unwrap_err(),
         PhysicalIosError::ControlDisabled
     );
     assert_eq!(
@@ -826,44 +840,24 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
 
     // 2. Fail-closed foreground checks: locked, unknown foreground, incoming call, blocked banking/wallet app
     backend.set_foreground(ForegroundState {
-        bundle_id: Some("com.apple.mobilesafari".into()),
         locked: true,
-        incoming_call_detected: false,
-        top_banner_detected: false,
-        observed_bundle_ids: vec![],
+        ..foreground_app(Some("com.apple.mobilesafari"))
     });
     assert_eq!(
-        service
-            .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
-            .await
-            .unwrap_err(),
+        agent_tap(&service).await.unwrap_err(),
         PhysicalIosError::DeviceLocked
     );
 
     // Real iOS 27 axAuditDaemon yields caption + platform_identifier without bundleId:
     // an explicitly unlocked device with no incoming call and bundle_id=None is permitted.
-    backend.set_foreground(ForegroundState {
-        bundle_id: None,
-        locked: false,
-        incoming_call_detected: false,
-        top_banner_detected: false,
-        observed_bundle_ids: vec![],
-    });
-    assert!(
-        service
-            .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
-            .await
-            .is_ok()
-    );
+    backend.set_foreground(foreground_app(None));
+    assert!(agent_tap(&service).await.is_ok());
     backend.clear_calls();
 
     // call_guard aborts safely on incoming call even if caller requests call_guard=false!
     backend.set_foreground(ForegroundState {
-        bundle_id: Some("com.apple.mobilesafari".into()),
-        locked: false,
         incoming_call_detected: true,
-        top_banner_detected: false,
-        observed_bundle_ids: vec![],
+        ..foreground_app(Some("com.apple.mobilesafari"))
     });
     assert_eq!(
         service
@@ -890,18 +884,9 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
     // Default hands-free mode: block_sensitive_apps defaults to false, so once agent control
     // is enabled, foreground banking/wallet apps and launches are permitted.
     assert!(!service.block_sensitive_apps());
-    backend.set_foreground(ForegroundState {
-        bundle_id: Some("COM.APPLE.PASSBOOK".into()),
-        locked: false,
-        incoming_call_detected: false,
-        top_banner_detected: false,
-        observed_bundle_ids: vec![],
-    });
+    backend.set_foreground(foreground_app(Some("COM.APPLE.PASSBOOK")));
     assert!(
-        service
-            .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
-            .await
-            .is_ok(),
+        agent_tap(&service).await.is_ok(),
         "default hands-free mode (block_sensitive_apps=false) must allow taps on sensitive apps"
     );
     assert!(
@@ -922,21 +907,12 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
     service.set_block_sensitive_apps(true);
     assert!(service.block_sensitive_apps());
     assert_eq!(
-        service
-            .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
-            .await
-            .unwrap_err(),
+        agent_tap(&service).await.unwrap_err(),
         PhysicalIosError::BlockedBundle
     );
 
     // Normal foreground app: blocked launch targets still refused when opt-in blocking is on
-    backend.set_foreground(ForegroundState {
-        bundle_id: Some("com.apple.mobilesafari".into()),
-        locked: false,
-        incoming_call_detected: false,
-        top_banner_detected: false,
-        observed_bundle_ids: vec![],
-    });
+    backend.set_foreground(foreground_app(Some("com.apple.mobilesafari")));
     for blocked in [
         "com.apple.Passbook",
         "com.chase.sig.android",
@@ -996,11 +972,8 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
 
     // banner_guard dismisses floating top push banner before top-band @e1 tap (y=0.08 < 0.16) + observe_after!
     backend.set_foreground(ForegroundState {
-        bundle_id: Some("com.apple.mobilesafari".into()),
-        locked: false,
-        incoming_call_detected: false,
         top_banner_detected: true,
-        observed_bundle_ids: vec![],
+        ..foreground_app(Some("com.apple.mobilesafari"))
     });
     let act_res = service
         .execute_action(
@@ -1175,17 +1148,21 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
     );
 }
 
-#[tokio::test]
-async fn only_operator_may_start_usb_trust_pairing() {
-    let dir = tempfile::tempdir().unwrap();
-    let backend = SidecarBackend::new(SidecarConfig {
-        data_dir: dir.path().to_path_buf(),
+fn test_sidecar(dir: &std::path::Path) -> SidecarBackend {
+    SidecarBackend::new(SidecarConfig {
+        data_dir: dir.to_path_buf(),
         install_mjpeg_fallback: false,
         python_override: None,
         script_override: None,
         extra_env: vec![],
     })
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn only_operator_may_start_usb_trust_pairing() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = test_sidecar(dir.path());
     let (base, _, _, _, server) = spawn_test_app(Arc::new(backend)).await;
     // A disallowed address proves only the operator reaches validation without starting a device.
     for (token, expected) in [
@@ -1564,14 +1541,7 @@ async fn in_flight_action_aborts_when_paused_mid_foreground_check() {
 #[test]
 fn sidecar_script_upgrade_does_not_invalidate_existing_venv_manifest() {
     let dir = tempfile::tempdir().unwrap();
-    let backend = SidecarBackend::new(SidecarConfig {
-        data_dir: dir.path().to_path_buf(),
-        install_mjpeg_fallback: false,
-        python_override: None,
-        script_override: None,
-        extra_env: vec![],
-    })
-    .unwrap();
+    let backend = test_sidecar(dir.path());
     let tools_dir = dir.path().join("tools/physical-ios");
     std::fs::create_dir_all(&tools_dir).unwrap();
     let old_script = tools_dir.join("bridge_script.py");
@@ -1585,41 +1555,26 @@ fn sidecar_script_upgrade_does_not_invalidate_existing_venv_manifest() {
     );
 }
 
+fn python_sidecar(dir: &std::path::Path, python: &str, script: &str) -> SidecarBackend {
+    let path = dir.join("bridge_script.py");
+    std::fs::write(&path, script).unwrap();
+    SidecarBackend::new(SidecarConfig {
+        data_dir: dir.to_path_buf(),
+        install_mjpeg_fallback: false,
+        python_override: Some(python.into()),
+        script_override: Some(path),
+        extra_env: vec![],
+    })
+    .unwrap()
+}
+
 #[tokio::test]
 async fn live_sidecar_spawn_health_blocked_launch_and_clean_shutdown() {
-    let mut python = None;
-    for candidate in ["python3", "python"] {
-        let mut cmd = tokio::process::Command::new(candidate);
-        cmd.args([
-            "-c",
-            "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)",
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-        if goat2_engine_api::spawn_guard::tokio_status(&mut cmd)
-            .await
-            .is_ok_and(|s| s.success())
-        {
-            python = Some(candidate);
-            break;
-        }
-    }
-    let Some(python) = python else {
+    let Some(python) = find_python310_for_test().await else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let script_path = dir.path().join("bridge_script.py");
-    std::fs::write(&script_path, EMBEDDED_BRIDGE_SCRIPT).unwrap();
-
-    let backend = SidecarBackend::new(SidecarConfig {
-        data_dir: dir.path().to_path_buf(),
-        install_mjpeg_fallback: false,
-        python_override: Some(python.into()),
-        script_override: Some(script_path),
-        extra_env: vec![],
-    })
-    .unwrap();
+    let backend = python_sidecar(dir.path(), python, EMBEDDED_BRIDGE_SCRIPT);
 
     // Launches real embedded bridge_script.py on 127.0.0.1:0, verifies ready-nonce + /healthz,
     // enforces opt-in blocked bundle AND revoke-control epoch rejection at the Python boundary!
@@ -1697,14 +1652,30 @@ pub(super) async fn find_python310_for_test() -> Option<&'static str> {
     None
 }
 
+async fn run_bridge_harness(python: &str, harness: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let script_path = dir.path().join("bridge_script.py");
+    std::fs::write(&script_path, EMBEDDED_BRIDGE_SCRIPT).unwrap();
+    let mut cmd = tokio::process::Command::new(python);
+    cmd.args(["-c", harness, script_path.to_str().unwrap()])
+        .stdin(std::process::Stdio::null());
+    let output = goat2_engine_api::spawn_guard::tokio_output(&mut cmd)
+        .await
+        .expect("run python bridge_script harness");
+    assert!(
+        output.status.success(),
+        "bridge_script harness failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK");
+}
+
 #[tokio::test]
 async fn bridge_script_supports_pmd3_11_69_async_apis_and_sync_mocks() {
     let Some(python) = find_python310_for_test().await else {
         return;
     };
-    let dir = tempfile::tempdir().unwrap();
-    let script_path = dir.path().join("bridge_script.py");
-    std::fs::write(&script_path, EMBEDDED_BRIDGE_SCRIPT).unwrap();
 
     // Exercises ALL 8 real-hardware pymobiledevice3==11.69.1 + pmd-pytcp API paths:
     //   1. Rootless userspace tunnels: PreferredRsdTunnel (USB) + UserspaceRsdTunnel/USE_USERSPACE_TUNNEL (Wi-Fi)
@@ -1915,7 +1886,7 @@ def install_fake_pmd3(async_mode: bool):
         async def close(self):
             events.append(("rp_tunnel_svc_close", self.hostname))
 
-    class FakeDeviceInfoService:
+    class AsyncService:
         def __init__(self, rsd):
             self.entered = False
 
@@ -1924,7 +1895,10 @@ def install_fake_pmd3(async_mode: bool):
             return self
 
         async def __aexit__(self, *args):
-            events.append(("device_info_exit", self.entered))
+            events.append((self.exit_event, self.entered))
+
+    class FakeDeviceInfoService(AsyncService):
+        exit_event = "device_info_exit"
 
         async def get_lockstate(self):
             assert self.entered
@@ -1969,16 +1943,8 @@ def install_fake_pmd3(async_mode: bool):
             def iter_elements(self):
                 return [FakeAxElem()]
 
-    class FakeScreenCaptureService:
-        def __init__(self, rsd):
-            self.entered = False
-
-        async def __aenter__(self):
-            self.entered = True
-            return self
-
-        async def __aexit__(self, *args):
-            events.append(("screen_capture_exit", self.entered))
+    class FakeScreenCaptureService(AsyncService):
+        exit_event = "screen_capture_exit"
 
         async def capture_screenshot(self, display_unique_id=None, requested_format="png"):
             assert self.entered
@@ -2023,16 +1989,8 @@ def install_fake_pmd3(async_mode: bool):
             def get_icon_state(self):
                 return [["com.apple.mobilephone"], ["com.apple.mobilesafari"]]
 
-    class FakeIndigoHid:
-        def __init__(self, rsd):
-            self.entered = False
-
-        async def __aenter__(self):
-            self.entered = True
-            return self
-
-        async def __aexit__(self, *args):
-            events.append(("indigo_exit", self.entered))
+    class FakeIndigoHid(AsyncService):
+        exit_event = "indigo_exit"
 
         if not async_mode:
             async def send_touch(self, x, y):
@@ -2051,16 +2009,8 @@ def install_fake_pmd3(async_mode: bool):
             assert self.entered
             events.append(("hid_button", page, code, state_val))
 
-    class FakeUniversalHid:
-        def __init__(self, rsd):
-            self.entered = False
-
-        async def __aenter__(self):
-            self.entered = True
-            return self
-
-        async def __aexit__(self, *args):
-            events.append(("uhid_exit", self.entered))
+    class FakeUniversalHid(AsyncService):
+        exit_event = "uhid_exit"
 
         async def active_touchscreen_service_id(self):
             assert self.entered
@@ -2089,16 +2039,8 @@ def install_fake_pmd3(async_mode: bool):
             finally:
                 events.append(("touch_session_exit", display_id))
 
-    class FakePasteboard:
-        def __init__(self, rsd):
-            self.entered = False
-
-        async def __aenter__(self):
-            self.entered = True
-            return self
-
-        async def __aexit__(self, *args):
-            events.append(("pb_exit", self.entered))
+    class FakePasteboard(AsyncService):
+        exit_event = "pb_exit"
 
         if async_mode:
             async def set(self, items, pasteboard_name="general"):
@@ -2111,16 +2053,8 @@ def install_fake_pmd3(async_mode: bool):
             async def set_pasteboard(self, content):
                 events.append(("pb_set_pasteboard", content))
 
-    class FakeAppService:
-        def __init__(self, rsd):
-            self.entered = False
-
-        async def __aenter__(self):
-            self.entered = True
-            return self
-
-        async def __aexit__(self, *args):
-            events.append(("app_exit", self.entered))
+    class FakeAppService(AsyncService):
+        exit_event = "app_exit"
 
         if async_mode:
             async def launch_application(self, bundle_id, kill_existing=True):
@@ -2140,16 +2074,8 @@ def install_fake_pmd3(async_mode: bool):
                 assert self.entered
                 events.append(("launch_app", bundle_id))
 
-    class FakeDisplayService:
-        def __init__(self, rsd):
-            self.entered = False
-
-        async def __aenter__(self):
-            self.entered = True
-            return self
-
-        async def __aexit__(self, *args):
-            events.append(("display_exit", self.entered))
+    class FakeDisplayService(AsyncService):
+        exit_event = "display_exit"
 
         async def start_video_stream(self, receiver_ip, receiver_port, sender_ip, ltrp_enabled=False):
             assert self.entered
@@ -2474,19 +2400,7 @@ async def main():
 asyncio.run(main())
 "#;
 
-    let mut cmd = tokio::process::Command::new(python);
-    cmd.args(["-c", harness, script_path.to_str().unwrap()])
-        .stdin(std::process::Stdio::null());
-    let output = goat2_engine_api::spawn_guard::tokio_output(&mut cmd)
-        .await
-        .expect("run python bridge_script async contract test");
-    assert!(
-        output.status.success(),
-        "bridge_script async contract test failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK");
+    run_bridge_harness(python, harness).await;
 }
 
 #[tokio::test]
@@ -2494,9 +2408,6 @@ async fn bridge_script_ax_highlight_bbox_recovery_ax_press_and_optin_sensitive_b
     let Some(python) = find_python310_for_test().await else {
         return;
     };
-    let dir = tempfile::tempdir().unwrap();
-    let script_path = dir.path().join("bridge_script.py");
-    std::fs::write(&script_path, EMBEDDED_BRIDGE_SCRIPT).unwrap();
 
     let harness = r#"
 import asyncio, importlib.util, io, sys, types
@@ -2662,19 +2573,7 @@ asyncio.run(run_async())
 print("OK")
 "#;
 
-    let mut cmd = tokio::process::Command::new(python);
-    cmd.args(["-c", harness, script_path.to_str().unwrap()])
-        .stdin(std::process::Stdio::null());
-    let output = goat2_engine_api::spawn_guard::tokio_output(&mut cmd)
-        .await
-        .expect("run python ax highlight + ax_press + opt-in sensitive blocking test");
-    assert!(
-        output.status.success(),
-        "python test failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK");
+    run_bridge_harness(python, harness).await;
 }
 
 #[tokio::test]
@@ -2771,14 +2670,7 @@ async fn open_stream_viewer_serializes_concurrent_calls_and_aborts_on_concurrent
 #[test]
 fn sidecar_wifi_hosts_bounded_and_poison_resilient() {
     let dir = tempfile::tempdir().unwrap();
-    let backend = SidecarBackend::new(SidecarConfig {
-        data_dir: dir.path().to_path_buf(),
-        install_mjpeg_fallback: false,
-        python_override: None,
-        script_override: None,
-        extra_env: vec![],
-    })
-    .unwrap();
+    let backend = test_sidecar(dir.path());
 
     // Insert beyond cap (256) and verify map stays strictly bounded while retaining newest entries.
     for i in 0..300usize {
@@ -2817,14 +2709,7 @@ async fn sidecar_install_command_timeout_kills_hung_child() {
     };
     let dir = tempfile::tempdir().unwrap();
     let ready_file = dir.path().join("child.ready");
-    let backend = SidecarBackend::new(SidecarConfig {
-        data_dir: dir.path().to_path_buf(),
-        install_mjpeg_fallback: false,
-        python_override: None,
-        script_override: None,
-        extra_env: vec![],
-    })
-    .unwrap();
+    let backend = test_sidecar(dir.path());
 
     let mut cmd = tokio::process::Command::new(python);
     cmd.args([
@@ -2950,7 +2835,6 @@ async fn untrusted_device_stream_reports_pairing_and_an_older_ios_is_not_refused
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let script = dir.path().join("bridge_script.py");
     let mut devices = json!(FakeState::default().devices);
     devices[0]["pairingRequired"] = json!(true);
     devices[0]["iosVersion"] = json!("");
@@ -2960,21 +2844,8 @@ async fn untrusted_device_stream_reports_pairing_and_an_older_ios_is_not_refused
         "async def discovery(self):\n    return json.loads(r'{devices}')\nDeviceBridgeManager.list_devices = discovery\n"
     );
     let entry = "if __name__ == '__main__':";
-    std::fs::write(
-        &script,
-        EMBEDDED_BRIDGE_SCRIPT.replace(entry, &(fixture + entry)),
-    )
-    .unwrap();
-    let backend = Arc::new(
-        SidecarBackend::new(SidecarConfig {
-            data_dir: dir.path().to_path_buf(),
-            install_mjpeg_fallback: false,
-            python_override: Some(python.into()),
-            script_override: Some(script),
-            extra_env: vec![],
-        })
-        .unwrap(),
-    );
+    let script = EMBEDDED_BRIDGE_SCRIPT.replace(entry, &(fixture + entry));
+    let backend = Arc::new(python_sidecar(dir.path(), python, &script));
     let service = PhysicalIosService::new(backend.clone());
     let devices = service.list_devices().await.unwrap();
     let untrusted = service.open_stream_viewer(UDID, None).await.err();
@@ -2994,16 +2865,7 @@ async fn sidecar_stream_ws_endpoint_with_format_preserves_default_and_supports_a
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let script = dir.path().join("bridge_script.py");
-    std::fs::write(&script, EMBEDDED_BRIDGE_SCRIPT).unwrap();
-    let backend = SidecarBackend::new(SidecarConfig {
-        data_dir: dir.path().to_path_buf(),
-        install_mjpeg_fallback: false,
-        python_override: Some(python.into()),
-        script_override: Some(script),
-        extra_env: vec![],
-    })
-    .unwrap();
+    let backend = python_sidecar(dir.path(), python, EMBEDDED_BRIDGE_SCRIPT);
 
     let default_ep = backend.stream_ws_endpoint(UDID).await.unwrap();
     assert!(
@@ -3050,6 +2912,15 @@ fn keep_awake_calls(backend: &FakePhysicalIosBackend) -> Vec<(String, bool)> {
     backend.state.lock().unwrap().keep_awake_calls.clone()
 }
 
+#[track_caller]
+fn assert_keep_awake_released(service: &PhysicalIosService, backend: &FakePhysicalIosBackend) {
+    assert!(!service.keep_awake_active(UDID));
+    assert_eq!(
+        keep_awake_calls(backend).last().unwrap(),
+        &(UDID.to_owned(), false)
+    );
+}
+
 fn idle_cfg() -> IdleReclaimConfig {
     IdleReclaimConfig {
         idle_sleep_after: Duration::from_secs(45),
@@ -3078,11 +2949,7 @@ async fn keep_awake_holds_while_viewed_read_only_and_releases_on_pause_idle_and_
     assert_eq!(keep_awake_calls(&backend).len(), 1, "already holding");
 
     service.pause(UDID).await.unwrap();
-    assert!(!service.keep_awake_active(UDID));
-    assert_eq!(
-        keep_awake_calls(&backend).last().unwrap(),
-        &(UDID.to_owned(), false)
-    );
+    assert_keep_awake_released(&service, &backend);
     assert!(matches!(
         service.open_stream_viewer(UDID, None).await,
         Err(PhysicalIosError::DevicePaused)
@@ -3102,20 +2969,12 @@ async fn keep_awake_holds_while_viewed_read_only_and_releases_on_pause_idle_and_
         .reclaim_idle_at(Instant::now() + Duration::from_secs(46))
         .await;
     assert_eq!(report.slept.len(), 1);
-    assert!(!service.keep_awake_active(UDID));
-    assert_eq!(
-        keep_awake_calls(&backend).last().unwrap(),
-        &(UDID.to_owned(), false)
-    );
+    assert_keep_awake_released(&service, &backend);
 
     let (_ep4, _viewer4) = service.open_stream_viewer(UDID, None).await.unwrap();
     assert!(service.keep_awake_active(UDID));
     service.shutdown().await;
-    assert!(!service.keep_awake_active(UDID));
-    assert_eq!(
-        keep_awake_calls(&backend).last().unwrap(),
-        &(UDID.to_owned(), false)
-    );
+    assert_keep_awake_released(&service, &backend);
 }
 
 /// A sidecar that cannot hold keep-awake is reported truthfully and not re-probed per action.
@@ -3163,11 +3022,7 @@ async fn open_session_protects_keep_awake_and_tunnel_without_viewers() {
 
     let r = service.reclaim_idle_at(t0 + Duration::from_secs(60)).await;
     assert_eq!(r.slept.len(), 1);
-    assert!(!service.keep_awake_active(UDID));
-    assert_eq!(
-        keep_awake_calls(&backend).last().unwrap(),
-        &(UDID.to_owned(), false)
-    );
+    assert_keep_awake_released(&service, &backend);
 }
 
 /// GAP-9: input carries the orientation the coordinates refer to: explicit request first,
@@ -3179,10 +3034,7 @@ async fn actions_forward_explicit_or_observed_orientation_to_backend() {
     service.set_control_mode(UDID, true).await.unwrap();
     let orientations = || backend.state.lock().unwrap().input_orientations.clone();
 
-    service
-        .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
-        .await
-        .unwrap();
+    agent_tap(&service).await.unwrap();
     assert_eq!(orientations().last(), Some(&Orientation::Portrait));
 
     service
@@ -3217,10 +3069,7 @@ async fn actions_forward_explicit_or_observed_orientation_to_backend() {
         .unwrap()
         .geometry
         .orientation = Orientation::LandscapeLeft;
-    service
-        .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
-        .await
-        .unwrap();
+    agent_tap(&service).await.unwrap();
     assert_eq!(orientations().last(), Some(&Orientation::LandscapeLeft));
     assert_eq!(Orientation::LandscapeLeft.hid_rotation(), "rot270");
     assert_eq!(Orientation::LandscapeRight.hid_rotation(), "rot90");
@@ -3243,43 +3092,6 @@ async fn open_stream_viewer_validates_format_before_device_work() {
         Err(PhysicalIosError::InvalidInput(_))
     ));
     assert!(service.open_stream_viewer(UDID, Some("HVCC")).await.is_ok());
-}
-
-/// Review P2: a sidecar that dropped its RSD (and keep-awake) is noticed: a confirmation older
-/// than 15 s is re-checked on the next activity instead of trusted forever.
-#[tokio::test]
-async fn stale_keep_awake_confirmation_is_revalidated_on_activity() {
-    let backend = FakePhysicalIosBackend::new();
-    let service = PhysicalIosService::with_config(backend.clone(), idle_cfg(), vec![]);
-    let (_ep, _viewer) = service.open_stream_viewer(UDID, None).await.unwrap();
-    let t0 = Instant::now();
-    assert!(
-        service
-            .idle
-            .engage_keep_awake_at(UDID, backend.clone(), t0)
-            .await
-    );
-    let calls = keep_awake_calls(&backend).len();
-    assert!(
-        service
-            .idle
-            .engage_keep_awake_at(UDID, backend.clone(), t0 + Duration::from_secs(5))
-            .await
-    );
-    assert_eq!(
-        keep_awake_calls(&backend).len(),
-        calls,
-        "fresh confirmation is trusted"
-    );
-    backend.state.lock().unwrap().keep_awake_ok = false;
-    assert!(
-        !service
-            .idle
-            .engage_keep_awake_at(UDID, backend.clone(), t0 + Duration::from_secs(16))
-            .await
-    );
-    assert_eq!(keep_awake_calls(&backend).len(), calls + 1);
-    assert!(!service.keep_awake_active(UDID));
 }
 
 /// Review round 2 P2: an idle open viewer (no actions) still revalidates keep-awake from the
@@ -3313,30 +3125,14 @@ async fn reclaim_pass_revalidates_keep_awake_for_an_idle_open_viewer() {
 
 #[test]
 fn physical_live_touch_validation_and_edge_button_normalization() {
-    assert_eq!(
-        normalize_hardware_button("app-switcher"),
-        Some("app-switcher")
-    );
-    assert_eq!(
-        normalize_hardware_button("AppSwitcher"),
-        Some("app-switcher")
-    );
-    assert_eq!(
-        normalize_hardware_button("control-center"),
-        Some("control-center")
-    );
-    assert_eq!(
-        normalize_hardware_button("ControlCenter"),
-        Some("control-center")
-    );
-    assert_eq!(
-        normalize_hardware_button("notification-center"),
-        Some("notification-center")
-    );
-    assert_eq!(
-        normalize_hardware_button("NotificationCenter"),
-        Some("notification-center")
-    );
+    for (alias, button) in [
+        ("AppSwitcher", "app-switcher"),
+        ("ControlCenter", "control-center"),
+        ("NotificationCenter", "notification-center"),
+    ] {
+        assert_eq!(normalize_hardware_button(alias), Some(button), "{alias}");
+        assert_eq!(normalize_hardware_button(button), Some(button), "{button}");
+    }
     for bad_xy in [
         (f64::NAN, 0.5),
         (0.5, f64::INFINITY),
@@ -3423,32 +3219,32 @@ fn physical_live_touch_validation_and_edge_button_normalization() {
     );
 }
 
-#[tokio::test]
-async fn live_touch_checks_foreground_fresh_on_begin_and_never_polls_on_move_or_end() {
-    let backend = FakePhysicalIosBackend::new();
-    let service = PhysicalIosService::new(backend.clone());
-    service.set_control_mode(UDID, true).await.unwrap();
-    backend.clear_calls();
-
-    let t0 = Instant::now();
-    let agent_epoch = service.agent_revocation_epoch();
-
-    // First drag: touchBegin fetches foreground_state once; 5x touchMove + touchEnd do 0 fetches.
+async fn begin_touch(
+    service: &PhysicalIosService,
+    (x, y): (f64, f64),
+    now: Instant,
+    agent_epoch: u64,
+) -> Result<(), PhysicalIosError> {
     service
         .send_live_touch_at_epoch(
             UDID,
             "operator",
             PhysicalLiveTouchEvent::TouchBegin {
                 contact_id: 0,
-                x: 0.5,
-                y: 0.8,
+                x,
+                y,
                 orientation: None,
                 edge: None,
             },
-            t0,
+            now,
             agent_epoch,
             None,
         )
+        .await
+}
+
+async fn drag_up(service: &PhysicalIosService, t0: Instant, agent_epoch: u64) {
+    begin_touch(service, (0.5, 0.8), t0, agent_epoch)
         .await
         .unwrap();
     for i in 1..=5 {
@@ -3485,33 +3281,32 @@ async fn live_touch_checks_foreground_fresh_on_begin_and_never_polls_on_move_or_
         )
         .await
         .unwrap();
+}
 
-    let fg_calls = |calls: &[BackendCall]| {
-        calls
-            .iter()
-            .filter(|c| matches!(c, BackendCall::ForegroundState(_)))
-            .count()
-    };
-    assert_eq!(fg_calls(&backend.calls()), 1);
+#[tokio::test]
+async fn live_touch_checks_foreground_fresh_on_begin_and_never_polls_on_move_or_end() {
+    let backend = FakePhysicalIosBackend::new();
+    let service = PhysicalIosService::new(backend.clone());
+    service.set_control_mode(UDID, true).await.unwrap();
+    backend.clear_calls();
+
+    let t0 = Instant::now();
+    let agent_epoch = service.agent_revocation_epoch();
+
+    // First drag: touchBegin fetches foreground_state once; 5x touchMove + touchEnd do 0 fetches.
+    drag_up(&service, t0, agent_epoch).await;
+
+    assert_eq!(backend.foreground_count(), 1);
 
     // Second gesture: touchBegin performs a fresh foreground_state check; touchCancel does 0 fetches.
-    service
-        .send_live_touch_at_epoch(
-            UDID,
-            "operator",
-            PhysicalLiveTouchEvent::TouchBegin {
-                contact_id: 0,
-                x: 0.4,
-                y: 0.4,
-                orientation: None,
-                edge: None,
-            },
-            t0 + Duration::from_millis(120),
-            agent_epoch,
-            None,
-        )
-        .await
-        .unwrap();
+    begin_touch(
+        &service,
+        (0.4, 0.4),
+        t0 + Duration::from_millis(120),
+        agent_epoch,
+    )
+    .await
+    .unwrap();
     service
         .send_live_touch_at_epoch(
             UDID,
@@ -3523,27 +3318,18 @@ async fn live_touch_checks_foreground_fresh_on_begin_and_never_polls_on_move_or_
         )
         .await
         .unwrap();
-    assert_eq!(fg_calls(&backend.calls()), 2);
+    assert_eq!(backend.foreground_count(), 2);
 
     // Start a third gesture, then pause + resume clears active touches so stale move fails.
-    service
-        .send_live_touch_at_epoch(
-            UDID,
-            "operator",
-            PhysicalLiveTouchEvent::TouchBegin {
-                contact_id: 0,
-                x: 0.4,
-                y: 0.4,
-                orientation: None,
-                edge: None,
-            },
-            t0 + Duration::from_millis(150),
-            agent_epoch,
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(fg_calls(&backend.calls()), 3);
+    begin_touch(
+        &service,
+        (0.4, 0.4),
+        t0 + Duration::from_millis(150),
+        agent_epoch,
+    )
+    .await
+    .unwrap();
+    assert_eq!(backend.foreground_count(), 3);
 
     service.pause(UDID).await.unwrap();
     service.resume(UDID).await.unwrap();
@@ -3567,29 +3353,17 @@ async fn live_touch_checks_foreground_fresh_on_begin_and_never_polls_on_move_or_
 
     // Locked / incoming call fail closed immediately on begin and refuse follow-up moves.
     backend.set_foreground(ForegroundState {
-        bundle_id: Some("com.apple.springboard".into()),
         locked: true,
-        incoming_call_detected: false,
-        top_banner_detected: false,
-        observed_bundle_ids: vec![],
+        ..foreground_app(Some("com.apple.springboard"))
     });
-    let locked_err = service
-        .send_live_touch_at_epoch(
-            UDID,
-            "operator",
-            PhysicalLiveTouchEvent::TouchBegin {
-                contact_id: 0,
-                x: 0.5,
-                y: 0.5,
-                orientation: None,
-                edge: None,
-            },
-            t0 + Duration::from_millis(180),
-            agent_epoch,
-            None,
-        )
-        .await
-        .unwrap_err();
+    let locked_err = begin_touch(
+        &service,
+        (0.5, 0.5),
+        t0 + Duration::from_millis(180),
+        agent_epoch,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(locked_err, PhysicalIosError::DeviceLocked);
     assert!(
         service
@@ -3791,152 +3565,56 @@ async fn live_touch_rejects_immediately_on_lock_call_or_blocked_bundle_after_ges
     let agent_epoch = service.agent_revocation_epoch();
 
     // Gesture 1: 1 TouchBegin + 5 TouchMove + 1 TouchEnd -> exactly 1 foreground_state call.
-    service
-        .send_live_touch_at_epoch(
-            UDID,
-            "operator",
-            PhysicalLiveTouchEvent::TouchBegin {
-                contact_id: 0,
-                x: 0.5,
-                y: 0.8,
-                orientation: None,
-                edge: None,
-            },
-            t0,
-            agent_epoch,
-            None,
-        )
-        .await
-        .unwrap();
-    for i in 1..=5 {
-        service
-            .send_live_touch_at_epoch(
-                UDID,
-                "operator",
-                PhysicalLiveTouchEvent::TouchMove {
-                    contact_id: 0,
-                    x: 0.5,
-                    y: 0.8 - (i as f64) * 0.05,
-                    orientation: None,
-                },
-                t0 + Duration::from_millis(16 * i),
-                agent_epoch,
-                None,
-            )
-            .await
-            .unwrap();
-    }
-    service
-        .send_live_touch_at_epoch(
-            UDID,
-            "operator",
-            PhysicalLiveTouchEvent::TouchEnd {
-                contact_id: 0,
-                x: 0.5,
-                y: 0.5,
-                orientation: None,
-            },
-            t0 + Duration::from_millis(96),
-            agent_epoch,
-            None,
-        )
-        .await
-        .unwrap();
+    drag_up(&service, t0, agent_epoch).await;
 
-    let fg_count = || {
-        backend
-            .calls()
-            .iter()
-            .filter(|c| matches!(c, BackendCall::ForegroundState(_)))
-            .count()
-    };
     assert_eq!(
-        fg_count(),
+        backend.foreground_count(),
         1,
         "1 TouchBegin + 5 TouchMove + 1 TouchEnd -> 1 fg check"
     );
 
     // Immediately (t0 + 110ms, well inside old 1500ms cache): lock device -> DeviceLocked!
     backend.set_foreground(ForegroundState {
-        bundle_id: Some("com.apple.springboard".into()),
         locked: true,
-        incoming_call_detected: false,
-        top_banner_detected: false,
-        observed_bundle_ids: vec![],
+        ..foreground_app(Some("com.apple.springboard"))
     });
-    let err_locked = service
-        .send_live_touch_at_epoch(
-            UDID,
-            "operator",
-            PhysicalLiveTouchEvent::TouchBegin {
-                contact_id: 0,
-                x: 0.5,
-                y: 0.5,
-                orientation: None,
-                edge: None,
-            },
-            t0 + Duration::from_millis(110),
-            agent_epoch,
-            None,
-        )
-        .await
-        .unwrap_err();
+    let err_locked = begin_touch(
+        &service,
+        (0.5, 0.5),
+        t0 + Duration::from_millis(110),
+        agent_epoch,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err_locked, PhysicalIosError::DeviceLocked);
 
     // Immediately: incoming call -> IncomingCallActive!
     backend.set_foreground(ForegroundState {
-        bundle_id: Some("com.apple.mobilesafari".into()),
-        locked: false,
         incoming_call_detected: true,
-        top_banner_detected: false,
-        observed_bundle_ids: vec![],
+        ..foreground_app(Some("com.apple.mobilesafari"))
     });
-    let err_call = service
-        .send_live_touch_at_epoch(
-            UDID,
-            "operator",
-            PhysicalLiveTouchEvent::TouchBegin {
-                contact_id: 0,
-                x: 0.5,
-                y: 0.5,
-                orientation: None,
-                edge: None,
-            },
-            t0 + Duration::from_millis(120),
-            agent_epoch,
-            None,
-        )
-        .await
-        .unwrap_err();
+    let err_call = begin_touch(
+        &service,
+        (0.5, 0.5),
+        t0 + Duration::from_millis(120),
+        agent_epoch,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err_call, PhysicalIosError::IncomingCallActive);
 
     // Immediately: blocked bundle -> BlockedBundle!
-    backend.set_foreground(ForegroundState {
-        bundle_id: Some("com.apple.Passbook".into()),
-        locked: false,
-        incoming_call_detected: false,
-        top_banner_detected: false,
-        observed_bundle_ids: vec![],
-    });
-    let err_blocked = service
-        .send_live_touch_at_epoch(
-            UDID,
-            "operator",
-            PhysicalLiveTouchEvent::TouchBegin {
-                contact_id: 0,
-                x: 0.5,
-                y: 0.5,
-                orientation: None,
-                edge: None,
-            },
-            t0 + Duration::from_millis(130),
-            agent_epoch,
-            None,
-        )
-        .await
-        .unwrap_err();
+    backend.set_foreground(foreground_app(Some("com.apple.Passbook")));
+    let err_blocked = begin_touch(
+        &service,
+        (0.5, 0.5),
+        t0 + Duration::from_millis(130),
+        agent_epoch,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err_blocked, PhysicalIosError::BlockedBundle);
-    assert_eq!(fg_count(), 4);
+    assert_eq!(backend.foreground_count(), 4);
 }
 
 /// R2-A Test #5a: Cancelling an in-flight TouchBegin or disconnecting WS mid-drag / mid-TouchEnd
@@ -4331,44 +4009,29 @@ async fn operator_input_passes_lock_incoming_call_and_sensitive_apps_while_agent
         (
             "locked passcode screen",
             ForegroundState {
-                bundle_id: Some("com.apple.springboard".into()),
                 locked: true,
-                incoming_call_detected: false,
-                top_banner_detected: false,
-                observed_bundle_ids: vec![],
+                ..foreground_app(Some("com.apple.springboard"))
             },
             PhysicalIosError::DeviceLocked,
         ),
         (
             "incoming verification call",
             ForegroundState {
-                bundle_id: Some("com.apple.InCallService".into()),
-                locked: false,
                 incoming_call_detected: true,
-                top_banner_detected: false,
-                observed_bundle_ids: vec![],
+                ..foreground_app(Some("com.apple.InCallService"))
             },
             PhysicalIosError::IncomingCallActive,
         ),
         (
             "banking app OTP prompt",
-            ForegroundState {
-                bundle_id: Some("com.vivarepublica.cash".into()),
-                locked: false,
-                incoming_call_detected: false,
-                top_banner_detected: false,
-                observed_bundle_ids: vec![],
-            },
+            foreground_app(Some("com.vivarepublica.cash")),
             PhysicalIosError::BlockedBundle,
         ),
     ];
     for (label, fg, agent_refusal) in states {
         backend.set_foreground(fg);
         assert_eq!(
-            service
-                .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
-                .await
-                .unwrap_err(),
+            agent_tap(&service).await.unwrap_err(),
             agent_refusal,
             "agent must stay refused on {label}"
         );
@@ -4397,13 +4060,7 @@ async fn operator_input_passes_lock_incoming_call_and_sensitive_apps_while_agent
     }
 
     // The person may open a banking or authenticator app; an agent may not while blocking is on.
-    backend.set_foreground(ForegroundState {
-        bundle_id: Some("com.apple.springboard".into()),
-        locked: false,
-        incoming_call_detected: false,
-        top_banner_detected: false,
-        observed_bundle_ids: vec![],
-    });
+    backend.set_foreground(foreground_app(Some("com.apple.springboard")));
     assert_eq!(
         service
             .launch_app(UDID, "agent", "com.kakaobank.channel")

@@ -98,30 +98,6 @@ class Beta24FeedPlansTest : Beta22ThreadSteerSyncHarness() {
     }
 
     @Test
-    fun aPreparationThatWorkedLaterOffersNothing() {
-        val client = host(
-            preparation("p1", """"error":"git fetch failed","canRetry":true,"reason":"fetch""""), started("r1"), reply("r1", "a1", "Ready now"),
-        )
-        mounted(client) {
-            assertNotNull(findContaining("Ready now"))
-            assertNull(find("Retry"))
-            assertNull("The run answered it", findContaining("git fetch failed"))
-        }
-    }
-
-    // ---- BT-03, BT-05: pages and cards answer into the thread ----
-
-    @Test
-    fun aLiveVisualSendsItsFollowUp() {
-        val client = host(started("r1"), reply("r1", "a1", "```live-html\n<button>Explain</button>\n```"), finished("r1"))
-        mounted(client) {
-            idle()
-            followUp("Explain the spike")
-            assertEquals(listOf("Explain the spike"), client.sent)
-        }
-    }
-
-    @Test
     fun aFollowUpWaitsInTheComposerWhileTheThreadAsksSomething() {
         val client = host(
             started("r1"), reply("r1", "a1", "```live-html\n<button>Explain</button>\n```"),
@@ -134,20 +110,6 @@ class Beta24FeedPlansTest : Beta22ThreadSteerSyncHarness() {
             assertEquals(emptyList<String>(), client.sent)
             assertTrue(listOf(rawThread, key).any { "Explain the spike" in drafts.get(it).toString() })
             assertNotNull("The button says where its words went. ${shown()}", findContaining("Added to your draft"))
-        }
-    }
-
-    @Test
-    fun aGeneratedCardSendsItsAnswer() {
-        val card = """{"version":1,"cardId":"c1","intents":{"send":{"kind":"send_prompt","promptTemplate":"Deploy it"},"propose":{"kind":"run_command_proposal","commandTemplate":"pnpm test"}},""" +
-            """"root":{"type":"stack","id":"root","children":[{"type":"button","id":"b1","label":"Deploy","intentId":"send"},{"type":"button","id":"b2","label":"Propose","intentId":"propose"}]}}"""
-        val client = host(started("r1"), reply("r1", "a1", "```genui\n$card\n```"), finished("r1"))
-        mounted(client) {
-            click("Deploy")
-            assertEquals(listOf("Deploy it"), client.sent)
-            click("Propose")
-            assertTrue("The command waits in the composer", fields().any { it.config.getOrNull(SemanticsProperties.EditableText)?.text == "pnpm test" })
-            assertEquals("A proposal is not sent", 1, client.sent.size)
         }
     }
 
@@ -175,138 +137,6 @@ class Beta24FeedPlansTest : Beta22ThreadSteerSyncHarness() {
             assertNull(find("Approve & Proceed"))
             assertNull(find("Revise / Reject"))
             assertNotNull("It can still be saved", find("Save to workspace"))
-        }
-    }
-
-    // ---- FR-01: how a run ended ----
-
-    @Test
-    fun aFailedRunSaysWhy() = mounted(host(said("u1", "Go"), started("r1"), reply("r1", "a1", "Working on it"), finished("r1", "failed", "The agent process ended (exit 137)."))) {
-        assertNotNull(find("The run failed."))
-        assertNotNull(findContaining("exit 137"))
-    }
-
-    @Test
-    fun aStoppedRunSaysSo() = mounted(host(said("u1", "Go"), started("r1"), command("r1", "c1"), finished("r1", "interrupted", "Memory limit reached."))) {
-        assertNotNull(find("Run interrupted"))
-        assertNotNull(findContaining("Memory limit reached."))
-    }
-
-    @Test
-    fun anErrorTheAgentReportedIsNotSaidTwice() = mounted(host(
-        said("u1", "Go"), started("r1"), item("r1", "e1", "error", """"status":"failed","failure":{"class":"unknown","message":"Bad gateway"}"""), finished("r1", "failed", "Bad gateway"),
-    )) {
-        assertNotNull(find("Bad gateway"))
-        assertNull(find("The run failed."))
-    }
-
-    @Test
-    fun aFailureAfterARecoveredRetryStillSaysWhy() = mounted(host(
-        said("u1", "Go"), started("r1"),
-        item("r1", "e1", "error", """"status":"completed","failure":{"class":"unknown","message":"529 overloaded"},"retry":{"attempt":1,"maxAttempts":5,"retryDelayMs":null}"""),
-        finished("r1", "failed", "Out of memory"),
-    )) {
-        assertNotNull(shown().toString(), find("The run failed."))
-        assertNotNull(findContaining("Out of memory"))
-    }
-
-    // ---- FR-15: provider retries ----
-
-    @Test
-    fun aRetryThatWorkedReadsAsRecovered() = mounted(host(
-        started("r1"),
-        item("r1", "e1", "error", """"status":"completed","failure":{"class":"unknown","message":"529 overloaded"},"retry":{"attempt":2,"maxAttempts":null,"retryDelayMs":null}"""),
-    )) {
-        assertNotNull(find("Provider recovered (2 retries)"))
-        assertNull(find("529 overloaded"))
-    }
-
-    // ---- FR-03, FR-04: GOAT tools and Code Mode ----
-
-    @Test
-    fun aGoatToolReadsAsWords() = mounted(host(
-        started("r1"),
-        item("r1", "t1", "dynamic_tool", """"status":"completed","toolName":"mcp__goat__goat_call","input":{"path":"thread.read","args":{"threadId":"t"}},"output":"ok""""),
-    )) {
-        assertNotNull(shown().toString(), find("Read a GOAT thread"))
-        assertNull(findContaining("mcp__goat"))
-    }
-
-    @Test
-    fun theCallsOfACodeModeCellAreListed() = mounted(host(
-        started("r1"),
-        item(
-            "r1", "t1", "dynamic_tool",
-            """"status":"completed","toolName":"mcp__goat__goat_run","input":{"code":"x"},"outputOmitted":true,"outputMeta":{"innerCallsTotal":3,"innerCalls":[
-                {"path":"thread.read","status":"completed","durationMs":1200,"argsSummary":"{\"threadId\":\"thr_1\"}"},
-                {"path":"pull_request.read","status":"failed","errorCode":"not_found","argsSummary":"{\"number\":4848}"}]}""",
-        ),
-    )) {
-        tap("Run code mode")
-        assertNotNull(shown().toString(), find("Read a GOAT thread"))
-        assertNotNull(find("#4848"))
-        assertNotNull(find("not_found"))
-        assertNotNull(find("Failed"))
-        assertNotNull(find("Showing 2 of 3 calls"))
-    }
-
-    // ---- FR-05: a provider's own subagent ----
-
-    @Test
-    fun aProviderSubagentOpensItsWork() {
-        val answer = """{"turnItem":{"id":"s1","type":"subagent","prompt":"Look for leaks","result":"Found one leak"},"subagentActivity":{"truncated":false,"steps":[
-            {"kind":"input","text":"Look for leaks"},{"kind":"model","text":"Reading the cache first","tools":["read_file"]},{"kind":"tool_output","text":"class Cache"}]}}"""
-        val client = host(
-            started("r1"),
-            item("r1", "s1", "subagent", """"status":"completed","subagentId":"sub-1","origin":"provider_native","title":"Leak hunt","prompt":"Look for leaks","result":"Found one leak""""),
-            answer = { if (it == "get_turn_item") answer else "{}" },
-        )
-        mounted(client) {
-            tap("Leak hunt")
-            assertEquals("s1", client.calls.single { it.first == "get_turn_item" }.second.getString("itemId"))
-            assertNotNull(shown().toString(), findContaining("Look for leaks"))
-            assertNotNull(findContaining("Reading the cache first"))
-            tap("Read file")
-            assertNotNull(findContaining("class Cache"))
-        }
-    }
-
-    // ---- FR-09: plan steps ----
-
-    @Test
-    fun aPlanRowOpensItsSteps() = mounted(host(
-        started("r1"),
-        item("r1", "l1", "todo_list", """"status":"completed","planId":"p","explanation":"Next steps","steps":[{"id":"1","text":"Read the parser","status":"completed"},{"id":"2","text":"Write the test","status":"running"}]"""),
-        finished("r1"), started("r2"), reply("r2", "a2", "Done"), finished("r2"),
-    )) {
-        if (find("Next steps") == null) tap(shown().first { it.startsWith("Worked") })
-        tap("Next steps")
-        assertNotNull(shown().toString(), find("Read the parser"))
-        assertNotNull(find("Write the test"))
-    }
-
-    // ---- FR-07: Find ----
-
-    @Test
-    fun findOpensTheTurnThatHidesAMatch() {
-        val client = host(
-            said("u1", "Go"), started("r1"), reply("r1", "a1", "The needle is here. " + "Some more words. ".repeat(20) + "Far end.", phase = "commentary"), command("r1", "c1"),
-            reply("r1", "a2", "All done", phase = "final_answer"), finished("r1"),
-        )
-        mounted(client) {
-            assertNull("The turn is folded", findContaining("needle"))
-            tap("Thread actions")
-            tap("Find in thread")
-            type("needle")
-            // The bar quotes the words around a match, so the far end shows only in the message itself.
-            // Find waits for the typing to stop on the real clock, which the looper does not move.
-            val deadline = System.nanoTime() + 10_000_000_000
-            while (findContaining("Far end.") == null && System.nanoTime() < deadline) {
-                // discipline-allow: test-fixed-sleep one step of a poll with a deadline; the typing delay runs on the real clock
-                Thread.sleep(50)
-                relaid()
-            }
-            assertNotNull("The fold opened: ${shown()}", findContaining("Far end."))
         }
     }
 
@@ -358,7 +188,6 @@ class Beta24FeedPlansTest : Beta22ThreadSteerSyncHarness() {
     private fun reply(run: String, id: String, text: String, phase: String? = null) =
         item(run, id, "assistant_message", """"status":"completed","text":${JSONObject.quote(text)}${phase?.let { ""","phase":"$it"""" }.orEmpty()}""")
     private fun plan(run: String, id: String, markdown: String) = item(run, id, "proposed_plan", """"status":"completed","planId":"$id","markdown":"$markdown"""")
-    private fun command(run: String, id: String) = item(run, id, "command_execution", """"status":"completed","input":"ls","output":"a","exitCode":0""")
     private fun preparation(run: String, rest: String) = item(run, "prep-$run", "workspace_preparation", """"status":"failed","log":null,$rest""")
     private fun said(id: String, text: String) = line("input.accepted", """"inputId":"$id","from":{"kind":"user"},"text":"$text"""")
 

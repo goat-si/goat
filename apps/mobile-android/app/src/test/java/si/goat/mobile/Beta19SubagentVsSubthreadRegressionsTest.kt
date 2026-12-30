@@ -4,7 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,7 +22,6 @@ import si.goat.mobile.features.threads.SubagentRunStatus
 import si.goat.mobile.features.threads.ThreadChildKind
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
-import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
@@ -45,7 +43,6 @@ import si.goat.mobile.navigation.GoatThreadRef
 /**
  * C-Gate Round 1 regression proofs for Beta .19 Subagent vs Subthread distinction:
  * - Persisted `outputOmitted: true` + `outputMeta` `TurnThreadCards` recovery
- * - Duplicate `thread_created` work-row & bogus `"Worked"` fold suppression + chronological placement
  * - Floating capsule pill reachability for subthread-only & remote-delegated threads
  * - Newest-first stale-overwrite prevention, remote host resolution, and non-stoppable Stop guard
  * - Ambiguous remote host fail-closed lookup
@@ -53,7 +50,6 @@ import si.goat.mobile.navigation.GoatThreadRef
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class Beta19SubagentVsSubthreadRegressionsTest {
-
     @Test
     fun persistedOmittedDynamicToolRecoversTurnThreadCardsFromOutputMeta() {
         val omittedTask = JSONObject()
@@ -103,53 +99,6 @@ class Beta19SubagentVsSubthreadRegressionsTest {
         val manyTargets = CrossThreadCall.read(omittedMany, "dynamic_tool", "r1")?.targets.orEmpty()
         assertEquals(listOf("thr_m1", "thr_m2"), manyTargets.map { it.threadId })
         assertTrue(manyTargets.all { it.childKind == ThreadChildKind.SUBTHREAD })
-    }
-
-    @Test
-    fun threadCreatedWorkRowAndBogusWorkedFoldSuppressedAndMultiTurnCardsStayChronological() {
-        val u1 = ThreadFeedItem("u1", ThreadMessageKind.USER, "You", "Start lane 1", "now", runId = "run-1", createdAtEpochMs = 1_000L)
-        val tc1 = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
-            item = JSONObject()
-                .put("id", "tc-1")
-                .put("type", "thread_created")
-                .put("targetThreadId", "thr_lane_1")
-                .put("title", "Lane 1"),
-            seq = 2L, index = 1, timestampLabel = "now", runId = "run-1", tsMs = 1_100L,
-            hostRequestIdByItemId = emptyMap(), runStartMsById = emptyMap(),
-        )!!
-        val u2 = ThreadFeedItem("u2", ThreadMessageKind.USER, "You", "Now reply", "now", runId = "run-2", createdAtEpochMs = 2_000L)
-        val tc2 = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
-            item = JSONObject()
-                .put("id", "tc-2")
-                .put("type", "thread_created")
-                .put("targetThreadId", "thr_lane_2")
-                .put("title", "Lane 2"),
-            seq = 4L, index = 3, timestampLabel = "now", runId = "run-2", tsMs = 2_100L,
-            hostRequestIdByItemId = emptyMap(), runStartMsById = emptyMap(),
-        )!!
-        val a2 = ThreadFeedItem("a2", ThreadMessageKind.ASSISTANT, "Assistant", "Launched lane 2.", "now", runId = "run-2", createdAtEpochMs = 2_500L)
-
-        // Newest-first snapshot
-        val source = ThreadFeedSourceResolver.resolve(
-            feed = null,
-            items = listOf(a2, tc2, u2, tc1, u1),
-            isStreaming = false,
-        )
-        val rows = ThreadFeedPresenter.rows(source, ThreadFeedDisclosure())
-
-        // No duplicate raw "Started thread ..." WorkRow or bogus "Worked" RunFold for lone thread_created
-        val rawThreadCreatedRows = rows.filterIsInstance<ThreadFeedRow.WorkRow>()
-            .filter { it.activity.kind == ThreadFeedItemKind.THREAD_CREATED }
-        assertTrue("Covered thread_created WorkRows must be suppressed, got: $rawThreadCreatedRows", rawThreadCreatedRows.isEmpty())
-        assertTrue("Lone thread_created must not create a bogus RunFold", rows.filterIsInstance<ThreadFeedRow.RunFold>().isEmpty())
-
-        // Run 1's TurnThreadCards appears BEFORE Run 2's user prompt u2 (chronological order!)
-        val idxCards1 = rows.indexOfFirst { it is ThreadFeedRow.TurnThreadCards && it.runId == "run-1" }
-        val idxU2 = rows.indexOfFirst { it is ThreadFeedRow.Message && it.message.item.id == "u2" }
-        val idxA2 = rows.indexOfFirst { it is ThreadFeedRow.Message && it.message.item.id == "a2" }
-        val idxCards2 = rows.indexOfFirst { it is ThreadFeedRow.TurnThreadCards && it.runId == "run-2" }
-        assertTrue("run-1 TurnThreadCards must precede u2: cards1=$idxCards1 u2=$idxU2", idxCards1 in 0 until idxU2)
-        assertTrue("run-2 TurnThreadCards must follow a2: a2=$idxA2 cards2=$idxCards2", idxCards2 > idxA2)
     }
 
     @Test

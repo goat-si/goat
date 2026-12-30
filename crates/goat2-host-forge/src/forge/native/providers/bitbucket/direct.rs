@@ -1,6 +1,5 @@
-//! Bitbucket pull request writes (`apps/forge-helper/src/drivers/bitbucket-direct.ts`, adapted from v1
-//! `BitbucketPullRequestApi.ts`): every request stays below the pull request's own API path, is never
-//! redirected and never retried. Any failure after one is sent is an unknown outcome for the host.
+//! `apps/forge-helper/src/drivers/bitbucket-direct.ts` (v1 `BitbucketPullRequestApi.ts`)
+//! confines writes to the PR API path. Never redirect or retry. Failure after send is ambiguous.
 
 use serde_json::{Value, json};
 

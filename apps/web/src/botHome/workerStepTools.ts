@@ -33,16 +33,12 @@ function stripLeadingCd(command: string): string {
   return current;
 }
 
-/**
- * Classifies simple single-stage inspection commands (`cat`, `rg`, `grep`, `ls`) into quiet
- * read-style labels matching the main timeline; compound pipelines keep the unwrapped command.
- */
+/** A read label would hide the rest of a compound command. */
 function classifySimpleReadCommand(
   command: string,
   active: boolean,
   locale: WebLocale | undefined,
 ): PresentedWorkerToolCall | null {
-  // Skip compound commands with pipes, chaining, or redirection.
   if (/[|;&<>]/u.test(command)) return null;
   const catMatch = /^(?:cat|head|tail|bat)\s+(?:-\S+\s+)*([^\s-]\S*)$/u.exec(command);
   if (catMatch?.[1]) {
@@ -72,10 +68,6 @@ function classifySimpleReadCommand(
   return null;
 }
 
-/**
- * Resolves a GOAT MCP tool call (including `goat-direct.goat_call { path, args }`, `goat_run`,
- * `goat_screen_run`, etc.) to a clean human-readable label. Returns null for non-GOAT tools.
- */
 export function presentWorkerMcpToolCall(input: {
   readonly toolName: string | null | undefined;
   readonly input?: unknown;
@@ -101,10 +93,6 @@ export function presentWorkerMcpToolCall(input: {
   return { label, kind: isRead ? "read" : "run" };
 }
 
-/**
- * Formats a shell command into a clean single-line human-readable step, unwrapping `/bin/zsh -lc`,
- * `bash -lc`, and leading `cd ... &&` boilerplate, and classifying simple read/list/search commands.
- */
 export function presentWorkerCommand(
   command: string,
   options: { readonly active: boolean; readonly failed?: boolean | undefined; readonly locale?: WebLocale | undefined },
@@ -128,7 +116,6 @@ export function presentWorkerCommand(
   return { label: runNamedLabel(unwrapped || trimmed, options), kind: "run" };
 }
 
-/** "Ran <command>" for a command or a named action, in its state. */
 export function runNamedLabel(
   target: string,
   options: { readonly active: boolean; readonly failed?: boolean | undefined; readonly locale?: WebLocale | undefined },

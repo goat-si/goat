@@ -1,5 +1,4 @@
-//! CommonMark and GFM block syntax for `markdown_lines.rs`: line classifiers, each a port of the
-//! matching micromark construct.
+//! Micromark block classifiers for `markdown_lines.rs` (CommonMark and GFM).
 
 use super::frames::js_trim;
 use super::markdown_inline::{html_tag_length, normalize_label};
@@ -110,8 +109,7 @@ pub(super) fn indentation(text: &str) -> (usize, usize) {
     (columns, text.len())
 }
 
-/// Remove the first `columns` columns of `text` (a tab advances to the next multiple of four and is
-/// split into spaces when it straddles the cut).
+/// Strip columns using four-column tab stops, splitting a tab at the cut into spaces.
 pub(super) fn strip_columns(text: &str, columns: usize) -> String {
     let mut used = 0;
     for (index, c) in text.char_indices() {

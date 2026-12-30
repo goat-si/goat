@@ -1,4 +1,4 @@
-// Persistent keybindings store backing Settings › Shortcuts with local cache and host-backed sync.
+import { subscribeToSet } from "./lib/subscribeToSet.ts";
 import {
   KeybindingRule,
   type KeybindingCommand,
@@ -31,17 +31,17 @@ export const KEYBINDINGS_STORAGE_KEY = "goat2:keybindings.v1";
 export const KEYBINDINGS_HOST_MOVED_KEY = "goat2:keybindings.hostMoved.v1";
 export const DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH = "~/.goat2/keybindings.json";
 
-export type KeybindingMutationResult =
+type KeybindingMutationResult =
   | { readonly ok: true; readonly keybindings: ResolvedKeybindingsConfig }
   | { readonly ok: false; readonly error: string };
 
-export interface HostKeybindingsLoadResult {
+interface HostKeybindingsLoadResult {
   readonly rules: ReadonlyArray<KeybindingRule>;
   readonly configPath?: string | null | undefined;
   readonly supported?: boolean | undefined;
 }
 
-export interface HostKeybindingsSaveResult {
+interface HostKeybindingsSaveResult {
   readonly ok: boolean;
   readonly configPath?: string | null | undefined;
   readonly error?: string | undefined;
@@ -54,7 +54,7 @@ export interface HostKeybindingsBridge {
   save(rules: ReadonlyArray<KeybindingRule>): Promise<HostKeybindingsSaveResult>;
 }
 
-export interface KeybindingsHostCommandResult {
+interface KeybindingsHostCommandResult {
   readonly ok: boolean;
   readonly value?: unknown;
   readonly error?: {
@@ -68,7 +68,7 @@ export interface KeybindingsHostClientLike {
   getSnapshot?: () => { readonly connection?: string | undefined } | undefined;
 }
 
-export interface CreateHostKeybindingsBridgeOptions {
+interface CreateHostKeybindingsBridgeOptions {
   readonly configPath?: string | undefined;
   readonly dataDir?: string | undefined;
 }
@@ -109,7 +109,7 @@ function encodeWhenAst(node: KeybindingWhenNode): string {
   }
 }
 
-export function keybindingRuleIdentity(rule: KeybindingRule): string {
+function keybindingRuleIdentity(rule: KeybindingRule): string {
   const shortcut = parseKeybindingShortcut(rule.key);
   const key = (shortcut && encodeShortcut(shortcut)) ?? rule.key;
   if (rule.when === undefined) return JSON.stringify([rule.command, key, null]);
@@ -117,7 +117,7 @@ export function keybindingRuleIdentity(rule: KeybindingRule): string {
   return JSON.stringify([rule.command, key, whenAst ? encodeWhenAst(whenAst) : rule.when]);
 }
 
-export function isSameKeybindingRule(left: KeybindingRule, right: KeybindingRule): boolean {
+function isSameKeybindingRule(left: KeybindingRule, right: KeybindingRule): boolean {
   return keybindingRuleIdentity(left) === keybindingRuleIdentity(right);
 }
 
@@ -244,7 +244,6 @@ function isHostDisconnected(hostClient: KeybindingsHostClientLike): boolean {
   return connection === "closed";
 }
 
-/** Creates a HostKeybindingsBridge backed by a connected host client with local-cache fallback. */
 export function createHostKeybindingsBridge(
   hostClient: KeybindingsHostClientLike,
   options?: CreateHostKeybindingsBridgeOptions,
@@ -411,7 +410,6 @@ export function subscribeResolvedKeybindings(
   };
 }
 
-/** React hook returning the live merged keybindings (defaults + custom overrides). */
 export function useResolvedKeybindings(): ResolvedKeybindingsConfig {
   return useSyncExternalStore(
     subscribeResolvedKeybindings,
@@ -424,16 +422,8 @@ export function getKeybindingsConfigPath(): string | null {
   return keybindingsConfigPathCache;
 }
 
-export function subscribeKeybindingsConfigPath(
-  listener: (next: string | null) => void,
-): () => void {
-  configPathListeners.add(listener);
-  return () => {
-    configPathListeners.delete(listener);
-  };
-}
+export const subscribeKeybindingsConfigPath = subscribeToSet(configPathListeners);
 
-/** True once this browser profile's rules were moved to (or found already kept by) a host. */
 export function isKeybindingsHostMoved(): boolean {
   if (typeof localStorage === "undefined") return true;
   try {
@@ -453,7 +443,6 @@ export function markKeybindingsHostMoved(): void {
   }
 }
 
-/** Synchronizes custom keybindings from the attached host bridge into the live store and local cache. */
 export async function syncKeybindingsFromHost(): Promise<KeybindingMutationResult> {
   ensureLoaded();
   const bridge = activeHostBridge;
@@ -497,9 +486,7 @@ export function getKeybindingsChangeCount(): number {
   return mutationSeq;
 }
 
-/** Attaches a host keybindings bridge, reports its real configPath, and starts an initial host sync. With
- * `sendLocal` (rules were edited while no bridge was attached) this profile's rules are saved to the host
- * instead of being replaced by the host's. */
+/** Set sendLocal to preserve offline edits that the initial host read would otherwise overwrite. */
 export function attachHostKeybindingsBridge(
   bridge: HostKeybindingsBridge,
   options?: { readonly sendLocal?: boolean },
@@ -527,7 +514,6 @@ export function attachHostKeybindingsBridge(
   };
 }
 
-/** Applies a host `keybindings_updated` push (a save from any window on this machine) to the live store. */
 export function applyHostKeybindingsPush(rules: ReadonlyArray<unknown>): void {
   ensureLoaded();
   if (!activeHostBridge || !hostBridgeSupported) return;
@@ -831,11 +817,8 @@ let unmodifiedIndex: {
   readonly byKey: ReadonlyMap<string, ReadonlyArray<KeybindingCommand>>;
 } | null = null;
 
-/**
- * GOAT 2 (Perf-R4): the commands of the live rules without Cmd, Ctrl or Alt whose key matches this event, when clauses
- * not evaluated. The index is rebuilt only when the resolved keybindings change (a new resolvedCache), and the call
- * reads no DOM, so the window keydown path can skip plain typing without resolving it.
- */
+// Skip plain typing on keydown without DOM reads. Cache candidates until bindings change,
+// leaving `when` checks to shortcut resolution.
 export function unmodifiedKeybindingCommands(event: {
   readonly key: string;
   readonly code?: string | undefined;

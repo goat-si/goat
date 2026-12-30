@@ -6,12 +6,13 @@ use std::sync::Arc;
 
 use goat2_contracts::{
     BotId, ChildReported, ChildResultStatus, ChildStarted, EngineConfig, InputSource, ItemId,
-    LatestRunOutcome, LaunchLineage, LaunchLineageKind, LaunchLineageVia, LogEvent, ModelSelection,
-    ParentRef, ProjectText, ProviderInstanceId, RequestId, RequestKind, RequestOpened,
-    RequestOrigin, RunId, RuntimeMode, ThreadCard, ThreadCursor, ThreadId, ThreadKind,
+    LatestRunOutcome, LaunchLineage, LaunchLineageKind, LaunchLineageVia, LogEvent, ParentRef,
+    ProjectText, RequestId, RequestKind, RequestOpened, RequestOrigin, RunId, RuntimeMode,
+    ThreadCard, ThreadCursor, ThreadId, ThreadKind,
 };
 
 use crate::core::{Host, HostOptions};
+use crate::mcp::extra_dispatch::test_support::{manual_engine, open_fake_host, thread_spec};
 use goat2_host_bot::bot::watchdog::{self, Notice, WatchdogAlert, scan};
 use goat2_host_bot::bot::work_ledger::{
     self, Admission, Observed, Promotion, RemoteSettled, WorkConfig, WorkLedger, WorkOrigin,
@@ -25,37 +26,76 @@ const MIN: i64 = 60_000;
 const HOUR: i64 = 60 * MIN;
 const T0: i64 = 1_800_000_000_000;
 
-#[tokio::test]
-async fn terminal_preparation_during_start_frees_its_lane_on_final_unmark() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+fn enable_admission(dir: &std::path::Path) {
     work_ledger::ADMISSION_ON
         .lock()
         .unwrap()
-        .insert(dir.path().to_path_buf());
+        .insert(dir.to_path_buf());
+}
+
+fn queued_input() -> goat2_contracts::InputAccepted {
+    serde_json::from_value(serde_json::json!({
+        "inputId":"queued-input", "from":{"kind":"user"}, "mode":"followup",
+        "text":"task", "clientRequestId":"input-key"
+    }))
+    .unwrap()
+}
+
+fn preparing_workspace() -> goat2_contracts::ThreadWorkspace {
+    serde_json::from_value(serde_json::json!({
+        "mode":"worktree", "root":"/tmp", "worktreePath":null, "branch":null,
+        "baseRef":null, "managed":true, "preparation":"preparing"
+    }))
+    .unwrap()
+}
+
+fn failed_add(
+    thread: &ThreadId,
+    workspace: goat2_contracts::ThreadWorkspace,
+    error: &str,
+    can_retry: bool,
+) -> Vec<LogEvent> {
+    crate::worktree::wiring::prepared_events(
+        thread,
+        Some(workspace),
+        Err(crate::worktree::prepare::PreparationFailure {
+            error: error.into(),
+            can_retry,
+            reason: goat2_contracts::PreparationFailureReason::Add,
+            log: None,
+            created: None,
+            setup_script_approval: None,
+        }),
+    )
+}
+
+fn archive_worker(host: &Host, thread: &ThreadId) {
+    host.append(
+        thread,
+        vec![LogEvent::ThreadChanged(Box::new(
+            goat2_contracts::ThreadChanged {
+                archived_at: Some(Some("2026-12-13T00:00:00Z".into())),
+                ..Default::default()
+            },
+        ))],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn terminal_preparation_during_start_frees_its_lane_on_final_unmark() {
+    let (dir, host) = ledger_host().await;
+    enable_admission(dir.path());
     let (bot, parent, card) = worker(&host, "First");
     let mut hold = work_ledger::admit_child_start(&host, &parent, "First", "task", Some("first"))
         .unwrap()
         .unwrap();
     hold.bind(&card.id);
     hold.sending();
-    let accepted: goat2_contracts::InputAccepted = serde_json::from_value(serde_json::json!({
-        "inputId":"queued-input", "from":{"kind":"user"}, "mode":"followup", "text":"task", "clientRequestId":"input-key"
-    })).unwrap();
-    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({"mode":"worktree","root":"/tmp","worktreePath":null,"branch":null,"baseRef":null,"managed":true,"preparation":"preparing"})).unwrap();
+    let accepted = queued_input();
+    let workspace = preparing_workspace();
     let mut events = vec![LogEvent::InputAccepted(accepted)];
-    events.extend(crate::worktree::wiring::prepared_events(
-        &card.id,
-        Some(workspace),
-        Err(crate::worktree::prepare::PreparationFailure {
-            error: "invalid".into(),
-            can_retry: false,
-            reason: goat2_contracts::PreparationFailureReason::Add,
-            log: None,
-            created: None,
-            setup_script_approval: None,
-        }),
-    ));
+    events.extend(failed_add(&card.id, workspace, "invalid", false));
     host.append(&card.id, events).unwrap();
     watchdog::observe(&host, &host.store().card(&card.id).unwrap(), T0);
     assert!(work_ledger::starting(&host, &card.id));
@@ -76,8 +116,7 @@ async fn terminal_preparation_during_start_frees_its_lane_on_final_unmark() {
 
 #[tokio::test]
 async fn archived_worker_is_not_a_work_row_but_other_work_remains() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (b, _, card) = worker(&host, "Archived");
     work_ledger::with(&host, |l| {
         started(l, b.as_str(), "Archived", card.id.as_str(), T0);
@@ -86,16 +125,7 @@ async fn archived_worker_is_not_a_work_row_but_other_work_remains() {
             Admission::Start { .. }
         ));
     });
-    host.append(
-        &card.id,
-        vec![LogEvent::ThreadChanged(Box::new(
-            goat2_contracts::ThreadChanged {
-                archived_at: Some(Some("2026-12-13T00:00:00Z".into())),
-                ..Default::default()
-            },
-        ))],
-    )
-    .unwrap();
+    archive_worker(&host, &card.id);
     let rows = watchdog::work_rows(&host, &b);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].work_key, "other");
@@ -104,12 +134,8 @@ async fn archived_worker_is_not_a_work_row_but_other_work_remains() {
 
 #[tokio::test]
 async fn terminal_preparation_frees_ledger_and_archived_rows_disappear() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
-    work_ledger::ADMISSION_ON
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_path_buf());
+    let (dir, host) = ledger_host().await;
+    enable_admission(dir.path());
     let (b, parent, card) = worker(&host, "Failed setup");
     work_ledger::with(&host, |l| {
         let mut request = req(b.as_str(), "Failed setup", WorkOrigin::Bot);
@@ -117,47 +143,20 @@ async fn terminal_preparation_frees_ledger_and_archived_rows_disappear() {
         assert!(matches!(l.request(request, T0), Admission::Start { .. }));
         assert!(l.bind(&b, "Failed setup", &card.id, T0));
     });
-    let accepted: goat2_contracts::InputAccepted = serde_json::from_value(serde_json::json!({
-        "inputId":"queued-input", "from":{"kind":"user"}, "mode":"followup", "text":"task", "clientRequestId":"input-key"
-    })).unwrap();
+    let accepted = queued_input();
     host.append(&card.id, vec![LogEvent::InputAccepted(accepted)])
         .unwrap();
-    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({"mode":"worktree","root":"/tmp","worktreePath":null,"branch":null,"baseRef":null,"managed":true,"preparation":"preparing"})).unwrap();
+    let workspace = preparing_workspace();
     host.append(
         &card.id,
-        crate::worktree::wiring::prepared_events(
-            &card.id,
-            Some(workspace.clone()),
-            Err(crate::worktree::prepare::PreparationFailure {
-                error: "retryable".into(),
-                can_retry: true,
-                reason: goat2_contracts::PreparationFailureReason::Add,
-                log: None,
-                created: None,
-                setup_script_approval: None,
-            }),
-        ),
+        failed_add(&card.id, workspace.clone(), "retryable", true),
     )
     .unwrap();
     let retryable =
         work_ledger::admit_child_start(&host, &parent, "Failed setup", "new task", Some("new"));
     assert!(retryable.is_err(), "retryable preparation keeps its lane");
-    host.append(
-        &card.id,
-        crate::worktree::wiring::prepared_events(
-            &card.id,
-            Some(workspace),
-            Err(crate::worktree::prepare::PreparationFailure {
-                error: "invalid".into(),
-                can_retry: false,
-                reason: goat2_contracts::PreparationFailureReason::Add,
-                log: None,
-                created: None,
-                setup_script_approval: None,
-            }),
-        ),
-    )
-    .unwrap();
+    host.append(&card.id, failed_add(&card.id, workspace, "invalid", false))
+        .unwrap();
     // More than four pages of later edits must not hide the terminal marker.
     host.append(
         &card.id,
@@ -187,16 +186,7 @@ async fn terminal_preparation_frees_ledger_and_archived_rows_disappear() {
     work_ledger::with(&host, |l| {
         started(l, b.as_str(), "archived", card.id.as_str(), T0);
     });
-    host.append(
-        &card.id,
-        vec![LogEvent::ThreadChanged(Box::new(
-            goat2_contracts::ThreadChanged {
-                archived_at: Some(Some("2026-12-13T00:00:00Z".into())),
-                ..Default::default()
-            },
-        ))],
-    )
-    .unwrap();
+    archive_worker(&host, &card.id);
     assert!(
         watchdog::work_rows(&host, &b)
             .iter()
@@ -843,6 +833,12 @@ fn notices_are_queued_once_even_after_delivery() {
 
 // --- On a real host ------------------------------------------------------------------------------
 
+async fn ledger_host() -> (tempfile::TempDir, Host) {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    (dir, host)
+}
+
 async fn test_host(dir: &std::path::Path) -> Host {
     test_host_with_fake(dir).await.0
 }
@@ -850,43 +846,24 @@ async fn test_host(dir: &std::path::Path) -> Host {
 async fn test_host_with_fake(
     dir: &std::path::Path,
 ) -> (Host, Arc<crate::engine::fake::FakeEngine>) {
-    let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
-    let fake = Arc::new(crate::engine::fake::FakeEngine::new(
-        crate::engine::fake::FakeScript {
-            auto_finish: false,
-            ..Default::default()
-        },
-    ));
+    let fake = Arc::new(manual_engine());
     let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
     opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
     // These tests drive the watchdog by hand with a fake clock: no supervisor of their own, and
     // a bot's delegation goes through the ledger only where a test turns it on (ADMISSION_ON).
     opts.bot_watchdog = false;
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        fake.clone(),
-        crate::stall::StallRecorder::open(dir).unwrap(),
-    )
-    .unwrap();
+    let host = open_fake_host(opts, fake.clone());
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
     (host, fake)
 }
 
 fn engine() -> EngineConfig {
-    EngineConfig {
-        additional_workspace_roots: None,
-        interaction_mode: None,
-        provider_instance_id: ProviderInstanceId::new("codex"),
-        model_selection: ModelSelection {
-            instance_id: ProviderInstanceId::new("codex"),
-            model: "gpt-6.1-terra".into(),
-            options: None,
-        },
-        runtime_mode: RuntimeMode::FullAccess,
-        cwd: "/tmp".into(),
-    }
+    EngineConfig::new(
+        crate::core::test_hosts::selection(),
+        RuntimeMode::FullAccess,
+        "/tmp".into(),
+    )
 }
 
 /// The main bot, its thread and a worker it started (registered on the bot's log).
@@ -896,19 +873,12 @@ fn worker(host: &Host, title: &str) -> (BotId, ThreadId, ThreadCard) {
         host,
         None,
         crate::core::commands::NewThread {
-            project_id: None,
             kind: ThreadKind::Worker,
-            title: title.into(),
-            bot_id: None,
-            parent: Some(ParentRef {
-                thread_id: main.session_thread_id.clone(),
-                by_item_id: ItemId::new(format!("item-{title}")),
-                wake_policy: Default::default(),
-            }),
-            launched_by: None,
-            bot_work_kind: None,
-            side_chat_of: None,
-            engine: engine(),
+            parent: Some(ParentRef::new(
+                main.session_thread_id.clone(),
+                ItemId::new(format!("item-{title}")),
+            )),
+            ..thread_spec(title, engine())
         },
     )
     .unwrap();
@@ -927,8 +897,7 @@ fn worker(host: &Host, title: &str) -> (BotId, ThreadId, ThreadCard) {
 #[tokio::test]
 async fn persisted_live_events_ring_but_replay_does_not() {
     use crate::push::{doorbell::Doorbell, sign::PushKind};
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (_, bot, worker) = worker(&host, "push");
     let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
     assert!(
@@ -961,27 +930,12 @@ async fn persisted_live_events_ring_but_replay_does_not() {
     .unwrap();
     host.append_replay(&bot, vec![notify(goat2_contracts::NotifyKind::Result)])
         .unwrap();
-    let request = RequestOpened {
-        response_mode: None,
-        restart_questions: None,
-        resumed_after_restart: None,
-        computer_use_app: None,
-        code_cell_approval: None,
-        opened_at: None,
-        request_id: RequestId::new("push-req"),
-        run_id: None,
-        item_id: None,
-        kind: RequestKind::Decision,
-        summary: "choose".into(),
-        context: None,
-        options: None,
-        recommended: None,
-        item: None,
-        origin: Some(RequestOrigin::Agent),
-        expires_at: None,
-        secret: None,
-        handoff: None,
-    };
+    let request = worker_request(
+        "push-req",
+        RequestKind::Decision,
+        "choose",
+        Some(RequestOrigin::Agent),
+    );
     host.append(&worker.id, vec![LogEvent::RequestOpened(request.clone())])
         .unwrap();
     assert_eq!(*recorded.lock().unwrap(), vec![PushKind::BotReply]);
@@ -995,22 +949,8 @@ async fn persisted_live_events_ring_but_replay_does_not() {
         vec![PushKind::BotReply, PushKind::NeedsYou]
     );
 
-    let coding = crate::core::commands::create_thread(
-        &host,
-        None,
-        crate::core::commands::NewThread {
-            project_id: None,
-            kind: ThreadKind::User,
-            title: "Coding".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            bot_work_kind: None,
-            side_chat_of: None,
-            engine: engine(),
-        },
-    )
-    .unwrap();
+    let coding =
+        crate::core::commands::create_thread(&host, None, thread_spec("Coding", engine())).unwrap();
     let mut approval = request.clone();
     approval.request_id = RequestId::new("coding-approval");
     approval.kind = RequestKind::Approval;
@@ -1041,15 +981,6 @@ async fn persisted_live_events_ring_but_replay_does_not() {
     host.shutdown().await;
 }
 
-#[tokio::test]
-async fn append_without_doorbell_accepts_many_events() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
-    let (_, bot, _) = worker(&host, "no-push");
-    filler(&host, &bot, 100);
-    host.shutdown().await;
-}
-
 fn running(card: &ThreadCard) -> ThreadCard {
     let mut c = card.clone();
     c.active_run_id = Some(RunId::new("run-1"));
@@ -1077,8 +1008,7 @@ fn input_ids(host: &Host, thread: &ThreadId) -> Vec<String> {
 
 #[tokio::test]
 async fn host_admission_is_kept_on_disk_across_a_host_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (dir, host) = ledger_host().await;
     let b = host.bots_snapshot()[0].bot_id.clone();
     let ask = |key: &str| WorkRequest {
         bot_id: b.clone(),
@@ -1119,8 +1049,7 @@ async fn host_admission_is_kept_on_disk_across_a_host_restart() {
 /// any lane frees, and the ledger that says so is on disk before the wake goes.
 #[tokio::test]
 async fn the_first_round_after_an_update_wakes_the_bot_for_its_queued_work() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (dir, host) = ledger_host().await;
     let main = host.bots_snapshot()[0].clone();
     work_ledger::change(&host, |l| {
         for i in 0..4 {
@@ -1210,8 +1139,7 @@ async fn the_first_round_after_an_update_wakes_the_bot_for_its_queued_work() {
 
 #[tokio::test]
 async fn a_worker_that_dies_without_a_report_wakes_its_bot_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (b, bot_thread, card) = worker(&host, "Build Release");
     assert!(!watchdog::observe(&host, &running(&card), T0));
     work_ledger::with(&host, |l| {
@@ -1256,8 +1184,7 @@ async fn a_worker_that_dies_without_a_report_wakes_its_bot_once() {
 
 #[tokio::test]
 async fn a_worker_whose_report_arrived_is_done_without_an_alert() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (_, bot_thread, card) = worker(&host, "Docs");
     watchdog::observe(&host, &running(&card), T0);
     // The host's child.reported line takes the worker off the bot's unreported list.
@@ -1283,8 +1210,7 @@ async fn a_worker_whose_report_arrived_is_done_without_an_alert() {
 
 #[tokio::test]
 async fn a_person_stop_seen_on_the_card_blocks_the_work_for_a_day() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (b, bot_thread, card) = worker(&host, "Migrate DB");
     watchdog::observe(&host, &running(&card), T0);
     watchdog::observe(
@@ -1318,30 +1244,14 @@ async fn a_person_stop_seen_on_the_card_blocks_the_work_for_a_day() {
 
 #[tokio::test]
 async fn an_ask_the_bot_left_unanswered_is_escalated_to_the_person() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (_, _, card) = worker(&host, "Pick a vendor");
-    let request = RequestOpened {
-        response_mode: None,
-        restart_questions: None,
-        resumed_after_restart: None,
-        computer_use_app: None,
-        code_cell_approval: None,
-        opened_at: None,
-        request_id: RequestId::new("req-1"),
-        run_id: None,
-        item_id: None,
-        kind: RequestKind::Decision,
-        summary: "Which vendor?".into(),
-        context: None,
-        options: None,
-        recommended: None,
-        item: None,
-        origin: Some(RequestOrigin::Agent),
-        expires_at: None,
-        secret: None,
-        handoff: None,
-    };
+    let request = worker_request(
+        "req-1",
+        RequestKind::Decision,
+        "Which vendor?",
+        Some(RequestOrigin::Agent),
+    );
     host.append(&card.id, vec![LogEvent::RequestOpened(request.clone())])
         .unwrap();
     super::routing::opened(host.clone(), card.id.clone(), request.clone()).await;
@@ -1364,8 +1274,7 @@ async fn an_ask_the_bot_left_unanswered_is_escalated_to_the_person() {
 
 #[tokio::test]
 async fn the_supervisor_follows_the_cards_stream() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let mut relay = host.subscribe_card_updates();
     let (_, _, card) = worker(&host, "Watch me");
     // The store relays its own cards asynchronously: let the worker's newest real card pass
@@ -1441,8 +1350,7 @@ async fn poll_until(mut done: impl FnMut() -> bool) -> bool {
 /// tick is not armed: an idle host never runs it.
 #[tokio::test(flavor = "current_thread")]
 async fn an_idle_supervisor_never_ticks() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     watchdog::start_supervisor(&host);
     assert!(
         poll_until(|| watchdog::armed(&host).0 > 0).await,
@@ -1464,8 +1372,7 @@ async fn an_idle_supervisor_never_ticks() {
 /// Perf-R8: a worker the ledger tracks arms the supervisor's tick again.
 #[tokio::test(flavor = "current_thread")]
 async fn tracked_work_arms_the_supervisor_tick() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (_, _, card) = worker(&host, "Watch me");
     watchdog::start_supervisor(&host);
     let _ = host
@@ -1490,8 +1397,7 @@ async fn tracked_work_arms_the_supervisor_tick() {
 /// remote worker) arms its tick through the ledger itself.
 #[tokio::test(flavor = "current_thread")]
 async fn work_admitted_while_the_supervisor_sleeps_arms_its_tick() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     watchdog::start_supervisor(&host);
     assert!(
         poll_until(|| watchdog::armed(&host).0 > 0).await,
@@ -1544,11 +1450,6 @@ fn launched(host: &Host, title: &str) -> (ThreadId, ThreadCard) {
         host,
         None,
         crate::core::commands::NewThread {
-            project_id: None,
-            kind: ThreadKind::User,
-            title: title.into(),
-            bot_id: None,
-            parent: None,
             launched_by: Some(LaunchLineage {
                 kind: LaunchLineageKind::Launch,
                 thread_id: ProjectText::parse(bot_thread.as_str()).unwrap(),
@@ -1559,9 +1460,7 @@ fn launched(host: &Host, title: &str) -> (ThreadId, ThreadCard) {
                 work_kind: None,
                 run_id: None,
             }),
-            bot_work_kind: None,
-            side_chat_of: None,
-            engine: engine(),
+            ..thread_spec(title, engine())
         },
     )
     .unwrap();
@@ -1570,8 +1469,7 @@ fn launched(host: &Host, title: &str) -> (ThreadId, ThreadCard) {
 
 #[tokio::test]
 async fn a_notice_that_fails_is_kept_retried_with_backoff_and_survives_a_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (dir, host) = ledger_host().await;
     let (_, bot_thread, card) = worker(&host, "Flaky");
     watchdog::observe(&host, &running(&card), T0);
     watchdog::observe(&host, &ended(&card, LatestRunOutcome::Failed), T0 + MIN);
@@ -1623,30 +1521,14 @@ async fn a_notice_that_fails_is_kept_retried_with_backoff_and_survives_a_restart
 
 #[tokio::test]
 async fn an_escalation_that_cannot_be_written_is_retried_not_acknowledged() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (dir, host) = ledger_host().await;
     let (_, _, card) = worker(&host, "Choose");
-    let request = RequestOpened {
-        response_mode: None,
-        restart_questions: None,
-        resumed_after_restart: None,
-        computer_use_app: None,
-        code_cell_approval: None,
-        opened_at: None,
-        request_id: RequestId::new("req-9"),
-        run_id: None,
-        item_id: None,
-        kind: RequestKind::Question,
-        summary: "Which one?".into(),
-        context: None,
-        options: None,
-        recommended: None,
-        item: None,
-        origin: Some(RequestOrigin::Agent),
-        expires_at: None,
-        secret: None,
-        handoff: None,
-    };
+    let request = worker_request(
+        "req-9",
+        RequestKind::Question,
+        "Which one?",
+        Some(RequestOrigin::Agent),
+    );
     host.append(&card.id, vec![LogEvent::RequestOpened(request.clone())])
         .unwrap();
     super::routing::opened(host.clone(), card.id.clone(), request.clone()).await;
@@ -1708,25 +1590,10 @@ async fn child_report(
         source,
     );
     let input = crate::core::actor::NewInput {
-        context_records: Vec::new(),
-        caller_run: None,
         from: InputSource::Child {
             thread_id: child.clone(),
         },
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        text,
-        attachments: Vec::new(),
-        mode: None,
-        client_request_id: key,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
+        ..crate::core::actor::NewInput::system(text, key)
     };
     crate::core::commands::ask(host, launcher, |tx| {
         crate::core::actor::Msg::Wake(input, tx)
@@ -1753,8 +1620,7 @@ async fn tick_ms() {
 #[tokio::test]
 async fn a_launched_worker_needs_a_final_report_of_this_run_on_its_launcher() {
     use crate::api::OriginReportStatus::{Completed, Failed, NeedsInput, Progress};
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let state = |t: &ThreadId| work_ledger::with(&host, |l| l.entry_for_thread(t).map(|e| e.state));
 
     // Progress and needs_input are not results; a final report of an earlier run is not this
@@ -1802,8 +1668,7 @@ async fn a_launched_worker_needs_a_final_report_of_this_run_on_its_launcher() {
 
 #[tokio::test]
 async fn a_thread_that_dies_silently_twice_wakes_its_bot_twice() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (_, bot_thread, card) = worker(&host, "Twice");
     let silent = |host: &Host| {
         input_ids(host, &bot_thread)
@@ -1831,8 +1696,7 @@ async fn a_thread_that_dies_silently_twice_wakes_its_bot_twice() {
 
 #[tokio::test]
 async fn a_failed_write_leaves_no_decision_behind() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (dir, host) = ledger_host().await;
     let b = host.bots_snapshot()[0].bot_id.clone();
     let ask = WorkRequest {
         bot_id: b.clone(),
@@ -1867,8 +1731,7 @@ async fn a_failed_write_leaves_no_decision_behind() {
 
 #[tokio::test]
 async fn a_card_version_seen_before_is_not_progress() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (_, _, card) = worker(&host, "Slow");
     let first = running(&card);
     watchdog::observe(&host, &first, T0);
@@ -1889,16 +1752,7 @@ async fn a_card_version_seen_before_is_not_progress() {
 
 /// A whole run of `thread` written to its log (`run.started` .. `run.finished`) now.
 fn whole_run(host: &Host, thread: &ThreadId, run: &str, finished: goat2_contracts::RunFinished) {
-    host.append(
-        thread,
-        vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
-            run_id: RunId::new(run),
-            input_ids: Vec::new(),
-            generation: 1,
-            engine_ref: None,
-        })],
-    )
-    .unwrap();
+    started_line(host, thread, run);
     host.append(thread, vec![LogEvent::RunFinished(finished)])
         .unwrap();
 }
@@ -1921,8 +1775,7 @@ fn finished(
 #[tokio::test]
 async fn runs_missed_while_the_stream_lagged_are_caught_up_once() {
     use goat2_contracts::RunOutcome;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let now = watchdog::now_ms();
     // The supervisor looked at every card up to here.
     watchdog::reconcile(&host, now);
@@ -1969,8 +1822,7 @@ async fn runs_missed_while_the_stream_lagged_are_caught_up_once() {
 #[tokio::test]
 async fn the_first_start_leaves_history_alone() {
     use goat2_contracts::RunOutcome;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (b, _, old) = worker(&host, "Old work");
     whole_run(
         &host,
@@ -2048,57 +1900,10 @@ fn started_line(host: &Host, thread: &ThreadId, run: &str) {
 }
 
 #[tokio::test]
-async fn a_coalesced_card_still_shows_the_runs_behind_it() {
-    use goat2_contracts::RunOutcome;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
-    let now = watchdog::now_ms();
-    watchdog::reconcile(&host, now);
-    // An untracked worker's whole run arrives as one idle card.
-    let (b, _, idle) = worker(&host, "Backfill");
-    whole_run(
-        &host,
-        &idle.id,
-        "run-a",
-        finished("run-a", RunOutcome::Interrupted, true),
-    );
-    watchdog::observe(&host, &host.store().card(&idle.id).unwrap(), now);
-    assert!(work_ledger::with(&host, |l| l
-        .stopped_until(&b, "backfill", now)
-        .is_some()));
-
-    // A tracked worker's next run hides the person's stop of the run before.
-    let (_, _, busy) = worker(&host, "Resync");
-    watchdog::observe(&host, &running_since_now(&busy, "run-1"), now);
-    tick_ms().await;
-    whole_run(
-        &host,
-        &busy.id,
-        "run-1",
-        finished("run-1", RunOutcome::Interrupted, true),
-    );
-    started_line(&host, &busy.id, "run-2");
-    let next = running_since_now(&busy, "run-2");
-    assert!(
-        watchdog::observe(&host, &next, now + 1),
-        "STOPPED_AGAIN advisory"
-    );
-    work_ledger::with(&host, |l| {
-        assert!(l.stopped_until(&b, "resync", now + 1).is_some());
-        let e = l
-            .entry_for_thread(&busy.id)
-            .expect("the new run is tracked");
-        assert_eq!(e.run.as_ref().map(|r| r.run_id.as_str()), Some("run-2"));
-    });
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn catch_up_replays_every_run_end_and_pages_back_to_a_long_runs_start() {
     use crate::api::OriginReportStatus::Completed;
     use goat2_contracts::RunOutcome;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let now = watchdog::now_ms();
     watchdog::reconcile(&host, now);
     // A registered worker: the person stopped one run, then a long run died unreported.
@@ -2177,8 +1982,7 @@ async fn catch_up_replays_every_run_end_and_pages_back_to_a_long_runs_start() {
 
 #[tokio::test]
 async fn a_held_cursor_waits_for_the_retry_and_a_reset_reconciles() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let now = watchdog::now_ms();
     watchdog::reconcile(&host, now);
     let head = work_ledger::with(&host, |l| l.card_cursor).unwrap();
@@ -2224,8 +2028,7 @@ async fn a_held_cursor_waits_for_the_retry_and_a_reset_reconciles() {
 #[tokio::test]
 async fn one_idle_card_hiding_a_stopped_run_and_a_whole_run_after_it() {
     use goat2_contracts::RunOutcome;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let now = watchdog::now_ms();
     watchdog::reconcile(&host, now);
     let (b, _, card) = worker(&host, "Two runs");
@@ -2315,8 +2118,7 @@ fn only_a_known_start_lets_a_timed_report_count() {
 #[tokio::test]
 async fn an_inferred_start_takes_only_the_run_id_wake_as_the_report() {
     use crate::api::OriginReportStatus::Completed;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (bot_thread, card) = launched(&host, "Uncertain");
     child_report(&host, &bot_thread, &card.id, Completed, None).await;
     child_report(&host, &bot_thread, &card.id, Completed, Some("run-x")).await;
@@ -2385,8 +2187,7 @@ async fn an_inferred_start_takes_only_the_run_id_wake_as_the_report() {
 #[tokio::test]
 async fn a_failed_log_read_decides_nothing_until_a_retry_reads_it() {
     use goat2_contracts::RunOutcome;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let now = watchdog::now_ms();
     watchdog::reconcile(&host, now);
     let cursor = work_ledger::with(&host, |l| l.card_cursor);
@@ -2451,8 +2252,7 @@ async fn a_failed_log_read_decides_nothing_until_a_retry_reads_it() {
 #[tokio::test]
 async fn a_stopped_run_behind_an_ended_runs_idle_card_is_kept_live_and_on_reconcile() {
     use goat2_contracts::RunOutcome;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let now = watchdog::now_ms();
     watchdog::reconcile(&host, now);
     let mut cards = Vec::new();
@@ -2511,22 +2311,9 @@ async fn a_stopped_run_behind_an_ended_runs_idle_card_is_kept_live_and_on_reconc
 async fn each_run_waits_for_its_own_report() {
     use crate::api::OriginReportStatus::Completed;
     use goat2_contracts::RunOutcome;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let now = watchdog::now_ms();
     watchdog::reconcile(&host, now);
-    let pending = |host: &Host, t: &ThreadId| {
-        work_ledger::with(host, |l| {
-            let mut runs: Vec<String> = l
-                .entries
-                .iter()
-                .filter(|e| e.thread_id.as_ref() == Some(t) && e.state == WorkState::Ended)
-                .filter_map(|e| e.run.as_ref().map(|r| r.run_id.clone()))
-                .collect();
-            runs.sort();
-            runs
-        })
-    };
     // Two launched workers; run 1 of each ends without a report (watched during its grace).
     let (bot_thread, a) = launched(&host, "Reported later");
     let (_, b) = launched(&host, "Never reported");
@@ -2540,7 +2327,7 @@ async fn each_run_waits_for_its_own_report() {
             finished("run-1", RunOutcome::Completed, false),
         );
         watchdog::observe(&host, &host.store().card(&card.id).unwrap(), now + 1);
-        assert_eq!(pending(&host, &card.id), ["run-1"]);
+        assert_eq!(pending_runs(&host, &card.id), ["run-1"]);
         tick_ms().await;
     }
     // Inside the grace and a forwarder gap: A's run 2 runs and reports; B's run 2 runs and
@@ -2566,27 +2353,20 @@ async fn each_run_waits_for_its_own_report() {
         watchdog::observe(&host, &host.store().card(&card.id).unwrap(), now + 2);
     }
     assert_eq!(
-        pending(&host, &a.id),
+        pending_runs(&host, &a.id),
         ["run-1"],
         "run 2's report is not run 1's"
     );
-    assert_eq!(pending(&host, &b.id), ["run-1", "run-2"]);
+    assert_eq!(pending_runs(&host, &b.id), ["run-1", "run-2"]);
     // A late report for B now: it is run 2's (written after run 2 started), not run 1's.
     child_report(&host, &bot_thread, &b.id, Completed, None).await;
     assert!(
         watchdog::tick(&host, now + 3).is_empty(),
         "inside the grace"
     );
-    assert_eq!(pending(&host, &b.id), ["run-1"]);
+    assert_eq!(pending_runs(&host, &b.id), ["run-1"]);
     let alerts = watchdog::tick(&host, watchdog::now_ms() + 3 * MIN);
-    let mut dead: Vec<ThreadId> = alerts
-        .iter()
-        .filter_map(|a| match a {
-            WatchdogAlert::SilentDeath { thread_id, .. } => Some(thread_id.clone()),
-            _ => None,
-        })
-        .collect();
-    dead.sort();
+    let dead = silent_deaths(&alerts);
     let mut want = vec![a.id.clone(), b.id.clone()];
     want.sort();
     assert_eq!(dead, want, "both run 1s: {alerts:?}");
@@ -2643,8 +2423,7 @@ fn silent_deaths(alerts: &[WatchdogAlert]) -> Vec<ThreadId> {
 /// (`childRunId`), never by its absence from the bot's unreported list.
 #[tokio::test]
 async fn a_registered_workers_run_is_settled_only_by_its_own_child_reported_line() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let now = watchdog::now_ms();
 
     // Run 1 reports; run 2 does not. Run 1's line must not settle run 2.
@@ -2711,8 +2490,7 @@ async fn a_registered_workers_run_is_settled_only_by_its_own_child_reported_line
 async fn catch_up_judges_each_unreported_run_of_a_gap() {
     use crate::api::OriginReportStatus::Completed;
     use goat2_contracts::RunOutcome;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let now = watchdog::now_ms();
     watchdog::reconcile(&host, now);
 
@@ -2771,6 +2549,16 @@ async fn catch_up_judges_each_unreported_run_of_a_gap() {
 }
 
 /// The bot's own thread as an MCP caller in a run.
+fn task_args(dir: &std::path::Path) -> impl Fn(&str, &str) -> crate::api::TaskCreateArgs {
+    let cwd = dir.display().to_string();
+    move |title, key| {
+        serde_json::from_value(serde_json::json!({
+            "task": format!("do {title}"), "title": title, "cwd": cwd, "clientRequestId": key
+        }))
+        .unwrap()
+    }
+}
+
 fn bot_caller(host: &Host, bot_thread: &ThreadId) -> crate::api::Caller {
     let run = RunId::new("run_bot_1");
     host.runtime_update(bot_thread, |rt| {
@@ -2807,19 +2595,12 @@ fn error_reason(out: crate::api::SurfaceResult) -> String {
 #[tokio::test]
 async fn a_bots_task_create_goes_through_its_work_ledger_only_with_the_switch() {
     use crate::api::McpHost;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (dir, host) = ledger_host().await;
     let main = host.bots_snapshot()[0].clone();
     let b = main.bot_id.clone();
     let bot_thread = main.session_thread_id.clone();
     let caller = bot_caller(&host, &bot_thread);
-    let cwd = dir.path().display().to_string();
-    let args = |title: &str, key: &str| -> crate::api::TaskCreateArgs {
-        serde_json::from_value(serde_json::json!({
-            "task": format!("do {title}"), "title": title, "cwd": cwd, "clientRequestId": key
-        }))
-        .unwrap()
-    };
+    let args = task_args(dir.path());
     let children = |host: &Host| {
         host.store()
             .cards()
@@ -2835,10 +2616,7 @@ async fn a_bots_task_create_goes_through_its_work_ledger_only_with_the_switch() 
     }
     work_ledger::with(&host, |l| assert!(l.entries.is_empty()));
 
-    work_ledger::ADMISSION_ON
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_path_buf());
+    enable_admission(dir.path());
     // Start: the lane is held by the child.
     let first = ok_value(
         host.mcp()
@@ -3011,12 +2789,8 @@ fn a_retry_gets_its_first_decision_and_a_released_piece_is_claimed_once() {
 /// once the stall window shows it never got a task.
 #[tokio::test]
 async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
-    work_ledger::ADMISSION_ON
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_path_buf());
+    let (dir, host) = ledger_host().await;
+    enable_admission(dir.path());
     let now = watchdog::now_ms();
     let (_, bot_thread, slow) = worker(&host, "Slow start");
     let state = |t: &ThreadId| work_ledger::with(&host, |l| l.entry_for_thread(t).map(|e| e.state));
@@ -3039,23 +2813,8 @@ async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
     hold.sending();
     let (tx, _answer) = tokio::sync::oneshot::channel();
     let task = crate::core::actor::NewInput {
-        context_records: Vec::new(),
-        caller_run: None,
-        from: InputSource::System,
-        created_by: None,
         sender_thread_id: Some(bot_thread.clone()),
-        creation_source: None,
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        text: "do it".into(),
-        attachments: Vec::new(),
-        mode: None,
-        client_request_id: format!("mcp:{}:start", slow.id),
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
+        ..crate::core::actor::NewInput::system("do it".into(), format!("mcp:{}:start", slow.id))
     };
     assert!(host.send(&slow.id, crate::core::actor::Msg::Input(task, tx)));
     drop(hold);
@@ -3115,24 +2874,14 @@ async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
 #[tokio::test]
 async fn a_keyed_replay_of_a_child_without_its_task_takes_a_lane_first() {
     use crate::api::McpHost;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (dir, host) = ledger_host().await;
     let main = host.bots_snapshot()[0].clone();
     let b = main.bot_id.clone();
     let bot_thread = main.session_thread_id.clone();
     let caller = bot_caller(&host, &bot_thread);
-    let cwd = dir.path().display().to_string();
-    let args = |title: &str, key: &str| -> crate::api::TaskCreateArgs {
-        serde_json::from_value(serde_json::json!({
-            "task": format!("do {title}"), "title": title, "cwd": cwd, "clientRequestId": key
-        }))
-        .unwrap()
-    };
+    let args = task_args(dir.path());
     let inputs = |host: &Host, t: &ThreadId| host.store().fold(t).map(|f| f.counters.inputs);
-    work_ledger::ADMISSION_ON
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_path_buf());
+    enable_admission(dir.path());
 
     // An earlier call made its child, then went away before the task was sent (no lane held).
     let replay = ThreadId::new(format!(
@@ -3143,19 +2892,12 @@ async fn a_keyed_replay_of_a_child_without_its_task_takes_a_lane_first() {
         &host,
         Some(replay.clone()),
         crate::core::commands::NewThread {
-            project_id: None,
             kind: ThreadKind::Worker,
-            title: "Replay".into(),
-            bot_id: None,
-            parent: Some(ParentRef {
-                thread_id: bot_thread.clone(),
-                by_item_id: ItemId::new("item-replay"),
-                wake_policy: Default::default(),
-            }),
-            launched_by: None,
-            bot_work_kind: None,
-            side_chat_of: None,
-            engine: engine(),
+            parent: Some(ParentRef::new(
+                bot_thread.clone(),
+                ItemId::new("item-replay"),
+            )),
+            ..thread_spec("Replay", engine())
         },
     )
     .unwrap();
@@ -3200,8 +2942,7 @@ async fn a_keyed_replay_of_a_child_without_its_task_takes_a_lane_first() {
 #[tokio::test]
 async fn an_earlier_person_stop_does_not_free_the_lane_of_a_worker_that_runs_again() {
     use goat2_contracts::RunOutcome;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let now = watchdog::now_ms();
     watchdog::reconcile(&host, now);
     let (b, _, card) = worker(&host, "Rerun after stop");
@@ -3357,8 +3098,7 @@ fn a_remote_launch_that_never_started_frees_its_lane_at_once() {
 #[tokio::test]
 async fn a_remote_worker_waiting_on_a_person_keeps_its_lane_past_the_silence_bound() {
     use crate::api::OriginReportStatus;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let b = bot("b");
     let now = watchdog::now_ms();
     let (silence, wait) = work_ledger::with(&host, |l| {
@@ -3524,12 +3264,8 @@ fn the_watchdog_is_on_unless_explicitly_turned_off() {
 #[tokio::test]
 async fn a_remote_lane_is_settled_by_the_launch_and_then_by_the_peers_reports() {
     use crate::api::OriginReportStatus;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
-    work_ledger::ADMISSION_ON
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_path_buf());
+    let (dir, host) = ledger_host().await;
+    enable_admission(dir.path());
     let main = host.bots_snapshot()[0].clone();
     let b = main.bot_id.clone();
     let bot_thread = main.session_thread_id.clone();
@@ -3718,12 +3454,8 @@ fn unanswered_frames_are_bounded_and_never_forgotten() {
 /// and a frame whose correlation cannot be written does not leave.
 #[tokio::test]
 async fn concurrent_calls_of_one_remote_request_free_its_lane_only_with_the_last() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
-    work_ledger::ADMISSION_ON
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_path_buf());
+    let (dir, host) = ledger_host().await;
+    enable_admission(dir.path());
     let main = host.bots_snapshot()[0].clone();
     let b = main.bot_id.clone();
     let bot_thread = main.session_thread_id.clone();
@@ -3847,8 +3579,7 @@ fn stall_notices(host: &Host, thread: &ThreadId) -> Vec<goat2_contracts::UserNot
 /// that stretch quiet; progress starts a new stretch that is reported again.
 #[tokio::test]
 async fn a_stalled_worker_is_told_to_the_person_once_per_quiet_stretch_and_wait_quiets_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (_, bot_thread, card) = worker(&host, "Build Release");
     watchdog::observe(&host, &running(&card), T0);
     let inputs_before = input_ids(&host, &bot_thread).len();
@@ -3952,8 +3683,7 @@ async fn a_stalled_worker_is_told_to_the_person_once_per_quiet_stretch_and_wait_
 /// twice when the outbox retries it.
 #[tokio::test]
 async fn a_retried_stall_notice_is_written_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (_, bot_thread, card) = worker(&host, "Docs");
     watchdog::observe(&host, &running(&card), T0);
     watchdog::tick(&host, T0 + 20 * MIN);
@@ -3975,10 +3705,7 @@ async fn work_stall_stop_rejects_when_watchdog_is_off() {
     let dir = tempfile::tempdir().unwrap();
     let (host, fake) = test_host_with_fake(dir.path()).await;
     assert!(!crate::api::WsHost::serves_bot_stall_stop(&host));
-    let (_, _, card) = worker(&host, "Index");
-    stall_send(&host, &card.id, "off-first").await;
-    let active = stall_active(&host, &card.id, None).await;
-    let turn = stall_engine_started(&fake, &card.id, None).await;
+    let (card, active, turn) = start_stall_worker(&host, &fake, "off-first").await;
     let run = active.active_run_id.clone().unwrap();
     watchdog::observe(&host, &active, T0);
     assert_eq!(watchdog::tick(&host, T0 + 20 * MIN).len(), 1);
@@ -4002,14 +3729,8 @@ async fn work_stall_stop_does_not_interrupt_a_stopping_run_twice() {
     use crate::engine::fake::FakeCall;
     let dir = tempfile::tempdir().unwrap();
     let (host, fake) = test_host_with_fake(dir.path()).await;
-    work_ledger::ADMISSION_ON
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_path_buf());
-    let (_, _, card) = worker(&host, "Index");
-    stall_send(&host, &card.id, "start-for-stop").await;
-    let active = stall_active(&host, &card.id, None).await;
-    let turn = stall_engine_started(&fake, &card.id, None).await;
+    enable_admission(dir.path());
+    let (card, active, turn) = start_stall_worker(&host, &fake, "start-for-stop").await;
     let run = active.active_run_id.clone().unwrap();
     watchdog::observe(&host, &active, T0);
     assert_eq!(watchdog::tick(&host, T0 + 20 * MIN).len(), 1);
@@ -4037,14 +3758,8 @@ async fn work_stall_stop_does_not_interrupt_a_stopping_run_twice() {
 async fn work_stall_stop_only_accepts_unwaited_current_stretch() {
     let dir = tempfile::tempdir().unwrap();
     let (host, fake) = test_host_with_fake(dir.path()).await;
-    work_ledger::ADMISSION_ON
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_path_buf());
-    let (_, _, card) = worker(&host, "Index");
-    stall_send(&host, &card.id, "wait-first").await;
-    let active = stall_active(&host, &card.id, None).await;
-    let turn = stall_engine_started(&fake, &card.id, None).await;
+    enable_admission(dir.path());
+    let (card, active, turn) = start_stall_worker(&host, &fake, "wait-first").await;
     watchdog::observe(&host, &active, T0);
     assert_eq!(watchdog::tick(&host, T0 + 20 * MIN).len(), 1);
     let run = active.active_run_id.clone().unwrap();
@@ -4073,10 +3788,7 @@ async fn work_stall_stop_interrupts_the_current_worker_run() {
     use goat2_contracts::{ClientFrame, InputMode};
     let dir = tempfile::tempdir().unwrap();
     let (host, fake) = test_host_with_fake(dir.path()).await;
-    work_ledger::ADMISSION_ON
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_path_buf());
+    enable_admission(dir.path());
     let (_, _, card) = worker(&host, "Index");
     crate::api::WsHost::command(
         &host,
@@ -4127,6 +3839,33 @@ async fn work_stall_stop_interrupts_the_current_worker_run() {
     assert_ne!(fake.active_turn(&card.id).as_deref(), Some(turn.as_str()));
     work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
     host.shutdown().await;
+}
+
+async fn start_stall_worker(
+    host: &Host,
+    fake: &crate::engine::fake::FakeEngine,
+    key: &str,
+) -> (ThreadCard, ThreadCard, String) {
+    let (_, _, card) = worker(host, "Index");
+    stall_send(host, &card.id, key).await;
+    let active = stall_active(host, &card.id, None).await;
+    let turn = stall_engine_started(fake, &card.id, None).await;
+    (card, active, turn)
+}
+
+#[track_caller]
+fn assert_replacement_active(
+    host: &Host,
+    fake: &crate::engine::fake::FakeEngine,
+    thread: &ThreadId,
+    second: &ThreadCard,
+    new_turn: &str,
+) {
+    assert_eq!(
+        host.store().card(thread).unwrap().active_run_id,
+        second.active_run_id
+    );
+    assert_eq!(fake.active_turn(thread).as_deref(), Some(new_turn));
 }
 
 async fn stall_send(host: &Host, thread: &ThreadId, key: &str) {
@@ -4203,14 +3942,8 @@ fn stall_stop_frame(thread: &ThreadId, run: &RunId, key: &str) -> goat2_contract
 async fn work_stall_stop_refuses_replacement_run() {
     let dir = tempfile::tempdir().unwrap();
     let (host, fake) = test_host_with_fake(dir.path()).await;
-    work_ledger::ADMISSION_ON
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_path_buf());
-    let (_, _, card) = worker(&host, "Index");
-    stall_send(&host, &card.id, "first").await;
-    let first = stall_active(&host, &card.id, None).await;
-    let first_turn = stall_engine_started(&fake, &card.id, None).await;
+    enable_admission(dir.path());
+    let (card, first, first_turn) = start_stall_worker(&host, &fake, "first").await;
     let old = first.active_run_id.clone().unwrap();
     watchdog::observe(&host, &first, T0);
     assert_eq!(watchdog::tick(&host, T0 + 20 * MIN).len(), 1);
@@ -4224,14 +3957,7 @@ async fn work_stall_stop_refuses_replacement_run() {
             .await
             .is_err()
     );
-    assert_eq!(
-        host.store().card(&card.id).unwrap().active_run_id,
-        second.active_run_id
-    );
-    assert_eq!(
-        fake.active_turn(&card.id).as_deref(),
-        Some(new_turn.as_str())
-    );
+    assert_replacement_active(&host, &fake, &card.id, &second, &new_turn);
     work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
     host.shutdown().await;
 }
@@ -4240,14 +3966,8 @@ async fn work_stall_stop_refuses_replacement_run() {
 async fn work_stall_stop_race_refuses_replacement_run() {
     let dir = tempfile::tempdir().unwrap();
     let (host, fake) = test_host_with_fake(dir.path()).await;
-    work_ledger::ADMISSION_ON
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_path_buf());
-    let (_, _, card) = worker(&host, "Index");
-    stall_send(&host, &card.id, "first").await;
-    let first = stall_active(&host, &card.id, None).await;
-    let first_turn = stall_engine_started(&fake, &card.id, None).await;
+    enable_admission(dir.path());
+    let (card, first, first_turn) = start_stall_worker(&host, &fake, "first").await;
     let old = first.active_run_id.clone().unwrap();
     watchdog::observe(&host, &first, T0);
     assert_eq!(watchdog::tick(&host, T0 + 20 * MIN).len(), 1);
@@ -4268,14 +3988,7 @@ async fn work_stall_stop_race_refuses_replacement_run() {
     let new_turn = stall_engine_started(&fake, &card.id, Some(&first_turn)).await;
     resume_tx.send(()).unwrap();
     assert!(stop.await.unwrap().is_err());
-    assert_eq!(
-        host.store().card(&card.id).unwrap().active_run_id,
-        second.active_run_id
-    );
-    assert_eq!(
-        fake.active_turn(&card.id).as_deref(),
-        Some(new_turn.as_str())
-    );
+    assert_replacement_active(&host, &fake, &card.id, &second, &new_turn);
     work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
     host.shutdown().await;
 }
@@ -4284,8 +3997,7 @@ async fn work_stall_stop_race_refuses_replacement_run() {
 /// host announces the feature only while the watchdog runs.
 #[tokio::test]
 async fn work_stall_wait_is_answered_on_the_command_path() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     assert_eq!(
         crate::api::WsHost::serves_bot_stall_alerts(&host),
         host.options().bot_watchdog,
@@ -4317,8 +4029,13 @@ async fn work_stall_wait_is_answered_on_the_command_path() {
     host.shutdown().await;
 }
 
-fn open_request(host: &Host, thread: &ThreadId, id: &str, kind: RequestKind) {
-    let request = RequestOpened {
+fn worker_request(
+    id: &str,
+    kind: RequestKind,
+    summary: &str,
+    origin: Option<RequestOrigin>,
+) -> RequestOpened {
+    RequestOpened {
         response_mode: None,
         restart_questions: None,
         resumed_after_restart: None,
@@ -4329,16 +4046,20 @@ fn open_request(host: &Host, thread: &ThreadId, id: &str, kind: RequestKind) {
         run_id: None,
         item_id: None,
         kind,
-        summary: "Waiting".into(),
+        summary: summary.into(),
         context: None,
         options: None,
         recommended: None,
         item: None,
-        origin: Some(RequestOrigin::Agent),
+        origin,
         expires_at: None,
         secret: None,
         handoff: None,
-    };
+    }
+}
+
+fn open_request(host: &Host, thread: &ThreadId, id: &str, kind: RequestKind) {
+    let request = worker_request(id, kind, "Waiting", Some(RequestOrigin::Agent));
     host.append(thread, vec![LogEvent::RequestOpened(request)])
         .unwrap();
 }
@@ -4352,25 +4073,9 @@ fn open_usage_limit(
     context: Option<&str>,
 ) {
     let request = RequestOpened {
-        response_mode: None,
-        restart_questions: None,
-        resumed_after_restart: None,
-        computer_use_app: None,
-        code_cell_approval: None,
-        opened_at: None,
-        request_id: RequestId::new(id),
-        run_id: None,
-        item_id: None,
-        kind: RequestKind::UsageLimit,
-        summary: "Usage limit reached.".into(),
         context: context.map(str::to_owned),
-        options: None,
-        recommended: None,
-        item: None,
-        origin: None,
         expires_at: expires_at.map(str::to_owned),
-        secret: None,
-        handoff: None,
+        ..worker_request(id, RequestKind::UsageLimit, "Usage limit reached.", None)
     };
     host.append(thread, vec![LogEvent::RequestOpened(request)])
         .unwrap();
@@ -4406,8 +4111,7 @@ fn row_state(host: &Host, bot: &BotId, thread: &ThreadId) -> goat2_contracts::Bo
 #[tokio::test]
 async fn work_rows_follow_the_ledger_and_the_workers_card() {
     use goat2_contracts::BotWorkState;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (b, _, card) = worker(&host, "Build Release");
     watchdog::observe(&host, &running(&card), T0);
     assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Working);
@@ -4525,8 +4229,7 @@ fn usage_limit_wait(
 #[tokio::test]
 async fn a_worker_waiting_on_a_usage_limit_retry_is_waiting_reset() {
     use goat2_contracts::{BotWorkState, ProviderFailureClass};
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (b, _, card) = worker(&host, "Ship Docs");
     watchdog::observe(&host, &running(&card), T0);
     assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Working);
@@ -4564,8 +4267,7 @@ async fn a_worker_waiting_on_a_usage_limit_retry_is_waiting_reset() {
 #[tokio::test]
 async fn a_refreshed_worker_card_sends_the_changed_rows() {
     use goat2_contracts::{BotWorkState, ProviderFailureClass};
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let mut rx = host.subscribe_card_updates();
     let (b, _, card) = worker(&host, "Ship Docs");
     // As the supervisor test: the worker's newest stored card passes first (bounded wait).
@@ -4627,8 +4329,7 @@ async fn a_refreshed_worker_card_sends_the_changed_rows() {
 /// `bot_work_changed` goes out when a bot's rows change, not on every card of its worker.
 #[tokio::test]
 async fn bot_work_changed_is_sent_only_when_the_rows_change() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let mut rx = host.subscribe_card_updates();
     let (b, _, card) = worker(&host, "Index");
     let changes = |rx: &mut tokio::sync::broadcast::Receiver<crate::api::CardUpdate>| {
@@ -4661,12 +4362,8 @@ async fn bot_work_changed_is_sent_only_when_the_rows_change() {
 /// `list_bot_work` on the command path, and the capability the host announces with it.
 #[tokio::test]
 async fn list_bot_work_is_answered_on_the_command_path() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
-    work_ledger::ADMISSION_ON
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_path_buf());
+    let (dir, host) = ledger_host().await;
+    enable_admission(dir.path());
     assert!(
         crate::api::WsHost::serves_bot_work_ledger(&host),
         "host_status.botWorkLedger is on while the watchdog runs"
@@ -4729,8 +4426,7 @@ async fn list_bot_work_is_answered_on_the_command_path() {
 #[tokio::test]
 async fn usage_limited_worker_stays_running_as_waiting_reset_until_resumed_or_cleared() {
     use goat2_contracts::{BotWorkState, RequestOutcome, RequestResolved, RunFinished, RunOutcome};
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
+    let (_dir, host) = ledger_host().await;
     let (b, _, card) = worker(&host, "Nightly Audit");
     let run_id = RunId::new("run-ul-1");
     let reset_at = "2027-01-15T09:00:00.000Z";

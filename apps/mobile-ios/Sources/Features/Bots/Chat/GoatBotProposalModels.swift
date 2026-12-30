@@ -83,22 +83,22 @@ public struct GoatBotProposalResolution: Sendable, Equatable, Hashable {
 /// Wire parser for Rust `BotProposal` and RN `BotProposalCard` payloads.
 public enum GoatBotProposalProjection {
     public static func parse(_ raw: [String: Any]) -> GoatBotProposal? {
-        guard let proposalID = nonEmpty(raw["proposalId"]) ?? nonEmpty(raw["id"]) else {
+        guard let proposalID = TextValue.nonEmpty(raw["proposalId"]) ?? TextValue.nonEmpty(raw["id"]) else {
             return nil
         }
         let fields = raw["fields"] as? [String: Any]
-        guard let name = nonEmpty(raw["name"]) ?? nonEmpty(fields?["name"]) else {
+        guard let name = TextValue.nonEmpty(raw["name"]) ?? TextValue.nonEmpty(fields?["name"]) else {
             return nil
         }
         let purpose = ((raw["purpose"] as? String) ?? (fields?["purpose"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let instructions = nonEmpty(raw["instructions"]) ?? nonEmpty(fields?["instructions"])
-        let reason = nonEmpty(raw["reason"]) ?? nonEmpty(fields?["why"]) ?? nonEmpty(fields?["reason"]) ?? ""
-        let expiresAt = nonEmpty(raw["expiresAt"]).flatMap(parseDate)
+        let instructions = TextValue.nonEmpty(raw["instructions"]) ?? TextValue.nonEmpty(fields?["instructions"])
+        let reason = TextValue.nonEmpty(raw["reason"]) ?? TextValue.nonEmpty(fields?["why"]) ?? TextValue.nonEmpty(fields?["reason"]) ?? ""
+        let expiresAt = TextValue.nonEmpty(raw["expiresAt"]).flatMap(parseDate)
         let status = GoatBotProposalStatus(wireValue: raw["status"] as? String)
         let face = (raw["face"] as? [String: Any]).flatMap { BotFaceDescriptor.decode(from: $0, isMain: false) }
-        let avatarEmoji = nonEmpty(fields?["avatar"]) ?? nonEmpty(raw["avatar"])
-        let botID = nonEmpty(raw["botId"])
+        let avatarEmoji = TextValue.nonEmpty(fields?["avatar"]) ?? TextValue.nonEmpty(raw["avatar"])
+        let botID = TextValue.nonEmpty(raw["botId"])
         return GoatBotProposal(
             proposalID: proposalID,
             name: name,
@@ -119,12 +119,6 @@ public enum GoatBotProposalProjection {
             ?? (root["items"] as? [[String: Any]])
             ?? []
         return array.compactMap(parse)
-    }
-
-    private static func nonEmpty(_ raw: Any?) -> String? {
-        guard let str = raw as? String else { return nil }
-        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func parseDate(_ raw: String) -> Date? {

@@ -59,7 +59,31 @@ final class BatteryIdleWorkTests: XCTestCase {
         XCTAssertTrue(ThreadRowView.isMachineOnline("m", in: [machine(.online)]))
         XCTAssertTrue(ThreadRowView.isMachineOnline("m", in: [machine(.degraded)]))
         XCTAssertFalse(ThreadRowView.isMachineOnline("m", in: [machine(.offline)]))
-        XCTAssertTrue(ThreadRowView.isMachineOnline("other", in: [machine(.offline)]), "A machine the list does not know")
+        XCTAssertFalse(ThreadRowView.isMachineOnline("m", in: [machine(.connecting)]))
+        XCTAssertFalse(ThreadRowView.isMachineOnline("other", in: [machine(.offline)]), "Unknown machine must fail closed")
+        XCTAssertFalse(ThreadRowView.isMachineOnline(nil, in: [machine(.online)]), "Nil machineID must fail closed")
+        XCTAssertFalse(ThreadRowView.isMachineOnline("m", in: []), "Empty catalog must fail closed for spinner")
+        XCTAssertEqual(ThreadRowView.machineReachability("m", in: []), .connectingOrUnknown)
+        XCTAssertEqual(ThreadRowView.machineReachability("m", in: [machine(.connecting)]), .connectingOrUnknown)
+        XCTAssertEqual(ThreadRowView.machineReachability("m", in: [machine(.offline)]), .offline)
+        XCTAssertEqual(ThreadRowView.machineReachability("other", in: [machine(.online)]), .offline)
+
+        let row = ThreadListRowModel(
+            thread: ThreadSummary(id: "thr-1", title: "Build", projectName: "goat", machineName: "Mac",
+                                  previewText: "", runState: .running, unreadCount: 0, isPinned: false,
+                                  isArchived: false, isOwnedAgent: true, machineID: "m", status: .working),
+            lifecycle: ThreadListLifecycle(isWorking: true),
+            variant: .card, snoozed: false, pinned: false, canMoveUp: false, canMoveDown: false, depth: 0
+        )
+        let offlineTrailing = ThreadRowTrailing.resolve(
+            row, snoozeWakeLabel: nil, canDismissWoke: false, machineReachability: .offline, locale: Locale(identifier: "en_US")
+        )
+        XCTAssertEqual(offlineTrailing, .status(ThreadRowStatusPresentation.offlinePresentation(locale: Locale(identifier: "en_US"))))
+        let offlineVoiceOver = ThreadRowTrailing.accessibilityLabel(
+            row, timeLabel: "2m", machineReachability: .offline, locale: Locale(identifier: "en_US")
+        )
+        XCTAssertTrue(offlineVoiceOver.contains("Offline"), offlineVoiceOver)
+        XCTAssertFalse(offlineVoiceOver.contains("Working"), offlineVoiceOver)
     }
 
     #if canImport(UIKit)

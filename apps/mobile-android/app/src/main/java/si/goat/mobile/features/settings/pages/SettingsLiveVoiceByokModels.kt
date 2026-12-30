@@ -241,11 +241,6 @@ object LiveVoiceByokCodec {
                 hasStoredKey = false,
                 keySource = LiveVoiceKeySource.NONE,
                 ready = false,
-                defaultVoice = "rachel",
-                voices = listOf(
-                    LiveVoiceVoiceOption("rachel", "Rachel"),
-                    LiveVoiceVoiceOption("adam", "Adam"),
-                ),
             ),
             LiveVoiceProviderStatus(
                 provider = LiveVoiceByokProvider.OPENAI,

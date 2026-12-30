@@ -52,6 +52,7 @@ extension LiveGoatCoreClient: InboxRequestLoading {
         let thread = try resolveReadPageTarget(threadID: threadID, machineID: machineID).cacheScopedID
 
         // A request that waits while other work goes on can lie behind the newest page.
+        var pageLimit = ThreadHistoryPageMerger.defaultPageLimit
         for olderPages in 0... {
             try Task.checkCancellation()
             let page = historyPages.cachedParsedPage(scopedThreadID: thread)
@@ -66,10 +67,11 @@ extension LiveGoatCoreClient: InboxRequestLoading {
                 return request
             }
             // Where these lines start. The thread on screen can start further back, with lines missing in between.
-            guard olderPages < 3, page?.hasMore ?? detail.hasMoreHistory, let before = page?.oldestSeq ?? detail.oldestHistorySeq else { break }
+            guard olderPages < 8, page?.hasMore ?? detail.hasMoreHistory, let before = page?.oldestSeq ?? detail.oldestHistorySeq else { break }
             detail = try await loadOlderThreadHistory(
-                threadID: threadID, machineID: machineID, beforeSeq: before, limit: ThreadHistoryPageMerger.defaultPageLimit
+                threadID: threadID, machineID: machineID, beforeSeq: before, limit: pageLimit
             ).detail
+            pageLimit = min(500, pageLimit * 2)
         }
         inboxMemory.forget(itemID: item.id)
         throw InboxRequestLoadError.closed

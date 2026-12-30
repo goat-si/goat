@@ -8,10 +8,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_host::config::{EngineChoice, HostConfig};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+use fake_config::fake_config;
 
 async fn until(
     ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
@@ -39,20 +42,7 @@ async fn the_fleet_feed_counts_a_running_thread_for_its_provider_instance() {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
+    let cfg = fake_config(dir.path());
     let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
         .await
         .unwrap();
@@ -107,20 +97,7 @@ async fn the_fleet_feed_counts_completed_and_unread_threads_with_a_monotonic_cou
         auto_finish: false,
         ..FakeScript::default()
     });
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
+    let cfg = fake_config(dir.path());
     let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
         .await
         .unwrap();
@@ -229,20 +206,7 @@ async fn the_fleet_usage_feed_lists_this_machine_once_a_provider_reports_limits(
         auto_finish: false,
         ..FakeScript::default()
     });
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
+    let cfg = fake_config(dir.path());
     let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
         .await
         .unwrap();

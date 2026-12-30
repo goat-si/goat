@@ -1,6 +1,4 @@
 use super::*;
-#[path = "audio.rs"]
-mod audio;
 use goat2_contracts::ProviderOptionDescriptor;
 use goat2_engine_codex::{probe::model_from_codex, runtime::reasoning_effort};
 
@@ -78,12 +76,8 @@ async fn foreign_turn_cannot_take_a_mode_change_as_a_steer() {
     ] {
         let (mut entries, thread) = busy_resume_prefix();
         entries.extend([turns_list(50, &thread), foreign_running(50)]);
-        let t = synthetic("foreign-mode", entries);
-        let h = start(&t, RuntimeMode::ApprovalRequired, Some(&thread), |_| {}).await;
-        let result = h
-            .session
-            .start_turn(input("goat-input-1", "hi"), &turn_settings(mode, effort))
-            .await;
+        let h = start_resume("foreign-mode", entries, &thread).await;
+        let result = send(&h, mode, effort).await;
         assert!(
             matches!(result, TurnStartResult::RefusedUnowned { .. }),
             "{result:?}"
@@ -101,24 +95,47 @@ fn prefix() -> (Vec<Entry>, String) {
 
 fn verified_prefix() -> (Vec<Entry>, String) {
     let (mut entries, thread) = prefix();
-    entries.push(startup_goal_read(&thread, 901));
-    entries.push(emit(json!({"id":901,"result":{"goal":null}})));
+    entries.extend([
+        startup_goal_read(&thread, 901),
+        ok(901, json!({"goal": null})),
+    ]);
     (entries, thread)
 }
 
-fn list(id: u64, params: Value) -> Entry {
-    expect(json!({"id":id,"method":"model/list","params":params}))
+async fn start_verified(name: &str, entries: Vec<Entry>) -> EngineHandle {
+    let mut h = start_syn(name, entries).await;
+    until(&mut h, |e| {
+        matches!(e, EngineEvent::GoalUpdated { goal: None })
+    })
+    .await;
+    h
+}
+
+fn assert_not_allowed<T: std::fmt::Debug>(result: Result<T, goat2_engine_api::EngineError>) {
+    assert!(
+        matches!(result, Err(goat2_engine_api::EngineError::NotAllowed(_))),
+        "{result:?}"
+    );
 }
 
 fn catalog() -> Vec<Entry> {
-    vec![
-        list(80, json!({})),
-        emit(json!({"id":80,"result":{"data":[model("other",&["low"])],"nextCursor":"next"}})),
-        list(81, json!({"cursor":"next"})),
-        emit(
-            json!({"id":81,"result":{"data":[model(MODEL,&["low","persistent"])],"nextCursor":null}}),
+    [
+        rpc(
+            80,
+            "model/list",
+            json!({}),
+            json!({"data":[model("other",&["low"])],"nextCursor":"next"}),
+        ),
+        rpc(
+            81,
+            "model/list",
+            json!({"cursor":"next"}),
+            json!({"data":[model(MODEL,&["low","persistent"])],"nextCursor":null}),
         ),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn start_frames(thread: &str, rpc: u64, effort: &str) -> Vec<Entry> {
@@ -153,13 +170,7 @@ async fn paged_opt_in_and_explicit_disable_restore_effort_on_the_same_session() 
         entries.push(turn_completed(&thread, "turn-60", "completed"));
         entries.extend(start_frames(&thread, 61, "low"));
         entries.push(turn_completed(&thread, "turn-61", "completed"));
-        let mut h = start(
-            &synthetic("mode-round-trip", entries),
-            RuntimeMode::ApprovalRequired,
-            None,
-            |_| {},
-        )
-        .await;
+        let mut h = start_syn("mode-round-trip", entries).await;
         assert_eq!(accepted(send(&h, mode, saved).await), "turn-60");
         until(&mut h, is_finished).await;
         assert_eq!(accepted(send(&h, Some(false), "low").await), "turn-61");
@@ -171,26 +182,24 @@ async fn paged_opt_in_and_explicit_disable_restore_effort_on_the_same_session() 
 #[tokio::test]
 async fn absent_malformed_or_cyclic_catalog_declines_before_sending() {
     for answer in [
-        json!({"result":{"data":[model(MODEL,&["low"]),model("other",&["persistent"])]}}),
-        json!({"result":{"data":[model(MODEL,&["persistent"]),{}]}}),
-        json!({"error":{"code":-32601,"message":"unavailable"}}),
-        json!({"result":{"data":[model(MODEL,&["persistent"])],"nextCursor":"next"}}),
+        ok(
+            81,
+            json!({"data":[model(MODEL,&["low"]),model("other",&["persistent"])]}),
+        ),
+        ok(81, json!({"data":[model(MODEL,&["persistent"]),{}]})),
+        err(81, -32601, "unavailable"),
+        ok(
+            81,
+            json!({"data":[model(MODEL,&["persistent"])],"nextCursor":"next"}),
+        ),
     ] {
         let (mut entries, thread) = prefix();
         entries.extend(start_frames(&thread, 60, "persistent").into_iter().take(5));
-        let mut frame = answer;
-        frame["id"] = json!(81);
-        entries.push(emit(frame));
-        let h = start(
-            &synthetic("mode-refused", entries),
-            RuntimeMode::ApprovalRequired,
-            None,
-            |_| {},
-        )
-        .await;
+        entries.push(answer);
+        let h = start_syn("mode-refused", entries).await;
         let result = send(&h, None, "persistent").await;
         assert!(
-            matches!(&result,TurnStartResult::Declined {reason} if reason.contains("persistence mode")),
+            matches!(&result, TurnStartResult::Declined { reason } if reason.contains("persistence mode")),
             "{result:?}"
         );
         finish(h).await;
@@ -219,20 +228,12 @@ async fn pause_requires_a_real_interruption_while_stop_keeps_its_completion_rule
     ] {
         let (mut entries, thread) = verified_prefix();
         entries.extend(start_frames(&thread, 60, "persistent"));
-        entries.push(interrupt(&thread, 90));
-        entries.push(turn_completed(&thread, "turn-60", status));
-        entries.push(emit(json!({"id":90,"result":{}})));
-        let mut h = start(
-            &synthetic("pause-finish", entries),
-            RuntimeMode::ApprovalRequired,
-            None,
-            |_| {},
-        )
-        .await;
-        until(&mut h, |e| {
-            matches!(e, EngineEvent::GoalUpdated { goal: None })
-        })
-        .await;
+        entries.extend([
+            interrupt(&thread, 90),
+            turn_completed(&thread, "turn-60", status),
+            ok(90, json!({})),
+        ]);
+        let mut h = start_verified("pause-finish", entries).await;
         let turn = accepted(send(&h, Some(true), "low").await);
         assert!(h.session.pause_persistence("other").await.is_err());
         if pause {
@@ -242,7 +243,7 @@ async fn pause_requires_a_real_interruption_while_stop_keeps_its_completion_rule
         }
         let events = until(&mut h, is_finished).await;
         assert!(
-            matches!(events.last(),Some(EngineEvent::TurnFinished {turn_id,outcome}) if turn_id == &turn && *outcome == expected),
+            matches!(events.last(), Some(EngineEvent::TurnFinished { turn_id, outcome }) if turn_id == &turn && *outcome == expected),
             "{events:?}"
         );
         assert!(h.session.pause_persistence(&turn).await.is_err());
@@ -254,24 +255,14 @@ async fn pause_requires_a_real_interruption_while_stop_keeps_its_completion_rule
 async fn refused_pause_leaves_the_turn_controllable() {
     let (mut entries, thread) = verified_prefix();
     entries.extend(start_frames(&thread, 60, "persistent"));
-    entries.push(interrupt(&thread, 90));
-    entries.push(emit(
-        json!({"id":90,"error":{"code":-32600,"message":"refused"}}),
-    ));
-    entries.push(interrupt(&thread, 91));
-    entries.push(emit(json!({"id":91,"result":{}})));
-    entries.push(turn_completed(&thread, "turn-60", "interrupted"));
-    let mut h = start(
-        &synthetic("pause-refused", entries),
-        RuntimeMode::ApprovalRequired,
-        None,
-        |_| {},
-    )
-    .await;
-    until(&mut h, |e| {
-        matches!(e, EngineEvent::GoalUpdated { goal: None })
-    })
-    .await;
+    entries.extend([
+        interrupt(&thread, 90),
+        err(90, -32600, "refused"),
+        interrupt(&thread, 91),
+        ok(91, json!({})),
+        turn_completed(&thread, "turn-60", "interrupted"),
+    ]);
+    let mut h = start_verified("pause-refused", entries).await;
     let turn = accepted(send(&h, Some(true), "low").await);
     assert!(h.session.pause_persistence(&turn).await.is_err());
     h.session.pause_persistence(&turn).await.unwrap();
@@ -301,13 +292,7 @@ async fn foreign_turn_arriving_during_configuration_cannot_take_the_input() {
         entries.push(config);
         entries.extend(foreign_started(&thread, "foreign-turn"));
         entries.extend(frames);
-        let h = start(
-            &synthetic("foreign-during-mode", entries),
-            RuntimeMode::ApprovalRequired,
-            None,
-            |_| {},
-        )
-        .await;
+        let h = start_syn("foreign-during-mode", entries).await;
         let result = send(&h, mode, effort).await;
         assert!(
             matches!(result, TurnStartResult::RefusedUnowned { .. }),
@@ -335,23 +320,10 @@ async fn ordinary_turn_or_active_goal_cannot_be_paused_and_stop_still_works() {
         }
         entries.extend(turn_interrupt(90, &thread, "turn-60"));
         entries.push(turn_completed(&thread, "turn-60", "interrupted"));
-        let mut h = start(
-            &synthetic("pause-ineligible", entries),
-            RuntimeMode::ApprovalRequired,
-            None,
-            |_| {},
-        )
-        .await;
-        until(&mut h, |e| {
-            matches!(e, EngineEvent::GoalUpdated { goal: None })
-        })
-        .await;
+        let mut h = start_verified("pause-ineligible", entries).await;
         let turn = accepted(send(&h, Some(goal), "low").await);
         until_marker(&mut h).await;
-        assert!(matches!(
-            h.session.pause_persistence(&turn).await,
-            Err(goat2_engine_api::EngineError::NotAllowed(_))
-        ));
+        assert_not_allowed(h.session.pause_persistence(&turn).await);
         h.session.interrupt(&turn).await.unwrap();
         until(&mut h, is_finished).await;
         finish(h).await;
@@ -381,13 +353,7 @@ async fn mismatched_start_reply_never_grants_ownership() {
         };
         frame["result"]["turn"]["clientTurnId"] = json!("another-run");
         entries.extend(frames);
-        let h = start(
-            &synthetic("foreign-reply", entries),
-            RuntimeMode::ApprovalRequired,
-            None,
-            |_| {},
-        )
-        .await;
+        let h = start_syn("foreign-reply", entries).await;
         let result = send(&h, mode, effort).await;
         assert!(
             matches!(result, TurnStartResult::Unknown { .. }),
@@ -411,22 +377,9 @@ async fn not_started_turn_cannot_be_paused() {
         .unwrap()
         .remove("status");
     entries.extend(frames);
-    let mut h = start(
-        &synthetic("pause-too-soon", entries),
-        RuntimeMode::ApprovalRequired,
-        None,
-        |_| {},
-    )
-    .await;
-    until(&mut h, |e| {
-        matches!(e, EngineEvent::GoalUpdated { goal: None })
-    })
-    .await;
+    let h = start_verified("pause-too-soon", entries).await;
     let turn = accepted(send(&h, Some(true), "low").await);
-    assert!(matches!(
-        h.session.pause_persistence(&turn).await,
-        Err(goat2_engine_api::EngineError::NotAllowed(_))
-    ));
+    assert_not_allowed(h.session.pause_persistence(&turn).await);
     finish(h).await;
 }
 
@@ -439,17 +392,7 @@ async fn disconnect_before_interrupt_answer_cannot_confirm_pause() {
         status: goat2_engine_codex::transcript::ExitKind::Error,
         error: None,
     });
-    let mut h = start(
-        &synthetic("pause-disconnect", entries),
-        RuntimeMode::ApprovalRequired,
-        None,
-        |_| {},
-    )
-    .await;
-    until(&mut h, |e| {
-        matches!(e, EngineEvent::GoalUpdated { goal: None })
-    })
-    .await;
+    let mut h = start_verified("pause-disconnect", entries).await;
     let turn = accepted(send(&h, Some(true), "low").await);
     assert!(h.session.pause_persistence(&turn).await.is_err());
     let events = until(&mut h, |e| matches!(e, EngineEvent::Exited { .. })).await;
@@ -462,23 +405,10 @@ async fn duplicate_pause_is_refused_while_waiting_for_the_finish() {
     let (mut entries, thread) = verified_prefix();
     entries.extend(start_frames(&thread, 60, "persistent"));
     entries.extend(turn_interrupt(90, &thread, "turn-60"));
-    let mut h = start(
-        &synthetic("pause-pending", entries),
-        RuntimeMode::ApprovalRequired,
-        None,
-        |_| {},
-    )
-    .await;
-    until(&mut h, |e| {
-        matches!(e, EngineEvent::GoalUpdated { goal: None })
-    })
-    .await;
+    let mut h = start_verified("pause-pending", entries).await;
     let turn = accepted(send(&h, Some(true), "low").await);
     h.session.pause_persistence(&turn).await.unwrap();
-    assert!(matches!(
-        h.session.pause_persistence(&turn).await,
-        Err(goat2_engine_api::EngineError::NotAllowed(_))
-    ));
+    assert_not_allowed(h.session.pause_persistence(&turn).await);
     until(&mut h, |e| matches!(e, EngineEvent::TurnStarted { .. })).await;
     finish(h).await;
 }
@@ -494,7 +424,7 @@ async fn goal_activation_blocks_pause_before_the_goal_is_published() {
         read..read,
         [
             startup_goal_read(&thread, 901),
-            emit(json!({"id":901,"result":{"goal":null}})),
+            ok(901, json!({"goal": null})),
         ],
     );
     let start = entries
@@ -508,17 +438,7 @@ async fn goal_activation_blocks_pause_before_the_goal_is_published() {
     frame["params"]["collaborationMode"]["settings"]["reasoning_effort"] = json!("persistent");
     entries.splice(start..start, catalog());
     entries.push(marker(1));
-    let mut h = super::start(
-        &synthetic("pause-goal-pending", entries),
-        RuntimeMode::ApprovalRequired,
-        None,
-        |_| {},
-    )
-    .await;
-    until(&mut h, |e| {
-        matches!(e, EngineEvent::GoalUpdated { goal: None })
-    })
-    .await;
+    let mut h = start_verified("pause-goal-pending", entries).await;
     let mut settings = settings(RuntimeMode::ApprovalRequired);
     settings.model_selection.options =
         Some(serde_json::from_value(json!([{"id":"persistenceMode","value":true}])).unwrap());
@@ -531,10 +451,7 @@ async fn goal_activation_blocks_pause_before_the_goal_is_published() {
         turn
     );
     until_marker(&mut h).await;
-    assert!(matches!(
-        h.session.pause_persistence(&turn).await,
-        Err(goat2_engine_api::EngineError::NotAllowed(_))
-    ));
+    assert_not_allowed(h.session.pause_persistence(&turn).await);
     finish(h).await;
 }
 
@@ -546,19 +463,13 @@ async fn goal_activated_while_reading_catalog_blocks_persistence_resume() {
         frames.truncate(frames.len() - 3);
         frames.insert(frames.len() - 1, goal_updated(&thread, "active"));
         entries.extend(frames);
-        let mut h = start(
-            &synthetic("resume-racing-goal", entries),
-            RuntimeMode::ApprovalRequired,
-            None,
-            |_| {},
-        )
-        .await;
+        let mut h = start_syn("resume-racing-goal", entries).await;
         let result = h
             .session
             .start_turn(input(id, "hi"), &turn_settings(Some(true), "low"))
             .await;
         assert!(
-            matches!(result,TurnStartResult::Declined{ref reason} if reason.contains("goal")),
+            matches!(result, TurnStartResult::Declined { ref reason } if reason.contains("goal")),
             "{result:?}"
         );
         until(&mut h, |e| matches!(e, EngineEvent::GoalUpdated { .. })).await;
@@ -587,20 +498,12 @@ fn retry_id_preserves_the_session_binding_only_for_persistence() {
 async fn pending_finish_behind_an_active_steer_cannot_be_paused() {
     let (mut entries, thread) = verified_prefix();
     entries.extend(start_frames(&thread, 60, "persistent"));
-    entries.push(adopting_steer(90, &thread, "turn-60", "goat-input-2"));
-    entries.push(turn_completed(&thread, "turn-60", "completed"));
-    entries.push(marker(1));
-    let mut h = start(
-        &synthetic("pause-pending-finish", entries),
-        RuntimeMode::ApprovalRequired,
-        None,
-        |_| {},
-    )
-    .await;
-    until(&mut h, |e| {
-        matches!(e, EngineEvent::GoalUpdated { goal: None })
-    })
-    .await;
+    entries.extend([
+        adopting_steer(90, &thread, "turn-60", "goat-input-2"),
+        turn_completed(&thread, "turn-60", "completed"),
+        marker(1),
+    ]);
+    let mut h = start_verified("pause-pending-finish", entries).await;
     let turn = accepted(send(&h, Some(true), "low").await);
     {
         let steer = h.session.steer(&turn, input("goat-input-2", "hi"));
@@ -608,17 +511,14 @@ async fn pending_finish_behind_an_active_steer_cannot_be_paused() {
         loop {
             tokio::select! {
                 result = &mut steer => panic!("steer unexpectedly settled: {result:?}"),
-                event = tokio::time::timeout(Duration::from_secs(10),h.events.recv()) => match event.unwrap().unwrap() {
-                    EngineEvent::ProviderUsage {..} => break,
-                    EngineEvent::TurnFinished {..} | EngineEvent::Exited{..} => panic!("turn ended before steer settled"),
+                event = tokio::time::timeout(Duration::from_secs(10), h.events.recv()) => match event.unwrap().unwrap() {
+                    EngineEvent::ProviderUsage { .. } => break,
+                    EngineEvent::TurnFinished { .. } | EngineEvent::Exited { .. } => panic!("turn ended before steer settled"),
                     _ => {}
                 }
             }
         }
-        assert!(matches!(
-            h.session.pause_persistence(&turn).await,
-            Err(goat2_engine_api::EngineError::NotAllowed(_))
-        ));
+        assert_not_allowed(h.session.pause_persistence(&turn).await);
     }
     finish(h).await;
 }
@@ -628,7 +528,7 @@ fn cold_session() -> (Vec<Entry>, String) {
     let Some(Entry::EmitInbound { frame, .. }) = entries.last_mut() else {
         panic!("expected resume reply")
     };
-    frame["result"]["thread"]["status"] = json!({"type":"idle"});
+    frame["result"]["thread"]["status"] = json!({"type": "idle"});
     entries.push(startup_goal_read(&thread, 901));
     (entries, thread)
 }
@@ -636,19 +536,16 @@ fn cold_session() -> (Vec<Entry>, String) {
 #[tokio::test]
 async fn cold_resume_waits_for_the_goal_after_the_last_catalog_page() {
     for (answer, allowed) in [
-        (json!({"id":901,"result":{"goal":null}}), true),
+        (ok(901, json!({"goal": null})), true),
         (
-            json!({"id":901,"result":{"goal":{"objective":"work","status":"active","tokensUsed":0,"timeUsedSeconds":0}}}),
+            ok(
+                901,
+                json!({"goal":{"objective":"work","status":"active","tokensUsed":0,"timeUsedSeconds":0}}),
+            ),
             false,
         ),
-        (
-            json!({"id":901,"result":{"goal":{"status":"invalid"}}}),
-            false,
-        ),
-        (
-            json!({"id":901,"error":{"code":-32601,"message":"unavailable"}}),
-            false,
-        ),
+        (ok(901, json!({"goal":{"status":"invalid"}})), false),
+        (err(901, -32601, "unavailable"), false),
     ] {
         let (mut entries, thread) = cold_session();
         let mut start_entries = start_frames(&thread, 60, "persistent");
@@ -660,35 +557,30 @@ async fn cold_resume_waits_for_the_goal_after_the_last_catalog_page() {
         entries.extend(start_entries);
         // The fake withholds the startup answer until a separate read after
         // the catalog. An early turn/start would violate this request order.
-        entries.push(marker(1));
-        entries.push(expect(
-            json!({"id":902,"method":"thread/items/read","params":{
-            "threadId":thread,"turnId":"prior","itemIds":["barrier"]}}),
-        ));
-        entries.push(emit(answer));
-        entries.push(emit(json!({"id":902,"result":{"data":[]}})));
+        entries.extend([
+            marker(1),
+            expect(json!({"id":902,"method":"thread/items/read","params":{
+                "threadId":thread,"turnId":"prior","itemIds":["barrier"]}})),
+            answer,
+            ok(902, json!({"data": []})),
+        ]);
         if allowed {
             entries.extend(turn);
             entries.push(turn_completed(&thread, "turn-60", "completed"));
         }
-        let mut h = start(
-            &synthetic("cold-resume-goal", entries),
-            RuntimeMode::ApprovalRequired,
-            Some(&thread),
-            |_| {},
-        )
-        .await;
+        let mut h = start_resume("cold-resume-goal", entries, &thread).await;
         let settings = turn_settings(Some(true), "low");
+        let session = &h.session;
+        let events = &mut h.events;
         let (result, ()) = tokio::join!(
-            h.session
-                .start_turn(input("retry:prev:persist:key:run", "hi"), &settings),
+            session.start_turn(input("retry:prev:persist:key:run", "hi"), &settings),
             async {
                 loop {
-                    match tokio::time::timeout(Duration::from_secs(10), h.events.recv())
+                    let ev = tokio::time::timeout(Duration::from_secs(5), events.recv())
                         .await
-                        .unwrap()
-                        .unwrap()
-                    {
+                        .expect("event before timeout")
+                        .expect("event stream open");
+                    match ev {
                         EngineEvent::ProviderUsage { .. } => break,
                         EngineEvent::Exited { .. } => panic!("session ended before catalog"),
                         _ => {}
@@ -699,7 +591,7 @@ async fn cold_resume_waits_for_the_goal_after_the_last_catalog_page() {
                     item_id: "barrier".into(),
                 };
                 assert!(matches!(
-                    h.session.read_item(&item).await,
+                    session.read_item(&item).await,
                     Err(goat2_engine_api::EngineError::Unavailable(_))
                 ));
             }
@@ -709,14 +601,14 @@ async fn cold_resume_waits_for_the_goal_after_the_last_catalog_page() {
             until(&mut h, is_finished).await;
         } else {
             assert!(
-                matches!(&result,TurnStartResult::Declined{reason} if reason.contains("goal")),
+                matches!(&result, TurnStartResult::Declined { reason } if reason.contains("goal")),
                 "{result:?}"
             );
         }
         h.session.shutdown().await;
         let events = until(&mut h, |e| matches!(e, EngineEvent::Exited { .. })).await;
         assert!(
-            matches!(events.last(), Some(EngineEvent::Exited {reason}) if reason == "shut down by GOAT")
+            matches!(events.last(), Some(EngineEvent::Exited { reason }) if reason == "shut down by GOAT")
         );
     }
 }
@@ -724,24 +616,13 @@ async fn cold_resume_waits_for_the_goal_after_the_last_catalog_page() {
 #[tokio::test]
 async fn unreadable_goal_blocks_pause_but_allows_normal_start_and_stop() {
     let (mut entries, thread) = cold_session();
-    entries.push(emit(
-        json!({"id":901,"result":{"goal":{"objective":"","status":"active"}}}),
-    ));
+    entries.push(ok(901, json!({"goal":{"objective":"","status":"active"}})));
     entries.extend(start_frames(&thread, 60, "persistent"));
     entries.extend(turn_interrupt(90, &thread, "turn-60"));
     entries.push(turn_completed(&thread, "turn-60", "interrupted"));
-    let mut h = start(
-        &synthetic("cold-pause-unknown", entries),
-        RuntimeMode::ApprovalRequired,
-        Some(&thread),
-        |_| {},
-    )
-    .await;
+    let mut h = start_resume("cold-pause-unknown", entries, &thread).await;
     let turn = accepted(send(&h, Some(true), "low").await);
-    assert!(matches!(
-        h.session.pause_persistence(&turn).await,
-        Err(goat2_engine_api::EngineError::NotAllowed(_))
-    ));
+    assert_not_allowed(h.session.pause_persistence(&turn).await);
     h.session.interrupt(&turn).await.unwrap();
     until(&mut h, is_finished).await;
     finish(h).await;

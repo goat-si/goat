@@ -1,7 +1,4 @@
-// The calm placeholders a bot view shows for the frame or two before its heavy parts render (bot-home/deferredMount.tsx),
-// while its history replays and while a chunk loads. Each one keeps the exact slot, floor and shapes of what replaces it,
-// so nothing moves, and it only fades in after a short delay, so a fast switch shows a still, empty column instead of a
-// flash of bars (UX-STATE-01: skeleton for a known structure, no fake content).
+// Reserve the final layout immediately but delay the fade-in so fast switches never flash placeholders.
 import "../motion/microMotion.css";
 import "./botChatPolish.css";
 import type { ThreadView } from "../host/store.ts";
@@ -46,7 +43,6 @@ export function BotHistoryPlaceholder({ view, connected, sending }: { readonly v
   return <div style={{ display: "flex", inset: 0, pointerEvents: "none", position: "absolute" }}><BotTranscriptSkeleton /></div>;
 }
 
-/** The whole chat while its chunk loads: the transcript above a card in the composer's place. */
 export function BotChatSkeleton() {
   return (
     <div className="bot-chat-skeleton" data-bot-chat-pending="">
@@ -56,7 +52,6 @@ export function BotChatSkeleton() {
   );
 }
 
-/** The inspector: its face and name, its tabs, then two labelled cards, on the inspector's own floor (P.Panel). */
 export function BotPanelSkeleton() {
   const copy = useBotHomeCopy();
   return (

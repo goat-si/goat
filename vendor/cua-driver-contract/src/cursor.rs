@@ -482,7 +482,7 @@ pub fn classify_cursor_semantics(name: &str, args: &Value) -> Option<CursorSeman
         "type_text" | "set_value" | "browser_type" | "browser_fill" => CursorAction::Text,
         "press_key" | "hotkey" | "browser_press_key" | "browser_hotkey" => CursorAction::Key,
 
-        "move_cursor" | "browser_navigate" | "browser_go_back" | "browser_go_forward"
+        "move_cursor" | "hover" | "browser_navigate" | "browser_go_back" | "browser_go_forward"
         | "browser_reload" | "browser_new_tab" | "browser_close_tab" | "browser_select_tab" => {
             CursorAction::Navigate
         }
@@ -508,7 +508,8 @@ pub fn classify_cursor_semantics(name: &str, args: &Value) -> Option<CursorSeman
         | "browser_activate" | "install_ffmpeg" | "install_extension" | "check_update"
         | "update" => CursorAction::System,
 
-        "set_agent_cursor_enabled"
+        "set_agent_cursor"
+        | "set_agent_cursor_enabled"
         | "set_agent_cursor_motion"
         | "set_agent_cursor_theme"
         | "set_agent_cursor_badge"

@@ -1,5 +1,7 @@
 //! Messages sent while a turn runs, over a scripted Remote Control and a fake Aside CLI.
 
+#[path = "steer/goat_turn.rs"]
+mod goat_turn;
 #[path = "support/remote.rs"]
 mod remote;
 mod support;

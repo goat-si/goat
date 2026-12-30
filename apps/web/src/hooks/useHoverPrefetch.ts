@@ -11,12 +11,8 @@ function focusVisible(element: Element): boolean {
   }
 }
 
-/**
- * Props for a control whose click loads something (P14-2, lib/hoverPrefetch.ts): a mouse or pen resting on it, or
- * keyboard focus, for HOVER_PREFETCH_DELAY_MS calls `prefetch` ahead of the click while `enabled`. Leaving,
- * blurring, pressing or unmounting the control drops the pending call (a pointer leaving keeps a call keyboard focus
- * still rests on); `prefetch` runs as of the latest render.
- */
+/** Hover or keyboard focus schedules the latest prefetch callback after HOVER_PREFETCH_DELAY_MS.
+ * Press, blur and unmount cancel it. Pointer exit preserves a pending keyboard request. */
 export function useHoverPrefetch(prefetch: () => void, enabled: boolean) {
   const load = useStableCallback(prefetch);
   const [intent] = useState(() => createHoverIntent(load));

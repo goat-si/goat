@@ -1,4 +1,3 @@
-// Strict http/https external URL opener for Electron main process (default OS browser, never child window).
 const SAFE_WEB_PROTOCOLS = new Set(["http:", "https:"]);
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const MAX_EXTERNAL_URL_LEN = 4096;
@@ -18,10 +17,7 @@ export function parseSafeExternalUrl(raw: unknown): string | null {
   }
 }
 
-/**
- * Why a launch failed, safe for the app log: the URL's origin and the error's kind. The OS message is never logged: it can
- * echo the URL or pieces of its query (sign-in state, codes) in any form.
- */
+// OS errors can echo sign-in codes or state from the query. Log only the origin and error kind.
 function describeFailure(safeUrl: string, error: unknown): string {
   const origin = new URL(safeUrl).origin;
   const code = (error as { code?: unknown } | null)?.code;

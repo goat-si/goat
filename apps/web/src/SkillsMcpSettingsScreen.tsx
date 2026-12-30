@@ -1,10 +1,6 @@
 import { CardPreview } from "./CardPreview.tsx";
 import "./i18n/groups/settings.ts";
 import { HostErrorText } from "./i18n/HostErrorText";
-// Settings › Skills & MCP page (/settings/integrations):
-// - AgentToolsSection (agentToolListing, enableAgentThemeWrites, disabledBuiltInSkills via HostSettings / update_settings)
-// - McpServersSection (external MCP server validation, supported SDK badges, and secret-store-backed CRUD)
-// - GlobalSkillsSection (<dataDir>/skills rescan, enable/disable toggle, and symlink-safe remove)
 import type {
   AgentToolListing,
   BuiltInSkillName,
@@ -92,7 +88,6 @@ function HostInjectionNotice({ children }: { readonly children: string }) {
   );
 }
 
-/** #5720: what of the host's settings file was not read, said where the person looks for their servers. */
 function SettingsReadIssueNotice({ issue }: { readonly issue: HostSettingsReadIssue }) {
   const t = useWebT();
   const message =

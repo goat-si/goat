@@ -1,8 +1,5 @@
-// The accounts of one provider: every instance of a driver, numbered with the default account first (#1, whose logo carries
-// no number). A host that keeps account settings (hostAccounts.ts) names the default, the order of the others and the
-// paused ones. On an older host the person's provider order decides, the first account that is on is the default, and an
-// account pauses by being off. A registry agent is one provider each, never an account of another agent. The first frame
-// loads this file, so what only an open picker, Settings or the limit bar needs is in accountChanges.ts.
+// Older hosts use provider order, default to the first enabled account and pause disabled ones.
+// Registry agents stay separate. Keep picker-only work in accountChanges.ts to avoid loading it on the first frame.
 import { resolveProviderLoginState } from "@goat2/client";
 import { quotaWindowsForModel, summaryQuotaWindows } from "@goat2/client/antigravity-quota";
 import { REFUSED_BY_NAME } from "./defaultSelection.ts";
@@ -10,7 +7,6 @@ import { addedProviders, isUnserved } from "./view.ts";
 import type { AccountPolicy, AccountPrefs } from "./hostAccounts.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
-/** What decides numbering, the default and pauses (ProviderOrderState has both). */
 export interface AccountView {
   readonly order: ReadonlyArray<string>;
   readonly accounts?: (AccountPrefs & { readonly policy?: AccountPolicy }) | null;
@@ -22,7 +18,6 @@ export const UNKNOWN_ACCOUNT_VIEW: AccountView = { order: [], accounts: null, un
 /** Another machine's accounts while its settings are unknown: the built-in order. */
 export const NO_ACCOUNT_VIEW: AccountView = { order: [], accounts: null };
 
-/** Whether no new work may start on the account. */
 export const isPaused = (e: ServerProviderEntry, view: AccountView): boolean =>
   !e.enabled || (view.accounts ? view.accounts.paused[e.driver]?.includes(e.instanceId) === true : e.accountHealth?.closedReason === "paused");
 
@@ -142,5 +137,12 @@ export function modelLimited(e: ServerProviderEntry, model: string, now: number)
     : bucket.startsWith("provider:") ? id.startsWith(bucket.slice("provider:".length) + "/")
     : bucket.startsWith("seven_day_") && id.includes(bucket.slice("seven_day_".length));
   if (covers && !over(e.accountHealth?.cooldownUntil)) return true;
-  return e.usage?.status === undefined && e.usage?.windows?.some((w) => w.modelIds?.includes(model) === true && w.exhausted === true && !over(w.resetsAt)) === true;
+  return (
+    e.usage !== undefined &&
+    e.usage.status === undefined &&
+    Array.isArray(e.usage.windows) &&
+    quotaWindowsForModel(e.driver, e.usage.windows, model).some(
+      (w) => w.modelIds?.includes(model) === true && w.exhausted === true && !over(w.resetsAt),
+    )
+  );
 }

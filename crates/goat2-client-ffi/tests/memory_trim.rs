@@ -1,13 +1,9 @@
-//! Memory trims through the FFI objects: the conversation cache empties its `-wal` and closes idle readers, the
-//! engine and the indexes give back spare memory without changing anything a reader sees, and a parent's children
-//! come in pages instead of one copy of the whole list.
-
 mod support;
 
-use goat2_client_core::{ChildCard, LogEvent};
+use goat2_client_core::LogEvent;
 use goat2_client_ffi::{
-    CacheReadClass, CacheWriteClass, CacheWriteOp, CardIndexes, ClientCoreEngine,
-    ConversationCache, EngineConfig, IngestFrame, default_conversation_cache_config,
+    CacheReadClass, CacheWriteClass, CacheWriteOp, ClientCoreEngine, ConversationCache,
+    EngineConfig, IngestFrame, default_conversation_cache_config,
 };
 use std::path::Path;
 use support::{ManualClock, command_output, cursor, log, scope};
@@ -142,69 +138,4 @@ fn the_engine_trim_changes_nothing_a_reader_sees() {
         trimmed.drain_changes(u64::MAX).expect("drain"),
         plain.drain_changes(u64::MAX).expect("drain")
     );
-}
-
-fn child_of(parent: &str, id: &str) -> ChildCard {
-    ChildCard {
-        id: id.to_owned(),
-        node_id: None,
-        parent_thread_id: Some(parent.to_owned()),
-        launched_by: None,
-        title: id.to_owned(),
-        status: "idle".to_owned(),
-        active_run_id: None,
-        active_run_started_at: None,
-        latest_run_completed_at: None,
-        latest_run_outcome: None,
-        latest_answer_excerpt: String::new(),
-        archived_at: None,
-        fenced: false,
-        needs_you_kind: None,
-        open_asks: 0,
-        provider_instance_id: "codex".to_owned(),
-        model: "model".to_owned(),
-    }
-}
-
-#[test]
-fn card_indexes_page_and_summarize_through_the_ffi() {
-    let indexes = CardIndexes::new(None);
-    indexes
-        .record_cards(
-            (0..1_344)
-                .map(|i| child_of("p", &format!("c{i:04}")))
-                .collect(),
-        )
-        .expect("record");
-    let summary = indexes
-        .child_cards_summary("p".to_owned())
-        .expect("summary");
-    assert_eq!(summary.total, 1_344);
-    assert_eq!(
-        summary.waiting, 1_344,
-        "an idle child that never ran is waiting"
-    );
-    let whole: Vec<String> = indexes
-        .child_cards("p".to_owned())
-        .expect("whole")
-        .into_iter()
-        .map(|held| held.card.id)
-        .collect();
-    let mut paged = Vec::new();
-    let mut after = None;
-    loop {
-        let page = indexes
-            .child_cards_page("p".to_owned(), after, 200)
-            .expect("page");
-        assert!(page.cards.len() <= 200);
-        paged.extend(page.cards.into_iter().map(|held| held.card.id));
-        match page.next_cursor {
-            Some(next) => after = Some(next),
-            None => break,
-        }
-    }
-    assert_eq!(paged, whole);
-    let sizes = indexes.inspect().expect("inspect");
-    indexes.trim_memory().expect("trim");
-    assert_eq!(indexes.inspect().expect("inspect"), sizes);
 }

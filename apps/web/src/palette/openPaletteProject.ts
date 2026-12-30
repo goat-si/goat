@@ -3,9 +3,7 @@ import type { HostClient } from "../host/client.ts";
 import type { PaletteHostPort } from "./palettePort.ts";
 import { webT } from "../i18n/index.ts";
 
-/** Request keys of opens and creates whose outcome is unknown (the link dropped after sending), by machine, command and
- * folder: adding the same folder again sends the same key, so the host replays what it did instead of doing it twice
- * (lane RP review P2). Any answer with a known outcome forgets the key. */
+/** Reuse the key per machine, command and folder until the outcome is known to avoid duplicate opens or creates. */
 const uncertainKeys = new Map<string, string>();
 const isUnknownOutcome = (error: { readonly code?: string; readonly reason?: string } | undefined) =>
   error?.reason === "unknown_outcome" || error?.code === "unknown_outcome";

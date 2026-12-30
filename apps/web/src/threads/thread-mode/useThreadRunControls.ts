@@ -1,4 +1,3 @@
-// Stop, held turn, background work and goal controls of a thread column (split from ThreadMode.tsx).
 import { useState } from "react";
 import { buildGoalControlCommand } from "@goat2/client/goal-control";
 import type { ServerProviderEntry } from "@goat2/contracts-rs";

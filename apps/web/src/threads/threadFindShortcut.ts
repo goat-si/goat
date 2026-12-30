@@ -38,8 +38,6 @@ export function splitPaneOwnsFind(focused: Element | null): boolean {
   return Boolean(focused?.closest(SPLIT_PANE)) || document.querySelector("[data-split-main][inert]") !== null;
 }
 
-/** Opens find on `threadId` (the timeline's thread key; null: no conversation on screen) on the find chord, when
- *  `owns` (given the focused element) accepts it. */
 export function useThreadFindShortcut(threadId: string | null, owns: (focused: Element | null) => boolean = anyFocus): void {
   // ratchet-allow react-effect-hooks -- subscribes the window keydown listener for the find chord while this conversation is on screen
   useEffect(() => {
@@ -55,7 +53,6 @@ export function useThreadFindShortcut(threadId: string | null, owns: (focused: E
   }, [threadId, owns]);
 }
 
-/** The bot chat's rule: everything its split thread does not own. */
 export function botChatOwnsFind(focused: Element | null): boolean {
   return !splitPaneOwnsFind(focused);
 }

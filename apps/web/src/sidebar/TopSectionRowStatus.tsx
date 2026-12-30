@@ -40,7 +40,6 @@ const label = {
 
 const UnreadDot = () => <span aria-hidden data-top-unread-dot="" className="size-1.5 shrink-0 rounded-full bg-(--signal-unread)" />;
 
-/** The status mark at the end of a top section row: the same icons and colours as the project rows (#6109). */
 export function TopSectionRowStatus({ thread, card, threadKey, childAttention }: { thread: EnvironmentThreadShell; card: Goat2SidebarCard; threadKey: string; childAttention?: SidebarChildAttention | undefined }) {
   const t = useWebT();
   const localVisitedAt = useUiStateStore(state => state.threadLastVisitedAtById[threadKey]);

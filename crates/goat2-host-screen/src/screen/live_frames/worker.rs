@@ -468,6 +468,11 @@ pub(super) fn validate_live_frame_value_with_len(
         return None;
     }
     let data = obj.get("base64")?.as_str()?;
+    // Reject oversized base64 strings BEFORE allocating and decoding the full payload.
+    let max_b64_len = limits::PREVIEW_FRAME_MAX_BYTES.div_ceil(3) * 4;
+    if data.len() > max_b64_len {
+        return None;
+    }
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()?;

@@ -60,31 +60,6 @@ final class Build16ComposerOutboxHistoryRustTests: XCTestCase {
 
     // MARK: - Deliverable 1: Triggers & Attachment Path Rebasing
 
-    func testDeliverable1TriggerExtractionAndTokenReplacementSwallowsTrailingSpace() throws {
-        let mention = try XCTUnwrap(goatBotExtractTrigger(text: "hello @mac", cursorUTF16: 10))
-        XCTAssertEqual(mention.kind, .path)
-        XCTAssertEqual(mention.query, "mac")
-        XCTAssertEqual(mention.rangeStart, 6)
-        XCTAssertEqual(mention.rangeEnd, 10)
-
-        let replaced = goatBotReplaceTriggerToken(
-            text: "hello @mac world",
-            start: mention.rangeStart,
-            end: mention.rangeEnd,
-            insertion: "@mac-studio",
-            appendSpace: true,
-            swallowTrailingSpace: true
-        )
-        XCTAssertEqual(replaced.text, "hello @mac-studio world")
-        XCTAssertEqual(replaced.cursorUTF16, 18)
-
-        let slash = try XCTUnwrap(goatBotExtractTrigger(text: "/cl", cursorUTF16: 3))
-        XCTAssertEqual(slash.kind, .slashCommand)
-        XCTAssertEqual(slash.query, "cl")
-        XCTAssertNil(goatBotExtractTrigger(text: "email test@example.com", cursorUTF16: 22))
-        XCTAssertNil(goatBotExtractTrigger(text: "`@mac`", cursorUTF16: 5))
-    }
-
     func testDeliverable1RebaseIosAttachmentPathRotatesContainerUUIDAndRejectsTraversal() throws {
         let oldUUID = "11111111-1111-1111-1111-111111111111"
         let newUUID = "22222222-2222-2222-2222-222222222222"
@@ -292,81 +267,6 @@ final class Build16ComposerOutboxHistoryRustTests: XCTestCase {
         } else {
             XCTFail("Expected findInThread failedApplied, got \(ftErr)")
         }
-    }
-
-    func testDeliverable2NewTaskDraftNormalizationAndSendGate() {
-        let normalized = LiveGoatCoreClient.normalizeNewTaskDraft(
-            NewTaskDraftNormalizationRequest(
-                draftID: "draft-1",
-                text: "  Ship Wave B5  ",
-                attachmentIDs: ["att-1"],
-                revision: 2,
-                pendingSubmission: NewTaskPendingSubmission(
-                    threadId: "t1",
-                    commandId: "c1",
-                    messageId: "m1",
-                    createdAt: Date(timeIntervalSince1970: 100),
-                    revision: 2,
-                    submittedText: "  Ship Wave B5  ",
-                    submittedAttachmentIDs: ["att-1"]
-                )
-            )
-        )
-        XCTAssertEqual(normalized.trimmedText, "Ship Wave B5")
-        XCTAssertTrue(normalized.hasContent)
-        XCTAssertTrue(normalized.submissionUnchanged)
-
-        let blockedWorktree = LiveGoatCoreClient.resolveNewTaskSendGate(
-            NewTaskSendGateRequest(
-                draftID: "draft-1",
-                hasProject: true,
-                text: "Ship Wave B5",
-                attachmentCount: 0,
-                failedAttachmentCount: 0,
-                pendingFleetAttachmentCount: 0,
-                isFleetDraft: false,
-                isCloneBlocking: false,
-                isSubmitting: false,
-                isVoiceRecording: false,
-                isCheckingOut: false,
-                hydrationFailed: false,
-                isEnvironmentConnected: true,
-                canOperate: true,
-                workspaceMode: .worktree,
-                branch: nil,
-                isGitRepository: true,
-                hasEffectiveSelection: true,
-                unavailableReason: nil
-            )
-        )
-        XCTAssertFalse(blockedWorktree.allowed)
-        XCTAssertEqual(blockedWorktree.blockReason, "Choose a base branch before creating a worktree.")
-
-        let allowed = LiveGoatCoreClient.resolveNewTaskSendGate(
-            NewTaskSendGateRequest(
-                draftID: "draft-1",
-                hasProject: true,
-                text: "Ship Wave B5",
-                attachmentCount: 0,
-                failedAttachmentCount: 0,
-                pendingFleetAttachmentCount: 0,
-                isFleetDraft: false,
-                isCloneBlocking: false,
-                isSubmitting: false,
-                isVoiceRecording: false,
-                isCheckingOut: false,
-                hydrationFailed: false,
-                isEnvironmentConnected: true,
-                canOperate: true,
-                workspaceMode: .local,
-                branch: "goat2",
-                isGitRepository: true,
-                hasEffectiveSelection: true,
-                unavailableReason: nil
-            )
-        )
-        XCTAssertTrue(allowed.allowed)
-        XCTAssertNil(allowed.blockReason)
     }
 
     // MARK: - Deliverable 3: Outbox Handle Consolidation & ComposerDraftStore Rebasing

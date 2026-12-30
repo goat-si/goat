@@ -1,9 +1,5 @@
-//! Sends kept deliveries to Hubs that are back.
-//!
-//! Each route's deliveries go one after the other, oldest first, and the next one waits until the Hub settled the last.
-//! A few routes are served at a time and each only for a batch, so a long backlog neither floods a Hub nor keeps the
-//! others waiting. A delivery whose answer got lost is sent again with the same id, and the Hub answers it is a duplicate.
-//! When the Hub can not tell that any more, it says so, and the delivery is set aside for the next one to go on.
+//! Drain oldest first, awaiting each Hub result. Bound concurrency and batch size for fairness across routes.
+//! Retry lost replies with the original ID and set aside uncertain duplicates so the queue can progress.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;

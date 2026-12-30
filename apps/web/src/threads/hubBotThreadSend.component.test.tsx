@@ -23,7 +23,7 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { memoryStorage } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
+import { BotChatTestTransport as ScriptedTransport, installTimelineDomShims } from "../bot-home/botChatTestHarness.tsx";
 import type { BotProfile, ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";
@@ -31,10 +31,7 @@ import { poolMainReaderFor } from "../bot-home/poolMainBot.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const origMatchMedia = window.matchMedia;
-const origRAF = globalThis.requestAnimationFrame;
-const origCAF = globalThis.cancelAnimationFrame;
-const origRO = globalThis.ResizeObserver;
+let restoreTimeline: () => void;
 const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
 const origFonts = Object.getOwnPropertyDescriptor(document, "fonts");
 
@@ -42,10 +39,7 @@ beforeEach(() => {
   Object.defineProperty(document, "fonts", { configurable: true, value: { addEventListener: vi.fn(), removeEventListener: vi.fn(), ready: Promise.resolve() } });
   window.localStorage.clear();
   resetNewThreadWorkspace();
-  window.matchMedia = vi.fn((query: string) => ({ matches: false, media: query, onchange: null, addEventListener: vi.fn(), removeEventListener: vi.fn(), addListener: vi.fn(), removeListener: vi.fn(), dispatchEvent: vi.fn(() => false) })) as unknown as typeof window.matchMedia;
-  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { cb(0); return 1; }) as typeof requestAnimationFrame;
-  globalThis.cancelAnimationFrame = vi.fn() as unknown as typeof cancelAnimationFrame;
-  if (typeof globalThis.ResizeObserver === "undefined") globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  restoreTimeline = installTimelineDomShims();
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
 
@@ -56,25 +50,11 @@ afterEach(() => {
   editor = null;
   resetNewThreadWorkspace();
   document.body.innerHTML = "";
-  window.matchMedia = origMatchMedia;
-  globalThis.requestAnimationFrame = origRAF;
-  globalThis.cancelAnimationFrame = origCAF;
-  globalThis.ResizeObserver = origRO;
+  restoreTimeline();
   HTMLElement.prototype.scrollIntoView = origScrollIntoView;
   if (origFonts) Object.defineProperty(document, "fonts", origFonts);
   else Reflect.deleteProperty(document, "fonts");
 });
-
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "open";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  send(frame: ClientFrame) { this.sent.push(frame); }
-  onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-  onState() { return () => {}; }
-  emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-  close() {}
-}
 
 const STUDIO = { nodeId: "studio", name: "Studio" };
 const LAPTOP = { nodeId: "laptop", name: "Laptop" };

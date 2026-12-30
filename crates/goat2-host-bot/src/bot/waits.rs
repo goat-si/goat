@@ -155,6 +155,14 @@ pub(crate) fn wake_fence_valid(host: &Host, thread: &ThreadId) -> bool {
     }
     super::output_still_valid(host, thread).is_ok()
 }
+
+fn lock_waits(host: &Host) -> std::sync::MutexGuard<'_, WaitsState> {
+    host.bot_services()
+        .waits
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[allow(clippy::needless_update)] // reason: test-only state fields need the default update.
 fn load(path: &Path) -> std::io::Result<WaitsState> {
     let (entries, pending) = read_file(path)?;
@@ -171,11 +179,7 @@ fn save(path: &Path, state: &WaitsState) -> std::io::Result<()> {
 }
 
 pub(crate) fn start(host: &Host) {
-    let mut state = host
-        .bot_services()
-        .waits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = lock_waits(host);
     if !state.loaded {
         match load(&host.options().data_dir.join("bot-waits.json")) {
             Ok(loaded) => *state = loaded,
@@ -204,20 +208,12 @@ pub(crate) fn start(host: &Host) {
 
 /// Whether the poller has anything to do: a wait to probe or a wake to deliver.
 fn has_work(host: &Host) -> bool {
-    let state = host
-        .bot_services()
-        .waits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let state = lock_waits(host);
     state.loaded && (!state.entries.is_empty() || !state.pending.is_empty())
 }
 
 pub(crate) fn flush(host: &Host) {
-    let state = host
-        .bot_services()
-        .waits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let state = lock_waits(host);
     if state.loaded
         && let Err(err) = save(&host.options().data_dir.join("bot-waits.json"), &state)
     {
@@ -226,10 +222,7 @@ pub(crate) fn flush(host: &Host) {
 }
 
 pub(crate) fn active_wait_count(host: &Host, bot: &BotId) -> usize {
-    host.bot_services()
-        .waits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    lock_waits(host)
         .entries
         .iter()
         .filter(|entry| &entry.bot_id == bot)
@@ -240,11 +233,7 @@ pub(crate) fn active_wait_count(host: &Host, bot: &BotId) -> usize {
 /// Fails closed (`true`) when waits have not loaded so an unreadable `bot-waits.json`
 /// never causes auto-eviction to delete a thread with an active watch.
 pub(crate) fn has_thread_wait(host: &Host, thread: &ThreadId) -> bool {
-    let state = host
-        .bot_services()
-        .waits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let state = lock_waits(host);
     if !state.loaded {
         return true;
     }
@@ -479,11 +468,7 @@ pub async fn wait_until(
         .as_deref()
         .map(|key| crate::util::stable_id(&[caller.thread_id.as_str(), "bot.wait_until", key]));
     let policy = {
-        let state = host
-            .bot_services()
-            .waits
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = lock_waits(host);
         if !state.loaded {
             return error(
                 ErrorCode::Unavailable,
@@ -561,11 +546,7 @@ pub async fn wait_until(
         _ => {}
     }
     {
-        let state = host
-            .bot_services()
-            .waits
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = lock_waits(host);
         if let Err(e) = quota(&state, &who) {
             return e;
         }
@@ -596,24 +577,14 @@ pub async fn wait_until(
     }
     #[cfg(test)]
     {
-        let hook = host
-            .bot_services()
-            .waits
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .race_hook
-            .take();
+        let hook = lock_waits(host).race_hook.take();
         if let Some(hook) = hook {
             hook(host);
         }
     }
     let now = chrono::Utc::now();
     let expires = now + chrono::Duration::seconds(ttl as i64);
-    let mut state = host
-        .bot_services()
-        .waits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = lock_waits(host);
     if host
         .bot(&who.bot.bot_id)
         .is_none_or(|bot| bot.archived_at.is_some())
@@ -698,11 +669,7 @@ pub fn list_waits(
         Ok(who) => who,
         Err(e) => return e,
     };
-    let state = host
-        .bot_services()
-        .waits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let state = lock_waits(host);
     if !state.loaded {
         return error(
             ErrorCode::Unavailable,
@@ -743,11 +710,7 @@ pub fn cancel_wait(
         Ok(who) => who,
         Err(e) => return e,
     };
-    let mut state = host
-        .bot_services()
-        .waits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = lock_waits(host);
     if !state.loaded {
         return error(
             ErrorCode::Unavailable,
@@ -776,11 +739,7 @@ pub fn list_waits_for_ui(
     host: &Host,
     bot_id: Option<&BotId>,
 ) -> Result<goat2_contracts::BotWaitsSnapshot, crate::api::CommandError> {
-    let state = host
-        .bot_services()
-        .waits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let state = lock_waits(host);
     if !state.loaded {
         return Err(crate::api::command_error(
             crate::api::Reason::NotAvailable,
@@ -845,11 +804,7 @@ pub fn cancel_wait_for_ui(
             "waitId must be non-empty",
         ));
     }
-    let mut state = host
-        .bot_services()
-        .waits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = lock_waits(host);
     if !state.loaded {
         return Err(crate::api::command_error(
             crate::api::Reason::NotAvailable,

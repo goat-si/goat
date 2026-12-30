@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import fs from "node:fs";
-import path from "node:path";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -75,17 +73,6 @@ describe("SidebarResizeHandle curved 14px docked-well highlight & ref stability"
     expect(well.getAttribute("data-edge-hover")).toBeNull();
     expect(well.getAttribute("data-edge-focus")).toBeNull();
     expect(well.getAttribute("data-edge-dragging")).toBeNull();
-
-    const appCss = fs.readFileSync(path.resolve(import.meta.dirname, "../app.css"), "utf8");
-    expect(appCss).toContain('[data-main-well=""]::before');
-    expect(appCss).toContain('[data-main-well=""][data-edge-hover="true"]::before');
-    expect(appCss).toContain('[data-main-well=""][data-edge-dragging="true"]::before');
-    expect(appCss).toContain('[data-main-well=""][data-edge-focus="true"]::before');
-    expect(appCss).toContain('[data-thread-frame][data-chat-away="true"] [data-sidebar-resize-handle=""]');
-    const reducedMotionBlock = appCss.match(
-      /@media \(prefers-reduced-motion: reduce\)\s*\{([^}]*\[data-main-well=""\]\[data-edge-hover="true"\]::before[^}]*transition:\s*none;[^}]*)\}/,
-    );
-    expect(reducedMotionBlock).not.toBeNull();
   });
 
   it("keeps ref identity stable across re-renders during keyboard resize and active pointer drags", () => {

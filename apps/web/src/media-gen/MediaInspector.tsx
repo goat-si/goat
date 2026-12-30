@@ -1,5 +1,4 @@
-// Media Studio: one item's actions and facts. The lightbox's side column and the chat's right-panel tab both render it,
-// so Save, Download, Edit, Reuse, Use as reference, Copy prompt and Delete behave the same everywhere.
+// Keep actions consistent across the Studio lightbox and the chat side panel.
 import { useState, type ReactNode } from "react";
 import {
   mediaStudioExpectedOutput,
@@ -115,12 +114,10 @@ export function MediaInspector({
   const width = item.width ?? 0;
   const height = item.height ?? 0;
   const hasPixels = pixels !== "" && width > 0 && height > 0;
-  // Older items (and older hosts) recorded no request facts: without a recorded resolution there is nothing reliable to
-  // compare against, so no "requested" note shows at all.
+  // Older records lack the requested resolution, so a comparison would be speculative.
   const resolution = item.resolution?.trim() || null;
   const requestRecorded = resolution !== null;
 
-  // Shape: the requested ratio against the delivered pixels.
   const requestedRatio = parseRatio(item.aspectRatio);
   const shapeDiffers =
     requestRecorded && hasPixels && requestedRatio !== null && Math.abs(width / height / requestedRatio - 1) > SHAPE_DIFF_THRESHOLD;
@@ -173,7 +170,6 @@ export function MediaInspector({
   const recordedQuality = item.quality?.trim() ?? "";
   const quality = recordedQuality ? mediaQualityLabel(recordedQuality, t) : null;
 
-  // Format: the recorded request, else the delivered file's type.
   const deliveredFormat = mimeSubtype(item.mimeType);
   const recordedFormat = item.outputFormat?.trim() ?? "";
   const requestedFormat = recordedFormat ? normalizeFormat(recordedFormat) : null;

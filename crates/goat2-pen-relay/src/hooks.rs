@@ -1,8 +1,4 @@
-//! Socket roles and the observers Go calls `Hooks` (`relayserver.go:72-109`): tests and the load harness (P3-E)
-//! watch the relay through them. Every method defaults to doing nothing, which is Go's nil hook. Go's unexported
-//! hooks (`failWrite`, `counted`, `afterAccept`, `beforeAuthSwap`) are test seams inside one lane and stay there.
-//!
-//! Owner: P3-0, then the P3-A integrator.
+//! Socket observers default to Go's nil hooks (`relayserver.go:72-109`).
 
 use std::fmt;
 
@@ -11,9 +7,7 @@ use std::fmt;
 pub enum Role {
     /// An uplink, `/v1/node/<id>`.
     Node,
-    /// A client session, `/v1/client/<id>`, and each logical stream of a tunnel: Go gives a stream `roleClient`
-    /// (`tunnel.go:188`) and reports it to the hooks as `client` (`tunnel.go:222-224,254`), so stream code
-    /// takes the client paths, the first-binary check included.
+    /// Tunnel streams use client hooks and first-binary checks (`tunnel.go:188`, `tunnel.go:222-224,254`).
     Client,
     /// A `/v2/tunnel/<id>` socket itself.
     Tunnel,
@@ -66,8 +60,7 @@ impl fmt::Display for ReadKind {
     }
 }
 
-/// Observers of the relay. A hook that blocks holds the socket that called it, as in Go (tests hold forwarding or
-/// pongs with [`Hooks::on_message`]).
+/// Blocking a hook also blocks its calling socket.
 pub trait Hooks: Send + Sync {
     /// An uplink authenticated.
     fn on_uplink(&self, _node_id: &str) {}
@@ -81,8 +74,7 @@ pub trait Hooks: Send + Sync {
     fn on_message(&self, _node_id: &str, _role: Role, _text: bool) {}
     /// An upgraded socket joined its node's room; `control` is a client's declared control channel.
     fn on_socket_start(&self, _node_id: &str, _role: Role, _control: bool) {}
-    /// A message a socket sent, after [`Hooks::on_message`] and under the room's lock: its size, its session id (a
-    /// client's own or an uplink frame's, 0 when none) and its kind.
+    /// After [`Hooks::on_message`], report size, session ID (zero if absent) and kind under the room lock.
     fn on_read(
         &self,
         _node_id: &str,

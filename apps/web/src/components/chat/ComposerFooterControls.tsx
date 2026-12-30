@@ -154,8 +154,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   );
 });
 
-/** The skills a person pinned in the `/` menu (#6316): a click puts one in the draft. Plain controls like their neighbours:
- * no border and no fill at rest. A composer too narrow for them leaves them to the menu, where they stand first. */
+/** Narrow composers hide these chips but keep pinned skills at the top of the slash menu. */
 export function ComposerPinnedSkillChips({ skills, editorRef }: { readonly skills: ReadonlyArray<PinnedSkill>; readonly editorRef: { readonly current: ComposerEditorHandle | null } }) {
   const t = useWebT();
   if (skills.length === 0) return null;

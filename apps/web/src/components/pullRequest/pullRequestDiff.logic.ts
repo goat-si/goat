@@ -19,10 +19,8 @@ export type DiffFoldOverride = "expanded" | "folded" | null;
 /** The reader's own fold choice per file. It is absolute, so a Viewed mark loading later keeps it. */
 export type FileDiffFoldChoices = ReadonlyMap<string, boolean>;
 
-/**
- * A reader's own choice wins. Otherwise the toolbar decides, and a file still marked Viewed
- * starts folded. Fold all and Expand all clear the choices, so later pages follow the toolbar.
- */
+/** Fold all and Expand all clear per-file choices so later pages follow the toolbar.
+ * Viewed files still start folded unless the reader overrides them. */
 export function isFileDiffCollapsed(
   fileKey: string,
   foldOverride: DiffFoldOverride,
@@ -41,7 +39,6 @@ export function withFileDiffFold(
   return new Map(choices).set(fileKey, collapsed);
 }
 
-/** The reader's toggle of one file: the opposite of how it shows now, kept as their choice. */
 export const flipFileDiffFold = (
   choices: FileDiffFoldChoices,
   fileKey: string,

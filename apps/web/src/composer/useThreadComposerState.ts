@@ -1,8 +1,6 @@
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { quoteArriving, quoteLeaving } from "../quote/quotedMessage.ts";
 import type { ComposerDraftChips } from "./composerDraftChips.ts";
-// Unified thread composer state hook combining persistent drafts, large-paste chips,
-// ArrowUp/ArrowDown sent prompt history, and Prompt Stash for GOAT 2's ThreadColumn.
 import { useEffect, useInsertionEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { ComposerContextRecord, QuotedMessage } from "@goat2/contracts-rs";
@@ -54,7 +52,6 @@ import { noteSentSecrets } from "./composerSecretUi.ts";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 
 export interface ThreadComposerState {
-  /** The key of this draft in composerDraftStore. */
   readonly draftKey: string;
   readonly draft: string;
   readonly setDraft: (update: string | ((current: string) => string)) => void;
@@ -67,7 +64,6 @@ export interface ThreadComposerState {
   /** The bot this draft goes to instead of the chat's own (bot chats only); null for the chat's own bot. */
   readonly botTarget: ComposerBotTarget | null;
   readonly setBotTarget: (target: ComposerBotTarget | null) => void;
-  /** The message this draft replies to. */
   readonly quotedMessage: QuotedMessage | null;
   readonly setQuotedMessage: (quote: QuotedMessage | null) => void;
   readonly hasContent: boolean;
@@ -124,19 +120,10 @@ export function useThreadComposerState(input: {
   readonly onPasteUpload?: ((chip: LargePasteChip) => void) | undefined;
   /** Optional cleanup hook for unsent paste discards (remove, inline unwrap, stash, swap-restore). */
   readonly onReleasePasteUpload?: ((chipId: string) => void) | undefined;
-  /**
-   * True while this composer's pasted-text uploads can start (main and bot threads with uploads available). A chip with no
-   * upload in this page (a draft restored after a reload, a paste made while uploads were unavailable) starts its upload
-   * when this turns true, so it goes as an attachment instead of inline.
-   */
+  /** Start missing uploads when available so restored chips can be sent as attachments. */
   readonly pasteUploadsAvailable?: boolean | undefined;
-  /**
-   * The chips that have an upload staged for this draft (the upload store's entries with a paste chip id), which
-   * outlive an unmounted composer and a lost connection. With them the composer keeps both sides matched: a chip with
-   * no staged upload starts one (a chip another window wrote into the draft, a failed send's restore), and a staged
-   * upload whose chip left the draft is let go (another window sent or removed it), or it would ride along with the
-   * next message. Without them each chip is asked once per draft and availability.
-   */
+  // Staged uploads survive unmounts and disconnects. Without their IDs, request each
+  // chip once per draft and availability change.
   readonly pasteUploadChipIds?: ReadonlyArray<string> | undefined;
   /** True while a send is in flight: its message may already name a staged upload, so none is let go until it settles. */
   readonly pasteUploadsHeld?: boolean | undefined;
@@ -346,11 +333,9 @@ export function useThreadComposerState(input: {
   const reconcileKey =
     stagedChipKey === null ? null : largePastes.map((chip) => chip.id).join("\n") + "\u0000" + stagedChipKey;
   const ownsPasteUploads = onPasteUpload !== undefined;
-  // Mount lifecycle, per draft and while pasted-text uploads can start. It also starts the upload of every chip that has
-  // none (upload entries live in memory only): a chip from a draft saved before a reload or restart, one pasted while
-  // uploads were unavailable, one another window wrote into this draft or a failed send put back (#5628). With the staged
-  // uploads known it also lets go of an upload whose chip left the draft, never while a send is in flight.
-  // onPasteUpload is idempotent per chip id, so chips already uploading are kept.
+  // Uploads live in memory, so restored chips and edits from other windows can lack one.
+  // Uploads are idempotent by chip ID. Release orphaned uploads once the send settles
+  // so they cannot ride along with the next message.
   useEffect(() => {
     mountedRef.current = true;
     if (ownsPasteUploads && stagedChipKey === null) {
@@ -469,7 +454,6 @@ export function useThreadComposerState(input: {
     return true;
   };
 
-  // Prompt Stash
   // The stash menu lists every entry, so the composer depends on all of them.
   const stashEntries = usePromptStashStore(useShallow((state) => state.entries));
   const stashPromptAction = usePromptStashStore((state) => state.stashPrompt);
@@ -539,7 +523,6 @@ export function useThreadComposerState(input: {
     deleteStashAction(entry.id);
   };
 
-  // Close stash menu automatically if stash becomes empty (settled in the render that sees it empty).
   if (stashEntries.length === 0 && stashMenuOpen) setStashMenuOpen(false);
 
   const hasContent = draft.trim().length > 0 || largePastes.length > 0;

@@ -1,9 +1,6 @@
-//! Native Azure DevOps backend, owned by Forge-to-Rust Track B Step 4 (Azure DevOps + Bitbucket lane).
-//!
-//! A port of the forge helper's Azure DevOps adapter (`apps/forge-helper/src/drivers/azure-devops*.ts`) and
-//! the pinned v1 provider under it (`packages/v1/source-control-azure-devops`). Every answer goes through
-//! [v1_wire::WireBackend], which keeps the helper server's rules and the host's decoders; HTTP goes
-//! only through `ForgeHttpClient`. Parity is proven by recorded helper fixtures in
+//! Azure DevOps ports `apps/forge-helper/src/drivers/azure-devops*.ts` and
+//! `packages/v1/source-control-azure-devops`. Use only `ForgeHttpClient` for HTTP and
+//! [v1_wire::WireBackend] for response checks and decoding. Recorded replies live in
 //! `tests/fixtures/forge-contract/azure-devops/`.
 
 mod blobs;
@@ -22,10 +19,11 @@ use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 
 use super::super::{NativeContext, NativeForgeBackend, NativeProvider};
+use super::shared::patch_paths::parse_diff_file_paths_filled;
 use super::v1_wire::{
     self, Admitted, HttpPool, WireCall, WireProvider, capability_metadata,
-    exclude_seen_at_boundary, fail_closed_permissions, hold_reason, list_cursor_at,
-    parse_diff_file_paths, to_detail, to_summary,
+    exclude_seen_at_boundary, fail_closed_permissions, hold_reason, list_cursor_at, to_detail,
+    to_summary,
 };
 use crate::forge::ForgeError;
 use cli::{CliError, CliResult, Scope};
@@ -41,7 +39,6 @@ pub(super) fn build(context: &NativeContext) -> Option<Arc<dyn NativeForgeBacken
     Some(v1_wire::backend(AzureDevOps::new(context)))
 }
 
-/// The Azure DevOps adapter.
 pub(super) struct AzureDevOps {
     http: HttpPool,
     rest: rest::Rest,
@@ -241,8 +238,7 @@ impl AzureDevOps {
         settle(provider.activity(&mut scope, &key).await, &scope)
     }
 
-    /// `pr-reads.ts` `scopedCommit`: a commit must name exactly one of the timeline's commits, and
-    /// Azure's timeline names none.
+    /// `pr-reads.ts` requires a unique timeline commit. Azure lists none.
     async fn scoped_commit(&self, call: &WireCall<'_>, repo: &RepoRef) -> Result<(), ForgeError> {
         let Some(commit) = call.params.get("commit") else {
             return Ok(());
@@ -255,7 +251,7 @@ impl AzureDevOps {
         {
             return Err(ForgeError::NotFound);
         }
-        // The timeline is read first, as the helper does; Azure's names no commits, so nothing matches.
+        // Read the timeline first to preserve error ordering.
         let timeline = self.timeline(call, repo).await?;
         let matches = timeline["commits"].as_array().map_or(0, |commits| {
             commits
@@ -310,17 +306,9 @@ impl AzureDevOps {
                 seen.push(cursor.clone());
             }
             let page = self.diff_page(call, repo, cursor.as_deref()).await?;
-            let named = parse_diff_file_paths(page["patch"].as_str().unwrap_or(""))
+            let named = parse_diff_file_paths_filled(page["patch"].as_str().unwrap_or(""))
                 .into_iter()
-                .any(|file| {
-                    let old = file
-                        .old_path
-                        .clone()
-                        .or_else(|| file.new_path.clone())
-                        .unwrap_or_default();
-                    let new = file.new_path.or(file.old_path).unwrap_or_default();
-                    old == old_path && new == new_path
-                });
+                .any(|(old, new)| old == old_path && new == new_path);
             if named {
                 let (key, provider) = self.key(call)?;
                 let mut scope = self.scope(repo, call.credential);

@@ -32,6 +32,7 @@ public struct ThreadChromeDestinations {
     public var newSideChat: (() -> Void)?
     public var backToMainThread: (() -> Void)?
     public var archiveSideChat: (() -> Void)?
+    public var deleteSideChat: (() -> Void)?
     public var openComputerUseHistory: (() -> Void)?
     public var followThread: (() -> Void)?
     public var stopFollowing: (() -> Void)?
@@ -68,6 +69,7 @@ public struct ThreadChromeDestinations {
         openSideChat: (() -> Void)? = nil,
         backToMainThread: (() -> Void)? = nil,
         archiveSideChat: (() -> Void)? = nil,
+        deleteSideChat: (() -> Void)? = nil,
         openComputerUseHistory: (() -> Void)? = nil,
         followThread: (() -> Void)? = nil,
         stopFollowing: (() -> Void)? = nil,
@@ -91,6 +93,7 @@ public struct ThreadChromeDestinations {
         self.openSideChat = openSideChat
         self.backToMainThread = backToMainThread
         self.archiveSideChat = archiveSideChat
+        self.deleteSideChat = deleteSideChat
         self.openComputerUseHistory = openComputerUseHistory
         self.followThread = followThread
         self.stopFollowing = stopFollowing
@@ -146,6 +149,7 @@ public struct ThreadChromeDestinations {
             (.backToMainThread, backToMainThread != nil),
             (.openParentThread, openThread != nil),
             (.archiveSideChat, archiveSideChat != nil),
+            (.deleteSideChat, deleteSideChat != nil),
             (.openComputerUseHistory, openComputerUseHistory != nil),
             (.followThread, followThread != nil),
             (.stopFollowing, stopFollowing != nil),
@@ -178,6 +182,7 @@ public struct ThreadChromeDestinations {
         case .backToMainThread: return run(backToMainThread)
         case .openParentThread(let parent): return run(openThread.map { open in { open(parent.threadID, parent.environmentID) } })
         case .archiveSideChat: return run(archiveSideChat)
+        case .deleteSideChat: return run(deleteSideChat)
         case .openComputerUseHistory: return run(openComputerUseHistory)
         case .followThread: return run(followThread)
         case .stopFollowing: return run(stopFollowing)

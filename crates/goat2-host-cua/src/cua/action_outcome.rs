@@ -1,11 +1,7 @@
-//! Port of v1 packages/shared/src/actionOutcomeSafety.ts @ 916b5ccc1b2, and of the driver-reply
-//! half of packages/shared/src/computerUseActions.ts @ 916b5ccc1b2 (PRE_DISPATCH_CODES,
-//! REFUSAL_CODES, actionResultFromDriver). driverCallFor, the other half, maps app methods to
-//! driver arguments and comes with the input slice.
-//!
-//! One deliberate difference: v1 carries an unappliedInput diagnostic (the field, the requested
-//! and the applied text) on some outcomes. It never changes possibleCommit, retryClass or code,
-//! and it holds the typed text, which GOAT 2's screen port must not carry, so it is left out.
+//! Port of v1 `packages/shared/src/actionOutcomeSafety.ts` and the driver reply handling in
+//! `computerUseActions.ts` (`916b5ccc1b2`, including PRE_DISPATCH_CODES and REFUSAL_CODES).
+//! Omit v1's `unappliedInput` diagnostic. It contains typed text forbidden on the screen port and
+//! never affects possibleCommit, retryClass or code.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -139,9 +135,8 @@ const fn safety(
     }
 }
 
-/// Classifies whether an action may have mutated target state and how a caller may safely retry.
-/// Uncertain writes fail closed (possibleCommit: true, retryClass: "never") so callers re-read
-/// target state instead of replaying a side effect.
+/// Classify mutation and retry safety. Uncertain writes require a fresh read and must never replay
+/// (`possibleCommit: true`, `retryClass: "never"`).
 pub fn classify_action_outcome(input: ActionOutcomeInput) -> ActionOutcomeSafety {
     use OutcomeStatus as S;
     use RetryClass as R;
@@ -218,7 +213,6 @@ pub fn classify_computer_use_refusal_reason(reason: &str) -> RefusalCategory {
     } else if TERMINAL_CU_REFUSALS.contains(&reason) {
         RefusalCategory::Terminal
     } else {
-        // Open Tier 2 default: unknown/future refusal reasons are recoverable via re-observe.
         RefusalCategory::Reobserve
     }
 }
@@ -292,8 +286,7 @@ pub fn classify_computer_use_action_outcome(
     }
 }
 
-/// Returns true only when an action definitely left target state untouched and can be retried
-/// with the exact same request parameters.
+/// True only if the identical request is safe to retry because nothing changed.
 pub fn is_safe_to_auto_retry(outcome: &ActionOutcomeSafety) -> bool {
     !outcome.possible_commit
         && outcome.retry_class == RetryClass::SameKey
@@ -433,9 +426,8 @@ pub const PRE_DISPATCH_CODES: &[&str] = &[
     "display_unavailable",
     "no_display",
     "xdg_runtime_dir_invalid",
-    // Linux session preflight codes and the pinned Linux driver's refusals before any input
-    // (platform-linux: popup keyboard grab, a background chord the WM would not see, a modified
-    // Wayland drag, a /dev/uinput device it could not open).
+    // Linux preflight and pre-input refusals include popup grabs, WM-invisible chords, modified
+    // Wayland drags and failure to open /dev/uinput.
     "dbus_session_unavailable",
     "wayland_session_unsupported",
     "wayland_backend_disabled",
@@ -443,10 +435,9 @@ pub const PRE_DISPATCH_CODES: &[&str] = &[
     "wm_chord_unavailable",
     "modified_pointer_unavailable",
     "uinput_unavailable",
-    // Windows refusals the pinned driver raises before any event leaves (its integrity preflight,
-    // the swallowed-input probe, capture affinity, a point off every monitor). window_occluded,
-    // background_occluded and background_uipi_blocked are not here: activation assist input or an
-    // interrupted background stroke can come before them.
+    // Windows pre-input checks cover integrity, swallowed input, capture affinity and monitor
+    // bounds. Exclude window_occluded, background_occluded and background_uipi_blocked because
+    // activation input or a partial stroke may precede them.
     "target_elevated",
     "input_preflight_failed",
     "sendinput_swallowed",
@@ -618,10 +609,8 @@ pub struct DriverToolResult<'a> {
     pub structured: &'a Value,
 }
 
-/// Driver tools whose `confirmed` says a value landed in a control. The pinned driver core
-/// publishes their `confirmed` only after it compared a fresh read of the value with the request
-/// (goat-cu `cua-driver-core` `action_record.rs`, `legacy_has_publishable_readback`), so the
-/// host asks for the same proof before it reports one as confirmed.
+/// Require the same fresh value comparison as the pinned driver before confirming these writes
+/// (goat-cu `cua-driver-core`, `action_record.rs`, `legacy_has_publishable_readback`).
 pub const VALUE_WRITE_TOOLS: &[&str] = &["type_text", "type_text_chars", "set_value"];
 
 /// Evidence kinds that read the written value back (the driver contract's projected kinds).
@@ -636,9 +625,8 @@ pub fn is_value_write_tool(tool: Option<&str>) -> bool {
     tool.is_some_and(|tool| VALUE_WRITE_TOOLS.contains(&tool))
 }
 
-/// Whether a driver's `confirmed` for a value write carries read-back proof: the legacy
-/// `verified: true` every pinned driver sends with a trusted read-back, or an `evidence` entry of a
-/// read-back kind. An explicit `verified: false` contradicts the claim and is never proof.
+/// Accept legacy `verified: true` or read-back evidence for a confirmed value write. Explicit
+/// `verified: false` overrides any evidence.
 pub fn value_write_proven(structured: &Value) -> bool {
     match structured.get("verified") {
         Some(Value::Bool(false)) => false,
@@ -670,9 +658,8 @@ pub fn action_result_from_driver(result: &DriverToolResult<'_>) -> ActionResult 
     // v1 compares the raw value: an absent effect is undefined, while a JSON null or a number is
     // present and matches none of the named cases.
     let effect_value = result.structured.get("effect");
-    // The lease proxy's rule (driver_outcome.rs): an explicit effect outranks a refused status. A
-    // Windows stroke the person aborted part way answers { status: "refused", effect: "partial" }:
-    // some keys landed, so it must never read as nothing sent.
+    // As in driver_outcome.rs, effect outranks refused status. A Windows stroke aborted with
+    // effect "partial" may have delivered keys.
     let refused_by_status = effect_value.is_none()
         && result.structured.get("status").and_then(Value::as_str) == Some("refused");
     let effect = if refused_by_status {
@@ -691,9 +678,8 @@ pub fn action_result_from_driver(result: &DriverToolResult<'_>) -> ActionResult 
         .map(str::to_owned);
     let known = code.and_then(|c| REFUSAL_CODES.iter().find(|(k, _)| *k == c).map(|(_, r)| *r));
     let before_input = code.is_some_and(|c| PRE_DISPATCH_CODES.contains(&c));
-    // A refusal says nothing was sent, so it needs the driver's word for it: an explicit refused
-    // effect, or an error code that only fires before input leaves. Any other error, such as
-    // delivery_failed after a key went down, may have landed and stays unverifiable.
+    // Only an explicit refusal or a pre-input error proves nothing landed. Even `delivery_failed`
+    // can follow key-down.
     if effect == Some("refused") || (before_input && effect_absent && result.is_error) {
         return ActionResult::Refused {
             reason: known.unwrap_or("targetRefused"),
@@ -767,7 +753,3 @@ pub fn action_result_from_driver(result: &DriverToolResult<'_>) -> ActionResult 
         ),
     }
 }
-
-#[cfg(test)]
-#[path = "action_outcome_tests.rs"]
-mod tests;

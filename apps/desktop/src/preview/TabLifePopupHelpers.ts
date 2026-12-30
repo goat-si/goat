@@ -1,4 +1,3 @@
-// Managed popup helpers for TabLife.ts (kept separate to keep TabLife.ts within the 1000-line budget).
 import { createRequire } from "node:module";
 import type { ControlSessions } from "./ControlSession.ts";
 import { loadUrlAllowingRedirects } from "./loadUrlAllowingRedirects.ts";
@@ -6,7 +5,6 @@ import { attempt, attemptPromise, PreviewTabNotFoundError } from "./ManagerError
 import type { ManagedPopupHost, ManagedPopupTabRecord, ManagedPopupWindowOptions } from "./PopupLifecycle.ts";
 import { deadlineClock, DispatchExpiredError } from "./automation/AutomationPort.ts";
 
-/** Opens a managed popup's window; undefined outside Electron. */
 export function managedPopupWindowFactory(): ((windowOptions: ManagedPopupWindowOptions) => ManagedPopupHost) | undefined {
   if (typeof process.versions?.electron !== "string") return undefined;
   return (windowOptions) => {
@@ -42,7 +40,6 @@ export async function navigateManagedPopup(input: {
   );
 }
 
-/** Tells the agent, in the source page's recent alerts, why its new tab or popup did not open. */
 export function noticePopupLimit(
   webContentsIdOf: (tabId: string) => number | null,
   dialogs: { recordNotice(webContentsId: number, message: string): void },

@@ -1,8 +1,23 @@
 use super::fake::{EPOCH, FakeDesktop, tab};
 use super::*;
 use goat2_contracts::screen_relay::{ScreenRelayUrl, ScreenTabUnknownReason};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::Duration;
+
+impl FakeDesktop {
+    pub(in crate::screen) fn on_tab(
+        op: &str,
+        tab: &ScreenTabRef,
+        extra: Value,
+    ) -> ScreenTabRequest {
+        let mut request = json!({"op": op, "tabRef": tab});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(request).unwrap()
+    }
+}
 
 fn relay() -> Arc<TabRelay> {
     let relay = Arc::new(TabRelay::with_credential(new_credential()));
@@ -18,21 +33,22 @@ fn owner_for_test(relay: &TabRelay, thread: &ThreadId) -> Option<(String, u64)> 
         .map(|entry| (entry.owner.as_str().to_owned(), entry.sequence))
 }
 
-fn report_owner_for_test(
-    relay: &TabRelay,
-    seq: u64,
-    key: &ScreenRelayThreadKey,
-    tab: &ScreenTabRef,
-    owner: ScreenTabController,
-) -> bool {
-    relay.event_with_controller(
+#[track_caller]
+fn report_owner(relay: &TabRelay, seq: u64, tab: &ScreenTabRef, owner: ScreenTabController) {
+    let key = ScreenRelayThreadKey::new("env:t").unwrap();
+    assert!(relay.event_with_controller(
         seq,
-        key,
+        &key,
         tab,
         &ScreenTabEventKind::State,
         None,
         Some(&owner),
-    )
+    ));
+}
+
+fn report_agent(relay: &TabRelay, seq: u64) {
+    let tab = tab("env:t", "tab", 1);
+    report_owner(relay, seq, &tab, ScreenTabController::Agent);
 }
 
 #[test]
@@ -41,53 +57,23 @@ fn ownership_changes_are_sequenced_and_detach_is_unknown() {
     let (seq, _) = holding(&relay);
     let key = ScreenRelayThreadKey::new("env:t".to_owned()).unwrap();
     let tab_ref = tab("env:t", "tab", 1);
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &tab_ref,
-        ScreenTabController::Agent
-    ));
+    report_owner(&relay, seq, &tab_ref, ScreenTabController::Agent);
     let first = owner_for_test(&relay, &ThreadId::new("t")).expect("tab owner is replayable");
     assert_eq!(first.0, "agent");
     let (_, mut changes) = relay.watch_owners(&ThreadId::new("t"));
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &tab_ref,
-        ScreenTabController::Human
-    ));
+    report_owner(&relay, seq, &tab_ref, ScreenTabController::Human);
     let human = changes.try_recv().unwrap();
     assert_eq!(human.owner, BrowserTabOwner::Person);
     assert!(human.sequence > first.1);
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &tab_ref,
-        ScreenTabController::Human
-    ));
+    report_owner(&relay, seq, &tab_ref, ScreenTabController::Human);
     let repeated_human = changes.try_recv().unwrap();
     assert!(repeated_human.sequence > human.sequence);
     let next_tab = tab("env:t", "tab", 2);
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &next_tab,
-        ScreenTabController::Agent
-    ));
+    report_owner(&relay, seq, &next_tab, ScreenTabController::Agent);
     let next = changes.try_recv().unwrap();
     assert!(next.sequence > repeated_human.sequence);
     assert_eq!(next.tab_ref.generation, 2);
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &tab_ref,
-        ScreenTabController::Human
-    ));
+    report_owner(&relay, seq, &tab_ref, ScreenTabController::Human);
     assert!(
         changes.try_recv().is_err(),
         "stale generations cannot overwrite the owner"
@@ -117,23 +103,15 @@ fn ownership_changes_are_sequenced_and_detach_is_unknown() {
 fn changing_between_unknown_controller_values_advances_the_owner_sequence() {
     let relay = relay();
     let (seq, _) = holding(&relay);
-    let key = ScreenRelayThreadKey::new("env:t").unwrap();
     let tab_ref = tab("env:t", "tab", 1);
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &tab_ref,
-        ScreenTabController::Nobody
-    ));
+    report_owner(&relay, seq, &tab_ref, ScreenTabController::Nobody);
     let first = relay.watch_owners(&ThreadId::new("t")).0[0].sequence;
-    assert!(report_owner_for_test(
+    report_owner(
         &relay,
         seq,
-        &key,
         &tab_ref,
-        ScreenTabController::Unknown("future".into())
-    ));
+        ScreenTabController::Unknown("future".into()),
+    );
     let second = relay.watch_owners(&ThreadId::new("t")).0[0].sequence;
     assert!(
         second > first,
@@ -147,21 +125,9 @@ fn repeated_human_reports_advance_and_missing_controller_is_unknown() {
     let (seq, _) = holding(&relay);
     let key = ScreenRelayThreadKey::new("env:t").unwrap();
     let tab_ref = tab("env:t", "tab", 1);
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &tab_ref,
-        ScreenTabController::Human
-    ));
+    report_owner(&relay, seq, &tab_ref, ScreenTabController::Human);
     let (first, mut changes) = relay.watch_owners(&ThreadId::new("t"));
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &tab_ref,
-        ScreenTabController::Human
-    ));
+    report_owner(&relay, seq, &tab_ref, ScreenTabController::Human);
     let second = changes.try_recv().expect("the second episode is streamed");
     assert!(second.sequence > first[0].sequence);
     assert!(relay.event_with_controller(
@@ -186,13 +152,7 @@ fn controllerless_new_generation_is_unknown_and_old_events_cannot_restore_it() {
     let (seq, _) = holding(&relay);
     let key = ScreenRelayThreadKey::new("env:t").unwrap();
     let first = tab("env:t", "tab", 1);
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &first,
-        ScreenTabController::Agent
-    ));
+    report_owner(&relay, seq, &first, ScreenTabController::Agent);
     let second = tab("env:t", "tab", 2);
     assert!(relay.event_with_controller(
         seq,
@@ -205,13 +165,7 @@ fn controllerless_new_generation_is_unknown_and_old_events_cannot_restore_it() {
     let owner = relay.watch_owners(&ThreadId::new("t")).0.remove(0);
     assert_eq!(owner.owner, BrowserTabOwner::Indeterminate);
     assert_eq!(owner.tab_ref.generation, 2);
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &first,
-        ScreenTabController::Human
-    ));
+    report_owner(&relay, seq, &first, ScreenTabController::Human);
     assert_eq!(
         relay.watch_owners(&ThreadId::new("t")).0[0].owner,
         BrowserTabOwner::Indeterminate
@@ -239,15 +193,7 @@ async fn a_failed_sink_fences_owners_before_reattachment() {
         ScreenRelayEpoch::new(EPOCH).unwrap(),
         Arc::new(|_, _| false),
     );
-    let key = ScreenRelayThreadKey::new("env:t").unwrap();
-    let tab_ref = tab("env:t", "tab", 1);
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &tab_ref,
-        ScreenTabController::Agent
-    ));
+    report_agent(&relay, seq);
     let (_, mut changes) = relay.watch_owners(&ThreadId::new("t"));
     assert!(matches!(
         relay.send(&ThreadId::new("t"), open(), soon()).await,
@@ -283,15 +229,7 @@ async fn failed_cancel_sink_fences_owners() {
             }
         }),
     );
-    let key = ScreenRelayThreadKey::new("env:t").unwrap();
-    let tab_ref = tab("env:t", "tab", 1);
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &tab_ref,
-        ScreenTabController::Agent
-    ));
+    report_agent(&relay, seq);
     let task = {
         let relay = relay.clone();
         tokio::spawn(async move { relay.send(&ThreadId::new("t"), open(), soon()).await })
@@ -313,15 +251,7 @@ fn failed_guide_close_sink_fences_owners() {
         ScreenRelayEpoch::new(EPOCH).unwrap(),
         Arc::new(|_, _| false),
     );
-    let key = ScreenRelayThreadKey::new("env:t").unwrap();
-    let tab_ref = tab("env:t", "tab", 1);
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &tab_ref,
-        ScreenTabController::Agent
-    ));
+    report_agent(&relay, seq);
     let guide_id = format!("{EPOCH}.host0123456789abcdef-1:1");
     relay
         .state
@@ -346,13 +276,7 @@ fn closed_tabs_do_not_exhaust_the_live_owner_capacity() {
     let key = ScreenRelayThreadKey::new("env:t").unwrap();
     for index in 0..=TABS_KEPT {
         let tab_ref = tab("env:t", &format!("tab-{index}"), 1);
-        assert!(report_owner_for_test(
-            &relay,
-            seq,
-            &key,
-            &tab_ref,
-            ScreenTabController::Agent
-        ));
+        report_owner(&relay, seq, &tab_ref, ScreenTabController::Agent);
         assert!(relay.event_with_controller(
             seq,
             &key,
@@ -363,13 +287,7 @@ fn closed_tabs_do_not_exhaust_the_live_owner_capacity() {
         ));
     }
     let new_tab = tab("env:t", "new-tab", 1);
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &new_tab,
-        ScreenTabController::Agent
-    ));
+    report_owner(&relay, seq, &new_tab, ScreenTabController::Agent);
     let live = relay.watch_owners(&ThreadId::new("t")).0;
     assert_eq!(live.len(), 1);
     assert_eq!(live[0].owner, BrowserTabOwner::Agent);
@@ -381,13 +299,7 @@ fn closed_generation_cannot_be_resurrected_and_live_overflow_fences() {
     let (seq, _) = holding(&relay);
     let key = ScreenRelayThreadKey::new("env:t").unwrap();
     let closed = tab("env:t", "closed", 1);
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &closed,
-        ScreenTabController::Agent
-    ));
+    report_owner(&relay, seq, &closed, ScreenTabController::Agent);
     assert!(relay.event_with_controller(
         seq,
         &key,
@@ -396,23 +308,11 @@ fn closed_generation_cannot_be_resurrected_and_live_overflow_fences() {
         Some(&ScreenTabReset::Closed),
         Some(&ScreenTabController::Agent)
     ));
-    assert!(report_owner_for_test(
-        &relay,
-        seq,
-        &key,
-        &closed,
-        ScreenTabController::Agent
-    ));
+    report_owner(&relay, seq, &closed, ScreenTabController::Agent);
     assert!(relay.watch_owners(&ThreadId::new("t")).0.is_empty());
     for index in 0..=TABS_KEPT {
         let tab_ref = tab("env:t", &format!("live-{index}"), 1);
-        assert!(report_owner_for_test(
-            &relay,
-            seq,
-            &key,
-            &tab_ref,
-            ScreenTabController::Agent
-        ));
+        report_owner(&relay, seq, &tab_ref, ScreenTabController::Agent);
     }
     let live = relay.watch_owners(&ThreadId::new("t")).0;
     assert!(!live.is_empty());
@@ -725,28 +625,25 @@ fn admit((mut frame, gate): (HostFrame, WriteGate)) -> Option<(Instant, u32)> {
     Some((deadline, budget_ms))
 }
 
+fn queue_frames(gates: &Held) -> RelaySink {
+    let held = gates.clone();
+    Arc::new(move |frame, gate| {
+        held.lock().unwrap().push((frame, gate));
+        true
+    })
+}
+
 fn holding(relay: &Arc<TabRelay>) -> (u64, Held) {
     let gates: Held = Arc::default();
-    let held = gates.clone();
-    let seq = relay.attach(
-        ScreenRelayEpoch::new(EPOCH).unwrap(),
-        Arc::new(move |frame, gate| {
-            held.lock().unwrap().push((frame, gate));
-            true
-        }),
-    );
+    let seq = relay.attach(ScreenRelayEpoch::new(EPOCH).unwrap(), queue_frames(&gates));
     (seq, gates)
 }
 
 fn holding_guide(relay: &Arc<TabRelay>, guide: bool) -> (u64, Held) {
     let gates: Held = Arc::default();
-    let held = gates.clone();
     let seq = relay.attach_with(
         ScreenRelayEpoch::new(EPOCH).unwrap(),
-        Arc::new(move |frame, gate| {
-            held.lock().unwrap().push((frame, gate));
-            true
-        }),
+        queue_frames(&gates),
         guide,
     );
     (seq, gates)
@@ -769,13 +666,9 @@ fn browser_policy(
 
 fn holding_caps(relay: &Arc<TabRelay>, blocked_hosts: bool) -> (u64, Held) {
     let gates: Held = Arc::default();
-    let held = gates.clone();
     let seq = relay.attach_with_caps(
         ScreenRelayEpoch::new(EPOCH).unwrap(),
-        Arc::new(move |frame, gate| {
-            held.lock().unwrap().push((frame, gate));
-            true
-        }),
+        queue_frames(&gates),
         false,
         blocked_hosts,
     );

@@ -1,17 +1,10 @@
-//! Linux side of the zero-prompt `@` picker listing: installed apps from XDG desktop entries and
-//! running apps from this user's `/proc` entries.
+//! Linux `@` picker reads XDG entries and this user's /proc files without display access, titles
+//! or frontmost state.
 //!
-//! An entry's id is the absolute path of the program its `Exec=` runs
-//! (`/usr/bin/gnome-text-editor`), resolved through `PATH`: the pinned driver authorizes a
-//! Linux launch only for an absolute path granted as an `executable` (`cua-driver-core`
-//! `session_manifest.rs` `authorize_launch`; its Linux `launch_app` ignores `bundle_id`), and
-//! the engine sends such an id as `launch_path`, so an entry picked here is one `screen.app()`
-//! can start. The freedesktop desktop file id (`org.gnome.TextEditor`) is kept as an alias.
-//! Entries whose program cannot be resolved, or that start through a launcher
-//! (`flatpak run ...`), are left out: no id would both pass the grant and start them.
-//!
-//! Nothing here talks to the display server: no window titles, no frontmost app. Linux has no
-//! permission prompt to avoid, so the scan only reads files.
+//! Use the absolute `Exec=` program resolved through `PATH` as the ID and the desktop file ID as
+//! an alias. The pinned Linux `launch_app` ignores `bundle_id` and requires `launch_path` to match
+//! an absolute `executable` grant (`cua-driver-core`, `session_manifest.rs`, `authorize_launch`).
+//! Skip unresolved programs and launchers such as `flatpak run` that cannot satisfy both.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;

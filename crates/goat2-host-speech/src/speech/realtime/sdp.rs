@@ -1,5 +1,4 @@
-//! The DTLS certificate fingerprint in a WebRTC session description is what ties the media to the peer
-//! that negotiated it. A description that names no SHA-256 fingerprint, or a broken one, is refused.
+//! Require a valid SHA-256 DTLS fingerprint to bind WebRTC media to the negotiating peer.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(super) enum FingerprintError {

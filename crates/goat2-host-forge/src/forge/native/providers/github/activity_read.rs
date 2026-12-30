@@ -34,9 +34,8 @@ impl ActivityKey {
     }
 }
 
-/// Read v1 change-request activity with its review-thread cursors left intact.
-/// `pr.timeline` completes those cursors separately; callers of `pr.activity` can use this
-/// projection directly and retain the provider's truncation flags.
+/// `pr.activity` preserves review-thread cursors and truncation flags. Only `pr.timeline`
+/// follows the cursors.
 pub(crate) async fn get_change_request_activity(
     cx: &Ctx,
     params: &Value,

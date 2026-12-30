@@ -17,14 +17,15 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde_json::json;
 
-use crate::account_http::{
-    attach_no_store_headers, attach_origin_cors, auth_ok, cors_preflight_response, json_response,
-    read_bounded_body,
-};
+use crate::account_http::json_response;
 use crate::api::WsHost;
 use crate::diagnostics::{
     MAX_PROBLEM_REPORT_BODY_BYTES, PROBLEM_REPORT_ZIP_CONTENT_TYPE, ProblemReportBundle,
     ProblemReportRequest, build_problem_report_zip, problem_report_zip_file_name,
+};
+use crate::http_common::{
+    ErrorEnvelope, HttpSurfaceGuard, check_bearer_auth, finish_no_store, preflight,
+    read_bounded_json,
 };
 use crate::http_guard::HttpGuard;
 
@@ -38,6 +39,16 @@ struct ProblemReportState {
     host: Arc<dyn WsHost>,
     ui_token: String,
     guard: HttpGuard,
+}
+
+impl HttpSurfaceGuard for ProblemReportState {
+    const ENVELOPE: ErrorEnvelope = ErrorEnvelope::StatusOnly;
+    fn http_guard(&self) -> Option<&HttpGuard> {
+        Some(&self.guard)
+    }
+    fn ui_token(&self) -> Option<&str> {
+        Some(&self.ui_token)
+    }
 }
 
 pub(crate) fn router(host: Arc<dyn WsHost>, ui_token: String, guard: HttpGuard) -> Router {
@@ -58,8 +69,8 @@ pub(crate) fn router(host: Arc<dyn WsHost>, ui_token: String, guard: HttpGuard) 
 }
 
 async fn handle_preflight(State(state): State<ProblemReportState>, headers: HeaderMap) -> Response {
-    cors_preflight_response(
-        &state.guard,
+    preflight(
+        &state,
         &headers,
         "POST, OPTIONS",
         "authorization, content-type",
@@ -75,7 +86,7 @@ async fn handle_json(
         Ok(bundle) => json_response(StatusCode::OK, bundle),
         Err(refused) => *refused,
     };
-    for_renderer(&state, &headers, response)
+    finish_no_store(&state, &headers, response)
 }
 
 async fn handle_zip(
@@ -87,17 +98,7 @@ async fn handle_zip(
         Ok(bundle) => zip_response(&bundle),
         Err(refused) => *refused,
     };
-    for_renderer(&state, &headers, response)
-}
-
-fn for_renderer(
-    state: &ProblemReportState,
-    headers: &HeaderMap,
-    mut response: Response,
-) -> Response {
-    attach_no_store_headers(&mut response);
-    attach_origin_cors(&state.guard, headers, &mut response);
-    response
+    finish_no_store(&state, &headers, response)
 }
 
 /// The bundle an authorized, well-formed request asks for, or the answer that refuses it.
@@ -106,16 +107,16 @@ async fn requested_bundle(
     headers: &HeaderMap,
     body: Body,
 ) -> Result<ProblemReportBundle, Box<Response>> {
-    if !auth_ok(headers, &state.ui_token) {
-        return Err(Box::new(StatusCode::UNAUTHORIZED.into_response()));
-    }
-    let bytes = read_bounded_body(headers, body, MAX_PROBLEM_REPORT_BODY_BYTES).await?;
-    let refuse = |status, why: String| Box::new(json_response(status, json!({ "error": why })));
-    let request: ProblemReportRequest = serde_json::from_slice(&bytes)
-        .map_err(|err| refuse(StatusCode::UNPROCESSABLE_ENTITY, err.to_string()))?;
+    check_bearer_auth(state, headers)?;
+    let refuse = |status, why: String| json_response(status, json!({ "error": why }));
+    let request: ProblemReportRequest =
+        read_bounded_json(state, headers, body, MAX_PROBLEM_REPORT_BODY_BYTES, |err| {
+            refuse(StatusCode::UNPROCESSABLE_ENTITY, err.to_string())
+        })
+        .await?;
     request
         .validate()
-        .map_err(|err| refuse(StatusCode::BAD_REQUEST, err.to_string()))?;
+        .map_err(|err| Box::new(refuse(StatusCode::BAD_REQUEST, err.to_string())))?;
     state
         .host
         .build_problem_report(request)

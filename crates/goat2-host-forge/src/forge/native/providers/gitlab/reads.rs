@@ -38,8 +38,7 @@ pub(crate) async fn diff_refs(call: &Call) -> Result<DiffRefs, GlError> {
         .ok_or(GlError::Decode)
 }
 
-/// v1 `getCommitDiffRefs`: a commit against its first parent; a root commit is allowed only when
-/// asked (empty base and start).
+/// Compare against the first parent. Allow empty base and start only for requested root diffs.
 pub(crate) async fn commit_diff_refs(
     call: &Call,
     commit: &str,

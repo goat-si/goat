@@ -43,6 +43,40 @@ extension LiveGoatCoreClient {
         }
     }
 
+    /// Sends a `resolve_request` answer live when routed, or enqueues it to the durable offline outbox when disconnected.
+    private func sendOrQueueInboxResolution(
+        target: InboxRPCTarget,
+        payload initialPayload: [String: Any],
+        queuesOffline: Bool,
+        entryID: (_ requestID: String, _ key: String) -> String
+    ) async throws {
+        var payload = initialPayload
+        let command = payload
+        let clientRequestID = inboxAnswerKey(environmentID: target.environmentID, method: "resolve_request", payload: command)
+        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
+        if try !hasInboxRoute(environmentID: target.environmentID, paramsJSON: paramsJSON) {
+            guard queuesOffline else { throw GoatCoreError.environmentOffline(environmentID: target.environmentID) }
+            let offlineTarget = resolveOfflineApprovalOutboxTarget(for: target)
+            if payload["machine"] == nil, let machine = offlineTarget.machineWire {
+                payload["machine"] = machine
+            }
+            // The outbox delivers it from here. It takes a key once, so a later answer needs its own.
+            defer { settleInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: command) }
+            let outboxPayloadJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
+            _ = try bridge.enqueueOutbox(
+                entryID: entryID(target.requestID, clientRequestID),
+                clientRequestID: clientRequestID,
+                environmentID: offlineTarget.environmentID,
+                scopeID: target.rawThreadID,
+                kind: .offlineApproval,
+                payloadJSON: outboxPayloadJSON,
+                attachmentPaths: []
+            )
+            return
+        }
+        try await sendInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: payload)
+    }
+
     public func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
         try await resolveDecision(decisionID: decisionID, action: action, queuesOffline: true)
     }
@@ -64,30 +98,12 @@ extension LiveGoatCoreClient {
             "outcome": outcome,
         ]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
-        let command = payload
-        let clientRequestID = inboxAnswerKey(environmentID: target.environmentID, method: "resolve_request", payload: command)
-        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
-        if try !hasInboxRoute(environmentID: target.environmentID, paramsJSON: paramsJSON) {
-            guard queuesOffline else { throw GoatCoreError.environmentOffline(environmentID: target.environmentID) }
-            let offlineTarget = resolveOfflineApprovalOutboxTarget(for: target)
-            if payload["machine"] == nil, let machine = offlineTarget.machineWire {
-                payload["machine"] = machine
-            }
-            // The outbox delivers it from here. It takes a key once, so a later answer needs its own.
-            defer { settleInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: command) }
-            let outboxPayloadJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
-            _ = try bridge.enqueueOutbox(
-                entryID: InboxOutboxEntryID.approval(target.requestID, key: clientRequestID),
-                clientRequestID: clientRequestID,
-                environmentID: offlineTarget.environmentID,
-                scopeID: target.rawThreadID,
-                kind: .offlineApproval,
-                payloadJSON: outboxPayloadJSON,
-                attachmentPaths: []
-            )
-            return
-        }
-        try await sendInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: payload)
+        try await sendOrQueueInboxResolution(
+            target: target,
+            payload: payload,
+            queuesOffline: queuesOffline,
+            entryID: InboxOutboxEntryID.approval
+        )
     }
 
     public func answerDecision(decisionID: String, answer: String) async throws {
@@ -125,7 +141,12 @@ extension LiveGoatCoreClient {
                 payload["answers"] = [qID: trimmed]
             }
         }
-        try await sendInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: payload)
+        try await sendOrQueueInboxResolution(
+            target: target,
+            payload: payload,
+            queuesOffline: true,
+            entryID: InboxOutboxEntryID.answer
+        )
     }
 
     public func answerDecision(decisionID: String, answers: [String: ThreadUserInputAnswer]) async throws {
@@ -139,7 +160,12 @@ extension LiveGoatCoreClient {
         ]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
         try Self.populateAnswerRequestPayload(&payload, answers: answers, metaOptions: target.meta?.options)
-        try await sendInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: payload)
+        try await sendOrQueueInboxResolution(
+            target: target,
+            payload: payload,
+            queuesOffline: true,
+            entryID: InboxOutboxEntryID.answer
+        )
     }
 
     static func populateAnswerRequestPayload(
@@ -207,29 +233,12 @@ extension LiveGoatCoreClient {
             "outcome": ThreadApprovalDecision.cancel.rawValue,
         ]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
-        let command = payload
-        let clientRequestID = inboxAnswerKey(environmentID: target.environmentID, method: "resolve_request", payload: command)
-        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
-        if try !hasInboxRoute(environmentID: target.environmentID, paramsJSON: paramsJSON) {
-            let offlineTarget = resolveOfflineApprovalOutboxTarget(for: target)
-            if payload["machine"] == nil, let machine = offlineTarget.machineWire {
-                payload["machine"] = machine
-            }
-            // The outbox delivers it from here. It takes a key once, so a later answer needs its own.
-            defer { settleInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: command) }
-            let outboxPayloadJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
-            _ = try bridge.enqueueOutbox(
-                entryID: InboxOutboxEntryID.dismissal(target.requestID, key: clientRequestID),
-                clientRequestID: clientRequestID,
-                environmentID: offlineTarget.environmentID,
-                scopeID: target.rawThreadID,
-                kind: .offlineApproval,
-                payloadJSON: outboxPayloadJSON,
-                attachmentPaths: []
-            )
-            return
-        }
-        try await sendInboxAnswer(environmentID: target.environmentID, method: "resolve_request", payload: payload)
+        try await sendOrQueueInboxResolution(
+            target: target,
+            payload: payload,
+            queuesOffline: true,
+            entryID: InboxOutboxEntryID.dismissal
+        )
     }
 
     private static func singleAnswerValue(_ answer: ThreadUserInputAnswer) -> String {

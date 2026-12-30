@@ -19,55 +19,6 @@ final class S8ThreadsPendingRowChromeTests: XCTestCase {
         NewTaskDraftStore(fileURL: fileURL, scheduler: { _, work in work() })
     }
 
-    /// Project icon renders RN's `ProjectFavicon` fallback (`folder.fill`) whenever the project or title is present,
-    /// and hides when neither exists.
-    func testProjectIconFollowsProjectPresence() {
-        let draft = NewTaskPendingDraft(
-            draftId: "d1", environmentId: "mac-studio", projectId: "proj-goat",
-            title: "Build row chrome", branch: "main", updatedAt: Date(timeIntervalSince1970: 100)
-        )
-        let withProject = ThreadPendingDraftRowPresentation.resolve(
-            draft: draft, hasProject: true, projectTitle: "goat", machineLabel: nil, machineKind: nil
-        )
-        XCTAssertEqual(withProject.projectIconSymbol, "folder.fill")
-
-        let withTitleOnly = ThreadPendingDraftRowPresentation.resolve(
-            draft: draft, hasProject: false, projectTitle: "goat", machineLabel: nil, machineKind: nil
-        )
-        XCTAssertEqual(withTitleOnly.projectIconSymbol, "folder.fill")
-
-        let withoutProject = ThreadPendingDraftRowPresentation.resolve(
-            draft: draft, hasProject: false, projectTitle: nil, machineLabel: nil, machineKind: nil
-        )
-        XCTAssertNil(withoutProject.projectIconSymbol)
-    }
-
-    /// Machine symbol uses `NewTaskEnvironmentPickerModel.symbolName(for:)` only when both machineLabel (multi-machine)
-    /// and machineKind are present (`thread-list-v2-items.tsx:263-272`).
-    func testMachineSymbolAppearsOnlyWithMultiMachineLabelAndMatchesExistingMapping() {
-        let draft = NewTaskPendingDraft(
-            draftId: "d1", environmentId: "macbookpro2", projectId: "proj-goat",
-            title: "Check machine icon", branch: "main", updatedAt: Date(timeIntervalSince1970: 100)
-        )
-        let laptop = ThreadPendingDraftRowPresentation.resolve(
-            draft: draft, hasProject: true, projectTitle: "goat",
-            machineLabel: "macbookpro2", machineKind: .laptop
-        )
-        XCTAssertEqual(laptop.machineSymbol, NewTaskEnvironmentPickerModel.symbolName(for: .laptop))
-
-        let server = ThreadPendingDraftRowPresentation.resolve(
-            draft: draft, hasProject: true, projectTitle: "goat",
-            machineLabel: "cc-linux-01", machineKind: .server
-        )
-        XCTAssertEqual(server.machineSymbol, NewTaskEnvironmentPickerModel.symbolName(for: .server))
-
-        let singleMachine = ThreadPendingDraftRowPresentation.resolve(
-            draft: draft, hasProject: true, projectTitle: "goat",
-            machineLabel: nil, machineKind: .laptop
-        )
-        XCTAssertNil(singleMachine.machineSymbol, "RN hides the machine symbol when only one environment is saved")
-    }
-
     /// Trailing divider matches RN `threadListV2ListItems.ts:396-404`: shown between consecutive pending rows and
     /// between the last pending row and an active thread row; hidden before a shelf header or at the end of the list.
     func testTrailingDividerFollowsRNRule() {

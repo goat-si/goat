@@ -147,13 +147,13 @@ public final class ConnectionsSheetModel {
 
     public var canSaveEdits: Bool {
         guard canEditExpanded, !isSavingEdits, let saved = expandedDetails else { return false }
-        return Self.trimmed(labelDraft) != saved.label || Self.trimmed(addressDraft) != saved.address
+        return TextValue.trimmed(labelDraft) != saved.label || TextValue.trimmed(addressDraft) != saved.address
     }
 
     /// Saves the open row and closes it. A refused change keeps the row open with the reason.
     public func saveEdits() async {
         guard canSaveEdits, let id = expandedID, let editor else { return }
-        let label = Self.trimmed(labelDraft)
+        let label = TextValue.trimmed(labelDraft)
         guard !label.isEmpty else {
             editError = GoatL10n.sourceText("Environment label cannot be empty.")
             return
@@ -162,7 +162,7 @@ public final class ConnectionsSheetModel {
         editError = nil
         defer { isSavingEdits = false }
         do {
-            try await editor.update(environmentID: id, label: label, address: Self.trimmed(addressDraft))
+            try await editor.update(environmentID: id, label: label, address: TextValue.trimmed(addressDraft))
         } catch {
             if expandedID == id { editError = SettingsHostErrorText.message(error) }
             return
@@ -180,8 +180,6 @@ public final class ConnectionsSheetModel {
             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         )
     }
-
-    private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     public func reconnect(_ id: String) async {
         do {

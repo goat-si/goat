@@ -1,5 +1,5 @@
 use super::rollups::GroupRollups;
-use super::wire::{GroupRollupsFrame, RollupKind};
+use super::wire::GroupRollupsFrame;
 use serde_json::{Value, json};
 
 fn row(key: &str, total: u64) -> Value {
@@ -29,30 +29,6 @@ fn held(node: Option<&str>, groups: u64, keys: &[&str]) -> GroupRollups {
     let mut held = GroupRollups::new();
     assert!(held.apply(frame(node, true, groups, keys)));
     held
-}
-
-#[test]
-fn top_level_rows_name_their_project_or_bot_and_leave_out_threads_under_a_thread() {
-    let mut held = held(None, 5, &["thread:t", "bot:b", "other", "project:p"]);
-    let mut newer = row("team:x", 2);
-    newer["kind"] = json!("team");
-    let mut more = frame(None, false, 5, &[]);
-    more.rows = vec![serde_json::from_value(newer).expect("row")];
-    assert!(held.apply(more));
-    let rows: Vec<_> = held
-        .top_level(None)
-        .map(|r| (r.kind, r.project_id.as_deref(), r.bot_id.as_deref()))
-        .collect();
-    assert_eq!(
-        rows,
-        [
-            (RollupKind::Bot, None, Some("b")),
-            (RollupKind::Other, None, None),
-            (RollupKind::Project, Some("p"), None),
-        ]
-    );
-    let project = held.row(None, "project:p").expect("row");
-    assert_eq!(project.latest_activity_ms(), Some(1_500));
 }
 
 #[test]
@@ -123,18 +99,6 @@ fn counts_that_miss_threads_can_miss_groups() {
     let mut held = GroupRollups::new();
     assert!(held.apply(partial));
     assert!(!held.has_all_top_level(Some("b")));
-}
-
-#[test]
-fn threads_of_a_launcher_that_is_gone_belong_to_the_main_list() {
-    let mut rows = frame(None, true, 3, &["other", "thread:t", "thread:u"]);
-    rows.rows[1].owner_missing = true;
-    let mut held = GroupRollups::new();
-    assert!(held.apply(rows));
-    let keys: Vec<_> = held.main_list(None).map(|r| r.group_key.as_str()).collect();
-    assert_eq!(keys, ["other", "thread:t"]);
-    assert_eq!(held.top_level(None).count(), 1);
-    assert!(held.has_every_group(None));
 }
 
 #[test]

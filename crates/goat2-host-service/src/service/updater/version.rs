@@ -285,34 +285,6 @@ pub(super) fn decode_ed25519_signature(
     Err(UpdaterError::MalformedSignature)
 }
 
-pub(super) fn decode_hex_fixed<const N: usize>(hex: &str) -> Option<[u8; N]> {
-    if hex.len() != N * 2 {
-        return None;
-    }
-    let bytes = hex.as_bytes();
-    let mut out = [0u8; N];
-    for i in 0..N {
-        let hi = hex_nibble(bytes[i * 2])?;
-        let lo = hex_nibble(bytes[i * 2 + 1])?;
-        out[i] = (hi << 4) | lo;
-    }
-    Some(out)
-}
-
-pub(super) fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-pub(super) fn encode_lowercase_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
+pub(super) use goat2_host_kit::primitives::{
+    hex_decode_fixed as decode_hex_fixed, hex_encode as encode_lowercase_hex,
+};

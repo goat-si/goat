@@ -13,12 +13,12 @@ import { HostClient } from '../host/client'
 import { memoryStorage } from '../host/outbox'
 import { demoWorld } from '../host/demoWorld'
 import { FakeHost, item } from '../host/fakeHost'
-import { OWNER_LONG_THREAD, OWNER_PEERS, ownerRemoteId, withOwnerLoad } from '../host/demoOwnerLoad'
-import { wireFrames } from '../host/demoPerfSubagents'
+import { OWNER_LONG_THREAD, OWNER_PEERS, ownerRemoteId, withOwnerLoad } from '../test/demoOwnerLoad'
+import { wireFrames } from '../test/demoPerfSubagents'
 import { threadKey } from '../host/threadIdentity'
 import { UiStore } from '../ui-state/uiState'
-import { frames } from '../perf/mainThreadProbe'
-import { quiet, rendererMetrics, delta, until } from '../perf/ownerLoadProbe'
+import { frames } from '../test/mainThreadProbe'
+import { quiet, rendererMetrics, delta, until } from '../test/ownerLoadProbe'
 
 // Measure a loaded history with the same compiler and LegendList as the desktop thread view.
 // Absolute times are diagnostic. Render counts catch work leaking into unrelated rows.

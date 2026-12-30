@@ -47,7 +47,6 @@ export type WelcomeSetupStep =
   /** Signed in, but the account needs something only its details page or the provider can solve. */
   | "attention"
   | "no_models"
-  /** The check did not find out. */
   | "recheck"
   | "ready"
   /** Ready to use, but the provider does not say whether anyone is signed in: its first use tells. */
@@ -68,10 +67,8 @@ function installProven(entry: ServerProviderEntry): boolean {
   return p.installed && (Boolean(p.version) || p.cli != null || Boolean(p.binaryPath) || p.models.length > 0);
 }
 
-/**
- * Which step a provider needs next. undefined: the host's list does not name it. Only auth.status "authenticated" counts as
- * a sign-in: the host derives loginState "signed_in" for every ready row, also when it could not tell (capability_manifest.rs).
- */
+/** Only auth.status “authenticated” proves sign-in. The host also sets loginState to “signed_in”
+ * for ready providers whose auth status is unknown (capability_manifest.rs). */
 export function welcomeSetupStep(entry: ServerProviderEntry | undefined): WelcomeSetupStep {
   if (!entry) return "recheck";
   const p = entry.probe;

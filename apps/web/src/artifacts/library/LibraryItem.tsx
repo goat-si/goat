@@ -2,7 +2,7 @@
 // an open artifact. Nothing of the artifact runs here: a preview is plain text, or bars drawn from a chart's numbers.
 import type { MouseEvent } from "react";
 import type { HostClient } from "../../host/client.ts";
-import { libraryTime, servesArtifactLibrary, type ArtifactLibrarySort, type ArtifactLibraryView } from "../../host/artifacts.ts";
+import { libraryTime, servesArtifactLibrary, type ArtifactLibrarySort, type ArtifactLibraryView } from "@goat2/client";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { confirmDialog } from "../../surfaces.ts";
 import { useArtifactsFeed } from "../api.ts";

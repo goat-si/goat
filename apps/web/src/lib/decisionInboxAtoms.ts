@@ -90,7 +90,6 @@ function routingOf(environmentId: EnvironmentId, item: DurableDecision): Decisio
   };
 }
 
-/** Feed items the inbox lists: open, from a thread here, and durable or a projected request. */
 function listedFeedItems(feed: DecisionFeed) {
   return feed.items.filter(
     (item) =>
@@ -363,12 +362,8 @@ export function createDecisionInboxAtoms(input: {
     };
   }).pipe(Atom.setIdleTTL(0), Atom.withLabel("decision-inbox-items"));
 
-  /**
-   * A thread's open approval handoffs for its composer. Reading it keeps the environment's feed
-   * subscribed. A loaded feed that cannot list them all (an older server, or more open than it
-   * sends) falls back to the thread's loaded items, which keep every waiting approval; reading
-   * those loads the thread.
-   */
+  /** Reading keeps the feed subscribed. If an older host or a truncated feed omits approvals,
+   * load the thread items to recover every pending one. */
   const openApprovalsAtomFamily = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
     let value: ReadonlyArray<Handoff> = [];
@@ -401,10 +396,7 @@ export function createDecisionInboxAtoms(input: {
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`decision-inbox-open-approvals:${key}`));
   });
 
-  /**
-   * Whether the environment's approvals cannot be answered yet: it is disconnected, or its feed has
-   * not loaded since. Known approvals stay shown but disabled until a loaded feed confirms them.
-   */
+  /** Keep known approvals visible but disabled until a fresh feed confirms them after reconnect. */
   const feedAwayAtomFamily = Atom.family((environmentId: EnvironmentId) =>
     Atom.make(
       (get) =>

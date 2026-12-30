@@ -2,12 +2,13 @@
 //! (916b5ccc1b2), `extensionDialog.ts`, `piContentText.ts`, and `piToolOutput.ts`.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::event_redaction::EngineRedaction;
+use crate::event_redaction::{EngineEventRedactor, EngineRedaction};
 use goat2_contracts::{
-    ContentStreamKind, EngineItemLocator, ItemId, MessageId, NativeItemRef, NativeRefStrength,
-    ProviderRetry, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
+    EngineItemLocator, ItemId, MessageId, NativeItemRef, NativeRefStrength, ProviderRetry,
+    ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::EngineEvent;
 use serde_json::Value;
@@ -28,24 +29,18 @@ struct Tool {
     shown: Option<(u32, String)>,
 }
 
-struct PendingDelta {
-    turn_id: String,
-    stream_kind: Option<ContentStreamKind>,
-    text: String,
-}
-
 pub(super) struct Translator {
     thread_id: ThreadId,
     engine_ref: String,
     driver: &'static str,
     provider_instance_id: String,
-    secrets: Vec<String>,
-    /// The same secrets with the shared rules, for what no later pass redacts: a running item and
-    /// a subagent's steps.
-    redaction: EngineRedaction,
+    /// The session's secrets and the shared rules, for what no later pass redacts: a running item
+    /// and a subagent's steps.
+    redaction: Arc<EngineRedaction>,
+    /// The same for every event that leaves, with the text it still holds back.
+    redactor: EngineEventRedactor,
     /// The session's folder and the home folder, for the paths of the engine's file tools.
     folders: Option<(PathBuf, Option<PathBuf>)>,
-    pending_deltas: HashMap<ItemId, PendingDelta>,
     ordinal: u32,
     message: u64,
     streams: BTreeMap<u64, Stream>,
@@ -89,37 +84,6 @@ pub(super) struct Translator {
 fn number(v: &Value, key: &str) -> Option<u64> {
     let n = v.get(key)?.as_f64()?.trunc().max(0.0);
     (n <= 9_007_199_254_740_991.0).then_some(n as u64)
-}
-
-fn redact_with_needles(input: &str, secrets: &[String]) -> String {
-    if secrets.is_empty() || input.is_empty() {
-        return input.to_owned();
-    }
-    let mut out = input.to_owned();
-    for secret in secrets {
-        if out.contains(secret.as_str()) {
-            out = out.replace(secret.as_str(), "[redacted]");
-        }
-    }
-    out
-}
-
-/// Byte length of the longest suffix of `text` that matches a proper prefix of any secret needle.
-fn secret_prefix_holdback(text: &str, secrets: &[String]) -> usize {
-    let mut hold = 0usize;
-    let text_bytes = text.as_bytes();
-    for secret in secrets {
-        let secret_bytes = secret.as_bytes();
-        let max_len = text_bytes.len().min(secret_bytes.len().saturating_sub(1));
-        for len in (hold + 1..=max_len).rev() {
-            let start = text_bytes.len() - len;
-            if text.is_char_boundary(start) && text_bytes[start..] == secret_bytes[..len] {
-                hold = len;
-                break;
-            }
-        }
-    }
-    hold
 }
 
 fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -323,10 +287,9 @@ impl Translator {
             engine_ref,
             driver,
             provider_instance_id,
-            secrets: Vec::new(),
-            redaction: EngineRedaction::default(),
+            redaction: Arc::default(),
+            redactor: EngineEventRedactor::new(Arc::default()),
             folders: None,
-            pending_deltas: HashMap::new(),
             ordinal: 0,
             message: 0,
             streams: BTreeMap::new(),
@@ -359,22 +322,20 @@ impl Translator {
             omo: Default::default(),
         }
     }
-    /// Attach longest-first secret needles to scrub from all emitted Pi events and streaming deltas.
-    pub(super) fn with_secrets(mut self, secrets: impl IntoIterator<Item = String>) -> Self {
-        let mut needles: Vec<String> = secrets
+    /// Attach the secrets to scrub, with the shared rules, from every event and streaming delta.
+    pub(super) fn with_secrets(self, secrets: impl IntoIterator<Item = String>) -> Self {
+        let secrets: Vec<String> = secrets
             .into_iter()
             .filter(|secret| !secret.trim().is_empty())
             .collect();
-        needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        needles.dedup();
-        self.redaction =
-            EngineRedaction::default().with_extra_secrets(needles.iter().map(String::as_str));
-        self.secrets = needles;
-        self
+        self.with_redaction(
+            EngineRedaction::default().with_extra_secrets(secrets.iter().map(String::as_str)),
+        )
     }
     /// The session's whole redaction, where [Self::with_secrets] knows only the secrets.
     pub(super) fn with_redaction(mut self, redaction: EngineRedaction) -> Self {
-        self.redaction = redaction;
+        self.redaction = Arc::new(redaction);
+        self.redactor = EngineEventRedactor::new(Arc::clone(&self.redaction));
         self
     }
     pub(super) fn with_folders(mut self, cwd: PathBuf, home: Option<PathBuf>) -> Self {
@@ -389,7 +350,8 @@ impl Translator {
         self.ordinal = 0;
         self.message = 0;
         self.streams.clear();
-        self.pending_deltas.clear();
+        // Text an earlier turn held back goes with it.
+        self.redactor = EngineEventRedactor::new(Arc::clone(&self.redaction));
         self.tools.clear();
         self.command_output_bytes.clear();
         self.compaction = None;

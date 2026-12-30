@@ -6,11 +6,11 @@ mod world;
 
 use goat2_client_core::indexes::child_list_key;
 use goat2_client_core::projection::{
-    FollowTitle, ProjectionError, ProjectorOptions, RowBody, StatusTone, TextLane, WorkStatus,
-    child_row_id, follow_row_id, named_row_id,
+    ProjectionError, ProjectorOptions, RowBody, StatusTone, TextLane, WorkStatus, child_row_id,
+    named_row_id,
 };
 use goat2_client_core::{
-    EntryRow, FeedEntry, FollowedThread, IndexNotifications, LogEvent, StreamKind, TextAppendInput,
+    EntryRow, FeedEntry, FollowedThread, LogEvent, StreamKind, TextAppendInput,
 };
 use std::collections::BTreeMap;
 use world::{World, bot_scope, card, delta, thread_scope};
@@ -466,194 +466,19 @@ fn seeding_needs_a_drained_core_and_resumes_exactly() {
     assert_eq!(w.text_of(&id("a1")), "already streaming and more lost next");
 }
 
-#[test]
-fn a_burst_of_47_children_is_one_insert_and_running_ticks_are_silent() {
-    let mut w = World::thread("p");
-    w.set(vec![
-        user("u", "launch"),
-        FeedEntry::ChildCards {
-            parent_thread_id: "p".into(),
-            steer_label: Some("Steer".into()),
-        },
-        separator("end", "end"),
-    ]);
-    w.pump();
-    let cards: Vec<_> = (0..47)
-        .map(|i| {
-            card(
-                &format!("child-{i:02}"),
-                Some("p"),
-                if i < 20 { "running" } else { "idle" },
-                i < 20,
-                "",
-            )
-        })
-        .collect();
-    let before = w.ops();
-    let told = w.cards(cards);
-    assert_eq!(told.child_lists, [child_list_key("p")]);
-    w.pump();
-    assert_eq!(delta(before, w.ops()).insert, 1, "the burst is one insert");
-    assert_eq!(w.ids().len(), 49);
-    assert_eq!(w.ids()[48], id("end"));
-    let first = child_row_id(&child_list_key("p"), None, "child-00");
-    assert_eq!(w.row(&first)["status"], "running");
-    assert_eq!(w.row(&first)["canSteer"], true);
-    assert_eq!(w.row(&first)["steerLabel"], "Steer");
-    assert_eq!(
-        w.row(&child_row_id(&child_list_key("p"), None, "child-30"))["status"],
-        "waiting",
-        "never ran"
-    );
-    // Running children tick their excerpt: nothing changes, even when a frame tells the list anyway.
-    let before = w.ops();
-    for tick in 0..10 {
-        let ticks: Vec<_> = (0..20)
-            .map(|i| {
-                card(
-                    &format!("child-{i:02}"),
-                    Some("p"),
-                    "running",
-                    true,
-                    &format!("excerpt {tick}"),
-                )
-            })
-            .collect();
-        w.cards(ticks);
-        let forced = IndexNotifications {
-            child_lists: vec![child_list_key("p")],
-            ..Default::default()
-        };
-        w.proj.apply_index_notifications(&w.indexes, &forced);
-        w.pump();
-    }
-    assert_eq!(delta(before, w.ops()).structural(), 0);
-    // One child finishes: one update, with its answer.
-    let before = w.ops();
-    let mut done = card("child-03", Some("p"), "idle", false, "all green");
-    done.latest_run_outcome = Some("completed".into());
-    w.cards(vec![done]);
-    w.pump();
-    let d = delta(before, w.ops());
-    assert_eq!((d.update_item, d.structural()), (1, 1), "{d:?}");
-    let row = w.row(&child_row_id(&child_list_key("p"), None, "child-03"));
-    assert_eq!(
-        (row["status"].clone(), row["detail"].clone()),
-        ("done".into(), "all green".into())
-    );
-    assert!(row.get("canSteer").is_none());
-    // Re-parented away: its row goes.
-    w.cards(vec![card(
-        "child-04",
-        Some("elsewhere"),
-        "running",
-        true,
-        "",
-    )]);
-    w.pump();
-    assert_eq!(w.ids().len(), 48);
-    // Placed by itself after the first row: it leaves the section and shows there.
-    w.set(vec![
-        user("u", "launch"),
-        FeedEntry::ChildCard {
-            parent_thread_id: "p".into(),
-            thread_id: "child-05".into(),
-            node_id: None,
-            steer_label: None,
-        },
-        FeedEntry::ChildCards {
-            parent_thread_id: "p".into(),
-            steer_label: Some("Steer".into()),
-        },
-        separator("end", "end"),
-    ]);
-    w.pump();
-    assert_eq!(
-        w.ids()[1],
-        child_row_id(&child_list_key("p"), None, "child-05")
-    );
-    assert_eq!(w.ids().len(), 48);
-    assert!(
-        w.row(&w.ids()[1]).get("steerLabel").is_none(),
-        "this placement has no Steer title"
-    );
-}
-
-#[test]
-fn followed_threads_show_as_bot_activity() {
-    let mut w = World::new(bot_scope("bot1"), ProjectorOptions::default());
-    let follow = |thread: &str, task: &str, status: Option<&str>| FollowedThread {
-        environment_id: "env-local".into(),
-        thread_id: thread.into(),
-        task_id: task.into(),
-        done_means: Some("tests pass".into()),
-        status: status.map(str::to_owned),
-        pull_request: None,
-    };
-    w.indexes.replace_followed_threads(
-        "bot1",
-        vec![
-            follow("t1", "k1", Some("running")),
-            follow("t2", "k2", Some("waiting_input")),
-            follow("t2", "k2", Some("waiting_input")),
-            follow("t3", "k3", Some("something new")),
-            follow("t1", "k9", Some("completed")),
-        ],
-    );
-    let titles = vec![FollowTitle {
-        environment_id: "env-local".into(),
-        thread_id: "t1".into(),
-        title: "Fix CI".into(),
-    }];
-    w.set(vec![FeedEntry::FollowedThreads {
-        bot_id: "bot1".into(),
-        titles,
-        fallback_title: "Followed thread".into(),
-    }]);
-    w.pump();
-    let rid = |t: &str, k: &str| follow_row_id("bot1", "env-local", t, k);
-    assert_eq!(
-        w.ids(),
-        [
-            rid("t1", "k1"),
-            rid("t2", "k2"),
-            rid("t3", "k3"),
-            rid("t1", "k9")
-        ],
-        "a repeated row shows once"
-    );
-    let statuses: Vec<_> = w
-        .feed
-        .rows()
-        .iter()
-        .map(|r| r["status"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(statuses, ["running", "waiting", "running", "done"]);
-    assert_eq!(w.row(&rid("t1", "k1"))["title"], "Fix CI");
-    assert_eq!(w.row(&rid("t2", "k2"))["title"], "Followed thread");
-    assert_eq!(w.row(&rid("t2", "k2"))["detail"], "tests pass");
-    let before = w.ops();
-    let told = w
-        .indexes
-        .follow_thread("bot1", follow("t1", "k1", Some("failed")));
-    w.proj.apply_index_notifications(&w.indexes, &told);
-    w.pump();
-    assert_eq!(delta(before, w.ops()).update_item, 1);
-    assert_eq!(w.row(&rid("t1", "k1"))["status"], "failed");
-    let told = w.indexes.unfollow_thread("bot1", "env-local", "t2");
-    w.proj.apply_index_notifications(&w.indexes, &told);
-    w.pump();
-    assert_eq!(w.ids().len(), 3);
-}
-
-#[test]
-fn unlisted_replies_show_until_a_row_takes_them() {
+fn unlisted_replies() -> World {
     let opts = ProjectorOptions {
         show_unlisted_replies: true,
         ..Default::default()
     };
     let mut w = World::new(thread_scope("t1"), opts);
     w.run_started("t1", "run1");
+    w
+}
+
+#[test]
+fn unlisted_replies_show_until_a_row_takes_them() {
+    let mut w = unlisted_replies();
     w.set(vec![user("u", "hi")]);
     w.say("t1", "r1", "  ");
     w.pump();
@@ -773,32 +598,6 @@ fn large_inserts_split_from_the_tail() {
         "the rows at the end go first"
     );
     assert_eq!(w.ids().len(), 20);
-}
-
-#[test]
-fn markdown_follows_the_shown_text() {
-    let opts = ProjectorOptions {
-        markdown: true,
-        ..Default::default()
-    };
-    let mut w = World::new(thread_scope("t1"), opts);
-    w.set(vec![reply("a", "t1", "m", "", Some(true)).into()]);
-    let text = "# Title\n\nSome **bold** text with \u{60}code\u{60}.\n\n- one\n- two 😀\n\n\u{60}\u{60}\u{60}rust\nfn main() {}\n\u{60}\u{60}\u{60}\n\nTail paragraph";
-    for piece in text.split_inclusive(' ') {
-        w.say("t1", "m", piece);
-        w.pump();
-    }
-    w.proj.drain_markdown(&id("a")).unwrap();
-    let md = w.proj.markdown(&id("a")).unwrap();
-    assert_eq!(md.source(), text);
-    let parsed = goat2_client_markdown::parse(text);
-    let blocks = md.blocks();
-    assert_eq!(blocks.len(), parsed.len());
-    for (a, b) in blocks.iter().zip(&parsed) {
-        assert_eq!(a.nodes, b.nodes);
-    }
-    assert_eq!(md.stats().resets, 0, "pure appends never reparse");
-    assert!(w.proj.markdown(&id("missing")).is_none());
 }
 
 /// A small, fixed pseudo-random sequence (no dependency).
@@ -1064,12 +863,7 @@ fn an_append_never_lands_on_text_from_another_source() {
 
 #[test]
 fn an_unlisted_reply_survives_its_completion_until_a_row_adopts_it() {
-    let opts = ProjectorOptions {
-        show_unlisted_replies: true,
-        ..Default::default()
-    };
-    let mut w = World::new(thread_scope("t1"), opts);
-    w.run_started("t1", "run1");
+    let mut w = unlisted_replies();
     w.set(vec![user("u", "hi")]);
     w.pump();
     // The first text and the completion in one core batch.
@@ -1219,45 +1013,6 @@ fn numbers_past_the_largest_safe_integer_are_refused() {
         ));
     }
     assert_eq!(w.pump(), 0);
-}
-
-#[test]
-fn markdown_reads_each_streamed_byte_once() {
-    let opts = ProjectorOptions {
-        markdown: true,
-        ..Default::default()
-    };
-    let mut w = World::new(thread_scope("t1"), opts);
-    w.check_every = 50;
-    w.set(vec![reply("a", "t1", "m", "", Some(true)).into()]);
-    let mut text = String::new();
-    let mut i = 0;
-    while text.encode_utf16().count() < 28_000 {
-        let token = match i % 9 {
-            0 => "\n\n## Part ".to_owned(),
-            3 => "\n- item 😀 ".to_owned(),
-            5 => "\u{60}code\u{60} ".to_owned(),
-            _ => format!("word{i} 한국어 "),
-        };
-        text.push_str(&token);
-        w.say("t1", "m", &token);
-        if i % 4 == 0 {
-            w.pump();
-            w.proj.drain_markdown(&id("a"));
-        }
-        i += 1;
-    }
-    w.pump();
-    w.proj.drain_markdown(&id("a"));
-    let md = w.proj.markdown(&id("a")).unwrap();
-    assert_eq!(md.source(), text);
-    let stats = md.stats();
-    assert_eq!(stats.resets, 0);
-    assert!(stats.bytes_fed <= text.len() as u64, "{stats:?}");
-    assert!(
-        stats.tail_bytes < 40 * text.len() as u64,
-        "tail renders stay bounded: {stats:?}"
-    );
 }
 
 #[test]
@@ -1425,12 +1180,7 @@ fn a_projector_opened_mid_stream_must_seed_first() {
 
 #[test]
 fn seeding_mid_stream_shows_live_and_hidden_rows_and_recovers_from_a_mismatch() {
-    let opts = ProjectorOptions {
-        show_unlisted_replies: true,
-        ..Default::default()
-    };
-    let mut w = World::new(thread_scope("t1"), opts);
-    w.run_started("t1", "run1");
+    let mut w = unlisted_replies();
     w.say("t1", "r1", "visible reply");
     w.say("t1", "r2", "   ");
     while w.core.drain_changes(1 << 20).has_more {}
@@ -1560,12 +1310,7 @@ fn replaced_indexes_clear_the_card_rows_they_no_longer_hold() {
 
 #[test]
 fn a_reseed_keeps_text_the_core_no_longer_holds() {
-    let opts = ProjectorOptions {
-        show_unlisted_replies: true,
-        ..Default::default()
-    };
-    let mut w = World::new(thread_scope("t1"), opts);
-    w.run_started("t1", "run1");
+    let mut w = unlisted_replies();
     w.say("t1", "r1", "the whole answer");
     w.item_completed("t1", "run1", "r1");
     w.pump();

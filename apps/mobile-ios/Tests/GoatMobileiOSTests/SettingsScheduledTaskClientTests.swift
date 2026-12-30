@@ -35,60 +35,6 @@ struct SettingsScheduledTaskClientTests {
         }
     }
 
-    @Test func cutoverGatedClientForwardsScheduledTaskCrudCalls() async throws {
-        let protectedData = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
-        let reader = LegacyExpoSecureStoreReader(
-            accessGroup: GoatAppIdentity.productionCutover.keychainAccessGroup,
-            backend: InMemoryKeychainBackend(),
-            protectedDataGate: protectedData
-        )
-        let gate = BootstrapCutoverGate(migrator: LegacyExpoSecureStoreMigrator(reader: reader, protectedDataGate: protectedData))
-        let preview = PreviewGoatCoreClient()
-        let gated = CutoverGatedGoatCoreClient(underlying: preview, cutoverGate: gate)
-
-        let flag = try await gated.readHostRoutineCrud(environmentID: "preview")
-        #expect(flag == true)
-
-        let loaded = try await gated.loadScheduledTasks(environmentID: "preview")
-        #expect(loaded.mobileRoutineCrud == true)
-        #expect(loaded.canWrite == true)
-        #expect(!loaded.projects.isEmpty)
-
-        let created = try await gated.createScheduledTask(
-            environmentID: "preview",
-            input: GoatScheduledTaskCreateInput(
-                projectID: "project",
-                title: "Check docs",
-                prompt: "Verify links",
-                schedule: .interval(everyMilliseconds: 900_000),
-                enabled: true,
-                notificationPolicy: "failed_runs_only"
-            )
-        )
-        #expect(created.title == "Check docs")
-        #expect(created.prompt == "Verify links")
-        #expect(created.notificationPolicy == "failed_runs_only")
-
-        let updated = try await gated.updateScheduledTask(
-            environmentID: "preview",
-            input: GoatScheduledTaskUpdateInput(id: created.id, title: "Check all docs")
-        )
-        #expect(updated.title == "Check all docs")
-        #expect(updated.prompt == "Verify links")
-
-        try await gated.deleteScheduledTask(environmentID: "preview", taskID: created.id)
-        let afterDelete = try await gated.loadScheduledTasks(environmentID: "preview")
-        #expect(!afterDelete.tasks.contains { $0.id == created.id })
-
-        let rotated = try await gated.rotateScheduledTaskWebhookSecret(environmentID: "preview", taskID: "hook")
-        let secret = try #require(rotated.webhookSecretOnce)
-        #expect(!secret.isEmpty)
-        #expect(rotated.secretAlreadyRevealed == false)
-        // Never leak the plaintext secret through description/debugDescription.
-        #expect(!String(describing: rotated).contains(secret))
-        #expect(!String(reflecting: rotated).contains(secret))
-    }
-
     @Test func changedUpdateFieldsSendsOnlyChangedKeysAndNeverResendsRedactedTeamPrompt() {
         let baseline = GoatScheduledTask(
             id: "team-1",

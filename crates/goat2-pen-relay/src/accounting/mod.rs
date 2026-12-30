@@ -1,13 +1,5 @@
-//! Accounting: what accounts and nodes move. Metering per account (the control allowance, the monthly cap, 4430 over
-//! cap), entitlement overrides of the meter and the quotas, post-auth quotas (bytes, frames and sessions per second),
-//! the meter state file the relay saves and restores, `/entitlement/observe` counters, and the traffic JSONL log
-//! (session lines and periodic totals). The core (P3-A) charges and checks through it under its room lock; it takes
-//! no core lock of its own.
-//!
-//! Ports: `pen/internal/relayserver/meter.go`, `meterstate.go`, `quota.go`, `observe.go`, `traffic.go`.
-//!
-//! Owner: lane P3-C (with `policy/`).
-//! Scaffolded by P3-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 3").
+//! The core checks quotas and charges accounts under its room lock. Accounting never takes a core lock. Port of
+//! `pen/internal/relayserver/meter.go`, `meterstate.go`, `quota.go`, `observe.go` and `traffic.go`.
 
 pub mod meter;
 pub mod meterstate;
@@ -23,8 +15,7 @@ pub use traffic::{LiveBytes, SessionEnd, SessionTally, Traffic};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-/// An account's free control allowance: refill per second and bucket size (`DefaultControlRate`,
-/// `DefaultControlBurst`).
+/// Free control bytes per second and burst (`DefaultControlRate`, `DefaultControlBurst`).
 pub const DEFAULT_CONTROL_RATE: f64 = (8 << 10) as f64;
 pub const DEFAULT_CONTROL_BURST: f64 = (32 << 20) as f64;
 /// Accounts the relay keeps; one past it gets no metered session, 4429 (`MaxAccounts`).
@@ -68,8 +59,7 @@ impl Meter {
     }
 }
 
-/// Post-auth quotas per account (`Quota`); the zero value enforces none, and a dimension with a rate at or below
-/// zero is off. Go's `AccountOf` mapping is a handle P3-C passes to the core, not a setting.
+/// Post-auth account quotas. Nonpositive rates disable individual limits, all off by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Quota {
     pub bytes_per_sec: f64,
@@ -86,8 +76,7 @@ impl Quota {
         self.bytes_per_sec > 0.0 || self.frames_per_sec > 0.0 || self.sessions_per_sec > 0.0
     }
 
-    /// The bucket sizes the quota buckets use for bytes, frames and sessions: each burst, or when it is at or below
-    /// zero, the larger of its rate and 1 (`effectiveBurst(rate, burst, 1)`, `quota.go:153-158`, called at
+    /// Nonpositive bursts default to `max(rate, 1)` (`effectiveBurst`, `quota.go:153-158`, callers at
     /// `quota.go:118,164-170,189,209,217`).
     pub fn effective_bursts(&self) -> (f64, f64, f64) {
         let burst = |rate: f64, burst: f64| if burst > 0.0 { burst } else { rate.max(1.0) };
@@ -99,8 +88,7 @@ impl Quota {
     }
 }
 
-/// Go's `DefaultQuota`: opt-in quotas sized for relays shared by many accounts (16 MiB/s with 64 MiB burst, 4,096
-/// frames/s with 8,192 burst, 32 sessions/s with 128 burst). The relay applies it only when told to.
+/// Go's opt-in `DefaultQuota` for shared relays.
 pub const fn default_quota() -> Quota {
     Quota {
         bytes_per_sec: (16 << 20) as f64,
@@ -112,7 +100,7 @@ pub const fn default_quota() -> Quota {
     }
 }
 
-/// `Meter`, `Quota` and `TrafficNodes`. The traffic log writer itself is a handle P3-C passes to the core.
+/// `Meter`, `Quota` and `TrafficNodes`. The core receives the traffic log writer separately.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AccountingConfig {
     pub meter: Meter,

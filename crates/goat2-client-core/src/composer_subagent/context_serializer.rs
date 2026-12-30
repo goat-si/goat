@@ -1,21 +1,15 @@
 // Parity-Pair: packages/goat2-client/src/composerContext.ts
-//! R-20D (Part 3): Canonical `ComposerContextRecord` wire serializer & `<goat_context version="1">`
-//! capability/context envelope expander, display extractor, and draft collapser.
-//!
-//! Matches Desktop (`apps/web/src/composer/composerCapabilityContext.ts`,
-//! `packages/shared/src/composerContextReferences.ts`, `packages/goat2-client/src/composerContext.ts`)
-//! and RN (`packages/client-runtime/src/goat2/commandMethod.ts:415-586`) as well as the Rust host
-//! contract (`crates/goat2-contracts/src/context.rs`).
+//! The send path of a composer message: the `ComposerContextRecord` field rules, which records go out, and the text that
+//! goes with them. The limits come from the host contract (`crates/goat2-contracts/src/context.rs`).
 
 use std::collections::{HashMap, HashSet};
 
+use super::context_codec::{format_inline_fallback_xml_entry, render_readable_wire_reference};
 use super::context_envelope::{
-    replace_draft_and_context_capabilities, replace_outside_code,
-    scan_inline_context_refs_in_segment,
+    collapse_goat_context_for_draft, rewrite_context_links, scan_context_links,
+    with_context_envelope,
 };
-use super::context_links::{
-    ComposerLinkTarget, LinkResolution, ThreadRef, encode_link_part, resolve_link,
-};
+use super::context_links::{ComposerLinkTarget, LinkResolution, ThreadRef, resolve_link};
 
 use goat2_contracts::context::{
     ComposerContextRecord as WireContextRecord, MAX_COMPOSER_CONTEXT_RECORDS,
@@ -28,7 +22,7 @@ use thiserror::Error;
 pub(super) const CONTEXT_ENVELOPE_OPEN: &str = "<goat_context version=\"1\">";
 pub(super) const CONTEXT_ENVELOPE_CLOSE: &str = "</goat_context>";
 
-const WEB_PAGE_ROUTING: &str = "Web pages, even in a browser the user names such as Chrome, go through GOAT's browser: screen.tab() or screen.openTab() in goat_screen_run, or the GOAT preview tools. screen.app() is for native apps and a browser's own dialogs, never for page content.";
+pub(super) const WEB_PAGE_ROUTING: &str = "Web pages, even in a browser the user names such as Chrome, go through GOAT's browser: screen.tab() or screen.openTab() in goat_screen_run, or the GOAT preview tools. screen.app() is for native apps and a browser's own dialogs, never for page content.";
 
 const PHONE_CAPABILITY_CONTEXT_ENTRY: &str = "<context kind=\"capability\" id=\"capability_phone\">\ncapability: phone\nUse GOAT's Phone Use tools (device.list/device.open and screen.phone() in goat_screen_run) to see and operate a connected phone, iOS Simulator, or Android emulator for this turn.\n</context>";
 
@@ -107,13 +101,9 @@ impl ComposerCapabilityKind {
 /// Returns the canonical `goat-context://v1/...` URI for a capability
 /// (fixing Phone to `goat-context://v1/phone-capability/capability_phone`).
 pub fn canonical_capability_uri(capability: ComposerCapabilityKind) -> &'static str {
-    match capability {
-        ComposerCapabilityKind::Browser => "goat-context://v1/capability/capability_browser",
-        ComposerCapabilityKind::ComputerUse => {
-            "goat-context://v1/capability/capability_computer-use"
-        }
-        ComposerCapabilityKind::Phone => "goat-context://v1/phone-capability/capability_phone",
-    }
+    let link = capability.display_markdown();
+    link.split_once('(')
+        .map_or(link, |(_, uri)| uri.trim_end_matches(')'))
 }
 
 /// Send RPC path determining which `ComposerContextRecord` kinds are legal on the wire.
@@ -236,10 +226,6 @@ pub struct ExtractedGoatContext {
     pub capabilities: Vec<ComposerCapabilityKind>,
 }
 
-// ============================================================================
-// Sanitization & Reference Parsing Helpers
-// ============================================================================
-
 fn strip_control_chars(value: &str) -> String {
     value.chars().filter(|c| !c.is_control()).collect()
 }
@@ -251,7 +237,7 @@ fn truncate_code_points(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
 
-fn sanitize_context_label(raw: Option<&str>) -> Option<String> {
+pub(super) fn sanitize_context_label(raw: Option<&str>) -> Option<String> {
     let raw = raw?;
     let replaced: String = raw
         .chars()
@@ -281,16 +267,19 @@ fn sanitize_context_field(raw: Option<&str>) -> Option<String> {
     Some(cleaned)
 }
 
+/// The character itself where a mention id can hold it, else an underscore.
+pub(super) fn mention_id_char(c: char) -> char {
+    if c.is_ascii_alphanumeric() || c == '-' {
+        c
+    } else {
+        '_'
+    }
+}
+
 fn to_valid_mention_id(raw: &str, used: &mut HashSet<String>, index: usize) -> String {
     let mut base: String = raw
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
+        .map(mention_id_char)
         .take(MAX_CONTEXT_ID_CHARS)
         .collect();
     if base.is_empty() {
@@ -308,64 +297,6 @@ fn to_valid_mention_id(raw: &str, used: &mut HashSet<String>, index: usize) -> S
     candidate
 }
 
-fn escape_readable_markdown_label(label: &str) -> String {
-    let collapsed = label.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out = String::with_capacity(collapsed.len());
-    for ch in collapsed.chars() {
-        match ch {
-            '[' => out.push_str("&#91;"),
-            ']' => out.push_str("&#93;"),
-            '\\' => out.push_str("\\\\"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-fn escape_xml_payload_tags(text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0usize;
-    let bytes = text.as_bytes();
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            let rest = &lower[i + 1..];
-            let after_slash = rest.strip_prefix('/').unwrap_or(rest);
-            let is_reserved = ["goat_context", "t3_context", "context"].iter().any(|tag| {
-                after_slash.strip_prefix(tag).is_some_and(|after| {
-                    after
-                        .bytes()
-                        .next()
-                        .is_none_or(|b| !b.is_ascii_alphanumeric() && b != b'_')
-                })
-            });
-            if is_reserved {
-                out.push_str("&lt;");
-                i += 1;
-                continue;
-            }
-        }
-        let ch = text[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn escape_xml_attr(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '"' => out.push_str("&quot;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 pub(super) fn valid_machine_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 256
@@ -374,17 +305,39 @@ pub(super) fn valid_machine_id(s: &str) -> bool {
             .all(|(i, b)| b.is_ascii_alphanumeric() || (i > 0 && matches!(b, b'.' | b'_' | b'-')))
 }
 
-fn clean_machine_name(value: &str) -> Option<&str> {
-    let v = value.trim();
-    if v.is_empty()
-        || v.encode_utf16().count() > 256
-        || v.chars().any(char::is_control)
-        || v.contains(['\u{2028}', '\u{2029}'])
-    {
-        None
-    } else {
-        Some(v)
-    }
+/// The name as the host takes it: at most 256 UTF-16 units, never cut inside a character.
+fn clean_machine_name(value: Option<&str>) -> Option<String> {
+    let mut units = 0;
+    let name: String = sanitize_context_label(value)?
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 256
+        })
+        .collect();
+    // The host trims this mark as well, and refuses a name with nothing else.
+    let name = name.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// A machine as a record names it, or `None` for an id the host refuses.
+fn machine_ref(node_id: &str, name: Option<&str>) -> Option<MachineRef> {
+    valid_machine_id(node_id).then(|| MachineRef {
+        node_id: node_id.to_owned(),
+        name: clean_machine_name(name).unwrap_or_else(|| node_id.to_owned()),
+    })
+}
+
+/// The machine to name for a thread, or `None` when the thread is on the machine the message goes to.
+pub fn remote_machine_ref(
+    node_id: &str,
+    name: Option<&str>,
+    target_environment_id: Option<&str>,
+) -> Option<MachineRef> {
+    let node_id = node_id.trim();
+    (target_environment_id.map(str::trim) != Some(node_id))
+        .then(|| machine_ref(node_id, name))
+        .flatten()
 }
 
 fn to_wire_context_record(
@@ -392,82 +345,130 @@ fn to_wire_context_record(
     used_ids: &mut HashSet<String>,
     index: usize,
     target_environment_id: Option<&str>,
-) -> Result<Option<WireContextRecord>, ComposerContextError> {
+) -> Option<WireContextRecord> {
     let mention_id = to_valid_mention_id(&input.mention_id, used_ids, index);
     match input.kind {
         ComposerContextRecordKind::Tab => {
-            let Some(tab_id) = sanitize_context_field(Some(&input.primary_id)) else {
-                return Ok(None);
-            };
-            Ok(Some(WireContextRecord::Tab {
+            let tab_id = sanitize_context_field(Some(&input.primary_id))?;
+            Some(WireContextRecord::Tab {
                 mention_id,
                 tab_id,
                 title: sanitize_context_label(input.label.as_deref()),
                 url: sanitize_context_field(input.url.as_deref()),
                 environment_id: sanitize_context_field(input.secondary_id.as_deref()),
                 browser_instance_id: sanitize_context_field(input.browser_instance_id.as_deref()),
-            }))
+            })
         }
         ComposerContextRecordKind::App => {
-            let Some(app_bundle_id) = sanitize_context_field(Some(&input.primary_id)) else {
-                return Ok(None);
-            };
-            Ok(Some(WireContextRecord::App {
+            let app_bundle_id = sanitize_context_field(Some(&input.primary_id))?;
+            Some(WireContextRecord::App {
                 mention_id,
                 app_bundle_id,
                 name: sanitize_context_label(input.label.as_deref()),
-            }))
+            })
         }
         ComposerContextRecordKind::Window => {
-            let Some(window_id) = sanitize_context_field(Some(&input.primary_id)) else {
-                return Ok(None);
-            };
-            let Some(app_bundle_id) = sanitize_context_field(input.secondary_id.as_deref()) else {
-                return Ok(None);
-            };
-            Ok(Some(WireContextRecord::Window {
+            let window_id = sanitize_context_field(Some(&input.primary_id))?;
+            let app_bundle_id = sanitize_context_field(input.secondary_id.as_deref())?;
+            Some(WireContextRecord::Window {
                 mention_id,
                 app_bundle_id,
                 window_id,
                 app_name: sanitize_context_label(input.secondary_label.as_deref()),
                 window_title: sanitize_context_label(input.label.as_deref()),
-            }))
+            })
         }
         ComposerContextRecordKind::Thread => {
             // A runtime id (`<env>::<id>`, `goat2-remote:<node>:<id>`) only means something to this client.
             let thread = ThreadRef::of_record(input);
-            let Some(thread_id) = sanitize_context_field(Some(&thread.thread_id)) else {
-                return Ok(None);
-            };
-            let machine = match sanitize_context_field(thread.node_id.as_deref()) {
-                Some(node_id) if target_environment_id == Some(node_id.as_str()) => None,
-                Some(node_id) if valid_machine_id(&node_id) => {
-                    let name = sanitize_context_label(input.machine_name.as_deref())
-                        .filter(|n| clean_machine_name(n).is_some())
-                        .unwrap_or_else(|| node_id.clone());
-                    Some(MachineRef { node_id, name })
+            let thread_id = sanitize_context_field(Some(&thread.thread_id))?;
+            let machine = match thread.node_id.as_deref().map(str::trim) {
+                // Without its machine the record would name another thread, one of the target.
+                Some(node_id) if target_environment_id != Some(node_id) => {
+                    Some(machine_ref(node_id, input.machine_name.as_deref())?)
                 }
                 _ => None,
             };
-            Ok(Some(WireContextRecord::Thread {
+            Some(WireContextRecord::Thread {
                 mention_id,
                 thread_id,
                 title: sanitize_context_label(input.label.as_deref()),
                 machine,
                 bot_id: sanitize_context_field(input.bot_id.as_deref()),
                 bot_name: sanitize_context_label(input.bot_name.as_deref()),
-            }))
+            })
         }
         ComposerContextRecordKind::Bot => {
-            let Some(bot_id) = sanitize_context_field(Some(&input.primary_id)) else {
-                return Ok(None);
-            };
-            Ok(Some(WireContextRecord::Bot {
+            let bot_id = sanitize_context_field(Some(&input.primary_id))?;
+            Some(WireContextRecord::Bot {
                 mention_id,
                 bot_id,
                 name: sanitize_context_label(input.label.as_deref()),
-            }))
+            })
         }
+    }
+}
+
+/// The wire records of a message: cleaned, one for each target, at most 32.
+pub(super) struct WireRecords<'a> {
+    target_environment_id: Option<&'a str>,
+    used_ids: HashSet<String>,
+    by_target: HashMap<String, WireContextRecord>,
+    pub(super) kept: Vec<WireContextRecord>,
+    over_limit: usize,
+}
+
+impl<'a> WireRecords<'a> {
+    pub(super) fn new(target_environment_id: Option<&'a str>) -> Self {
+        Self {
+            target_environment_id,
+            used_ids: HashSet::new(),
+            by_target: HashMap::new(),
+            kept: Vec::new(),
+            over_limit: 0,
+        }
+    }
+
+    /// The record a target has on the wire. Past the limit its links stay readable in the text, as on both phones.
+    pub(super) fn add(
+        &mut self,
+        input: &ComposerContextRecordInput,
+        index: usize,
+    ) -> Option<WireContextRecord> {
+        let wire =
+            to_wire_context_record(input, &mut self.used_ids, index, self.target_environment_id)?;
+        // Cleaned fields hold no line break, so the parts stay apart.
+        let target = match &wire {
+            WireContextRecord::Tab {
+                tab_id,
+                environment_id,
+                browser_instance_id,
+                ..
+            } => format!("tab\n{tab_id}\n{environment_id:?}\n{browser_instance_id:?}"),
+            WireContextRecord::App { app_bundle_id, .. } => format!("app\n{app_bundle_id}"),
+            WireContextRecord::Window {
+                app_bundle_id,
+                window_id,
+                ..
+            } => format!("window\n{app_bundle_id}\n{window_id}"),
+            WireContextRecord::Thread {
+                thread_id, machine, ..
+            } => format!(
+                "thread\n{thread_id}\n{:?}",
+                machine.as_ref().map(|m| &m.node_id)
+            ),
+            WireContextRecord::Bot { bot_id, .. } => format!("bot\n{bot_id}"),
+        };
+        if let Some(known) = self.by_target.get(&target) {
+            return Some(known.clone());
+        }
+        self.by_target.insert(target, wire.clone());
+        if self.kept.len() < MAX_COMPOSER_CONTEXT_RECORDS {
+            self.kept.push(wire.clone());
+        } else {
+            self.over_limit += 1;
+        }
+        Some(wire)
     }
 }
 
@@ -493,377 +494,98 @@ pub(super) fn derived_input(
     }
 }
 
-fn derived_thread_input(thread: ThreadRef, mention_id: String) -> ComposerContextRecordInput {
-    ComposerContextRecordInput {
-        machine_node_id: thread.node_id,
-        ..derived_input(
-            ComposerContextRecordKind::Thread,
-            thread.thread_id,
-            mention_id,
-        )
-    }
-}
-
-/// A link label as the title it was written from: composer links escape brackets and backslashes.
-fn unescape_link_label(label: &str) -> String {
-    label
-        .replace("&#91;", "[")
-        .replace("&#93;", "]")
-        .replace("\\\\", "\\")
-}
-
-fn render_readable_wire_reference(record: &WireContextRecord) -> String {
-    match record {
-        WireContextRecord::Thread {
-            thread_id,
-            title,
-            machine,
-            bot_id,
-            ..
-        } => {
-            let noun = if bot_id.is_some() { "Bot" } else { "Thread" };
-            let display = escape_readable_markdown_label(
-                title
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(thread_id),
-            );
-            let safe_id = encode_link_part(thread_id.trim());
-            match machine {
-                Some(m) => format!(
-                    "[{noun}: {display}](thread:{}:{safe_id})",
-                    encode_link_part(m.node_id.trim())
-                ),
-                None => format!("[{noun}: {display}](thread:{safe_id})"),
-            }
-        }
-        WireContextRecord::App {
-            app_bundle_id,
-            name,
-            ..
-        } => {
-            let display = escape_readable_markdown_label(
-                name.as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(app_bundle_id),
-            );
-            format!(
-                "[@{display}](app:{})",
-                encode_link_part(app_bundle_id.trim())
-            )
-        }
-        WireContextRecord::Window {
-            app_bundle_id,
-            window_id,
-            app_name,
-            window_title,
-            ..
-        } => {
-            let app_label = app_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(app_bundle_id.as_str());
-            let win_label = window_title
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let combined = match win_label {
-                Some(wt) => format!("{app_label} · {wt}"),
-                None => app_label.to_owned(),
-            };
-            let display = escape_readable_markdown_label(&combined);
-            format!(
-                "[@{display}](app:{}:{})",
-                encode_link_part(app_bundle_id.trim()),
-                encode_link_part(window_id.trim()),
-            )
-        }
-        WireContextRecord::Tab {
-            tab_id,
-            title,
-            url,
-            environment_id,
-            browser_instance_id,
-            ..
-        } => {
-            let env = environment_id.as_deref().unwrap_or("local");
-            let bi = browser_instance_id.as_deref().unwrap_or("default");
-            let label = title.as_deref().unwrap_or(tab_id);
-            let u = url.as_deref().unwrap_or("");
-            format!("@tab({env}/{bi}/{tab_id}; {label}; {u})")
-        }
-        WireContextRecord::Bot { bot_id, name, .. } => {
-            let handle = name
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(bot_id);
-            format!("@{handle}")
-        }
-    }
-}
-
-fn format_inline_fallback_xml_entry(record: &WireContextRecord) -> String {
-    match record {
-        WireContextRecord::Thread {
-            mention_id,
-            thread_id,
-            title,
-            machine,
-            ..
-        } => {
-            let mut lines = vec![
-                format!("title: {}", title.as_deref().unwrap_or(thread_id)),
-                format!("threadId: {thread_id}"),
-            ];
-            if let Some(m) = machine {
-                lines.push(format!("host: {}", m.name));
-                lines.push(format!("environmentId: {}", m.node_id));
-            }
-            format!(
-                "<context kind=\"thread\" id=\"{}\">\n{}\n</context>",
-                escape_xml_attr(mention_id),
-                escape_xml_payload_tags(&lines.join("\n"))
-            )
-        }
-        WireContextRecord::App {
-            mention_id,
-            app_bundle_id,
-            name,
-        } => {
-            let app_name = name.as_deref().unwrap_or(app_bundle_id);
-            let body = format!(
-                "capability: computer-use\napp: {app_name}\nappId: {app_bundle_id}\n{WEB_PAGE_ROUTING}"
-            );
-            format!(
-                "<context kind=\"capability\" id=\"{}\">\n{}\n</context>",
-                escape_xml_attr(mention_id),
-                escape_xml_payload_tags(&body)
-            )
-        }
-        WireContextRecord::Window {
-            mention_id,
-            app_bundle_id,
-            window_id,
-            app_name,
-            window_title,
-        } => {
-            let mut lines = vec![
-                format!("appBundleId: {app_bundle_id}"),
-                format!("windowId: {window_id}"),
-            ];
-            if let Some(an) = app_name {
-                lines.push(format!("appName: {an}"));
-            }
-            if let Some(wt) = window_title {
-                lines.push(format!("windowTitle: {wt}"));
-            }
-            format!(
-                "<context kind=\"window\" id=\"{}\">\n{}\n</context>",
-                escape_xml_attr(mention_id),
-                escape_xml_payload_tags(&lines.join("\n"))
-            )
-        }
-        WireContextRecord::Tab {
-            mention_id,
-            tab_id,
-            title,
-            url,
-            environment_id,
-            browser_instance_id,
-        } => {
-            let mut lines = vec![format!("tabId: {tab_id}")];
-            if let Some(e) = environment_id {
-                lines.push(format!("environmentId: {e}"));
-            }
-            if let Some(b) = browser_instance_id {
-                lines.push(format!("browserInstanceId: {b}"));
-            }
-            if let Some(t) = title {
-                lines.push(format!("titleAtMention: {t}"));
-            }
-            if let Some(u) = url {
-                lines.push(format!("urlAtMention: {u}"));
-            }
-            format!(
-                "<context kind=\"preview-tab\" id=\"{}\">\n{}\n</context>",
-                escape_xml_attr(mention_id),
-                escape_xml_payload_tags(&lines.join("\n"))
-            )
-        }
-        WireContextRecord::Bot {
-            mention_id,
-            bot_id,
-            name,
-        } => {
-            let body = format!(
-                "botId: {bot_id}\nname: {}",
-                name.as_deref().unwrap_or(bot_id)
-            );
-            format!(
-                "<context kind=\"bot\" id=\"{}\">\n{}\n</context>",
-                escape_xml_attr(mention_id),
-                escape_xml_payload_tags(&body)
-            )
-        }
-    }
-}
-
-/// Canonical send-path serializer for `send_input`, `start_thread`, `create_side_chat`,
-/// `goatBotSend`, and `rewind_branch`:
-/// - Strips orphaned context records deleted from draft text (unless `always_attach == true`)
-/// - Attaches the thread or app a link names (`goat-thread://v1/<id>`, `goat-context://v1/app/<app id>`, `app_<hex>`
-///   chips), through the caller's record of it when there is one
-/// - Enforces bot-record path restrictions & `MAX_COMPOSER_CONTEXT_RECORDS` (32)
-/// - Emits wire-validated `ComposerContextRecord` JSON array (or inline `<goat_context version="1">`
-///   fallback when `options.structured_records == false`)
-/// - Expands `@Browser`, `@Computer`, and `@Phone` chips outside code blocks into provider markers
-///   and `<goat_context version="1">` XML entries.
+/// Turns a draft into the text and records of `send_input`, `start_thread`, `create_side_chat`, a bot chat or a branch.
+/// - A caller's record goes out when a link outside code names it, or with `always_attach`. A thread, app or window link
+///   without one gives its own.
+/// - At most 32 records and one bot go out. A host without structured records gets them in the text block instead.
 pub fn prepare_composer_message_for_send(
     send_path: ComposerSendPath,
     text: &str,
     records: &[ComposerContextRecordInput],
     options: ComposerSendSerializeOptions,
 ) -> Result<PreparedComposerMessage, ComposerContextError> {
+    // A message that was prepared before gets its block once.
+    let text = collapse_goat_context_for_draft(text);
     let target_environment_id = options
         .target_environment_id
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty());
 
-    // Links outside code blocks, first mention first, and the caller records they stand for.
-    let mut links: Vec<(ComposerLinkTarget, String, LinkResolution)> = Vec::new();
+    let mut links: Vec<(ComposerLinkTarget, LinkResolution)> = Vec::new();
     let mut seen_links: HashSet<ComposerLinkTarget> = HashSet::new();
     let mut referenced: HashSet<usize> = HashSet::new();
     let mut referenced_ids: HashSet<String> = HashSet::new();
-    let _ = replace_outside_code(text, |segment| {
-        for r in scan_inline_context_refs_in_segment(segment) {
-            // An image only ever names a record the caller attached under its context id.
-            let mut by_id = false;
-            if let ComposerLinkTarget::Context { context_id, .. } = &r.target {
-                by_id = true;
-                referenced_ids.insert(context_id.clone());
-            }
-            let resolution = match resolve_link(&r.target, records, target_environment_id) {
-                LinkResolution::Record(idx) if !r.is_image || by_id => LinkResolution::Record(idx),
-                _ if r.is_image => continue,
-                other => other,
-            };
-            if let LinkResolution::Record(idx) = resolution {
+    for link in scan_context_links(&text) {
+        // An image only ever names a record the caller attached under its context id.
+        let mut by_id = false;
+        if let ComposerLinkTarget::Context { context_id, .. } = &link.target {
+            by_id = true;
+            referenced_ids.insert(context_id.clone());
+        }
+        let resolution = resolve_link(&link.target, &link.label, records, target_environment_id);
+        match resolution {
+            LinkResolution::Record(idx) if !link.is_image || by_id => {
                 referenced.insert(idx);
             }
-            if seen_links.insert(r.target.clone()) {
-                links.push((r.target, r.label.to_owned(), resolution));
-            }
+            _ if link.is_image => continue,
+            _ => {}
         }
-        String::new()
-    });
+        if seen_links.insert(link.target.clone()) {
+            links.push((link.target, resolution));
+        }
+    }
 
-    let allows_bot = send_path == ComposerSendPath::GoatBotSend;
-
-    let mut used_ids: HashSet<String> = HashSet::new();
-    let mut wire_records: Vec<WireContextRecord> = Vec::new();
-    let mut fallback_xml_entries: Vec<String> = Vec::new();
+    // The recipient first: the record limit must never drop it and send the message to the wrong bot.
+    let mut order: Vec<usize> = (0..records.len()).collect();
+    order.sort_by_key(|idx| records[*idx].kind != ComposerContextRecordKind::Bot);
+    let mut wire_records = WireRecords::new(target_environment_id);
     let mut wire_by_index: HashMap<usize, WireContextRecord> = HashMap::new();
-    let mut stripped_record_count = 0u32;
     let mut bot_target_id: Option<String> = None;
-    let mut accepted_record_count = 0usize;
-
-    for (idx, rec) in records.iter().enumerate() {
+    for idx in order {
+        let rec = &records[idx];
         let is_referenced = rec.always_attach
             || referenced.contains(&idx)
             || referenced_ids.contains(&rec.mention_id);
-        if !is_referenced {
-            stripped_record_count = stripped_record_count.saturating_add(1);
+        let is_allowed = rec.kind != ComposerContextRecordKind::Bot
+            || send_path == ComposerSendPath::GoatBotSend;
+        if !is_referenced || !is_allowed {
             continue;
         }
-        if rec.kind == ComposerContextRecordKind::Bot && !allows_bot {
-            stripped_record_count = stripped_record_count.saturating_add(1);
-            continue;
-        }
-        let Some(wire) = to_wire_context_record(rec, &mut used_ids, idx, target_environment_id)?
-        else {
-            stripped_record_count = stripped_record_count.saturating_add(1);
+        let Some(wire) = wire_records.add(rec, idx) else {
             continue;
         };
-        if let WireContextRecord::Bot { ref bot_id, .. } = wire {
-            if let Some(ref existing_bot_id) = bot_target_id {
-                if existing_bot_id != bot_id {
-                    return Err(ComposerContextError::MultipleBotTargets);
-                }
-                // Duplicate mention of the same bot target: reuse its mapping without duplicating.
-                wire_by_index.insert(idx, wire);
-                continue;
-            }
-            bot_target_id = Some(bot_id.clone());
+        if let WireContextRecord::Bot { bot_id, .. } = &wire
+            && bot_target_id.get_or_insert_with(|| bot_id.clone()) != bot_id
+        {
+            return Err(ComposerContextError::MultipleBotTargets);
         }
-        if accepted_record_count >= MAX_COMPOSER_CONTEXT_RECORDS {
-            return Err(ComposerContextError::TooManyRecords {
-                count: accepted_record_count + 1,
-                max: MAX_COMPOSER_CONTEXT_RECORDS,
-            });
-        }
-        accepted_record_count += 1;
-        wire_by_index.insert(idx, wire.clone());
-        if options.structured_records {
-            wire_records.push(wire);
-        } else {
-            fallback_xml_entries.push(format_inline_fallback_xml_entry(&wire));
-        }
+        wire_by_index.insert(idx, wire);
     }
+    let dropped = records.len() - wire_by_index.len() + wire_records.over_limit;
+    let stripped_record_count = dropped as u32;
 
-    // Then the threads and apps only a link names. Past the limit they stay readable in the text, as on both phones.
     let mut wire_by_link: HashMap<ComposerLinkTarget, WireContextRecord> = HashMap::new();
-    let mut derived: HashMap<(bool, String, Option<String>), WireContextRecord> = HashMap::new();
-    for (position, (target, label, resolution)) in links.into_iter().enumerate() {
-        let input = match resolution {
-            LinkResolution::Record(idx) => {
-                if let Some(wire) = wire_by_index.get(&idx) {
-                    wire_by_link.insert(target, wire.clone());
-                }
-                continue;
-            }
-            LinkResolution::Text => continue,
-            LinkResolution::Thread {
-                target: thread,
-                mention_id,
-            } => derived_thread_input(thread, mention_id),
-            LinkResolution::App { app_id, mention_id } => {
-                derived_input(ComposerContextRecordKind::App, app_id, mention_id)
-            }
+    for (position, (target, resolution)) in links.into_iter().enumerate() {
+        let wire = match resolution {
+            LinkResolution::Record(idx) => wire_by_index.get(&idx).cloned(),
+            LinkResolution::Derived(record) => wire_records.add(&record, records.len() + position),
+            LinkResolution::Text => None,
         };
-        let names = (
-            input.kind == ComposerContextRecordKind::Thread,
-            input.primary_id.clone(),
-            input.machine_node_id.clone(),
-        );
-        if let Some(wire) = derived.get(&names) {
-            wire_by_link.insert(target, wire.clone());
-            continue;
+        if let Some(wire) = wire {
+            wire_by_link.insert(target, wire);
         }
-        let labelled = ComposerContextRecordInput {
-            label: Some(unescape_link_label(&label)),
-            ..input
-        };
-        let index = records.len() + position;
-        let Some(wire) =
-            to_wire_context_record(&labelled, &mut used_ids, index, target_environment_id)?
-        else {
-            continue;
-        };
-        if accepted_record_count < MAX_COMPOSER_CONTEXT_RECORDS {
-            accepted_record_count += 1;
-            if options.structured_records {
-                wire_records.push(wire.clone());
-            } else {
-                fallback_xml_entries.push(format_inline_fallback_xml_entry(&wire));
-            }
-        }
-        wire_by_link.insert(target, wire.clone());
-        derived.insert(names, wire);
     }
+    let (wire_records, inline_entries): (Vec<_>, Vec<String>) = if options.structured_records {
+        (wire_records.kept, Vec::new())
+    } else {
+        let entries = wire_records.kept.iter();
+        (
+            Vec::new(),
+            entries.map(format_inline_fallback_xml_entry).collect(),
+        )
+    };
 
-    // Validate non-bot wire records against the canonical host validator.
     let non_bot_records: Vec<WireContextRecord> = wire_records
         .iter()
         .filter(|r| !matches!(r, WireContextRecord::Bot { .. }))
@@ -878,58 +600,59 @@ pub fn prepare_composer_message_for_send(
         });
     }
 
-    // Rewrite inline references outside code blocks (wire references -> readable form,
-    // capability chips -> provider markers).
+    let names_unresolved = matches!(
+        send_path,
+        ComposerSendPath::StartThread | ComposerSendPath::GoatBotSend
+    );
     let mut capabilities: Vec<ComposerCapabilityKind> = Vec::new();
-    let mut seen_caps: HashSet<ComposerCapabilityKind> = HashSet::new();
-
-    let rewritten_body = replace_outside_code(text, |segment| {
-        let refs = scan_inline_context_refs_in_segment(segment);
-        let after_mapped = if refs.is_empty() {
-            segment.to_owned()
-        } else {
-            let mut out = String::with_capacity(segment.len());
-            let mut cursor = 0usize;
-            for r in refs {
-                let is_thread_link = matches!(r.target, ComposerLinkTarget::Thread { .. });
-                if is_thread_link && options.keep_thread_links {
-                    continue;
-                }
-                // The caller's own context ids also stand behind images. A thread or app link never does.
-                if r.is_image && !matches!(r.target, ComposerLinkTarget::Context { .. }) {
-                    continue;
-                }
-                if let Some(wire) = wire_by_link.get(&r.target) {
-                    out.push_str(&segment[cursor..r.start]);
-                    out.push_str(&render_readable_wire_reference(wire));
-                    cursor = r.end;
-                }
+    let body = rewrite_context_links(&text, |link| {
+        let context_kind = match &link.target {
+            ComposerLinkTarget::Thread { .. } | ComposerLinkTarget::SentThread { .. }
+                if options.keep_thread_links =>
+            {
+                return None;
             }
-            out.push_str(&segment[cursor..]);
-            out
+            ComposerLinkTarget::Context { kind, .. } => Some(kind.as_str()),
+            ComposerLinkTarget::Unreadable => Some(""),
+            _ if link.is_image => return None,
+            _ => None,
         };
-        replace_draft_and_context_capabilities(&after_mapped, &mut capabilities, &mut seen_caps)
+        if let Some(wire) = wire_by_link.get(&link.target) {
+            if let WireContextRecord::Tab {
+                title: None,
+                url: None,
+                ..
+            } = wire
+            {
+                return Some(link.label.clone());
+            }
+            let reference = render_readable_wire_reference(wire);
+            let is_bot = matches!(
+                link.target,
+                ComposerLinkTarget::SentThread { is_bot: true, .. }
+            );
+            return Some(if is_bot {
+                reference.replacen("[Thread: ", "[Bot: ", 1)
+            } else {
+                reference
+            });
+        }
+        if let Some(cap) = link.capability() {
+            if !capabilities.contains(&cap) {
+                capabilities.push(cap);
+            }
+            return Some(cap.provider_marker().to_owned());
+        }
+        // A tab link names nothing without its record, and a new thread or a bot cannot open any context link.
+        let only_name = context_kind.is_some_and(|kind| names_unresolved || kind == "tab");
+        (only_name && !link.is_image).then(|| link.label.clone())
     });
-
-    let mut xml_entries: Vec<String> = capabilities
+    let mut entries: Vec<String> = capabilities
         .iter()
         .map(|c| c.xml_entry().to_owned())
         .collect();
-    xml_entries.extend(fallback_xml_entries);
-
-    let final_text = if xml_entries.is_empty() {
-        rewritten_body
-    } else if rewritten_body.is_empty() {
-        format!(
-            "{CONTEXT_ENVELOPE_OPEN}\n{}\n{CONTEXT_ENVELOPE_CLOSE}",
-            xml_entries.join("\n")
-        )
-    } else {
-        format!(
-            "{rewritten_body}\n\n{CONTEXT_ENVELOPE_OPEN}\n{}\n{CONTEXT_ENVELOPE_CLOSE}",
-            xml_entries.join("\n")
-        )
-    };
+    entries.extend(inline_entries);
+    let final_text = with_context_envelope(body, entries);
 
     let mut has_remote_thread_context = false;
     let mut remote_seen: HashSet<String> = HashSet::new();

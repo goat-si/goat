@@ -340,6 +340,9 @@ impl Drop for DropGuard {
 
 /// Waits for `d` on `clock` or until any of `stops` ends.
 async fn wait_any(clock: &SharedClock, d: Option<Duration>, stops: &[&Cancel]) {
+    if stops.iter().any(|c| c.is_cancelled()) {
+        return;
+    }
     let sleep = async {
         match d {
             Some(d) => clock.sleep(d).await,
@@ -348,8 +351,9 @@ async fn wait_any(clock: &SharedClock, d: Option<Duration>, stops: &[&Cancel]) {
     };
     let any = futures_util::future::select_all(stops.iter().map(|c| Box::pin(c.cancelled())));
     tokio::select! {
-        () = sleep => {}
+        biased;
         _ = any => {}
+        () = sleep => {}
     }
 }
 
@@ -444,7 +448,7 @@ impl Race {
         };
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Outcome<P>>(plan.len());
         for cand in plan.clone() {
-            let (shared, tx, dialer, start, clock, dctx, caller, owner_ref, offline) = (
+            let (shared, tx, dialer, start, clock, dctx, caller, offline) = (
                 shared.clone(),
                 tx.clone(),
                 dialer.clone(),
@@ -452,7 +456,6 @@ impl Race {
                 self.clock.clone(),
                 dctx.clone(),
                 caller.clone(),
-                owner.clone(),
                 self.offline.clone(),
             );
             let is_absent = absent.contains(&cand.url);
@@ -519,15 +522,30 @@ impl Race {
                 match cand.kind {
                     PathKind::Fallback => {
                         // Waits for every caller relay to fail without the node's answer, or for the fallback head
-                        // start after those relays start without one of them winning.
-                        let d = has_primary.then_some(fallback_wait);
-                        wait_any(&clock, d, &[&shared.primary_failed, &shared.decided, &dctx])
+                        // start after those relays start without one of them winning. When there are no caller relays
+                        // (only direct candidates + fallback), wait at most the direct head start (0 ms after a relay
+                        // win) instead of stalling indefinitely behind hanging direct candidates.
+                        let wait = if has_primary {
+                            Some(fallback_wait)
+                        } else if direct_count > 0 && !head.is_zero() {
+                            Some(head)
+                        } else {
+                            None
+                        };
+                        if wait.is_some() {
+                            wait_any(
+                                &clock,
+                                wait,
+                                &[&shared.primary_failed, &shared.decided, &dctx],
+                            )
                             .await;
+                        }
                         if shared.is_decided() {
                             let _ = tx.send(lost(lost_race())).await;
                             return;
                         }
                         if dctx.is_cancelled() {
+                            shared.failed(cand.kind, &u, false, 0);
                             let _ = tx
                                 .send(lost(StartError::Other("race timed out".into())))
                                 .await;
@@ -549,6 +567,13 @@ impl Race {
                             let _ = tx.send(lost(lost_race())).await;
                             return;
                         }
+                        if dctx.is_cancelled() {
+                            shared.failed(cand.kind, &u, is_primary_relay, 0);
+                            let _ = tx
+                                .send(lost(StartError::Other("race timed out".into())))
+                                .await;
+                            return;
+                        }
                     }
                     _ => {}
                 }
@@ -564,6 +589,7 @@ impl Race {
                         return;
                     }
                     if dctx.is_cancelled() {
+                        shared.failed(cand.kind, &u, false, 0);
                         let _ = tx
                             .send(lost(StartError::Other("race timed out".into())))
                             .await;
@@ -613,19 +639,34 @@ impl Race {
                 } else {
                     dctx.clone()
                 };
+                if shared.is_decided() {
+                    let _ = tx.send(lost(lost_race())).await;
+                    return;
+                }
+                if ctx.is_cancelled() {
+                    shared.failed(cand.kind, &u, is_primary_relay, 0);
+                    shared.tracer.emit("cancelled", &u);
+                    let _ = tx
+                        .send(lost(StartError::Link(LinkError::Failed(
+                            "dial cancelled".into(),
+                        ))))
+                        .await;
+                    return;
+                }
                 let dial = if is_direct {
                     dialer.dial_direct(u.clone(), node_id.clone())
                 } else {
                     dialer.dial_relay(u.clone(), node_id.clone())
                 };
                 let dialed = tokio::select! {
-                    r = dial => r,
+                    biased;
                     () = ctx.cancelled() => Err(LinkError::Failed("dial cancelled".into())),
+                    r = dial => r,
                 };
                 let c = match dialed {
                     Ok(c) => c,
                     Err(e) => {
-                        if !shared.is_decided() && !owner_ref.is_cancelled() {
+                        if !shared.is_decided() && !caller.is_cancelled() {
                             if is_direct {
                                 if !dctx.is_cancelled() {
                                     dial_memory.evict_on_failure(&node_id, &net_fp, &u);
@@ -662,11 +703,13 @@ impl Race {
                     return;
                 }
                 // A loser's handshake ends with the race: its link is closed 1000 by the decision, and its worker does
-                // not wait for a handshake that may never finish.
+                // not wait for a handshake that may never finish. Bound handshakes by the race timeout (`dctx`) too so
+                // a silent peer cannot stall the race indefinitely.
                 let started = tokio::select! {
                     r = start(c.clone()) => r,
                     () = caller.cancelled() => Err(StartError::Other("race cancelled".into())),
                     () = shared.decided.cancelled() => Err(lost_race()),
+                    () = dctx.cancelled() => Err(StartError::Other("race timed out".into())),
                 };
                 match started {
                     Err(err) => {
@@ -684,7 +727,7 @@ impl Race {
                             let _ = tx.send(lost(lost_race())).await;
                             return;
                         }
-                        if !owner_ref.is_cancelled() {
+                        if !caller.is_cancelled() {
                             if is_direct {
                                 if !dctx.is_cancelled() {
                                     dial_memory.evict_on_failure(&node_id, &net_fp, &u);
@@ -775,6 +818,7 @@ impl Race {
                 // A queued answer can win even after cancellation: never confirm a session the caller gave up.
                 if owner.is_cancelled() {
                     p.abort(close_code::NORMAL).await;
+                    winner_link.0 = None;
                     return Err(RaceError::Canceled);
                 }
                 let sec = match p.confirm().await {
@@ -785,6 +829,7 @@ impl Race {
                         if let Some(c) = winner {
                             c.close(close_code::NORMAL).await;
                         }
+                        winner_link.0 = None;
                         if is_direct {
                             if !owner.is_cancelled() {
                                 self.dial_memory.evict_on_failure(
@@ -803,6 +848,7 @@ impl Race {
                 if owner.is_cancelled() {
                     // Confirmation was already on the wire: release it without recording a path.
                     P::close_secure(sec, close_code::NORMAL).await;
+                    winner_link.0 = None;
                     return Err(RaceError::Canceled);
                 }
                 if let Some(s) = &self.standby {

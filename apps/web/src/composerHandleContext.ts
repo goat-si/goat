@@ -71,10 +71,7 @@ export function createMainComposerHandle(composer: MainComposerSend): ComposerHa
   };
 }
 
-/**
- * Tracks the live ComposerHandleRef for a thread's published main composer (null when no composer is active).
- * Emits a new ref object when availability changes so memoized ComposerHandleContext consumers re-render.
- */
+/** Change the ref identity when availability changes so memoized consumers update. */
 export function useThreadComposerHandleRef(threadId: string | null): ComposerHandleRef {
   const mainComposer = useMainComposer(threadId);
   const handle = (mainComposer ? createMainComposerHandle(mainComposer) : null);

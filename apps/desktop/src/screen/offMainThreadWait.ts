@@ -2,10 +2,6 @@ export interface OffMainThreadWaitClient {
   send(method: string, params?: Record<string, unknown>): Promise<unknown>;
 }
 
-/**
- * Builds an in-page async expression that waits for `document.readyState !== "loading"` using
- * `DOMContentLoaded` (no main-thread polling loop).
- */
 function buildDomReadyInPageExpression(timeoutMs: number): string {
   const safeTimeout = Math.max(10, Math.min(30_000, Math.floor(timeoutMs)));
   return `new Promise((resolve) => {
@@ -31,10 +27,6 @@ function buildDomReadyInPageExpression(timeoutMs: number): string {
   })`;
 }
 
-/**
- * Builds an in-page MutationObserver + rAF wait expression for URL / load-state / selector checks
- * so WebView wait commands execute off the Electron main thread.
- */
 function buildOffMainThreadWaitExpression(input: {
   readonly kind: "dom_ready" | "url_includes" | "selector";
   readonly target?: string;
@@ -82,11 +74,7 @@ function buildOffMainThreadWaitExpression(input: {
   })`;
 }
 
-/**
- * Attempts to wait for DOM document readiness off the Electron main thread via CDP
- * `Runtime.evaluate(..., { awaitPromise: true })`. Returns `"ready"`, `"not_ready"`, or
- * `"unsupported"` if the CDP session does not handle `Runtime.evaluate` (caller falls back).
- */
+// Keep unsupported CDP sessions distinct from pages that timed out.
 export async function waitForDomReadyOffMainThread(
   client: OffMainThreadWaitClient,
   timeoutMs: number,

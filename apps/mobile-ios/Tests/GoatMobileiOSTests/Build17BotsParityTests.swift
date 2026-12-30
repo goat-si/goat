@@ -563,6 +563,27 @@ final class Build17BotsParityTests: XCTestCase {
     }
 
     @MainActor
+    private func trailingAction(
+        target: LiveVoiceV2Target,
+        buttons: ComposerDictationButtons,
+        showsStop: Bool = false,
+        hasDraft: Bool = false,
+        canSubmit: Bool = false,
+        dictationPhase: VoiceInputPhase = .idle
+    ) -> GoatBotComposerTrailingAction {
+        GoatBotComposerTrailingAction.resolve(
+            showsStop: showsStop,
+            staticLayout: false,
+            dictationButtons: buttons,
+            hasDraft: hasDraft,
+            chatCanSend: true,
+            canSubmit: canSubmit,
+            liveVoiceTarget: target,
+            dictationPhase: dictationPhase
+        )
+    }
+
+    @MainActor
     func testS104_TrailingActionResolverAndLiveVoiceTargetPresentation() async throws {
         let bot = makeBot(id: "env-mac::bot-main", name: "GOAT Bot", machineID: "env-mac", isConnected: true, chatID: "env-mac::thread-main")
         let snapshot = GoatBotChatSnapshot(botID: bot.id, chatID: "env-mac::thread-main", rows: [])
@@ -584,16 +605,7 @@ final class Build17BotsParityTests: XCTestCase {
 
         // Empty draft + idle -> waveform launches LiveVoiceV2.
         let idleDictation = ComposerDictationButtons.resolve(state: .idle, isAvailable: true)
-        let emptyAction = GoatBotComposerTrailingAction.resolve(
-            showsStop: false,
-            staticLayout: false,
-            dictationButtons: idleDictation,
-            hasDraft: false,
-            chatCanSend: true,
-            canSubmit: false,
-            liveVoiceTarget: target,
-            dictationPhase: .idle
-        )
+        let emptyAction = trailingAction(target: target, buttons: idleDictation)
         XCTAssertEqual(emptyAction, .liveVoice(target, enabled: true))
 
         // Presenting Live Voice sets overlay presentation state and triggers hook.
@@ -607,29 +619,11 @@ final class Build17BotsParityTests: XCTestCase {
         // Non-empty draft switches trailing action to Send and blocks presentLiveVoice().
         vm.composerText = "Hello"
         XCTAssertFalse(vm.presentLiveVoice())
-        let draftAction = GoatBotComposerTrailingAction.resolve(
-            showsStop: false,
-            staticLayout: false,
-            dictationButtons: idleDictation,
-            hasDraft: true,
-            chatCanSend: true,
-            canSubmit: true,
-            liveVoiceTarget: target,
-            dictationPhase: .idle
-        )
+        let draftAction = trailingAction(target: target, buttons: idleDictation, hasDraft: true, canSubmit: true)
         XCTAssertEqual(draftAction, .send(enabled: true))
 
         // Active turn with empty draft still yields Stop.
-        let stopAction = GoatBotComposerTrailingAction.resolve(
-            showsStop: true,
-            staticLayout: false,
-            dictationButtons: idleDictation,
-            hasDraft: false,
-            chatCanSend: true,
-            canSubmit: false,
-            liveVoiceTarget: target,
-            dictationPhase: .idle
-        )
+        let stopAction = trailingAction(target: target, buttons: idleDictation, showsStop: true)
         XCTAssertEqual(stopAction, .stop)
 
         // Active dictation recording yields Stop-and-Send (dictation mic path preserved).
@@ -637,16 +631,7 @@ final class Build17BotsParityTests: XCTestCase {
             state: VoiceInputState(phase: .recording),
             isAvailable: true
         )
-        let recordingAction = GoatBotComposerTrailingAction.resolve(
-            showsStop: false,
-            staticLayout: false,
-            dictationButtons: recordingButtons,
-            hasDraft: false,
-            chatCanSend: true,
-            canSubmit: false,
-            liveVoiceTarget: target,
-            dictationPhase: .recording
-        )
+        let recordingAction = trailingAction(target: target, buttons: recordingButtons, dictationPhase: .recording)
         XCTAssertEqual(recordingAction, .stopAndSendDictation)
 
         // SwiftUI view smoke instantiation across Light & Dark palettes.
@@ -663,6 +648,17 @@ final class Build17BotsParityTests: XCTestCase {
     }
 
     // MARK: - 4. R1 C-Gate Regression Proofs (P0-1, P0-2, P0-3, P1-1)
+
+    @MainActor
+    private func unreadViewport(dividerFrame: CGRect?, isAtBottom: Bool) -> GoatBotUnreadViewportState.Result {
+        GoatBotUnreadViewportState.evaluate(
+            dividerFrame: dividerFrame,
+            viewportHeight: 600,
+            hasDivider: true,
+            isAtBottom: isAtBottom,
+            contentFits: false
+        )
+    }
 
     @MainActor
     func testR1Fixes_MobileBotForwardingDecisionCustomTextAndViewportGeometry() throws {
@@ -711,33 +707,15 @@ final class Build17BotsParityTests: XCTestCase {
 
         // P0-3: Viewport geometry surfaces top unread pill both when divider is unmaterialized in lazy `older`
         // AND when materialized above viewport in eager `trailing` window, settling only upon real intersection.
-        let unmaterialized = GoatBotUnreadViewportState.evaluate(
-            dividerFrame: nil,
-            viewportHeight: 600,
-            hasDivider: true,
-            isAtBottom: true,
-            contentFits: false
-        )
+        let unmaterialized = unreadViewport(dividerFrame: nil, isAtBottom: true)
         XCTAssertFalse(unmaterialized.visible)
         XCTAssertTrue(unmaterialized.aboveViewport)
 
-        let materializedAbove = GoatBotUnreadViewportState.evaluate(
-            dividerFrame: CGRect(x: 0, y: -80, width: 358, height: 32),
-            viewportHeight: 600,
-            hasDivider: true,
-            isAtBottom: true,
-            contentFits: false
-        )
+        let materializedAbove = unreadViewport(dividerFrame: CGRect(x: 0, y: -80, width: 358, height: 32), isAtBottom: true)
         XCTAssertFalse(materializedAbove.visible)
         XCTAssertTrue(materializedAbove.aboveViewport)
 
-        let intersecting = GoatBotUnreadViewportState.evaluate(
-            dividerFrame: CGRect(x: 0, y: 40, width: 358, height: 32),
-            viewportHeight: 600,
-            hasDivider: true,
-            isAtBottom: false,
-            contentFits: false
-        )
+        let intersecting = unreadViewport(dividerFrame: CGRect(x: 0, y: 40, width: 358, height: 32), isAtBottom: false)
         XCTAssertTrue(intersecting.visible)
         XCTAssertFalse(intersecting.aboveViewport)
 
@@ -1094,13 +1072,7 @@ final class Build17BotsParityTests: XCTestCase {
         XCTAssertFalse(anchor.isFollowingBottom)
 
         // R2 P2-1: Unmaterialized divider above viewport stays marked aboveViewport even after scrolling slightly up.
-        let scrolledUpBeforeMaterialize = GoatBotUnreadViewportState.evaluate(
-            dividerFrame: nil,
-            viewportHeight: 600,
-            hasDivider: true,
-            isAtBottom: false,
-            contentFits: false
-        )
+        let scrolledUpBeforeMaterialize = unreadViewport(dividerFrame: nil, isAtBottom: false)
         XCTAssertFalse(scrolledUpBeforeMaterialize.visible)
         XCTAssertTrue(scrolledUpBeforeMaterialize.aboveViewport)
 
@@ -1143,16 +1115,7 @@ final class Build17BotsParityTests: XCTestCase {
         let voiceTarget = try XCTUnwrap(vm.liveVoiceTarget)
         let sendCapableDictation = ComposerDictationButtons.resolve(state: .idle, isAvailable: true)
         for nonBusyPhase in [VoiceInputPhase.idle, .cancelled, .permissionDenied, .error] {
-            let resolved = GoatBotComposerTrailingAction.resolve(
-                showsStop: false,
-                staticLayout: false,
-                dictationButtons: sendCapableDictation,
-                hasDraft: false,
-                chatCanSend: true,
-                canSubmit: false,
-                liveVoiceTarget: voiceTarget,
-                dictationPhase: nonBusyPhase
-            )
+            let resolved = trailingAction(target: voiceTarget, buttons: sendCapableDictation, dictationPhase: nonBusyPhase)
             XCTAssertEqual(
                 resolved,
                 .liveVoice(voiceTarget, enabled: true),
@@ -1160,16 +1123,7 @@ final class Build17BotsParityTests: XCTestCase {
             )
         }
         for busyPhase in [VoiceInputPhase.preparing, .recording, .transcribing] {
-            let resolved = GoatBotComposerTrailingAction.resolve(
-                showsStop: false,
-                staticLayout: false,
-                dictationButtons: sendCapableDictation,
-                hasDraft: false,
-                chatCanSend: true,
-                canSubmit: false,
-                liveVoiceTarget: voiceTarget,
-                dictationPhase: busyPhase
-            )
+            let resolved = trailingAction(target: voiceTarget, buttons: sendCapableDictation, dictationPhase: busyPhase)
             XCTAssertEqual(
                 resolved,
                 .liveVoice(voiceTarget, enabled: false),

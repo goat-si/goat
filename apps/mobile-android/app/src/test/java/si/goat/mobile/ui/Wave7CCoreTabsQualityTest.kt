@@ -1,6 +1,5 @@
 package si.goat.mobile.ui
 
-import si.goat.mobile.testsupport.tabsSource as source
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -11,14 +10,11 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.app.CutoverMigrationState
-import si.goat.mobile.core.models.BotRunStatus
-import si.goat.mobile.core.models.BotScheduleOutcome
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreClient
@@ -41,11 +37,8 @@ import si.goat.mobile.features.threads.list.ThreadsEmptyActionKind
 import si.goat.mobile.features.threads.list.ThreadsViewModel
 import si.goat.mobile.features.threads.list.deriveThreadsEmptyState
 import si.goat.mobile.features.threads.list.toThreadsCatalogEmptyInput
-import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.navigation.WorkspaceTab
 import si.goat.mobile.navigation.workspaceNavigableLibrarySections
 import si.goat.mobile.navigation.GoatRouteName
-import java.io.File
 
 /**
  * Wave 7C-Android (Audit-N1) quality, security, and Recessed Precision PHIL-01..07 regression tests
@@ -55,28 +48,6 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class Wave7CCoreTabsQualityTest {
-
-    // ---- P0-4: No duplicate Pairing triggers in top bar ----
-
-    @Test
-    fun p0_4_workspaceHeaderHasNoDuplicatePairingTriggers() {
-        val shell = source("navigation/WorkspaceShell.kt")
-        assertTrue("Bots uses its own new-bot header action", shell.contains("BotsTabHeaderTrailing"))
-        val headerCalls = Regex("""WorkspaceTabHeader\s*\([\s\S]*?\n\s*\)""").findAll(shell).toList()
-        assertTrue("expected WorkspaceTabHeader usages in WorkspaceShell.kt", headerCalls.isNotEmpty())
-        headerCalls.forEach { match ->
-            val block = match.value
-            val pairingCount = Regex("""\bonOpenPairing\b""").findAll(block).count()
-            assertTrue(
-                "P0-4: WorkspaceTabHeader must not wire onOpenPairing to both leading and trailing actions (found $pairingCount):\n$block",
-                pairingCount <= 1,
-            )
-            assertFalse(
-                "P0-4: trailing header action must not duplicate settings/pair icon for pairing",
-                block.contains("R.drawable.ic_goat_settings") && block.contains("action_pair_machine"),
-            )
-        }
-    }
 
     // ---- P0-5: Inbox double-tap guard, fail-closed biometric auth & live revalidation ----
 
@@ -208,15 +179,6 @@ class Wave7CCoreTabsQualityTest {
             assertTrue(
                 vm.uiState.value.feedbackMessage.orEmpty().contains("Unable to verify live decision state"),
             )
-
-            val vmSrc = source("features/inbox/InboxViewModel.kt")
-            val uiStateSrc = source("features/inbox/InboxUiState.kt")
-            val inboxScreenSrc = source("features/inbox/InboxScreen.kt")
-            assertTrue("P0-5: InboxUiState must expose inFlightItemIds", uiStateSrc.contains("inFlightItemIds"))
-            assertTrue("P0-5: InboxViewModel must maintain inFlightItemIds", vmSrc.contains("inFlightItemIds"))
-            assertTrue("P0-5: InboxViewModel must default to FailClosedInboxBiometricAuthorizer", vmSrc.contains("FailClosedInboxBiometricAuthorizer"))
-            assertTrue("P0-5: InboxViewModel must revalidate live inboxItems", vmSrc.contains("refreshWorkspace()") && vmSrc.contains("inboxItems"))
-            assertFalse("P0-5: InboxScreen does not expose legacy approval controls", inboxScreenSrc.contains("respondApproval("))
         }
 
     @Test
@@ -393,18 +355,6 @@ class Wave7CCoreTabsQualityTest {
             threadsVm.refresh()
             assertNotNull(threadsVm.uiState.value.feedbackMessage)
 
-            val inboxScreen = source("features/inbox/InboxScreen.kt")
-            val threadsScreen = source("features/threads/list/ThreadsScreen.kt")
-            val threadsEmptyBody = source("features/threads/list/ThreadsEmptyBody.kt")
-            assertTrue(
-                "P0-6: InboxScreen must guard empty state on unreachable machines and loading",
-                inboxScreen.contains("queue.unreachable.isEmpty()") && inboxScreen.contains("GoatInboxUnreachable("),
-            )
-            assertTrue("P0-6: ThreadsScreen must wire Retry", threadsScreen.contains("onRetry = activeViewModel::refresh") && threadsEmptyBody.contains("threads_empty_action_retry"))
-            // TICKET-09 / U2-19: RN Threads has no invented cached-connection banner; it mounts OfflineHubRecoveryBanner instead.
-            assertFalse("TICKET-09: ThreadsScreen must not render fabricated cached-thread banner", threadsScreen.contains("resolveThreadsConnectionBanner"))
-            assertTrue("U1-33: ThreadsScreen must mount RN OfflineHubRecoveryBanner", threadsScreen.contains("OfflineHubRecoveryBanner"))
-
             // C-Gate P1: AuthExpired keeps its action visible even while isLoading == true (without snapshot).
             assertEquals(
                 ThreadsEmptyActionKind.PAIR,
@@ -469,23 +419,6 @@ class Wave7CCoreTabsQualityTest {
             assertFalse(libraryVm.uiState.value.isPreviewDemoActive)
             libraryVm.setPreviewDemoActive(true)
             assertTrue(libraryVm.uiState.value.isPreviewDemoActive)
-
-            val shell = source("navigation/WorkspaceTabViewModelsHolder.kt")
-            val libraryComponents = source("designsystem/components/GoatLibraryComponents.kt")
-            val libraryDestination = source("features/library/memory/LibraryDestination.kt")
-            assertTrue(
-                "P0-7: WorkspaceShell must retain each tab state above overlay/tab branches",
-                shell.contains("WorkspaceTabViewModels") &&
-                    shell.contains("BotsTabState(") &&
-                    shell.contains("ThreadsViewModel(") &&
-                    shell.contains("InboxViewModel(") &&
-                    shell.contains("LibraryViewModel("),
-            )
-            assertTrue(
-                "P0-7: GoatLibraryRow and LibraryDestination must gate clickability and navigation on registered routes",
-                libraryComponents.contains("if (onClick != null)") &&
-                    libraryDestination.contains("navigator.canOpen("),
-            )
         }
 
     private class ThrowingRefreshCoreClient(

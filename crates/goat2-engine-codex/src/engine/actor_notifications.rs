@@ -125,10 +125,8 @@ impl Actor {
                             self.send_steer(id);
                         }
                     }
-                    // A goal turn no run owns (Codex continues an active goal right after a
-                    // resume, or after a run ended): the goal is paused and the turn stopped, so
-                    // it never works unseen and the thread stays free (v1
-                    // CodexAdapterV2.ts:4066-4095).
+                    // Pause and stop unowned goal continuations so resumed work cannot run unseen or
+                    // block the next start.
                     None if self.goal_active || self.goal_pausing > 0 => {
                         self.stopped_turns.insert(turn.clone());
                         self.native_running = Some(turn.clone());
@@ -435,10 +433,8 @@ impl Actor {
                     if reserved.is_none() {
                         owned.ordinal += 1;
                     }
-                    // Codex's native `imageView` (`tools.view_image`) and file-saved
-                    // `imageGeneration` items report only the image file path (often in a scratch
-                    // dir outside the workspace). Read the raster image off-thread here so the host
-                    // persists it into the thread's `blobs/` before scratch files change or vanish.
+                    // Codex reports paths only. Copy images off-thread before scratch files change
+                    // or disappear.
                     let image_file_path = match &n.item {
                         crate::protocol::server::ThreadItem::ImageView {
                             path: Some(path), ..
@@ -650,7 +646,7 @@ impl Actor {
                     _ => None,
                 };
                 if let Some(turn_id) = target_turn
-                    && let Some(snapshot) = crate::usage::parse_token_usage(&usage)
+                    && let Some(snapshot) = goat2_usage::codex::usage::parse_token_usage(&usage)
                 {
                     self.emit(EngineEvent::TokenUsage {
                         turn_id: Some(turn_id),
@@ -763,12 +759,8 @@ impl Actor {
             .or_else(|| crate::retry::text_reset_at(err, now_ms, &self.codex_zone))
     }
 
-    /// v1 CodexAdapterV2.ts item/started (916b5ccc1b2): a command, MCP or dynamic tool, web
-    /// search, image generation or context compaction of the owned turn shows as a running item
-    /// (live only, [EngineEvent::ItemStarted]); its item/completed, with the same id and the
-    /// position taken here, supersedes it. A file change shows only when it completes (v1 records
-    /// its change kinds at start and emits nothing). A message that starts as commentary goes out
-    /// too, so a bot thread can leave its text out.
+    /// Completion supersedes the live [EngineEvent::ItemStarted] at the same ID and position. File
+    /// changes appear only on completion. Mark commentary at start so bots can omit it.
     pub(super) fn on_item_started(&mut self, n: crate::protocol::server::ItemNotification) {
         use crate::protocol::server::ThreadItem;
         // v1 takes a position at start for every item but reasoning; the user's own message is
@@ -860,9 +852,8 @@ impl Actor {
         });
     }
 
-    /// Surface blocked, stopped, or failed Codex lifecycle hooks (such as `UserPromptSubmit`) as
-    /// bounded, redacted `SystemNotice` items and record blocking reasons on the active turn so
-    /// an empty hook-blocked turn is never reported as a silent `completed` run (#5531).
+    /// Emit bounded, redacted hook notices. Record blocking reasons so an empty blocked turn cannot
+    /// resolve as completed.
     pub(super) fn on_hook_completed(&mut self, n: crate::protocol::server::HookNotification) {
         self.note_hook_completed(&n);
         let Some(owned) = self.owned.as_mut() else {
@@ -931,8 +922,7 @@ impl Actor {
             format!("Codex hook ({event_name}) {verb}: {detail}")
         };
 
-        // Always record the blocking reason before deduplication so a repeated handler ID never
-        // lets a blocked turn resolve silently as Done (#5531).
+        // Record the block before deduplication so a repeated handler ID cannot mask it.
         if is_blocking && owned.hook_block_reason.is_none() {
             owned.hook_block_reason = Some(message.clone());
         }

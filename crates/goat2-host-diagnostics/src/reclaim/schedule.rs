@@ -8,15 +8,12 @@ use goat2_host_kit::pressure::{Level, Reason, Signal};
 
 use super::{Area, AreaReport, Context, MAX_HELD, Pass, Reclaimer, StopOnDrop, lock, unix};
 
-/// The first look after a start and every look after it: a cheap check of which area is due.
 const LOOK_EVERY: Duration = Duration::from_secs(10 * 60);
-/// An area whose last pass finished its work is due again after this.
 const DUE_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
-/// Also for an area above its high mark whose entries are all too new or in use.
+/// Shorten the interval for low disk space or an area above its high mark.
 const LOW_DISK_DUE_AFTER: Duration = Duration::from_secs(60 * 60);
 const BUDGET: Duration = Duration::from_secs(120);
-/// Looks in a row that memory, heat or a stalling host may put off: four hours of them, and on a low disk
-/// only [MAX_HELD]. Without an end a machine that is always short of memory would fill its disk.
+/// Bound pressure delays to four hours or [MAX_HELD] checks on low disk to avoid starvation.
 const MAX_BLOCKED: u32 = 24;
 
 /// What the host says before a pass.
@@ -25,7 +22,7 @@ pub struct Gate {
     pub context: Context,
     /// Load or CPU pressure: waits a bounded number of times.
     pub busy: bool,
-    /// Memory, thermal or event loop pressure: waits longer, but not for ever ([MAX_BLOCKED]).
+    /// Memory, heat or event loop pressure can delay at most `MAX_BLOCKED` checks.
     pub blocked: bool,
     pub disk_low: bool,
 }
@@ -48,8 +45,7 @@ impl Gate {
     }
 }
 
-/// Whether `area` is due: never checked, checked long ago, work left, above its mark, or the disk
-/// is low. The clock is the wall clock, so the time a host was off counts.
+/// Use wall time so downtime counts toward the next pass.
 pub(super) fn is_due(report: Option<&AreaReport>, disk_low: bool, now: SystemTime) -> bool {
     let Some((report, last)) = report.and_then(|r| Some((r, r.last_pass_at?))) else {
         return true;
@@ -105,9 +101,8 @@ impl Reclaimer {
     }
 }
 
-/// Starts the loop, on systems whose lock files and open files the cleanup can read (Linux and macOS;
-/// elsewhere it ends at once and nothing is removed by itself). `gate` is asked before each look and ends the loop with None (host gone or
-/// shutting down).
+/// Run automatic cleanup only on Linux and macOS, where open files and locks are visible.
+/// Poll `gate` before each check and stop when it returns `None`.
 pub fn spawn(
     reclaimer: Arc<Reclaimer>,
     mut gate: impl FnMut() -> Option<Gate> + Send + 'static,

@@ -122,21 +122,18 @@ fn run_scrubbed_child(phase: &str, extra_envs: &[(&str, &str)]) {
     );
 }
 
-fn run_restart_blocked_then_clear(state_str: &str, store_str: &str) {
-    run_scrubbed_child(
-        "cold_restart_restore_blocked",
-        &[
-            ("GOAT_CLOUD_AUTH_STATE_DIR", state_str),
-            ("GOAT_M1B_STORE_FILE", store_str),
-        ],
-    );
-    run_scrubbed_child(
-        "cold_restart_retry_revoke_and_clear",
-        &[
-            ("GOAT_CLOUD_AUTH_STATE_DIR", state_str),
-            ("GOAT_M1B_STORE_FILE", store_str),
-        ],
-    );
+fn check_restart(phase: &str, before_restart: impl FnOnce(&std::path::Path)) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state_dir = dir.path().join("state");
+    let store_file = dir.path().join("store.json");
+    let paths = [
+        ("GOAT_CLOUD_AUTH_STATE_DIR", state_dir.to_str().unwrap()),
+        ("GOAT_M1B_STORE_FILE", store_file.to_str().unwrap()),
+    ];
+    run_scrubbed_child(phase, &paths);
+    before_restart(&state_dir);
+    run_scrubbed_child("cold_restart_restore_blocked", &paths);
+    run_scrubbed_child("cold_restart_retry_revoke_and_clear", &paths);
 }
 
 #[test]
@@ -147,20 +144,7 @@ fn genuine_process_restart_blocks_restore_under_default_cloud_auth_config() {
         "revoke_write_blocked_sync_fail_and_locked_surfaces_durability_error",
         "legacy_untagged_bundle_migrates_before_activate_and_blocks_restart_after_failed_revoke",
     ] {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let state_dir = dir.path().join("state");
-        let store_file = dir.path().join("store.json");
-        let state_str = state_dir.to_str().unwrap();
-        let store_str = store_file.to_str().unwrap();
-
-        run_scrubbed_child(
-            phase,
-            &[
-                ("GOAT_CLOUD_AUTH_STATE_DIR", state_str),
-                ("GOAT_M1B_STORE_FILE", store_str),
-            ],
-        );
-        run_restart_blocked_then_clear(state_str, store_str);
+        check_restart(phase, |_| {});
     }
 }
 
@@ -180,20 +164,7 @@ fn indeterminate_write_error_panic_and_prior_wipe_all_block_cold_restart() {
         "refresh_error_after_write",
         "refresh_panic_after_write",
     ] {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let state_dir = dir.path().join("state");
-        let store_file = dir.path().join("store.json");
-        let state_str = state_dir.to_str().unwrap();
-        let store_str = store_file.to_str().unwrap();
-
-        run_scrubbed_child(
-            phase,
-            &[
-                ("GOAT_CLOUD_AUTH_STATE_DIR", state_str),
-                ("GOAT_M1B_STORE_FILE", store_str),
-            ],
-        );
-        run_restart_blocked_then_clear(state_str, store_str);
+        check_restart(phase, |_| {});
     }
 }
 
@@ -210,21 +181,9 @@ fn sign_in_and_refresh_commit_failures_with_write_block_sync_fail_and_locked_rol
         "refresh_commit_write_blocked_and_locked_rollback",
         "refresh_commit_sync_fail_and_locked_rollback",
     ] {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let state_dir = dir.path().join("state");
-        let store_file = dir.path().join("store.json");
-        let state_str = state_dir.to_str().unwrap();
-        let store_str = store_file.to_str().unwrap();
-
-        run_scrubbed_child(
-            phase,
-            &[
-                ("GOAT_CLOUD_AUTH_STATE_DIR", state_str),
-                ("GOAT_M1B_STORE_FILE", store_str),
-            ],
-        );
-        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        run_restart_blocked_then_clear(state_str, store_str);
+        check_restart(phase, |state_dir| {
+            std::fs::set_permissions(state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        });
     }
 }
 

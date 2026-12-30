@@ -5,9 +5,10 @@ use crate::composer_outbox_ffi::{
     ComposerOutboxHandle, ComposerOutboxWakeListener, FfiComposerAttachment, FfiComposerDraftKey,
     FfiComposerInteractionMode, FfiComposerModelSelection, FfiComposerOutboxWakeSignal,
     FfiComposerTriggerKind, FfiOutboxEnqueueOutcome, FfiOutboxEntryKind, FfiOutboxEntryStatus,
-    FfiOutboxError, FfiReasoningEffort, composer_extract_trigger,
+    FfiOutboxError, FfiReasoningEffort, FfiSubmitDraftOutcome, composer_extract_trigger,
     composer_rebase_ios_attachment_path, composer_replace_trigger_token,
 };
+use crate::composer_subagent_ffi::*;
 use crate::listener::ListenerError;
 
 struct RecordingListener {
@@ -43,6 +44,45 @@ impl ComposerOutboxWakeListener for RecordingListener {
     }
 }
 
+fn draft_key(environment_id: &str) -> FfiComposerDraftKey {
+    FfiComposerDraftKey {
+        environment_id: environment_id.into(),
+        scope_id: "thr-1".into(),
+    }
+}
+
+fn attachment(id: &str, file_name: &str, mime_type: &str, at_ms: u64) -> FfiComposerAttachment {
+    FfiComposerAttachment {
+        attachment_id: id.into(),
+        file_path: format!("file:///documents/t3-composer-attachments/{file_name}"),
+        file_name: file_name.into(),
+        mime_type: mime_type.into(),
+        byte_size: 128,
+        sha256_hex: "c".repeat(64),
+        staged_at_ms: at_ms,
+    }
+}
+
+fn submit(
+    handle: &ComposerOutboxHandle,
+    key: &FfiComposerDraftKey,
+    entry_id: &str,
+    request_id: &str,
+    preserve_model_selection: bool,
+    at_ms: u64,
+) -> Result<FfiSubmitDraftOutcome, FfiOutboxError> {
+    let kind = FfiOutboxEntryKind::ThreadMessage;
+    let (entry_id, request_id) = (entry_id.into(), request_id.into());
+    handle.submit_draft_to_outbox(
+        key.clone(),
+        entry_id,
+        request_id,
+        kind,
+        preserve_model_selection,
+        at_ms,
+    )
+}
+
 #[test]
 fn atomic_submit_draft_to_outbox_dedup_fifo_and_wake_containment() {
     let handle = ComposerOutboxHandle::new();
@@ -51,10 +91,7 @@ fn atomic_submit_draft_to_outbox_dedup_fifo_and_wake_containment() {
         .subscribe_wake(Arc::clone(&listener) as Arc<dyn ComposerOutboxWakeListener>)
         .unwrap();
 
-    let key = FfiComposerDraftKey {
-        environment_id: "env-1".into(),
-        scope_id: "thr-1".into(),
-    };
+    let key = draft_key("env-1");
     handle
         .set_draft_text(key.clone(), "Ship M1-E".into(), 1_000)
         .unwrap();
@@ -73,15 +110,7 @@ fn atomic_submit_draft_to_outbox_dedup_fifo_and_wake_containment() {
     handle
         .add_attachment(
             key.clone(),
-            FfiComposerAttachment {
-                attachment_id: "a1".into(),
-                file_path: "file:///documents/t3-composer-attachments/a1.png".into(),
-                file_name: "a1.png".into(),
-                mime_type: "image/png".into(),
-                byte_size: 1_024,
-                sha256_hex: "b".repeat(64),
-                staged_at_ms: 1_020,
-            },
+            attachment("a1", "a1.png", "image/png", 1_020),
             1_020,
         )
         .unwrap();
@@ -93,16 +122,7 @@ fn atomic_submit_draft_to_outbox_dedup_fifo_and_wake_containment() {
     assert!(!c_batch.has_more);
 
     // Atomic submit validates draft, enqueues to outbox, and clears draft keeping model selection.
-    let submitted = handle
-        .submit_draft_to_outbox(
-            key.clone(),
-            "entry-1".into(),
-            "req-1".into(),
-            FfiOutboxEntryKind::ThreadMessage,
-            true,
-            1_100,
-        )
-        .unwrap();
+    let submitted = submit(&handle, &key, "entry-1", "req-1", true, 1_100).unwrap();
     assert!(submitted.draft_cleared);
     assert!(matches!(
         submitted.enqueue_outcome,
@@ -116,14 +136,7 @@ fn atomic_submit_draft_to_outbox_dedup_fifo_and_wake_containment() {
 
     // Submitting an empty draft fails cleanly.
     assert!(matches!(
-        handle.submit_draft_to_outbox(
-            key.clone(),
-            "entry-empty".into(),
-            "req-empty".into(),
-            FfiOutboxEntryKind::ThreadMessage,
-            true,
-            1_150,
-        ),
+        submit(&handle, &key, "entry-empty", "req-empty", true, 1_150),
         Err(FfiOutboxError::InvalidInput { .. })
     ));
 
@@ -200,10 +213,7 @@ fn independent_queue_wake_arming_never_starves_across_interleaved_drains() {
         .subscribe_wake(Arc::clone(&listener) as Arc<dyn ComposerOutboxWakeListener>)
         .unwrap();
 
-    let key = FfiComposerDraftKey {
-        environment_id: "env-1".into(),
-        scope_id: "thr-1".into(),
-    };
+    let key = draft_key("env-1");
     handle
         .set_draft_text(key.clone(), "first".into(), 1_000)
         .unwrap();
@@ -211,16 +221,7 @@ fn independent_queue_wake_arming_never_starves_across_interleaved_drains() {
     handle.drain_composer_changes(0).unwrap();
     let wakes_before_submit = listener.wakes.load(Ordering::Relaxed);
 
-    handle
-        .submit_draft_to_outbox(
-            key.clone(),
-            "e-1".into(),
-            "req-1".into(),
-            FfiOutboxEntryKind::ThreadMessage,
-            false,
-            1_100,
-        )
-        .unwrap();
+    submit(&handle, &key, "e-1", "req-1", false, 1_100).unwrap();
     assert_eq!(
         listener.wakes.load(Ordering::Relaxed),
         wakes_before_submit + 1
@@ -243,16 +244,7 @@ fn independent_queue_wake_arming_never_starves_across_interleaved_drains() {
     assert!(!handle.drain_composer_changes(0).unwrap().has_more);
 
     // Repeating identical submit returns DuplicateIgnored cleanly even after draft cleared.
-    let dup = handle
-        .submit_draft_to_outbox(
-            key,
-            "e-1-dup".into(),
-            "req-1".into(),
-            FfiOutboxEntryKind::ThreadMessage,
-            false,
-            1_300,
-        )
-        .unwrap();
+    let dup = submit(&handle, &key, "e-1-dup", "req-1", false, 1_300).unwrap();
     assert!(!dup.draft_cleared);
     assert!(matches!(
         dup.enqueue_outcome,
@@ -263,23 +255,11 @@ fn independent_queue_wake_arming_never_starves_across_interleaved_drains() {
 #[test]
 fn editing_queued_entry_blocks_dispatch_until_atomic_commit_or_cancel() {
     let handle = ComposerOutboxHandle::new();
-    let key = FfiComposerDraftKey {
-        environment_id: "env-1".into(),
-        scope_id: "thr-1".into(),
-    };
+    let key = draft_key("env-1");
     handle
         .set_draft_text(key.clone(), "original".into(), 1_000)
         .unwrap();
-    handle
-        .submit_draft_to_outbox(
-            key.clone(),
-            "e-edit".into(),
-            "req-edit".into(),
-            FfiOutboxEntryKind::ThreadMessage,
-            false,
-            1_050,
-        )
-        .unwrap();
+    submit(&handle, &key, "e-edit", "req-edit", false, 1_050).unwrap();
 
     // Begin editing reserves the queued outbox entry -> dispatch MUST skip it.
     let edit_draft = handle
@@ -295,14 +275,7 @@ fn editing_queued_entry_blocks_dispatch_until_atomic_commit_or_cancel() {
 
     // Calling submit_draft_to_outbox while editing MUST fail with Conflict.
     assert!(matches!(
-        handle.submit_draft_to_outbox(
-            key.clone(),
-            "new-id".into(),
-            "new-req".into(),
-            FfiOutboxEntryKind::ThreadMessage,
-            false,
-            1_160,
-        ),
+        submit(&handle, &key, "new-id", "new-req", false, 1_160),
         Err(FfiOutboxError::Conflict { .. })
     ));
 
@@ -368,14 +341,8 @@ fn composer_outbox_handle_releases_foreign_listeners_outside_mutex() {
 #[test]
 fn edit_reservations_enforce_env_scope_cancel_invalidation_and_hydrate_original_attachments() {
     let handle = ComposerOutboxHandle::new();
-    let key_a = FfiComposerDraftKey {
-        environment_id: "env-A".into(),
-        scope_id: "thr-1".into(),
-    };
-    let key_b = FfiComposerDraftKey {
-        environment_id: "env-B".into(),
-        scope_id: "thr-1".into(),
-    };
+    let key_a = draft_key("env-A");
+    let key_b = draft_key("env-B");
 
     // Enqueue message in env-A with original.txt attachment.
     handle
@@ -384,28 +351,11 @@ fn edit_reservations_enforce_env_scope_cancel_invalidation_and_hydrate_original_
     handle
         .add_attachment(
             key_a.clone(),
-            FfiComposerAttachment {
-                attachment_id: "att-orig".into(),
-                file_path: "file:///documents/t3-composer-attachments/original.txt".into(),
-                file_name: "original.txt".into(),
-                mime_type: "text/plain".into(),
-                byte_size: 128,
-                sha256_hex: "c".repeat(64),
-                staged_at_ms: 1_000,
-            },
+            attachment("att-orig", "original.txt", "text/plain", 1_000),
             1_000,
         )
         .unwrap();
-    handle
-        .submit_draft_to_outbox(
-            key_a.clone(),
-            "entry-A".into(),
-            "req-A".into(),
-            FfiOutboxEntryKind::ThreadMessage,
-            false,
-            1_010,
-        )
-        .unwrap();
+    submit(&handle, &key_a, "entry-A", "req-A", false, 1_010).unwrap();
 
     // User starts writing an unrelated unsent draft in env-A with other-draft.txt.
     handle
@@ -414,15 +364,7 @@ fn edit_reservations_enforce_env_scope_cancel_invalidation_and_hydrate_original_
     handle
         .add_attachment(
             key_a.clone(),
-            FfiComposerAttachment {
-                attachment_id: "att-other".into(),
-                file_path: "file:///documents/t3-composer-attachments/other-draft.txt".into(),
-                file_name: "other-draft.txt".into(),
-                mime_type: "text/plain".into(),
-                byte_size: 256,
-                sha256_hex: "d".repeat(64),
-                staged_at_ms: 1_020,
-            },
+            attachment("att-other", "other-draft.txt", "text/plain", 1_020),
             1_020,
         )
         .unwrap();
@@ -475,16 +417,7 @@ fn edit_reservations_enforce_env_scope_cancel_invalidation_and_hydrate_original_
     );
 
     // 4) Cancelling a reserved entry invalidates its edit session so reusing entry_id cannot be overwritten.
-    handle
-        .submit_draft_to_outbox(
-            key_a.clone(),
-            "reusable-id".into(),
-            "req-first".into(),
-            FfiOutboxEntryKind::ThreadMessage,
-            false,
-            1_080,
-        )
-        .unwrap();
+    submit(&handle, &key_a, "reusable-id", "req-first", false, 1_080).unwrap();
     handle
         .begin_editing_outbox_entry(key_a.clone(), "reusable-id".into(), "editing".into(), 1_090)
         .unwrap();
@@ -498,20 +431,74 @@ fn edit_reservations_enforce_env_scope_cancel_invalidation_and_hydrate_original_
     handle
         .set_draft_text(key_a.clone(), "brand new msg".into(), 1_110)
         .unwrap();
-    handle
-        .submit_draft_to_outbox(
-            key_a,
-            "reusable-id".into(),
-            "req-second".into(),
-            FfiOutboxEntryKind::ThreadMessage,
-            false,
-            1_120,
-        )
-        .unwrap();
+    submit(&handle, &key_a, "reusable-id", "req-second", false, 1_120).unwrap();
     let listed = handle
         .list_outbox_entries(Some("env-A".into()), Some("thr-1".into()))
         .unwrap();
     let newest = listed.iter().find(|e| e.entry_id == "reusable-id").unwrap();
     assert_eq!(newest.client_request_id, "req-second");
     assert!(newest.payload_json.contains("brand new msg"));
+}
+
+#[test]
+fn a_draft_goes_from_links_to_wire_records_and_back() {
+    let code = composer_closed_code_ranges("한 `x`".into());
+    assert_eq!(code, [FfiUtf16Range { start: 2, end: 5 }]);
+    let app_id = composer_app_context_id("com.a".into()).unwrap();
+    let draft = format!(
+        "[@Phone](capability:phone) [창](thread:x) [Bot: 셔플](thread:thr_a) [A](goat-context://v1/capability/{app_id})"
+    );
+    let links = composer_context_links(draft.clone());
+    assert_eq!(links[0].capability, Some(FfiComposerCapabilityKind::Phone));
+    let mut records: Vec<_> = links.into_iter().filter_map(|link| link.record).collect();
+    records[0].machine_node_id = Some("node-1".into());
+
+    let path = FfiComposerSendPath::StartThread;
+    let options = FfiComposerSendSerializeOptions {
+        structured_records: true,
+        keep_thread_links: true,
+        target_environment_id: None,
+    };
+    let sent = composer_prepare_message_for_send(path, draft, records, options).unwrap();
+    assert_eq!(sent.remote_thread_machine_names, ["node-1"]);
+    assert!(
+        sent.text
+            .contains("[Bot: 셔플](thread:thr_a) [@A](app:com.a)\n\n<goat_context")
+    );
+    let json = sent.context_records_json;
+    assert_eq!(composer_validate_context_records(json.clone()), Ok(2));
+    let saved = composer_decode_context_records(json.clone()).unwrap();
+    assert_eq!(
+        composer_encode_context_records(saved.clone()).unwrap(),
+        json
+    );
+    let app = composer_format_context_reference(saved[1].clone());
+    assert_eq!(app.as_deref(), Some("[@A](app:com.a)"));
+    assert_eq!(
+        composer_link_plain_mentions("@a!".into(), saved),
+        "[@A](app:com.a)!"
+    );
+
+    let machine = |node: &str, name: &str| {
+        composer_remote_machine_ref(node.into(), Some(name.into()), Some("here".into()))
+    };
+    assert_eq!(
+        machine("n1", &"🚀".repeat(150)).unwrap().name,
+        "🚀".repeat(128)
+    );
+    assert_eq!(machine("n1", "\u{feff}").unwrap().name, "n1");
+    assert!(machine("here", "Mac").is_none() && machine("no de", "Mac").is_none());
+
+    let id = composer_context_mention_id("tab".into(), "t/1".into());
+    let tab = composer_serialize_tab_link("문서".into(), id).unwrap();
+    assert_eq!(composer_context_plain_text(tab), "문서");
+    assert_eq!(
+        composer_app_id_of_context_id(app_id).as_deref(),
+        Some("com.a")
+    );
+    let bad = composer_decode_context_records("{}".into());
+    assert!(matches!(
+        bad,
+        Err(FfiComposerContextError::InvalidField { .. })
+    ));
 }

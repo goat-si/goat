@@ -1,15 +1,11 @@
-// Capture and recording redaction runs in a CDP isolated world per frame.
-// Only the host classifies secrets. Capture returns verified CSS rectangles
-// for PNG masking, clipped to ancestors and the viewport or document.
-// Never mutate page content, attributes or adopted stylesheets for masking.
-// Live recording instead paints a closed-shadow overlay on each frame.
+// Only the host classifies secrets. Mask screenshot pixels in the PNG without changing the page.
+// Live recording uses a closed shadow overlay in each frame.
 
 import type { CaptureChangeNotes } from "./captureRedactionChanges.ts";
 import type { GeneratedTextReader } from "./captureRedactionGenerated.ts";
 import type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, MaskGeometry, RedactionRect } from "./captureRedactionTypes.ts";
 export type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, RedactionRect };
 
-/** Installs the helper as globalThis[key] in the isolated world. Returns true once installed. */
 export function captureRedactionPage(
   _showAttribute: string,
   _maskAttribute: string,

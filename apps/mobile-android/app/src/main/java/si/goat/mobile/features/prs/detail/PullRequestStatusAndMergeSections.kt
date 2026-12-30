@@ -171,6 +171,7 @@ internal fun PullRequestChecksRow(
     onSelectAgentEvent: (String) -> Unit,
     onApproveWorkflows: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenCheckLog: ((si.goat.mobile.features.prs.data.PullRequestCheck) -> Unit)? = null,
     forgeActions: Set<PullRequestForgeActionKind> = emptySet(),
     onForgeAction: (PullRequestForgeActionKind) -> Unit = {},
 ) {
@@ -221,7 +222,11 @@ internal fun PullRequestChecksRow(
                         iconTint = statusToneColor(checkLabel.tone),
                         value = tr(checkLabel.label),
                         detail = check.description,
-                        onClick = check.url?.let { url -> { onOpenUrl(url) } },
+                        onClick = when {
+                            onOpenCheckLog != null && check.url != null -> { { onOpenCheckLog(check) } }
+                            check.url != null -> { { onOpenUrl(check.url) } }
+                            else -> null
+                        },
                     )
                 }
                 if (sortedChecks.isEmpty()) {

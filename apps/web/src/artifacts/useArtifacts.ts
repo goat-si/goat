@@ -1,9 +1,8 @@
 import { useLatestRef } from "../lib/useLatest.ts";
-// GOAT Artifacts P1-D: React hooks over the artifacts feed (host/artifacts.ts).
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
-import { EMPTY_ARTIFACT_RECORD, EMPTY_ARTIFACT_WINDOW, artifactsScopeKey, libraryFilterKey, type ArtifactFacetsView, type ArtifactLibraryFilter, type ArtifactPageSource, type ArtifactRecordView, type ArtifactWindowView, type ArtifactsFeed } from "../host/artifacts.ts";
+import { EMPTY_ARTIFACT_RECORD, EMPTY_ARTIFACT_WINDOW, artifactsScopeKey, libraryFilterKey, type ArtifactFacetsView, type ArtifactLibraryFilter, type ArtifactPageSource, type ArtifactRecordView, type ArtifactWindowView, type ArtifactsFeed } from "@goat2/client";
 import { useArtifactsFeed } from "./api.ts";
 import { internMachine } from "./artifactMachines.ts";
 
@@ -21,10 +20,7 @@ function recordSource(client: HostClient | null, machine: MachineRef | null, art
   };
 }
 
-/**
- * One artifact on one machine, read by itself and live while the calling view is mounted (null: none yet, nothing is
- * asked). The machine is not listed, and the view draws again only when this artifact changed.
- */
+/** Subscribe to just this record to avoid listing the machine’s artifacts or rendering on unrelated changes. */
 export function useArtifactRecord(client: HostClient | null, machine: MachineRef | null, artifactId: string | null): ArtifactRecordView {
   const owner = machine ? internMachine(machine) : null;
   const [kept, setKept] = useState(() => recordSource(client, owner, artifactId));
@@ -66,11 +62,8 @@ function windowSource(client: HostClient | null, machine: MachineRef | null, pag
   };
 }
 
-/**
- * A window on one machine's artifacts, live while the calling view is mounted (null: none yet, nothing is asked), and
- * loadMore, which reads its next page or again the one that failed. Only the first page is read without it, unless the
- * view asks for everyPage: then the next is read after each one, until the last or a page that fails.
- */
+/** Only the first page loads automatically unless everyPage is set.
+ * Automatic paging stops on failure so loadMore can retry that page. */
 export function useArtifactWindow(client: HostClient | null, machine: MachineRef | null, pages: ArtifactPageSource | null, everyPage = false): { readonly view: ArtifactWindowView; readonly loadMore: () => void } {
   const owner = machine ? internMachine(machine) : null;
   const [kept, setKept] = useState(() => windowSource(client, owner, pages, everyPage));
@@ -82,17 +75,13 @@ export function useArtifactWindow(client: HostClient | null, machine: MachineRef
   return { view: useSyncExternalStore(source.subscribe, source.read, NO_WINDOW), loadMore: source.loadMore };
 }
 
-/** One thing the feed holds for a view. */
 interface Held<T> {
   readonly key: string;
   readonly subscribe: (changed: () => void) => () => void;
   readonly read: () => T;
 }
 
-/**
- * Several held things as one store: a new array only when one of them changed. The release waits a moment: when one of
- * them comes or goes, the others are held by the next store first, so they keep what they have read.
- */
+/** Defer release by one microtask so the next store can retain shared subscriptions without losing their data. */
 function heldSource<T>(client: HostClient | null, key: string, held: readonly Held<T>[]) {
   let last: readonly T[] = [];
   return {
@@ -138,11 +127,7 @@ export function useArtifactWindows(client: HostClient | null, requests: readonly
   })));
 }
 
-/**
- * The feed, with these machines' artifacts listed and live while the calling view is mounted. ART-UX: a change in the
- * machine set holds only the machines that came and releases only the ones that went; the others keep their feed
- * and their list (releasing and re-holding every machine reset them all to "loading", one cause of the flicker).
- */
+/** Keep unchanged machines subscribed so adding or removing a peer never resets their lists to loading. */
 export function useArtifactScopes(client: HostClient | null, machines: readonly (MachineRef | null)[]): ArtifactsFeed {
   const feed = useArtifactsFeed(client);
   const machinesRef = useLatestRef(machines);

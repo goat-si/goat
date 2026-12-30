@@ -25,12 +25,3 @@ export function preventTerminalCloseShortcut(
   event.preventDefault();
   return true;
 }
-
-export function preventRepeatedTerminalCloseShortcut(
-  event: TerminalCloseShortcutEvent,
-  keybindings: ResolvedKeybindingsConfig,
-  platform?: string,
-): boolean {
-  if (!event.repeat) return false;
-  return preventTerminalCloseShortcut(event, keybindings, platform);
-}

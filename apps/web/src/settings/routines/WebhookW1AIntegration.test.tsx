@@ -24,6 +24,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const GITHUB_SIG = { header: "X-Hub-Signature-256", prefix: "sha256=", encoding: "hex", secretSet: true } as const;
+
 function makeTaskView(overrides: Partial<ScheduledTaskView> = {}): ScheduledTaskView {
   return {
     routineMode: null,
@@ -52,9 +54,16 @@ function makeTaskView(overrides: Partial<ScheduledTaskView> = {}): ScheduledTask
   };
 }
 
-function makeDeliveryRow(
-  overrides: Partial<ScheduledTaskWebhookDelivery> = {},
-): ScheduledTaskWebhookDelivery {
+function makeGitHubTask(overrides: Partial<ScheduledTaskView> = {}): ScheduledTaskView {
+  return makeTaskView({
+    webhookAuth: "github",
+    webhookSignature: "set",
+    schedule: { type: "webhook", signature: { ...GITHUB_SIG } },
+    ...overrides,
+  });
+}
+
+function makeDeliveryRow(overrides: Partial<ScheduledTaskWebhookDelivery> = {}): ScheduledTaskWebhookDelivery {
   return {
     id: "whdel-1",
     taskId: "sched-1",
@@ -72,15 +81,11 @@ function makeDeliveryRow(
   };
 }
 
-function setNativeValue(element: HTMLInputElement | HTMLTextAreaElement, value: string): void {
-  const proto =
-    element instanceof HTMLTextAreaElement
-      ? HTMLTextAreaElement.prototype
-      : HTMLInputElement.prototype;
-  const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
-  descriptor?.set?.call(element, value);
-  element.dispatchEvent(new Event("input", { bubbles: true }));
-  element.dispatchEvent(new Event("change", { bubbles: true }));
+function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
 async function flush(): Promise<void> {
@@ -89,19 +94,45 @@ async function flush(): Promise<void> {
   });
 }
 
-function makeHostClient(
-  handler: (body: CommandBody) => Promise<Omit<CommandResult, "type" | "reqId">>,
-) {
+async function click(el: HTMLElement | null | undefined): Promise<void> {
+  await act(async () => {
+    el?.click();
+  });
+}
+
+async function clickSel(root: ParentNode, selector: string): Promise<void> {
+  await click(root.querySelector<HTMLElement>(selector));
+}
+
+async function clickButton(root: ParentNode, label: string, selector = "button"): Promise<void> {
+  const btn = [...root.querySelectorAll<HTMLButtonElement>(selector)].find((b) => b.textContent?.trim() === label);
+  await click(btn);
+}
+
+async function fill(el: HTMLInputElement | HTMLTextAreaElement | null | undefined, value: string): Promise<void> {
+  await act(async () => {
+    if (el) setNativeValue(el, value);
+  });
+}
+
+async function openWebhookCreateForm(container: HTMLElement): Promise<void> {
+  await clickButton(container, "Create routine");
+  await clickButton(container, "Webhook", 'button[role="radio"]');
+}
+
+function makeHostClient(handler: (body: CommandBody) => Promise<Omit<CommandResult, "type" | "reqId">>) {
   const command = vi.fn(async (body: CommandBody): Promise<CommandResult> => {
     const res = await handler(body);
     return { type: "command_result", reqId: "req-1", ...res };
   });
-  const client = {
-    getSnapshot: () => ({ connection: "open" as const }),
-    command,
-  } as unknown as HostClient;
+  const client = { getSnapshot: () => ({ connection: "open" as const }), command } as unknown as HostClient;
   return { client, command };
 }
+
+const internalErr = (type: string) => ({
+  ok: false as const,
+  error: { code: "internal" as const, message: type, reason: type, retryable: false },
+});
 
 async function mountWithHost(client: HostClient): Promise<HTMLDivElement> {
   const container = document.createElement("div");
@@ -142,7 +173,6 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
       }
       if (body.type === "list_webhook_deliveries" && body.scheduledTaskId === "sched-cap") {
         if (body.deliveryId === "whdel-cap-1") {
-          // Detail mode: includes full request body and headers (W1-A store.rs:1297-1320).
           return {
             ok: true,
             value: {
@@ -151,7 +181,6 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
                   id: "whdel-cap-1",
                   taskId: "sched-cap",
                   outcome: "captured",
-                  signatureVerified: true,
                   headers: { "content-type": "application/json" },
                   body: '{"event_type":"deploy.finished","sha":"abc123"}',
                 }),
@@ -159,21 +188,12 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
             },
           };
         }
-        // List mode: intentionally omits body (W1-A store.rs:1359-1366).
         return {
           ok: true,
           value: {
             webhookDeliveries: captureMode
               ? []
-              : [
-                  makeDeliveryRow({
-                    id: "whdel-cap-1",
-                    taskId: "sched-cap",
-                    outcome: "captured",
-                    signatureVerified: true,
-                    bodyBytes: 46,
-                  }),
-                ],
+              : [makeDeliveryRow({ id: "whdel-cap-1", taskId: "sched-cap", outcome: "captured", bodyBytes: 46 })],
           },
         };
       }
@@ -181,17 +201,14 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
     });
 
     const container = await mountWithHost(client);
-    // While armed (captureMode: true), shows waiting message.
     expect(container.textContent).toContain("Waiting for a verified webhook request to capture.");
 
-    // Simulate external webhook arriving on host: capture auto-disarms to false and stores captured delivery.
     captureMode = false;
     await act(async () => {
       vi.advanceTimersByTime(ROUTINE_RUNNING_REFRESH_MS);
     });
     await flush();
 
-    // Armed -> disarmed triggered list + detail-by-deliveryId fetch and rendered full captured payload!
     expect(command).toHaveBeenCalledWith({
       type: "list_webhook_deliveries",
       scheduledTaskId: "sched-cap",
@@ -202,28 +219,16 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
     expect(sampleBox?.textContent).toContain("deploy.finished");
     expect(sampleBox?.textContent).toContain('"sha": "abc123"');
 
-    // Open Recent Deliveries drawer: list mode returns body-less summary (bodyBytes: 46),
-    // drawer shows "Show payload", clicking it fetches detail by deliveryId and displays the body.
+    // Recent Deliveries drawer: body-less list row expands via detail fetch.
     command.mockClear();
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-webhook-deliveries-toggle]")?.click();
-    });
+    await clickSel(container, "[data-webhook-deliveries-toggle]");
     await flush();
-    expect(command).toHaveBeenCalledWith({
-      type: "list_webhook_deliveries",
-      scheduledTaskId: "sched-cap",
-    });
-    const toggleBtn = container.querySelector<HTMLButtonElement>(
-      '[data-webhook-payload-toggle="whdel-cap-1"]',
-    );
+    expect(command).toHaveBeenCalledWith({ type: "list_webhook_deliveries", scheduledTaskId: "sched-cap" });
+    const toggleBtn = container.querySelector<HTMLButtonElement>('[data-webhook-payload-toggle="whdel-cap-1"]');
     expect(toggleBtn).not.toBeNull();
-    expect(container.querySelector("[data-webhook-deliveries-drawer]")?.textContent).not.toContain(
-      "No payload captured",
-    );
+    expect(container.querySelector("[data-webhook-deliveries-drawer]")?.textContent).not.toContain("No payload captured");
 
-    await act(async () => {
-      toggleBtn?.click();
-    });
+    await click(toggleBtn);
     await flush();
     expect(command).toHaveBeenCalledWith({
       type: "list_webhook_deliveries",
@@ -236,6 +241,11 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
   });
 
   it("sends write-only schedule.signature.secret on signed create and separates Rotate token vs Replace signing secret", async () => {
+    const ghTask = makeGitHubTask({
+      scheduledTaskId: "sched-gh",
+      title: "GitHub Hook",
+      webhookPath: "/v1/hooks/sched-gh/tok_ignored",
+    });
     const tasks: ScheduledTaskView[] = [
       makeTaskView({
         scheduledTaskId: "sched-url",
@@ -243,47 +253,17 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
         webhookAuth: "url_token",
         webhookPath: "/v1/hooks/sched-url/tok_old_1111",
       }),
-      makeTaskView({
-        scheduledTaskId: "sched-gh",
-        title: "GitHub Hook",
-        webhookAuth: "github",
-        webhookPath: "/v1/hooks/sched-gh/tok_ignored",
-        webhookSignature: "set",
-        schedule: {
-          type: "webhook",
-          signature: {
-            header: "X-Hub-Signature-256",
-            prefix: "sha256=",
-            encoding: "hex",
-            secretSet: true,
-          },
-        },
-      }),
+      ghTask,
     ];
 
     const { client, command } = makeHostClient(async (body) => {
-      if (body.type === "list_scheduled_tasks") {
-        return { ok: true, value: { scheduledTasks: [...tasks] } };
-      }
-      if (body.type === "list_webhook_deliveries") {
-        return { ok: true, value: { webhookDeliveries: [] } };
-      }
+      if (body.type === "list_scheduled_tasks") return { ok: true, value: { scheduledTasks: [...tasks] } };
+      if (body.type === "list_webhook_deliveries") return { ok: true, value: { webhookDeliveries: [] } };
       if (body.type === "create_scheduled_task") {
-        const created = makeTaskView({
+        const created = makeGitHubTask({
           scheduledTaskId: "sched-created",
           title: body.title ?? "Created Webhook",
           prompt: body.prompt,
-          webhookAuth: "github",
-          webhookSignature: "set",
-          schedule: {
-            type: "webhook",
-            signature: {
-              header: "X-Hub-Signature-256",
-              prefix: "sha256=",
-              encoding: "hex",
-              secretSet: true,
-            },
-          },
         });
         tasks.unshift(created);
         return { ok: true, value: { scheduledTask: created } };
@@ -301,124 +281,57 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
           },
         };
       }
-      if (body.type === "update_scheduled_task") {
-        return {
-          ok: true,
-          value: {
-            scheduledTask: makeTaskView({
-              scheduledTaskId: "sched-gh",
-              title: "GitHub Hook",
-              webhookAuth: "github",
-              webhookPath: "/v1/hooks/sched-gh/tok_ignored",
-              webhookSignature: "set",
-              schedule: {
-                type: "webhook",
-                signature: {
-                  header: "X-Hub-Signature-256",
-                  prefix: "sha256=",
-                  encoding: "hex",
-                  secretSet: true,
-                },
-              },
-            }),
-          },
-        };
-      }
+      if (body.type === "update_scheduled_task") return { ok: true, value: { scheduledTask: ghTask } };
       return { ok: true, value: {} };
     });
 
     const container = await mountWithHost(client);
 
     // 1. Token routine uses rotate_webhook_token ("Rotate token").
-    const urlCard = container.querySelector<HTMLElement>('[data-routine-row="sched-url"]');
-    expect(urlCard?.querySelector("[data-webhook-rotate-token]")).not.toBeNull();
-    expect(urlCard?.querySelector("[data-webhook-replace-secret]")).toBeNull();
-    await act(async () => {
-      urlCard?.querySelector<HTMLButtonElement>("[data-webhook-rotate-token]")?.click();
-    });
-    await act(async () => {
-      urlCard?.querySelector<HTMLButtonElement>("[data-webhook-rotate-confirm-btn]")?.click();
-    });
+    const urlCard = container.querySelector<HTMLElement>('[data-routine-row="sched-url"]')!;
+    expect(urlCard.querySelector("[data-webhook-rotate-token]")).not.toBeNull();
+    expect(urlCard.querySelector("[data-webhook-replace-secret]")).toBeNull();
+    await clickSel(urlCard, "[data-webhook-rotate-token]");
+    await clickSel(urlCard, "[data-webhook-rotate-confirm-btn]");
     await flush();
-    expect(command).toHaveBeenCalledWith({
-      type: "rotate_webhook_token",
-      scheduledTaskId: "sched-url",
-    });
-    expect(urlCard?.querySelector('[data-webhook-bearer-preview="sched-url"]')?.textContent).toBe(
+    expect(command).toHaveBeenCalledWith({ type: "rotate_webhook_token", scheduledTaskId: "sched-url" });
+    expect(urlCard.querySelector('[data-webhook-bearer-preview="sched-url"]')?.textContent).toBe(
       "Authorization: Bearer ••••••••2222",
     );
 
-    // 2. Signed GitHub routine uses update_scheduled_task ("Replace signing secret"), NEVER rotate_webhook_token.
-    const ghCard = container.querySelector<HTMLElement>('[data-routine-row="sched-gh"]');
-    expect(ghCard?.querySelector("[data-webhook-replace-secret]")).not.toBeNull();
-    expect(ghCard?.querySelector("[data-webhook-rotate-token]")).toBeNull();
+    // 2. Signed GitHub routine uses update_scheduled_task ("Replace signing secret"), never rotate_webhook_token.
+    const ghCard = container.querySelector<HTMLElement>('[data-routine-row="sched-gh"]')!;
+    expect(ghCard.querySelector("[data-webhook-replace-secret]")).not.toBeNull();
+    expect(ghCard.querySelector("[data-webhook-rotate-token]")).toBeNull();
     command.mockClear();
-    await act(async () => {
-      ghCard?.querySelector<HTMLButtonElement>("[data-webhook-replace-secret]")?.click();
-    });
-    const replaceInput = ghCard?.querySelector<HTMLInputElement>("[data-webhook-replace-secret-input]");
-    await act(async () => {
-      if (replaceInput) setNativeValue(replaceInput, "gh_secret_rotated_write_only");
-    });
-    await act(async () => {
-      ghCard?.querySelector<HTMLButtonElement>("[data-webhook-replace-secret-save]")?.click();
-    });
+    await clickSel(ghCard, "[data-webhook-replace-secret]");
+    await fill(ghCard.querySelector<HTMLInputElement>("[data-webhook-replace-secret-input]"), "gh_secret_rotated_write_only");
+    await clickSel(ghCard, "[data-webhook-replace-secret-save]");
     await flush();
     expect(command).toHaveBeenCalledWith({
       type: "update_scheduled_task",
       scheduledTaskId: "sched-gh",
       schedule: {
         type: "webhook",
-        signature: {
-          header: "X-Hub-Signature-256",
-          prefix: "sha256=",
-          encoding: "hex",
-          secretSet: true,
-          scheme: "github",
-          secret: "gh_secret_rotated_write_only",
-        },
+        signature: { ...GITHUB_SIG, scheme: "github", secret: "gh_secret_rotated_write_only" },
       },
     });
     expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "rotate_webhook_token" }));
-    expect(ghCard?.querySelector("[data-webhook-replace-secret-form]")).toBeNull();
+    expect(ghCard.querySelector("[data-webhook-replace-secret-form]")).toBeNull();
 
     // 3. Create flow: GitHub preset requires secret, generates secret on click, sends schedule.signature.secret.
     command.mockClear();
-    await act(async () => {
-      [...container.querySelectorAll<HTMLButtonElement>("button")]
-        .find((b) => b.textContent?.trim() === "Create routine")
-        ?.click();
-    });
-    await act(async () => {
-      [...container.querySelectorAll<HTMLButtonElement>('button[role="radio"]')]
-        .find((b) => b.textContent?.trim() === "Webhook")
-        ?.click();
-    });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-webhook-preset="github"]')?.click();
-    });
-    const titleInput = container.querySelector<HTMLInputElement>('input[name="routineTitle"]');
-    const promptInput = container.querySelector<HTMLTextAreaElement>('textarea[name="routinePrompt"]');
-    await act(async () => {
-      if (titleInput) setNativeValue(titleInput, "Release hook");
-      if (promptInput) setNativeValue(promptInput, "Deploy {{body}}");
-    });
-    // Submit without secret -> refused client-side!
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
-    });
+    await openWebhookCreateForm(container);
+    await clickSel(container, '[data-webhook-preset="github"]');
+    await fill(container.querySelector<HTMLInputElement>('input[name="routineTitle"]'), "Release hook");
+    await fill(container.querySelector<HTMLTextAreaElement>('textarea[name="routinePrompt"]'), "Deploy {{body}}");
+    await clickSel(container, 'button[type="submit"]');
     expect(command).not.toHaveBeenCalled();
 
-    // Click Generate -> populates write-only secret and submits cleanly.
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-webhook-generate-secret]")?.click();
-    });
-    const generatedSecret =
-      container.querySelector<HTMLInputElement>("[data-webhook-signing-secret-input]")?.value ?? "";
+    await clickSel(container, "[data-webhook-generate-secret]");
+    const generatedSecret = container.querySelector<HTMLInputElement>("[data-webhook-signing-secret-input]")?.value ?? "";
     expect(generatedSecret.startsWith("whsec_")).toBe(true);
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
-    });
+    await clickSel(container, 'button[type="submit"]');
     await flush();
     expect(command).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -439,149 +352,74 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
   it("fails closed when Web Crypto getRandomValues is unavailable without Math.random fallback and keeps manual entry working", async () => {
     const randomSpy = vi.spyOn(Math, "random");
     vi.stubGlobal("crypto", {});
-
     expect(generateWebhookSigningSecret("github")).toBeNull();
     expect(generateWebhookSigningSecret("standard_webhooks")).toBeNull();
     expect(randomSpy).not.toHaveBeenCalled();
 
-    const throwingCrypto = {
-      getRandomValues: () => {
-        throw new Error("entropy unavailable");
-      },
-    };
-    vi.stubGlobal("crypto", throwingCrypto);
+    vi.stubGlobal("crypto", {
+      getRandomValues: () => { throw new Error("entropy unavailable"); },
+    });
     expect(generateWebhookSigningSecret("slack")).toBeNull();
     expect(randomSpy).not.toHaveBeenCalled();
 
-    const initialTask = makeTaskView({
-      scheduledTaskId: "sched-gh-nocrypto",
-      title: "GitHub NoCrypto",
-      webhookAuth: "github",
-      webhookSignature: "set",
-      schedule: {
-        type: "webhook",
-        signature: {
-          header: "X-Hub-Signature-256",
-          prefix: "sha256=",
-          encoding: "hex",
-          secretSet: true,
-        },
-      },
-    });
+    const initialTask = makeGitHubTask({ scheduledTaskId: "sched-gh-nocrypto", title: "GitHub NoCrypto" });
     const tasks: ScheduledTaskView[] = [initialTask];
-
     const { client, command } = makeHostClient(async (body) => {
-      if (body.type === "list_scheduled_tasks") {
-        return { ok: true, value: { scheduledTasks: [...tasks] } };
-      }
-      if (body.type === "list_webhook_deliveries") {
-        return { ok: true, value: { webhookDeliveries: [] } };
-      }
-      if (body.type === "update_scheduled_task") {
-        return { ok: true, value: { scheduledTask: initialTask } };
-      }
+      if (body.type === "list_scheduled_tasks") return { ok: true, value: { scheduledTasks: [...tasks] } };
+      if (body.type === "list_webhook_deliveries") return { ok: true, value: { webhookDeliveries: [] } };
+      if (body.type === "update_scheduled_task") return { ok: true, value: { scheduledTask: initialTask } };
       if (body.type === "create_scheduled_task") {
-        const created = makeTaskView({
+        const created = makeGitHubTask({
           scheduledTaskId: "sched-manual-created",
           title: body.title ?? "Manual Hook",
           prompt: body.prompt,
-          webhookAuth: "github",
-          webhookSignature: "set",
-          schedule: {
-            type: "webhook",
-            signature: {
-              header: "X-Hub-Signature-256",
-              prefix: "sha256=",
-              encoding: "hex",
-              secretSet: true,
-            },
-          },
         });
         tasks.unshift(created);
         return { ok: true, value: { scheduledTask: created } };
       }
-      return { ok: false, error: { code: "internal", message: body.type, reason: body.type, retryable: false } };
+      return internalErr(body.type);
     });
 
     const container = await mountWithHost(client);
+    const noCryptoMsg = "Secure random generator is unavailable in this browser. Paste a signing secret manually.";
 
-    // 1. Replace signing secret flow: Generate fails closed with localized error, manual save succeeds.
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-webhook-replace-secret]")?.click();
-    });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-webhook-replace-secret-generate]")?.click();
-    });
-    const replaceInput = container.querySelector<HTMLInputElement>(
-      "[data-webhook-replace-secret-input]",
-    );
+    // 1. Replace signing secret flow: Generate fails closed, manual save succeeds.
+    await clickSel(container, "[data-webhook-replace-secret]");
+    await clickSel(container, "[data-webhook-replace-secret-generate]");
+    const replaceInput = container.querySelector<HTMLInputElement>("[data-webhook-replace-secret-input]");
     expect(replaceInput?.value).toBe("");
-    expect(container.textContent).toContain(
-      "Secure random generator is unavailable in this browser. Paste a signing secret manually.",
-    );
+    expect(container.textContent).toContain(noCryptoMsg);
     expect(randomSpy).not.toHaveBeenCalled();
 
     command.mockClear();
-    await act(async () => {
-      if (replaceInput) setNativeValue(replaceInput, "manual_replace_secret_987");
-    });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-webhook-replace-secret-save]")?.click();
-    });
+    await fill(replaceInput, "manual_replace_secret_987");
+    await clickSel(container, "[data-webhook-replace-secret-save]");
     await flush();
     expect(command).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "update_scheduled_task",
-        scheduledTaskId: "sched-gh-nocrypto",
-      }),
+      expect.objectContaining({ type: "update_scheduled_task", scheduledTaskId: "sched-gh-nocrypto" }),
     );
 
-    // 2. Create flow: Generate fails closed with localized error, manual secret create succeeds.
+    // 2. Create flow: Generate fails closed, manual secret create succeeds.
     command.mockClear();
-    await act(async () => {
-      [...container.querySelectorAll<HTMLButtonElement>("button")]
-        .find((b) => b.textContent?.trim() === "Create routine")
-        ?.click();
-    });
-    await act(async () => {
-      [...container.querySelectorAll<HTMLButtonElement>('button[role="radio"]')]
-        .find((b) => b.textContent?.trim() === "Webhook")
-        ?.click();
-    });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-webhook-preset="github"]')?.click();
-    });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-webhook-generate-secret]")?.click();
-    });
-    const createSecretInput = container.querySelector<HTMLInputElement>(
-      "[data-webhook-signing-secret-input]",
-    );
+    await openWebhookCreateForm(container);
+    await clickSel(container, '[data-webhook-preset="github"]');
+    await clickSel(container, "[data-webhook-generate-secret]");
+    const createSecretInput = container.querySelector<HTMLInputElement>("[data-webhook-signing-secret-input]");
     expect(createSecretInput?.value).toBe("");
-    expect(container.textContent).toContain(
-      "Secure random generator is unavailable in this browser. Paste a signing secret manually.",
-    );
+    expect(container.textContent).toContain(noCryptoMsg);
     expect(randomSpy).not.toHaveBeenCalled();
 
-    const titleInput = container.querySelector<HTMLInputElement>('input[name="routineTitle"]');
-    const promptInput = container.querySelector<HTMLTextAreaElement>('textarea[name="routinePrompt"]');
-    await act(async () => {
-      if (titleInput) setNativeValue(titleInput, "Manual Signed Hook");
-      if (promptInput) setNativeValue(promptInput, "Run {{body}}");
-      if (createSecretInput) setNativeValue(createSecretInput, "manual_create_secret_456");
-    });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
-    });
+    await fill(container.querySelector<HTMLInputElement>('input[name="routineTitle"]'), "Manual Signed Hook");
+    await fill(container.querySelector<HTMLTextAreaElement>('textarea[name="routinePrompt"]'), "Run {{body}}");
+    await fill(createSecretInput, "manual_create_secret_456");
+    await clickSel(container, 'button[type="submit"]');
     await flush();
     expect(command).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "create_scheduled_task",
         schedule: expect.objectContaining({
           type: "webhook",
-          signature: expect.objectContaining({
-            secret: "manual_create_secret_456",
-          }),
+          signature: expect.objectContaining({ secret: "manual_create_secret_456" }),
         }),
       }),
     );
@@ -589,82 +427,34 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
 
   it("clears the draft signing secret on any preset change including signed-to-signed transitions", async () => {
     const { client } = makeHostClient(async (body) => {
-      if (body.type === "list_scheduled_tasks") {
-        return { ok: true, value: { scheduledTasks: [] } };
-      }
-      if (body.type === "list_webhook_deliveries") {
-        return { ok: true, value: { webhookDeliveries: [] } };
-      }
-      return { ok: false, error: { code: "internal", message: body.type, reason: body.type, retryable: false } };
+      if (body.type === "list_scheduled_tasks") return { ok: true, value: { scheduledTasks: [] } };
+      if (body.type === "list_webhook_deliveries") return { ok: true, value: { webhookDeliveries: [] } };
+      return internalErr(body.type);
     });
-
     const container = await mountWithHost(client);
+    await openWebhookCreateForm(container);
 
-    await act(async () => {
-      [...container.querySelectorAll<HTMLButtonElement>("button")]
-        .find((b) => b.textContent?.trim() === "Create routine")
-        ?.click();
-    });
-    await act(async () => {
-      [...container.querySelectorAll<HTMLButtonElement>('button[role="radio"]')]
-        .find((b) => b.textContent?.trim() === "Webhook")
-        ?.click();
-    });
+    const secretValue = () => container.querySelector<HTMLInputElement>("[data-webhook-signing-secret-input]")?.value ?? "";
+    await clickSel(container, '[data-webhook-preset="github"]');
+    await clickSel(container, "[data-webhook-generate-secret]");
+    expect(secretValue().startsWith("whsec_")).toBe(true);
 
-    // GitHub -> Generate -> switch to Slack (signed -> signed) must clear draft secret.
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-webhook-preset="github"]')?.click();
-    });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-webhook-generate-secret]")?.click();
-    });
-    const secretInput = () =>
-      container.querySelector<HTMLInputElement>("[data-webhook-signing-secret-input]");
-    expect((secretInput()?.value ?? "").startsWith("whsec_")).toBe(true);
+    await clickSel(container, '[data-webhook-preset="slack"]');
+    expect(secretValue()).toBe("");
 
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-webhook-preset="slack"]')?.click();
-    });
-    expect(secretInput()?.value).toBe("");
-
-    // Slack -> Generate -> switch to Standard Webhooks (signed -> signed) must also clear draft secret.
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-webhook-generate-secret]")?.click();
-    });
-    expect((secretInput()?.value ?? "").startsWith("whsec_")).toBe(true);
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-webhook-preset="standard_webhooks"]')
-        ?.click();
-    });
-    expect(secretInput()?.value).toBe("");
+    await clickSel(container, "[data-webhook-generate-secret]");
+    expect(secretValue().startsWith("whsec_")).toBe(true);
+    await clickSel(container, '[data-webhook-preset="standard_webhooks"]');
+    expect(secretValue()).toBe("");
   });
 
   it("invalidates slow older capture detail fetches on armed-to-disarmed transition and hydrates the new deliveryId", async () => {
     vi.useFakeTimers();
     let captureArmed = true;
-    const oldDeliverySummary = makeDeliveryRow({
-      id: "del-old",
-      taskId: "sched-race",
-      outcome: "captured",
-      receivedAt: "2026-12-18T12:00:00.000Z",
-      bodyBytes: 42,
-    });
-    const newDeliverySummary = makeDeliveryRow({
-      id: "del-new",
-      taskId: "sched-race",
-      outcome: "captured",
-      receivedAt: "2026-12-18T12:01:00.000Z",
-      bodyBytes: 48,
-    });
-    const oldDeliveryFull = makeDeliveryRow({
-      ...oldDeliverySummary,
-      body: JSON.stringify({ event_type: "deploy.stale", version: "v1" }),
-    });
-    const newDeliveryFull = makeDeliveryRow({
-      ...newDeliverySummary,
-      body: JSON.stringify({ event_type: "deploy.fresh", version: "v2" }),
-    });
+    const oldSummary = makeDeliveryRow({ id: "del-old", taskId: "sched-race", outcome: "captured", receivedAt: "2026-12-18T12:00:00.000Z", bodyBytes: 42 });
+    const newSummary = makeDeliveryRow({ id: "del-new", taskId: "sched-race", outcome: "captured", receivedAt: "2026-12-18T12:01:00.000Z", bodyBytes: 48 });
+    const oldFull = makeDeliveryRow({ ...oldSummary, body: JSON.stringify({ event_type: "deploy.stale", version: "v1" }) });
+    const newFull = makeDeliveryRow({ ...newSummary, body: JSON.stringify({ event_type: "deploy.fresh", version: "v2" }) });
 
     let resolveOldDetail: ((result: Omit<CommandResult, "type" | "reqId">) => void) | null = null;
     const detailIdsRequested: string[] = [];
@@ -689,50 +479,33 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
         if (body.deliveryId) {
           detailIdsRequested.push(body.deliveryId);
           if (body.deliveryId === "del-old") {
-            return await new Promise<Omit<CommandResult, "type" | "reqId">>((resolve) => {
-              resolveOldDetail = resolve;
-            });
+            return new Promise((resolve) => { resolveOldDetail = resolve; });
           }
-          if (body.deliveryId === "del-new") {
-            return { ok: true, value: { webhookDeliveries: [newDeliveryFull] } };
-          }
+          if (body.deliveryId === "del-new") return { ok: true, value: { webhookDeliveries: [newFull] } };
         }
-        return {
-          ok: true,
-          value: {
-            webhookDeliveries: captureArmed
-              ? [oldDeliverySummary]
-              : [newDeliverySummary, oldDeliverySummary],
-          },
-        };
+        return { ok: true, value: { webhookDeliveries: captureArmed ? [oldSummary] : [newSummary, oldSummary] } };
       }
-      return { ok: false, error: { code: "internal", message: body.type, reason: body.type, retryable: false } };
+      return internalErr(body.type);
     });
 
     const container = await mountWithHost(client);
-
-    // Initial load started del-old detail fetch which is still pending.
     expect(detailIdsRequested).toEqual(["del-old"]);
     expect(resolveOldDetail).not.toBeNull();
 
-    // External webhook triggers capture auto-disarm -> next poll sees captureMode: false.
     captureArmed = false;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(ROUTINE_RUNNING_REFRESH_MS);
     });
     await flush();
 
-    // Disarm MUST NOT be suppressed by pending del-old; it immediately queries del-new and displays v2.
     expect(detailIdsRequested).toEqual(["del-old", "del-new"]);
-    const samplePreview = () =>
-      container.querySelector<HTMLElement>("[data-webhook-captured-sample]")?.textContent ?? "";
+    const samplePreview = () => container.querySelector<HTMLElement>("[data-webhook-captured-sample]")?.textContent ?? "";
     expect(samplePreview()).toContain("deploy.fresh");
     expect(samplePreview()).toContain("v2");
     expect(samplePreview()).not.toContain("deploy.stale");
 
-    // Releasing the slow del-old detail AFTER del-new MUST NOT overwrite the newer sample!
     await act(async () => {
-      resolveOldDetail?.({ ok: true, value: { webhookDeliveries: [oldDeliveryFull] } });
+      resolveOldDetail?.({ ok: true, value: { webhookDeliveries: [oldFull] } });
     });
     await flush();
     expect(samplePreview()).toContain("deploy.fresh");
@@ -744,18 +517,14 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
     const ownerTestRow = makeDeliveryRow({
       id: "whtest-live-1",
       taskId: "sched-owner",
-      outcome: "accepted",
       signatureVerified: false,
-      firingAccepted: true,
       headers: { "x-goat-test": "1", "content-type": "application/json" },
       body: JSON.stringify({ event_type: "owner.ping" }),
     });
     const ownerReplayRow = makeDeliveryRow({
       id: "whreplay-live-2",
       taskId: "sched-owner",
-      outcome: "accepted",
       signatureVerified: false,
-      firingAccepted: true,
       headers: { "x-goat-replay-of": "whtest-live-1" },
       body: JSON.stringify({ event_type: "owner.ping" }),
     });
@@ -778,50 +547,25 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
       signatureVerified: false,
       firingAccepted: false,
     });
+    const detailById: Record<string, ScheduledTaskWebhookDelivery> = {
+      "whtest-live-1": ownerTestRow,
+      "whreplay-live-2": ownerReplayRow,
+      "whtest-cap-3": ownerCapturedFull,
+    };
     let replayQueued = false;
 
     const { client } = makeHostClient(async (body) => {
       if (body.type === "list_scheduled_tasks") {
-        return {
-          ok: true,
-          value: {
-            scheduledTasks: [
-              makeTaskView({
-                scheduledTaskId: "sched-owner",
-                title: "Owner Flow Hook",
-                webhookAuth: "github",
-                webhookSignature: "set",
-                schedule: {
-                  type: "webhook",
-                  signature: {
-                    header: "X-Hub-Signature-256",
-                    prefix: "sha256=",
-                    encoding: "hex",
-                    secretSet: true,
-                  },
-                },
-              }),
-            ],
-          },
-        };
+        return { ok: true, value: { scheduledTasks: [makeGitHubTask({ scheduledTaskId: "sched-owner", title: "Owner Flow Hook" })] } };
       }
-      if (body.type === "test_webhook_task") {
-        return { ok: true, value: { webhookDeliveryId: "whtest-live-1" } };
-      }
+      if (body.type === "test_webhook_task") return { ok: true, value: { webhookDeliveryId: "whtest-live-1" } };
       if (body.type === "replay_webhook_delivery") {
         replayQueued = true;
         return { ok: true, value: { webhookDeliveryId: "whreplay-live-2" } };
       }
       if (body.type === "list_webhook_deliveries") {
-        if (body.deliveryId === "whtest-live-1") {
-          return { ok: true, value: { webhookDeliveries: [ownerTestRow] } };
-        }
-        if (body.deliveryId === "whreplay-live-2") {
-          return { ok: true, value: { webhookDeliveries: [ownerReplayRow] } };
-        }
-        if (body.deliveryId === "whtest-cap-3") {
-          return { ok: true, value: { webhookDeliveries: [ownerCapturedFull] } };
-        }
+        const detail = body.deliveryId ? detailById[body.deliveryId] : undefined;
+        if (detail) return { ok: true, value: { webhookDeliveries: [detail] } };
         return {
           ok: true,
           value: {
@@ -831,58 +575,43 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
           },
         };
       }
-      return { ok: false, error: { code: "internal", message: body.type, reason: body.type, retryable: false } };
+      return internalErr(body.type);
     });
 
     const container = await mountWithHost(client);
 
-    // 1. Captured owner sample (whtest-cap-3 with signatureVerified:false) is preserved and labeled honestly (NOT "Verified").
+    // 1. Captured owner sample labeled honestly (not "Verified").
     const sampleEl = container.querySelector<HTMLElement>("[data-webhook-captured-sample]");
     expect(sampleEl?.textContent).toContain("owner.sample");
     expect(sampleEl?.textContent).toContain("Captured sample payload");
     expect(sampleEl?.textContent).toContain("Owner test");
     expect(sampleEl?.textContent).not.toContain("Verified sample payload");
 
-    // 2. Send test event -> W1-A returns whtest-live-1 (signatureVerified:false, accepted) -> succeeds honestly (NOT "verified").
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-webhook-test-event]")?.click();
-    });
+    // 2. Send test event succeeds honestly (not "verified").
+    await clickSel(container, "[data-webhook-test-event]");
     await flush();
-    expect(container.textContent).toContain(
-      "Test event queued from host (owner request; sender signature not checked).",
-    );
+    expect(container.textContent).toContain("Test event queued from host (owner request; sender signature not checked).");
     expect(container.textContent).not.toContain("Test event delivered and verified.");
 
-    // 3. Open Recent Deliveries drawer -> owner rows show Owner test / Captured (0-LLM)+Owner test; external unverified shows Failed.
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-webhook-deliveries-toggle]")?.click();
-    });
+    // 3. Recent Deliveries drawer badges for owner vs external rows.
+    await clickSel(container, "[data-webhook-deliveries-toggle]");
     await flush();
-    const testItem = container.querySelector<HTMLElement>('[data-webhook-delivery-id="whtest-live-1"]');
-    expect(testItem?.textContent).toContain("Owner test");
-    expect(testItem?.textContent).not.toContain("Verified");
-    expect(testItem?.textContent).not.toContain("Failed");
+    const testItem = container.querySelector<HTMLElement>('[data-webhook-delivery-id="whtest-live-1"]')!;
+    expect(testItem.textContent).toContain("Owner test");
+    expect(testItem.textContent).not.toContain("Verified");
+    expect(testItem.textContent).not.toContain("Failed");
 
     const capItem = container.querySelector<HTMLElement>('[data-webhook-delivery-id="whtest-cap-3"]');
     expect(capItem?.textContent).toContain("Captured (0-LLM)");
     expect(capItem?.textContent).toContain("Owner test");
 
-    const badExternal = container.querySelector<HTMLElement>('[data-webhook-delivery-id="whdel-bad-4"]');
-    expect(badExternal?.textContent).toContain("Failed");
+    expect(container.querySelector('[data-webhook-delivery-id="whdel-bad-4"]')?.textContent).toContain("Failed");
 
-    // 4. Replay on whtest-live-1 -> W1-A returns whreplay-live-2 (signatureVerified:false, accepted) -> succeeds cleanly and shows Owner replay.
-    await act(async () => {
-      [...(testItem?.querySelectorAll<HTMLButtonElement>("button") ?? [])]
-        .find((b) => b.textContent?.trim() === "Replay")
-        ?.click();
-    });
+    // 4. Replay on whtest-live-1 queues cleanly and shows Owner replay after refresh.
+    await clickButton(testItem, "Replay");
     await flush();
-    expect(testItem?.textContent).toContain("Delivery queued for replay.");
-    await act(async () => {
-      [...container.querySelectorAll<HTMLButtonElement>("button")]
-        .find((b) => b.textContent?.includes("Refresh"))
-        ?.click();
-    });
+    expect(testItem.textContent).toContain("Delivery queued for replay.");
+    await click([...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Refresh")));
     await flush();
     const replayItem = container.querySelector<HTMLElement>('[data-webhook-delivery-id="whreplay-live-2"]');
     expect(replayItem?.textContent).toContain("Owner replay");

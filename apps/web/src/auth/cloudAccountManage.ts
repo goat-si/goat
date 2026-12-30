@@ -1,5 +1,4 @@
 // Sibling account-management & deletion client for GOAT 2 Cloud Auth (`/api/account/{unbind,delete}`).
-// Kept separate from `cloudAccountClient.ts` to keep every file well under the 1000-line ratchet.
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import {
   applyCloudAccountStatusUpdate,

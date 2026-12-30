@@ -1,9 +1,5 @@
-// P15 thread popout windows: one thread in its own window, beside the main window. This module is the pure registry
-// main uses for them (no Electron import; window/threadPopouts.ts builds the real BrowserWindow). It keeps:
-// - at most MAX_THREAD_POPOUTS windows; asking for a thread that already has one focuses that window instead,
-// - each popout attached to idle memory reclaim and registered with SecretCaptureGuard (without holding a hidden main
-//   window unthrottled: popouts own their own host WS and outbox adoption runs over IPC),
-// - the cards key the web client uses for a thread (threadOpenKey), so a notification click finds a popped-out thread.
+// Thread popouts own their host connections and hand their outboxes back over IPC,
+// so the main window can stay throttled while hidden.
 import { GOAT_THREAD_LINK_PREFIX, type DesktopThreadDeepLink } from "../app/deepLinks.ts";
 import type {
   BackgroundThrottleReason,
@@ -11,7 +7,6 @@ import type {
 } from "./backgroundThrottling.ts";
 
 export const MAX_THREAD_POPOUTS = 8;
-/** The web route a popout loads (apps/web/src/popout); the thread id is one encoded path segment. */
 export const THREAD_POPOUT_ROUTE = "/popout/thread/";
 export const POPOUT_PATH_PREFIX = "/popout/";
 export const THREAD_POPOUT_DEFAULT_SIZE = { width: 560, height: 760 } as const;
@@ -21,7 +16,6 @@ export const SURFACE_POPOUT_DEFAULT_SIZES = {
   terminal: { width: 820, height: 560 },
 } as const;
 export const THREAD_POPOUT_MIN_SIZE = { width: 380, height: 440 } as const;
-/** How far each further popout moves down and right of the one before, so they never open exactly on top of each other. */
 export const THREAD_POPOUT_CASCADE = 28;
 /** The longest cards key the main window's deep-link handler takes (apps/web useDesktopBridges.ts): dock back sends one. */
 export const MAX_THREAD_OPEN_KEY_LENGTH = 256;
@@ -37,7 +31,6 @@ export interface ThreadPopoutRef {
   readonly surface?: PopoutSurfaceKind;
   readonly environmentId?: string;
   readonly targetPath?: string;
-  /** The line a file window opens at. */
   readonly line?: number;
   readonly terminalId?: string;
   readonly diffScope?: PopoutDiffScope;
@@ -119,7 +112,6 @@ const validCwd = (value: unknown): value is string =>
 const validBaseRef = (value: unknown): value is string =>
   typeof value === "string" && value.trim().length > 0 && value.length <= 256 && !CONTROL_CHARS.test(value) && !/\s/u.test(value);
 
-/** A renderer's thread or standalone surface reference, or null when any field is off. */
 export function parseThreadPopoutRef(raw: unknown): ThreadPopoutRef | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
@@ -215,8 +207,7 @@ export function parseThreadPopoutRef(raw: unknown): ThreadPopoutRef | null {
 /** A handed right panel tab is one surface's JSON; the main page checks it (apps/web rightPanel/panelHandoff.ts). */
 const MAX_PANEL_TAB_LENGTH = 16_384;
 
-/** What a popout's close request asks besides closing. With dock, link shows the thread in the main window, with the right
- * panel tab the popout handed over; keepOpen (only with it) leaves the popout. */
+// Only docking can leave the popout open while handing its panel tab to the main window.
 export function parsePopoutDock(raw: unknown, ref: ThreadPopoutRef): { readonly keepOpen: boolean; readonly link: DesktopThreadDeepLink | null } {
   const { dock, keepOpen, panelTab } = raw as Record<string, unknown>;
   if (dock !== true) return { keepOpen: false, link: null };
@@ -234,7 +225,6 @@ export function parsePopoutDock(raw: unknown, ref: ThreadPopoutRef): { readonly 
 const finite = (value: unknown, min: number, max: number): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
 
-/** A renderer's open request: the thread and, optionally, where the window should go. Null when any field is off. */
 export function parseThreadPopoutRequest(raw: unknown): ThreadPopoutRequest | null {
   const ref = parseThreadPopoutRef(raw);
   if (ref === null) return null;
@@ -257,7 +247,6 @@ export function parseThreadPopoutRequest(raw: unknown): ThreadPopoutRequest | nu
 
 const DEFAULT_SURFACE_ENVIRONMENT_ID = "goat2-local";
 
-/** One popout per thread or per standalone surface target: the registry key of a popout reference. */
 export function threadPopoutKey(ref: ThreadPopoutRef): string {
   if (ref.surface === undefined) return JSON.stringify([ref.machineId ?? "", ref.threadId]);
   return JSON.stringify([
@@ -275,15 +264,11 @@ export function threadPopoutKey(ref: ThreadPopoutRef): string {
   ]);
 }
 
-/**
- * The web client's cards key for a thread (@goat2/client threadIdentity threadKey: a remote thread's key names its
- * machine). Notifications and deep links carry this key; threadPopoutWindow.test.ts pins the two together.
- */
+// Match the web client's threadKey so notifications and deep links find remote threads.
 export function threadOpenKey(ref: ThreadPopoutRef): string {
   return ref.machineId === null ? ref.threadId : ":remote:" + JSON.stringify([ref.machineId, ref.threadId]);
 }
 
-/** The page a popout loads: the app's own origin at THREAD_POPOUT_ROUTE, with machine and optional surface params. */
 export function threadPopoutUrl(applicationUrl: string, ref: ThreadPopoutRef): string {
   const app = new URL(applicationUrl);
   const url = new URL(THREAD_POPOUT_ROUTE + encodeURIComponent(ref.threadId), app);
@@ -315,11 +300,8 @@ function canonicalSearchParams(params: URLSearchParams): string {
     .join("&");
 }
 
-/**
- * Where a navigation of a popout's page goes: its own page (exact pathname and canonical query params) stays, a reload;
- * another page of the app opens in the main window (a popout never becomes a second full app with its own saved place);
- * another popout's page is refused (it never loads in the main window); anything else goes to the browser.
- */
+// A popout may reload its own route but never become a second main window.
+// The main window must never load another popout's route.
 export function threadPopoutNavigation(
   url: string,
   ownUrl: string,
@@ -345,11 +327,7 @@ const centerIn = (rect: Rect, area: Rect) =>
   rect.y + rect.height / 2 >= area.y &&
   rect.y + rect.height / 2 < area.y + area.height;
 
-/**
- * Where a popout opens: the requested bounds when their centre is on a display, else centred over the main window
- * (or the first display), each further popout THREAD_POPOUT_CASCADE further down and right. Always inside one work
- * area and never smaller than THREAD_POPOUT_MIN_SIZE or larger than that area.
- */
+// Use the centre to select a work area before clamping the popout to that display.
 export function threadPopoutBounds(input: {
   readonly requested?: ThreadPopoutBounds | undefined;
   readonly index: number;
@@ -403,7 +381,6 @@ export interface ThreadPopoutManagerDeps<W extends ThreadPopoutWindowLike> {
   readonly mainContents: () => BackgroundThrottlingWebContentsLike | undefined;
   /** The app's SecretCaptureGuard: each popout gets its own holds and cleanup. */
   readonly secretCapture: { register(win: W): void };
-  /** Attaches idle memory reclaim so popouts reclaim memory when hidden or under memory pressure. */
   readonly idleReclaim?: { attach(win: W): void };
   /** Retained for caller compatibility; popouts no longer disable main-window background throttling. */
   readonly holdThrottling?: (contents: BackgroundThrottlingWebContentsLike, reason: BackgroundThrottleReason, held: boolean) => void;
@@ -413,24 +390,15 @@ export interface ThreadPopoutManagerDeps<W extends ThreadPopoutWindowLike> {
 }
 
 export interface ThreadPopoutManager<W extends ThreadPopoutWindowLike> {
-  /** Opens the thread in its own window, or focuses the window it already has. */
   open(request: ThreadPopoutRequest): ThreadPopoutOpenResult;
-  /** Closes the thread's popout; false when it has none. */
   close(ref: ThreadPopoutRef): boolean;
-  /**
-   * Focuses the popout showing the thread with this cards key (a notification's threadId); false when none does.
-   * beforeFocus runs on that window first (a deep link leaves its fullscreen there, window/fullscreenExit.ts).
-   */
+  // A deep link can exit the target window's HTML fullscreen before focusing it.
   focusThread(openKey: string, beforeFocus?: (win: W) => void): boolean;
-  /** Whether the window is one of the open popouts. */
   isPopout(win: unknown): boolean;
-  /** The thread a popout window shows. */
   refOf(win: unknown): ThreadPopoutRef | null;
   list(): ThreadPopoutRef[];
   windows(): W[];
-  /** Closes every popout (the main window closed or the app quits). */
   closeAll(): void;
-  /** A new main window: the popouts' hold moves to it from the one that closed. */
   mainWindowChanged(): void;
 }
 

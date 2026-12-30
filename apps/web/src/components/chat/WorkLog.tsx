@@ -64,7 +64,6 @@ function WorkLogLine({ icon, label, trailing, wrapLabel, ...lineProps }: RowCont
       {...lineProps}
       className={cn(
         "flex min-h-6 min-w-0 gap-1.5 text-work-log",
-        // A wrapped label keeps its icon beside the first line.
         wrapLabel ? "items-start" : "items-center",
         lineProps.role === "button" && focusRingClassName,
       )}
@@ -138,10 +137,7 @@ type RowProps = Omit<ComponentProps<"div">, "className" | "style"> & {
   toggle?: LineProps | undefined;
 };
 
-/**
- * Div disclosure permits selectable detail and nested actions. `toggle` goes on
- * the header line only: assistive tech hides a button's children.
- */
+/** Limit the button role to the header so assistive technology can reach nested actions and selectable details. */
 export function WorkLogRow({
   icon,
   label,

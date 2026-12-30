@@ -1,16 +1,9 @@
-//! The launcher's network helper: a process outside the sandbox that serves the egress proxy and forwards named
-//! loopback ports.
-//!
-//! The launcher becomes the program with "exec", so nothing of it stays behind to serve a proxy. Before it puts
-//! the sandbox up it therefore forks this helper, twice, so that the program never finds a child it did not
-//! start (a program that waits for all its children would hang). The launcher has one thread, so the forked copy
-//! may go on without exec. The helper:
-//! - closes every descriptor but its own and points 0-2 at /dev/null: the host waits for the end of the
-//!   program's output and of the launcher's status pipe,
-//! - stays in the program's process group, so a signal to the group ends it too,
-//! - leaves when the program exits, after at most [DRAIN] for connections that are still open.
-//!
-//! Without the helper the program has no network. Losing it can only close things.
+//! The single-threaded launcher double-forks before sandboxing so the proxy survives exec without
+//! leaving a child the program could wait on. The helper serves egress and named loopback ports
+//! outside the sandbox. Losing it cuts network access.
+//! It redirects stdio to `/dev/null` and closes unrelated descriptors so host output and status
+//! reads reach EOF. Group signals still reach it. After program exit it drains connections for at
+//! most `DRAIN`.
 
 mod watch;
 

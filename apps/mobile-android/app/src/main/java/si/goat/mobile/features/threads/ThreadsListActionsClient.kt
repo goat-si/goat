@@ -85,6 +85,9 @@ interface ThreadsListActionsClient {
 
     suspend fun markThreadUnread(threadId: String): CoreActionResult
 
+    /** The person marked the thread unread on this phone, so a read that waits for its computer no longer goes out. */
+    fun cancelWaitingRead(threadId: String) {}
+
     suspend fun renameThread(threadId: String, title: String): CoreActionResult
 
     suspend fun deleteThread(threadId: String): CoreActionResult

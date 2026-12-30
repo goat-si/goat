@@ -1,19 +1,9 @@
-//! Turn-start parallel memory prewarming ([`TurnMemoryPrewarm`]).
+//! Run recall and Bekko prewarm alongside turn preparation. Work on a dedup snapshot and commit
+//! `updated_dedup_set` only on `TurnStartResult::Accepted`. Discard results if policy
+//! generation, thread ceiling, shared-memory exclusion or bot ID changes before send.
 //!
-//! Launches per-turn memory recall and non-blocking Bekko embedder prewarming concurrently with
-//! pre-run work (git checkpoint, portable fork loading, native skill discovery, provider handoff,
-//! and live capability updates) so recall typically adds 0ms of sequential wait before
-//! `session.start_turn_gated`:
-//! - Never mutates the actor's live `recalled_chunks` set during prewarm: operates on a cloned
-//!   dedup snapshot and returns `updated_dedup_set` to commit ONLY on `TurnStartResult::Accepted`.
-//! - Pins `(policy_generation, thread_ceiling, exclude_shared_memory, bot_id)` captured at prewarm
-//!   launch so any policy or bot-isolation drift before `start_turn` discards the prewarmed output
-//!   cleanly (P0-01.8 send-fence safe).
-//! - Aborts any in-flight background recall task immediately on `Drop` or Stop cancellation
-//!   (lost-wakeup-free `Notify` ordering).
-//! - If a fresh bot brief ended up injecting legacy standing notes (`brief_included_bot_notes`)
-//!   while prewarm ran without that flag, discards the prewarmed output and reruns bounded recall
-//!   with `brief_included_bot_notes: true` against untouched `prior_chunks`.
+//! Drop and Stop abort pending work with `Notify` ordered to avoid lost wakeups. If the brief
+//! added standing notes meanwhile, rerun bounded recall from the original snapshot.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -208,12 +198,12 @@ impl TurnMemoryPrewarm {
         }
     }
 
-    /// Policy generation captured when prewarm launched (for P0-01.8 send-fence enforcement).
+    /// Policy generation at launch for the send-fence check.
     pub fn policy_generation(&self) -> u64 {
         self.policy_generation
     }
 
-    /// Thread ceiling captured when prewarm launched (for P0-01.8 send-fence enforcement).
+    /// Thread ceiling at launch for the send-fence check.
     pub fn thread_ceiling(&self) -> LaunchMemoryCeiling {
         self.thread_ceiling
     }
@@ -246,9 +236,8 @@ impl TurnMemoryPrewarm {
             return None;
         }
 
-        // If a fresh bot brief ended up injecting legacy standing notes, discard the prewarmed
-        // output and rerun bounded recall with `brief_included_bot_notes = true` against the
-        // untouched `prior_chunks` so legacy notes are never duplicated and no slots are lost.
+        // Reuse the original dedup set so the new brief neither duplicates notes nor costs
+        // recall slots.
         if brief_included_bot_notes
             && self.req.bot_id.is_some()
             && !self.req.brief_included_bot_notes
@@ -304,8 +293,8 @@ impl Drop for TurnMemoryPrewarm {
     }
 }
 
-/// Appends `<recalled_memories>` to the last input text and returns the prior text for P0-01.8
-/// rollback if policy changes before `start_turn`.
+/// Append recall to the last text input, returning its old text for rollback if policy changes
+/// before `start_turn`.
 pub fn append_recalled_block_to_inputs(
     inputs: &mut [goat2_engine_api::EngineInput],
     rendered_block: &str,

@@ -49,120 +49,48 @@ import { AgentDetail } from "../agents/AgentDetail.tsx";
 import type { AgentEntry } from "../agents/model.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { workerThreads } from "../host/cardSelectors.ts";
+import { parityCard as makeCard, parityProviders } from "../host/__tests__/fakeHostFixtures.ts";
 import { HostClient } from "../host/client.ts";
 import { line as makeLine } from "../host/fakeHost.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { BotRowData, HostState } from "../host/store.ts";
 import { emptyState } from "../host/store.ts";
 import { threadKey } from "../host/threadIdentity.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
+import { BotChatTestTransport, installTimelineDomShims } from "../bot-home/botChatTestHarness.tsx";
 import { knowLocalNode } from "../test/localFleet.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
+import { deriveStopAgentsTargetsForChildren } from "../composer/threadComposerBanners.ts";
 import {
   V1I18n,
   V1ThreadComposerBannerStack,
-  deriveStopAgentsTargetsForChildren,
   pendingBackgroundWorkHoldsTurn,
 } from "../surfaces.ts";
 import { V1AgentsDetailsSection, ThreadSidebarList } from "../surfaces.threads.ts";
 import type { ClientFrame, HostFrame, LogLine, ThreadCard } from "../host/wire.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";
-import type { ServerProviderEntry } from "../providers/wire.ts";
 import { ThreadColumn } from "./ThreadMode.tsx";
 import { clearComposerStopStateForTests, clearPendingComposerStop, usePersistentComposerStop } from "./usePersistentComposerStop.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-class TestTransport implements Transport {
-  state: ConnectionState = "open";
-  sent: ClientFrame[] = [];
+class TestTransport extends BotChatTestTransport {
   autoAckStop = false;
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
-  send(frame: ClientFrame) {
-    this.sent.push(frame);
+  override send(frame: ClientFrame) {
+    super.send(frame);
     if (this.autoAckStop && frame.type === "stop_thread") {
       queueMicrotask(() => {
         this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} } as HostFrame);
       });
     }
   }
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frameCbs.add(cb);
-    return () => {
-      this.frameCbs.delete(cb);
-    };
-  }
-  onState(cb: (s: ConnectionState) => void) {
-    this.stateCbs.add(cb);
-    return () => {
-      this.stateCbs.delete(cb);
-    };
-  }
-  close() {}
-  emit(frame: HostFrame) {
-    for (const cb of this.frameCbs) cb(frame);
-  }
 }
 
-const PROVIDERS: ServerProviderEntry[] = [
-  {
-    instanceId: "claudeAgent",
-    label: "Claude Agent",
-    driver: "claudeAgent",
-    kind: "builtin",
-    enabled: true,
-    models: [{ id: "claude-opus-4-6", label: "Claude Opus 4.6", supportsReasoning: true, defaultReasoningEffort: "high" }],
-    status: { instanceId: "claudeAgent", driver: "claudeAgent", label: "Claude Agent", state: "ready", auth: { status: "authenticated" }, quota: null, checkedAt: "2026-12-01T00:00:00Z", models: [] },
-  },
-  {
-    instanceId: "codex",
-    label: "Codex",
-    driver: "codex",
-    kind: "builtin",
-    enabled: true,
-    models: [{ id: "gpt-5", label: "GPT-5", supportsReasoning: true, defaultReasoningEffort: "high" }],
-    status: { instanceId: "codex", driver: "codex", label: "Codex", state: "ready", auth: { status: "authenticated" }, quota: null, checkedAt: "2026-12-01T00:00:00Z", models: [] },
-  },
-] as unknown as ServerProviderEntry[];
-
+const PROVIDERS = parityProviders();
 const NOW_ISO = "2026-12-01T10:05:00.000Z";
 
-function makeCard(id: string, patch: Partial<ThreadCard> = {}): ThreadCard {
-  return {
-    id,
-    kind: "user",
-    title: `Thread ${id}`,
-    projectId: null,
-    botId: null,
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-5" },
-      runtimeMode: "full-access",
-      cwd: "/repo",
-    },
-    engineRef: null,
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "",
-    children: { running: 0, total: 0 },
-    archivedAt: null,
-    followUpMode: "steer",
-    updatedAt: "2026-12-01T10:00:00.000Z",
-    epoch: "e1",
-    appliedSeq: 0,
-    cardSeq: 1,
-    ...patch,
-  };
-}
-
 let mountedCleanups: Array<() => void> = [];
-const origMatchMedia = window.matchMedia;
-const origRAF = globalThis.requestAnimationFrame;
-const origCAF = globalThis.cancelAnimationFrame;
-const origRO = globalThis.ResizeObserver;
+let restoreTimeline: () => void;
 const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
 
 const origRangeRect = Range.prototype.getBoundingClientRect;
@@ -203,28 +131,7 @@ beforeEach(() => {
   if (!Range.prototype.getBoundingClientRect) {
     Range.prototype.getBoundingClientRect = (() => new DOMRect(0, 0, 0, 0)) as unknown as Range["getBoundingClientRect"];
   }
-  window.matchMedia = vi.fn((query: string) => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    dispatchEvent: vi.fn(() => false),
-  })) as unknown as typeof window.matchMedia;
-  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-    cb(0);
-    return 1;
-  }) as typeof requestAnimationFrame;
-  globalThis.cancelAnimationFrame = vi.fn() as unknown as typeof cancelAnimationFrame;
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    } as unknown as typeof ResizeObserver;
-  }
+  restoreTimeline = installTimelineDomShims();
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
 
@@ -233,10 +140,7 @@ afterEach(() => {
   clearComposerStopStateForTests();
   for (const fn of mountedCleanups.splice(0)) fn();
   document.body.innerHTML = "";
-  window.matchMedia = origMatchMedia;
-  globalThis.requestAnimationFrame = origRAF;
-  globalThis.cancelAnimationFrame = origCAF;
-  globalThis.ResizeObserver = origRO;
+  restoreTimeline();
   HTMLElement.prototype.scrollIntoView = origScrollIntoView;
   Range.prototype.getBoundingClientRect = origRangeRect;
   globalThis.DOMRect = origDOMRect;

@@ -40,10 +40,12 @@ function initialWidth(): PreferredWidth {
 
 /** rowRef: the row the chat and the panel share (a stable callback, read once), which caps the width of a panel that
  * resizes itself. */
-export function SplitThreadLayout({ chat, panel, split, title = null, onSwitch, onOpenFull, onClose, rowRef, navigationKey = "" }: {
+export function SplitThreadLayout({ chat, panel, split, chatAway = false, title = null, onSwitch, onOpenFull, onClose, rowRef, navigationKey = "" }: {
   readonly chat: ReactNode;
   readonly panel: ReactNode;
   readonly split: boolean;
+  /** True when a docked right panel is maximized: collapses the chat column to 0 while keeping it mounted. */
+  readonly chatAway?: boolean | undefined;
   /** The split thread's title; null while its card is not known. */
   readonly title?: string | null;
   readonly onSwitch?: (() => void) | undefined;
@@ -124,8 +126,9 @@ export function SplitThreadLayout({ chat, panel, split, title = null, onSwitch, 
     onPointerDownCapture: () => setActive(side),
     onFocusCapture: () => setActive(side),
   } : {};
+  const hideMain = narrow || chatAway;
   return <div ref={attachRow} data-split-layout="" {...panelAnimation.attributes} style={{ ...panelAnimation.style, display: "flex", flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}>
-    <div data-split-main="" {...marks("main")} inert={narrow || undefined} aria-hidden={narrow || undefined} style={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0, visibility: narrow ? "hidden" : undefined }}>{chat}</div>
+    <div data-split-main="" data-chat-column-maximized-away={chatAway ? "true" : undefined} {...marks("main")} inert={hideMain || undefined} aria-hidden={hideMain || undefined} style={{ display: "flex", flex: chatAway ? "none" : 1, minWidth: 0, minHeight: 0, overflow: chatAway ? "clip" : undefined, visibility: hideMain ? "hidden" : undefined, width: chatAway ? 0 : undefined }}>{chat}</div>
     {split ? <div data-split-panel="" {...marks("split")} style={{ display: "flex", flexDirection: "column", flex: "none", minHeight: 0, width: narrow ? "100%" : width, position: narrow ? "absolute" : "relative", inset: narrow ? 0 : undefined, background: "var(--goat2-canvas)" }} onKeyDown={(event) => {
       if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;
       if ((event.target as Element).closest('[role="dialog"], [role="menu"], [data-slot="popover-popup"], [data-slot="select-popup"]')) return;

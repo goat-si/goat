@@ -5,42 +5,13 @@ use super::*;
 
 use goat2_host::api::{ReportOutcome, ReportResultArgs};
 
-pub(super) fn connect(peer_a: &PeerNodeHarness, peer_b: &PeerNodeHarness) {
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b);
-}
-
 pub(super) fn remote_task(task: &str, key: &str) -> TaskCreateArgs {
     TaskCreateArgs {
-        capabilities: None,
-        interaction_mode: None,
-        task: task.into(),
         title: Some("Remote reporting task".into()),
         cwd: Some("/tmp".into()),
-        host: None,
-        model: None,
-        target: Some(TaskCreateTarget {
-            driver: None,
-            host: Some("peer-b".into()),
-            provider_instance_id: None,
-            model: None,
-            options: None,
-        }),
-        runtime_mode: None,
-        role: None,
-        continue_from: None,
-        isolation: None,
-        workspace_strategy: None,
-        mode: None,
-        timeout_ms: None,
+        target: Some(task_target("peer-b")),
         client_request_id: Some(key.into()),
-        machine: None,
-        bot_work_kind: None,
-        attachments: None,
+        ..task_request(task)
     }
 }
 
@@ -51,17 +22,10 @@ pub(super) fn remote_task(task: &str, key: &str) -> TaskCreateArgs {
 /// own report (`apps/server/src/remoteReports/RemoteReportService.ts:767-800` @ 916b5ccc1).
 #[tokio::test]
 async fn remote_task_report_result_reaches_the_origin_with_its_outcome() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    connect(&peer_a, &peer_b);
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-report-result",
-        "Origin Coord",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (peer_a, peer_b) = linked_pair().await;
+    let (coord_id, coord_caller) = peer_a
+        .active_thread("coord-report-result", "Origin Coord", RuntimeMode::Auto)
+        .await;
 
     let task = unwrap_ok(
         peer_a
@@ -74,7 +38,7 @@ async fn remote_task_report_result_reaches_the_origin_with_its_outcome() {
             .await,
     );
     let task_tid = ThreadId::new(task["threadId"].as_str().unwrap().to_owned());
-    let worker = wait_for_active_caller(&peer_b.host, &peer_b.fake, &task_tid).await;
+    let worker = peer_b.active_caller(&task_tid).await;
     assert_eq!(worker.kind, ThreadKind::Worker);
 
     let recorded = unwrap_ok(
@@ -174,30 +138,10 @@ async fn local_launch_restart_case(strip_completion_seq: bool) {
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    title: "Lane cut by a restart".into(),
-                    host: None,
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
                     message: Some("Long work".into()),
                     notify_on_completion: Some(true),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("launch-before-restart".into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("Lane cut by a restart", None)
                 },
             )
             .await,
@@ -291,6 +235,7 @@ pub(super) async fn make_peer_at(
     let router = peer_router(Arc::new(host.clone()), access.clone(), WsOptions::default());
     let server = tokio::spawn(serve_peers(rx, router));
     let harness = PeerNodeHarness {
+        node_id: node_id.to_owned(),
         _dir: tempfile::tempdir().unwrap(),
         host,
         fake,
@@ -309,22 +254,15 @@ async fn a_replayed_remote_run_end_carries_that_runs_own_report() {
     let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
     let (peer_b, settled) = make_peer_at("peer-b", &["peer-a", "peer-b"], b_dir.path(), 1).await;
     peer_b.host.start(&settled).await.unwrap();
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a.clone());
+    let dialer_a = peer_a.dial(&peer_b);
     // The origin stays a bound member but cannot be reached from peer-b: run ends wait for it.
     let unreachable = LoopbackMeshDialer::new("peer-b", "peer-b");
     let (closed, _) = mpsc::channel(1);
     unreachable.register("peer-a", "peer-a", closed);
     peer_b.host.set_peer_dialer(unreachable);
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-replay",
-        "Origin Coord",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (coord_id, coord_caller) = peer_a
+        .active_thread("coord-replay", "Origin Coord", RuntimeMode::Auto)
+        .await;
     let task = unwrap_ok(
         peer_a
             .host
@@ -342,7 +280,7 @@ async fn a_replayed_remote_run_end_carries_that_runs_own_report() {
         tests: None,
         run_id: Some(run_id),
     };
-    let first = wait_for_active_caller(&peer_b.host, &peer_b.fake, &task_tid).await;
+    let first = peer_b.active_caller(&task_tid).await;
     unwrap_ok(
         peer_b
             .host
@@ -365,22 +303,16 @@ async fn a_replayed_remote_run_end_carries_that_runs_own_report() {
             .thread_send(
                 &coord_caller,
                 ThreadSendArgs {
-                    thread_id: task_tid.clone(),
-                    host: Some("peer-b".into()),
-                    text: "Second round".into(),
                     mode: Some(InputMode::Followup),
                     client_request_id: Some("second-round".into()),
-                    wait_for_reply: None,
-                    wait_timeout_ms: None,
-                    reply_to: None,
-                    attachments: None,
+                    ..send_request(task_tid.clone(), Some("peer-b"), "Second round")
                 },
             )
             .await,
     );
     let start = Instant::now();
     let second = loop {
-        let caller = wait_for_active_caller(&peer_b.host, &peer_b.fake, &task_tid).await;
+        let caller = peer_b.active_caller(&task_tid).await;
         if caller.run_id != first.run_id {
             break caller;
         }
@@ -425,9 +357,7 @@ async fn a_replayed_remote_run_end_carries_that_runs_own_report() {
     drop(peer_b);
     let (peer_b, settled) = make_peer_at("peer-b", &["peer-a", "peer-b"], b_dir.path(), 2).await;
     dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b);
+    peer_b.dial(&peer_a);
     peer_b.host.start(&settled).await.unwrap();
 
     let first_wake = wait_for_log_matching(&peer_a.host, &coord_id, "first run end", |t| {
@@ -462,14 +392,9 @@ async fn a_replayed_remote_run_end_carries_that_runs_own_report() {
 #[tokio::test]
 async fn a_task_whose_first_message_cannot_be_taken_leaves_no_child() {
     let peer = make_peer("peer-a", &["peer-a"], manual_script()).await;
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer.host,
-        &peer.fake,
-        "coord-big-task",
-        "Parent",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (coord_id, coord_caller) = peer
+        .active_thread("coord-big-task", "Parent", RuntimeMode::Auto)
+        .await;
     // Under the 64 KB task limit; twice that once JSON escapes it in the log line.
     let task = "\"".repeat(40_000);
     let mut args = remote_task(&task, "big-first-message");
@@ -511,14 +436,9 @@ async fn a_task_whose_first_message_cannot_be_taken_leaves_no_child() {
 #[tokio::test]
 async fn a_long_key_counts_toward_the_task_log_line() {
     let peer = make_peer("peer-a", &["peer-a"], manual_script()).await;
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer.host,
-        &peer.fake,
-        "coord-long-key",
-        "Parent",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (coord_id, coord_caller) = peer
+        .active_thread("coord-long-key", "Parent", RuntimeMode::Auto)
+        .await;
     let mut args = goat2_host::api::thread_start_input(
         "a".repeat(goat2_contracts::limits::BLOB_THRESHOLD_BYTES - 1024 - 64),
     );
@@ -559,20 +479,10 @@ async fn a_remote_binding_saved_without_a_completion_position_still_wakes_the_or
     let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
     let (peer_b, settled) = make_peer_at("peer-b", &["peer-a", "peer-b"], b_dir.path(), 1).await;
     peer_b.host.start(&settled).await.unwrap();
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a.clone());
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b);
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-legacy-remote",
-        "Origin Coord",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (dialer_a, _) = connect_named(&peer_a, &peer_b, "peer-a", "peer-b");
+    let (coord_id, coord_caller) = peer_a
+        .active_thread("coord-legacy-remote", "Origin Coord", RuntimeMode::Auto)
+        .await;
     let task = unwrap_ok(
         peer_a
             .host
@@ -584,7 +494,7 @@ async fn a_remote_binding_saved_without_a_completion_position_still_wakes_the_or
             .await,
     );
     let task_tid = ThreadId::new(task["threadId"].as_str().unwrap().to_owned());
-    wait_for_active_caller(&peer_b.host, &peer_b.fake, &task_tid).await;
+    peer_b.active_caller(&task_tid).await;
     peer_b.host.shutdown().await;
     peer_b.server.abort();
     drop(peer_b);
@@ -600,9 +510,7 @@ async fn a_remote_binding_saved_without_a_completion_position_still_wakes_the_or
     let (peer_b, settled) = make_peer_at("peer-b", &["peer-a", "peer-b"], b_dir.path(), 2).await;
     assert!(settled.contains(&task_tid));
     dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b);
+    peer_b.dial(&peer_a);
     peer_b.host.start(&settled).await.unwrap();
     wait_for_log_matching(
         &peer_a.host,

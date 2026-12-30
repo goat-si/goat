@@ -10,15 +10,15 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use goat2_contracts::{ServerProviderSkill, SkillSource};
 use goat2_engine_api::ProviderTarget;
 use regex::Regex;
 use serde_json::Value;
 
-use super::skill_access::{WorkspaceTrust, launch_home};
+use super::skill_access::{WorkspaceTrust, launch_env_var, launch_home};
 use crate::flavor::PromptContext;
+use crate::probe::support::{PROVIDER_PROBE_ENVIRONMENT, resolve_provider_probe_timeout};
 use crate::process::Launch;
 
 /// v1 `GROK_SKILLS_PROBE_TIMEOUT_MS`.
@@ -147,24 +147,6 @@ fn collides(with: Option<&Value>) -> bool {
     }
 }
 
-fn lookup(launch_env: &[(String, String)], name: &str) -> Option<String> {
-    launch_env
-        .iter()
-        .rev()
-        .find(|(key, _)| key == name)
-        .map(|(_, value)| value.clone())
-        .or_else(|| std::env::var(name).ok())
-}
-
-/// v1 `resolveProviderProbeTimeoutMs("grok", 4000, env)`: an override only extends the default.
-fn probe_timeout(launch_env: &[(String, String)]) -> Duration {
-    let ms = lookup(launch_env, "GOAT_GROK_PROBE_TIMEOUT_MS")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|ms| *ms > GROK_SKILLS_PROBE_TIMEOUT_MS && *ms <= 2_147_483_647)
-        .unwrap_or(GROK_SKILLS_PROBE_TIMEOUT_MS);
-    Duration::from_millis(ms)
-}
-
 /// v1 `discoverGrokSkills` (skills.ts:90-146): run `<grok> inspect --json` in the session's
 /// working directory with the session environment plus v1's probe variables. None on spawn
 /// failure, timeout, non-zero exit, output past v1's 8 MiB probe cap (skills.ts:97-109 collects
@@ -179,12 +161,8 @@ pub async fn discover_skills(program: &Path, context: &PromptContext) -> Option<
     // On Windows a name matches whatever its case, and an npm shim is followed to what it runs
     // (crate::process::resolve_launch).
     let child_var = |wanted: &str| {
-        context
-            .launch_env
-            .iter()
-            .rev()
-            .find(|(name, _)| crate::process::same_env_name(name.as_ref(), wanted, cfg!(windows)))
-            .map(|(_, value)| std::ffi::OsString::from(value))
+        launch_env_var(&context.launch_env, wanted)
+            .map(std::ffi::OsString::from)
             .or_else(|| std::env::var_os(wanted))
     };
     let cwd = (!context.cwd.is_empty()).then(|| std::path::Path::new(&context.cwd));
@@ -223,26 +201,24 @@ pub async fn discover_skills(program: &Path, context: &PromptContext) -> Option<
         command.env(name, value);
     }
     // v1 providerProbeEnvironment + grokProbeEnvironment.
-    for (name, value) in [
-        ("MISE_OFFLINE", "1"),
-        ("MISE_AUTO_INSTALL", "0"),
-        ("MISE_NOT_FOUND_AUTO_INSTALL", "0"),
-        ("npm_config_offline", "true"),
-        ("NPM_CONFIG_OFFLINE", "true"),
-        ("UV_OFFLINE", "1"),
-        ("COREPACK_ENABLE_NETWORK", "0"),
-        ("GROK_DISABLE_AUTOUPDATER", "1"),
-    ] {
+    for (name, value) in PROVIDER_PROBE_ENVIRONMENT
+        .into_iter()
+        .chain([("GROK_DISABLE_AUTOUPDATER", "1")])
+    {
         command.env(name, value);
     }
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
-    let output = tokio::time::timeout(
-        probe_timeout(&context.launch_env),
-        crate::probe::support::collect_command(command),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    let timeout_env: BTreeMap<String, String> =
+        launch_env_var(&context.launch_env, "GOAT_GROK_PROBE_TIMEOUT_MS")
+            .into_iter()
+            .map(|value| ("GOAT_GROK_PROBE_TIMEOUT_MS".to_owned(), value))
+            .collect();
+    let timeout =
+        resolve_provider_probe_timeout("grok", GROK_SKILLS_PROBE_TIMEOUT_MS, &timeout_env);
+    let output = tokio::time::timeout(timeout, crate::probe::support::collect_command(command))
+        .await
+        .ok()?
+        .ok()?;
     if output.code != 0 {
         return None;
     }
@@ -332,6 +308,8 @@ impl super::grok::Grok {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::time::Duration;
 
     #[test]
     fn mentions_are_leading_names_not_amounts() {

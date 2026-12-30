@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::MediaGenerationResult;
-use sha2::{Digest, Sha256};
+use goat2_host_kit::primitives::sha256_hex;
 use tokio::sync::watch;
 
 use crate::error::MediaGenError;
@@ -35,8 +35,7 @@ enum Entry {
 #[derive(Debug, Default)]
 pub struct IdempotencyCache {
     entries: Mutex<HashMap<String, Entry>>,
-    /// Provider outputs that were generated (and paid for) but not stored, by request key: a retry
-    /// with the same key and payload stores them again instead of calling the provider twice.
+    /// Retry storage for the same key and payload without paying for generation twice.
     recovery: Mutex<HashMap<String, (String, ProviderMediaOutput, Instant)>>,
 }
 
@@ -131,15 +130,12 @@ impl Drop for InFlightGuard<'_> {
 impl IdempotencyCache {
     pub fn fingerprint(payload: &serde_json::Value) -> String {
         let bytes = serde_json::to_vec(payload).unwrap_or_default();
-        let mut h = Sha256::new();
-        h.update(&bytes);
-        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+        sha256_hex(&bytes)
     }
 
-    /// One owner per key. A duplicate with the same fingerprint waits for the owner: it gets the
-    /// owner's result, or an [MediaGenError::IdempotencyConflict] when the owner failed or was
-    /// cancelled. Waiters never re-submit on their own, because the vendor may already have
-    /// accepted (and billed) the owner's job; the key is free again for an explicit client retry.
+    /// Matching duplicates wait for the sole owner. Failure or cancellation returns
+    /// [MediaGenError::IdempotencyConflict] to waiters. Only explicit retries can
+    /// resubmit because the provider may already have billed the job.
     pub async fn begin<'a>(
         &'a self,
         key: &str,
@@ -161,7 +157,6 @@ impl IdempotencyCache {
                         result,
                         ..
                     }) if old == fingerprint => return Ok(Begin::Cached(result.clone())),
-                    // Same request already running: wait for it to complete or give up.
                     Some(Entry::InFlight {
                         fingerprint: old,
                         signal,

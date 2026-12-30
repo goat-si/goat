@@ -9,7 +9,6 @@ use super::*;
 
 const SKILLS_LIST: &str = "skills/list";
 const PLUGIN_LIST: &str = "plugin/list";
-/// SkillScope of a skill found in the workspace.
 const WORKSPACE_SCOPE: &str = "repo";
 /// The names are a detail: the skills do not wait longer for them.
 const PLUGIN_LIST_TIMEOUT: Duration = Duration::from_secs(3);

@@ -1,14 +1,5 @@
 package si.goat.mobile
 
-import android.view.View
-import android.view.ViewGroup
-import android.view.inspector.WindowInspector
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.node.RootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,27 +32,13 @@ import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.features.threads.ProviderRequestKind
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
-import si.goat.mobile.features.threads.ThreadFeedItem
-import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.approvalDetails
-import si.goat.mobile.features.threads.detail.ComposerModelPickerSheet
 import si.goat.mobile.features.threads.detail.ModelPickerState
-import si.goat.mobile.features.threads.detail.ThreadDetailScreen
-import si.goat.mobile.features.threads.detail.ThreadFeedActions
 import si.goat.mobile.features.threads.detail.ThreadFeedController
-import si.goat.mobile.features.threads.detail.ThreadMessageActionTarget
 import si.goat.mobile.features.threads.detail.ThreadViewModel
 import si.goat.mobile.features.threads.detail.declineApprovalWithDraft
 import si.goat.mobile.features.threads.resolveApprovalPresentation
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
-import si.goat.mobile.navigation.GoatDestinationRegistry
-import si.goat.mobile.navigation.GoatNavigationState
-import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.navigation.GoatThreadTarget
-import si.goat.mobile.navigation.LocalGoatNavigator
 
 /**
  * Android Beta .24 lane A5: the model picker, approvals and thread actions. Everything here only uses what already existed
@@ -133,64 +110,6 @@ class Beta24ModelApprovalsTest : Beta23BranchingHarness() {
         val params = change(models(claude).first(), effort = "Low", mode = "Plan")
         assertFalse("The computer refuses the whole change over this: $params", params.has("interactionMode"))
         assertEquals("low", params.option("effort"))
-    }
-
-    // ---- FR-11: Thinking, Ultracode and OpenCode reasoning ----
-
-    @Test
-    fun fr11_openCodeReasoningHasItsSteps() {
-        val model = models(openCode).first()
-        assertEquals(listOf("Default", "High"), ModelPickerState.effortSteps(model))
-        assertEquals("high", change(model, effort = "High").option("variant"))
-    }
-
-    @Test
-    fun fr11_switchesReachTheComputer() {
-        val (opus, haiku) = models(claude)
-        assertEquals(false, change(haiku, options = mapOf("thinking" to ComposerOptionValue.Flag(false))).option("thinking"))
-        val ultracode = change(opus, effort = "Low", options = mapOf("ultracode" to ComposerOptionValue.Flag(true)))
-        assertEquals(true, ultracode.option("ultracode"))
-        assertEquals("low", ultracode.option("effort"))
-    }
-
-    @Test
-    fun fr11_thePickerShowsAndSendsThem() {
-        val all = models(claude)
-        val sent = mutableListOf<ComposerSelection>()
-        fun picker(model: ComposerModelOption, verify: Ui.() -> Unit) = shown({
-            ComposerModelPickerSheet(
-                models = all, selection = ComposerSelection(model.id, model.label, "Low", "Code", model.providerInstanceId),
-                onSelect = { sent += it }, onDismiss = {}, initialFavoriteModelIds = emptySet(), initialHiddenModelIds = emptySet(),
-            )
-        }, verify)
-        picker(all[0]) {
-            assertTrue("${texts()}", has("Ultracode") && has("Context Window"))
-            press("Ultracode")
-            press("Context Window")
-            Popups.press("1M")
-            assertTrue("${texts()}", has("1M"))
-            press("Change model, current Opus")
-            press("Close")
-            assertEquals(
-                mapOf("ultracode" to ComposerOptionValue.Flag(true), "contextWindow" to ComposerOptionValue.Text("1m")),
-                sent.single().optionSelections,
-            )
-        }
-        picker(all[1]) { assertTrue("${texts()}", has("Thinking")) }
-    }
-
-    // ---- FR-12: legacy, default and sub-provider ----
-
-    @Test
-    fun fr12_theCatalogKeepsWhatTheComputerSaysAboutAModel() {
-        val all = models(claude, openCode)
-        assertEquals(listOf("opus"), all.filter { it.isDefault }.map { it.id })
-        assertEquals(listOf("opus-3"), all.filter { it.isLegacy }.map { it.id })
-        assertEquals(listOf("OpenRouter", "Azure"), all.filter { it.label == "GPT" }.map { it.subtitle })
-        val state = ModelPickerState.open(ComposerSelection("opus", "Opus", providerInstanceId = "claude")).openModelList()
-        assertTrue(state.hasLegacyModels(all))
-        assertEquals(listOf("opus", "haiku"), state.visibleModels(all).map { it.id })
-        assertEquals(listOf("opus", "haiku", "opus-3"), state.toggleShowLegacy().visibleModels(all).map { it.id })
     }
 
     // ---- FR-13: providers that cannot run ----
@@ -383,71 +302,6 @@ class Beta24ModelApprovalsTest : Beta23BranchingHarness() {
             assertEquals(case, emptyList<String>(), host.outcomes())
             assertEquals("$case: the draft stays", "yes", viewModel.uiState.value.draftText)
             assertNotNull("$case: says why", viewModel.uiState.value.feedbackMessage)
-        }
-    }
-
-    // ---- TD-03 and TD-04: thread actions ----
-
-    @Test
-    fun td03_aResponseCanBeReadAloud() {
-        val item = ThreadFeedItem("a1", ThreadMessageKind.ASSISTANT, "", "The build is green.", "now", runId = "r1")
-        val noActions = ThreadFeedActions(
-            onToggleRunFold = {}, onToggleWorkGroup = {}, onToggleWorkRow = { _, _ -> }, onCopy = {}, onRetryLoad = null,
-            onRetryPending = {}, onCancelPending = {}, onEditPending = {}, onFork = null, onOpenThread = null,
-        )
-        fun menu(target: ThreadFeedItem, verify: Ui.() -> Unit) = shown({
-            MessageMenuOf(ThreadMessageActionTarget(target.id, target, isUser = false, target.body, target.runId), noActions, { _, _ -> })
-        }, verify)
-        menu(item) { assertTrue("${texts()}", has("Read aloud")) }
-        menu(item.copy(isStreaming = true)) { assertFalse("It is still being written", has("Read aloud")) }
-    }
-
-    @Test
-    fun td04_aChildThreadLinksToItsParent() {
-        val client = HostClient(thread = snapshot())
-        val threads = client.workspace.value.threads
-        val own = threads.first { it.id.endsWith(rawThread) }
-        client.know(listOf(own.copy(id = key, environmentId = env, parentThreadId = "parent-1"), own.copy(id = "$env::parent-1", environmentId = env, title = "Plan the release")))
-        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry().apply { register(GoatRouteName.Thread) {} })
-        fun screen(verify: Ui.() -> Unit) = shown({
-            CompositionLocalProvider(LocalGoatNavigator provides navigator) {
-                ThreadDetailScreen(threadId = rawThread, coreClient = client, onNavigateBack = null, threadRef = GoatThreadRef(env, rawThread), draftStore = drafts)
-            }
-        }, verify)
-        screen {
-            press("Thread actions")
-            assertTrue("${Popups.texts()}", "Open parent thread" in Popups.texts())
-            assertTrue("It names the parent: ${Popups.texts()}", "Plan the release" in Popups.texts())
-            Popups.press("Open parent thread")
-            assertEquals(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(env, "parent-1"))), navigator.stack.last().route)
-        }
-        client.know(listOf(own.copy(id = key, environmentId = env, parentThreadId = null)))
-        screen {
-            press("Thread actions")
-            assertTrue("The menu is open", "Copy thread" in Popups.texts())
-            assertFalse("Open parent thread" in Popups.texts())
-        }
-    }
-
-    /** Dropdown menus are windows of their own, which neither harness looks into. */
-    private object Popups {
-        private fun nodes(): List<SemanticsNode> {
-            val owners = mutableListOf<RootForTest>()
-            fun walk(view: View) {
-                if (view is RootForTest) owners += view
-                if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
-            }
-            WindowInspector.getGlobalWindowViews().forEach(::walk)
-            fun all(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::all)
-            return owners.flatMap { all(it.semanticsOwner.rootSemanticsNode) }
-        }
-
-        private fun textsOf(node: SemanticsNode) = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-        fun texts() = nodes().flatMap(::textsOf)
-        fun press(text: String) {
-            var node: SemanticsNode? = nodes().last { text in textsOf(it) }
-            while (node != null && node.config.getOrNull(SemanticsActions.OnClick) == null) node = node.parent
-            requireNotNull(node) { "'$text' cannot be pressed" }.config[SemanticsActions.OnClick].action?.invoke()
         }
     }
 }

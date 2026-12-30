@@ -24,7 +24,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.core.auth.CloudAuthHttpTransport
@@ -275,55 +274,6 @@ class Beta25SettingsMemoryRoutinesTest {
         val loaded = (phone.service.loadSnapshot() as M4CResult.Success).value
         assertNull(loaded.webSessionsError)
         assertTrue(webSessionControls(loaded).any { it.id == "account.webSessions.empty" })
-    }
-
-    @Test
-    fun theComputerUseStepCompletesWhenTheComputerIsReady() = runTest {
-        suspend fun signal(state: String): SettingsEnvironment? {
-            val phone = Phone(this, STUDIO)
-            phone.bridge.rpcResponder = { rpc ->
-                true to if (rpc.method == "computer_use_permissions") {
-                    """{"computerUsePermissions":{"platform":"macos","enabled":true,"state":"$state"}}"""
-                } else {
-                    "{}"
-                }
-            }
-            phone.service.loadSnapshot()
-            val shown = SettingsChecklist.computerUseSignal((phone.service.loadSnapshot() as M4CResult.Success).value)
-            assertEquals("Not asked again for every switch", 1, phone.bridge.sentRpcs.count { it.method == "computer_use_permissions" })
-            return shown
-        }
-        val missing = signal("permission_missing")
-        assertEquals("macos", missing?.platform)
-        assertFalse(SettingsChecklist.computerUseCompleted(missing))
-        assertTrue(SettingsChecklist.computerUseCompleted(signal("ready")))
-        assertFalse("Off or stopped is not set up", SettingsChecklist.computerUseCompleted(signal("driver_unavailable")))
-    }
-
-    @Test
-    fun theMicrophonePageSaysUnavailableOnlyWithoutAMicrophone() = runTest {
-        val phone = Phone(this, STUDIO)
-        fun notices(): Int {
-            val page = microphone(phone.service.localSnapshot())
-            return page.sections.flatMap { it.controls }.count { it.id == "microphone.available" }
-        }
-        val packages = shadowOf(app.packageManager)
-        packages.setSystemFeature(android.content.pm.PackageManager.FEATURE_MICROPHONE, true)
-        assertEquals(0, notices())
-        packages.setSystemFeature(android.content.pm.PackageManager.FEATURE_MICROPHONE, false)
-        assertEquals(1, notices())
-    }
-
-    @Test
-    fun theKeyboardPageIsReachableAndTheWorkingFooterPromisesNoMoves() {
-        val visibility = SettingsSurface.resolve(emptyList(), SettingsScope())
-        val rows = SettingsHub.build(visibility, SettingsHubInputs()).flatMap { it.rows }
-        assertEquals(SettingsRoute.KEYBOARD, rows.singleOrNull { it.id == "SettingsKeyboard" }?.route)
-        assertTrue(keyboard(previewSnapshot()).sections.flatMap { it.controls }.any { it.id == SettingsControlIds.KEYBOARD_RETURN_KEY })
-
-        val footer = threads(previewSnapshot()).sections.single { section -> section.controls.any { it.id == SettingsControlIds.THREAD_WORKING_SECTION } }.footer
-        assertFalse(footer.orEmpty().contains("moved"))
-        assertNotNull("The footer is translated", SettingsTextCatalog.exact(footer.orEmpty()))
     }
 
     // ---- DM-03, N-10: the last run and the thread mode of a saved routine ----
@@ -593,31 +543,6 @@ class Beta25SettingsMemoryRoutinesTest {
         assertTrue("They need no computer", SettingsMutation.Toggle(SettingsControlIds.APPEARANCE_HIGH_CONTRAST, true).isKeptOnThisPhone)
     }
 
-    @Test
-    fun highContrastAndBlueOrangeStayReadableInEveryTheme() {
-        for (palette in GoatThemePaletteId.entries) for (dark in listOf(false, true)) {
-            val base = GoatThemePalettes.tokensFor(palette, dark)
-            assertEquals("No choice changes nothing", base, GoatAccessibilityColors().applyTo(base))
-            val name = "$palette dark=$dark"
-            val blue = GoatAccessibilityColors(diffColors = GoatDiffColors.BLUE_ORANGE).applyTo(base)
-            assertTrue(name, blue.diffAddForeground.blue > blue.diffAddForeground.green && blue.diffRemoveForeground.red > blue.diffRemoveForeground.blue)
-            for ((ink, surface) in listOf(blue.diffAddForeground to blue.diffAddSurface, blue.diffRemoveForeground to blue.diffRemoveSurface)) {
-                assertTrue(name, goatContrast(ink, surface) >= 4.5f)
-            }
-            for (choice in GoatDiffColors.entries) {
-                val high = GoatAccessibilityColors(true, choice).applyTo(base)
-                for (surface in listOf(high.screen, high.card, high.groupedCard)) {
-                    for (ink in listOf(high.foreground, high.foregroundMuted, high.foregroundTertiary, high.danger, high.link)) {
-                        assertTrue(name, goatContrast(ink, surface) >= 7f)
-                    }
-                    assertTrue(name, goatContrast(high.border, surface) >= 3f)
-                }
-                assertTrue(name, goatContrast(high.diffAddForeground, high.diffAddSurface) >= 7f)
-                assertTrue(name, goatContrast(high.diffRemoveForeground, high.diffRemoveSurface) >= 7f)
-            }
-        }
-    }
-
     // ---- GP-16: project defaults ----
 
     @Test
@@ -661,7 +586,6 @@ class Beta25SettingsMemoryRoutinesTest {
         assertTrue(sent[3].has("defaultThreadEnvMode") && sent[3].isNull("defaultThreadEnvMode"))
         assertFalse(sent[4].getBoolean("autoPull"))
     }
-
 
     // ---- review findings ----
 

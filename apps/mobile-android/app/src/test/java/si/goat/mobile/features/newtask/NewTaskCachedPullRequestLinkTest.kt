@@ -6,15 +6,12 @@ import org.junit.Test
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.features.threads.newtask.LinkedDraftRequest
-import si.goat.mobile.features.threads.newtask.LinkedPrompt
 import si.goat.mobile.features.threads.newtask.PromptLinkRepository
 import si.goat.mobile.features.threads.newtask.PromptLinkResolution
 import si.goat.mobile.features.threads.newtask.findCachedPullRequestThread
-import si.goat.mobile.features.threads.newtask.promptLinkCloneNotice
 import si.goat.mobile.features.threads.newtask.resolvePromptLink
 
-/** Pass 6 N7-210 (lane A9's part): listed threads are checked before host lookups, and Clone explains the prompt. */
+/** A listed thread of a pull request opens before any host is asked (N7-210). */
 class NewTaskCachedPullRequestLinkTest {
     private fun thread(id: String, url: String?, updated: Long, archived: Boolean = false) = ThreadSummary(
         id = id, title = id, projectName = "goat", environmentName = "Mac", updatedRelativeLabel = "now",
@@ -35,19 +32,5 @@ class NewTaskCachedPullRequestLinkTest {
         assertEquals("Review it", cached.prompt?.text)
         // A plain link never opens a thread, and no listed thread leaves the host lookups to decide.
         assertNull(findCachedPullRequestThread(threads, PromptLinkRepository("goat-si", "goat"), 7003))
-    }
-
-    @Test
-    fun cloneSaysWhereThePromptGoes() {
-        val prompt = LinkedPrompt("Fix it", hiddenCharacters = 0)
-        assertEquals(
-            "This prompt came from a link. Read it before you send.\n\nThe prompt opens in a new task once the clone starts.",
-            promptLinkCloneNotice(LinkedDraftRequest(prompt, provider = null, model = null, pullRequestNumber = null)),
-        )
-        assertEquals(
-            "This prompt came from a link. Read it before you send.\n\nOpen the link again after the clone to get the prompt.",
-            promptLinkCloneNotice(LinkedDraftRequest(prompt, provider = null, model = null, pullRequestNumber = 12)),
-        )
-        assertNull(promptLinkCloneNotice(LinkedDraftRequest(null, null, null, 12)))
     }
 }

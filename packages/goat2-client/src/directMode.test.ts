@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LanConnectionsStatus } from "@goat2/contracts-rs";
-import { directModeNotes, directModeOf, listenerAddress, readLanConnections } from "./directMode.ts";
+import { directModeOf, readLanConnections } from "./directMode.ts";
 
 const lan = (patch: Partial<LanConnectionsStatus>): LanConnectionsStatus => ({ enabled: true, ...patch });
 
@@ -13,43 +13,6 @@ describe("directModeOf", () => {
     expect(directModeOf(lan({ mode: "tailnet", relayOnly: true }))).toBe("tailnet");
     expect(directModeOf(lan({ enabled: false }))).toBeNull();
     expect(directModeOf(null)).toBeNull();
-  });
-});
-
-describe("listenerAddress", () => {
-  it("is Pen's address only", () => {
-    expect(listenerAddress("100.64.0.1:47021")).toBe("100.64.0.1:47021");
-    for (const value of [undefined, "", " ", "off", "failed"]) expect(listenerAddress(value)).toBeNull();
-  });
-});
-
-describe("directModeNotes", () => {
-  it("says Windows is relay only when off, and shows tailnet status when tailnet is selected", () => {
-    expect(directModeNotes(lan({ relayOnly: true, reason: "relayless", direct: "failed" }), "off")).toEqual([{ kind: "relay-only" }]);
-    expect(directModeNotes(lan({ relayOnly: true, mode: "tailnet", direct: "100.64.0.1:47021" }), "tailnet")).toEqual([
-      { kind: "relay-only" },
-      { kind: "listening", address: "100.64.0.1:47021" },
-    ]);
-    expect(directModeNotes(lan({ relayOnly: true, mode: "tailnet", direct: "failed", directError: "tailscale serve refused" }), "tailnet")).toEqual([
-      { kind: "relay-only" },
-      { kind: "failed", message: "tailscale serve refused" },
-    ]);
-  });
-
-  it("follows TS-2's row: relayless, lease, failure or the listening address", () => {
-    expect(directModeNotes(lan({ reason: "relayless", direct: "100.64.0.1:47021" }), "tailnet")).toEqual([
-      { kind: "relayless" },
-      { kind: "listening", address: "100.64.0.1:47021" },
-    ]);
-    expect(directModeNotes(lan({ reason: "relayless", leased: true, direct: "0.0.0.0:47021" }), "off")).toEqual([
-      { kind: "leased" },
-      { kind: "listening", address: "0.0.0.0:47021" },
-    ]);
-    expect(directModeNotes(lan({ leased: true }), "lan")).toEqual([]);
-    expect(directModeNotes(lan({ direct: "failed", directError: "address in use" }), "lan")).toEqual([
-      { kind: "failed", message: "address in use" },
-    ]);
-    expect(directModeNotes(lan({ direct: "100.64.0.1:47021" }), "off")).toEqual([]);
   });
 });
 

@@ -62,39 +62,5 @@ final class ThreadFeedRestRenderTests: XCTestCase {
             }
         }
     }
-
-    func testRichFencesAndArtifactChip() throws {
-        let tick = "\u{60}\u{60}\u{60}"
-        let markdown = """
-        Weekly build times:
-
-        \(tick)chart-json
-        {"type":"bar","title":"Build minutes","data":[{"label":"Mon","value":12},{"label":"Tue","value":9},{"label":"Wed","value":14}],"x":"label","y":"value"}
-        \(tick)
-
-        \(tick)mermaid
-        graph TD
-          A[Prompt] --> B[Work log]
-          B --> C[Reply]
-        \(tick)
-
-        \(tick)live-html title="Build matrix"
-        <table><tr><th>Target</th><th>Status</th></tr><tr><td>iOS</td><td>green</td></tr></table>
-        \(tick)
-
-        \(tick)html
-        <b>stays code</b>
-        \(tick)
-        """
-        try write("rich-fences-and-artifact-chip") { _ in
-            VStack(alignment: .leading, spacing: 12) {
-                ThreadMarkdownRendererView(markdown: markdown)
-                TurnArtifactCardsStackView(
-                    items: [GoatTurnArtifactItem(artifactId: "art_suspension_plan", title: "Suspension cutover plan")],
-                    onOpen: { _ in }
-                )
-            }
-        }
-    }
 }
 

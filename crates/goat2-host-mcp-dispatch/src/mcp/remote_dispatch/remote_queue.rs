@@ -7,6 +7,7 @@
 //! checked in the thread's actor in the same step as the effect.
 
 use super::*;
+use crate::mcp::refusal;
 use goat2_host_peer::peer::{MESH_CAP_REMOTE_PROJECTS, MESH_CAP_REMOTE_QUEUE};
 use goat2_host_ports::remote_symmetry::{
     RemoteQueueCall, RemoteRepoMapTarget, remote_command_key, remote_project_summary,
@@ -74,7 +75,7 @@ pub(super) struct CallerOp<'a> {
     /// The capability the peer must advertise; without it nothing is sent (`remote_outdated`).
     pub capability: &'a str,
     /// What a caller in Plan mode may not change (`another machine's queue`).
-    pub changes: &'a str,
+    pub changes: &'static str,
     /// What an older peer cannot serve (`its queues`).
     pub reaches: &'a str,
     /// How the caller learns a write's outcome after an unknown one.
@@ -99,86 +100,55 @@ pub(super) async fn caller_op_remote(
     write: bool,
     body: impl FnOnce(ThreadId, Option<RuntimeMode>) -> PeerRpcBody,
 ) -> SurfaceResult {
-    if let Err(e) = verify_caller_active(host, caller).await {
-        return e;
+    // Check caller liveness and repo.map target authorization BEFORE network I/O.
+    if let Some(target) = op.recheck_repo_map.as_ref() {
+        if let Err(e) = verify_caller_active(host, caller).await {
+            return e;
+        }
+        if let Err(e) = check_repo_map(host, caller, Some(target)).await {
+            return e;
+        }
     }
-    if let Err(e) = check_repo_map(host, caller, op.recheck_repo_map.as_ref()).await {
-        return e;
-    }
-    let mode = if write {
-        match remote_send_ceiling(host, caller) {
-            Ok(mode) => Some(mode),
-            Err(e) => return e,
+    let rpc_mode = if write {
+        PeerRpcMode::WriteModed {
+            plan_changes: Some(op.changes),
         }
     } else {
-        None
+        PeerRpcMode::Read
     };
-    if write && (host.is_caller_in_plan_mode(caller)) {
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "plan_mode",
-            format!("Plan mode cannot change {}; nothing was sent.", op.changes),
-            false,
-        );
-    }
-    let mut client =
-        match open_and_handshake_peer_rpc(host.mesh_state().remote_dispatch(), peer_host).await {
-            Ok(client) => client,
-            Err(err) => return err,
-        };
-    if !client.supports(op.capability) {
-        // An older peer would refuse the operation as a bad frame; nothing was sent.
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "remote_outdated",
+    let outcome = dispatch_stamped_peer_rpc(
+        host,
+        caller,
+        peer_host,
+        |c| c.supports(op.capability),
+        |name| {
             format!(
-                "Update GOAT 2 on {} to reach {} from another machine; nothing was sent there",
-                client.peer_name, op.reaches
-            ),
-            false,
-        );
-    }
-    let stamp = match &mode {
-        // After the handshake: still live, in the same mode, out of Plan, the brain permit good.
-        Some(mode) => match recheck_caller(host, caller, mode).await {
-            Err(e) => return e,
-            Ok(()) => match caller_brain_stamp(host, caller) {
-                Ok(stamp) => stamp,
-                Err(e) => return e,
-            },
+                "Update GOAT 2 on {name} to reach {} from another machine; nothing was sent there",
+                op.reaches
+            )
         },
-        None => BrainStamp::NotGated,
-    };
-    if let Err(e) = client.stamp(stamp).await {
-        return e;
-    }
-    if let Err(e) = check_repo_map(host, caller, op.recheck_repo_map.as_ref()).await {
-        return e;
-    }
-    let capability_fence = if op.recheck_history {
-        match crate::bot::capabilities::remote_cross_thread_write_fence(
-            host,
-            caller,
-            false,
-            "capability_denied",
-            "This thread cannot read other conversation history.",
-        )
-        .await
-        {
-            Ok(fence) => fence,
-            Err(refused) => return refused,
-        }
-    } else {
-        None
-    };
-    match send_peer_rpc_releasing(
-        client,
-        body(caller.thread_id.clone(), mode),
-        capability_fence,
+        rpc_mode,
+        |mode| async move {
+            check_repo_map(host, caller, op.recheck_repo_map.as_ref()).await?;
+            let capability_fence = if op.recheck_history {
+                crate::bot::capabilities::remote_cross_thread_write_fence(
+                    host,
+                    caller,
+                    false,
+                    "capability_denied",
+                    "This thread cannot read other conversation history.",
+                )
+                .await?
+            } else {
+                None
+            };
+            Ok((body(caller.thread_id.clone(), mode), capability_fence))
+        },
     )
-    .await
-    {
-        Ok((mut resp, node, peer_name)) if resp.ok => {
+    .await;
+    match outcome {
+        StampedPeerRpcOutcome::NotSent(err) => err,
+        StampedPeerRpcOutcome::Sent(Ok((mut resp, node, peer_name))) if resp.ok => {
             if op.redact
                 && let Some(value) = resp.value.as_mut()
             {
@@ -186,16 +156,18 @@ pub(super) async fn caller_op_remote(
             }
             finish_peer_rpc_with_host(Ok((resp, node, peer_name)))
         }
-        Err(SurfaceResult::Error { error }) if write && error.retryable => SurfaceResult::err(
-            ErrorCode::UnknownOutcome,
-            "unknown_outcome",
-            format!(
-                "The change may have reached {peer_host} ({}); {} before trying again",
-                error.message, op.reconcile
-            ),
-            false,
-        ),
-        other => finish_peer_rpc_with_host(other),
+        StampedPeerRpcOutcome::Sent(Err(SurfaceResult::Error { error }))
+            if write && error.retryable =>
+        {
+            unknown_outcome_err(
+                "unknown_outcome",
+                format!(
+                    "The change may have reached {peer_host} ({}); {} before trying again",
+                    error.message, op.reconcile
+                ),
+            )
+        }
+        StampedPeerRpcOutcome::Sent(other) => finish_peer_rpc_with_host(other),
     }
 }
 
@@ -209,19 +181,15 @@ pub async fn recheck_caller(
 ) -> Result<(), SurfaceResult> {
     verify_caller_active(host, caller).await?;
     if &remote_send_ceiling(host, caller)? != mode {
-        return Err(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return Err(refusal::precondition(
             "caller_changed",
             "This thread's runtime mode changed during the call; nothing was sent.",
-            false,
         ));
     }
     if host.is_caller_in_plan_mode(caller) {
-        return Err(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return Err(refusal::precondition(
             "caller_changed",
             "This thread switched to Plan mode during the call; nothing was sent.",
-            false,
         ));
     }
     Ok(())
@@ -244,9 +212,11 @@ pub async fn handle_remote_queue(
     let call = match RemoteQueueCall::decode(&path, args) {
         Ok(call) if call.is_write() == caller_runtime_mode.is_some() => call,
         Ok(_) => {
-            return invalid_params("a queue read and a queue write travel as their own operations");
+            return refusal::invalid_params(
+                "a queue read and a queue write travel as their own operations",
+            );
         }
-        Err(message) => return invalid_params(message),
+        Err(message) => return refusal::invalid_params(message),
     };
     let thread = call.thread_id().clone();
     let Some(mode) = caller_runtime_mode else {
@@ -263,11 +233,9 @@ pub async fn handle_remote_queue(
             RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_)
         )
     {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return refusal::denied(
             "not_allowed",
             "Promoting a queued run to steer is not allowed in approval-required runtime mode.",
-            false,
         );
     }
     let (card, ceiling, _) =
@@ -331,11 +299,9 @@ pub async fn handle_remote_projects(
         return e;
     }
     if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return refusal::denied(
             "not_authorized",
             "Peer caller is not authorized to read this machine's projects",
-            false,
         );
     }
     let projects = match host.forge_state().projects() {
@@ -353,8 +319,12 @@ pub async fn handle_remote_projects(
         "project.list" => {
             let input = match serde_json::from_value::<crate::api::ProjectListArgs>(args) {
                 Ok(args) if args.input.host.is_none() => args.input,
-                Ok(_) => return invalid_params("a peer's project read cannot target another host"),
-                Err(e) => return invalid_params(e.to_string()),
+                Ok(_) => {
+                    return refusal::invalid_params(
+                        "a peer's project read cannot target another host",
+                    );
+                }
+                Err(e) => return refusal::invalid_params(e.to_string()),
             };
             let all = projects.list(false);
             let start = usize::try_from(input.cursor.unwrap_or(0)).unwrap_or(usize::MAX);
@@ -377,18 +347,17 @@ pub async fn handle_remote_projects(
         "project.read" => {
             let input = match serde_json::from_value::<goat2_contracts::ProjectReadInput>(args) {
                 Ok(input) if input.host.is_none() => input,
-                Ok(_) => return invalid_params("a peer's project read cannot target another host"),
-                Err(e) => return invalid_params(e.to_string()),
+                Ok(_) => {
+                    return refusal::invalid_params(
+                        "a peer's project read cannot target another host",
+                    );
+                }
+                Err(e) => return refusal::invalid_params(e.to_string()),
             };
             match projects.get(&input.project_id, false) {
                 Some(project) => json!({ "project": remote_project_summary(&project) }),
                 None => {
-                    return SurfaceResult::err(
-                        ErrorCode::NotFound,
-                        "not_found",
-                        "Project not found",
-                        false,
-                    );
+                    return refusal::not_found("not_found", "Project not found");
                 }
             }
         }
@@ -405,17 +374,14 @@ pub async fn handle_remote_projects(
             let input = match serde_json::from_value::<RemoteSecretsCheck>(args) {
                 Ok(i) if i.host.is_none() => i,
                 Ok(_) => {
-                    return invalid_params("a peer's secrets check cannot target another host");
+                    return refusal::invalid_params(
+                        "a peer's secrets check cannot target another host",
+                    );
                 }
-                Err(e) => return invalid_params(e.to_string()),
+                Err(e) => return refusal::invalid_params(e.to_string()),
             };
             let Some(project) = projects.get(&input.project_id, false) else {
-                return SurfaceResult::err(
-                    ErrorCode::NotFound,
-                    "not_found",
-                    "Project not found",
-                    false,
-                );
+                return refusal::not_found("not_found", "Project not found");
             };
             let reader =
                 goat2_host_secrets::HostReferenceReader::from_data_dir(&host.options().data_dir);
@@ -429,15 +395,11 @@ pub async fn handle_remote_projects(
                 Ok(checks) => {
                     json!({ "projectId": input.project_id, "memberId": input.member_id, "checks": checks })
                 }
-                Err(e) => return invalid_params(e.to_string()),
+                Err(e) => return refusal::invalid_params(e.to_string()),
             }
         }
-        other => return invalid_params(format!("{other} is not a remote project path")),
+        other => return refusal::invalid_params(format!("{other} is not a remote project path")),
     };
     crate::control::redact_host_value(host, &mut value);
     SurfaceResult::ok(value)
-}
-
-fn invalid_params(message: impl Into<String>) -> SurfaceResult {
-    SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false)
 }

@@ -1,5 +1,6 @@
 //! `thread.search` with `host`: the search runs on one peer's index.
 
+use crate::mcp::refusal;
 use std::sync::Arc;
 
 use crate::core::Host;
@@ -17,11 +18,9 @@ pub async fn search_peer_threads(
     use crate::api::{ErrorCode, SurfaceResult};
     use federated::{DEFAULT_PEER_SEARCH_TIMEOUT, PeerSearchError, PenPeerSearchClient};
     let Some(index) = host.search_index().cloned() else {
-        return Err(SurfaceResult::err(
-            ErrorCode::Unavailable,
+        return Err(refusal::unavailable(
             "search_unavailable",
             "Thread search is off on this host, so it cannot search another machine",
-            false,
         ));
     };
     let client = index.peer_search_client().unwrap_or_else(|| {
@@ -59,25 +58,21 @@ pub async fn search_peer_threads(
     {
         Ok(Ok(output)) => output,
         Ok(Err(PeerSearchError::Unsupported)) => {
-            return Err(SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
+            return Err(refusal::precondition(
                 "remote_outdated",
                 format!(
                     "Update GOAT 2 on {} to run this search of its threads from another machine",
                     peer.name
                 ),
-                false,
             ));
         }
         Ok(Err(PeerSearchError::IdentityMismatch)) => {
-            return Err(SurfaceResult::err(
-                ErrorCode::Unavailable,
+            return Err(refusal::unavailable(
                 "peer_identity_mismatch",
                 format!(
                     "{} did not prove it is the machine this host is bound to",
                     peer.name
                 ),
-                false,
             ));
         }
         Ok(Err(PeerSearchError::Timeout)) | Err(_) => {

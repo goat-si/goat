@@ -1,6 +1,5 @@
-// "Delete finished threads below" (#7237): reads what is below a thread page by page, keeps the person's choice, and deletes it in
-// small requests, children first. The host checks every thread again and answers for each one, so a thread that cannot go never
-// takes the others with it, and a request whose answer was lost can be sent again.
+// Delete confirmed threads children first.
+// The host rechecks each independently so a refusal spares the rest and lost replies are safe to retry.
 import type { MachineRef, ThreadCard, ThreadCleanupItem, ThreadCleanupResult } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { showThreadCleanup } from "./threadCleanupStore.ts";
@@ -18,7 +17,6 @@ export interface CleanupState {
   readonly items: readonly ThreadCleanupItem[];
   readonly recoverable: boolean;
   readonly picked: ReadonlySet<string>;
-  /** The threads the person confirmed, by id. */
   readonly confirmed: ReadonlySet<string>;
   readonly reached: number;
   readonly error: string | null;

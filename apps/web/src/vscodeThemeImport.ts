@@ -16,13 +16,11 @@ import {
   type ThemeDefinition,
 } from "./themePalette";
 import { splitsSurrogatePair } from "@goat2/client/linear-text";
+import { isRecord } from "./lib/records.ts";
+import { contrastRatio, relativeLuminance } from "./lib/colorLuminance.ts";
 
 type VsCodeRgba = { r: number; g: number; b: number; a: number };
 type VsCodeRgb = { r: number; g: number; b: number };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function decodeGamma(value: number): number {
   return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
@@ -109,20 +107,6 @@ function flattenOver(color: VsCodeRgba, base: VsCodeRgb): string {
     g: color.g * color.a + base.g * (1 - color.a),
     b: color.b * color.a + base.b * (1 - color.a),
   });
-}
-
-function relativeLuminance(color: VsCodeRgb): number {
-  const channel = (value: number) => {
-    const ratio = value / 255;
-    return ratio <= 0.03928 ? ratio / 12.92 : ((ratio + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b);
-}
-
-function contrastRatio(first: VsCodeRgb, second: VsCodeRgb): number {
-  const a = relativeLuminance(first);
-  const b = relativeLuminance(second);
-  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
 function hexToRgb(value: string): VsCodeRgb {

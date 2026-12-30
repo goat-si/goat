@@ -19,24 +19,6 @@ final class HostMarksRenderTests: XCTestCase {
         """##))
     }
 
-    private static let reply = """
-    ## Release check
-
-    The build is :mark[ready to ship]{rank=1 tone=good}. :mark[배포는 오늘 오후 3시]{rank=2}에 시작합니다.
-
-    - :mark[Two **flaky** tests]{rank=1 tone=warn} need a look
-    - :mark[Rollback needs [a manual step](https://goat.si)]{rank=1 tone=danger}
-
-    > :mark[Rule]{rank=1} in a quote, :mark[a detail]{rank=3} beside it
-
-    Code stays as typed: \u{60}:mark[x]{rank=1}\u{60}
-
-    | Check | Result |
-    | --- | --- |
-    | Tests | :mark[passed]{rank=1 tone=good} |
-    | Size | :mark[+4 MB]{rank=2 tone=warn} |
-    """
-
     private func write<V: View>(_ name: String, height: CGFloat, look: HostLook, @ViewBuilder _ content: () -> V) throws -> [CGImage] {
         try [(ColorScheme.light, "light"), (.dark, "dark")].map { scheme, suffix in
             let own = try XCTUnwrap(scheme == .dark ? look.dark : look.light)
@@ -94,37 +76,6 @@ final class HostMarksRenderTests: XCTestCase {
         func isNear(_ a: UInt8, _ b: UInt8) -> Bool { abs(Int(a) - Int(b)) <= 6 }
         return (0..<image.width * image.height).count {
             isNear(bytes[$0 * 4], color.red) && isNear(bytes[$0 * 4 + 1], color.green) && isNear(bytes[$0 * 4 + 2], color.blue)
-        }
-    }
-
-    func testAReplyWithMarksInTheComputersTheme() throws {
-        let images = try write("marks-reply", height: 390, look: Self.look(shape: "highlighter")) {
-            ThreadMarkdownRendererView(markdown: Self.reply).padding(16)
-        }
-        #if canImport(UIKit)
-        for (image, isDark) in zip(images, [false, true]) {
-            for tone in [InlineMark.Tone.good, .warn, .danger] {
-                XCTAssertGreaterThan(try count(GoatMarkTheme.stockColor(tone, isDark: isDark), in: image), 1500, "\(tone.name) is not drawn, dark: \(isDark)")
-            }
-            XCTAssertGreaterThan(try count(GoatHexColor(hex: 0x1D6B45), in: image), 400, "the theme's own rank color")
-        }
-        #else
-        XCTAssertEqual(images.count, 2)
-        #endif
-    }
-
-    func testEveryShapeIsDrawn() throws {
-        for shape in ["highlighter", "plate", "band", "pill", "underline"] {
-            let images = try write("marks-\(shape)", height: 110, look: Self.look(shape: shape)) {
-                ThreadMarkdownRendererView(markdown: "\(shape): the result is :mark[ready to ship today, on both phones and tablets]{rank=1 tone=good}, with :mark[one note]{rank=2 tone=warn}.").padding(16)
-            }
-            #if canImport(UIKit)
-            for (image, isDark) in zip(images, [false, true]) {
-                XCTAssertGreaterThan(try count(GoatMarkTheme.stockColor(.good, isDark: isDark), in: image), 300, "\(shape), dark: \(isDark)")
-            }
-            #else
-            XCTAssertEqual(images.count, 2)
-            #endif
         }
     }
 

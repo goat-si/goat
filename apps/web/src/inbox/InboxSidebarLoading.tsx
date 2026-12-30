@@ -36,7 +36,6 @@ export function InboxRowsLoading() {
   );
 }
 
-/** The sidebar while its code loads: the rows stand where the loaded sidebar draws them, below its search and filters. */
 export function InboxSidebarPending() {
   return <div data-inbox-sidebar-pending="" style={{ paddingTop: 100 }}><InboxRowsLoading /></div>;
 }

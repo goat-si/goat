@@ -511,7 +511,3 @@ async fn a_closed_pr_is_asked_about_only_on_an_explicit_refresh_and_a_merged_one
 #[cfg(test)]
 #[path = "linked_batch_review_tests.rs"]
 mod linked_batch_review_tests;
-#[path = "linked_batch_selection_tests.rs"]
-mod linked_batch_selection_tests;
-#[path = "linked_batch_tests.rs"]
-mod linked_batch_tests;

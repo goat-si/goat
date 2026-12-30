@@ -6,37 +6,25 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
     // MARK: - P0-A1: outputOmitted, Summarized Input, Lazy Fetch & Cache
 
     func testP0A1_CommandExecutionOutputOmittedExpandsAndNeedsLazyFetch() throws {
-        let pageJSON = #"""
-        {
-          "type": "page",
-          "threadId": "thr-1",
-          "lines": [
+        let pageJSON = completedPage([
+            #"""
             {
-              "seq": 1,
-              "type": "item.completed",
-              "runId": "run-1",
-              "item": {
                 "type": "command_execution",
                 "id": "cmd-omitted",
                 "input": "",
                 "outputOmitted": true,
                 "exitCode": 0
-              }
-            },
+            }
+            """#,
+            #"""
             {
-              "seq": 2,
-              "type": "item.completed",
-              "runId": "run-1",
-              "item": {
                 "type": "command_execution",
                 "id": "cmd-snake",
                 "command": "git status",
                 "output_omitted": true
-              }
             }
-          ]
-        }
-        """#
+            """#,
+        ])
         let feed = try XCTUnwrap(projectFeed(pageJSON))
         let cmd1 = try XCTUnwrap(activity(in: feed, id: "cmd-omitted"))
         XCTAssertTrue(cmd1.outputOmitted)
@@ -51,38 +39,26 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
     }
 
     func testP0A1_DynamicToolOutputOmittedAndSummarizedInputExpandAndNeedLazyFetch() throws {
-        let pageJSON = #"""
-        {
-          "type": "page",
-          "threadId": "thr-1",
-          "lines": [
+        let pageJSON = completedPage([
+            #"""
             {
-              "seq": 1,
-              "type": "item.completed",
-              "runId": "run-1",
-              "item": {
                 "type": "dynamic_tool",
                 "id": "dt-omitted",
                 "toolName": "mcp__docs__fetch",
                 "input": { "truncated": true, "summary": "3 files (12 KB)" },
                 "outputOmitted": true,
                 "toolSummary": "Fetched 3 docs"
-              }
-            },
+            }
+            """#,
+            #"""
             {
-              "seq": 2,
-              "type": "item.completed",
-              "runId": "run-1",
-              "item": {
                 "type": "dynamic_tool",
                 "id": "dt-input-only",
                 "toolName": "mcp__repo__patch",
                 "input": { "truncated": true, "summary": "Large diff payload" }
-              }
             }
-          ]
-        }
-        """#
+            """#,
+        ])
         let feed = try XCTUnwrap(projectFeed(pageJSON))
         let dt1 = try XCTUnwrap(activity(in: feed, id: "dt-omitted"))
         XCTAssertTrue(dt1.outputOmitted)
@@ -278,16 +254,9 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
     // MARK: - P0-A4: web_search & file_search item["results"]
 
     func testP0A4_FileSearchResultsGroupByFileAndExpandWithoutPattern() throws {
-        let pageJSON = #"""
-        {
-          "type": "page",
-          "threadId": "thr-1",
-          "lines": [
+        let pageJSON = completedPage([
+            #"""
             {
-              "seq": 1,
-              "type": "item.completed",
-              "runId": "run-1",
-              "item": {
                 "type": "file_search",
                 "id": "fs-matches",
                 "results": [
@@ -295,13 +264,10 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
                   { "fileName": "Sources/A.swift", "line": 20, "preview": "return value" },
                   { "fileName": "Sources/B.swift", "line": 3, "preview": "import Foundation" }
                 ]
-              }
-            },
+            }
+            """#,
+            #"""
             {
-              "seq": 2,
-              "type": "item.completed",
-              "runId": "run-1",
-              "item": {
                 "type": "file_search",
                 "id": "fs-plain",
                 "pattern": "*.swift",
@@ -309,11 +275,9 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
                   { "fileName": "Sources/A.swift" },
                   { "fileName": "Sources/B.swift" }
                 ]
-              }
             }
-          ]
-        }
-        """#
+            """#,
+        ])
         let feed = try XCTUnwrap(projectFeed(pageJSON))
         let matches = try XCTUnwrap(activity(in: feed, id: "fs-matches"))
         XCTAssertEqual(matches.searchResults.count, 3)
@@ -335,27 +299,18 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
     }
 
     func testP0A4_WebSearchResultsFormatMatchingRNItemDetail() throws {
-        let pageJSON = #"""
-        {
-          "type": "page",
-          "threadId": "thr-1",
-          "lines": [
+        let pageJSON = completedPage([
+            #"""
             {
-              "seq": 1,
-              "type": "item.completed",
-              "runId": "run-1",
-              "item": {
                 "type": "web_search",
                 "id": "ws-1",
                 "results": [
                   { "title": "Swift Concurrency", "url": "https://swift.org/concurrency", "snippet": "Structured concurrency guide." },
                   { "url": "https://example.com/only-url", "snippet": "Fallback without title." }
                 ]
-              }
             }
-          ]
-        }
-        """#
+            """#,
+        ])
         let feed = try XCTUnwrap(projectFeed(pageJSON))
         let ws = try XCTUnwrap(activity(in: feed, id: "ws-1"))
         XCTAssertEqual(ws.searchResults.count, 2)
@@ -376,16 +331,9 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
     // MARK: - P1-A1: ScreenCell Screenshots, Receipts, Errors, Inline Summary & Lazy Fallback
 
     func testP1A1_ScreenCellParsesScreenshotsReceiptsErrorsAndInlineSummary() throws {
-        let pageJSON = #"""
-        {
-          "type": "page",
-          "threadId": "thr-1",
-          "lines": [
+        let pageJSON = completedPage([
+            #"""
             {
-              "seq": 1,
-              "type": "item.completed",
-              "runId": "run-1",
-              "item": {
                 "type": "screen_cell",
                 "id": "sc-1",
                 "cellStatus": "deadline",
@@ -404,13 +352,10 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
                 "receipts": [
                   { "action": "navigate", "target": "github.com", "verdict": "confirmed", "summary": "Loaded PR page" }
                 ]
-              }
-            },
+            }
+            """#,
+            #"""
             {
-              "seq": 2,
-              "type": "item.completed",
-              "runId": "run-1",
-              "item": {
                 "type": "dynamic_tool",
                 "id": "sc-cua",
                 "toolName": "mcp__goat__goat_screen_run",
@@ -429,11 +374,9 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
                   },
                   "images": [{ "attachmentId": "cua-img-1", "mimeType": "image/png", "width": 800, "height": 600 }]
                 }
-              }
             }
-          ]
-        }
-        """#
+            """#,
+        ])
         let feed = try XCTUnwrap(projectFeed(pageJSON))
         let sc1 = try XCTUnwrap(activity(in: feed, id: "sc-1"))
         let scData1 = try XCTUnwrap(sc1.screenCell)
@@ -473,42 +416,29 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
     // MARK: - P1-B1: thread_created targetMachine["nodeId"] & TurnThreadCards
 
     func testP1B1_ThreadCreatedParsesTargetMachineNodeIDAndTurnThreadCardsRouteRemote() throws {
-        let pageJSON = #"""
-        {
-          "type": "page",
-          "threadId": "thr-parent",
-          "lines": [
+        let pageJSON = completedPage([
+            #"""
             {
-              "seq": 1,
-              "type": "item.completed",
-              "runId": "run-5",
-              "item": {
                 "type": "thread_created",
                 "id": "tc-remote",
                 "title": "iOS Build 19 Lane",
                 "targetThreadId": "child-42",
                 "targetModel": "gemini-neon",
                 "targetMachine": { "nodeId": "peer-studio-7", "name": "Mac Studio" }
-              }
-            },
+            }
+            """#,
+            #"""
             {
-              "seq": 2,
-              "type": "item.completed",
-              "runId": "run-5",
-              "item": {
                 "type": "dynamic_tool",
                 "id": "dt-send-same",
                 "toolName": "mcp__goat__goat_thread_send",
                 "status": "completed",
                 "input": { "threadId": "child-42", "text": "status?" },
                 "output": { "status": "ok", "value": { "threadId": "child-42", "peerNodeId": "peer-studio-7", "host": "Mac Studio" } }
-              }
-            },
+            }
+            """#,
+            #"""
             {
-              "seq": 3,
-              "type": "item.completed",
-              "runId": "run-5",
-              "item": {
                 "type": "dynamic_tool",
                 "id": "dt-launch-omitted",
                 "toolName": "mcp__goat__goat_call",
@@ -516,11 +446,9 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
                 "input": { "path": "thread.launch", "args": { "title": "Android Parity" } },
                 "outputOmitted": true,
                 "outputMeta": { "threadId": "child-99" }
-              }
             }
-          ]
-        }
-        """#
+            """#,
+        ], threadID: "thr-parent", runID: "run-5")
         let feed = try XCTUnwrap(projectFeed(pageJSON))
         let tc = try XCTUnwrap(activity(in: feed, id: "tc-remote"))
         XCTAssertEqual(tc.notifiedChildThreadID, "child-42", "Keep raw thread ID for backward compatibility")
@@ -578,27 +506,18 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
     // MARK: - C-Gate R1 Regressions (P0-1, P0-2, P0-3, P1-1)
 
     func testCGateR1_P01_PlainGoatScreenRunCodeCallIsNotMisclassifiedAsScreenCell() throws {
-        let pageJSON = #"""
-        {
-          "type": "page",
-          "threadId": "thr-1",
-          "lines": [
+        let pageJSON = completedPage([
+            #"""
             {
-              "seq": 1,
-              "type": "item.completed",
-              "runId": "run-1",
-              "item": {
                 "type": "dynamic_tool",
                 "id": "dt-screen-code",
                 "toolName": "goat_screen_run",
                 "input": { "code": "phone.open()" },
                 "output": "screenshot failed",
                 "exitCode": 2
-              }
             }
-          ]
-        }
-        """#
+            """#,
+        ])
         let feed = try XCTUnwrap(projectFeed(pageJSON))
         let act = try XCTUnwrap(activity(in: feed, id: "dt-screen-code"))
         XCTAssertNil(act.screenCell, "Plain JS-code goat_screen_run without structured screen-cell fields must stay a normal dynamic_tool")
@@ -657,16 +576,9 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
     }
 
     func testCGateR1_P11_TurnThreadCardsSupportAliasesOmittedBatchesAndLocalLaunchHostGuard() throws {
-        let pageJSON = #"""
-        {
-          "type": "page",
-          "threadId": "thr-1",
-          "lines": [
+        let pageJSON = completedPage([
+            #"""
             {
-              "seq": 1,
-              "type": "item.completed",
-              "runId": "run-alias",
-              "item": {
                 "type": "dynamic_tool",
                 "id": "dt-batch",
                 "toolName": "t3-code:create_threads",
@@ -679,13 +591,10 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
                     { "threadId": "batch-2" }
                   ]
                 }
-              }
-            },
+            }
+            """#,
+            #"""
             {
-              "seq": 2,
-              "type": "item.completed",
-              "runId": "run-alias",
-              "item": {
                 "type": "dynamic_tool",
                 "id": "dt-local-launch",
                 "toolName": "goat-direct_goat_call",
@@ -693,11 +602,9 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
                 "input": { "tool": "thread.launch", "args": { "title": "Local Helper" } },
                 "outputOmitted": true,
                 "outputMeta": { "threadId": "local-child-1" }
-              }
             }
-          ]
-        }
-        """#
+            """#,
+        ], runID: "run-alias")
         let feed = try XCTUnwrap(projectFeed(pageJSON))
         let targets = TurnThreadCardsProjector.targets(in: feed.entries, forRunID: "run-alias")
         XCTAssertEqual(targets.map(\.threadID), ["batch-1", "batch-2", "local-child-1"])
@@ -719,27 +626,18 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
     // MARK: - C-Gate R2 Regressions (P1-1..P1-6 + P2s)
 
     func testCGateR2_P11_RunPrefixGoatCallAndArgumentsArgsUnwrap() throws {
-        let pageJSON = #"""
-        {
-          "type": "page",
-          "threadId": "thr-1",
-          "lines": [
+        let pageJSON = completedPage([
+            #"""
             {
-              "seq": 1,
-              "type": "item.completed",
-              "runId": "run-r2",
-              "item": {
                 "type": "dynamic_tool",
                 "id": "dt-run-goat-call",
                 "toolName": "Run mcp_goat_goat_call",
                 "status": "completed",
                 "input": { "arguments": { "path": "thread.launch", "args": { "title": "Wrapped Title" } } },
                 "output": { "status": "ok", "value": { "threadId": "thr-wrapped-1", "peerNodeId": "peer-r2", "host": "Build Mini" } }
-              }
             }
-          ]
-        }
-        """#
+            """#,
+        ], runID: "run-r2")
         let feed = try XCTUnwrap(projectFeed(pageJSON))
         let targets = TurnThreadCardsProjector.targets(in: feed.entries, forRunID: "run-r2")
         XCTAssertEqual(targets.count, 1)
@@ -774,16 +672,9 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
     }
 
     func testCGateR2_P13_ScreenshotlessHealthyScreenCellDoesNotForceExpandOrSpuriousFetch() throws {
-        let pageJSON = #"""
-        {
-          "type": "page",
-          "threadId": "thr-1",
-          "lines": [
+        let pageJSON = completedPage([
+            #"""
             {
-              "seq": 1,
-              "type": "item.completed",
-              "runId": "run-sc",
-              "item": {
                 "type": "screen_cell",
                 "id": "sc-healthy-empty",
                 "cellStatus": "completed",
@@ -791,11 +682,9 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
                 "engine": "chrome",
                 "durationMs": 125000,
                 "images": []
-              }
             }
-          ]
-        }
-        """#
+            """#,
+        ], runID: "run-sc")
         let feed = try XCTUnwrap(projectFeed(pageJSON))
         let sc = try XCTUnwrap(activity(in: feed, id: "sc-healthy-empty"))
         XCTAssertNil(sc.detail)
@@ -830,6 +719,28 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private func completedPage(_ items: [String], threadID: String = "thr-1", runID: String = "run-1") -> String {
+        let lines = items.enumerated().map { index, item in
+            """
+            {
+              "seq": \(index + 1),
+              "type": "item.completed",
+              "runId": "\(runID)",
+              "item": \(item)
+            }
+            """
+        }
+        return """
+        {
+          "type": "page",
+          "threadId": "\(threadID)",
+          "lines": [
+            \(lines.joined(separator: ",\n"))
+          ]
+        }
+        """
+    }
 
     private func projectFeed(_ pageJSON: String) -> ThreadFeedSource? {
         let projected = LiveGoatCoreClientProjections.projectThreadPage(json: pageJSON, activeMarkdownOverride: nil)

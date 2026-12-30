@@ -1,6 +1,3 @@
-//! Replica copy loading, receipt validation, receiver replacement, and Clean certification (split
-//! from replication.rs).
-
 use super::super::*;
 use super::{COPY, reachable, sole_owner, spool};
 

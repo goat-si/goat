@@ -55,7 +55,6 @@ import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.*
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -71,6 +70,7 @@ import si.goat.mobile.features.settings.memory.*
 import si.goat.mobile.features.settings.storage.*
 import si.goat.mobile.features.usage.*
 import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.testsupport.InMemorySecretStore
 
 /** Beta .21 lane G: worktrees, fleet usage, web login alert, refused actions and account deletion stages. */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
@@ -99,17 +99,6 @@ class Beta21SettingsUsageWorktreesTest {
     }
 
     // ---- Harness ----
-
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
-    }
 
     /**
      * Renders with its own recomposer. Compose's default one is a process singleton bound to the first Robolectric

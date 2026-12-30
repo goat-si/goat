@@ -1,9 +1,5 @@
-//! Records that are not sent (any more). Their senders have a success, so they are set aside for whoever runs the relay
-//! and not deleted at once. They still go with their address and with their time, and take up room until then.
-//!
-//! - One that no longer opens. A copy from a backup, put back under the old name, is delivered after a restart.
-//! - One that may have run already, says its Hub. Sending it again changes nothing, and waiting for another answer would
-//!   hold up everything behind it.
+//! Retain acknowledged records that cannot be opened or safely retried. They consume quota until route removal
+//! or expiry. Restoring a readable backup under the same name allows delivery after restart.
 
 use std::io;
 use std::path::{Path, PathBuf};

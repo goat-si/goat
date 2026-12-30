@@ -3,12 +3,8 @@ import { isTestChangedFile } from "@goat2/client/changed-file-kind";
 import { findPatchFile, resolveFileDiffPath } from "../lib/diffRendering";
 import type { RunId } from "@goat2/contracts";
 
-/**
- * Which checkpoint a turn selection shows. A run's checkpoint is captured when it ends, so a file
- * clicked during the latest run has no summary yet; showing another turn in its place would read
- * as that edit having no changes, and reconciling to it would keep the wrong turn once the
- * checkpoint arrives.
- */
+/** A run gets its checkpoint only when it ends.
+ * Falling back to another turn would keep that turn selected after the checkpoint arrives. */
 export function resolveDiffPanelTurn<T extends { readonly runId: RunId }>(input: {
   readonly orderedSummaries: ReadonlyArray<T>;
   readonly selectedRunId: RunId | null;

@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 // Settings > Providers lists one row per provider: which account a row opens, which row an account marks, and what stays on
 // the page while accounts are switched off, removed, deleted or added.
-import { act, useState } from "react";
+import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
-import { DEFAULT_UI, type UiState } from "../ui-state/uiState.ts";
+import type { UiState } from "../ui-state/uiState.ts";
 import { accountsTestHost, buttonNamed, click, type } from "./__tests__/accountsTestHost.tsx";
+import { useProviderSettings } from "./__tests__/providerFixtures.tsx";
 import { ProvidersMode } from "./ProvidersMode.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
 
@@ -17,10 +18,10 @@ let host: ReturnType<typeof accountsTestHost>;
 let ui: UiState;
 let change: (patch: Partial<UiState>) => void;
 function Page({ search }: { search: Record<string, string> }) {
-  const [state, setState] = useState<UiState>({ ...DEFAULT_UI, mode: "settings", settingsSearch: search });
-  ui = state;
-  change = (patch) => setState((s) => ({ ...s, ...patch }));
-  return <ProvidersMode ui={state} setUi={(patch) => setState((s) => ({ ...s, ...(typeof patch === "function" ? patch(s) : patch) }))} top={null} rail={null} nav={null} />;
+  const state = useProviderSettings({ settingsSearch: search });
+  ui = state.ui;
+  change = state.setUi;
+  return <ProvidersMode {...state} top={null} rail={null} nav={null} />;
 }
 const open = (search: Record<string, string> = {}, entries?: ServerProviderEntry[], options: { readonly keepsAccounts?: boolean } = { keepsAccounts: true }) => {
   host.unmount();
@@ -40,6 +41,10 @@ const cardName = (id: string) => $('[data-account-card="' + id + '"] [data-accou
 const action = (id: string) => $('[data-provider-action="' + id + '"]');
 const demo = () => demoProviderEntries("2026-12-22T00:00:00.000Z");
 const only = (...ids: string[]) => ids.flatMap((id) => demo().filter((e) => e.instanceId === id));
+const threeAccounts = () => [
+  ...only("opencode", "codex", "codex-2"),
+  { ...only("codex-2")[0]!, instanceId: "codex-3", displayName: "Side" },
+];
 const unnamed = (list: ServerProviderEntry[], id: string) => list.map((e) => { if (e.instanceId !== id) return e; const { displayName: _name, ...rest } = e; return rest; });
 /** Holds a command back until the returned function is called. */
 const hold = (method: string) => { let release = () => {}; host.gate(method, new Promise<void>((resolve) => { release = resolve; })); return async () => { await act(async () => { release(); }); }; };
@@ -176,8 +181,7 @@ describe("the page stays with the person", () => {
   });
 
   it("keeps the page when another account's card is deleted, and hands over when its own is", async () => {
-    const third = { ...only("codex-2")[0]!, instanceId: "codex-3", displayName: "Side" };
-    open({ instanceId: "codex-2" }, [...only("opencode", "codex", "codex-2"), third]);
+    open({ instanceId: "codex-2" }, threeAccounts());
     const remove = async (id: string) => { const button = $('[data-account-card="' + id + '"] [data-provider-action="delete-account"]'); button?.focus(); await click(button); };
     await remove("codex-3");
     expect(host.sent("goat2.deleteProviderInstance")).toEqual([{ instanceId: "codex-3" }]);
@@ -197,8 +201,7 @@ describe("the page stays with the person", () => {
   });
 
   it("hands a removed account over to one that is still there and takes work", async () => {
-    const third = { ...only("codex-2")[0]!, instanceId: "codex-3", displayName: "Side" };
-    open({ instanceId: "codex" }, [...only("opencode", "codex", "codex-2"), third]);
+    open({ instanceId: "codex" }, threeAccounts());
     const answer = hold("goat2.setProviderInstance");
     await click(action("remove"));
     // Another window deletes the next account before this one's answer.

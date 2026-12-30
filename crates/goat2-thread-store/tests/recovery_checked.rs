@@ -1,16 +1,45 @@
 mod common;
 
 use common::*;
-use goat2_thread_store::contract::ThreadCursor;
+use goat2_thread_store::contract::{ThreadCursor, ThreadId};
+
+fn open_thread(dir: &std::path::Path, title: &str) -> (goat2_thread_store::Store, ThreadId) {
+    open_with_options(dir, Default::default(), title)
+}
+
+fn open_with_options(
+    dir: &std::path::Path,
+    options: goat2_thread_store::StoreOptions,
+    title: &str,
+) -> (goat2_thread_store::Store, ThreadId) {
+    let (store, _) = goat2_thread_store::Store::open(dir, options).unwrap();
+    let id = tid("t");
+    store
+        .create_thread(Some(id.clone()), created(title, "/w"))
+        .unwrap();
+    (store, id)
+}
+
+fn compacted_options() -> goat2_thread_store::StoreOptions {
+    goat2_thread_store::StoreOptions {
+        compact_bytes: 1,
+        ..Default::default()
+    }
+}
+
+fn compacted_segment(dir: &std::path::Path) -> std::path::PathBuf {
+    std::fs::read_dir(dir.join("threads/t"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| p.to_str().is_some_and(|s| s.ends_with(".jsonl.zst")))
+        .expect("expected compacted .jsonl.zst segment")
+}
 
 #[test]
 fn recovery_scan_after_reopen() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("a", "/w"))
-        .unwrap();
+    let (store, id) = open_thread(dir.path(), "a");
     let lower = store.recovery_boundary(&id).unwrap();
     store.append(&id, vec![renamed("b")]).unwrap();
     drop(store);
@@ -25,11 +54,7 @@ fn recovery_scan_after_reopen() {
 #[test]
 fn fresh_boundary_accepts_large_history_but_recovery_stays_bounded() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("a", "/w"))
-        .unwrap();
+    let (store, id) = open_thread(dir.path(), "a");
     let early = store.recovery_boundary(&id).unwrap();
     store
         .append(&id, (0..513).map(|_| renamed("b")).collect())
@@ -48,24 +73,11 @@ fn fresh_boundary_accepts_large_history_but_recovery_stays_bounded() {
 
 #[test]
 fn checked_append_survives_compaction_and_concurrent_swap() {
-    use goat2_thread_store::{Store, StoreOptions, testing};
+    use goat2_thread_store::testing;
     use std::sync::{Arc, Barrier};
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(
-        Store::open(
-            dir.path(),
-            StoreOptions {
-                compact_bytes: 1,
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .0,
-    );
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("a", "/w"))
-        .unwrap();
+    let (store, id) = open_with_options(dir.path(), compacted_options(), "a");
+    let store = Arc::new(store);
     let boundary = store.recovery_boundary(&id).unwrap();
     let reached = Arc::new(Barrier::new(2));
     let release = Arc::new(Barrier::new(2));
@@ -105,12 +117,8 @@ fn checked_decision_uses_current_card_and_serializes_writers() {
     use std::sync::{Arc, mpsc};
 
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
+    let (store, id) = open_thread(dir.path(), "a");
     let store = Arc::new(store);
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("a", "/w"))
-        .unwrap();
     let boundary = store.recovery_boundary(&id).unwrap();
     store.append(&id, vec![renamed("intervening")]).unwrap();
     let (entered_tx, entered_rx) = mpsc::channel();
@@ -146,11 +154,7 @@ fn checked_decision_uses_current_card_and_serializes_writers() {
 #[test]
 fn checked_decision_refuses_recreation_before_calling_builder() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("a", "/w"))
-        .unwrap();
+    let (store, id) = open_thread(dir.path(), "a");
     let boundary = store.recovery_boundary(&id).unwrap();
     store.delete_thread(&id).unwrap();
     store
@@ -164,11 +168,7 @@ fn checked_decision_refuses_recreation_before_calling_builder() {
 #[test]
 fn recovery_checked_bounds_and_recreated_thread() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("a", "/w"))
-        .unwrap();
+    let (store, id) = open_thread(dir.path(), "a");
     let lower = store.recovery_boundary(&id).unwrap();
     assert!(store.recovery_scan(&id, &lower).unwrap().1.is_empty());
     store.append(&id, vec![renamed("b")]).unwrap();
@@ -198,11 +198,7 @@ fn recovery_checked_bounds_and_recreated_thread() {
 #[test]
 fn recovery_checked_refuses_replaced_log() {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("a", "/w"))
-        .unwrap();
+    let (store, id) = open_thread(dir.path(), "a");
     let boundary = store.recovery_boundary(&id).unwrap();
     let path = dir.path().join("threads/t/goat.jsonl");
     let bytes = std::fs::read(&path).unwrap();
@@ -222,12 +218,8 @@ fn recovery_checked_owner_retained_by_pending_writer() {
     use std::sync::{Arc, mpsc};
 
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
+    let (store, id) = open_thread(dir.path(), "a");
     let store = Arc::new(store);
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("a", "/w"))
-        .unwrap();
     let boundary = store.recovery_boundary(&id).unwrap();
     let (release, wait) = mpsc::channel();
     let worker_store = store.clone();
@@ -251,11 +243,7 @@ fn recovery_checked_owner_retained_by_pending_writer() {
 fn recovery_checked_refuses_gap_and_invalid_utf8() {
     for invalid_utf8 in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let (store, _) = open(dir.path());
-        let id = tid("t");
-        store
-            .create_thread(Some(id.clone()), created("a", "/w"))
-            .unwrap();
+        let (store, id) = open_thread(dir.path(), "a");
         let boundary = store.recovery_boundary(&id).unwrap();
         let path = dir.path().join("threads/t/goat.jsonl");
         let mut bytes = std::fs::read(&path).unwrap();
@@ -278,18 +266,11 @@ fn recovery_checked_refuses_gap_and_invalid_utf8() {
 
 #[test]
 fn recovery_scan_reads_compacted_zst_segments_and_active_log_in_order() {
-    use goat2_thread_store::{Store, StoreOptions};
+    use goat2_thread_store::Store;
 
     let dir = tempfile::tempdir().unwrap();
-    let opts = StoreOptions {
-        compact_bytes: 1,
-        ..Default::default()
-    };
-    let (store, _) = Store::open(dir.path(), opts.clone()).unwrap();
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("init", "/w"))
-        .unwrap();
+    let opts = compacted_options();
+    let (store, id) = open_with_options(dir.path(), opts.clone(), "init");
     let lower = store.recovery_boundary(&id).unwrap();
     store.append(&id, full_run("r1", "i1", "seg-one")).unwrap();
     let mid = store.recovery_boundary(&id).unwrap();
@@ -354,28 +335,15 @@ fn recovery_scan_reads_compacted_zst_segments_and_active_log_in_order() {
 
 #[test]
 fn recovery_scan_rejects_corrupt_or_missing_zst_segment() {
-    use goat2_thread_store::{Store, StoreError, StoreOptions};
+    use goat2_thread_store::StoreError;
 
     for delete_segment in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let opts = StoreOptions {
-            compact_bytes: 1,
-            ..Default::default()
-        };
-        let (store, _) = Store::open(dir.path(), opts).unwrap();
-        let id = tid("t");
-        store
-            .create_thread(Some(id.clone()), created("init", "/w"))
-            .unwrap();
+        let (store, id) = open_with_options(dir.path(), compacted_options(), "init");
         let lower = store.recovery_boundary(&id).unwrap();
         store.append(&id, full_run("r1", "i1", "payload")).unwrap();
 
-        let seg_path = std::fs::read_dir(dir.path().join("threads/t"))
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .find(|p| p.to_str().is_some_and(|s| s.ends_with(".jsonl.zst")))
-            .expect("expected a compacted .jsonl.zst segment");
+        let seg_path = compacted_segment(dir.path());
 
         if delete_segment {
             std::fs::remove_file(&seg_path).unwrap();
@@ -396,18 +364,10 @@ fn recovery_scan_rejects_corrupt_or_missing_zst_segment() {
 
 #[test]
 fn recovery_scan_handles_large_compacted_history_within_window_bounds() {
-    use goat2_thread_store::{Store, StoreError, StoreOptions};
+    use goat2_thread_store::StoreError;
 
     let dir = tempfile::tempdir().unwrap();
-    let opts = StoreOptions {
-        compact_bytes: 1,
-        ..Default::default()
-    };
-    let (store, _) = Store::open(dir.path(), opts).unwrap();
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("init", "/w"))
-        .unwrap();
+    let (store, id) = open_with_options(dir.path(), compacted_options(), "init");
     let very_old = store.recovery_boundary(&id).unwrap();
 
     // Write > 600 records across multiple compacted `.jsonl.zst` segments plus an active tail.
@@ -457,28 +417,15 @@ fn recovery_scan_handles_large_compacted_history_within_window_bounds() {
 
 #[test]
 fn recovery_scan_rejects_oversized_no_newline_zst_segment() {
-    use goat2_thread_store::{Store, StoreError, StoreOptions};
+    use goat2_thread_store::StoreError;
     use std::io::Write;
 
     let dir = tempfile::tempdir().unwrap();
-    let opts = StoreOptions {
-        compact_bytes: 1,
-        ..Default::default()
-    };
-    let (store, _) = Store::open(dir.path(), opts).unwrap();
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("init", "/w"))
-        .unwrap();
+    let (store, id) = open_with_options(dir.path(), compacted_options(), "init");
     let lower = store.recovery_boundary(&id).unwrap();
     store.append(&id, full_run("r1", "i1", "payload")).unwrap();
 
-    let seg_path = std::fs::read_dir(dir.path().join("threads/t"))
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .find(|p| p.to_str().is_some_and(|s| s.ends_with(".jsonl.zst")))
-        .expect("expected compacted .jsonl.zst segment");
+    let seg_path = compacted_segment(dir.path());
 
     // Replace the segment with a valid zstd stream containing > 16 MiB with no newline.
     {
@@ -504,11 +451,7 @@ fn recovery_scan_handles_large_uncompacted_history_within_window_bounds() {
     use goat2_thread_store::StoreError;
 
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("init", "/w"))
-        .unwrap();
+    let (store, id) = open_thread(dir.path(), "init");
     let very_old = store.recovery_boundary(&id).unwrap();
 
     // Write > 512 records without compaction (no .jsonl.zst segments).
@@ -567,19 +510,11 @@ fn recovery_scan_handles_large_uncompacted_history_within_window_bounds() {
 
 #[test]
 fn recovery_scan_rejects_oversized_decompressed_zst_segment_and_extra_lines() {
-    use goat2_thread_store::{Store, StoreError, StoreOptions};
+    use goat2_thread_store::StoreError;
     use std::io::Write;
 
     let dir = tempfile::tempdir().unwrap();
-    let opts = StoreOptions {
-        compact_bytes: 1,
-        ..Default::default()
-    };
-    let (store, _) = Store::open(dir.path(), opts).unwrap();
-    let id = tid("t");
-    store
-        .create_thread(Some(id.clone()), created("init", "/w"))
-        .unwrap();
+    let (store, id) = open_with_options(dir.path(), compacted_options(), "init");
 
     // Append 265 rename events before a full_run so they compact into a single .jsonl.zst
     // segment, with `recent_lower` near the end of that segment.
@@ -591,12 +526,7 @@ fn recovery_scan_rejects_oversized_decompressed_zst_segment_and_extra_lines() {
         .append(&id, full_run("r1", "i1", "tail-payload"))
         .unwrap();
 
-    let seg_path = std::fs::read_dir(dir.path().join("threads/t"))
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .find(|p| p.to_str().is_some_and(|s| s.ends_with(".jsonl.zst")))
-        .expect("expected compacted .jsonl.zst segment");
+    let seg_path = compacted_segment(dir.path());
 
     // Read the legitimate segment lines so we preserve valid seqs/schema for lines > recent_lower.
     let orig_lines: Vec<String> = {
@@ -661,7 +591,7 @@ fn recovery_scan_rejects_oversized_decompressed_zst_segment_and_extra_lines() {
 
 #[test]
 fn read_page_and_read_raw_handle_compacted_segment_and_reject_extra_or_oversized_lines() {
-    use goat2_thread_store::{Store, StoreError, StoreOptions};
+    use goat2_thread_store::StoreError;
     use std::io::Write;
 
     enum Tamper {
@@ -672,15 +602,7 @@ fn read_page_and_read_raw_handle_compacted_segment_and_reject_extra_or_oversized
     for tamper in [Tamper::ExtraLine, Tamper::OversizedLine] {
         for use_read_page in [true, false] {
             let dir = tempfile::tempdir().unwrap();
-            let opts = StoreOptions {
-                compact_bytes: 1,
-                ..Default::default()
-            };
-            let (store, _) = Store::open(dir.path(), opts).unwrap();
-            let id = tid("t");
-            store
-                .create_thread(Some(id.clone()), created("init", "/w"))
-                .unwrap();
+            let (store, id) = open_with_options(dir.path(), compacted_options(), "init");
             store
                 .append(&id, full_run("r1", "i1", "compacted-body"))
                 .unwrap();
@@ -692,12 +614,7 @@ fn read_page_and_read_raw_handle_compacted_segment_and_reject_extra_or_oversized
             let raw = store.read_raw(&id, 0, 64).unwrap();
             assert_eq!(raw.len(), head_seq as usize);
 
-            let seg_path = std::fs::read_dir(dir.path().join("threads/t"))
-                .unwrap()
-                .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .find(|p| p.to_str().is_some_and(|s| s.ends_with(".jsonl.zst")))
-                .expect("expected compacted .jsonl.zst segment");
+            let seg_path = compacted_segment(dir.path());
 
             let orig_lines: Vec<String> = {
                 let f = std::fs::File::open(&seg_path).unwrap();

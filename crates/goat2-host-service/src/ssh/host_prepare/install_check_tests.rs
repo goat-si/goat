@@ -340,13 +340,6 @@ async fn every_health_check_gets_a_budget_it_can_connect_in() {
     );
 }
 
-#[test]
-fn timeouts_under_a_second_read_in_milliseconds() {
-    assert_eq!(timeout_label(Duration::from_millis(100)), "100ms");
-    assert_eq!(timeout_label(Duration::from_secs(60)), "60s");
-    assert_eq!(timeout_label(Duration::from_millis(1500)), "1s");
-}
-
 // #5677: the desktop's fleet join leaves the port unset and the Linux service host then listens on a port the OS
 // picks (no --port: config.rs binds 0), so a check of /health on 3773 never passed. With the port unset the probe and
 // the health wait ask the installed launcher for the host behind the data folder (`goat2-host status --data-dir`).

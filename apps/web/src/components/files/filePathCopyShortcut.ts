@@ -7,11 +7,8 @@ import { webT } from "../../i18n/index.ts";
 
 export type FilePathCopyCommand = "files.copyPath" | "files.copyRelativePath";
 
-/**
- * The rows a copy acts on, by VS Code's explorer rule: a multi-selection wins,
- * otherwise the focused row (a folder just toggled with the keyboard keeps
- * focus but not selection), otherwise the selected row.
- */
+/** Multi-selection wins. Otherwise prefer focus because toggling a folder by keyboard
+ * keeps focus but can clear selection. */
 export function fileTreeCopyPaths(
   model: Pick<FileTree, "getFocusedPath" | "getSelectedPaths">,
 ): string[] {
@@ -21,11 +18,8 @@ export function fileTreeCopyPaths(
   return paths.map((path) => path.replace(/\/$/, ""));
 }
 
-/**
- * Relative paths start at the thread's workspace root, the same root the
- * copy menu's tooltip names. A path outside it has no relative form, and a
- * selection is copied whole or not at all.
- */
+/** Copy the whole selection or nothing. Paths outside the thread's workspace root
+ * have no relative form. */
 export async function copyFilePathsForCommand(
   command: FilePathCopyCommand,
   filePaths: readonly string[],

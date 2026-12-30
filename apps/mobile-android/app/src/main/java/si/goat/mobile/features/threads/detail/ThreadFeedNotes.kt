@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatPillButton
+import si.goat.mobile.designsystem.components.GoatSpinner
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.threads.OutboxMessageItem
 
@@ -41,7 +41,7 @@ internal fun ThreadOlderHistoryRow(state: ThreadOlderHistory, onRetry: () -> Uni
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (state == ThreadOlderHistory.LOADING) {
-            CircularProgressIndicator(Modifier.size(14.dp), color = GoatTheme.colors.foregroundMuted, strokeWidth = 1.5.dp)
+            GoatSpinner(Modifier.size(14.dp), color = GoatTheme.colors.foregroundMuted, strokeWidth = 1.5.dp)
             NoticeText(stringResource(R.string.b22t_loading_earlier))
         } else {
             NoticeText(stringResource(R.string.b22t_loading_earlier_failed))
@@ -62,7 +62,7 @@ internal fun ThreadHistoryGapRow(isStuck: Boolean = false, onRetry: (() -> Unit)
             NoticeText(stringResource(R.string.b22t_loading_earlier_failed))
             if (onRetry != null) GoatPillButton(text = stringResource(R.string.b22t_retry), onClick = onRetry)
         } else {
-            CircularProgressIndicator(Modifier.size(14.dp), color = GoatTheme.colors.foregroundMuted, strokeWidth = 1.5.dp)
+            GoatSpinner(Modifier.size(14.dp), color = GoatTheme.colors.foregroundMuted, strokeWidth = 1.5.dp)
             NoticeText(stringResource(R.string.b33h_loading_between))
         }
     }

@@ -3,7 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { BotProfile, MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { readyPoolOwner, type HostStatus, type PoolFence, type PoolOwner } from "../host/hostStatus.ts";
-import { cardRevision } from "../host/cardRevisions.ts";
+import { cardRevision } from "@goat2/client/card-sync";
 import { botActivityAt, botPreviewLine, botSessionCard, botStateOf, type BotRowData } from "../host/cardSelectors.ts";
 import type { OutboxTarget } from "../host/outbox.ts";
 
@@ -248,13 +248,8 @@ export function botSendTarget(bot: BotRowData): OutboxTarget {
     ...(bot.expectedPoolOwner ? { expectedPoolOwner: bot.expectedPoolOwner } : {}) };
 }
 
-/** #6208: where a message typed in a thread view (Threads, a popout, the Changes panel) goes. A Hub's bot conversation
- * (a main or member bot's session or one of its chat tabs, as the host's BotProfile::owns_chat counts them) carries the
- * fence Bot Home sends with, read from the current verified roster. Null while that roster does not hold the
- * conversation on that machine (the Hub moved, its roster changed, or this is another machine's copy), or while a
- * known Hub's roster is still unverified: every machine under a Hub refuses an unfenced bot send (send_owner.rs), so
- * the text stays here instead. Before any host status is known the bot id rides along and the client's Hub gate
- * (HostStatusFeed.checkPoolTarget) decides. */
+/** Hub machines reject unfenced bot sends (send_owner.rs). Keep the draft until the verified roster owns the session
+ * or tab on that machine. Before host status arrives, pass the bot ID to HostStatusFeed.checkPoolTarget. */
 export function threadSendTarget(client: Partial<PoolClient>, card: Pick<ThreadCard, "id" | "kind" | "botId" | "machine">): OutboxTarget | null {
   const target: OutboxTarget = { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) };
   if (card.kind !== "bot" || !card.botId) return target;

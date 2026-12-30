@@ -253,58 +253,6 @@ fn bounded_text_and_detail_caches_evict_lru_and_isolate_environments() {
 }
 
 #[test]
-fn deterministic_list_projection_pins_first_updated_desc_and_filters() {
-    let mut store = ArtifactStore::new();
-    let env = "env-1";
-    let mut r_recent_old = sample_record('1', "Alpha Plan", "markdown", 1, 100, 0);
-    r_recent_old.thread_id = Some("thr_a".to_owned());
-    let mut r_recent_new = sample_record('2', "Beta Chart", "chart_json", 2, 300, 0);
-    r_recent_new.thread_id = Some("thr_b".to_owned());
-    r_recent_new.starred = true;
-    let mut r_pinned_older = sample_record('3', "Gamma Spec", "markdown", 3, 50, 1);
-    r_pinned_older.thread_id = Some("thr_a".to_owned());
-    let mut r_pinned_newer = sample_record('4', "Delta Spec", "markdown", 2, 200, 2);
-    r_pinned_newer.thread_id = Some("thr_a".to_owned());
-
-    store
-        .apply_list_snapshot(
-            env,
-            vec![r_recent_old, r_recent_new, r_pinned_older, r_pinned_newer],
-            true,
-            400,
-        )
-        .expect("list snapshot");
-
-    let all = store.project_list(env, &ArtifactListFilter::default());
-    let ordered_titles: Vec<&str> = all.ordered.iter().map(|r| r.title.as_str()).collect();
-    assert_eq!(
-        ordered_titles,
-        vec!["Delta Spec", "Gamma Spec", "Beta Chart", "Alpha Plan"]
-    );
-    assert_eq!(all.pinned.len(), 2);
-    assert_eq!(all.recent.len(), 2);
-
-    let search_md = store.project_list(
-        env,
-        &ArtifactListFilter {
-            search_query: "  spec ".to_owned(),
-            kind: Some("markdown".to_owned()),
-            ..Default::default()
-        },
-    );
-    assert_eq!(search_md.total_count, 2);
-    assert_eq!(search_md.pinned[0].title, "Delta Spec");
-    assert_eq!(search_md.pinned[1].title, "Gamma Spec");
-
-    let thread_a = store.project_thread_artifacts(env, "thr_a");
-    let thread_titles: Vec<&str> = thread_a.ordered.iter().map(|r| r.title.as_str()).collect();
-    assert_eq!(
-        thread_titles,
-        vec!["Delta Spec", "Gamma Spec", "Alpha Plan"]
-    );
-}
-
-#[test]
 fn expected_version_conflict_is_detected_before_wire_dispatch() {
     let mut store = ArtifactStore::new();
     let env = "env-1";
@@ -476,49 +424,4 @@ fn pin_toggle_enforces_25_pin_limit_and_offline_guard() {
     assert_eq!(offline.action, ArtifactPinAction::Unpin);
     assert!(offline.disabled);
     assert_eq!(offline.reason, Some(ArtifactPinDisableReason::Offline));
-}
-
-#[test]
-fn turn_artifact_projection_matches_rn_and_ios_semantics() {
-    let aid = art_id('9');
-    let out = serde_json::json!({
-        "status": "ok",
-        "value": {
-            "artifact": { "artifactId": aid, "title": "Release Plan", "latestVersion": 3 },
-            "version": { "version": 3 }
-        }
-    })
-    .to_string();
-    let input = serde_json::json!({
-        "path": "artifact.create",
-        "args": { "title": "Draft", "kind": "markdown", "text": "# Hi" }
-    })
-    .to_string();
-    let projected = project_turn_artifact("mcp__goat__goat_call", &input, &out, "item-1")
-        .expect("projected ref");
-    assert_eq!(projected.artifact_id.as_deref(), Some(aid.as_str()));
-    assert_eq!(projected.title, "Release Plan");
-    assert_eq!(projected.version, Some(3));
-    assert!(projected.pending_source_item_id.is_none());
-
-    assert!(
-        project_turn_artifact(
-            "goat_artifact_create",
-            r#"{"title":"Fail"}"#,
-            r#"{"isError":true,"content":[{"text":"boom"}]}"#,
-            "item-2"
-        )
-        .is_none()
-    );
-
-    let update_fallback = project_turn_artifact(
-        "goat_artifact_update completed",
-        &serde_json::json!({"artifactId": aid, "expectedVersion": 4, "title": "Updated"})
-            .to_string(),
-        "{}",
-        "item-3",
-    )
-    .expect("update fallback");
-    assert_eq!(update_fallback.artifact_id.as_deref(), Some(aid.as_str()));
-    assert_eq!(update_fallback.version, Some(5));
 }

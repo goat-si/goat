@@ -35,14 +35,9 @@ export const FILE_ITEM_COMMANDS = [
   "files.toggleFocus",
 ] as const satisfies readonly FileViewCommand[];
 
-/**
- * The file command a key press asks for, checked in `commands` order.
- *
- * matchesPageCommand ignores built-in defaults stored later in the config: the server
- * backfills new defaults ahead of persisted rules, so on an existing install an older
- * default on the same keys would otherwise shadow a file command. A rule the person
- * added or changed still shadows it.
- */
+/** The server prepends new defaults to persisted rules. Check commands in order and
+ * ignore later built-in defaults so older shortcuts can't shadow new file commands.
+ * User overrides still win. */
 export function fileViewCommandForEvent<Command extends FileViewCommand>(
   event: KeyboardEvent,
   keybindings: ResolvedKeybindingsConfig,
@@ -65,7 +60,6 @@ export function fileViewCommandForEvent<Command extends FileViewCommand>(
   );
 }
 
-/** The shortcut a file command answers to inside the file view, for tooltips and menus. */
 export function fileViewShortcutLabel(
   keybindings: ResolvedKeybindingsConfig,
   command: FileViewCommand,

@@ -1,17 +1,20 @@
 // P3-F done criteria 7 and the tree layout (PRD part3/files.md "트리는 패널 오른쪽 끝", decision 8), in Chromium: the
 // Files tab puts v1's tree at the right edge at 216px, folds it below 480px of panel width, and keeps a manual open or
 // close per tab. Served by the demo host's workspace frames.
+import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
-import type { ClientFrame, HostFrame } from "../host/wire.ts";
+import type { ClientFrame, CommandError, CommandValue, HostFrame, WorkspaceEntry } from "../host/wire.ts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat2/contracts";
+import type { WorkspaceTextFormat } from "@goat2/contracts-rs";
 import { V1Boundary } from "../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -32,27 +35,35 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function mount(width: number, surfaceId = "files-1") {
+function filesPanel(host: FakeHost | ScriptedHost, width: number, height = 500) {
   const box = document.createElement("div");
-  box.style.cssText = `display:flex;width:${width}px;height:500px`;
+  box.style.cssText = `display:flex;width:${width}px;height:${height}px`;
   document.body.append(box);
   const root = createRoot(box);
-  const client = new HostClient(new FakeHost(demoWorld(), {}), { outbox: memoryStorage(), cache: null, demo: "test" });
-  const render = (id: string) =>
+  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "test" });
+  function render(children: ReactNode, style: Record<string, string> = {}) {
     root.render(
       <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0 }}>
-          <V1FilesSurface key={id} cwd="/demo/web-dashboard" surfaceId={id} threadRef={threadRef} />
+        <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ...style }}>
+          {children}
         </V1Boundary>
       </HostProvider>,
     );
-  render(surfaceId);
+  }
   cleanups.push(() => {
     root.unmount();
     box.remove();
-    client.close();
+    if (host instanceof FakeHost) client.close();
   });
   return { box, render };
+}
+
+function mount(width: number, surfaceId = "files-1") {
+  const panel = filesPanel(new FakeHost(demoWorld(), {}), width);
+  const render = (id: string) =>
+    panel.render(<V1FilesSurface key={id} cwd="/demo/web-dashboard" surfaceId={id} threadRef={threadRef} />);
+  render(surfaceId);
+  return { box: panel.box, render };
 }
 
 const tree = (box: HTMLElement) => box.querySelector<HTMLElement>("[data-files-tree]");
@@ -62,21 +73,10 @@ const toggle = (box: HTMLElement) => box.querySelector<HTMLButtonElement>("[data
 const pressed = (box: HTMLElement) => toggle(box)?.getAttribute("aria-pressed") ?? null;
 
 it("bounds mounted file rows and navigates to the last row in a large folder", async () => {
-  const box = document.createElement("div");
-  box.style.cssText = "display:flex;width:900px;height:500px";
-  document.body.append(box);
-  const root = createRoot(box);
   const world = demoWorld();
   world.hostFiles = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`/large/file-${String(i).padStart(4, "0")}.txt`, "content"]));
-  const client = new HostClient(new FakeHost(world, {}), { outbox: memoryStorage(), cache: null, demo: "test" });
-  cleanups.push(() => { root.unmount(); box.remove(); client.close(); });
-  root.render(
-    <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-      <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0 }}>
-        <V1FilesSurface cwd="/large" surfaceId="large-files" threadRef={threadRef} />
-      </V1Boundary>
-    </HostProvider>,
-  );
+  const { box, render } = filesPanel(new FakeHost(world, {}), 900);
+  render(<V1FilesSurface cwd="/large" surfaceId="large-files" threadRef={threadRef} />);
   const shadow = () => box.querySelector("file-tree-container")?.shadowRoot;
   await expect.poll(() => shadow()?.querySelectorAll('[role="treeitem"]').length ?? 0).toBeGreaterThan(0);
   expect(shadow()!.querySelectorAll('[role="treeitem"]').length).toBeLessThan(100);
@@ -155,24 +155,26 @@ it("puts the tree toggle at the right end of the Files header row, after the key
   await expect.poll(() => document.querySelector('dl[aria-label="File shortcuts"]')).not.toBeNull();
 });
 
+function modBackslash(target: HTMLElement, modifiers: KeyboardEventInit) {
+  const event = new KeyboardEvent("keydown", {
+    key: "\\", code: "Backslash", bubbles: true, cancelable: true, ...modifiers,
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
 it("keeps focus on the tree toggle when it hides or shows the tree, by click or Mod+\\", async () => {
   const { box } = mount(900, "files-toggle-focus");
   await expect.poll(() => treeOpen(box)).toBe(true);
   const focusedToggle = () => document.activeElement?.hasAttribute("data-files-tree-toggle") === true;
   toggle(box)!.focus();
-  toggle(box)!.click();
-  await expect.poll(() => treeOpen(box)).toBe(false);
-  await expect.poll(focusedToggle).toBe(true);
-  toggle(box)!.click();
-  await expect.poll(() => treeOpen(box)).toBe(true);
-  await expect.poll(focusedToggle).toBe(true);
-  // The same from the keyboard shortcut while the toggle has focus.
-  toggle(box)!.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", code: "Backslash", ctrlKey: true, bubbles: true, cancelable: true }));
-  await expect.poll(() => treeOpen(box)).toBe(false);
-  await expect.poll(focusedToggle).toBe(true);
-  toggle(box)!.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", code: "Backslash", ctrlKey: true, bubbles: true, cancelable: true }));
-  await expect.poll(() => treeOpen(box)).toBe(true);
-  await expect.poll(focusedToggle).toBe(true);
+  for (const activate of [() => toggle(box)!.click(), () => modBackslash(toggle(box)!, { ctrlKey: true })]) {
+    for (const open of [false, true]) {
+      activate();
+      await expect.poll(() => treeOpen(box)).toBe(open);
+      await expect.poll(focusedToggle).toBe(true);
+    }
+  }
 });
 
 it("folds the tree below 480px while keeping it mounted+inert and keeps a manual choice per tab", async () => {
@@ -209,11 +211,7 @@ it("folds the tree below 480px while keeping it mounted+inert and keeps a manual
 });
 
 it("keeps each thread's Files tab apart: a fold choice in one thread does not reach another", async () => {
-  const box = document.createElement("div");
-  box.style.cssText = "display:flex;width:1100px;height:600px";
-  document.body.append(box);
-  const root = createRoot(box);
-  const client = new HostClient(new FakeHost(demoWorld(), {}), { outbox: memoryStorage(), cache: null, demo: "test" });
+  const { box, render } = filesPanel(new FakeHost(demoWorld(), {}), 1100, 600);
   const store = useRightPanelStore.getState();
   const [a, b] = [rightPanelThreadRef("p3f-a"), rightPanelThreadRef("p3f-b")];
   for (const ref of [a, b]) {
@@ -221,17 +219,10 @@ it("keeps each thread's Files tab apart: a fold choice in one thread does not re
     store.setMaximized(ref, true);
   }
   const show = (threadId: string, cwd: string) =>
-    root.render(
-      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
-          <V1ThreadRightPanel threadId={threadId} cwd={cwd} container={box} />
-        </V1Boundary>
-      </HostProvider>,
-    );
+    render(<V1ThreadRightPanel threadId={threadId} cwd={cwd} container={box} />, {
+      "--workspace-topbar-height": "40px",
+    });
   cleanups.push(() => {
-    root.unmount();
-    box.remove();
-    client.close();
     for (const ref of [a, b]) useRightPanelStore.getState().removeThread(ref);
   });
   show("p3f-a", "/demo/a");
@@ -246,6 +237,9 @@ it("keeps each thread's Files tab apart: a fold choice in one thread does not re
   await expect.poll(() => pressed(box)).toBe("false");
 });
 
+const file = (path: string): WorkspaceEntry => ({ path, kind: "file" });
+const directory = (path: string): WorkspaceEntry => ({ path, kind: "directory" });
+
 /** A host that answers only the Files frames, scripted per test. */
 class ScriptedHost implements Transport {
   readonly state = "open" as const;
@@ -257,11 +251,11 @@ class ScriptedHost implements Transport {
   threadScope = false;
   writeFrames: Array<Extract<ClientFrame, { type: "workspace_write_file" }>> = [];
   createFrames: Array<Extract<ClientFrame, { type: "workspace_create_directory" }>> = [];
-  entries: Array<{ path: string; kind: "file" | "directory" }> = [{ path: "a.txt", kind: "file" }];
-  entriesByCwd = new Map<string, Array<{ path: string; kind: "file" | "directory" }>>();
+  entries: WorkspaceEntry[];
+  entriesByCwd = new Map<string, WorkspaceEntry[]>();
   listFrames: Array<Extract<ClientFrame, { type: "workspace_list_entries" }>> = [];
   files = new Map<string, string>();
-  fileErrors = new Map<string, { code: string; reason: string; message: string }>();
+  fileErrors = new Map<string, Omit<CommandError, "retryable">>();
   reads: string[] = [];
   writes: Array<{ path: string; contents: string }> = [];
   assets: string[] = [];
@@ -275,6 +269,9 @@ class ScriptedHost implements Transport {
   subId: string | null = null;
   /** Every live watch subscription (the tree's and the open file's folder). */
   subIds = new Set<string>();
+  constructor(entries: WorkspaceEntry[] = [file("a.txt")]) {
+    this.entries = entries;
+  }
   /** The host reports a change in `directories` to every subscription. */
   changed(directories: string[]) {
     for (const subId of this.subIds) this.emit({ type: "workspace_changed", subId, directories });
@@ -285,6 +282,12 @@ class ScriptedHost implements Transport {
   emit(frame: HostFrame) {
     for (const cb of this.cbs) cb(frame);
   }
+  private success({ reqId }: { reqId: string }, value: CommandValue) {
+    this.emit({ type: "command_result", reqId, ok: true, value });
+  }
+  private fail({ reqId }: { reqId: string }, error: Omit<CommandError, "retryable">) {
+    this.emit({ type: "command_result", reqId, ok: false, error: { ...error, retryable: false } });
+  }
   private answer(frame: ClientFrame) {
     if (frame.type === "subscribe_host_status") {
       this.emit({ type: "host_status", subId: frame.subId, ...(this.threadScope ? { workspaceFilesThreadScope: true } : {}) } as HostFrame);
@@ -292,60 +295,58 @@ class ScriptedHost implements Transport {
       this.listFrames.push(frame);
       const entries = this.entriesByCwd.get(frame.cwd) ?? this.entries;
       const directoryPath = frame.directoryPath ?? "";
-      this.emit(
-        this.failRoot && directoryPath === ""
-          ? { type: "command_result", reqId: frame.reqId, ok: false, error: { code: "not_found", reason: "workspace_root_not_found", message: "Workspace root does not exist", retryable: false } }
-          : this.failDirectories.has(directoryPath) || (this.failAbsoluteDirectories && directoryPath.startsWith("/"))
-            ? { type: "command_result", reqId: frame.reqId, ok: false, error: { code: "not_found", reason: "outside_workspace", message: "Outside workspace", retryable: false } }
-            : { type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceListing: { entries, truncated: false } } },
-      );
+      if (this.failRoot && directoryPath === "") {
+        this.fail(frame, {
+          code: "not_found", reason: "workspace_root_not_found", message: "Workspace root does not exist",
+        });
+      } else if (
+        this.failDirectories.has(directoryPath) || (this.failAbsoluteDirectories && directoryPath.startsWith("/"))
+      ) {
+        this.fail(frame, { code: "not_found", reason: "outside_workspace", message: "Outside workspace" });
+      } else {
+        this.success(frame, { workspaceListing: { entries, truncated: false } });
+      }
     } else if (frame.type === "workspace_read_file") {
-      const file = this.files.get(frame.relativePath);
-      const customError = this.fileErrors.get(frame.relativePath);
-      this.reads.push(frame.relativePath);
-      this.emit(
-        customError !== undefined
-          ? { type: "command_result", reqId: frame.reqId, ok: false, error: { ...customError as Omit<import("../host/wire.ts").CommandError, "retryable">, retryable: false } }
-          : file === undefined
-            ? { type: "command_result", reqId: frame.reqId, ok: false, error: { code: "internal", reason: "operation_failed", message: "The file operation failed.", retryable: false } }
-            : {
-                type: "command_result",
-                reqId: frame.reqId,
-                ok: true,
-                value: {
-                  workspaceFile: {
-                    relativePath: frame.relativePath,
-                    contents: file,
-                    byteLength: file.length,
-                    truncated: false,
-                    version: "v1",
-                    textFormat: { encoding: "utf-8", lineEnding: "lf", hasBom: false } as unknown as import("@goat2/contracts-rs").WorkspaceTextFormat,
-                  },
-                },
-              },
-      );
+      const { relativePath } = frame;
+      const contents = this.files.get(relativePath);
+      const customError = this.fileErrors.get(relativePath);
+      this.reads.push(relativePath);
+      if (customError) this.fail(frame, customError);
+      else if (contents === undefined) {
+        this.fail(frame, { code: "internal", reason: "operation_failed", message: "The file operation failed." });
+      } else {
+        this.success(frame, {
+          workspaceFile: {
+            relativePath, contents, byteLength: contents.length, truncated: false, version: "v1",
+            textFormat: { encoding: "utf-8", lineEnding: "lf", hasBom: false } as unknown as WorkspaceTextFormat,
+          },
+        });
+      }
     } else if (frame.type === "workspace_write_file") {
       this.writeFrames.push(frame);
       this.writes.push({ path: frame.relativePath, contents: frame.contents });
       this.files.set(frame.relativePath, frame.contents);
-      this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceFileWritten: { relativePath: frame.relativePath, version: "v" + (this.writes.length + 1) } } });
+      this.success(frame, {
+        workspaceFileWritten: { relativePath: frame.relativePath, version: "v" + (this.writes.length + 1) },
+      });
     } else if (frame.type === "workspace_create_directory") {
       // New folder: the host refuses a taken name and otherwise lists the folder from then on.
       this.createFrames.push(frame);
       if (this.entries.some((entry) => entry.path === frame.relativePath)) {
-        this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "conflict", reason: "already_exists", message: "A file or folder with this name already exists.", retryable: false } });
+        this.fail(frame, {
+          code: "conflict", reason: "already_exists", message: "A file or folder with this name already exists.",
+        });
       } else {
-        this.entries = [...this.entries, { path: frame.relativePath, kind: "directory" }];
-        this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceDirectoryCreated: { relativePath: frame.relativePath } } });
+        this.entries = [...this.entries, directory(frame.relativePath)];
+        this.success(frame, { workspaceDirectoryCreated: { relativePath: frame.relativePath } });
       }
     } else if (frame.type === "workspace_asset_url") {
       this.assets.push(frame.relativePath);
       const relativeUrl = this.assetUrls.get(frame.relativePath) ?? "/api/assets/t0k3n/" + frame.relativePath;
-      this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { assetUrl: { relativeUrl, expiresAt: Date.now() + 3_600_000 } } });
+      this.success(frame, { assetUrl: { relativeUrl, expiresAt: Date.now() + 3_600_000 } });
     } else if (frame.type === "workspace_git_status") {
       this.gitStatusAsked++;
-      const answer = () =>
-        this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceGitStatus: { entries: this.gitStatus, truncated: false } } } as HostFrame);
+      const answer = () => this.success(frame, { workspaceGitStatus: { entries: this.gitStatus, truncated: false } });
       if (this.gitStatusHeld) this.gitStatusHeld.push(answer);
       else answer();
     } else if (frame.type === "subscribe_workspace") {
@@ -367,31 +368,18 @@ class ScriptedHost implements Transport {
 type OpenAt = { initialPath?: string; initialLine?: number; initialRevealId?: number; visible?: boolean };
 
 function mountScripted(host: ScriptedHost, openAt: OpenAt = {}) {
-  const box = document.createElement("div");
-  box.style.cssText = "display:flex;width:900px;height:500px";
-  document.body.append(box);
-  const root = createRoot(box);
-  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "test" });
-  const render = (at: OpenAt) =>
-    root.render(
-      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0 }}>
-          <V1FilesSurface cwd="/w" surfaceId="scripted" threadRef={threadRef} {...at} />
-        </V1Boundary>
-      </HostProvider>,
-    );
-  render(openAt);
-  cleanups.push(() => {
-    root.unmount();
-    box.remove();
-  });
-  return Object.assign(box, { rerender: render });
+  const { box, render } = filesPanel(host, 900);
+  const rerender = (at: OpenAt) =>
+    render(<V1FilesSurface cwd="/w" surfaceId="scripted" threadRef={threadRef} {...at} />);
+  rerender(openAt);
+  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  return { box, viewer, rerender };
 }
 
 it("reads the root again when the host reports it changed after a failed read", async () => {
   const host = new ScriptedHost();
   host.failRoot = true;
-  const box = mountScripted(host);
+  const { box } = mountScripted(host);
   await expect.poll(() => box.textContent?.includes("Workspace root does not exist")).toBe(true);
   host.failRoot = false;
   host.emit({ type: "workspace_changed", subId: host.subId!, directories: [""] });
@@ -401,7 +389,7 @@ it("reads the root again when the host reports it changed after a failed read", 
 it("says when live updates are refused, and Refresh subscribes again", async () => {
   const host = new ScriptedHost();
   host.refuseWatch = true;
-  const box = mountScripted(host);
+  const { box } = mountScripted(host);
   await expect.poll(() => box.textContent?.includes("Live updates stopped: could not watch the workspace root")).toBe(true);
   host.refuseWatch = false;
   const retry = [...box.querySelectorAll("button")].find((b) => b.textContent?.includes("Live updates stopped"))!;
@@ -433,16 +421,11 @@ function clickRow(box: HTMLElement, name: string): boolean {
 }
 
 it("opens a picked file in v1's viewer: Markdown rendered from the host's read, an image through a host asset URL", async () => {
-  const host = new ScriptedHost();
-  host.entries = [
-    { path: "README.md", kind: "file" },
-    { path: "logo.png", kind: "file" },
-  ];
+  const host = new ScriptedHost([file("README.md"), file("logo.png")]);
   host.files.set("README.md", "# Hello from S14\n\nSome *text*.\n");
-  const box = mountScripted(host);
+  const { box, viewer } = mountScripted(host);
   await expect.poll(() => clickRow(box, "README.md")).toBe(true);
   await expect.poll(() => host.reads).toContain("README.md");
-  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
   await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("Hello from S14");
   expect(box.textContent).not.toContain("Planned");
   const header = viewer()!.querySelector<HTMLElement>("[data-surface-subheader]")!;
@@ -487,13 +470,17 @@ it("opens a picked file in v1's viewer: Markdown rendered from the host's read, 
     .toBe(true);
 });
 
-/** The line v1's viewer marks as revealed (data-file-link-reveal on the line row, inside Pierre's shadow root). */
-function revealedLine(box: HTMLElement): string | null {
-  const roots: Array<ParentNode> = [box];
+function shadowRoots(box: HTMLElement) {
+  const roots: ParentNode[] = [box];
   for (let i = 0; i < roots.length; i++) {
     for (const el of roots[i]!.querySelectorAll("*")) if (el.shadowRoot) roots.push(el.shadowRoot);
   }
-  for (const root of roots) {
+  return roots;
+}
+
+/** The line v1's viewer marks as revealed (data-file-link-reveal on the line row, inside Pierre's shadow root). */
+function revealedLine(box: HTMLElement): string | null {
+  for (const root of shadowRoots(box)) {
     const row = root.querySelector<HTMLElement>("[data-line][data-file-link-reveal]");
     if (row) return row.getAttribute("data-line");
   }
@@ -501,13 +488,12 @@ function revealedLine(box: HTMLElement): string | null {
 }
 
 it("opens a file link at its line, and a new line on the same file reveals it without reading again", async () => {
-  const host = new ScriptedHost();
-  host.entries = [{ path: "src", kind: "directory" }];
+  const host = new ScriptedHost([directory("src")]);
   host.files.set("src/app.ts", "const one = 1;\nconst two = 2;\nconst three = 3;\nconst four = 4;\n");
-  const box = mountScripted(host, { initialPath: "src/app.ts", initialLine: 2, initialRevealId: 1 });
+  const { box, rerender } = mountScripted(host, { initialPath: "src/app.ts", initialLine: 2, initialRevealId: 1 });
   await expect.poll(() => revealedLine(box), { timeout: 10_000 }).toBe("2");
   expect(host.reads).toEqual(["src/app.ts"]);
-  box.rerender({ initialPath: "src/app.ts", initialLine: 4, initialRevealId: 2 });
+  rerender({ initialPath: "src/app.ts", initialLine: 4, initialRevealId: 2 });
   await expect.poll(() => revealedLine(box), { timeout: 10_000 }).toBe("4");
   expect(host.reads).toEqual(["src/app.ts"]);
 });
@@ -525,7 +511,7 @@ it("drags the selected breadcrumb using the canonical local workspace path", asy
   });
   const host = new ScriptedHost();
   host.files.set("docs/README.md", "# Notes");
-  const box = mountScripted(host, { initialPath: "docs/README.md" });
+  const { box } = mountScripted(host, { initialPath: "docs/README.md" });
   const handle = () => box.querySelector<HTMLElement>('[data-current-file-crumb=true] [data-files-drag-handle]');
   await expect.poll(() => handle()?.textContent).toBe("README.md");
   expect(handle()!.draggable).toBe(true);
@@ -535,12 +521,10 @@ it("drags the selected breadcrumb using the canonical local workspace path", asy
 });
 
 it("opens a PDF in v1's PDF viewer from the host's asset URL (S14)", async () => {
-  const host = new ScriptedHost();
-  host.entries = [{ path: "docs", kind: "directory" }];
+  const host = new ScriptedHost([directory("docs")]);
   host.assetUrls.set("docs/mixed.pdf", mixedPdfUrl);
-  const box = mountScripted(host, { initialPath: "docs/mixed.pdf" });
+  const { viewer } = mountScripted(host, { initialPath: "docs/mixed.pdf" });
   await expect.poll(() => host.assets).toContain("docs/mixed.pdf");
-  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
   // PDF.js renders the first page's text layer from the real file.
   await expect.poll(() => deepText(viewer()), { timeout: 20_000 }).toContain("First page. Search needle");
   expect(deepText(viewer())).not.toContain("not available");
@@ -552,11 +536,9 @@ it("opens a PDF in v1's PDF viewer from the host's asset URL (S14)", async () =>
 });
 
 it("rereads the open file when its folder changes on disk (S14)", async () => {
-  const host = new ScriptedHost();
-  host.entries = [{ path: "notes", kind: "directory" }];
+  const host = new ScriptedHost([directory("notes")]);
   host.files.set("notes/today.md", "first version of the note\n");
-  const box = mountScripted(host, { initialPath: "notes/today.md" });
-  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  const { viewer } = mountScripted(host, { initialPath: "notes/today.md" });
   await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("first version");
   await expect.poll(() => host.subIds.size).toBeGreaterThan(1);
   const readsBefore = host.reads.filter((path) => path === "notes/today.md").length;
@@ -570,11 +552,7 @@ it("rereads the open file when its folder changes on disk (S14)", async () => {
 
 /** A tree row's attribute (Pierre draws rows in its shadow root). */
 function rowAttribute(box: HTMLElement, path: string, name: string): string | null {
-  const roots: Array<ParentNode> = [box];
-  for (let i = 0; i < roots.length; i++) {
-    for (const el of roots[i]!.querySelectorAll("*")) if (el.shadowRoot) roots.push(el.shadowRoot);
-  }
-  for (const root of roots) {
+  for (const root of shadowRoots(box)) {
     for (const el of root.querySelectorAll<HTMLElement>("[data-item-path]")) {
       if (el.getAttribute("data-item-path") === path) return el.getAttribute(name);
     }
@@ -583,18 +561,13 @@ function rowAttribute(box: HTMLElement, path: string, name: string): string | nu
 }
 
 it("colours the tree with the host's git status and follows changes (S14 git colours)", async () => {
-  const host = new ScriptedHost();
-  host.entries = [
-    { path: "a.txt", kind: "file" },
-    { path: "b.txt", kind: "file" },
-    { path: "src", kind: "directory" },
-  ];
+  const host = new ScriptedHost([file("a.txt"), file("b.txt"), directory("src")]);
   host.gitStatus = [
     { path: "a.txt", status: "modified" },
     { path: "b.txt", status: "untracked" },
     { path: "src/new.rs", status: "added" },
   ];
-  const box = mountScripted(host);
+  const { box } = mountScripted(host);
   await expect.poll(() => rowAttribute(box, "a.txt", "data-item-git-status"), { timeout: 10_000 }).toBe("modified");
   expect(rowAttribute(box, "b.txt", "data-item-git-status")).toBe("untracked");
   // A change inside a folded folder marks the folder.
@@ -611,11 +584,9 @@ it("colours the tree with the host's git status and follows changes (S14 git col
 
 it("shows one file tree: v1's explorer beside an open file stays off (owner decision, S14)", async () => {
   localStorage.setItem("goat.fileExplorerOpen", "true");
-  const host = new ScriptedHost();
-  host.entries = [{ path: "README.md", kind: "file" }];
+  const host = new ScriptedHost([file("README.md")]);
   host.files.set("README.md", "# One tree\n");
-  const box = mountScripted(host, { initialPath: "README.md" });
-  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  const { box, viewer } = mountScripted(host, { initialPath: "README.md" });
   await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("One tree");
   expect(box.querySelectorAll("[data-file-browser-panel]").length).toBe(1);
   expect(viewer()?.querySelector("[data-file-browser-panel]")).toBeNull();
@@ -625,9 +596,8 @@ it("shows one file tree: v1's explorer beside an open file stays off (owner deci
 
 it("asks the host for git status one request at a time (lane C review)", async () => {
   const host = new ScriptedHost();
-  host.entries = [{ path: "a.txt", kind: "file" }];
   host.gitStatusHeld = [];
-  const box = mountScripted(host);
+  const { box } = mountScripted(host);
   await expect.poll(() => host.gitStatusAsked).toBe(1);
   await expect.poll(() => host.subIds.size).toBeGreaterThan(0);
   // Changes while git is still answering: nothing more is sent until that answer comes.
@@ -666,12 +636,10 @@ function deepActiveElement(): Element | null {
 }
 
 it.each([false, true])("saves a thread file with capability %s", async (supported) => {
-  const { page, userEvent } = await import("vitest/browser");
   const host = new ScriptedHost();
   host.threadScope = supported;
   host.files.set("a.txt", "Original\n");
-  const box = mountScripted(host, { initialPath: "a.txt" });
-  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  const { viewer } = mountScripted(host, { initialPath: "a.txt" });
   await expect.element(page.getByRole("treeitem", { name: "a.txt" })).toBeVisible();
   await expect.poll(() => findEditor(viewer()) !== null, { timeout: 10_000 }).toBe(true);
   await page.getByRole("textbox", { name: "a.txt" }).click();
@@ -682,12 +650,9 @@ it.each([false, true])("saves a thread file with capability %s", async (supporte
 });
 
 it("keeps typing in the viewer: an edit stays focused through autosave and every key is saved (S14 f1)", async () => {
-  const { page, userEvent } = await import("vitest/browser");
-  const host = new ScriptedHost();
-  host.entries = [{ path: "docs", kind: "directory" }];
+  const host = new ScriptedHost([directory("docs")]);
   host.files.set("docs/notes.md", "# Notes\n");
-  const box = mountScripted(host, { initialPath: "docs/notes.md" });
-  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  const { viewer } = mountScripted(host, { initialPath: "docs/notes.md" });
   await expect.poll(() => findEditor(viewer()) !== null, { timeout: 10_000 }).toBe(true);
   await page.elementLocator(viewer()!).getByRole("textbox").click();
   await userEvent.keyboard("{End}x");
@@ -701,24 +666,19 @@ it("keeps typing in the viewer: an edit stays focused through autosave and every
 });
 
 it("refreshes FileBrowserPanel when workspaceMutationId bumps via notifyWorkspaceMutation", async () => {
-  const host = new ScriptedHost();
-  host.entries = [{ path: "initial.txt", kind: "file" }];
-  const box = mountScripted(host);
+  const host = new ScriptedHost([file("initial.txt")]);
+  const { box } = mountScripted(host);
   await expect.poll(() => rowAttribute(box, "initial.txt", "data-item-path"), { timeout: 10_000 }).toBe("initial.txt");
   expect(rowAttribute(box, "created.txt", "data-item-path")).toBeNull();
 
-  host.entries = [
-    { path: "initial.txt", kind: "file" },
-    { path: "created.txt", kind: "file" },
-  ];
+  host.entries = [file("initial.txt"), file("created.txt")];
   notifyWorkspaceMutation("/w");
   await expect.poll(() => rowAttribute(box, "created.txt", "data-item-path"), { timeout: 10_000 }).toBe("created.txt");
 });
 
 it("toggles the file tree on Mod+\\ only when focus is inside the visible Files surface and lets global Mod+\\ pass through otherwise", async () => {
   const host = new ScriptedHost();
-  host.entries = [{ path: "a.txt", kind: "file" }];
-  const box = mountScripted(host, { visible: true });
+  const { box, rerender } = mountScripted(host, { visible: true });
   await expect.poll(() => treeOpen(box)).toBe(true);
   const panel = box.querySelector("[data-file-browser-panel]");
   expect(panel).not.toBeNull();
@@ -728,15 +688,7 @@ it("toggles the file tree on Mod+\\ only when focus is inside the visible Files 
   document.body.append(externalInput);
   try {
     externalInput.focus();
-    const outsideEvent = new KeyboardEvent("keydown", {
-      key: "\\",
-      code: "Backslash",
-      metaKey: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    externalInput.dispatchEvent(outsideEvent);
-    expect(outsideEvent.defaultPrevented).toBe(false);
+    expect(modBackslash(externalInput, { metaKey: true }).defaultPrevented).toBe(false);
     expect(treeOpen(box)).toBe(true);
   } finally {
     externalInput.remove();
@@ -745,70 +697,29 @@ it("toggles the file tree on Mod+\\ only when focus is inside the visible Files 
   // Focus INSIDE the Files surface: Cmd+\ toggles the tree even when Korean/CJK IME is composing
   const surfaceRoot = box.querySelector<HTMLElement>("[data-files-surface]")!;
   surfaceRoot.focus();
-  const imeEvent = new KeyboardEvent("keydown", {
-    key: "\\",
-    code: "Backslash",
-    metaKey: true,
-    bubbles: true,
-    cancelable: true,
-    isComposing: true,
-  });
-  surfaceRoot.dispatchEvent(imeEvent);
-  expect(imeEvent.defaultPrevented).toBe(true);
+  expect(modBackslash(surfaceRoot, { metaKey: true, isComposing: true }).defaultPrevented).toBe(true);
   await expect.poll(() => treeOpen(box)).toBe(false);
 
   // Cmd+\ again re-opens the tree
-  const cmdReopen = new KeyboardEvent("keydown", {
-    key: "\\",
-    code: "Backslash",
-    metaKey: true,
-    bubbles: true,
-    cancelable: true,
-  });
-  surfaceRoot.dispatchEvent(cmdReopen);
-  expect(cmdReopen.defaultPrevented).toBe(true);
+  expect(modBackslash(surfaceRoot, { metaKey: true }).defaultPrevented).toBe(true);
   await expect.poll(() => treeOpen(box)).toBe(true);
 
   // Cmd+\ inside the Files surface collapses the tree (keeping it mounted + inert)
-  const cmdClose = new KeyboardEvent("keydown", {
-    key: "\\",
-    code: "Backslash",
-    metaKey: true,
-    bubbles: true,
-    cancelable: true,
-  });
-  surfaceRoot.dispatchEvent(cmdClose);
-  expect(cmdClose.defaultPrevented).toBe(true);
+  expect(modBackslash(surfaceRoot, { metaKey: true }).defaultPrevented).toBe(true);
   await expect.poll(() => treeOpen(box)).toBe(false);
   expect(tree(box)!.hasAttribute("inert")).toBe(true);
   expect(box.querySelector("[data-file-browser-panel]")).toBe(panel);
 
   // Ctrl+\ inside the Files surface reopens the tree
   surfaceRoot.focus();
-  const ctrlOpen = new KeyboardEvent("keydown", {
-    key: "\\",
-    code: "Backslash",
-    ctrlKey: true,
-    bubbles: true,
-    cancelable: true,
-  });
-  surfaceRoot.dispatchEvent(ctrlOpen);
-  expect(ctrlOpen.defaultPrevented).toBe(true);
+  expect(modBackslash(surfaceRoot, { ctrlKey: true }).defaultPrevented).toBe(true);
   await expect.poll(() => treeOpen(box)).toBe(true);
   expect(tree(box)!.hasAttribute("inert")).toBe(false);
 
   // When surface is not visible, Mod+\ is ignored even when dispatched on the root
-  box.rerender({ visible: false });
+  rerender({ visible: false });
   await new Promise((resolve) => setTimeout(resolve, 50));
-  const hiddenEvent = new KeyboardEvent("keydown", {
-    key: "\\",
-    code: "Backslash",
-    metaKey: true,
-    bubbles: true,
-    cancelable: true,
-  });
-  surfaceRoot.dispatchEvent(hiddenEvent);
-  expect(hiddenEvent.defaultPrevented).toBe(false);
+  expect(modBackslash(surfaceRoot, { metaKey: true }).defaultPrevented).toBe(false);
   expect(treeOpen(box)).toBe(true);
 });
 
@@ -816,9 +727,8 @@ it("opens outside-repo folders without threadId, opens their files in the viewer
   const folder = "/Users/jun/.codex/skills/aside-jun";
   const fileInFolder = `${folder}/SKILL.md`;
   const missingFile = "/Users/jun/.codex/skills/missing.md";
-  const host = new ScriptedHost();
-  host.entries = [{ path: "README.md", kind: "file" }];
-  host.entriesByCwd.set(folder, [{ path: "SKILL.md", kind: "file" }]);
+  const host = new ScriptedHost([file("README.md")]);
+  host.entriesByCwd.set(folder, [file("SKILL.md")]);
   host.fileErrors.set(folder, {
     code: "failed_precondition",
     reason: "path_not_file",
@@ -831,7 +741,7 @@ it("opens outside-repo folders without threadId, opens their files in the viewer
   });
   host.files.set(fileInFolder, "# Aside Skill Docs\n");
 
-  const box = mountScripted(host, { initialPath: folder, initialRevealId: 1 });
+  const { box, viewer, rerender } = mountScripted(host, { initialPath: folder, initialRevealId: 1 });
   await expect
     .poll(() => host.listFrames.some((f) => f.cwd === folder), { timeout: 10_000 })
     .toBe(true);
@@ -841,11 +751,10 @@ it("opens outside-repo folders without threadId, opens their files in the viewer
 
   await expect.poll(() => clickRow(box, "SKILL.md"), { timeout: 10_000 }).toBe(true);
   await expect.poll(() => host.reads, { timeout: 10_000 }).toContain(fileInFolder);
-  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
   await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("Aside Skill Docs");
 
   // Missing outside-repo file shows a clear human message, never the generic read text or raw tag.
-  box.rerender({ initialPath: missingFile, initialRevealId: 2 });
+  rerender({ initialPath: missingFile, initialRevealId: 2 });
   await expect
     .poll(() => viewer()?.textContent?.includes("This file does not exist on this computer."), {
       timeout: 10_000,
@@ -856,53 +765,49 @@ it("opens outside-repo folders without threadId, opens their files in the viewer
 });
 
 it("defaults writable Markdown files to Live WYSIWYG, switches Edit/Preview/Source, and falls back to Preview for read-only host Markdown", async () => {
-  const { userEvent } = await import("vitest/browser");
-  const host = new ScriptedHost();
   const hostMd = "/host/docs/readonly.md";
-  host.entries = [{ path: "docs", kind: "directory" }];
+  const host = new ScriptedHost([directory("docs")]);
   host.files.set(
     "docs/spec.md",
     "---\ntitle: Spec\n---\n\n# Live Spec\n\n- [ ] Check default mode\n",
   );
   host.files.set(hostMd, "# Read-only Host Doc\n");
 
-  const box = mountScripted(host, { initialPath: "docs/spec.md" });
-  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  const { viewer, rerender } = mountScripted(host, { initialPath: "docs/spec.md" });
 
   // Writable .md defaults directly to Live WYSIWYG with Edit active in the 3-way switcher.
   await expect
     .poll(() => Boolean(viewer()?.querySelector("[data-file-markdown-wysiwyg]")), { timeout: 10_000 })
     .toBe(true);
-  const wysiwygBtn = () => viewer()?.querySelector<HTMLButtonElement>('[data-markdown-mode-btn="wysiwyg"]');
-  const previewBtn = () => viewer()?.querySelector<HTMLButtonElement>('[data-markdown-mode-btn="preview"]');
-  const sourceBtn = () => viewer()?.querySelector<HTMLButtonElement>('[data-markdown-mode-btn="source"]');
-  await expect.poll(() => wysiwygBtn()?.getAttribute("aria-pressed"), { timeout: 10_000 }).toBe("true");
-  expect(wysiwygBtn()?.disabled).toBe(false);
+  const modeButton = (mode: "wysiwyg" | "preview" | "source") =>
+    viewer()?.querySelector<HTMLButtonElement>(`[data-markdown-mode-btn="${mode}"]`);
+  await expect.poll(() => modeButton("wysiwyg")?.getAttribute("aria-pressed"), { timeout: 10_000 }).toBe("true");
+  expect(modeButton("wysiwyg")?.disabled).toBe(false);
 
   // Switch to Preview.
-  await userEvent.click(previewBtn()!);
-  await expect.poll(() => previewBtn()?.getAttribute("aria-pressed")).toBe("true");
+  await userEvent.click(modeButton("preview")!);
+  await expect.poll(() => modeButton("preview")?.getAttribute("aria-pressed")).toBe("true");
   expect(viewer()?.querySelector("[data-file-markdown-wysiwyg]")).toBeNull();
   expect(deepText(viewer())).toContain("Live Spec");
 
   // Switch to Source.
-  await userEvent.click(sourceBtn()!);
-  await expect.poll(() => sourceBtn()?.getAttribute("aria-pressed")).toBe("true");
+  await userEvent.click(modeButton("source")!);
+  await expect.poll(() => modeButton("source")?.getAttribute("aria-pressed")).toBe("true");
   await expect.poll(() => findEditor(viewer()) !== null, { timeout: 10_000 }).toBe(true);
 
   // Switch back to Live WYSIWYG.
-  await userEvent.click(wysiwygBtn()!);
+  await userEvent.click(modeButton("wysiwyg")!);
   await expect
     .poll(() => Boolean(viewer()?.querySelector("[data-file-markdown-wysiwyg]")), { timeout: 10_000 })
     .toBe(true);
-  expect(wysiwygBtn()?.getAttribute("aria-pressed")).toBe("true");
+  expect(modeButton("wysiwyg")?.getAttribute("aria-pressed")).toBe("true");
 
   // Read-only host .md falls back to Preview with Edit disabled.
-  box.rerender({ initialPath: hostMd, initialRevealId: 2 });
+  rerender({ initialPath: hostMd, initialRevealId: 2 });
   await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("Read-only Host Doc");
   expect(viewer()?.querySelector("[data-file-markdown-wysiwyg]")).toBeNull();
-  expect(wysiwygBtn()?.disabled).toBe(true);
-  expect(previewBtn()?.getAttribute("aria-pressed")).toBe("true");
+  expect(modeButton("wysiwyg")?.disabled).toBe(true);
+  expect(modeButton("preview")?.getAttribute("aria-pressed")).toBe("true");
 });
 
 it("does not loop workspace_list_entries when an absolute or failing ancestor path is opened", async () => {
@@ -912,8 +817,7 @@ it("does not loop workspace_list_entries when an absolute or failing ancestor pa
   host.files.set("/external/docs/plan.md", "# External Plan\n");
   host.files.set("missing/sub/file.ts", "export const x = 1;\n");
 
-  const box = mountScripted(host, { initialPath: "/external/docs/plan.md" });
-  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  const { viewer, rerender } = mountScripted(host, { initialPath: "/external/docs/plan.md" });
   await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("External Plan");
 
   const settleFrames = async () => {
@@ -926,7 +830,7 @@ it("does not loop workspace_list_entries when an absolute or failing ancestor pa
   expect(absoluteListCalls.length).toBe(0);
 
   // A failing relative ancestor directory must also be requested at most once, never in a render loop.
-  box.rerender({ initialPath: "missing/sub/file.ts", initialRevealId: 2 });
+  rerender({ initialPath: "missing/sub/file.ts", initialRevealId: 2 });
   await expect
     .poll(() => host.listFrames.filter((f) => f.directoryPath === "missing").length, { timeout: 5_000 })
     .toBe(1);
@@ -935,13 +839,8 @@ it("does not loop workspace_list_entries when an absolute or failing ancestor pa
 });
 
 it("makes a new folder from the tree header: Esc leaves, a taken name stays to fix, Enter makes it and selects it (New folder)", async () => {
-  const { userEvent } = await import("vitest/browser");
-  const host = new ScriptedHost();
-  host.entries = [
-    { path: "a.txt", kind: "file" },
-    { path: "src", kind: "directory" },
-  ];
-  const box = mountScripted(host);
+  const host = new ScriptedHost([file("a.txt"), directory("src")]);
+  const { box } = mountScripted(host);
   await expect.poll(() => rowAttribute(box, "a.txt", "data-item-path"), { timeout: 10_000 }).toBe("a.txt");
   const button = () => box.querySelector<HTMLButtonElement>("[data-files-tree] [data-files-new-folder]");
   const field = () => box.querySelector<HTMLInputElement>("[data-new-folder-field] input");

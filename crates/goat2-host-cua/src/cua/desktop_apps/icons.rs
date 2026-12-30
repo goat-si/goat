@@ -6,11 +6,8 @@ const MAX_EAGER_LIST_ICON_EXTRACTIONS: usize = 40;
 /// Total wall-clock budget for eager pure-Rust icon extraction during one `list_desktop_apps` call.
 const LIST_ICON_ENRICH_BUDGET: Duration = Duration::from_millis(150);
 
-/// Attaches signed `/api/assets/{token}/native-app-icon.png` URLs onto discovered desktop app
-/// entries without blocking or triggering OS permission prompts.
-///
-/// Cache hits attach immediately for all entries; uncached top-ranked entries are extracted in
-/// pure Rust within a bounded wall-clock budget (never spawning subprocesses during listing).
+/// Attach signed `/api/assets/{token}/native-app-icon.png` URLs for all cache hits. Extract
+/// top-ranked misses in Rust within a time budget, without prompts or subprocesses.
 pub fn enrich_desktop_app_icons(
     apps: &mut [DesktopAppEntry],
     assets: &crate::assets::AssetService,
@@ -21,7 +18,7 @@ pub fn enrich_desktop_app_icons(
         let Some(ref path) = app.path else {
             continue;
         };
-        // P1-1: skip any path outside zero-TCC allowed roots BEFORE touching the filesystem.
+        // Check zero-TCC roots before any filesystem access.
         if !assets.is_app_bundle_path_allowed(path) {
             continue;
         }
@@ -57,31 +54,23 @@ pub fn enrich_screen_target_app_icons(
     assets: &crate::assets::AssetService,
     home_dir: Option<&Path>,
 ) {
+    let mut snapshot: Option<DesktopAppsSnapshot> = None;
     for target in targets.iter_mut() {
         if target.kind != "app" || target.icon_hash.is_some() {
             continue;
         }
-        let reference = target
+        let snap = snapshot.get_or_insert_with(|| collect_live_snapshot(home_dir));
+        let bundle_path = target
             .bundle_id
             .as_deref()
             .filter(|b| !b.trim().is_empty())
-            .map(|b| NativeAppIconRef::BundleId {
-                bundle_id: b.to_owned(),
-            })
-            .unwrap_or_else(|| NativeAppIconRef::DisplayName {
-                display_name: target.label.clone(),
+            .and_then(|b| find_bundle_path_in_snapshot_by_identifier(snap, &app_key(b)))
+            .or_else(|| {
+                let key = app_key(&target.label);
+                (!key.is_empty())
+                    .then(|| find_bundle_path_in_snapshot_by_name(snap, &key))
+                    .flatten()
             });
-        let bundle_path = find_app_bundle_path(&reference, home_dir, None).or_else(|| {
-            target.bundle_id.as_ref().and_then(|_| {
-                find_app_bundle_path(
-                    &NativeAppIconRef::DisplayName {
-                        display_name: target.label.clone(),
-                    },
-                    home_dir,
-                    None,
-                )
-            })
-        });
         if let Some(path) = bundle_path
             && assets.is_app_bundle_path_allowed(&path)
             && let Some(hash) = assets.surface_icon_hash_for_bundle(&path, true)
@@ -139,6 +128,16 @@ pub(super) fn find_bundle_path_by_identifier(
         return None;
     }
     let snapshot = collect_snapshot_for_icons(home_dir, provider);
+    find_bundle_path_in_snapshot_by_identifier(&snapshot, &target)
+}
+
+pub(super) fn find_bundle_path_in_snapshot_by_identifier(
+    snapshot: &DesktopAppsSnapshot,
+    target: &str,
+) -> Option<String> {
+    if target.is_empty() {
+        return None;
+    }
 
     // 1. Exact bundle_id match on running apps first, then installed apps.
     for app in &snapshot.running {
@@ -163,7 +162,7 @@ pub(super) fn find_bundle_path_by_identifier(
         }
     }
     // 2. Fallback to display name / alias / bundle stem match (e.g. when `appId` is a plain name).
-    find_bundle_path_in_snapshot_by_name(&snapshot, &target)
+    find_bundle_path_in_snapshot_by_name(snapshot, target)
 }
 
 pub(super) fn find_bundle_path_by_display_name(

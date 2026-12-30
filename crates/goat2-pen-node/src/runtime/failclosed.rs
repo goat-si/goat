@@ -40,6 +40,7 @@ impl Core {
             return None;
         }
         st.fail_closed = Some(reason.to_owned());
+        self.hub.mark_fail_closed();
         Some(st.take_all())
     }
 
@@ -97,6 +98,7 @@ pub(crate) async fn signout_loop(
     mut stop: StopSignal,
 ) {
     let mut t = tokio::time::interval(every);
+    t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     t.tick().await;
     loop {
         tokio::select! {

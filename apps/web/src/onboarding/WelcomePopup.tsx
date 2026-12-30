@@ -19,9 +19,7 @@ import { primaryButtonStyle, secondaryButtonStyle } from "./onboardingStyles.ts"
 import { WELCOME_IN_PROGRESS_KEY, writeWelcomeDismissed } from "./welcomeProgress.ts";
 export { readWelcomeInProgress, WELCOME_IN_PROGRESS_KEY } from "./welcomeProgress.ts";
 
-/** Why a welcome step could not be saved (issue 5619): a cause GOAT can name (a full disk above all) gets its own guidance;
- * anything else keeps the generic line. The step's own button stays the retry (the banner shows no Retry for a full
- * disk, OnboardingDiagnosticsBanner). */
+/** The step button retries the save even when the full-disk banner has no Retry action. */
 function WelcomeSaveError({ error }: { readonly error: string }) {
   const t = useWebT();
   if (classifyOnboardingError(error, { stage: "settings" }).code === "unknown") return <p role="alert">{t("welcome.flow.saveError")}</p>;

@@ -1,15 +1,6 @@
-//! Layer 1 of the Dreaming 3-layer safety architecture: [`DreamStagingOverlay`] and
-//! [`DiskStagingSession`].
-//!
-//! Ensures Dreaming sessions never mutate live memory files directly before full Stage 3/4
-//! validation and commit:
-//! - In-memory [`DreamStagingOverlay`] tracks original disk base snapshots (`base_content`,
-//!   `base_revision`, `base_sha256`), enforces `max_files_modified` atomically under its lock,
-//!   serves overlaid reads/listings to sandboxed tools, and removes no-op edits automatically.
-//! - On-disk [`DiskStagingSession`] creates `.dream/<runId>/` with symlink-free atomic writes,
-//!   transitions `Staged -> Committing -> Committed`, and cleans up automatically on `Drop` if
-//!   aborted while still in `Staged` (never deleting a `Committing` directory so crash recovery
-//!   can safely roll forward).
+//! Sandboxed tools read and list through [`DreamStagingOverlay`] without editing live files.
+//! [`DiskStagingSession`] uses atomic, symlink-free writes in `.dream/<runId>/`. Abandoned
+//! staged edits roll back, while committing runs survive for recovery.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -38,13 +29,8 @@ pub enum OverlayBaseLookup {
     NeedsDiskBase,
 }
 
-/// In-memory atomic staging overlay for multi-turn Dreaming edits.
-///
-/// Guarantees that:
-/// 1. Original on-disk base snapshots (`base_content`, `base_revision`, `base_sha256`) are
-///    preserved across repeated edits to the same path within one Dreaming run.
-/// 2. `max_files_modified` is enforced atomically under the overlay lock.
-/// 3. Unchanged edits (`new_content == base_content`) roll back cleanly to the un-staged state.
+/// Keep each path’s original content, revision and hash across edits. Under one lock enforce
+/// `max_files_modified` and unstage edits that restore the base.
 pub struct DreamStagingOverlay {
     staged: Mutex<BTreeMap<String, StagedAgentEdit>>,
     max_files_modified: usize,
@@ -115,11 +101,8 @@ impl DreamStagingOverlay {
         Ok(OverlayBaseLookup::NeedsDiskBase)
     }
 
-    /// Atomically commits a validated edit into the overlay, re-checking `max_files_modified` and
-    /// preserving any already-recorded original base snapshot under the same lock.
-    ///
-    /// Returns `(unchanged, staged_count)`. If `new_content` equals the preserved `base_content`,
-    /// the entry is removed (rolled back) and `unchanged` is `true`.
+    /// Return `(unchanged, staged_count)` after checking the cap under lock. Restoring the
+    /// original base removes the entry and sets `unchanged`.
     pub fn stage_edit(&self, edit: StagedAgentEdit) -> Result<(bool, usize), String> {
         let mut guard = self.staged.lock().unwrap_or_else(|p| p.into_inner());
         let (effective_base, effective_rev, effective_sha) = match guard.get(&edit.path) {
@@ -176,12 +159,9 @@ impl DreamStagingOverlay {
     }
 }
 
-/// On-disk transactional staging session under `.dream/<runId>/` with RAII rollback on drop.
-///
-/// Constructed *before* writing staged files so any partial failure or early cancellation before
-/// [`Self::mark_committing`] automatically removes `.dream/<runId>/`. Once [`Self::mark_committing`]
-/// persists `StagingState::Committing`, `Drop` leaves the directory intact so crash recovery can
-/// roll forward deterministically; [`Self::mark_committed`] marks completion and cleans up.
+/// Construct before staging files. Drop rolls back partial writes until
+/// [`Self::mark_committing`] persists, then preserves the directory for recovery.
+/// [`Self::mark_committed`] records completion and cleans up.
 pub struct DiskStagingSession {
     staging_dir: PathBuf,
     manifest_path: PathBuf,
@@ -310,10 +290,8 @@ impl DiskStagingSession {
     }
 }
 
-/// Filters candidate plans against the latest on-disk `forgotten.jsonl` tombstones (called while
-/// holding the store mutex right before `DiskStagingSession::materialize_to_disk`) so a racing
-/// local or remote `forget` never allows forgotten text to be staged on disk. Returns
-/// `(surviving_plans, dropped_paths)`.
+/// Under the store mutex, recheck `forgotten.jsonl` just before materialization so a racing
+/// forget cannot reach staging. Return surviving plans and dropped paths.
 pub(super) fn filter_plans_against_live_tombstones(
     memory_root: &Path,
     plans: Vec<CandidateFilePlan>,

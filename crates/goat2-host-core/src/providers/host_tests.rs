@@ -1,8 +1,4 @@
-//! Providers tests that need the facade: each module builds a whole `Host` (`Host::open`,
-//! `Host::open_with_factories`) or uses the server's test support. Split out of
-//! `providers/mod.rs` when the rest of it moved to goat2-host-engines (PART_HOT_W2 W2-engines);
-//! the modules below are unchanged and reach what `use super::*` gave them in the old file
-//! through the imports here.
+//! Provider tests that exercise the host facade.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -11,8 +7,51 @@ use std::time::Duration;
 use goat2_contracts::{ProviderProbeResult, ServerProviderState};
 
 use super::*;
-use crate::core::Host;
+use crate::core::{Host, HostOptions};
 use crate::engine::{EngineError, EngineFactory, ProbeOptions, ProviderTarget};
+
+fn provider_options(path: &std::path::Path) -> HostOptions {
+    HostOptions {
+        memory_sample: Duration::from_secs(3600),
+        ..HostOptions::new(path.to_owned(), 1, "ui-token".into(), "/tmp".into())
+    }
+}
+
+fn open_provider(opts: HostOptions, codex: Arc<dyn EngineFactory>) -> Host {
+    let (store, _) = crate::store::LaneAStore::open(&opts.data_dir).unwrap();
+    let stall = crate::stall::StallRecorder::open(&opts.data_dir).unwrap();
+    Host::open(opts, Arc::new(store), codex, stall).unwrap()
+}
+
+fn open_providers(opts: HostOptions, factories: BTreeMap<String, Arc<dyn EngineFactory>>) -> Host {
+    let (store, _) = crate::store::LaneAStore::open(&opts.data_dir).unwrap();
+    let stall = crate::stall::StallRecorder::open(&opts.data_dir).unwrap();
+    Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap()
+}
+
+async fn start_and_watch(
+    host: &Host,
+) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
+    use crate::api::WsHost;
+
+    host.start(&[]).await.unwrap();
+    let mut rx = host.watch_providers();
+    tokio::time::timeout(Duration::from_secs(5), rx.wait_for(Option::is_some))
+        .await
+        .expect("no first list")
+        .expect("provider watch closed");
+    assert!(host.current_providers().is_some());
+    rx
+}
+
+fn ready(version: &str) -> goat2_contracts::ProviderProbeResult {
+    serde_json::from_value(serde_json::json!({
+        "installed": true, "version": version, "status": "ready",
+        "auth": { "status": "authenticated", "type": "chatgpt" },
+        "models": [], "checkedAt": "2026-11-29T00:00:00Z"
+    }))
+    .unwrap()
+}
 
 #[cfg(test)]
 mod workspace_inventory_tests {
@@ -117,8 +156,6 @@ mod workspace_inventory_tests {
         let path = dir.path().to_path_buf();
         let mut opts = crate::core::HostOptions::new(path.clone(), 1, "test".into(), "/tmp".into());
         opts.skills_home_dir = Some(path.join("no-home")); // only the driver's own skills
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
         let factory = Arc::new(WorkspaceFactory {
             calls: AtomicUsize::new(0),
             fail: std::sync::atomic::AtomicBool::new(false),
@@ -127,7 +164,7 @@ mod workspace_inventory_tests {
             entered: tokio::sync::Notify::new(),
             release: tokio::sync::Notify::new(),
         });
-        let host = Host::open(opts, Arc::new(store), factory.clone(), stall).unwrap();
+        let host = super::open_provider(opts, factory.clone());
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         host.providers_ready(Duration::from_secs(10))
@@ -520,28 +557,14 @@ mod settings_writer_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
             refresh_answer_within: Duration::from_millis(300),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+            ..super::provider_options(&path)
         };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
         let fake = FakeEngine::new(FakeScript::default());
-        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
-            "installed": true, "version": "1.0.0", "status": "ready",
-            "auth": { "status": "authenticated", "type": "chatgpt" },
-            "models": [], "checkedAt": "2026-11-29T00:00:00Z"
-        }))
-        .unwrap()));
-        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        fake.set_probe(Ok(super::ready("1.0.0")));
+        let host = super::open_provider(opts, Arc::new(fake.clone()));
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let _rx = super::start_and_watch(&host).await;
         let codex = |host: &Host| {
             host.current_providers()
                 .unwrap()
@@ -630,15 +653,6 @@ mod settings_writer_tests {
         );
     }
 
-    fn ready(version: &str) -> goat2_contracts::ProviderProbeResult {
-        serde_json::from_value(serde_json::json!({
-            "installed": true, "version": version, "status": "ready",
-            "auth": { "status": "authenticated", "type": "chatgpt" },
-            "models": [], "checkedAt": "2026-11-29T00:00:00Z"
-        }))
-        .unwrap()
-    }
-
     /// Settings writer review P2: a sign-in or sign-out environment write also makes a probe
     /// started with the old environment (here during its parked save) land as stale.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -647,23 +661,14 @@ mod settings_writer_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
             refresh_answer_within: Duration::from_millis(300),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+            ..super::provider_options(&path)
         };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
         let fake = FakeEngine::new(FakeScript::default());
-        fake.set_probe(Ok(ready("1.0.0")));
-        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        fake.set_probe(Ok(super::ready("1.0.0")));
+        let host = super::open_provider(opts, Arc::new(fake.clone()));
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let _rx = super::start_and_watch(&host).await;
         let version = |host: &Host| {
             host.current_providers()
                 .unwrap()
@@ -675,7 +680,7 @@ mod settings_writer_tests {
         };
         for (round, write) in ["store", "forget"].into_iter().enumerate() {
             let late = format!("2.0.{round}");
-            fake.set_probe(Ok(ready(&late)));
+            fake.set_probe(Ok(super::ready(&late)));
             // The refresh's probe stays in flight until the write has applied (a fixed probe
             // delay raced a slow save under load: P3-W's gate on 284f33a7f2d).
             let hold = fake.hold_probes();
@@ -768,21 +773,13 @@ mod busy_state_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
             refresh_answer_within: answer_within,
             refresh_busy_within: busy_within,
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+            ..super::provider_options(&path)
         };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
         let fake = FakeEngine::new(FakeScript::default());
-        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
-            "installed": true, "version": "1.0.0", "status": "ready",
-            "auth": { "status": "authenticated", "type": "chatgpt" },
-            "models": [], "checkedAt": "2026-11-29T00:00:00Z"
-        }))
-        .unwrap()));
-        let host = Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap();
+        fake.set_probe(Ok(super::ready("1.0.0")));
+        let host = super::open_provider(opts, Arc::new(fake));
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         (host, dir)
@@ -883,23 +880,11 @@ mod usage_tests {
     async fn usage_is_stale_only_after_its_own_session_ended() {
         use goat2_contracts::ProviderUsageStatus;
         let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let opts = super::provider_options(dir.path());
         let fake = FakeEngine::new(FakeScript::default());
-        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        let host = super::open_provider(opts, Arc::new(fake.clone()));
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let _rx = super::start_and_watch(&host).await;
         let providers = &host.inner.providers;
         let codex = ProviderInstanceId::new("codex".to_owned());
         let wire_status = |host: &Host| {
@@ -954,24 +939,11 @@ mod usage_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_routed_session_replaces_used_up_limits_the_host_held() {
         let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let opts = super::provider_options(dir.path());
         let fake = FakeEngine::new(FakeScript::default());
-        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        let host = super::open_provider(opts, Arc::new(fake.clone()));
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            // discipline-allow: test-fixed-sleep bounded poll (5 s cap) for the host's first providers list; no fake child or deadline under test
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let _rx = super::start_and_watch(&host).await;
         let providers = &host.inner.providers;
         let codex = ProviderInstanceId::new("codex".to_owned());
         let wire_usage = |host: &Host| {
@@ -1171,23 +1143,11 @@ mod usage_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn usage_shows_on_the_list_and_goes_when_the_account_may_change() {
         let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let opts = super::provider_options(dir.path());
         let fake = FakeEngine::new(FakeScript::default());
-        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        let host = super::open_provider(opts, Arc::new(fake.clone()));
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let _rx = super::start_and_watch(&host).await;
         let providers = &host.inner.providers;
         let codex = ProviderInstanceId::new("codex".to_owned());
         let shown = |host: &Host| {
@@ -1292,23 +1252,11 @@ mod usage_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_older_than_the_account_change_is_ignored() {
         let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let opts = super::provider_options(dir.path());
         let fake = FakeEngine::new(FakeScript::default());
-        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        let host = super::open_provider(opts, Arc::new(fake.clone()));
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let _rx = super::start_and_watch(&host).await;
         let providers = &host.inner.providers;
         let codex = ProviderInstanceId::new("codex".to_owned());
         let shown = |host: &Host| {
@@ -1354,7 +1302,7 @@ mod usage_tests {
                 }
                 _ => {
                     // A home folder change through the settings writer (set_instance).
-                    let home = path.join("another-codex-home");
+                    let home = dir.path().join("another-codex-home");
                     std::fs::create_dir_all(&home).unwrap();
                     let current = providers
                         .state
@@ -1406,11 +1354,9 @@ mod usage_tests {
 
 #[cfg(test)]
 mod acp_local_and_antigravity_settings_tests {
+    use goat2_contracts::ProviderConfigPatch;
     use std::collections::BTreeMap;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    use goat2_contracts::ProviderConfigPatch;
 
     use super::{ACP_REGISTRY, ProviderInstance, ProviderRefusal, settings};
     use crate::api::WsHost;
@@ -1422,12 +1368,7 @@ mod acp_local_and_antigravity_settings_tests {
     async fn set_instance_wires_local_acp_presets_custom_local_and_antigravity_auth_modes() {
         let dir = crate::server::test_support::private_tempdir();
         let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let opts = super::provider_options(&path);
         let mut factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
             BTreeMap::new();
         factories.insert(
@@ -1441,16 +1382,10 @@ mod acp_local_and_antigravity_settings_tests {
                 Some(std::path::Path::new("/goat2-no/agy")),
             )),
         );
-        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        let host = super::open_providers(opts, factories);
         host.set_acp_registry(RegistrySource::new(&path).unwrap());
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let _rx = super::start_and_watch(&host).await;
         let providers = &host.inner.providers;
 
         // 1. Registry source without acpAgentId is still rejected.
@@ -1566,8 +1501,6 @@ mod acp_local_and_antigravity_settings_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         let opts = HostOptions::new(path.clone(), 1, "secret".into(), "/".into());
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
         let mut factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
             BTreeMap::new();
         factories.insert(
@@ -1581,15 +1514,9 @@ mod acp_local_and_antigravity_settings_tests {
                 Some(std::path::Path::new("/goat2-no/grok")),
             )),
         );
-        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        let host = super::open_providers(opts, factories);
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let _rx = super::start_and_watch(&host).await;
         let providers = &host.inner.providers;
 
         // 1. Refuses deleting built-in default instances.
@@ -1677,8 +1604,6 @@ mod acp_local_and_antigravity_settings_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         let opts = HostOptions::new(path.clone(), 1, "secret".into(), "/".into());
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
         let agy_factory = crate::engine::acp::antigravity_factory(
             &path,
             Some(std::path::Path::new("/goat2-no/agy")),
@@ -1690,15 +1615,9 @@ mod acp_local_and_antigravity_settings_tests {
         let mut factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
             BTreeMap::new();
         factories.insert(ANTIGRAVITY.into(), Arc::new(agy_factory));
-        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        let host = super::open_providers(opts, factories);
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let _rx = super::start_and_watch(&host).await;
         let providers = &host.inner.providers;
 
         providers
@@ -1746,24 +1665,16 @@ mod acp_local_and_antigravity_settings_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         let opts = HostOptions::new(path.clone(), 1, "secret".into(), "/".into());
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
         let mut factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
             BTreeMap::new();
         factories.insert(
             "codex".into(),
             Arc::new(FakeEngine::new(FakeScript::default())),
         );
-        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        let host = super::open_providers(opts, factories);
         host.set_acp_registry(RegistrySource::new(&path).unwrap());
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let _rx = super::start_and_watch(&host).await;
         let providers = &host.inner.providers;
 
         // Add MiniMax preset with explicit readMiniMaxCodeQuota="true".
@@ -1973,15 +1884,9 @@ mod probe_full_usage_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn providers_ready_starts_initial_probes_on_a_headless_host() {
         let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let opts = super::provider_options(dir.path());
         let factory = Arc::new(ScriptedUsageFactory::new(ProbeUsageUpdate::Unchanged));
-        let host = Host::open(opts, Arc::new(store), factory, stall).unwrap();
+        let host = super::open_provider(opts, factory);
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -2007,15 +1912,12 @@ mod probe_full_usage_tests {
         let dir = crate::server::test_support::private_tempdir();
         let path = dir.path().to_path_buf();
         let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
             refresh_answer_within: Duration::from_millis(500),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+            ..super::provider_options(&path)
         };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
         let factory = Arc::new(ScriptedUsageFactory::new(ProbeUsageUpdate::Unchanged));
         let (entered, release) = factory.arm_hold();
-        let host = Host::open(opts, Arc::new(store), factory, stall).unwrap();
+        let host = super::open_provider(opts, factory);
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
 
@@ -2073,24 +1975,12 @@ mod probe_full_usage_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_login_changed_outside_goat_drops_the_previous_accounts_limits() {
         let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let opts = super::provider_options(dir.path());
         let factory = Arc::new(ScriptedUsageFactory::new(ProbeUsageUpdate::Unchanged));
         *factory.email.lock().unwrap() = Some("dev@example.com".into());
-        let host = Host::open(opts, Arc::new(store), factory.clone(), stall).unwrap();
+        let host = super::open_provider(opts, factory.clone());
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let _rx = super::start_and_watch(&host).await;
         let providers = &host.inner.providers;
         let codex = ProviderInstanceId::new("codex");
         let old_epoch = providers.usage_epoch("codex");
@@ -2192,25 +2082,13 @@ mod probe_full_usage_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn probe_instance_full_applies_snapshot_unchanged_clear_and_epoch_guard() {
         let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let opts = super::provider_options(dir.path());
         let factory = Arc::new(ScriptedUsageFactory::new(ProbeUsageUpdate::Snapshot(
             usage_snap("2026-11-30T01:00:00Z", 42.0),
         )));
-        let host = Host::open(opts, Arc::new(store), factory.clone(), stall).unwrap();
+        let host = super::open_provider(opts, factory.clone());
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let _rx = host.watch_providers();
-        let start = Instant::now();
-        while host.current_providers().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let _rx = super::start_and_watch(&host).await;
         let providers = &host.inner.providers;
         let wire_usage = |host: &Host| {
             host.current_providers()
@@ -2813,17 +2691,9 @@ mod late_refresh_result_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         let opts = HostOptions::new(path.clone(), 1, "secret".into(), "/".into());
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
         let codex = FakeEngine::new(FakeScript::default());
         codex.set_probe(Ok(probe_listing("first")));
-        let factories: std::collections::BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
-            [(
-                "codex".to_owned(),
-                Arc::new(codex.clone()) as Arc<dyn crate::engine::EngineFactory>,
-            )]
-            .into();
-        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        let host = super::open_provider(opts, Arc::new(codex.clone()));
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         let _rx = host.watch_providers();
@@ -2896,7 +2766,6 @@ mod route_health_tests {
 
     use super::*;
     use crate::api::WsHost;
-    use crate::core::{Host, HostOptions};
     use crate::engine::{EngineHandle, ProbeOutcome, ProbeUsageUpdate, SessionSpec};
 
     struct RouteFactory {
@@ -2954,17 +2823,11 @@ mod route_health_tests {
             .unwrap()
             .port();
         let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let opts = super::provider_options(dir.path());
         let factory = Arc::new(RouteFactory {
             route: Mutex::new(Some(format!("http://user:secret@127.0.0.1:{port}/v1"))),
         });
-        let host = Host::open(opts, Arc::new(store), factory, stall).unwrap();
+        let host = super::open_provider(opts, factory);
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         let mut woke = WsHost::watch_host_status(&host);
@@ -3040,17 +2903,11 @@ mod route_health_tests {
             .unwrap()
             .port();
         let dir = crate::server::test_support::private_tempdir();
-        let path = dir.path().to_path_buf();
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let opts = super::provider_options(dir.path());
         let factory = Arc::new(RouteFactory {
             route: Mutex::new(Some(format!("http://127.0.0.1:{port}/v1"))),
         });
-        let host = Host::open(opts, Arc::new(store), factory, stall).unwrap();
+        let host = super::open_provider(opts, factory);
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         assert!(
@@ -3087,24 +2944,15 @@ mod plan_support_host_tests {
     async fn plan_support_reprobes_after_settings_change_and_discards_old_probe() {
         use crate::api::WsHost;
         use crate::engine::fake::{FakeEngine, FakeScript};
-        use crate::stall::StallRecorder;
-        use crate::store::LaneAStore;
 
         let dir = tempfile::tempdir().unwrap();
-        let (store, _) = LaneAStore::open(dir.path()).unwrap();
         let fake = FakeEngine::new(FakeScript::default());
         fake.set_supports_plan_mode(true);
         fake.set_probe(Err(EngineError::Unavailable("old error".into())));
         let mut options =
             crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
         options.plan_mode_enabled = true;
-        let host = Host::open(
-            options,
-            Arc::new(store),
-            Arc::new(fake.clone()),
-            StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
+        let host = super::open_provider(options, Arc::new(fake.clone()));
         let providers = &host.inner.providers;
         let id = ProviderInstanceId::new("codex");
         providers.refresh(&host, Some("codex")).await.unwrap();
@@ -3260,21 +3108,15 @@ mod plan_support_host_tests {
     #[tokio::test]
     async fn plan_support_waits_for_probe_and_reports_timeout_and_error() {
         use crate::engine::fake::{FakeEngine, FakeScript};
-        use crate::stall::StallRecorder;
-        use crate::store::LaneAStore;
 
         let dir = tempfile::tempdir().unwrap();
-        let (store, _) = LaneAStore::open(dir.path()).unwrap();
         let fake = FakeEngine::new(FakeScript::default());
         fake.set_supports_plan_mode(true);
         let hold = fake.hold_probes();
-        let host = Host::open(
+        let host = super::open_provider(
             crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-            Arc::new(store),
             Arc::new(fake.clone()),
-            StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
+        );
         let id = ProviderInstanceId::new("codex");
         let probing = host.clone();
         let probe_task = tokio::spawn(async move {
@@ -3311,19 +3153,15 @@ mod plan_support_host_tests {
         host.shutdown().await;
 
         let dir = tempfile::tempdir().unwrap();
-        let (store, _) = LaneAStore::open(dir.path()).unwrap();
         let fake = FakeEngine::new(FakeScript::default());
         fake.set_supports_plan_mode(true);
         fake.set_probe(Err(EngineError::Unavailable(
             "probe failed for test".into(),
         )));
-        let host = Host::open(
+        let host = super::open_provider(
             crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-            Arc::new(store),
             Arc::new(fake),
-            StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
+        );
         let result = host
             .inner
             .providers
@@ -3418,8 +3256,6 @@ mod first_run_tests {
         let mut opts =
             crate::core::HostOptions::new(path.to_path_buf(), 1, "t".into(), "/tmp".into());
         opts.skills_home_dir = Some(path.join("no-home")); // never this machine's skills
-        let (store, _) = crate::store::LaneAStore::open(path).unwrap();
-        let stall = crate::stall::StallRecorder::open(path).unwrap();
         let factories: BTreeMap<String, Arc<dyn EngineFactory>> = drivers
             .iter()
             .map(|(driver, f)| {
@@ -3429,7 +3265,7 @@ mod first_run_tests {
                 )
             })
             .collect();
-        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        let host = super::open_providers(opts, factories);
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.set_machine(machine());
         host.start(&[]).await.unwrap();
@@ -3852,12 +3688,10 @@ mod consume_reset_credit_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         let opts = HostOptions::new(path.clone(), 1, "secret".into(), "/".into());
-        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
-        let stall = crate::stall::StallRecorder::open(&path).unwrap();
         let driver = Arc::new(ResetFactory::default());
         let factories =
             BTreeMap::from([("codex".to_owned(), driver.clone() as Arc<dyn EngineFactory>)]);
-        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        let host = super::open_providers(opts, factories);
         let refreshed = host.inner.providers.refresh(&host, Some("codex")).await;
         refreshed.unwrap();
         let account = goat2_contracts::usage_account_identity(

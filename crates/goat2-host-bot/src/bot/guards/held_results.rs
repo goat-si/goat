@@ -25,9 +25,8 @@ use goat2_host_ports::bot::held_results::{
 };
 
 use super::super::receipt_lang::ReceiptLang;
-use super::Guards;
+use super::guards;
 use super::reply_sink::Book;
-use crate::bot::HostBots as _;
 use crate::core::Host;
 use crate::core::actor::{Msg, NewInput};
 
@@ -46,13 +45,6 @@ impl Book for HeldResults {
     }
 }
 
-fn guards(host: &Host) -> std::sync::MutexGuard<'_, Guards> {
-    host.bot_services()
-        .guards
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// Run `f` on the held results and write them when it says they changed. A write that failed is
 /// tried again on the next use.
 pub(super) fn with_held<T>(host: &Host, f: impl FnOnce(&mut HeldResults) -> (bool, T)) -> T {
@@ -66,9 +58,7 @@ pub(super) fn with_held<T>(host: &Host, f: impl FnOnce(&mut HeldResults) -> (boo
     out
 }
 
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
+use goat2_host_kit::primitives::now_ms_i64 as now_ms;
 
 fn limits(host: &Host) -> HoldLimits {
     let opts = &host.options().bot_guards;

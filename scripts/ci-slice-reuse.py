@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Resolve opt-in incremental CI slice reuse for GOAT 2 pull requests.
+"""Resolve incremental CI slice reuse for GOAT 2 pull requests.
 
-Runs inside the `Detect changed areas` (`changes`) job BEFORE any opt-in slice
-job (`pr-rust-test`, `pr-rust-clippy`, `pr-macos`, `pr-web`, `pr-web-browser`)
+Runs inside the `Detect changed areas` (`changes`) job BEFORE any reusable slice
+job (Fast Rust, Windows, wire budget and opt-in tests)
 starts, so validly reused slices spawn 0 runners (0 runner seconds).
 
 Mechanism:
@@ -49,8 +49,14 @@ MAX_RETRO_FETCH_DEPTH = 200
 MAX_RUN_AGE_DAYS = 7
 COMPARE_TRUNCATION_LIMIT = 300
 
-FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure", "action_required"})
-IGNORED_CONCLUSIONS = frozenset({"skipped", "cancelled", "neutral"})
+FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure", "action_required", "cancelled"})
+PROOF_ONLY = {
+    "fast-rust": "Fast Rust check",
+    "fast-rust-more": "Fast Rust check",
+    "fast-windows-rust": "Fast Windows Rust check",
+    "fast-windows-rust-more": "Fast Windows Rust check",
+    "wire-budget": "Wire budget / Wire budget",
+}
 
 # Mirrors `train_core_re` in `.github/workflows/ci.yml` for retroactive escalation parity.
 TRAIN_CORE_RE = re.compile(
@@ -74,6 +80,9 @@ def _load_sibling(script_name: str) -> Any:
 
 
 def slice_job_name(slice_key: str) -> str:
+    key, _, part = slice_key.partition(":")
+    if key in PROOF_ONLY:
+        return PROOF_ONLY[key] + (f" ({part})" if part else "")
     if slice_key.startswith("pr-rust-test:"):
         return f"PR Rust tests (opt-in) ({slice_key.split(':', 1)[1]})"
     if slice_key == "pr-rust-clippy":
@@ -92,6 +101,8 @@ def proof_step_name(slice_key: str, fp: str) -> str:
 
 
 def runner_class_for_slice(slice_key: str, *, lidge_on: bool, mac_studio_on: bool) -> str:
+    if slice_key in PROOF_ONLY:
+        return "hosted-ubuntu"
     if slice_key == "pr-macos":
         return "self-hosted-macos" if mac_studio_on else "hosted-macos"
     return "self-hosted-linux" if lidge_on else "hosted-ubuntu"
@@ -209,17 +220,19 @@ class GitHubApiClient:
         total_count: int | None = None
         for page in range(1, MAX_JOB_PAGES + 1):
             data = self.get_json(
-                f"repos/{self.repo}/actions/runs/{run_id}/jobs?per_page=100&filter=latest&page={page}"
+                f"repos/{self.repo}/actions/runs/{run_id}/jobs?per_page=100&filter=all&page={page}"
             )
             jobs = data.get("jobs")
             if not isinstance(jobs, list):
                 raise RuntimeError(f"missing jobs list for run {run_id}")
-            if isinstance(data.get("total_count"), int):
-                total_count = data["total_count"]
+            count = data.get("total_count")
+            if not isinstance(count, int) or (total_count is not None and count != total_count):
+                return [], False
+            total_count = count
             all_jobs.extend(jobs)
-            if len(jobs) < 100 or (total_count is not None and len(all_jobs) >= total_count):
+            if len(jobs) < 100 or len(all_jobs) >= total_count:
                 break
-        complete = total_count is None or len(all_jobs) >= total_count
+        complete = len(all_jobs) == total_count
         return all_jobs, complete
 
     def compare_commits(self, base_sha: str, head_sha: str) -> dict[str, Any]:
@@ -371,10 +384,10 @@ def verify_tamper_free_forward(
     return ok
 
 
-def run_matches_pr(run: dict[str, Any], *, pr_number: int, base_branch: str, require_non_empty: bool) -> bool:
+def run_matches_pr(run: dict[str, Any], *, pr_number: int, base_branch: str) -> bool:
     prs = run.get("pull_requests")
     if not isinstance(prs, list) or not prs:
-        return not require_non_empty
+        return False
     for pr in prs:
         if not isinstance(pr, dict):
             continue
@@ -465,7 +478,7 @@ def verify_retroactive_slice(
 
     Returns (reusable, short_fingerprint_or_None).
     """
-    if not run_matches_pr(run, pr_number=pr_number, base_branch=base_branch, require_non_empty=True):
+    if not run_matches_pr(run, pr_number=pr_number, base_branch=base_branch):
         return False, None
 
     # P1-1: For host-it-* when rust_full=true, require pr-rust-clippy to have been non-skipped in prior run.
@@ -625,6 +638,30 @@ def verify_retroactive_slice(
     return True, now_retro["fingerprint"]
 
 
+def latest_jobs(jobs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    # A failed-jobs rerun leaves passing siblings on earlier attempts. API order is not chronological.
+    latest: dict[str, dict[str, Any]] = {}
+    for job in jobs:
+        name, attempt = job["name"], job.get("run_attempt", 1)
+        if not isinstance(name, str) or type(attempt) is not int or attempt < 1:
+            raise ValueError("invalid job name or attempt")
+        prev = latest.get(name)
+        if prev and ("run_attempt" not in job or "run_attempt" not in prev or attempt == prev["run_attempt"]):
+            raise ValueError("ambiguous job attempts")
+        if prev is None or attempt > prev["run_attempt"]:
+            latest[name] = job
+    return latest
+
+
+def proof_outputs(reused: set[str], fingerprints: dict[str, str]) -> dict[str, Any]:
+    outputs: dict[str, Any] = {}
+    for key in PROOF_ONLY:
+        suffix = key.replace("-", "_")
+        outputs["reused_" + suffix] = key in reused
+        outputs["fp_" + suffix] = fingerprints.get(key, "")
+    return outputs
+
+
 def resolve_reuse(
     *,
     repo_root: pathlib.Path,
@@ -647,6 +684,14 @@ def resolve_reuse(
     pr_web_shards: list[str],
     pr_web_browser: bool,
     pr_web_browser_mode: str,
+    rust: bool = False,
+    rust_more: bool = False,
+    windows_rust: bool = False,
+    windows_rust_more: bool = False,
+    wire: bool = False,
+    rust_parts: list[str] | None = None,
+    rust_target_scope: str = "",
+    rust_ci_meta: bool = False,
     reuse_disabled_reason: str = "",
     api: GitHubApiClient | None = None,
     allow_fetch: bool = True,
@@ -655,7 +700,11 @@ def resolve_reuse(
     fp_mod = _load_sibling("ci-slice-fingerprint.py")
     web_mod = _load_sibling("ci-select-web-tests.py")
 
-    active_slices: list[str] = []
+    active_slices = [key for key, enabled in (
+        ("fast-rust", rust), ("fast-rust-more", rust and rust_more),
+        ("fast-windows-rust", windows_rust), ("fast-windows-rust-more", windows_rust and windows_rust_more),
+        ("wire-budget", wire),
+    ) if enabled]
     if pr_rust_test:
         active_slices.extend(f"pr-rust-test:{s}" for s in pr_rust_shards)
     if pr_rust_clippy:
@@ -673,6 +722,7 @@ def resolve_reuse(
             for s in active_slices
         ]
         return {
+            **proof_outputs(set(), {}),
             "reuse_enabled": False,
             "pr_rust_test": pr_rust_test,
             "pr_rust_shards": list(pr_rust_shards) if pr_rust_test else ["smoke"],
@@ -705,6 +755,13 @@ def resolve_reuse(
             raise RuntimeError(f"{fp_mod.CI_WORKFLOW_PATH} missing from HEAD")
         now_changed_paths = get_changed_paths(repo_root, base_tree.commit_sha, head_tree.commit_sha)
 
+        rust_parts = rust_parts or []
+        fast_plan = None
+        if rust or windows_rust:
+            multi = rust_target_scope == "all-targets"
+            if (rust and rust_more != multi) or (windows_rust and windows_rust_more != multi):
+                raise ValueError("inconsistent Fast Rust scope and matrix flags")
+            fast_plan = fp_mod.fast_rust_plan(now_changed_paths, rust_target_scope, rust_parts if multi else [], rust_ci_meta)
         now_rust_plan: dict[str, list[str]] = {}
         if pr_rust_test:
             now_rust_plan = fp_mod.plan_pr_rust_tests_from_tree(now_changed_paths, head_tree, include_host_it=rust_full)
@@ -716,6 +773,11 @@ def resolve_reuse(
         forward_fps: dict[str, str] = {}
         runner_classes: dict[str, str] = {}
         for s in active_slices:
+            # Waivers can come from PR text or commit messages. Only prove an unchanged ratchet.
+            if s == "wire-budget" and (not head_tree.has_path(fp_mod.WIRE_BUDGET) or
+                    head_tree.entries[fp_mod.WIRE_BUDGET] != base_tree.entries.get(fp_mod.WIRE_BUDGET)):
+                forward_fps[s] = ""
+                continue
             rc = runner_class_for_slice(s, lidge_on=lidge_on, mac_studio_on=mac_studio_on)
             runner_classes[s] = rc
             rust_cmds = now_rust_plan.get(s.split(":", 1)[1]) if s.startswith("pr-rust-test:") else None
@@ -734,6 +796,7 @@ def resolve_reuse(
                 mode="forward",
                 base_tree=base_tree,
                 rust_commands=rust_cmds,
+                fast_plan=fast_plan,
                 rust_full=rust_full,
                 web_files=web_files,
                 web_browser_mode=pr_web_browser_mode,
@@ -775,9 +838,9 @@ def resolve_reuse(
             if actor.get("login") == "dependabot[bot]":
                 continue
             created = parse_iso_utc(str(run.get("created_at") or ""))
-            if created is not None and created < cutoff:
+            if created is None or created < cutoff or not re.fullmatch("[0-9a-f]{40}", str(run.get("head_sha", ""))):
                 continue
-            if not run_matches_pr(run, pr_number=pr_number, base_branch=base_branch, require_non_empty=False):
+            if not run_matches_pr(run, pr_number=pr_number, base_branch=base_branch):
                 continue
             candidates.append(run)
 
@@ -786,7 +849,7 @@ def resolve_reuse(
 
         tamper_cache: dict[str, bool] = {}
         retro_cache: dict[str, Any] = {}
-        unresolved = list(active_slices)
+        unresolved = [s for s in active_slices if forward_fps[s]]
 
         for run in candidates:
             if not unresolved:
@@ -797,20 +860,13 @@ def resolve_reuse(
             if not complete:
                 # Never skip past a newer truncated run to accept an older pass (may hide a failure on unreturned page).
                 break
-            jobs_by_name = {j["name"]: j for j in jobs if isinstance(j, dict) and isinstance(j.get("name"), str)}
+            jobs_by_name = latest_jobs(jobs)
 
             still_unresolved: list[str] = []
             for s in unresolved:
-                jname = slice_job_name(s)
-                job = jobs_by_name.get(jname)
-                if not job or job.get("status") != "completed":
-                    still_unresolved.append(s)
-                    continue
-                concl = str(job.get("conclusion") or "")
-                if concl in IGNORED_CONCLUSIONS:
-                    still_unresolved.append(s)
-                    continue
-                if concl in FAILURE_CONCLUSIONS:
+                members = [f"{s}:{p}" for p in rust_parts] if s.endswith("-more") else [s]
+                group = {key: jobs_by_name.get(slice_job_name(key), {}) for key in members}
+                if any(j.get("conclusion") in FAILURE_CONCLUSIONS for j in group.values()):
                     decisions_map[s] = {
                         "slice": s,
                         "action": "RUN",
@@ -820,44 +876,28 @@ def resolve_reuse(
                         "mode": "",
                     }
                     continue
-                if concl != "success":
+                if not group or any(j.get("status") != "completed" or j.get("conclusion") != "success"
+                                    for j in group.values()):
                     still_unresolved.append(s)
                     continue
 
-                steps = job.get("steps") if isinstance(job.get("steps"), list) else []
-                proof_steps = [
-                    st
-                    for st in steps
-                    if isinstance(st, dict)
-                    and st.get("status") == "completed"
-                    and st.get("conclusion") == "success"
-                    and isinstance(st.get("name"), str)
-                    and st["name"].startswith(fp_mod.SLICE_PROOF_STEP_PREFIX)
-                ]
-
-                if proof_steps:
-                    expected_step = proof_step_name(s, forward_fps[s])
-                    if any(st["name"] == expected_step for st in proof_steps):
-                        if verify_tamper_free_forward(
-                            client,
-                            fp_mod,
-                            base_tree.commit_sha,
-                            head_sha,
-                            head2_tree,
-                            r_head_sha,
-                            tamper_cache,
-                        ):
-                            decisions_map[s] = {
-                                "slice": s,
-                                "action": "REUSE",
-                                "reason": "matched_forward_proof",
-                                "fingerprint": forward_fps[s],
-                                "prior_run": f"{rid}/{r_head_sha[:7]}",
-                                "mode": "forward",
-                            }
-                            continue
-                        saw_mismatch.add(s)
-                        still_unresolved.append(s)
+                proofs = [(key, step) for key, job in group.items() for step in job.get("steps", [])
+                          if isinstance(step, dict) and str(step.get("name")).startswith(fp_mod.SLICE_PROOF_STEP_PREFIX)]
+                if proofs or s in PROOF_ONLY:
+                    if ([key for key, _ in proofs] == members and
+                            all(step["name"] == proof_step_name(key, forward_fps[s])
+                                and step.get("status") == "completed" and step.get("conclusion") == "success"
+                                for key, step in proofs) and
+                            verify_tamper_free_forward(client, fp_mod, base_tree.commit_sha, head_sha,
+                                                       head2_tree, r_head_sha, tamper_cache)):
+                        decisions_map[s] = {
+                            "slice": s,
+                            "action": "REUSE",
+                            "reason": "matched_forward_proof",
+                            "fingerprint": forward_fps[s],
+                            "prior_run": f"{rid}/{r_head_sha[:7]}",
+                            "mode": "forward",
+                        }
                     else:
                         saw_mismatch.add(s)
                         still_unresolved.append(s)
@@ -908,6 +948,8 @@ def resolve_reuse(
             decisions.append(decisions_map[s])
         else:
             reason = "input_changed" if s in saw_mismatch else ("no_reuse" if lookup_warning else "no_prior_pass")
+            if not forward_fps[s]:
+                reason = "wire_budget_diff"
             decisions.append(
                 {
                     "slice": s,
@@ -933,6 +975,7 @@ def resolve_reuse(
     reused_items = [f"{d['slice']}@{d['fingerprint'][:12]}" for d in decisions if d["action"] == "REUSE"]
 
     return {
+        **proof_outputs(reused_set, run_fingerprints),
         "reuse_enabled": True,
         "pr_rust_test": out_pr_rust_test,
         "pr_rust_shards": remaining_rust_shards if out_pr_rust_test else ["smoke"],
@@ -954,11 +997,11 @@ def resolve_reuse(
 def format_summary_lines(result: dict[str, Any]) -> tuple[str, str]:
     decisions = result["decisions"]
     if not decisions:
-        return "slice-reuse: no opt-in slices activated", ""
+        return "slice-reuse: no slices activated", ""
 
-    plain_lines = ["Opt-in incremental slice reuse decisions:"]
+    plain_lines = ["Incremental slice reuse decisions:"]
     md_lines = [
-        "### Opt-in Incremental Slice Reuse",
+        "### Incremental Slice Reuse",
         "",
         "| Slice | Decision | Detail |",
         "| --- | --- | --- |",
@@ -994,6 +1037,10 @@ def write_github_outputs(path: pathlib.Path, result: dict[str, Any]) -> None:
         f"fp_pr_web_browser={result['fp_pr_web_browser']}",
         f"reused_summary={result['reused_summary']}",
     ]
+    for key in PROOF_ONLY:
+        suffix = key.replace("-", "_")
+        lines.append(f"reused_{suffix}={str(result['reused_' + suffix]).lower()}")
+        lines.append(f"fp_{suffix}={result['fp_' + suffix]}")
     with path.open("a", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
 
@@ -1017,6 +1064,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--mac-studio-runners", default=os.environ.get("MAC_STUDIO_RUNNERS", ""))
     parser.add_argument("--pr-rust-test", default=os.environ.get("PR_RUST_TEST", "false"))
     parser.add_argument("--pr-rust-shards", default=os.environ.get("PR_RUST_SHARDS", '["smoke"]'))
+    for name in ("RUST", "RUST_MORE", "WINDOWS_RUST", "WINDOWS_RUST_MORE", "WIRE", "RUST_CI_META",
+                 "RUST_TARGET_SCOPE", "RUST_PARTS"):
+        parser.add_argument("--" + name.lower().replace("_", "-"), default=os.environ.get(name, ""))
     parser.add_argument("--rust-full", default=os.environ.get("RUST_FULL", "false"))
     parser.add_argument("--pr-rust-clippy", default=os.environ.get("PR_RUST_CLIPPY", "false"))
     parser.add_argument("--pr-macos", default=os.environ.get("PR_MACOS", "false"))
@@ -1049,6 +1099,15 @@ def main(argv: list[str]) -> int:
         pr_web_shards = ["build-desktop"]
         args.reuse_disabled_reason = args.reuse_disabled_reason or "invalid_shards"
 
+    try:
+        rust_parts = json.loads(args.rust_parts or "[]")
+        if not isinstance(rust_parts, list):
+            raise ValueError("rust_parts must be a JSON array")
+    except ValueError as exc:
+        print(f"::warning::ci-slice-reuse: invalid Fast Rust matrix ({exc})")
+        rust_parts = []
+        args.reuse_disabled_reason = args.reuse_disabled_reason or "invalid_parts"
+
     result = resolve_reuse(
         repo_root=pathlib.Path(args.repo_root).resolve(),
         repo=args.repo,
@@ -1064,6 +1123,14 @@ def main(argv: list[str]) -> int:
         pr_rust_test=pr_rust_test,
         pr_rust_shards=[str(s) for s in pr_rust_shards],
         rust_full=rust_full,
+        rust=_parse_bool(args.rust),
+        rust_more=_parse_bool(args.rust_more),
+        windows_rust=_parse_bool(args.windows_rust),
+        windows_rust_more=_parse_bool(args.windows_rust_more),
+        wire=_parse_bool(args.wire),
+        rust_target_scope=args.rust_target_scope,
+        rust_ci_meta=_parse_bool(args.rust_ci_meta),
+        rust_parts=rust_parts,
         pr_rust_clippy=pr_rust_clippy,
         pr_macos=pr_macos,
         pr_web=pr_web,

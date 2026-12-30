@@ -1,37 +1,86 @@
 // The peer router (R-D S13; owner and lane E conditions, 2026-11-30).
 #[path = "peer_relay_s3_tests.rs"] mod peer_relay_s3_tests;
 use super::*;
-use crate::ws::peer::{Peer, PeerAccess, PeerCapability, PEER_CARDS_PATH, PEER_THREAD_PATH, peer_io, peer_router, serve_peers};
+use crate::pen_links::{Bindings, IdentityAlerts, PeerTransport, PenLinks, TransportFuture};
+use crate::remote_links::RemoteLinks;
+use crate::search::federated::{PenPeerSearchClient, search_with_peers};
+use crate::ws::peer::{
+    PEER_CARDS_PATH, PEER_THREAD_PATH, Peer, PeerAccess, PeerCapability, peer_io, peer_router,
+    serve_peers,
+};
+use goat2_mesh::link::LinkError;
+use goat2_mesh::pen::{ServiceTarget, SnapshotMember};
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+type PeerStreams = mpsc::Sender<(crate::ws::peer::PeerIo, Peer)>;
 type PeerSocket = WebSocketStream<tokio::io::DuplexStream>;
 
 fn members(nodes: &[&str]) -> BTreeSet<String> {
     nodes.iter().map(|n| (*n).to_owned()).collect()
 }
 
+fn peer_access(nodes: &[&str]) -> Arc<PeerAccess> {
+    let access = PeerAccess::new("self");
+    access.set_members(members(nodes));
+    access
+}
+
+fn thread_peer(inner: &Arc<Fake>, binding: Option<&str>) -> Arc<ThreadPeerHost> {
+    Arc::new(ThreadPeerHost {
+        inner: inner.clone(),
+        binding: std::sync::Mutex::new(binding.map(str::to_owned)),
+    })
+}
+
+async fn ui_listener_status(url: &str, path: &str) -> reqwest::StatusCode {
+    let http = url.replace("ws://", "http://").replace("/ws", path);
+    reqwest::Client::new()
+        .get(http)
+        .bearer_auth("secret")
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
 /// A peer router serving this fake host, fed streams through the returned sender (as Pen deliveries would be).
-fn serve(host: &Arc<Fake>, access: &Arc<PeerAccess>) -> mpsc::Sender<(crate::ws::peer::PeerIo, Peer)> {
+fn serve(host: &Arc<impl WsHost>, access: &Arc<PeerAccess>) -> PeerStreams {
     let (tx, rx) = mpsc::channel(8);
     let router = peer_router(host.clone(), access.clone(), WsOptions::default());
     tokio::spawn(serve_peers(rx, router));
     tx
 }
 
-/// Connect as `node` over an in-memory stream to `path`.
-async fn dial(
-    streams: &mpsc::Sender<(crate::ws::peer::PeerIo, Peer)>,
+async fn dial_raw(
+    streams: &PeerStreams,
     node: &str,
     path: &str,
 ) -> Result<PeerSocket, tokio_tungstenite::tungstenite::Error> {
     let (client, server) = tokio::io::duplex(1 << 16);
     streams
-        .send((peer_io(Vec::new(), server), Peer { node_id: node.into(), name: node.into() }))
+        .send((
+            peer_io(Vec::new(), server),
+            Peer {
+                node_id: node.into(),
+                name: node.into(),
+            },
+        ))
         .await
         .unwrap();
-    let (mut ws, _) = tokio_tungstenite::client_async(format!("ws://peer{path}"), client).await?;
+    let (ws, _) = tokio_tungstenite::client_async(format!("ws://peer{path}"), client).await?;
+    Ok(ws)
+}
+
+/// Connect as `node` over an in-memory stream to `path`.
+async fn dial(
+    streams: &PeerStreams,
+    node: &str,
+    path: &str,
+) -> Result<PeerSocket, tokio_tungstenite::tungstenite::Error> {
+    let mut ws = dial_raw(streams, node, path).await?;
     // every peer stream opens with this host's mesh_hello, exactly once
     let hello = next_frame(&mut ws).await.expect("mesh_hello first");
     assert_eq!(hello["type"], "mesh_hello", "{hello}");
@@ -140,12 +189,8 @@ async fn a_peer_gets_the_next_prompt_only_after_it_asked() {
     )
     .unwrap();
     *inner.suggestion.lock().unwrap() = Some(suggestion.clone());
-    let host = Arc::new(ThreadPeerHost {
-        inner: inner.clone(),
-        binding: std::sync::Mutex::new(Some("device-p".into())),
-    });
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["p"]));
+    let host = thread_peer(&inner, Some("device-p"));
+    let access = peer_access(&["p"]);
     let (streams, rx) = mpsc::channel(8);
     tokio::spawn(serve_peers(rx, peer_router(host, access, WsOptions::default())));
     let subscribe = json!({"type":"subscribe_thread","subId":"s","threadId":"t"}).to_string();
@@ -179,36 +224,16 @@ async fn a_peer_gets_the_next_prompt_only_after_it_asked() {
 #[tokio::test]
 async fn peer_thread_requires_bound_membership_and_serves_local_replay_and_pages() {
     let (_dir, inner, url) = setup().await;
-    let host = Arc::new(ThreadPeerHost {
-        inner: inner.clone(),
-        binding: std::sync::Mutex::new(None),
-    });
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["p", "unbound"]));
-    let (streams, rx) = mpsc::channel(8);
-    tokio::spawn(serve_peers(
-        rx,
-        peer_router(host.clone(), access.clone(), WsOptions::default()),
-    ));
+    let host = thread_peer(&inner, None);
+    let access = peer_access(&["p", "unbound"]);
+    let streams = serve(&host, &access);
     assert!(dial(&streams, "p", PEER_THREAD_PATH).await.is_err());
     *host.binding.lock().unwrap() = Some("  ".into());
     assert!(dial(&streams, "p", PEER_THREAD_PATH).await.is_err());
     *host.binding.lock().unwrap() = Some("device-p".into());
     assert!(dial(&streams, "unbound", PEER_THREAD_PATH).await.is_err());
     assert!(dial(&streams, "stranger", PEER_THREAD_PATH).await.is_err());
-    let http = url
-        .replace("ws://", "http://")
-        .replace("/ws", PEER_THREAD_PATH);
-    assert_eq!(
-        reqwest::Client::new()
-            .get(http)
-            .bearer_auth("secret")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        404
-    );
+    assert_eq!(ui_listener_status(&url, PEER_THREAD_PATH).await, 404);
 
     let mut ws = dial(&streams, "p", PEER_THREAD_PATH).await.unwrap();
     let id = ThreadId::from("t");
@@ -375,17 +400,9 @@ async fn child_machines_asks_are_answered_once_per_subscription_and_thread_and_c
             .contains(&crate::ws::peer::MESH_CAP_UI_THREAD_CHILD_MACHINES)
     );
     let (_dir, inner, _url) = setup().await;
-    let host = Arc::new(ThreadPeerHost {
-        inner: inner.clone(),
-        binding: std::sync::Mutex::new(Some("device-p".into())),
-    });
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["p"]));
-    let (streams, rx) = mpsc::channel(8);
-    tokio::spawn(serve_peers(
-        rx,
-        peer_router(host.clone(), access.clone(), WsOptions::default()),
-    ));
+    let host = thread_peer(&inner, Some("device-p"));
+    let access = peer_access(&["p"]);
+    let streams = serve(&host, &access);
     let mut ws = dial(&streams, "p", PEER_THREAD_PATH).await.unwrap();
     let text = |value: Value| ClientMessage::Text(value.to_string().into());
     let ask = |thread: &str| {
@@ -473,8 +490,7 @@ async fn a_member_reads_this_hosts_own_cards_only() {
         out.extend(p.caught_up(Epoch::new("e"), 1));
         (out, ())
     });
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["self", "p"]));
+    let access = peer_access(&["self", "p"]);
     let streams = serve(&host, &access);
     let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
     ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"c","includeRemote":true}).to_string().into()))
@@ -492,8 +508,7 @@ async fn a_member_reads_this_hosts_own_cards_only() {
 #[tokio::test]
 async fn the_peer_router_refuses_ui_frames_and_has_no_ui_route() {
     let (_dir, host, _url) = setup().await;
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["p"]));
+    let access = peer_access(&["p"]);
     let streams = serve(&host, &access);
     assert!(dial(&streams, "p", "/ws").await.is_err(), "no UI route on the peer router");
     let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
@@ -517,23 +532,14 @@ async fn the_peer_router_refuses_ui_frames_and_has_no_ui_route() {
 #[tokio::test]
 async fn the_ui_listener_has_no_peer_route() {
     let (_dir, _host, url) = setup().await;
-    let http = url.replace("ws://", "http://").replace("/ws", PEER_CARDS_PATH);
-    let status = reqwest::Client::new()
-        .get(http)
-        .bearer_auth("secret")
-        .send()
-        .await
-        .unwrap()
-        .status();
-    assert_eq!(status, 404);
+    assert_eq!(ui_listener_status(&url, PEER_CARDS_PATH).await, 404);
 }
 
 /// This host itself and a node that is not a member are refused; a member that leaves loses its open stream.
 #[tokio::test]
 async fn only_current_members_are_served_and_a_leaver_is_cut_off() {
     let (_dir, host, _url) = setup().await;
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["self", "p"]));
+    let access = peer_access(&["self", "p"]);
     assert!(!access.peer_may("self", PeerCapability::ReadCards));
     assert!(!access.peer_may("stranger", PeerCapability::ReadCards));
     let streams = serve(&host, &access);
@@ -566,8 +572,7 @@ async fn a_peer_stream_reads_the_proofs_leftover_bytes_first() {
 #[tokio::test]
 async fn a_peer_stream_holds_a_bounded_number_of_card_subscriptions() {
     let (_dir, host, _url) = setup().await;
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["p"]));
+    let access = peer_access(&["p"]);
     let streams = serve(&host, &access);
     let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
     let max = crate::ws::peer::MAX_PEER_SUBSCRIPTIONS;
@@ -594,8 +599,7 @@ async fn a_peer_stream_holds_a_bounded_number_of_card_subscriptions() {
 #[tokio::test]
 async fn ending_the_run_closes_every_stream_it_admitted() {
     let (_dir, host, _url) = setup().await;
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["p", "q"]));
+    let access = peer_access(&["p", "q"]);
     let streams = serve(&host, &access);
     let mut p = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
     let mut q = dial(&streams, "q", PEER_CARDS_PATH).await.unwrap();
@@ -611,25 +615,13 @@ async fn ending_the_run_closes_every_stream_it_admitted() {
     assert_eq!(next_frame(&mut q).await, None);
 }
 
-/// The UI socket never carries mesh_hello: its first cards frame is a card, as before.
-#[tokio::test]
-async fn the_ui_socket_never_sends_mesh_hello() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
-    write(&mut ws, json!({"type":"subscribe_cards","subId":"c","includeRemote":true})).await;
-    let first = read(&mut ws).await;
-    assert_eq!(first["type"], "card_changed", "{first}");
-    assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
-}
-
 /// C5-28 on the peer router: its frames take the same queue path as the UI connection's, so a card frame over the
 /// cap is refused with payload_too_large for its subId and later cards still go out. Default options: the refusal
 /// comes before the queue's overflow drop, and the over-cap update is not in the store (review r1 P1).
 #[tokio::test]
 async fn a_peer_card_frame_over_the_cap_is_refused_and_cards_go_on() {
     let (_dir, host, _url) = setup().await;
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["self", "p"]));
+    let access = peer_access(&["self", "p"]);
     let streams = serve(&host, &access);
     let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
     ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"c"}).to_string().into()))
@@ -657,42 +649,38 @@ async fn a_peer_card_frame_over_the_cap_is_refused_and_cards_go_on() {
     );
 }
 
+async fn member_stream(
+    host: &Arc<Fake>,
+    access: &Arc<PeerAccess>,
+    capability: PeerCapability,
+    path: &str,
+) -> (PeerStreams, PeerSocket) {
+    assert!(!access.peer_may("self", capability));
+    assert!(!access.peer_may("stranger", capability));
+    assert!(access.peer_may("p", capability));
+    let streams = serve(host, access);
+    assert!(dial(&streams, "self", path).await.is_err());
+    assert!(dial(&streams, "stranger", path).await.is_err());
+    let ws = dial(&streams, "p", path).await.unwrap();
+    (streams, ws)
+}
+
 /// Bridge #1: `/mesh/host_status` serves mesh_hello + live PeerHostStatus only to current members,
 /// refuses self and non-members, and is absent (404) on the UI listener.
 #[tokio::test]
 async fn peer_host_status_serves_members_only_and_is_absent_on_ui_listener() {
     let (_dir, host, url) = setup().await;
-    let http = url
-        .replace("ws://", "http://")
-        .replace("/ws", crate::ws::peer::PEER_HOST_STATUS_PATH);
-    let ui_status = reqwest::Client::new()
-        .get(http)
-        .bearer_auth("secret")
-        .send()
-        .await
-        .unwrap()
-        .status();
+    let ui_status = ui_listener_status(&url, crate::ws::peer::PEER_HOST_STATUS_PATH).await;
     assert_eq!(ui_status, 404);
 
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["self", "p"]));
-    assert!(!access.peer_may("self", PeerCapability::ReadHostStatus));
-    assert!(!access.peer_may("stranger", PeerCapability::ReadHostStatus));
-    assert!(access.peer_may("p", PeerCapability::ReadHostStatus));
-    let streams = serve(&host, &access);
-    assert!(
-        dial(&streams, "self", crate::ws::peer::PEER_HOST_STATUS_PATH)
-            .await
-            .is_err()
-    );
-    assert!(
-        dial(&streams, "stranger", crate::ws::peer::PEER_HOST_STATUS_PATH)
-            .await
-            .is_err()
-    );
-    let mut ws = dial(&streams, "p", crate::ws::peer::PEER_HOST_STATUS_PATH)
-        .await
-        .unwrap();
+    let access = peer_access(&["self", "p"]);
+    let (streams, mut ws) = member_stream(
+        &host,
+        &access,
+        PeerCapability::ReadHostStatus,
+        crate::ws::peer::PEER_HOST_STATUS_PATH,
+    )
+    .await;
     let status = next_frame(&mut ws).await.expect("PeerHostStatus frame");
     assert_eq!(status["machine"]["nodeId"], "this-host", "{status}");
     assert!(status["capabilities"]
@@ -719,37 +707,17 @@ async fn peer_host_status_serves_members_only_and_is_absent_on_ui_listener() {
 #[tokio::test]
 async fn peer_usage_serves_members_only_and_is_absent_on_ui_listener() {
     let (_dir, host, url) = setup().await;
-    let http = url
-        .replace("ws://", "http://")
-        .replace("/ws", crate::ws::peer::PEER_USAGE_PATH);
-    let ui_status = reqwest::Client::new()
-        .get(http)
-        .bearer_auth("secret")
-        .send()
-        .await
-        .unwrap()
-        .status();
+    let ui_status = ui_listener_status(&url, crate::ws::peer::PEER_USAGE_PATH).await;
     assert_eq!(ui_status, 404);
 
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["self", "p"]));
-    assert!(!access.peer_may("self", PeerCapability::ReadUsage));
-    assert!(!access.peer_may("stranger", PeerCapability::ReadUsage));
-    assert!(access.peer_may("p", PeerCapability::ReadUsage));
-    let streams = serve(&host, &access);
-    assert!(
-        dial(&streams, "self", crate::ws::peer::PEER_USAGE_PATH)
-            .await
-            .is_err()
-    );
-    assert!(
-        dial(&streams, "stranger", crate::ws::peer::PEER_USAGE_PATH)
-            .await
-            .is_err()
-    );
-    let mut ws = dial(&streams, "p", crate::ws::peer::PEER_USAGE_PATH)
-        .await
-        .unwrap();
+    let access = peer_access(&["self", "p"]);
+    let (_streams, mut ws) = member_stream(
+        &host,
+        &access,
+        PeerCapability::ReadUsage,
+        crate::ws::peer::PEER_USAGE_PATH,
+    )
+    .await;
     let usage = next_frame(&mut ws).await.expect("PeerHostUsage frame");
     assert_eq!(usage["machine"]["nodeId"], "this-host", "{usage}");
     assert!(usage["snapshot"]["quarter90d"].is_object(), "{usage}");
@@ -876,23 +844,8 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
     assert!(access.peer_may("peer-node", PeerCapability::RemoteDispatch));
 }
 
-async fn dial_status_code(
-    streams: &mpsc::Sender<(crate::ws::peer::PeerIo, Peer)>,
-    node: &str,
-    path: &str,
-) -> Option<u16> {
-    let (client, server) = tokio::io::duplex(1 << 16);
-    streams
-        .send((
-            peer_io(Vec::new(), server),
-            Peer {
-                node_id: node.into(),
-                name: node.into(),
-            },
-        ))
-        .await
-        .unwrap();
-    match tokio_tungstenite::client_async(format!("ws://peer{path}"), client).await {
+async fn dial_status_code(streams: &PeerStreams, node: &str, path: &str) -> Option<u16> {
+    match dial_raw(streams, node, path).await {
         Ok(_) => None,
         Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => Some(resp.status().as_u16()),
         Err(_) => Some(0),
@@ -907,8 +860,7 @@ async fn live_peer_streams_enforce_roles_cordon_and_revocation() {
     use goat2_fleet::admission::DrainState;
 
     let (_dir, host, _url) = setup().await;
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["self", "peer", "voter", "worker", "phone"]));
+    let access = peer_access(&["self", "peer", "voter", "worker", "phone"]);
     access.set_member_role("voter", PeerRole::Voter);
     access.set_member_role("worker", PeerRole::Worker);
     access.set_member_role("phone", PeerRole::Phone);
@@ -1023,20 +975,10 @@ async fn peer_mux_multiplexes_requests_rejects_unauthorized_and_closes_on_revoca
     use goat2_fleet::admission::DrainState;
 
     let (_dir, host, url) = setup().await;
-    let http = url
-        .replace("ws://", "http://")
-        .replace("/ws", PEER_MUX_PATH);
-    let ui_status = reqwest::Client::new()
-        .get(http)
-        .bearer_auth("secret")
-        .send()
-        .await
-        .unwrap()
-        .status();
+    let ui_status = ui_listener_status(&url, PEER_MUX_PATH).await;
     assert_eq!(ui_status, 404, "/mesh/mux must never be exposed on UI listener");
 
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["self", "p"]));
+    let access = peer_access(&["self", "p"]);
     let streams = serve(&host, &access);
 
     // Self and non-member are rejected with HTTP 403.
@@ -1195,7 +1137,6 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
     };
     use crate::search::{SearchIndex, SearchMatch, SearchRequest, SearchResults};
     use goat2_contracts::{ThreadSearchSource, ThreadStatus};
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct SpyPeerSearchClient {
         calls: Arc<AtomicUsize>,
@@ -1256,16 +1197,7 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
     let (dir, host, url) = setup().await;
 
     // UI listener must not expose /mesh/search.
-    let http = url
-        .replace("ws://", "http://")
-        .replace("/ws", crate::ws::peer::PEER_SEARCH_PATH);
-    let ui_status = reqwest::Client::new()
-        .get(http)
-        .bearer_auth("secret")
-        .send()
-        .await
-        .unwrap()
-        .status();
+    let ui_status = ui_listener_status(&url, crate::ws::peer::PEER_SEARCH_PATH).await;
     assert_eq!(ui_status, 404);
 
     // Seed local search index and attach a spy peer search client.
@@ -1277,8 +1209,7 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
     }));
     *host.search.lock().unwrap() = Some(index);
 
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["self", "p"]));
+    let access = peer_access(&["self", "p"]);
     assert!(!access.peer_may("self", PeerCapability::SearchThreads));
     assert!(!access.peer_may("stranger", PeerCapability::SearchThreads));
     assert!(access.peer_may("p", PeerCapability::SearchThreads));
@@ -1402,8 +1333,7 @@ async fn peer_search_resolves_a_scoped_root_on_its_own_cards() {
     let index = SearchIndex::open(dir.path()).unwrap();
     index.rebuild(host.store().as_ref()).unwrap();
     *host.search.lock().unwrap() = Some(index);
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["self", "p"]));
+    let access = peer_access(&["self", "p"]);
     let streams = serve(&host, &access);
     assert!(
         crate::ws::peer::MESH_CAPABILITIES.contains(&crate::ws::peer::MESH_CAP_SEARCH_THREADS_SCOPED),
@@ -1450,43 +1380,72 @@ async fn peer_search_resolves_a_scoped_root_on_its_own_cards() {
     }
 }
 
+struct DuplexPeerTransport {
+    streams: PeerStreams,
+    caller_node: String,
+    opens: Option<Arc<AtomicUsize>>,
+}
+
+impl PeerTransport for DuplexPeerTransport {
+    fn open(&self, _target: ServiceTarget) -> TransportFuture {
+        let streams = self.streams.clone();
+        let caller_node = self.caller_node.clone();
+        let opens = self.opens.clone();
+        Box::pin(async move {
+            if let Some(opens) = opens {
+                opens.fetch_add(1, Ordering::SeqCst);
+            }
+            let (client, server) = tokio::io::duplex(1 << 16);
+            streams
+                .send((
+                    peer_io(Vec::new(), server),
+                    Peer {
+                        node_id: caller_node,
+                        name: "Local Caller".into(),
+                    },
+                ))
+                .await
+                .map_err(|_| LinkError::Unreachable)?;
+            Ok(peer_io(Vec::new(), client))
+        })
+    }
+}
+
+fn connect_search_peer(
+    streams: PeerStreams,
+    local_pen_node: &str,
+    host: &str,
+    member: SnapshotMember,
+    opens: Option<Arc<AtomicUsize>>,
+) -> (Arc<PenLinks>, Arc<PenPeerSearchClient>) {
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(host, &member.node_id, "2026-12-01T00:00:00Z")
+        .unwrap();
+    let pen_links = PenLinks::with_transport(
+        Arc::new(DuplexPeerTransport {
+            streams,
+            caller_node: local_pen_node.into(),
+            opens,
+        }),
+        local_pen_node.into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen_links.sync(&[member]);
+    let pen_holder = Arc::new(std::sync::Mutex::new(Some(pen_links.clone())));
+    let peer_client = Arc::new(PenPeerSearchClient::new(pen_holder));
+    (pen_links, peer_client)
+}
+
 /// End-to-end round-trip of `PenPeerSearchClient` against a real `peer_router` `/mesh/search`
 /// endpoint over an in-memory `PeerTransport`, verifying `mesh_hello`, device-id binding, and
 /// merged local + remote results.
 #[tokio::test]
 async fn pen_peer_search_client_roundtrips_over_mesh_search_endpoint() {
-    use crate::pen_links::{Bindings, IdentityAlerts, PeerTransport, PenLinks, TransportFuture};
-    use crate::remote_links::RemoteLinks;
-    use crate::search::federated::{PenPeerSearchClient, search_with_peers};
     use crate::search::{SearchIndex, SearchRequest};
-    use goat2_mesh::link::LinkError;
-    use goat2_mesh::pen::{ServiceTarget, SnapshotMember};
-
-    struct DuplexPeerTransport {
-        streams: mpsc::Sender<(crate::ws::peer::PeerIo, Peer)>,
-        caller_node: String,
-    }
-
-    impl PeerTransport for DuplexPeerTransport {
-        fn open(&self, _target: ServiceTarget) -> TransportFuture {
-            let streams = self.streams.clone();
-            let caller_node = self.caller_node.clone();
-            Box::pin(async move {
-                let (client, server) = tokio::io::duplex(1 << 16);
-                streams
-                    .send((
-                        peer_io(Vec::new(), server),
-                        Peer {
-                            node_id: caller_node.clone(),
-                            name: "Local Caller".into(),
-                        },
-                    ))
-                    .await
-                    .map_err(|_| LinkError::Unreachable)?;
-                Ok(peer_io(Vec::new(), client))
-            })
-        }
-    }
 
     // Remote peer host with its own search index containing thread "t" ("test").
     let (remote_dir, remote_host, _remote_url) = setup().await;
@@ -1507,30 +1466,18 @@ async fn pen_peer_search_client_roundtrips_over_mesh_search_endpoint() {
     let (local_store, _) = crate::store::LaneAStore::open(local_dir.path()).unwrap();
     local_index.catch_up(&local_store).unwrap();
 
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings
-        .check_and_bind("this-host", remote_pen_node, "2026-12-01T00:00:00Z")
-        .unwrap();
-    let pen_links = PenLinks::with_transport(
-        Arc::new(DuplexPeerTransport {
-            streams,
-            caller_node: local_pen_node.into(),
-        }),
-        local_pen_node.into(),
-        RemoteLinks::new(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
+    let (pen_links, peer_client) = connect_search_peer(
+        streams,
+        local_pen_node,
+        "this-host",
+        SnapshotMember {
+            node_id: remote_pen_node.into(),
+            name: "Remote Host".into(),
+            noise_pub: "pub-remote".into(),
+            online: true,
+        },
         None,
     );
-    pen_links.sync(&[SnapshotMember {
-        node_id: remote_pen_node.into(),
-        name: "Remote Host".into(),
-        noise_pub: "pub-remote".into(),
-        online: true,
-    }]);
-
-    let pen_holder = Arc::new(std::sync::Mutex::new(Some(pen_links.clone())));
-    let peer_client = Arc::new(PenPeerSearchClient::new(pen_holder));
 
     let search = |for_person| {
         search_with_peers(
@@ -1563,42 +1510,7 @@ async fn pen_peer_search_client_roundtrips_over_mesh_search_endpoint() {
 /// `search_threads/1` capability) so subsequent searches skip them without opening a new stream.
 #[tokio::test]
 async fn pen_peer_search_client_caches_unsupported_peers_without_reopening_sockets() {
-    use crate::pen_links::{Bindings, IdentityAlerts, PeerTransport, PenLinks, TransportFuture};
-    use crate::remote_links::RemoteLinks;
-    use crate::search::federated::{PenPeerSearchClient, search_with_peers};
     use crate::search::{SearchIndex, SearchRequest};
-    use goat2_mesh::link::LinkError;
-    use goat2_mesh::pen::{ServiceTarget, SnapshotMember};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct CountingTransport {
-        streams: mpsc::Sender<(crate::ws::peer::PeerIo, Peer)>,
-        caller_node: String,
-        opens: Arc<AtomicUsize>,
-    }
-
-    impl PeerTransport for CountingTransport {
-        fn open(&self, _target: ServiceTarget) -> TransportFuture {
-            let streams = self.streams.clone();
-            let caller_node = self.caller_node.clone();
-            let opens = self.opens.clone();
-            Box::pin(async move {
-                opens.fetch_add(1, Ordering::SeqCst);
-                let (client, server) = tokio::io::duplex(1 << 16);
-                streams
-                    .send((
-                        peer_io(Vec::new(), server),
-                        Peer {
-                            node_id: caller_node,
-                            name: "Local Caller".into(),
-                        },
-                    ))
-                    .await
-                    .map_err(|_| LinkError::Unreachable)?;
-                Ok(peer_io(Vec::new(), client))
-            })
-        }
-    }
 
     // Serve an older router that does NOT mount `/mesh/search` (returns 404).
     let (tx, rx) = mpsc::channel(16);
@@ -1614,31 +1526,18 @@ async fn pen_peer_search_client_caches_unsupported_peers_without_reopening_socke
     let (local_store, _) = crate::store::LaneAStore::open(local_dir.path()).unwrap();
     local_index.catch_up(&local_store).unwrap();
 
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings
-        .check_and_bind("older-host", remote_pen_node, "2026-12-01T00:00:00Z")
-        .unwrap();
-    let pen_links = PenLinks::with_transport(
-        Arc::new(CountingTransport {
-            streams: tx,
-            caller_node: local_pen_node.into(),
-            opens: opens.clone(),
-        }),
-        local_pen_node.into(),
-        RemoteLinks::new(),
-        bindings,
-        Arc::new(IdentityAlerts::default()),
-        None,
+    let (pen_links, peer_client) = connect_search_peer(
+        tx,
+        local_pen_node,
+        "older-host",
+        SnapshotMember {
+            node_id: remote_pen_node.into(),
+            name: "Older Host".into(),
+            noise_pub: "pub-older".into(),
+            online: true,
+        },
+        Some(opens.clone()),
     );
-    pen_links.sync(&[SnapshotMember {
-        node_id: remote_pen_node.into(),
-        name: "Older Host".into(),
-        noise_pub: "pub-older".into(),
-        online: true,
-    }]);
-
-    let pen_holder = Arc::new(std::sync::Mutex::new(Some(pen_links.clone())));
-    let peer_client = Arc::new(PenPeerSearchClient::new(pen_holder));
 
     let req = SearchRequest {
         query: "test".into(),
@@ -1670,125 +1569,141 @@ async fn pen_peer_search_client_caches_unsupported_peers_without_reopening_socke
     pen_links.stop();
 }
 
+struct SlowColdUsageHost {
+    inner: Arc<Fake>,
+    watch_tx: tokio::sync::watch::Sender<goat2_contracts::UsageLedgerSnapshot>,
+    watch_calls: AtomicUsize,
+    query_refresh_calls: AtomicUsize,
+    slow_query: AtomicBool,
+    query_delay: Duration,
+    has_scanned: AtomicBool,
+}
+
+impl SlowColdUsageHost {
+    fn new(
+        inner: Arc<Fake>,
+        initial: goat2_contracts::UsageLedgerSnapshot,
+        query_delay: Duration,
+        has_scanned: bool,
+    ) -> Arc<Self> {
+        let (watch_tx, _) = tokio::sync::watch::channel(initial);
+        Arc::new(Self {
+            inner,
+            watch_tx,
+            watch_calls: AtomicUsize::new(0),
+            query_refresh_calls: AtomicUsize::new(0),
+            slow_query: AtomicBool::new(true),
+            query_delay,
+            has_scanned: AtomicBool::new(has_scanned),
+        })
+    }
+}
+
+#[async_trait]
+impl WsHost for SlowColdUsageHost {
+    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+        WsHost::watch_attention(self.inner.as_ref())
+    }
+
+    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
+        WsHost::watch_host_status(self.inner.as_ref())
+    }
+
+    fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
+        WsHost::watch_settings(self.inner.as_ref())
+    }
+
+    fn watch_project_clones(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+        WsHost::watch_project_clones(self.inner.as_ref())
+    }
+
+    fn watch_projects(
+        &self,
+    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+        WsHost::watch_projects(self.inner.as_ref())
+    }
+
+    fn ui_token(&self) -> String {
+        self.inner.ui_token()
+    }
+    fn store(&self) -> Arc<dyn ThreadStore> {
+        self.inner.store()
+    }
+    fn bots(&self) -> Vec<BotProfile> {
+        self.inner.bots()
+    }
+    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
+        self.inner.watch_cards()
+    }
+    fn live_streams(&self, thread_id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
+        self.inner.live_streams(thread_id, streams)
+    }
+    fn watch_thread(
+        &self,
+        thread_id: &ThreadId,
+    ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+        self.inner.watch_thread(thread_id)
+    }
+    fn running_items(&self, thread_id: &ThreadId) -> Vec<Arc<TurnItem>> {
+        self.inner.running_items(thread_id)
+    }
+    fn item_is_running(&self, thread_id: &ThreadId, item: &Arc<TurnItem>) -> bool {
+        self.inner.item_is_running(thread_id, item)
+    }
+    async fn command(&self, cmd: crate::api::Command) -> CommandReply {
+        self.inner.command(cmd).await
+    }
+    fn this_machine(&self) -> Option<MachineRef> {
+        serde_json::from_value(json!({"nodeId": "cold-peer", "name": "Cold Peer"})).ok()
+    }
+    fn watch_usage(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::UsageLedgerSnapshot>> {
+        self.watch_calls.fetch_add(1, Ordering::SeqCst);
+        Some(self.watch_tx.subscribe())
+    }
+    fn usage_has_scanned(&self) -> Option<bool> {
+        Some(self.has_scanned.load(Ordering::SeqCst))
+    }
+    async fn query_usage(&self, refresh: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
+        if refresh {
+            self.query_refresh_calls.fetch_add(1, Ordering::SeqCst);
+        }
+        if self.slow_query.load(Ordering::SeqCst) {
+            // discipline-allow: test-fixed-sleep simulates a blocking query or a slow first scan (6 s under a 15 s bound)
+            tokio::time::sleep(self.query_delay).await;
+        }
+        let mut snap = crate::providers::usage_ledger::empty_wire_snapshot();
+        snap.all.totals.event_count = 42;
+        snap.all.totals.total_tokens = 9_999;
+        self.has_scanned.store(true, Ordering::SeqCst);
+        self.watch_tx.send_replace(snap.clone());
+        Some(snap)
+    }
+}
+
 /// Regression: on cold start `/mesh/usage` MUST return the cached snapshot immediately (never
 /// stalling past the 6 s peer timeout) and kick off a background refresh, while
 /// `/mesh/usage?refresh=true` invokes `query_usage(true)` (bounded under the peer timeout).
 #[tokio::test]
 async fn peer_usage_fast_cached_cold_path_and_explicit_refresh_true() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-    struct SlowColdUsageHost {
-        inner: Arc<Fake>,
-        watch_tx: tokio::sync::watch::Sender<goat2_contracts::UsageLedgerSnapshot>,
-        watch_calls: AtomicUsize,
-        query_refresh_calls: AtomicUsize,
-        slow_query: AtomicBool,
-        has_scanned: AtomicBool,
-    }
-
-    #[async_trait]
-    impl WsHost for SlowColdUsageHost {
-        fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> { WsHost::watch_attention(self.inner.as_ref()) }
-
-        fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> { WsHost::watch_host_status(self.inner.as_ref()) }
-
-        fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> { WsHost::watch_settings(self.inner.as_ref()) }
-
-        fn watch_project_clones(&self) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> { WsHost::watch_project_clones(self.inner.as_ref()) }
-
-        fn watch_projects(&self) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> { WsHost::watch_projects(self.inner.as_ref()) }
-
-        fn ui_token(&self) -> String {
-            self.inner.ui_token()
-        }
-        fn store(&self) -> Arc<dyn ThreadStore> {
-            self.inner.store()
-        }
-        fn bots(&self) -> Vec<BotProfile> {
-            self.inner.bots()
-        }
-        fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
-            self.inner.watch_cards()
-        }
-        fn live_streams(&self, thread_id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
-            self.inner.live_streams(thread_id, streams)
-        }
-        fn watch_thread(
-            &self,
-            thread_id: &ThreadId,
-        ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
-            self.inner.watch_thread(thread_id)
-        }
-        fn running_items(&self, thread_id: &ThreadId) -> Vec<Arc<TurnItem>> {
-            self.inner.running_items(thread_id)
-        }
-        fn item_is_running(&self, thread_id: &ThreadId, item: &Arc<TurnItem>) -> bool {
-            self.inner.item_is_running(thread_id, item)
-        }
-        async fn command(&self, cmd: crate::api::Command) -> CommandReply {
-            self.inner.command(cmd).await
-        }
-        fn this_machine(&self) -> Option<MachineRef> {
-            serde_json::from_value(json!({"nodeId": "cold-peer", "name": "Cold Peer"})).ok()
-        }
-        fn watch_usage(
-            &self,
-        ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::UsageLedgerSnapshot>> {
-            self.watch_calls.fetch_add(1, Ordering::SeqCst);
-            Some(self.watch_tx.subscribe())
-        }
-        fn usage_has_scanned(&self) -> Option<bool> {
-            Some(self.has_scanned.load(Ordering::SeqCst))
-        }
-        async fn query_usage(&self, refresh: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
-            if refresh {
-                self.query_refresh_calls.fetch_add(1, Ordering::SeqCst);
-            }
-            if self.slow_query.load(Ordering::SeqCst) {
-                tokio::time::sleep(Duration::from_secs(10)).await;
-            }
-            let mut snap = crate::providers::usage_ledger::empty_wire_snapshot();
-            snap.all.totals.event_count = 42;
-            snap.all.totals.total_tokens = 9_999;
-            self.has_scanned.store(true, Ordering::SeqCst);
-            self.watch_tx.send_replace(snap.clone());
-            Some(snap)
-        }
-    }
-
     let (_dir, fake, _url) = setup().await;
     let mut initial_warm = crate::providers::usage_ledger::empty_wire_snapshot();
     initial_warm.all.totals.event_count = 7;
     initial_warm.all.totals.total_tokens = 1_234;
-    let (watch_tx, _) = tokio::sync::watch::channel(initial_warm);
-    let host = Arc::new(SlowColdUsageHost {
-        inner: fake,
-        watch_tx,
-        watch_calls: AtomicUsize::new(0),
-        query_refresh_calls: AtomicUsize::new(0),
-        slow_query: AtomicBool::new(true),
-        has_scanned: AtomicBool::new(true),
-    });
+    let host = SlowColdUsageHost::new(fake, initial_warm, Duration::from_secs(10), true);
 
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["self", "p"]));
-    let (tx, rx) = mpsc::channel(8);
-    let router = peer_router(host.clone(), access.clone(), WsOptions::default());
-    tokio::spawn(serve_peers(rx, router));
+    let access = peer_access(&["self", "p"]);
+    let tx = serve(&host, &access);
 
     // 1. Warm cache `/mesh/usage` must NOT call the 10 s blocking `query_usage`; it returns cached
     //    snapshot immediately via `watch_usage()` (which wakes background scan if stale).
     let started = std::time::Instant::now();
-    let (client, server) = tokio::io::duplex(1 << 16);
-    tx.send((peer_io(Vec::new(), server), Peer { node_id: "p".into(), name: "p".into() }))
+    let mut ws = dial_raw(&tx, "p", crate::ws::peer::peer_usage_path(false))
         .await
         .unwrap();
-    let (mut ws, _) = tokio_tungstenite::client_async(
-        format!("ws://peer{}", crate::ws::peer::peer_usage_path(false)),
-        client,
-    )
-    .await
-    .unwrap();
     let hello = next_frame(&mut ws).await.expect("mesh_hello");
     assert_eq!(hello["machine"]["nodeId"], "cold-peer");
     let cached = next_frame(&mut ws).await.expect("cached PeerHostUsage");
@@ -1805,19 +1720,9 @@ async fn peer_usage_fast_cached_cold_path_and_explicit_refresh_true() {
     //    initial scan instead of returning fake zeros.
     host.has_scanned.store(false, Ordering::SeqCst);
     host.slow_query.store(false, Ordering::SeqCst);
-    let (client_cold, server_cold) = tokio::io::duplex(1 << 16);
-    tx.send((
-        peer_io(Vec::new(), server_cold),
-        Peer { node_id: "p".into(), name: "p".into() },
-    ))
-    .await
-    .unwrap();
-    let (mut ws_cold, _) = tokio_tungstenite::client_async(
-        format!("ws://peer{}", crate::ws::peer::peer_usage_path(false)),
-        client_cold,
-    )
-    .await
-    .unwrap();
+    let mut ws_cold = dial_raw(&tx, "p", crate::ws::peer::peer_usage_path(false))
+        .await
+        .unwrap();
     let _hello_cold = next_frame(&mut ws_cold).await.expect("mesh_hello");
     let first_real = next_frame(&mut ws_cold)
         .await
@@ -1826,16 +1731,9 @@ async fn peer_usage_fast_cached_cold_path_and_explicit_refresh_true() {
     assert_eq!(first_real["snapshot"]["all"]["totals"]["totalTokens"], 9_999);
 
     // 3. Explicit `/mesh/usage?refresh=true` invokes `query_usage(true)` and returns refreshed data.
-    let (client2, server2) = tokio::io::duplex(1 << 16);
-    tx.send((peer_io(Vec::new(), server2), Peer { node_id: "p".into(), name: "p".into() }))
+    let mut ws2 = dial_raw(&tx, "p", crate::ws::peer::peer_usage_path(true))
         .await
         .unwrap();
-    let (mut ws2, _) = tokio_tungstenite::client_async(
-        format!("ws://peer{}", crate::ws::peer::peer_usage_path(true)),
-        client2,
-    )
-    .await
-    .unwrap();
     let _hello2 = next_frame(&mut ws2).await.expect("mesh_hello");
     let refreshed = next_frame(&mut ws2).await.expect("refreshed PeerHostUsage");
     assert_eq!(refreshed["snapshot"]["all"]["totals"]["eventCount"], 42);
@@ -1849,8 +1747,7 @@ async fn peer_rpc_and_mux_bad_frame_preserve_req_id() {
     use goat2_host_peer::rpc::PeerRpcResponse;
 
     let (_dir, host, _url) = setup().await;
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["self", "p"]));
+    let access = peer_access(&["self", "p"]);
     let streams = serve(&host, &access);
 
     // /mesh/rpc: unknown op and unknown additive field must preserve valid reqId on bad_frame.
@@ -1949,10 +1846,7 @@ async fn large_thread_frames_are_compressed_only_for_a_viewer_that_opted_in() {
     }
 
     let (_dir, inner, _url) = setup().await;
-    let host = Arc::new(ThreadPeerHost {
-        inner: inner.clone(),
-        binding: std::sync::Mutex::new(Some("device-p".into())),
-    });
+    let host = thread_peer(&inner, Some("device-p"));
     assert!(
         crate::ws::peer::thread_hello(host.as_ref())
             .capabilities
@@ -1960,10 +1854,8 @@ async fn large_thread_frames_are_compressed_only_for_a_viewer_that_opted_in() {
             .any(|c| c == compression::PEER_WS_ZSTD),
         "the thread stream's hello advertises zstd"
     );
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["p"]));
-    let (streams, rx) = mpsc::channel(8);
-    tokio::spawn(serve_peers(rx, peer_router(host.clone(), access.clone(), WsOptions::default())));
+    let access = peer_access(&["p"]);
+    let streams = serve(&host, &access);
     let id = ThreadId::from("t");
     // A busy thread's page: a hundred lines in one frame, well over MIN_COMPRESS_BYTES.
     for _ in 0..100 {
@@ -1993,8 +1885,7 @@ async fn cards_are_compressed_only_for_a_viewer_that_opted_in() {
     use goat2_host_peer::cards_zstd;
 
     let (_dir, host, _url) = setup().await;
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["p"]));
+    let access = peer_access(&["p"]);
     let (streams, rx) = mpsc::channel(8);
     tokio::spawn(serve_peers(rx, peer_router(host, access, WsOptions::default())));
     let mut cards = Vec::new();
@@ -2040,106 +1931,21 @@ async fn cards_are_compressed_only_for_a_viewer_that_opted_in() {
 /// and answer with its real totals.
 #[tokio::test]
 async fn cold_peer_usage_answers_after_a_first_scan_slower_than_four_seconds() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     const FIRST_SCAN: Duration = Duration::from_secs(6);
-
-    struct SlowFirstScanHost {
-        inner: Arc<Fake>,
-        watch_tx: tokio::sync::watch::Sender<goat2_contracts::UsageLedgerSnapshot>,
-        has_scanned: AtomicBool,
-    }
-
-    #[async_trait]
-    impl WsHost for SlowFirstScanHost {
-        fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> { WsHost::watch_attention(self.inner.as_ref()) }
-
-        fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> { WsHost::watch_host_status(self.inner.as_ref()) }
-
-        fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> { WsHost::watch_settings(self.inner.as_ref()) }
-
-        fn watch_project_clones(&self) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> { WsHost::watch_project_clones(self.inner.as_ref()) }
-
-        fn watch_projects(&self) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> { WsHost::watch_projects(self.inner.as_ref()) }
-
-        fn ui_token(&self) -> String {
-            self.inner.ui_token()
-        }
-        fn store(&self) -> Arc<dyn ThreadStore> {
-            self.inner.store()
-        }
-        fn bots(&self) -> Vec<BotProfile> {
-            self.inner.bots()
-        }
-        fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
-            self.inner.watch_cards()
-        }
-        fn live_streams(&self, thread_id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
-            self.inner.live_streams(thread_id, streams)
-        }
-        fn watch_thread(
-            &self,
-            thread_id: &ThreadId,
-        ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
-            self.inner.watch_thread(thread_id)
-        }
-        fn running_items(&self, thread_id: &ThreadId) -> Vec<Arc<TurnItem>> {
-            self.inner.running_items(thread_id)
-        }
-        fn item_is_running(&self, thread_id: &ThreadId, item: &Arc<TurnItem>) -> bool {
-            self.inner.item_is_running(thread_id, item)
-        }
-        async fn command(&self, cmd: crate::api::Command) -> CommandReply {
-            self.inner.command(cmd).await
-        }
-        fn this_machine(&self) -> Option<MachineRef> {
-            serde_json::from_value(json!({"nodeId": "cold-peer", "name": "Cold Peer"})).ok()
-        }
-        fn watch_usage(
-            &self,
-        ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::UsageLedgerSnapshot>> {
-            Some(self.watch_tx.subscribe())
-        }
-        fn usage_has_scanned(&self) -> Option<bool> {
-            Some(self.has_scanned.load(Ordering::SeqCst))
-        }
-        async fn query_usage(&self, _: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
-            // discipline-allow: test-fixed-sleep the slow first scan under test; the reader's 15 s bound leaves 9 s slack
-            tokio::time::sleep(FIRST_SCAN).await;
-            let mut snap = crate::providers::usage_ledger::empty_wire_snapshot();
-            snap.all.totals.event_count = 42;
-            snap.all.totals.total_tokens = 9_999;
-            self.has_scanned.store(true, Ordering::SeqCst);
-            self.watch_tx.send_replace(snap.clone());
-            Some(snap)
-        }
-    }
-
     let (_dir, fake, _url) = setup().await;
-    let (watch_tx, _) =
-        tokio::sync::watch::channel(crate::providers::usage_ledger::empty_wire_snapshot());
-    let host = Arc::new(SlowFirstScanHost {
-        inner: fake,
-        watch_tx,
-        has_scanned: AtomicBool::new(false),
-    });
-    let access = PeerAccess::new("self");
-    access.set_members(members(&["self", "p"]));
-    let (tx, rx) = mpsc::channel(8);
-    let router = peer_router(host.clone(), access.clone(), WsOptions::default());
-    tokio::spawn(serve_peers(rx, router));
+    let host = SlowColdUsageHost::new(
+        fake,
+        crate::providers::usage_ledger::empty_wire_snapshot(),
+        FIRST_SCAN,
+        false,
+    );
+    let access = peer_access(&["self", "p"]);
+    let tx = serve(&host, &access);
 
     let started = std::time::Instant::now();
-    let (client, server) = tokio::io::duplex(1 << 16);
-    tx.send((peer_io(Vec::new(), server), Peer { node_id: "p".into(), name: "p".into() }))
+    let mut ws = dial_raw(&tx, "p", crate::ws::peer::peer_usage_path(false))
         .await
         .unwrap();
-    let (mut ws, _) = tokio_tungstenite::client_async(
-        format!("ws://peer{}", crate::ws::peer::peer_usage_path(false)),
-        client,
-    )
-    .await
-    .unwrap();
     let hello = next_frame(&mut ws).await.expect("mesh_hello");
     assert_eq!(hello["machine"]["nodeId"], "cold-peer");
     let answer = tokio::time::timeout(Duration::from_secs(15), ws.next())

@@ -20,9 +20,11 @@ use goat2_contracts::bot_api::{
     BotApiPostRequest, BotApiResult, bot_api_path,
 };
 use goat2_contracts::{BotId, ThreadCard, ThreadId};
+use goat2_host_kit::primitives::{
+    hex_decode_lower_fixed, now_ms, sha256_bytes, truncate_utf8_bytes,
+};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 /// The store file inside the host's data directory.
@@ -231,37 +233,6 @@ pub struct BotApiKeyStore {
     bot_limits: Mutex<HashMap<BotId, VecDeque<u64>>>,
 }
 
-fn sha256_hex(text: &str) -> String {
-    hex_encode(&Sha256::digest(text.as_bytes()))
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
-
-fn hex_decode_32(text: &str) -> Option<[u8; 32]> {
-    let bytes = text.as_bytes();
-    if bytes.len() != 64 {
-        return None;
-    }
-    let nibble = |c: u8| match c {
-        b'0'..=b'9' => Some(c - b'0'),
-        b'a'..=b'f' => Some(c - b'a' + 10),
-        _ => None,
-    };
-    let mut out = [0u8; 32];
-    for (i, pair) in bytes.chunks(2).enumerate() {
-        out[i] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
-    }
-    Some(out)
-}
-
 /// A new key: the prefix and 32 CSPRNG bytes, unpadded base64url (48 characters).
 pub fn mint_key() -> String {
     let mut bytes = [0u8; BOT_API_KEY_RANDOM_BYTES];
@@ -320,6 +291,10 @@ pub fn redact(text: &str) -> String {
     goat2_secret_redaction::redact_text(&out)
 }
 
+fn sha256_hex(text: &str) -> String {
+    goat2_host_kit::primitives::sha256_hex(text.as_bytes())
+}
+
 fn clamp_chars(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => text[..at].to_owned(),
@@ -329,14 +304,7 @@ fn clamp_chars(text: &str, max: usize) -> String {
 
 /// Cuts `text` to at most `max` UTF-8 bytes on a character boundary.
 pub fn clamp_bytes(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+    truncate_utf8_bytes(text, max)
 }
 
 /// The reply an API caller gets: redacted, then at most [BOT_API_MAX_REPLY_BYTES].
@@ -575,10 +543,10 @@ impl BotApiKeyStore {
             && presented[BOT_API_KEY_PREFIX.len()..]
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
-        let digest: [u8; 32] = Sha256::digest(presented.as_bytes()).into();
+        let digest = sha256_bytes(presented.as_bytes());
         let stored = file.bots.iter().find(|b| &b.bot_id == bot);
         let expected = stored
-            .and_then(|s| hex_decode_32(&s.key_hash))
+            .and_then(|s| hex_decode_lower_fixed::<32>(&s.key_hash))
             .unwrap_or(DUMMY_DIGEST);
         let equal: bool = digest.ct_eq(&expected).into();
         if equal && well_formed && stored.is_some() {
@@ -881,12 +849,6 @@ pub struct BotApiService {
     pub store: BotApiKeyStore,
     pub ips: IpLimiter,
     pub waits: LongWaits,
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// The bot API of the host whose data directory is `data_dir`. Users of the same directory (by its

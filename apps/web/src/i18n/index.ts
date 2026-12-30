@@ -1,9 +1,5 @@
-// Zero-dependency, strongly-typed GOAT 2 Web i18n runtime for GOAT 1's 9 languages (v1 apps/web/gt.config.json:2-3
-// @916b5ccc, lifted to src/gt.config.json). English is bundled: the core catalog with the entry (coreCatalog.ts) and each
-// lazy group (groups/*.ts) with the modules that name its keys (P14-4b); every other catalog loads the first time its
-// language is chosen, as GOAT 1's runtime does (src/i18n/initializeI18n.ts loadTranslations).
-// Stays reactively synchronized with V1I18n (which updates document.documentElement.lang when
-// Settings > General > Language changes) without going through the surfaces.ts barrel.
+// Bundle core English with the entry and register lazy groups on import. Load
+// other catalogs on first use. Follow V1I18n via document.documentElement.lang without pulling in surfaces.ts.
 import { useSyncExternalStore } from "react";
 import coreCatalog from "./coreCatalog.ts";
 import type en from "./translations/en.ts";
@@ -67,8 +63,7 @@ function missingWebString(key: string): string {
 let localeOverride: WebLocale | null = null;
 const listeners = new Set<() => void>();
 let langObserver: MutationObserver | null = null;
-// Moves on every notification (a catalog loaded, the language changed): a value derived from the catalogs that is
-// memoized on its arguments (React Compiler) takes it as one, so it follows both (#5632).
+// Include the revision in memoized calls so React Compiler sees catalog loads and language changes.
 let catalogRevision = 0;
 
 function notifyListeners(): void {

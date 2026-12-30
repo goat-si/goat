@@ -5,6 +5,7 @@
 //! separated into `auth_local.rs` and `auth_remote.rs` sharing the secret-safe core in
 //! `auth_shared.rs`.
 
+use crate::mcp::refusal;
 use goat2_contracts::MachineRef;
 use serde_json::{Value, json};
 
@@ -66,12 +67,7 @@ async fn handle_login(host: &Host, caller: &Caller, args: Value) -> SurfaceResul
         match serde_json::from_value(args) {
             Ok(v) => v,
             Err(err) => {
-                return SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_params",
-                    err.to_string(),
-                    false,
-                );
+                return refusal::invalid_params(err.to_string());
             }
         };
     // Cancelling leaves the sign-in as it was.
@@ -102,12 +98,7 @@ async fn handle_auth_respond(host: &Host, caller: &Caller, args: Value) -> Surfa
         match serde_json::from_value(args) {
             Ok(v) => v,
             Err(err) => {
-                return SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_params",
-                    err.to_string(),
-                    false,
-                );
+                return refusal::invalid_params(err.to_string());
             }
         };
     let target =
@@ -129,12 +120,7 @@ async fn handle_logout(host: &Host, caller: &Caller, args: Value) -> SurfaceResu
         match serde_json::from_value(args) {
             Ok(v) => v,
             Err(err) => {
-                return SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_params",
-                    err.to_string(),
-                    false,
-                );
+                return refusal::invalid_params(err.to_string());
             }
         };
     let target =

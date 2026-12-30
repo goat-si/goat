@@ -30,12 +30,14 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PauseCircleOutline
@@ -71,6 +73,9 @@ import si.goat.mobile.designsystem.components.GoatHeaderTitle
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.goatFloatingSurface
+import si.goat.mobile.features.adaptive.AdaptiveDetailLeadingButton
+import si.goat.mobile.features.adaptive.AdaptiveDetailLeadingKind
+import si.goat.mobile.features.adaptive.rememberAdaptiveDetailLeadingKind
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatType
@@ -102,11 +107,15 @@ fun ThreadHeaderBar(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     autoReviewActive: Boolean = false,
+    isSideChat: Boolean = false,
     windowInsets: WindowInsets = WindowInsets.statusBars,
 ) {
     val colors = GoatTheme.colors
     val fontScale = LocalDensity.current.fontScale
-    val hasLeading = onNavigateBack != null
+    val hasLeading = rememberAdaptiveDetailLeadingKind(
+        allowSidebarToggle = !isSideChat,
+        hasBack = onNavigateBack != null,
+    ) != AdaptiveDetailLeadingKind.NONE
     val hasMenu = menuItems.isNotEmpty()
 
     BoxWithConstraints(
@@ -115,9 +124,10 @@ fun ThreadHeaderBar(
             .background(colors.screen)
             .windowInsetsPadding(windowInsets),
     ) {
+        val headerWidthDp = maxWidth.value
         val split = splitThreadHeaderPillActions(
             actions = directActions,
-            widthDp = maxWidth.value,
+            widthDp = headerWidthDp,
             hasLeading = hasLeading,
             hasMenu = hasMenu,
             fontScale = fontScale,
@@ -141,13 +151,12 @@ fun ThreadHeaderBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (onNavigateBack != null) {
-                GoatHeaderCircleButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = stringResource(R.string.action_back),
-                    onClick = onNavigateBack,
-                )
-            }
+            AdaptiveDetailLeadingButton(
+                onBack = onNavigateBack,
+                allowSidebarToggle = !isSideChat,
+                backIcon = if (isSideChat) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.ArrowBack,
+                backContentDescription = stringResource(if (isSideChat) R.string.b34_back_to_main else R.string.action_back),
+            )
 
             ThreadHeaderTitleBlock(
                 title = title,
@@ -167,6 +176,7 @@ fun ThreadHeaderBar(
                 ThreadHeaderUnifiedPill(
                     overflowMenu = mergedOverflow,
                     visibleActions = split.visibleActions,
+                    showLabeledSideChatFinish = ThreadSideChatHeaderBudget.showsLabeledFinish(headerWidthDp, fontScale),
                 )
             }
         }
@@ -178,6 +188,7 @@ fun ThreadHeaderBar(
 private fun ThreadHeaderUnifiedPill(
     overflowMenu: MergedAndroidOverflowMenu?,
     visibleActions: List<ThreadHeaderAction>,
+    showLabeledSideChatFinish: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -200,11 +211,12 @@ private fun ThreadHeaderUnifiedPill(
                     shadowOffsetY = si.goat.mobile.designsystem.components.HeaderCircleShadowOffsetY,
                 ),
         )
+        val isSideChatFinishPill = visibleActions.any { it.icon == ThreadHeaderIcon.FINISH_SIDE_CHAT }
         Row(
             modifier = Modifier.padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (overflowMenu != null) {
+            if (!isSideChatFinishPill && overflowMenu != null) {
                 Box(contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
@@ -233,6 +245,14 @@ private fun ThreadHeaderUnifiedPill(
             }
             for (action in visibleActions) {
                 val enabled = !action.disabled && !action.loading
+                if (action.icon == ThreadHeaderIcon.FINISH_SIDE_CHAT) {
+                    SideChatFinishHeaderAction(
+                        showLabel = showLabeledSideChatFinish,
+                        enabled = enabled,
+                        onClick = action.onClick,
+                    )
+                    continue
+                }
                 val tint = when {
                     action.destructive -> colors.danger
                     action.selected -> colors.focus
@@ -257,6 +277,33 @@ private fun ThreadHeaderUnifiedPill(
                         modifier = Modifier
                             .size(HeaderPillIconSize)
                             .alpha(if (enabled) 1f else 0.55f),
+                    )
+                }
+            }
+            if (isSideChatFinishPill && overflowMenu != null) {
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = HeaderPillSlotWidth, minHeight = GoatLayout.MinTouchTarget)
+                            .clip(CircleShape)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = overflowMenu.accessibilityLabel
+                            }
+                            .clickable(role = Role.Button, onClick = { menuExpanded = true }),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = null,
+                            tint = colors.icon,
+                            modifier = Modifier.size(HeaderPillIconSize),
+                        )
+                    }
+                    GoatMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        items = overflowMenu.items.map { it.toGoatMenuAction() },
+                        title = overflowMenu.title,
                     )
                 }
             }
@@ -331,6 +378,7 @@ private fun ThreadHeaderTitleBlock(
 
 private fun ThreadHeaderIcon.toImageVector(): ImageVector = when (this) {
     ThreadHeaderIcon.RETURN_TO_CHAT -> Icons.AutoMirrored.Rounded.KeyboardArrowLeft
+    ThreadHeaderIcon.FINISH_SIDE_CHAT -> Icons.Rounded.Check
     ThreadHeaderIcon.FILES -> Icons.Outlined.Folder
     ThreadHeaderIcon.TERMINAL -> Icons.Outlined.Terminal
     ThreadHeaderIcon.GIT -> Icons.AutoMirrored.Rounded.CallSplit
@@ -361,6 +409,7 @@ private fun menuItemIcon(id: String, title: String): ImageVector? = when {
     id == "side-chat-back" || title == "Back to main thread" -> Icons.AutoMirrored.Rounded.ArrowBack
     id == "open-parent" -> Icons.AutoMirrored.Rounded.ArrowBack
     id == "side-chat-archive" || title == "Archive side chat" -> Icons.Rounded.Archive
+    id == "side-chat-delete" || title == "Delete side chat" -> Icons.Rounded.DeleteOutline
     id == "input-history" || title == "Computer use history" -> Icons.Rounded.History
     id == "bot-follow" || id == "bot-stop-following" ||
         title == "Ask a bot to follow…" || title == "Stop following" -> Icons.Rounded.SmartToy
@@ -376,6 +425,7 @@ private fun menuItemIcon(id: String, title: String): ImageVector? = when {
 
 private fun ThreadHeaderIcon.toMenuVector(): ImageVector = when (this) {
     ThreadHeaderIcon.RETURN_TO_CHAT -> Icons.AutoMirrored.Rounded.KeyboardArrowLeft
+    ThreadHeaderIcon.FINISH_SIDE_CHAT -> Icons.Rounded.Check
     ThreadHeaderIcon.FILES -> Icons.Rounded.Folder
     ThreadHeaderIcon.TERMINAL -> Icons.Rounded.Terminal
     ThreadHeaderIcon.GIT -> Icons.Rounded.AccountTree

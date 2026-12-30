@@ -100,33 +100,29 @@ impl Scrubber {
     }
 
     pub(crate) fn scrub_text(&self, input: &str, counts: &mut RedactionSummary) -> String {
-        // 1. Exact private literals.
         let mut text = self.scrub_literals(input, counts);
-        // 2. Shared secret-redaction ruleset (diagnostic profile). Commit ids stay, and old UDIDs wait for step 4.
+        // Preserve commit IDs and defer legacy UDIDs to identifier replacement.
         let secret_scrubbed = self.identifiers.borrow_mut().redact_diagnostic(&text);
         if secret_scrubbed != text {
             counts.secrets += 1;
             text = secret_scrubbed;
         }
-        // 3. Linear-time http(s) URL query/fragment scrubber.
         let (url_scrubbed, url_hits) = scrub_http_url_queries(&text);
         if url_hits > 0 {
             counts.urls += url_hits;
             text = url_scrubbed;
         }
-        // 4. Device, network, chat and person ids. Before the emails: some chat ids look like one.
+        // Replace identifiers before emails because some chat IDs resemble addresses.
         let mut identifiers = self.identifiers.borrow_mut();
         let before = identifiers.replaced();
         text = identifiers.scrub(&text);
         counts.private_context += identifiers.replaced() - before;
         drop(identifiers);
-        // 5. Linear-time email scrubber.
         let (email_scrubbed, email_hits) = scrub_emails(&text);
         if email_hits > 0 {
             counts.emails += email_hits;
             text = email_scrubbed;
         }
-        // 6. Linear-time OS home path scrubber (/Users/<x>, /home/<x>, C:\Users\<x>).
         let (path_scrubbed, path_hits) = scrub_os_home_paths(&text);
         if path_hits > 0 {
             counts.paths += path_hits;
@@ -347,7 +343,6 @@ fn is_email_domain_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')
 }
 
-/// Linear-time email address scrubber.
 fn scrub_emails(input: &str) -> (String, usize) {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
@@ -408,8 +403,7 @@ fn is_path_segment_byte(b: u8) -> bool {
         )
 }
 
-/// Linear-time scrubber for OS user home prefixes (`/Users/<name>`, `/home/<name>`,
-/// `C:\Users\<name>`, `C:/Users/<name>`).
+/// Match Unix and Windows home prefixes in linear time, including Windows forward slashes.
 fn scrub_os_home_paths(input: &str) -> (String, usize) {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());

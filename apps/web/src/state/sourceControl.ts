@@ -21,6 +21,7 @@ const EMPTY_DISCOVERY = Atom.make<AsyncResult.AsyncResult<SourceControlDiscovery
 const FAILING_REPOSITORY = Atom.make((): AsyncResult.AsyncResult<SourceControlRepositoryInfo, Error> => AsyncResult.failure<SourceControlRepositoryInfo, Error>(Cause.fail(unavailable())));
 type CloneInput = { readonly projectId?: ProjectId; readonly createdAt?: string; readonly remoteUrl?: string; readonly destinationPath: string; readonly title?: string; readonly protocol?: SourceControlCloneProtocol };
 type Request = { readonly remoteUrl: string; readonly destinationPath: string; readonly title?: string; readonly protocol?: SourceControlCloneProtocol };
+export const MAX_CLONE_REQUESTS = 64;
 const requests = new Map<string, Request>();
 async function start(input: CloneInput) {
   const port = currentPalettePort();
@@ -28,7 +29,13 @@ async function start(input: CloneInput) {
   const request: Request = { remoteUrl: input.remoteUrl, destinationPath: input.destinationPath, ...(input.title ? { title: input.title } : {}), ...(input.protocol ? { protocol: input.protocol } : {}) };
   const result = await port.cloneProject(request);
   if (!result.ok) throw new Error(formatCloneFailureMessage(result.reason, result.error));
+  requests.delete(result.cloneId);
   requests.set(result.cloneId, request);
+  while (requests.size > MAX_CLONE_REQUESTS) {
+    const oldest = requests.keys().next().value;
+    if (oldest === undefined) break;
+    requests.delete(oldest);
+  }
   return { projectId: result.cloneId as ProjectId, cloneId: result.cloneId, cwd: input.destinationPath };
 }
 function command<I, O>(label: string, action: (input: I) => Promise<O>): AtomCommand<{ readonly environmentId: EnvironmentId; readonly input: I }, O, Error> {

@@ -7,7 +7,6 @@
 //! runs, and a call that cannot be written down does not run.
 
 use std::collections::{BTreeMap, HashSet};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -199,23 +198,8 @@ impl ArtifactAiGate {
     }
 
     fn write(&self, ledger: &Ledger) -> Result<(), GateRefusal> {
-        let write = || -> std::io::Result<()> {
-            let dir = self.path.parent().unwrap_or(Path::new("."));
-            std::fs::create_dir_all(dir)?;
-            let tmp = self.path.with_extension("json.tmp");
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&tmp)?;
-            file.write_all(&serde_json::to_vec(ledger)?)?;
-            file.sync_all()?;
-            std::fs::rename(&tmp, &self.path)
-        };
-        write().map_err(|_| GateRefusal::Storage)
+        goat2_host_kit::durable_fs::write_json_atomic_private(&self.path, ledger, false)
+            .map_err(|_| GateRefusal::Storage)
     }
 
     /// Applies `change`, writes it down, and wakes running calls. Nothing changes when it cannot be

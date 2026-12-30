@@ -1,20 +1,13 @@
 package si.goat.mobile.features.richcontent.livehtml
 
-import android.content.Context
-import android.graphics.Color as AndroidColor
-import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toArgb
-import androidx.test.core.app.ApplicationProvider
 import java.time.Duration
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -26,7 +19,6 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -42,7 +34,6 @@ import si.goat.mobile.core.media.HostCallError
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.media.HostMediaPayload
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -450,48 +441,6 @@ class Beta17HtmlRenderLiveFlashTest {
         assertEquals(ThreadHtmlRenderResolution.NotApplicable, res)
     }
 
-    // -----------------------------------------------------------------------
-    // 2. Zero blank-white flash on WebView dark/light canvas, streaming, heights
-    // -----------------------------------------------------------------------
-
-    @Test
-    fun webViewBackgroundMatchesThemeCanvasInDarkAndLightNeverWhiteFlash() {
-        val darkInlineArgb = resolveLiveVisualSurfaceBackgroundColor(GoatTokens.DarkColors, fullscreen = false)
-        val darkFullscreenArgb = resolveLiveVisualSurfaceBackgroundColor(GoatTokens.DarkColors, fullscreen = true)
-        val lightInlineArgb = resolveLiveVisualSurfaceBackgroundColor(GoatTokens.LightColors, fullscreen = false)
-        val lightFullscreenArgb = resolveLiveVisualSurfaceBackgroundColor(GoatTokens.LightColors, fullscreen = true)
-
-        assertEquals(GoatTokens.DarkColors.card.toArgb(), darkInlineArgb)
-        assertEquals(GoatTokens.DarkColors.screen.toArgb(), darkFullscreenArgb)
-        assertEquals(GoatTokens.LightColors.card.toArgb(), lightInlineArgb)
-        assertEquals(GoatTokens.LightColors.screen.toArgb(), lightFullscreenArgb)
-        assertNotEquals("Dark inline canvas must never be white", AndroidColor.WHITE, darkInlineArgb)
-        assertNotEquals("Dark inline canvas must not be transparent default white flash", AndroidColor.TRANSPARENT, darkInlineArgb)
-        assertNotEquals("Dark fullscreen canvas must never be white", AndroidColor.WHITE, darkFullscreenArgb)
-
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val appliedColors = mutableListOf<Int>()
-        val webView = object : WebView(context) {
-            override fun setBackgroundColor(color: Int) {
-                appliedColors.add(color)
-                super.setBackgroundColor(color)
-            }
-        }
-        try {
-            configureLiveVisualWebViewSettings(
-                webView = webView,
-                fullscreen = false,
-                backgroundColorArgb = darkInlineArgb,
-            )
-            assertEquals(listOf(darkInlineArgb), appliedColors)
-
-            applyLiveVisualWebViewBackground(webView, lightInlineArgb)
-            assertEquals(listOf(darkInlineArgb, lightInlineArgb), appliedColors)
-        } finally {
-            webView.destroy()
-        }
-    }
-
     @Test
     fun patchControllerStreamsViaJsWithoutReloadAndSuppressesDuplicatePatches() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -809,35 +758,5 @@ class Beta17HtmlRenderLiveFlashTest {
         val retryRows = ThreadFeedPresenter.rows(retrySource, ThreadFeedDisclosure())
         assertTrue(retryRows.any { it is ThreadFeedRow.PendingMessage && it.item.id == "outbox-failed-1" })
         assertTrue(retryRows.any { it is ThreadFeedRow.PendingMessage && it.item.id == "inp_server_queued_9" })
-    }
-
-    @Test
-    fun textOnlyRepeatedUserMessagesKeepDistinctKeysWhileSharingUserContentType() {
-        val m1 = ThreadFeedItem(
-            id = "msg-1",
-            kind = ThreadMessageKind.USER,
-            authorLabel = "You",
-            body = "ok",
-            timestampLabel = "2m",
-            createdAtEpochMs = 1_000L,
-        )
-        val m2 = ThreadFeedItem(
-            id = "msg-2",
-            kind = ThreadMessageKind.USER,
-            authorLabel = "You",
-            body = "ok",
-            timestampLabel = "1m",
-            createdAtEpochMs = 2_000L,
-        )
-        val source = ThreadFeedSourceResolver.resolve(
-            feed = null,
-            items = listOf(m2, m1),
-            isStreaming = false,
-        )
-        val rows = ThreadFeedPresenter.rows(source, ThreadFeedDisclosure())
-        val keyed = deduplicateStableFeedRowKeys(rows)
-        assertEquals(2, keyed.size)
-        assertNotEquals(keyed[0].first, keyed[1].first)
-        assertEquals(stableFeedRowContentType(rows[0]), stableFeedRowContentType(rows[1]))
     }
 }

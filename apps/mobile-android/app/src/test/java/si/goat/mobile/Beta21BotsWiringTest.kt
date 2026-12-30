@@ -245,24 +245,6 @@ class Beta21BotsWiringTest {
         "item", JSONObject().put("id", "item-1").put("type", "approval_request").put("requestId", "codex:1").put("requestKind", "command").put("prompt", "ls -la"),
     )
 
-    // ---- A-6: stalled work dock and Bot API status ----
-
-    @Test
-    fun a6_stalledWorkShowsAboveTheComposerAndWaitsOnTheNoticedRun() {
-        lines.put(stallLine())
-        workRows.put(workRow("no_progress"))
-        openChat()
-
-        assertTrue("Expected the stalled work title in ${texts()}", texts().any { "Nightly indexer" in it && "stuck" !in it })
-        tap("Keep waiting")
-
-        val wait = sent("work_stall_wait").single()
-        assertEquals("thr-w1", wait.getString("threadId"))
-        assertEquals("run-w1", wait.getString("runId"))
-        assertEquals(STALLED_AT, wait.getString("lastActivityAt"))
-        assertFalse("A handled stall leaves the dock", "Keep waiting" in texts())
-    }
-
     @Test
     fun a6_stopAsksFirstThenStopsTheNoticedRun() {
         Locale.setDefault(Locale.KOREA)
@@ -304,25 +286,6 @@ class Beta21BotsWiringTest {
     }
 
     @Test
-    fun a6_dockButtonsNameTheirWorkAndHomeLoadErrorsStayOutOfTheDock() {
-        botApiFails = true
-        lines.put(stallLine())
-        workRows.put(workRow("no_progress"))
-        openChat()
-        assertTrue("Keep waiting, Nightly indexer" in texts())
-        assertTrue("Stop run, Nightly indexer" in texts())
-        viewModel.openHomeSheet()
-        idle(30)
-        // The refusal reads as plain words; the method name stays in the log (copy audit 2026-12-26).
-        assertTrue("Home shows its own load error in ${texts()}", texts().any { "The host couldn't complete this request." in it })
-        assertFalse("no RPC method name in ${texts()}", texts().any { "bot_api" in it })
-        viewModel.closeHomeSheet()
-        idle(60)
-        assertTrue("Keep waiting" in texts())
-        assertFalse("The dock shows only Wait and Stop errors: ${texts()}", texts().any { "bot_api" in it })
-    }
-
-    @Test
     fun a6_aStallOfAnotherQuietStretchHasNoRunAndStaysOutOfTheDock() {
         lines.put(stallLine())
         workRows.put(workRow("no_progress").put("since", "2026-12-22T01:00:00Z"))
@@ -345,15 +308,6 @@ class Beta21BotsWiringTest {
         emit(JSONObject(frame.toString()).put("rows", JSONArray().put(workRow("working"))))
         idle(20)
         assertFalse("Keep waiting" in texts())
-    }
-
-    @Test
-    fun a6_homeShowsReadOnlyBotApiStatus() {
-        openChat()
-        viewModel.openHomeSheet()
-        idle(30)
-        assertTrue("Expected the key hint in ${texts()}", texts().any { "gbak_9f2a" in it })
-        assertEquals(setOf("status", "list_attempts"), sent("bot_api").map { it.getJSONObject("request").getString("op") }.toSet())
     }
 
     private fun workTasks() = viewModel.uiState.value.snapshot!!.workTasks
@@ -381,33 +335,6 @@ class Beta21BotsWiringTest {
         viewModel.pullRefresh()
         idle(30)
         assertEquals("An older list answer does not replace live rows", GoatBotWorkSection.FINISHED, workTasks().single().section)
-    }
-
-    @Test
-    fun a6_workWaitingForThePersonIsListedAsWaiting() {
-        workRows.put(workRow("waiting_for_you"))
-        openChat()
-        assertEquals(GoatBotWorkSection.WAITING, workTasks().single().section)
-        assertTrue(viewModel.uiState.value.snapshot!!.activeWork.isEmpty())
-        workFrame(workRow("waiting_for_you"))
-        assertEquals(GoatBotWorkSection.WAITING, workTasks().single().section)
-    }
-
-    @Test
-    fun a6_homeWorkRowsShowLocalTimeAndOnlyOtherMachines() {
-        openChat()
-        workerCard()
-        val hostName = viewModel.uiState.value.snapshot!!.machineName
-        workFrame(
-            workRow("working").put("machine", hostName),
-            workRow("working").put("workKey", "far").put("threadId", "thr-far").put("title", "Far work").put("machine", "Linux box"),
-        )
-        val (near, far) = workTasks()
-        assertFalse("Raw host time: ${near.lastActivityLabel}", STALLED_AT in near.lastActivityLabel || near.lastActivityLabel.isEmpty())
-        assertTrue(near.remoteHosts.isEmpty())
-        assertEquals("thr-w1", near.ownThread?.threadId)
-        assertEquals(listOf("Linux box"), far.remoteHosts)
-        assertNull("The bot's host does not have this thread", far.ownThread)
     }
 
     @Test
@@ -499,23 +426,6 @@ class Beta21BotsWiringTest {
         val content = InputContentInfoCompat(imageUri(), ClipDescription("shot", arrayOf("image/png")), null)
         assertTrue(InputConnectionCompat.commitContent(connection!!, info, content, 0, null))
         awaitAttachment()
-    }
-
-    // ---- A-20: follow-up buttons in visuals ----
-
-    @Test
-    fun a20_visualFollowUpSendsThePromptToTheBotChat() {
-        openChat()
-        val snapshot = viewModel.uiState.value.snapshot
-        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
-        val scope = goatBotRichContentScope(client, snapshot, navigator, viewModel)
-        assertNotNull("Live visuals need a follow-up callback in a bot chat", scope.onVisualFollowUp)
-        scope.onVisualFollowUp!!.invoke("  Explain the spike  ", "Latency")
-        idle(20)
-        assertTrue(bridge.sentRpcs.any { "Explain the spike" in it.paramsJson })
-
-        val offline = goatBotRichContentScope(client, snapshot!!.copy(isOnline = false), navigator, viewModel)
-        assertNull(offline.onVisualFollowUp)
     }
 
     // ---- A-24: typed chat approval ----

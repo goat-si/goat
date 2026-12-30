@@ -3,8 +3,6 @@ import { beginNewThreadDraft } from "../newThreadDraft.ts";
 import "../i18n/groups/settings.ts";
 import "../i18n/groups/devices.ts";
 import { localizeHostError } from "../i18n/hostErrors";
-// Fleet workspace content + legacy FleetMode shell: Table, Routing, and Analysis tabs (plus optional Devices tab
-// for legacy standalone mode) over the host's fleet feed with clean settings navigation.
 import type { ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import * as P from "../paper/parts.tsx";
@@ -43,7 +41,6 @@ export interface FleetWorkspaceContentProps {
   readonly dataSettingsPage?: string;
 }
 
-/** Shared Fleet overview / topology / routing / analysis workspace rendered inside Settings > Fleet (and legacy FleetMode). */
 export function FleetWorkspaceContent({
   tab,
   onTab,

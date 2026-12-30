@@ -28,11 +28,7 @@ async function removeRemoteWorktree(
   finally { setPending(false); }
 }
 
-/**
- * Remove by thread identity on the owner; never send the remote path to this host. The trigger is a quiet trailing icon
- * for the "Worktree · <machine>" row (RemoteRunContextRow action), shown on row hover or keyboard focus and always on
- * touch; the owner's refusal is a compact line under the row (notice). Owner request 2026-12-07: no standalone button.
- */
+/** Send only the thread identity to the owner for removal. The remote path must never reach this host. */
 export function RemoteWorktreeRemove({ client, threadId, machine, path, children }: {
   client: HostClient;
   threadId: string;

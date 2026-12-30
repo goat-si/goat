@@ -8,10 +8,7 @@ import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 
 export type BrowserReloadChord = "refresh" | "hard-reload";
 
-/**
- * Cmd+R / Cmd+Shift+R on macOS, Ctrl+R / Ctrl+Shift+R elsewhere. The R key is matched as the keybinding matcher does:
- * by its letter on a Latin layout, by the physical KeyR key when the layout types a non-Latin letter there.
- */
+/** Match R by letter on Latin layouts and by physical key on non-Latin layouts. */
 export function browserReloadChord(
   event: Pick<ShortcutKeyEventLike, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
   platform: string,
@@ -25,10 +22,7 @@ export function browserReloadChord(
   return event.shiftKey ? "hard-reload" : "refresh";
 }
 
-/**
- * Runs the reload chord for the Browser panel when focus is in it and no keybinding of the person's claims the chord.
- * A held chord stays consumed without reloading again. Returns true when it consumed the event.
- */
+/** Honor custom bindings first and consume repeats without reloading again. */
 export function handleBrowserReloadShortcut<E extends ShortcutKeyEventLike & { preventDefault(): void }>(
   event: E,
   opts: {

@@ -8,12 +8,14 @@
 //!   and caller `nodeId` / `PeerRole` — NEVER prompts, message text, file contents, secrets,
 //!   tokens, credentials, `UiProviderFlow` answers, `FleetHub.scope`, or raw JSON arguments.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use goat2_contracts::ClientFrame;
 use goat2_host_api::ErrorCode;
 use goat2_host_kit::remote_audit::{
     RemoteAuditInput, RemoteAuditOutcome, RemoteAuditSurface, extract_safe_json_id,
-    record_remote_audit_best_effort, sanitize_audit_identifier,
+    record_remote_audit_best_effort_with_sync, record_remote_audit_durable_async,
+    sanitize_audit_identifier,
 };
 
 use crate::peer::PeerRole;
@@ -239,6 +241,197 @@ pub fn peer_rpc_audit_metadata(body: &PeerRpcBody) -> PeerRpcAuditMeta {
     }
 }
 
+/// Explicit fail-closed allowlist of strictly read-only `UiThreadPanel` frames.
+/// Any frame not listed here (including `TerminalClose`, `TerminalClear`, `VcsRefreshUpstream`,
+/// `RescanGlobalSkills`, writes, and future variants) defaults to `sync_now = true`.
+fn is_read_only_panel_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::WorkspaceListEntries { .. }
+            | ClientFrame::WorkspaceReadFile { .. }
+            | ClientFrame::WorkspaceGitStatus { .. }
+            | ClientFrame::WorkspaceSearchEntries { .. }
+            | ClientFrame::WorkspaceSearchContents { .. }
+            | ClientFrame::TerminalList { .. }
+            | ClientFrame::VcsCommits { .. }
+            | ClientFrame::VcsDiff { .. }
+            | ClientFrame::VcsPatch { .. }
+            | ClientFrame::VcsDiffFileContents { .. }
+            | ClientFrame::ListRefs { .. }
+            | ClientFrame::GitStatus { .. }
+            | ClientFrame::CheckpointRestore { dry_run: true, .. }
+            | ClientFrame::ForgeProviders { .. }
+            | ClientFrame::PullRequestList { .. }
+            | ClientFrame::PullRequestSearch { .. }
+            | ClientFrame::PullRequestGet { .. }
+            | ClientFrame::PullRequestCapabilities { .. }
+            | ClientFrame::PullRequestReviewerCandidates { .. }
+            | ClientFrame::PullRequestAssigneeCandidates { .. }
+            | ClientFrame::PullRequestMilestoneCandidates { .. }
+            | ClientFrame::PullRequestLabelCandidates { .. }
+            | ClientFrame::PullRequestBaseCandidates { .. }
+            | ClientFrame::PullRequestWorkflowRuns { .. }
+            | ClientFrame::PullRequestDeployments { .. }
+            | ClientFrame::PullRequestCheckLog { .. }
+            | ClientFrame::PullRequestTimeline { .. }
+            | ClientFrame::PullRequestViewedFiles { .. }
+            | ClientFrame::PullRequestDiff { .. }
+            | ClientFrame::PullRequestDiffFileContents { .. }
+            | ClientFrame::PullRequestLinkedThreads { .. }
+            | ClientFrame::ThreadPullRequest { .. }
+            | ClientFrame::IssueGet { .. }
+            | ClientFrame::IssueComments { .. }
+            | ClientFrame::IssueSearch { .. }
+            | ClientFrame::CodexHooks {
+                request: goat2_contracts::CodexHooksRequest::List { .. },
+                ..
+            }
+    )
+}
+
+/// Explicit fail-closed allowlist of strictly read-only `UiSettings` frames.
+/// Mutating and security-sensitive frames (including `SecretProviders::Set`/`Remove`/`Test`,
+/// `RescanGlobalSkills`, `UpdateSettings`, secret/bot/MCP/channel edits, and future variants)
+/// default to `sync_now = true`.
+fn is_read_only_settings_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::SubscribeSettings { .. }
+            | ClientFrame::SubscribeProviders { .. }
+            | ClientFrame::SubscribeStorageCleanup { .. }
+            | ClientFrame::SubscribeMemory { .. }
+            | ClientFrame::ForgeProviders { .. }
+            | ClientFrame::ForgeGithubApp {
+                action: goat2_contracts::ForgeGithubAppAction::Status,
+                ..
+            }
+            | ClientFrame::ComputerUsePermissions { .. }
+            | ClientFrame::ListComputerUseApps { .. }
+            | ClientFrame::MemoryListFiles { .. }
+            | ClientFrame::MemoryReadFile { .. }
+            | ClientFrame::MemorySearch { .. }
+            | ClientFrame::MemoryExternalSources { .. }
+            | ClientFrame::MemoryDreamPending { .. }
+            | ClientFrame::MemoryListHistoryRuns { .. }
+            | ClientFrame::MemoryEffectivePrompt { .. }
+            | ClientFrame::ListBots { .. }
+            | ClientFrame::ListSecrets { .. }
+            | ClientFrame::ListCodexThreads { .. }
+            | ClientFrame::ListScheduledTasks { .. }
+            | ClientFrame::ListWebhookDeliveries { .. }
+            | ClientFrame::SecretProviders {
+                request: goat2_contracts::SecretProvidersRequest::List
+                    | goat2_contracts::SecretProvidersRequest::WhereUsed { .. },
+                ..
+            }
+            | ClientFrame::SlackChannel {
+                request: goat2_contracts::SlackChannelOp::GetSettings
+                    | goat2_contracts::SlackChannelOp::ListChannels { .. },
+                ..
+            }
+            | ClientFrame::BotChannel {
+                request: goat2_contracts::BotChannelOp::ListConnections { .. }
+                    | goat2_contracts::BotChannelOp::GetConnection { .. }
+                    | goat2_contracts::BotChannelOp::ListScopes { .. }
+                    | goat2_contracts::BotChannelOp::ListSidecarSlots,
+                ..
+            }
+            | ClientFrame::CodexHooks {
+                request: goat2_contracts::CodexHooksRequest::List { .. },
+                ..
+            }
+    ) || matches!(
+        frame,
+        ClientFrame::DeviceSettings { request, .. } if !request.changes_setup()
+    ) || matches!(
+        frame,
+        ClientFrame::CloudAgent { request, .. } if !request.is_write()
+    ) || matches!(
+        frame,
+        ClientFrame::FleetRouting { request, .. } if !request.changes_setup()
+    )
+}
+
+/// Exhaustive fail-closed classification of whether a [`PeerRpcBody`] is strictly read-only so
+/// high-frequency read-only UI polls do not trigger immediate `F_FULLFSYNC` barriers on every call
+/// while mutating or security-sensitive RPCs continue to flush durably.
+pub fn is_read_only_peer_rpc(body: &PeerRpcBody) -> bool {
+    match body {
+        PeerRpcBody::UiNewThreadOptions {}
+        | PeerRpcBody::UiListRefs { .. }
+        | PeerRpcBody::FleetUpdateReport { .. }
+        | PeerRpcBody::HostDiagnostics { .. }
+        | PeerRpcBody::BrainFenceConfirm { .. }
+        | PeerRpcBody::ReadThread { .. }
+        | PeerRpcBody::ReadThreadOptions { .. }
+        | PeerRpcBody::ListThreads { .. }
+        | PeerRpcBody::StatusThread { .. }
+        | PeerRpcBody::WaitThread { .. }
+        | PeerRpcBody::DecisionList { .. }
+        | PeerRpcBody::DecisionRead { .. }
+        | PeerRpcBody::ArtifactOpen { .. }
+        | PeerRpcBody::ArtifactRead { .. }
+        | PeerRpcBody::UiArtifactRead { .. }
+        | PeerRpcBody::UiAssetOpen { .. }
+        | PeerRpcBody::UiAssetRead { .. }
+        | PeerRpcBody::QueueRead { .. }
+        | PeerRpcBody::ProjectRead { .. }
+        | PeerRpcBody::SurfaceRead { .. } => true,
+        PeerRpcBody::UiThreadPanel { frame, .. } => is_read_only_panel_frame(frame),
+        PeerRpcBody::UiSettings { frame } => is_read_only_settings_frame(frame),
+        PeerRpcBody::UiProjects { frame } => matches!(
+            frame.as_ref(),
+            ClientFrame::BrowseDirectory { .. } | ClientFrame::SubscribeProjects { .. }
+        ),
+        PeerRpcBody::UiProviderFlow { frame } => matches!(
+            frame.as_ref(),
+            ClientFrame::SearchAcpRegistry { .. } | ClientFrame::ListAcpRegistrySessions { .. }
+        ),
+        PeerRpcBody::OpencodexChildLink { request } => matches!(
+            request,
+            goat2_contracts::opencodex_child_link::OpenCodexChildLinkRequest::Status {}
+        ),
+        PeerRpcBody::PhoneCall { request, .. } => !request.method.is_input(),
+        PeerRpcBody::BoardCall { call, .. } => !call.writes(),
+        PeerRpcBody::VaultPeer { call } => !call.writes(),
+        PeerRpcBody::UiStartThread { .. }
+        | PeerRpcBody::UiThreadControl { .. }
+        | PeerRpcBody::UiPatchProviderInstance { .. }
+        | PeerRpcBody::UiPatchProviderAccounts { .. }
+        | PeerRpcBody::OpenProviderSecret { .. }
+        | PeerRpcBody::AnswerProviderSecret { .. }
+        | PeerRpcBody::OpencodexChildSync { .. }
+        | PeerRpcBody::MachineDrain { .. }
+        | PeerRpcBody::MachineDecommission { .. }
+        | PeerRpcBody::MachineForget { .. }
+        | PeerRpcBody::FleetUpdateApply { .. }
+        | PeerRpcBody::UiAttachmentOffer { .. }
+        | PeerRpcBody::UiAttachmentChunk { .. }
+        | PeerRpcBody::AgentAttachmentPrepare { .. }
+        | PeerRpcBody::AgentAttachmentOffer { .. }
+        | PeerRpcBody::AgentAttachmentChunk { .. }
+        | PeerRpcBody::ArtifactPutBegin { .. }
+        | PeerRpcBody::ArtifactPutChunk { .. }
+        | PeerRpcBody::LaunchThread { .. }
+        | PeerRpcBody::SendThread { .. }
+        | PeerRpcBody::StopThread { .. }
+        | PeerRpcBody::ForceStopThread { .. }
+        | PeerRpcBody::PackHandoff { .. }
+        | PeerRpcBody::CancelThread { .. }
+        | PeerRpcBody::InterruptThread { .. }
+        | PeerRpcBody::QueueWrite { .. }
+        | PeerRpcBody::SurfaceWrite { .. }
+        | PeerRpcBody::OrganizeThread { .. }
+        | PeerRpcBody::ResendThread { .. }
+        | PeerRpcBody::DecisionAnswer { .. }
+        | PeerRpcBody::RemoteApp { .. }
+        | PeerRpcBody::DeliverOriginReport { .. }
+        | PeerRpcBody::PoolReplicaPush { .. }
+        | PeerRpcBody::FleetHub { .. }
+        | PeerRpcBody::BoardPushWake { .. } => false,
+    }
+}
+
 /// Record one peer RPC outcome into `<data_dir>/audit/remote-calls.jsonl` using ONLY static
 /// outcome and machine error reason (never `error.message`).
 pub fn record_peer_rpc_audit(
@@ -247,6 +440,21 @@ pub fn record_peer_rpc_audit(
     role: Option<PeerRole>,
     meta: &PeerRpcAuditMeta,
     response: &PeerRpcResponse,
+) {
+    let sync_now =
+        !response.ok || !goat2_host_kit::remote_audit::is_read_only_audit_action(&meta.action);
+    record_peer_rpc_audit_with_sync(data_dir, node_id, role, meta, response, sync_now);
+}
+
+/// Record one peer RPC outcome with an explicit sync hint (`sync_now = false` for read-only `Ok`
+/// polls; `true` for mutating, security-sensitive, or failed/denied calls).
+pub fn record_peer_rpc_audit_with_sync(
+    data_dir: &Path,
+    node_id: &str,
+    role: Option<PeerRole>,
+    meta: &PeerRpcAuditMeta,
+    response: &PeerRpcResponse,
+    sync_now: bool,
 ) {
     let (outcome, error_code) = if response.ok {
         (RemoteAuditOutcome::Ok, None)
@@ -260,7 +468,7 @@ pub fn record_peer_rpc_audit(
         (RemoteAuditOutcome::Error, Some("remote_error".to_owned()))
     };
 
-    record_remote_audit_best_effort(
+    record_remote_audit_best_effort_with_sync(
         data_dir,
         RemoteAuditInput {
             surface: meta.surface,
@@ -272,7 +480,30 @@ pub fn record_peer_rpc_audit(
             outcome,
             error_code,
         },
+        sync_now || outcome != RemoteAuditOutcome::Ok,
     );
+}
+
+fn vault_transfer_audit_input(
+    asker: &str,
+    thread_id: &str,
+    approved_by: &'static str,
+    failed: Option<&str>,
+) -> RemoteAuditInput {
+    RemoteAuditInput {
+        surface: RemoteAuditSurface::PeerRpc,
+        caller_node_id: asker.to_owned(),
+        caller_role: "vault_owner".to_owned(),
+        action: format!("vault_transfer:{approved_by}"),
+        target_thread_id: sanitize_audit_identifier(thread_id, 128),
+        target_project_id: None,
+        outcome: if failed.is_none() {
+            RemoteAuditOutcome::Ok
+        } else {
+            RemoteAuditOutcome::Error
+        },
+        error_code: failed.map(str::to_owned),
+    }
 }
 
 /// Records that this machine sent one of its Vault items, or tried to. asker is the Pen node id of the machine that got
@@ -284,23 +515,27 @@ pub fn record_vault_transfer(
     approved_by: &'static str,
     failed: Option<&str>,
 ) {
-    record_remote_audit_best_effort(
+    record_remote_audit_best_effort_with_sync(
         data_dir,
-        RemoteAuditInput {
-            surface: RemoteAuditSurface::PeerRpc,
-            caller_node_id: asker.to_owned(),
-            caller_role: "vault_owner".to_owned(),
-            action: format!("vault_transfer:{approved_by}"),
-            target_thread_id: sanitize_audit_identifier(thread_id, 128),
-            target_project_id: None,
-            outcome: if failed.is_none() {
-                RemoteAuditOutcome::Ok
-            } else {
-                RemoteAuditOutcome::Error
-            },
-            error_code: failed.map(str::to_owned),
-        },
+        vault_transfer_audit_input(asker, thread_id, approved_by, failed),
+        true,
     );
+}
+
+/// Async durable variant of [`record_vault_transfer`] that offloads disk I/O off Tokio async
+/// workers while awaiting durable persistence before returning.
+pub async fn record_vault_transfer_async(
+    data_dir: PathBuf,
+    asker: &str,
+    thread_id: &str,
+    approved_by: &'static str,
+    failed: Option<&str>,
+) {
+    record_remote_audit_durable_async(
+        data_dir,
+        vault_transfer_audit_input(asker, thread_id, approved_by, failed),
+    )
+    .await;
 }
 
 #[cfg(test)]
@@ -377,6 +612,7 @@ mod tests {
             &meta,
             &resp,
         );
+        goat2_host_kit::remote_audit::flush_remote_audit_for(dir.path());
         let disk = std::fs::read_to_string(goat2_host_kit::remote_audit::remote_audit_log_path(
             dir.path(),
         ))
@@ -403,5 +639,72 @@ mod tests {
         assert_eq!(sr_meta.action, "surface_read:workspace.read");
         assert_eq!(sr_meta.target_thread_id.as_deref(), Some("thr_read_1"));
         assert_eq!(sr_meta.target_project_id.as_deref(), Some("prj_read_2"));
+    }
+
+    #[test]
+    fn read_only_peer_rpc_allowlist_fails_closed_on_security_sensitive_and_side_effect_frames() {
+        let secret_remove: ClientFrame = serde_json::from_value(json!({
+            "type": "secret_providers",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "request": { "op": "remove", "id": "op-1", "revision": "rev-1" }
+        }))
+        .unwrap();
+        assert!(crate::remote_settings::is_mutating_settings_frame(
+            &secret_remove
+        ));
+        assert!(!is_read_only_peer_rpc(&PeerRpcBody::UiSettings {
+            frame: Box::new(secret_remove),
+        }));
+
+        let secret_list: ClientFrame = serde_json::from_value(json!({
+            "type": "secret_providers",
+            "reqId": "r2",
+            "clientRequestId": "c2",
+            "request": { "op": "list" }
+        }))
+        .unwrap();
+        assert!(is_read_only_peer_rpc(&PeerRpcBody::UiSettings {
+            frame: Box::new(secret_list),
+        }));
+
+        let term_close: ClientFrame = serde_json::from_value(json!({
+            "type": "terminal_close",
+            "reqId": "r3",
+            "clientRequestId": "c3",
+            "threadId": "thr_1",
+            "terminalId": "term_1"
+        }))
+        .unwrap();
+        assert!(!is_read_only_peer_rpc(&PeerRpcBody::UiThreadPanel {
+            frame: Box::new(term_close),
+            include_review_hunks: false,
+        }));
+
+        let vcs_refresh: ClientFrame = serde_json::from_value(json!({
+            "type": "vcs_refresh_upstream",
+            "reqId": "r4",
+            "clientRequestId": "c4",
+            "threadId": "thr_1",
+            "cwd": "/repo"
+        }))
+        .unwrap();
+        assert!(!is_read_only_peer_rpc(&PeerRpcBody::UiThreadPanel {
+            frame: Box::new(vcs_refresh),
+            include_review_hunks: false,
+        }));
+
+        let git_status: ClientFrame = serde_json::from_value(json!({
+            "type": "git_status",
+            "reqId": "r5",
+            "clientRequestId": "c5",
+            "threadId": "thr_1",
+            "cwd": "/repo"
+        }))
+        .unwrap();
+        assert!(is_read_only_peer_rpc(&PeerRpcBody::UiThreadPanel {
+            frame: Box::new(git_status),
+            include_review_hunks: false,
+        }));
     }
 }

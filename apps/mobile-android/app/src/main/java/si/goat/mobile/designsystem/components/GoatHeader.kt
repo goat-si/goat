@@ -45,29 +45,11 @@ import si.goat.mobile.designsystem.theme.iconMuted
 
 private const val DISABLED_ALPHA = 0.45f
 
-// Tight circular halo for 38dp header buttons so Skia's blur stays inside the 16dp edge inset
-// without clipping against the screen edge or header boundary.
 internal val HeaderCircleShadowRadius = 8.dp
 internal val HeaderCircleShadowOffsetY = 2.dp
 
-// Space between a 48dp touch slot's edge and the 38dp circle centred in it.
 private val HeaderSlotInset = (GoatLayout.MinTouchTarget - GoatLayout.HeaderActionButtonSize) / 2
 
-/**
- * Floating circular header action button rendered with an [ImageVector].
- *
- * Mirrors the trailing action button in iOS `WorkspaceTabHeader` (`WorkspaceTabHeader.swift:56-76`):
- * a 38dp ([GoatLayout.HeaderActionButtonSize]) [goatFloatingSurface] circle with an 18dp
- * ([GoatLayout.HeaderIconSize]) glyph tinted `colors.icon`.
- *
- * Android deviations: centres the 38dp circle inside a 48dp ([GoatLayout.MinTouchTarget]) touch
- * target with an unbounded circular Material ripple, exposes [contentDescription] on the clickable
- * node for TalkBack, and renders the disabled state with `iconMuted` tint at 0.45 alpha.
- *
- * [selected] marks a toggled action (RN `AppBarAction.selected`): the circle fills with `primary`
- * and the glyph turns `onPrimary`, and TalkBack reads it as selected. [destructive] (RN
- * `AppBarAction.destructive`) tints the glyph `danger`.
- */
 @Composable
 fun GoatHeaderCircleButton(
     icon: ImageVector,
@@ -95,12 +77,6 @@ fun GoatHeaderCircleButton(
     }
 }
 
-/**
- * Floating circular header action button rendered with a drawable resource.
- *
- * Mirrors iOS `WorkspaceTabHeader` (`WorkspaceTabHeader.swift:56-76`); see the [ImageVector]
- * overload for geometry and Android behaviour notes.
- */
 @Composable
 fun GoatHeaderCircleButton(
     @DrawableRes iconRes: Int,
@@ -188,16 +164,6 @@ private fun GoatHeaderCircleButtonFrame(
     }
 }
 
-/**
- * Solid circular account avatar button displaying up to two uppercased initials.
- *
- * Mirrors the leading account button in iOS `WorkspaceTabHeader` (`WorkspaceTabHeader.swift:34-51`):
- * a 38dp ([GoatLayout.HeaderActionButtonSize]) `primary` circle with `onPrimary` [GoatType.Avatar]
- * text.
- *
- * Android deviations: centres the 38dp circle inside a 48dp ([GoatLayout.MinTouchTarget]) touch
- * target with an unbounded circular Material ripple and exposes [contentDescription] for TalkBack.
- */
 @Composable
 fun GoatAccountAvatarButton(
     initials: String,
@@ -234,26 +200,12 @@ fun GoatAccountAvatarButton(
                 color = colors.onPrimary,
                 maxLines = 1,
                 softWrap = false,
-                // The button already announces contentDescription; the initials are decorative.
                 modifier = Modifier.clearAndSetSemantics { },
             )
         }
     }
 }
 
-/**
- * Shared 52dp top tab header with symmetrical leading and trailing 48dp slots and zero bottom
- * divider, keeping chrome stable across tab switches.
- *
- * Mirrors iOS `WorkspaceTabHeader` (`WorkspaceTabHeader.swift:32-81`):
- * - Background `colors.screen` (`:80`), height [GoatLayout.HeaderHeight] (52dp, `:79`),
- *   horizontal padding [GoatLayout.ScreenHorizontalPadding] (16dp, `:78`), row spacing
- *   [GoatLayout.HeaderSpacing] (8dp, `:33`).
- * - When [trailing] is `null`, an empty 48dp slot is preserved so [center] stays optically centred.
- *
- * Android deviations: applies [windowInsets] via `windowInsetsPadding` on the `screen`-filled
- * container for edge-to-edge status bar inset handling and uses 48dp leading/trailing slots.
- */
 @Composable
 fun GoatTabHeader(
     leading: @Composable () -> Unit,
@@ -275,9 +227,6 @@ fun GoatTabHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(GoatLayout.HeaderHeight)
-                // The 38dp circles sit centred in 48dp touch slots; pull the row out by the 5dp
-                // difference so their visible edge lands 16dp from the screen edge, as on iOS
-                // (WorkspaceTabHeader.swift:78).
                 .padding(horizontal = GoatLayout.ScreenHorizontalPadding - HeaderSlotInset),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(GoatLayout.HeaderSpacing),
@@ -314,12 +263,6 @@ fun GoatTabHeader(
     }
 }
 
-/**
- * Single-line header title for the `center` slot of [GoatTabHeader].
- *
- * Mirrors iOS `GoatTokens.Typography.headerTitle` (`GoatTokens.swift:232`) with `foreground` ink
- * and single-line ellipsis truncation. Exposes `heading()` semantics for TalkBack navigation.
- */
 @Composable
 fun GoatHeaderTitle(
     text: String,

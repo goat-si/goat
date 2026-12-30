@@ -4,6 +4,7 @@
 // and subscriber notifications so Retry updates rendered media immediately without disconnect races.
 // P3-F: a Files tab's viewer mints its images, PDFs and large-file pages here, with the tab's folder.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import { useEffect, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
@@ -37,10 +38,7 @@ export type AssetUrlState = (
 const LOADING: AssetUrlState = { _tag: "Loading" };
 const UNAVAILABLE: AssetUrlState = { _tag: "Failure" };
 const MIN_LIFE_MS = 60_000;
-// A URL the host has just minted is valid by the host's clock. When the host clock runs behind this one (or the demo
-// host's fixed clock), its expiresAt already looks past here: useAssetUrls would never show it and would mint again on
-// every cache write (each write bumps the version its effect depends on), a loop that froze the page. Such a URL gets
-// this much life on this clock, so it shows and is minted again at most once a minute.
+// A slow host clock can make a fresh URL look expired. A minute of local grace prevents a mint loop on cache writes.
 const SKEW_GRACE_MS = 60_000;
 const MAX_CACHED = 256;
 
@@ -70,12 +68,7 @@ function emitCacheChange(): void {
   for (const listener of cacheListeners) listener();
 }
 
-function subscribeCache(listener: () => void): () => void {
-  cacheListeners.add(listener);
-  return () => {
-    cacheListeners.delete(listener);
-  };
-}
+const subscribeCache = subscribeToSet(cacheListeners);
 
 function getCacheVersion(): number {
   return cacheVersion;

@@ -518,4 +518,50 @@ extension PreviewGoatCoreClient {
             nextThreadsCursor: snapshot.nextThreadsCursor
         )
     }
+
+    public func loadHostNotificationSettings(environmentID: String) async throws -> HostNotificationSettingsSnapshot {
+        HostNotificationSettingsSnapshot(settings: hostNotifications.read(), canWrite: true)
+    }
+    public func updateHostNotificationSettings(environmentID: String, settings: HostNotificationSettings) async throws -> HostNotificationSettings {
+        hostNotifications.write(settings)
+    }
+
+    public func loadKeptItemOutput(threadID: String, itemID: String) async throws -> String {
+        try checkForcedError()
+        guard threadID == "thr-ios-scaffold", itemID == "turn-artifact-1" else {
+            throw GoatCoreError.rpcFailure(message: "Kept item not found.")
+        }
+        return #"{"status":"ok","value":{"artifact":{"artifactId":"art_suspensionplan","title":"Suspension cutover plan","latestVersion":2}}}"#
+    }
+
+    public func loadThreadServerSettings(environmentID: String) async throws -> SettingsThreadServerSettings {
+        threadSettings.read(environmentID)
+    }
+    public func updateThreadServerSettings(environmentID: String, patch: SettingsThreadServerSettingsPatch) async throws {
+        threadSettings.apply(patch, to: environmentID)
+    }
+}
+
+/// Preview fixtures for the computer's notification settings (keeper demo walks); never a live fallback.
+final class PreviewHostNotificationsBacking: @unchecked Sendable {
+    private let lock = NSLock()
+    private var settings: HostNotificationSettings = {
+        var settings = HostNotificationSettings(agentScope: .allAgents)
+        settings.quietHours = HostQuietHours(enabled: true, start: "22:00", end: "08:00", timezone: "Asia/Seoul")
+        return settings
+    }()
+    func read() -> HostNotificationSettings { lock.withLock { settings } }
+    func write(_ next: HostNotificationSettings) -> HostNotificationSettings { lock.withLock { settings = next; return next } }
+}
+
+/// Preview fixtures for the computers' thread settings (keeper demo walks); never a live fallback.
+final class PreviewThreadSettingsBacking: @unchecked Sendable {
+    private let lock = NSLock()
+    private var byEnvironment: [String: SettingsThreadServerSettings] = [:]
+    private static let initial = SettingsThreadServerSettings(autoResumeLimitedThreads: false, snoozeLimitedThreads: false,
+                                                              autoSettleOnMerge: true, autoSettleAfterDays: 7, canWrite: true)
+    func read(_ id: String) -> SettingsThreadServerSettings { lock.withLock { byEnvironment[id] ?? Self.initial } }
+    func apply(_ patch: SettingsThreadServerSettingsPatch, to id: String) {
+        lock.withLock { byEnvironment[id] = patch.applied(to: byEnvironment[id] ?? Self.initial) }
+    }
 }

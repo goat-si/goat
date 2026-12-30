@@ -18,17 +18,22 @@ struct ThreadStatusSheet: View {
     let destinations: ThreadChromeDestinations
     let live: ThreadStatusLive
     let onEmergencyStop: () -> Void
+    var onCloseBrowserTab: ((String) async throws -> Void)? = nil
     @State private var agents: ThreadAgentsViewModel
     @State private var goalControls: ThreadGoalControls
     /// The last button pressed was the one of Persistence mode, so a failure is shown there.
     @State private var pressedPersistence = false
+    @State private var pendingCloseTabID: String?
+    @State private var isClosingBrowserTab = false
+    @State private var browserCloseError: String?
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
 
     init(
         viewModel: ThreadDetailViewModel, floating: ThreadFloatingControlModel, thread: GoatThreadRef, destinations: ThreadChromeDestinations,
-        live: ThreadStatusLive = .init(), onEmergencyStop: @escaping () -> Void = {}
+        live: ThreadStatusLive = .init(), onEmergencyStop: @escaping () -> Void = {},
+        onCloseBrowserTab: ((String) async throws -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.floating = floating
@@ -36,6 +41,7 @@ struct ThreadStatusSheet: View {
         self.destinations = destinations
         self.live = live
         self.onEmergencyStop = onEmergencyStop
+        self.onCloseBrowserTab = onCloseBrowserTab
         _agents = State(initialValue: ThreadAgentsViewModel(environmentID: thread.environmentId, threadID: thread.threadId, client: viewModel.client))
         _goalControls = State(initialValue: ThreadGoalControls(viewModel: viewModel))
     }
@@ -89,7 +95,9 @@ struct ThreadStatusSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }.tint(palette.foreground.color).accessibilityLabel(copy.close)
+                    Button { dismiss() } label: { Image(systemName: "chevron.down").font(.body.weight(.semibold)) }
+                        .tint(palette.foreground.color)
+                        .accessibilityLabel(copy.close)
                 }
             }
         }
@@ -104,6 +112,22 @@ struct ThreadStatusSheet: View {
         } message: {
             Text(copy.clearMessage)
         }
+        .confirmationDialog(
+            RemoteBrowserL10n.closeTabConfirmTitle(locale: effectiveLocale),
+            isPresented: Binding(get: { pendingCloseTabID != nil }, set: { if !$0 { pendingCloseTabID = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(RemoteBrowserL10n.closeTabTitle(locale: effectiveLocale), role: .destructive) {
+                if let tabID = pendingCloseTabID {
+                    pendingCloseTabID = nil
+                    Task { await closeBrowserTab(tabID) }
+                }
+            }
+            .disabled(isClosingBrowserTab)
+            Button(copy.cancel, role: .cancel) { pendingCloseTabID = nil }
+        } message: {
+            Text(RemoteBrowserL10n.closeTabConfirmMessage(machineName: nil, locale: effectiveLocale))
+        }
     }
 
     @ViewBuilder
@@ -115,11 +139,7 @@ struct ThreadStatusSheet: View {
         case .agents: agentsSection
         case .tasks: tasksSection
         case .browser:
-            liveRow(
-                GoatL10n.sourceText("Browser", locale: effectiveLocale), symbol: "globe", text: copy.tabs(live.browserTabs),
-                hint: GoatL10n.sourceText("Watch and control browser tabs open in this thread", locale: effectiveLocale),
-                open: destinations.floating.openBrowserPreview
-            )
+            browserSection
         case .devices:
             liveRow(
                 GoatL10n.sourceText("Devices", locale: effectiveLocale), symbol: "iphone", text: copy.devices(live.devices),
@@ -165,6 +185,94 @@ struct ThreadStatusSheet: View {
             case nil: EmptyView()
             }
             if let error = live.computerError { errorText(error) }
+        }
+    }
+
+    @ViewBuilder
+    private var browserSection: some View {
+        let tabs = floating.browserTabs
+        let dismissalKey = RemoteBrowserFloatDismissals.key(thread)
+        let hasHidden = RemoteBrowserFloatDismissals.shared.hasHiddenTabs(in: dismissalKey, activeTabIds: tabs.map(\.id))
+        section(GoatL10n.sourceText("Browser", locale: effectiveLocale)) {
+            if tabs.isEmpty {
+                Button {
+                    dismiss()
+                    destinations.floating.openBrowserPreview?(thread.environmentId)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "globe").font(.system(size: 14)).foregroundStyle(palette.foregroundMuted.color).accessibilityHidden(true)
+                        Text(copy.tabs(live.browserTabs)).font(.subheadline).foregroundStyle(palette.foreground.color)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.foregroundMuted.color)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                    let tabName = String(format: RemoteBrowserL10n.string(.tabLabel, locale: effectiveLocale), Int64(index + 1))
+                    HStack(spacing: 12) {
+                        Button {
+                            dismiss()
+                            destinations.floating.openBrowserPreview?(thread.environmentId)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "globe").font(.system(size: 14)).foregroundStyle(palette.foregroundMuted.color).accessibilityHidden(true)
+                                Text(tabName).font(.subheadline.weight(.medium)).foregroundStyle(palette.foreground.color).lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        if onCloseBrowserTab != nil {
+                            Button(role: .destructive) {
+                                pendingCloseTabID = tab.id
+                            } label: {
+                                Text(RemoteBrowserL10n.closeTabTitle(locale: effectiveLocale))
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(palette.danger.color)
+                                    .padding(.horizontal, 10)
+                                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                                    .background(palette.groupedCard.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isClosingBrowserTab)
+                            .accessibilityLabel(RemoteBrowserL10n.closeNamedTabLabel(tabName, locale: effectiveLocale))
+                        }
+                    }
+                }
+            }
+            if hasHidden {
+                Button {
+                    RemoteBrowserFloatDismissals.shared.unhideAll(in: dismissalKey)
+                    dismiss()
+                } label: {
+                    Label(RemoteBrowserL10n.showPreviewLabel(locale: effectiveLocale), systemImage: "eye")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.foreground.color)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        .background(palette.groupedCard.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("thread-status-show-browser-preview")
+            }
+            if let browserCloseError { errorText(browserCloseError) }
+        }
+    }
+
+    private func closeBrowserTab(_ tabID: String) async {
+        guard let onCloseBrowserTab, !isClosingBrowserTab else { return }
+        isClosingBrowserTab = true
+        browserCloseError = nil
+        defer { isClosingBrowserTab = false }
+        do {
+            try await onCloseBrowserTab(tabID)
+        } catch {
+            browserCloseError = RemoteBrowserL10n.closeTabFailed(error: error, locale: effectiveLocale)
         }
     }
 

@@ -29,10 +29,7 @@ export interface ThreadPendingApproval {
   readonly options?: ReadonlyArray<ProviderApprovalOption>;
   readonly responseCapability: "live" | "not_resumable";
   readonly supportsFeedback?: boolean;
-  /**
-   * GOAT 2: the text shown may not be all of the request, so the person can decline it and never approve it. "loadable" when
-   * the request names an item that is not loaded yet.
-   */
+  /** Partial requests allow refusal only. A missing referenced item may still be loaded. */
   readonly incomplete?: "loadable" | "cut";
 }
 

@@ -3,9 +3,6 @@ import SwiftUI
 // RN: apps/mobile/src/features/projects/AddProjectScreen.tsx:686-958 (AddProjectNewScreen).
 struct AddProjectNewPage: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Bindable var viewModel: ProjectsManagerViewModel
@@ -62,7 +59,7 @@ struct AddProjectNewPage: View {
                 Section { AddProjectUnavailableEnvironment(onConnectHub: onConnectHub) }
             }
         }
-        .addProjectScreen(localized("New project"), palette: palette)
+        .addProjectScreen(locale.sourceText("New project"), palette: palette)
         .projectFailureAlert(viewModel)
         .task {
             if viewModel.environments.isEmpty { await viewModel.refresh() }
@@ -78,7 +75,7 @@ struct AddProjectNewPage: View {
     // RN: AddProjectScreen.tsx:836-867
     private func nameSection(_ environment: AddProjectEnvironment) -> some View {
         Section {
-            TextField(localized("Project name"), text: $name)
+            TextField(locale.sourceText("Project name"), text: $name)
                 .font(.body)
                 .foregroundStyle(palette.foreground.color)
                 .autocorrectionDisabled()
@@ -144,7 +141,7 @@ struct AddProjectNewPage: View {
 
     private var createSection: some View {
         Section {
-            GoatPrimaryButton(localized("Create project"), isFullWidth: true, isDisabled: busy || trimmedName.isEmpty) {
+            GoatPrimaryButton(locale.sourceText("Create project"), isFullWidth: true, isDisabled: busy || trimmedName.isEmpty) {
                 if let environment { create(environment) }
             }
             .projectActionRow()
@@ -161,10 +158,10 @@ struct AddProjectNewPage: View {
                         .foregroundStyle(palette.icon.color)
                         .frame(width: 24)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(localized("Add existing project"))
+                        Text(locale.sourceText("Add existing project"))
                             .font(.body)
                             .foregroundStyle(palette.foreground.color)
-                        Text(localized("Open a folder or clone a repository"))
+                        Text(locale.sourceText("Open a folder or clone a repository"))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }

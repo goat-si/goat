@@ -259,6 +259,9 @@ final class LiveSubscriptionHub: @unchecked Sendable {
             var effectiveJSON = rawJSON
             var root = preParsed?.dict ?? LiveGoatCoreClientProjections.parseJSONObject(rawJSON)
             if let resolvedRoot = root, let frameType = resolvedRoot["type"] as? String {
+                if frameType == "host_status", resolvedRoot["subId"] == nil || resolvedRoot["subId"] is String {
+                    client.handleProbeHostStatus(environmentID: envID, socketID: socketID, subID: resolvedRoot["subId"] as? String)
+                }
                 if frameType == "fleet_summary" || frameType == "fleet_delta" {
                     let outcome = LiveSubscriptionHub.shared.filterFleetFrame(
                         for: client, environmentID: envID, socketID: socketID, rawJSON: rawJSON

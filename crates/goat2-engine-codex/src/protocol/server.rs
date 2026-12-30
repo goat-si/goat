@@ -77,7 +77,7 @@ pub enum Notification {
     },
     McpStartupStatus(McpStartupStatus),
     /// The account's rate limits changed (pinned AccountRateLimitsUpdatedNotification).
-    RateLimitsUpdated(crate::usage::RateLimitSnapshot),
+    RateLimitsUpdated(goat2_usage::codex::usage::RateLimitSnapshot),
     /// Codex finished a login it started (pinned AccountLoginCompletedNotification).
     AccountLoginCompleted {
         login_id: Option<String>,
@@ -190,7 +190,6 @@ pub struct ItemNotification {
     pub completed_at_ms: Option<i64>,
 }
 
-/// A streamed text chunk.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Delta {
@@ -335,7 +334,7 @@ pub fn parse_notification(method: &str, params: Value) -> Notification {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct Updated {
-                rate_limits: crate::usage::RateLimitSnapshot,
+                rate_limits: goat2_usage::codex::usage::RateLimitSnapshot,
             }
             decode::<Updated>(params).map(|u| Notification::RateLimitsUpdated(u.rate_limits))
         }

@@ -489,13 +489,7 @@ pub(super) fn load_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> 
 }
 
 pub(super) fn save_json<T: Serialize>(value: &T, path: &Path) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    let tmp = path.with_extension(format!("{}.tmp", crate::util::new_id("w")));
-    std::fs::write(&tmp, bytes)
-        .and_then(|()| std::fs::rename(&tmp, path))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })
+    goat2_host_kit::durable_fs::write_json_atomic(path, value, true)
 }
 
 #[cfg(test)]

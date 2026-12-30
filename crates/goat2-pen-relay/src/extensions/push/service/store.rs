@@ -1,18 +1,8 @@
-//! The store (`push.go:1025-1502`): a 0600 JSON snapshot written atomically; `<store>.journal`, one JSON line per
-//! accepted register or unregister, fsynced before the change is applied and answered; and `<store>.seen`, fixed
-//! 24-byte notify dedupe records, fsynced before the notify is answered. Compaction folds the journal into a new
-//! snapshot and rewrites the dedupe file with only live entries. A failed append is cut back to the last good length;
-//! when that fails too the file refuses changes until a restart. Start-up replays the snapshot, then the journal (a torn
-//! last line is skipped, any other bad line refuses the start), then the dedupe file (a torn last record is dropped).
-//!
-//! The journal and the dedupe file are written at explicit offsets, never opened for append: on Windows an append-only
-//! handle cannot be truncated (#5557), and the dedupe file is closed before its replacement, which Windows needs too.
-//!
-//! Two deliberate differences from Go. Start-up loads every stored registration and tombstone whatever the configured
-//! limits (Go's `load` skips the ones over the limits, and the start-up compaction then deletes them for good, so a
-//! restart with lower limits loses ownership and replay state); the limits apply to new registrations only. And on
-//! unix a failed directory flush after an atomic rename is an error (Go ignores it): compaction then keeps the journal
-//! and retries, and no dedupe record goes into a replaced `.seen` file until its directory is flushed.
+//! Atomic 0600 snapshot, JSON-lines journal and 24-byte `.seen` records (`push.go:1025-1502`). Sync before
+//! acknowledgment. Roll back failed appends or refuse changes until restart. Replay snapshot, journal, then
+//! dedupe records, tolerating only torn final entries. Windows needs explicit offsets for truncation (#5557) and
+//! closed handles before replacement. On Unix, failed directory sync delays journal truncation and further
+//! writes to a replaced dedupe file.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -58,8 +48,7 @@ pub(super) struct SeenIo {
     /// Its good length, where the next record is written.
     pub(super) size: u64,
     pub(super) broken: bool,
-    /// A compaction may have renamed a new file into place without flushing the directory: flush it before the file is
-    /// reopened and written, or a crash could bring back the old file without the records written since.
+    /// Sync a pending rename before appending so a crash cannot restore the old file and lose new records.
     pub(super) dir_unsynced: bool,
 }
 
@@ -169,8 +158,7 @@ impl JournalEntry {
         strictjson::encode(&Value::Object(m))
     }
 
-    /// Go's `json.Unmarshal` into the struct: names match case-insensitively, unknown members are ignored, the last
-    /// duplicate wins, `null` leaves the zero value, and a wrong type is an error.
+    /// Go matches names case-insensitively, ignores unknowns, keeps the last duplicate and rejects wrong types.
     fn decode(v: &Value) -> Result<Self, strictjson::Error> {
         if *v == Value::Null {
             return Ok(Self::default());
@@ -335,9 +323,7 @@ fn write_file_atomic_with(
     sync_dir(&dir)
 }
 
-/// Flushes `dir`, so a rename into it survives a crash. On unix a failure is returned (Go ignores it): the caller
-/// must not rely on the rename until a later flush succeeds. Windows cannot open a directory as a file to flush it;
-/// there this keeps Go's behaviour (try, ignore the result) and NTFS's own metadata journaling is all there is.
+/// Sync renames before relying on them. Propagate Unix failures. Windows directory flushes are best effort.
 #[cfg(unix)]
 pub(super) fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)
@@ -415,14 +401,9 @@ impl Shared {
         open_store_file(path)
     }
 
-    /// `load`: the snapshot, then the journal replayed over it. A missing file is empty; entries that fail validation
-    /// are skipped. Runs before any task starts.
-    ///
-    /// Every valid registration and unexpired tombstone is loaded, even past `max_devices_per_account` or
-    /// `max_devices` (a restart with lower limits). Skipping them, as Go's `load` does (`push.go:1486-1500`), would
-    /// lose them for good: start-up compacts what was loaded and empties the journal. Holding them keeps every owner
-    /// and every replay timestamp; the limits refuse new registrations (and tombstones) until the count drops below
-    /// them, and existing registrations can still refresh or unregister.
+    /// Replay the journal over the snapshot before starting tasks. Missing files are empty. Skip invalid entries
+    /// but retain all valid registrations and live tombstones. Unlike Go (`push.go:1486-1500`), apply lower
+    /// limits only to new entries so startup compaction preserves owners and replay timestamps.
     pub(super) fn load(&self) -> Result<(), String> {
         let Some(paths) = &self.cfg.store else {
             return Ok(());
@@ -468,8 +449,7 @@ impl Shared {
                 Ok(e) if e.op == "put" => self.load_put(&mut st, &e),
                 Ok(e) if e.op == "del" => self.load_del(&mut st, &e, now),
                 Ok(_) => {}
-                // Only the last line may be torn (a crash mid-append, never acknowledged); anything earlier means
-                // acknowledged changes may be lost, so refuse to start.
+                // Only the last line can be torn without losing acknowledged changes.
                 Err(_) if i == lines.len() - 1 => {}
                 Err(_) => {
                     return Err(format!(
@@ -527,8 +507,7 @@ impl Shared {
         }
     }
 
-    /// Start-up after [`Shared::load`]: fold the journal into a fresh snapshot (which also proves both files are
-    /// writable), then load and rewrite the dedupe file.
+    /// Compact on startup to verify writability, then load and rewrite dedupe entries.
     pub(super) fn open_store(&self) -> Result<(), String> {
         let Some(paths) = &self.cfg.store else {
             return Ok(());
@@ -576,8 +555,7 @@ impl Shared {
         r
     }
 
-    /// `appendJournalIOLocked`: makes `e` durable before the caller applies and acknowledges it. Without a store it
-    /// does nothing; on a failure the change must not be applied (503).
+    /// Sync before applying or answering. Return 503 on failure. No-op without a store.
     pub(super) fn append_journal(
         &self,
         j: &mut JournalIo,
@@ -619,8 +597,7 @@ impl Shared {
         Ok(())
     }
 
-    /// `rollbackJournalIOLocked`: cuts the journal back to its last known-good size after a failed append, so a
-    /// partial record can never swallow a later one. If that fails too, the store refuses changes.
+    /// Truncate a failed append to the last good length or refuse further changes.
     fn rollback_journal(&self, j: &mut JournalIo) {
         bump(&self.counters.save_failures);
         let Some(paths) = &self.cfg.store else {
@@ -635,9 +612,8 @@ impl Shared {
         }
     }
 
-    /// `maybeCompactStoreIOLocked`: rewrites the snapshot once the journal is long, after the change that grew it was
-    /// applied, holding only the journal lock. Before the journal is emptied it still holds every change, and
-    /// compaction is retried at the next entry; a flush failing after the truncate marks the journal broken instead.
+    /// Compact under the journal lock after applying the change. Retry on the next entry unless a post-truncate
+    /// flush fails, which breaks the journal.
     pub(super) fn maybe_compact_store(&self, j: &mut JournalIo) {
         if self.cfg.store.is_none() || j.journaled < self.cfg.compact_every {
             return;
@@ -647,10 +623,8 @@ impl Shared {
         }
     }
 
-    /// `compactStoreIOLocked`: snapshots the registrations and tombstones briefly under the state lock, then encodes,
-    /// writes the snapshot atomically and empties the journal outside it. The journal is emptied only once the
-    /// snapshot's rename is durable (directory flushed): if any step of the write fails, the journal keeps every
-    /// entry, `journaled` is not reset, and the next entry retries the compaction.
+    /// Copy state under lock, then write outside it. Keep journal entries and count until the snapshot rename is
+    /// durable so the next append can retry compaction.
     pub(super) fn compact_store(&self, j: &mut JournalIo) -> io::Result<()> {
         let Some(paths) = &self.cfg.store else {
             return Ok(());
@@ -697,8 +671,7 @@ impl Shared {
             // The journal is empty now, flushed or not: appends write at size.
             j.size = 0;
             if let Err(e) = self.sync(&paths.journal, f) {
-                // Its length on disk is unknown (empty, or entries the snapshot already holds): refuse changes until
-                // a restart replays the snapshot and whatever the journal kept.
+                // Unknown durable length makes further appends unsafe until restart.
                 j.broken = true;
                 return Err(e);
             }
@@ -721,9 +694,7 @@ impl Shared {
         Ok(())
     }
 
-    /// `appendSeenIOLocked`: makes dedupe entries durable before the notify that adds them is answered. After a
-    /// failed reopen no file is open; the next append reopens it, so the service recovers instead of answering 503
-    /// for good.
+    /// Sync dedupe entries before answering. A failed reopen can retry on the next append.
     pub(super) fn append_seen(
         &self,
         s: &mut SeenIo,
@@ -759,8 +730,7 @@ impl Shared {
         Ok(())
     }
 
-    /// Reopens the dedupe file after a compaction left none open, first flushing its directory if that compaction may
-    /// have renamed a replacement into place without a durable directory entry.
+    /// Flush any pending replacement before reopening for append.
     fn reopen_seen(&self, s: &mut SeenIo) -> io::Result<()> {
         let Some(paths) = &self.cfg.store else {
             return Ok(());
@@ -786,10 +756,8 @@ impl Shared {
         }
     }
 
-    /// `compactSeenIOLocked`: snapshots the live dedupe entries briefly under the state lock, rewrites the file
-    /// atomically outside it, and reopens it. The file is closed before the replace (Windows refuses to rename over
-    /// an open file); if the write fails, the file at the path (the old one, or the replacement when only the directory
-    /// flush failed) is reopened by the next append, after its directory is flushed.
+    /// Copy live entries under the state lock and replace outside it. Close first for Windows. On failure the
+    /// next append syncs the directory and reopens whichever file survived.
     pub(super) fn compact_seen(&self, s: &mut SeenIo) -> io::Result<()> {
         let Some(paths) = &self.cfg.store else {
             return Ok(());
@@ -820,8 +788,7 @@ impl Shared {
         Ok(())
     }
 
-    /// `loadSeen`: restores unexpired dedupe entries; a torn last record (a crash mid-append, never acknowledged) is
-    /// dropped.
+    /// Restore live dedupe entries and discard an unacknowledged torn final record.
     fn load_seen(&self) -> io::Result<()> {
         let Some(paths) = &self.cfg.store else {
             return Ok(());

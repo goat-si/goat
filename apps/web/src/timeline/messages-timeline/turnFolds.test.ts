@@ -19,14 +19,31 @@ const accepted = (seq: number, id: string, text: string): LogLine =>
 const started = (seq: number, runId: string, inputIds: string[]): LogLine =>
   line(seq, at(seq), { type: "run.started", runId, inputIds, generation: 1, engineRef: null });
 const finished = (seq: number, runId: string): LogLine => line(seq, at(seq), { type: "run.finished", runId, outcome: "completed" });
-const answer = (seq: number, runId: string, id: string, text: string): LogLine =>
-  line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false }) });
-const command = (seq: number, runId: string, id: string, input: string): LogLine =>
-  line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "command_execution", input, exitCode: 0, output: "ok" }) });
+function completed(seq: number, runId: string, id: string, body: Parameters<typeof item>[4]): LogLine {
+  return line(seq, at(seq), {
+    type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), body),
+  });
+}
+
+const reply = (seq: number, runId: string, id: string, text: string, phase?: "final_answer" | "commentary") =>
+  completed(seq, runId, id, {
+    type: "assistant_message", messageId: "m-" + id, text, streaming: false,
+    ...(phase === undefined ? {} : { phase }),
+  });
+const command = (seq: number, runId: string, id: string, input: string) =>
+  completed(seq, runId, id, { type: "command_execution", input, exitCode: 0, output: "ok" });
+const steer = (seq: number, runId: string): LogLine[] => [
+  line(seq, at(seq), {
+    type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer",
+    text: "STEER: also check the lock", clientRequestId: "c-s",
+  }),
+  line(seq, at(seq), { type: "input.steering", inputId: "i-s", runId }),
+  line(seq, at(seq), { type: "input.delivered", inputId: "i-s", runId, as: "steer", outcome: "accepted" }),
+];
 
 // r1 is settled and folded by the host: its command (seq 3) is not in the replay. r2 is the latest turn, sent whole.
-const foldedReplay = [accepted(1, "i1", "first"), started(2, "r1", ["i1"]), answer(4, "r1", "a1", "Done with the first."), finished(5, "r1"),
-  accepted(6, "i2", "second"), started(7, "r2", ["i2"]), command(8, "r2", "c2", "ls"), answer(9, "r2", "a2", "Done with the second."), finished(10, "r2")];
+const foldedReplay = [accepted(1, "i1", "first"), started(2, "r1", ["i1"]), reply(4, "r1", "a1", "Done with the first."), finished(5, "r1"),
+  accepted(6, "i2", "second"), started(7, "r2", ["i2"]), command(8, "r2", "c2", "ls"), reply(9, "r2", "a2", "Done with the second."), finished(10, "r2")];
 const r1 = RunId.make("r1");
 
 function rows(
@@ -38,6 +55,8 @@ function rows(
   return deriveMessagesTimelineRows({ timelineEntries, isWorking: false, turnDiffSummaries: [], supportsConversationRollback: false, openRequestIds: projected.openRequestIds, answeredRequestIds: projected.answeredRequestIds, ...extra });
 }
 const turnFolds = (list: ReturnType<typeof rows>) => list.flatMap((row) => (row.kind === "turn-fold" ? [row] : []));
+const shownTexts = (list: ReturnType<typeof rows>) =>
+  list.flatMap((row) => (row.kind === "message" && row.message.role === "assistant" ? [row.message.text] : []));
 
 describe("host-folded turns (Perf-R6a)", () => {
   it("a folded turn without its work has no fold row unless the host said it folded it", () => {
@@ -75,7 +94,7 @@ describe("host-folded turns (Perf-R6a)", () => {
 describe("host-folded turns without an answer (Perf-R6a review)", () => {
   // r1 settled without any assistant message: the host folded all of its work, so nothing of it is drawn.
   const answerless = [accepted(1, "i1", "first"), started(2, "r1", ["i1"]), finished(5, "r1"),
-    accepted(6, "i2", "second"), started(7, "r2", ["i2"]), answer(9, "r2", "a2", "Done with the second."), finished(10, "r2")];
+    accepted(6, "i2", "second"), started(7, "r2", ["i2"]), reply(9, "r2", "a2", "Done with the second."), finished(10, "r2")];
 
   it("draws the fold row right after the turn's prompt", () => {
     const list = rows(answerless, { hostFoldedTurns: new Map([[r1, { durationMs: 3_000, loading: false, error: null }]]) });
@@ -87,9 +106,9 @@ describe("host-folded turns without an answer (Perf-R6a review)", () => {
 
   it("draws the row of a run that started without a prompt at the run's start", () => {
     // r1 started on its own (no input) and settled without an answer: nothing of it is drawn, and no prompt marks it.
-    const promptless = [accepted(1, "i0", "zero"), started(2, "r0", ["i0"]), answer(3, "r0", "a0", "Done with zero."), finished(4, "r0"),
+    const promptless = [accepted(1, "i0", "zero"), started(2, "r0", ["i0"]), reply(3, "r0", "a0", "Done with zero."), finished(4, "r0"),
       started(5, "r1", []), finished(7, "r1"),
-      accepted(8, "i2", "second"), started(9, "r2", ["i2"]), answer(10, "r2", "a2", "Done with the second."), finished(11, "r2")];
+      accepted(8, "i2", "second"), started(9, "r2", ["i2"]), reply(10, "r2", "a2", "Done with the second."), finished(11, "r2")];
     const folds = hostFoldedTurnsByRunId([{ runId: "r1", durationMs: 2_000 }], undefined, promptless);
     expect(folds?.get(r1)?.startedAt).toBe(at(5));
     const list = rows(promptless, { hostFoldedTurns: folds! });
@@ -126,13 +145,6 @@ describe("thread find over folded turns (Perf-R6a)", () => {
 });
 
 describe("replies a steered turn keeps when it folds", () => {
-  const reply = (seq: number, runId: string, id: string, text: string, phase?: "final_answer" | "commentary"): LogLine =>
-    line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false, ...(phase === undefined ? {} : { phase }) }) });
-  const steer = (seq: number, runId: string): LogLine[] => [
-    line(seq, at(seq), { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER: also check the lock", clientRequestId: "c-s" }),
-    line(seq, at(seq), { type: "input.steering", inputId: "i-s", runId }),
-    line(seq, at(seq), { type: "input.delivered", inputId: "i-s", runId, as: "steer", outcome: "accepted" }),
-  ];
   const report = "Findings so far:\n- the cache is stale\n- the lock is never released";
   const result = "## Result\nThe cache now refreshes and the lock is released on every path.";
   // r1: an unphased substantive reply (an engine that sends no phase), a tool, the steer, thin narration, a tool, a
@@ -141,9 +153,7 @@ describe("replies a steered turn keeps when it folds", () => {
     ...steer(5, "r1"), reply(6, "r1", "a-narr", "Checking files."), command(7, "r1", "c2", "cat lock.rs"),
     reply(8, "r1", "a-pre", "Lock checked.", "final_answer"), reply(9, "r1", "a-comm", "Looking at the cache next.", "commentary"),
     command(10, "r1", "c3", "cargo test"), reply(11, "r1", "a-final", result, "final_answer"), finished(12, "r1"),
-    accepted(13, "i2", "second"), started(14, "r2", ["i2"]), answer(15, "r2", "a2", "Done with the second."), finished(16, "r2")];
-  const shownTexts = (list: ReturnType<typeof rows>) =>
-    list.flatMap((row) => (row.kind === "message" && row.message.role === "assistant" ? [row.message.text] : []));
+    accepted(13, "i2", "second"), started(14, "r2", ["i2"]), reply(15, "r2", "a2", "Done with the second."), finished(16, "r2")];
 
   it("the demo host's replay folding keeps every final answer and unphased substantive reply", () => {
     const { lines } = fakeFoldSettledTurns(steered);
@@ -156,7 +166,7 @@ describe("replies a steered turn keeps when it folds", () => {
     const tail = [accepted(1, "i1", "first"), started(2, "r1", ["i1"]), reply(3, "r1", "a-final", result, "final_answer"),
       reply(4, "r1", "a-tail", "Cleaning up the scratch files.", "commentary"), finished(5, "r1"),
       accepted(6, "i2", "second"), started(7, "r2", ["i2"]), reply(8, "r2", "a-only", "Looked around; nothing to change.", "commentary"), finished(9, "r2"),
-      accepted(10, "i3", "third"), started(11, "r3", ["i3"]), answer(12, "r3", "a3", "Done with the third."), finished(13, "r3")];
+      accepted(10, "i3", "third"), started(11, "r3", ["i3"]), reply(12, "r3", "a3", "Done with the third."), finished(13, "r3")];
     const kept = new Set(fakeFoldSettledTurns(tail).lines.flatMap((entry) => (entry.type === "item.completed" ? [entry.item.id] : [])));
     expect(kept.has("a-final")).toBe(true);
     expect(kept.has("a-tail")).toBe(false);
@@ -175,29 +185,22 @@ describe("replies a steered turn keeps when it folds", () => {
 });
 
 describe("a pending question keeps its explanation visible (#6048)", () => {
-  const reply = (seq: number, runId: string, id: string, text: string, phase: "final_answer" | "commentary"): LogLine =>
-    line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false, phase }) });
   const question = (seq: number, runId: string, id: string, answered: boolean): LogLine =>
-    line(seq, at(seq), {
-      type: "item.completed",
-      runId,
-      engineLocator: null,
-      item: item("t", runId, id, at(seq), {
-        type: "user_input_request",
-        requestId: "req-" + id,
-        questions: [{
-          id: "q1",
-          header: "Choice",
-          question: "Which row should we keep?",
-          options: [
-            { label: "Keep", description: "Use the comparison" },
-            { label: "Drop", description: "Discard it" },
-          ],
-        }],
-        ...(answered
-          ? { questionAnswer: { requestId: "req-" + id, answers: { q1: "Keep" }, attachmentsByQuestionId: {} } }
-          : {}),
-      }),
+    completed(seq, runId, id, {
+      type: "user_input_request",
+      requestId: "req-" + id,
+      questions: [{
+        id: "q1",
+        header: "Choice",
+        question: "Which row should we keep?",
+        options: [
+          { label: "Keep", description: "Use the comparison" },
+          { label: "Drop", description: "Discard it" },
+        ],
+      }],
+      ...(answered
+        ? { questionAnswer: { requestId: "req-" + id, answers: { q1: "Keep" }, attachmentsByQuestionId: {} } }
+        : {}),
     });
   // Commentary, not an unphased substantive reply: a markdown table and a live-html fence live in this message.
   const explanation = [
@@ -223,8 +226,6 @@ describe("a pending question keeps its explanation visible (#6048)", () => {
     reply(7, "r1", "a-final", finalText, "final_answer"),
     finished(8, "r1"),
   ];
-  const shownTexts = (list: ReturnType<typeof rows>) =>
-    list.flatMap((row) => (row.kind === "message" && row.message.role === "assistant" ? [row.message.text] : []));
   const commands = (list: ReturnType<typeof rows>) =>
     list.flatMap((row) => (row.kind === "work" ? row.groupedEntries.flatMap((entry) => (entry.command === undefined ? [] : [entry.command])) : []));
   const questionLabels = (list: ReturnType<typeof rows>) =>
@@ -233,11 +234,6 @@ describe("a pending question keeps its explanation visible (#6048)", () => {
     line(seq, at(seq), { type: "request.opened", requestId, runId: "r1", itemId, kind: "question", summary: "Which row should we keep?" });
   const closeQuestion = (seq: number, requestId: string, outcome: "cancel" | "expired" | "answered"): LogLine =>
     line(seq, at(seq), { type: "request.resolved", requestId, outcome });
-  const steer = (seq: number): LogLine[] => [
-    line(seq, at(seq), { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER: also check the lock", clientRequestId: "c-s" }),
-    line(seq, at(seq), { type: "input.steering", inputId: "i-s", runId: "r1" }),
-    line(seq, at(seq), { type: "input.delivered", inputId: "i-s", runId: "r1", as: "steer", outcome: "accepted" }),
-  ];
 
   it("keeps the commentary explanation outside the fold while the request is open", () => {
     const list = rows([...asked(false, ""), openQuestion(6, "req-q1", "q1")]);
@@ -301,35 +297,28 @@ describe("a pending question keeps its explanation visible (#6048)", () => {
     expect(shownTexts(rows(lines))).toEqual([""]);
   });
 
-  it("does not keep commentary from before a steer that precedes the open question", () => {
-    const lines = [
+  function steeredQuestion(withExplanation: boolean) {
+    const seq = withExplanation ? 6 : 5;
+    return [
       accepted(1, "i1", "compare the options"),
       started(2, "r1", ["i1"]),
       reply(3, "r1", "a-before", "Before the steer.", "commentary"),
-      ...steer(4),
-      command(5, "r1", "c-date", "date"),
-      question(6, "r1", "q1", false),
-      openQuestion(6, "req-q1", "q1"),
-      reply(7, "r1", "a-final", "", "final_answer"),
-      finished(8, "r1"),
+      ...steer(4, "r1"),
+      ...(withExplanation ? [reply(5, "r1", "a-after", "After the steer.", "commentary")] : []),
+      command(seq, "r1", "c-date", "date"),
+      question(seq + 1, "r1", "q1", false),
+      openQuestion(seq + 1, "req-q1", "q1"),
+      reply(seq + 2, "r1", "a-final", "", "final_answer"),
+      finished(seq + 3, "r1"),
     ];
-    expect(shownTexts(rows(lines))).toEqual([""]);
+  }
+
+  it("does not keep commentary from before a steer that precedes the open question", () => {
+    expect(shownTexts(rows(steeredQuestion(false)))).toEqual([""]);
   });
 
   it("keeps the explanation that follows a steer", () => {
-    const lines = [
-      accepted(1, "i1", "compare the options"),
-      started(2, "r1", ["i1"]),
-      reply(3, "r1", "a-before", "Before the steer.", "commentary"),
-      ...steer(4),
-      reply(5, "r1", "a-after", "After the steer.", "commentary"),
-      command(6, "r1", "c-date", "date"),
-      question(7, "r1", "q1", false),
-      openQuestion(7, "req-q1", "q1"),
-      reply(8, "r1", "a-final", "", "final_answer"),
-      finished(9, "r1"),
-    ];
-    expect(shownTexts(rows(lines))).toEqual(["After the steer.", ""]);
+    expect(shownTexts(rows(steeredQuestion(true)))).toEqual(["After the steer.", ""]);
   });
 });
 
@@ -338,28 +327,19 @@ describe("a pending question keeps its explanation visible (#6048)", () => {
 // resolves it. The draft must stay readable after the answer, and after the next turn, beside the answered question.
 describe("an answered request.ask keeps its draft visible (#6296)", () => {
   const draft = ["Draft reply to the customer:", "", "Thanks for the report. We fixed the export and will ship it Monday."].join("\n");
-  const commentary = (seq: number, runId: string, id: string, text: string): LogLine =>
-    line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false, phase: "commentary" }) });
-  const finalReply = (seq: number, runId: string, id: string, text: string): LogLine =>
-    line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false, phase: "final_answer" }) });
   const askItem = (seq: number): LogLine =>
-    line(seq, at(seq), {
-      type: "item.completed",
-      runId: "r1",
-      engineLocator: null,
-      item: item("t", "r1", "item_req-ask", at(seq), {
-        type: "user_input_request",
-        requestId: "req-ask",
-        questions: [{
-          id: "review",
-          header: "Draft",
-          question: "Does this draft work?",
-          options: [
-            { label: "Looks good", description: "Send it as written" },
-            { label: "I have edits", description: "Change it first" },
-          ],
-        }],
-      }),
+    completed(seq, "r1", "item_req-ask", {
+      type: "user_input_request",
+      requestId: "req-ask",
+      questions: [{
+        id: "review",
+        header: "Draft",
+        question: "Does this draft work?",
+        options: [
+          { label: "Looks good", description: "Send it as written" },
+          { label: "I have edits", description: "Change it first" },
+        ],
+      }],
     });
   const askOpened = (seq: number): LogLine =>
     line(seq, at(seq), { type: "request.opened", requestId: "req-ask", runId: null, itemId: "item_req-ask", kind: "question", origin: "agent", summary: "Does this draft work?" });
@@ -368,17 +348,15 @@ describe("an answered request.ask keeps its draft visible (#6296)", () => {
   const draftTurn = (outcome: "answered" | "cancel"): LogLine[] => [
     accepted(1, "i1", "draft a reply to the customer"),
     started(2, "r1", ["i1"]),
-    commentary(3, "r1", "a-look", "Reading the ticket."),
+    reply(3, "r1", "a-look", "Reading the ticket.", "commentary"),
     command(4, "r1", "c-ticket", "goat ticket show 42"),
-    commentary(5, "r1", "a-draft", draft),
+    reply(5, "r1", "a-draft", draft, "commentary"),
     askItem(6),
     askOpened(6),
     askResolved(7, outcome),
-    finalReply(8, "r1", "a-final", "Tell me what to change."),
+    reply(8, "r1", "a-final", "Tell me what to change.", "final_answer"),
     finished(9, "r1"),
   ];
-  const shownTexts = (list: ReturnType<typeof rows>) =>
-    list.flatMap((row) => (row.kind === "message" && row.message.role === "assistant" ? [row.message.text] : []));
 
   it("keeps the draft outside the work fold after the person answers", () => {
     const list = rows(draftTurn("answered"));
@@ -392,7 +370,7 @@ describe("an answered request.ask keeps its draft visible (#6296)", () => {
       accepted(10, "i2", "make it shorter"),
       started(11, "r2", ["i2"]),
       command(12, "r2", "c-edit", "goat ticket draft 42"),
-      finalReply(13, "r2", "a-shorter", "Shortened."),
+      reply(13, "r2", "a-shorter", "Shortened.", "final_answer"),
       finished(14, "r2"),
     ]);
     expect(shownTexts(list)).toEqual([draft, "Tell me what to change.", "Shortened."]);
@@ -406,7 +384,7 @@ describe("an answered request.ask keeps its draft visible (#6296)", () => {
     const nextTurn = [
       accepted(10, "i2", "make it shorter"),
       started(11, "r2", ["i2"]),
-      finalReply(12, "r2", "a-shorter", "Shortened."),
+      reply(12, "r2", "a-shorter", "Shortened.", "final_answer"),
       finished(13, "r2"),
     ];
     const answered = fakeFoldSettledTurns([...draftTurn("answered"), ...nextTurn]);
@@ -420,12 +398,15 @@ describe("an answered request.ask keeps its draft visible (#6296)", () => {
 describe("a reply whose files come after its words", () => {
   it("keeps the words in view when the last message holds files alone", () => {
     const file = { type: "file", id: "att-1", name: "report.hwp", mimeType: "application/x-hwp", sizeBytes: 10 };
-    const message = (seq: number, id: string, text: string, extra: object): LogLine =>
-      line(seq, at(seq), { type: "item.completed", runId: "r1", engineLocator: null, item: item("t", "r1", id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false, ...extra } as never) });
     const list = rows([
-      accepted(1, "i1", "make a report"), started(2, "r1", ["i1"]), message(3, "note", "Looking.", { phase: "commentary" }), command(4, "r1", "c1", "ls"),
-      message(5, "words", "The report is ready.", { phase: "commentary" }), command(6, "r1", "c2", "deliver"),
-      message(7, "files", "", { phase: "final_answer", attachments: [file] }), finished(8, "r1"),
+      accepted(1, "i1", "make a report"), started(2, "r1", ["i1"]),
+      reply(3, "r1", "note", "Looking.", "commentary"), command(4, "r1", "c1", "ls"),
+      reply(5, "r1", "words", "The report is ready.", "commentary"), command(6, "r1", "c2", "deliver"),
+      completed(7, "r1", "files", {
+        type: "assistant_message", messageId: "m-files", text: "", streaming: false,
+        phase: "final_answer", attachments: [file],
+      }),
+      finished(8, "r1"),
     ]);
     const shown = list.flatMap((row) => (row.kind === "message" && row.message.role === "assistant" ? [[row.message.text, row.message.attachments?.length ?? 0]] : []));
     expect(shown).toEqual([["The report is ready.", 0], ["", 1]]);

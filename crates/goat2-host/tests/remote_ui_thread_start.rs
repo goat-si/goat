@@ -1,105 +1,29 @@
-//! Deterministic loopback integration tests for Bridge #2:
-//! Remote Thread Dispatch over Pen 2 (`ws/peer.rs` `/mesh/rpc`).
-//!
-//! Two real `goat2-host` `Host` instances (`peer-a` and `peer-b`) are connected bidirectionally
-//! through their real `ws::peer::peer_router` + `serve_peers` + `PeerAccess` + `MeshHello` stack
-//! over in-memory duplex streams, exercising the entire Pen 2 peer RPC transport, scope
-//! authorization, `<remote_reports>` prompt-injection framing, and completion wakes.
+//! Remote UI thread starts and project operations over the real Pen 2 peer routers.
 
-use std::collections::{BTreeSet, HashMap};
+#[path = "support/attachment_peers.rs"]
+pub mod attachment_peers;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use attachment_peers::{Loopback, Node, Profile, legacy_peer, open_node, peer, test_model};
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{ClientFrame, MachineRef, ModelSelection, RuntimeMode, ThreadKind};
+use goat2_contracts::{ClientFrame, MachineRef, ProviderInteractionMode, RuntimeMode, ThreadKind};
 use goat2_host::api::WsHost;
-use goat2_host::core::{Host, HostOptions};
-use goat2_host::engine::fake::{FakeEngine, FakeScript};
-use goat2_host::mcp::remote_dispatch::{OpenedPeerStream, PeerDialer, RemoteDialError};
-use goat2_host::stall::StallRecorder;
-use goat2_host::store::LaneAStore;
-use goat2_host::ws::WsOptions;
-use goat2_host::ws::peer::{Peer, PeerAccess, PeerIo, peer_io, peer_router, serve_peers};
-use tokio::sync::mpsc;
+use goat2_host::core::Host;
+use goat2_host::mcp::remote_dispatch::{
+    OpenedPeerStream, PeerDialer, PeerRpcBody, PeerRpcRequest, RemoteDialError, UiListRefsRequest,
+    handle_peer_rpc, handle_peer_rpc_with_access,
+};
+use goat2_host::ws::peer::peer_io;
 
-struct PeerNodeHarness {
-    _dir: tempfile::TempDir,
-    host: Host,
-    _fake: FakeEngine,
-    _access: Arc<PeerAccess>,
-    streams: mpsc::Sender<(PeerIo, Peer)>,
-    _server: tokio::task::JoinHandle<()>,
-}
-
-/// Delivers an accepted peer stream (and the proved caller) to one in-process peer router.
-type PeerAccept = mpsc::Sender<(PeerIo, Peer)>;
-
-/// Loopback dialer that connects a caller peer to target peers' real `ws::peer::peer_router`.
-struct LoopbackMeshDialer {
-    caller: Peer,
-    peers: Mutex<HashMap<String, (String, PeerAccept)>>,
-    dialed: Mutex<Vec<String>>,
-}
+const LEGACY_START_CAPS: &[&str] = &["remote_dispatch/1", "ui_start_thread/1"];
 
 struct PausedDialer {
-    inner: Arc<LoopbackMeshDialer>,
+    inner: Arc<Loopback>,
     started: tokio::sync::Notify,
     release: tokio::sync::Notify,
-}
-
-struct LegacyDialer {
-    sent: Arc<std::sync::atomic::AtomicBool>,
-    supports_ui_start: bool,
-}
-
-#[async_trait]
-impl PeerDialer for LegacyDialer {
-    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
-        Some(device_id.to_owned())
-    }
-    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-        let (client, server) = tokio::io::duplex(65536);
-        let device = host.to_owned();
-        let sent = self.sent.clone();
-        let supports_ui_start = self.supports_ui_start;
-        tokio::spawn(async move {
-            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-            let hello = goat2_contracts::HostFrame::MeshHello {
-                hello: goat2_contracts::MeshHello {
-                    protocol_version: 1,
-                    min_protocol_version: 1,
-                    capabilities: if supports_ui_start {
-                        vec!["remote_dispatch/1".into(), "ui_start_thread/1".into()]
-                    } else {
-                        vec!["remote_dispatch/1".into()]
-                    },
-                    host_version: "old".into(),
-                },
-                machine: MachineRef {
-                    node_id: device,
-                    name: "old".into(),
-                },
-            };
-            ws.send(tokio_tungstenite::tungstenite::Message::Text(
-                serde_json::to_string(&hello).unwrap().into(),
-            ))
-            .await
-            .unwrap();
-            if matches!(
-                ws.next().await,
-                Some(Ok(tokio_tungstenite::tungstenite::Message::Text(_)))
-            ) {
-                sent.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
-        });
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: host.into(),
-            peer_name: host.into(),
-            expect_device: None,
-        })
-    }
 }
 
 #[async_trait]
@@ -114,136 +38,52 @@ impl PeerDialer for PausedDialer {
     }
 }
 
-impl LoopbackMeshDialer {
-    fn new(caller_id: &str, caller_name: &str) -> Arc<Self> {
-        Arc::new(Self {
-            caller: Peer {
-                node_id: caller_id.to_owned(),
-                name: caller_name.to_owned(),
-            },
-            peers: Mutex::new(HashMap::new()),
-            dialed: Mutex::new(Vec::new()),
-        })
-    }
-
-    fn dialed_hosts(&self) -> Vec<String> {
-        self.dialed.lock().unwrap().clone()
-    }
-
-    fn register(&self, alias: &str, node_id: &str, streams: mpsc::Sender<(PeerIo, Peer)>) {
-        self.peers
-            .lock()
-            .unwrap()
-            .insert(alias.to_owned(), (node_id.to_owned(), streams));
-    }
-}
-
-#[async_trait]
-impl PeerDialer for LoopbackMeshDialer {
-    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
-        self.peers
-            .lock()
-            .unwrap()
-            .get(device_id)
-            .map(|(node, _)| node.clone())
-    }
-    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-        self.dialed.lock().unwrap().push(host.to_owned());
-        let (peer_node_id, tx) = {
-            let map = self.peers.lock().unwrap();
-            map.get(host)
-                .cloned()
-                .ok_or_else(|| RemoteDialError::UnknownPeer(host.to_owned()))?
-        };
-        let (client, server) = tokio::io::duplex(1 << 16);
-        tx.send((peer_io(Vec::new(), server), self.caller.clone()))
-            .await
-            .map_err(|_| RemoteDialError::Unreachable(format!("peer '{host}' closed")))?;
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: peer_node_id.clone(),
-            peer_name: host.to_owned(),
-            expect_device: None,
-        })
-    }
-}
-
-async fn make_peer(node_id: &str, members: &[&str], script: FakeScript) -> PeerNodeHarness {
-    make_peer_with_machine(node_id, members, script, true).await
-}
-
-async fn make_peer_with_machine(
-    node_id: &str,
-    members: &[&str],
-    script: FakeScript,
-    expose_machine: bool,
-) -> PeerNodeHarness {
-    make_peer_at(
+async fn make_peer(node_id: &str, members: &[&str]) -> Node {
+    open_node(
         tempfile::tempdir().unwrap(),
         node_id,
         members,
-        script,
-        expose_machine,
+        Profile::Ui {
+            publish_machine: true,
+        },
     )
     .await
 }
 
-/// A peer on `dir` (a restart reopens the same data dir).
-async fn make_peer_at(
-    dir: tempfile::TempDir,
-    node_id: &str,
-    members: &[&str],
-    script: FakeScript,
-    expose_machine: bool,
-) -> PeerNodeHarness {
-    let path = dir.path().to_path_buf();
-    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
-        .with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch));
-    opts.plan_mode_enabled = true; // Plan coverage behind the host switch (off by default, owner 2026-12-05)
-    opts.memory_sample = Duration::from_secs(3600);
-    opts.child_coalesce = Duration::from_millis(10);
-    opts.collect_window = Duration::from_millis(10);
-    let (store, _) = LaneAStore::open(&path).unwrap();
-    let stall = StallRecorder::open(&path).unwrap();
-    let fake = FakeEngine::new(script);
-    let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
-    let machine: MachineRef =
-        serde_json::from_value(serde_json::json!({"nodeId": node_id, "name": node_id})).unwrap();
-    if expose_machine {
-        host.set_machine(machine);
-    }
-    host.start(&[]).await.unwrap();
+async fn unpublished_peer() -> Node {
+    open_node(
+        tempfile::tempdir().unwrap(),
+        "unused",
+        &[],
+        Profile::Ui {
+            publish_machine: false,
+        },
+    )
+    .await
+}
 
-    let access = PeerAccess::new(node_id);
-    access.set_members(
-        members
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect::<BTreeSet<_>>(),
-    );
-    let (streams, rx) = mpsc::channel(32);
-    let router = peer_router(Arc::new(host.clone()), access.clone(), WsOptions::default());
-    let server = tokio::spawn(serve_peers(rx, router));
+async fn peers() -> (Node, Node) {
+    let a = make_peer("peer-a", &["peer-b"]).await;
+    let b = make_peer("peer-b", &["peer-a"]).await;
+    (a, b)
+}
 
-    PeerNodeHarness {
-        _dir: dir,
-        host,
-        _fake: fake,
-        _access: access,
-        streams,
-        _server: server,
-    }
+fn ui_dialer() -> Arc<Loopback> {
+    Loopback::new("peer-a", "peer-b", attachment_peers::Route::UiStart)
+}
+
+fn connect(a: &Node, b: &Node) -> Arc<Loopback> {
+    let dialer = ui_dialer();
+    dialer.register(b);
+    a.host.set_peer_dialer(dialer.clone());
+    dialer
 }
 
 #[tokio::test]
 async fn remote_ui_start_creates_thread_on_peer() {
-    let peer_a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let peer_b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
+    let (peer_a, peer_b) = peers().await;
     let before = peer_b.host.store().cards().len();
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer);
+    connect(&peer_a, &peer_b);
     let result = peer_a
         .host
         .command(start("peer-b", "ui-start", "hello"))
@@ -271,11 +111,8 @@ async fn remote_ui_start_creates_thread_on_peer() {
 
 #[tokio::test]
 async fn remote_start_in_a_project_the_peer_lost_names_the_machine() {
-    let peer_a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let peer_b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer);
+    let (peer_a, peer_b) = peers().await;
+    connect(&peer_a, &peer_b);
     let mut frame = start("peer-b", "lost-project", "hello");
     if let ClientFrame::StartThread { project_id, .. } = &mut frame {
         *project_id = Some(serde_json::from_value(serde_json::json!("project-gone")).unwrap());
@@ -293,13 +130,11 @@ async fn remote_start_in_a_project_the_peer_lost_names_the_machine() {
 #[tokio::test]
 async fn remote_ui_plan_is_preserved_and_unsupported_provider_is_refused() {
     use goat2_contracts::{
-        ProviderInteractionMode, ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus,
-        ServerProviderState,
+        ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderState,
     };
-    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
-    b._fake.set_supports_plan_mode(true);
-    b._fake.set_probe(Ok(ProviderProbeResult {
+    let (a, b) = peers().await;
+    b.fake.set_supports_plan_mode(true);
+    b.fake.set_probe(Ok(ProviderProbeResult {
         slash_commands: None,
         skills: None,
         installed: true,
@@ -327,29 +162,15 @@ async fn remote_ui_plan_is_preserved_and_unsupported_provider_is_refused() {
         })
         .await
         .unwrap();
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer);
-    let mut request = start("peer-b", "plan-ui", "hello");
-    if let ClientFrame::StartThread {
-        interaction_mode, ..
-    } = &mut request
-    {
-        *interaction_mode = Some(ProviderInteractionMode::Plan);
-    }
+    connect(&a, &b);
+    let request = plan_start("plan-ui");
     let id = a.host.command(request).await.unwrap().thread_id.unwrap();
     assert_eq!(
         b.host.store().card(&id).unwrap().engine.interaction_mode,
         Some(ProviderInteractionMode::Plan)
     );
-    b._fake.set_supports_plan_mode(false);
-    let mut request = start("peer-b", "unsupported-plan-ui", "hello");
-    if let ClientFrame::StartThread {
-        interaction_mode, ..
-    } = &mut request
-    {
-        *interaction_mode = Some(ProviderInteractionMode::Plan);
-    }
+    b.fake.set_supports_plan_mode(false);
+    let request = plan_start("unsupported-plan-ui");
     let err = a.host.command(request).await.unwrap_err();
     assert_eq!(err.reason, "not_allowed");
     assert!(!err.message.is_empty());
@@ -357,19 +178,9 @@ async fn remote_ui_plan_is_preserved_and_unsupported_provider_is_refused() {
 
 #[tokio::test]
 async fn remote_ui_plan_refuses_peer_without_ui_interaction_capability() {
-    let a = make_peer("peer-a", &[], FakeScript::default()).await;
-    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    a.host.set_peer_dialer(Arc::new(LegacyDialer {
-        sent: sent.clone(),
-        supports_ui_start: true,
-    }));
-    let mut request = start("peer-b", "legacy-plan", "hello");
-    if let ClientFrame::StartThread {
-        interaction_mode, ..
-    } = &mut request
-    {
-        *interaction_mode = Some(goat2_contracts::ProviderInteractionMode::Plan);
-    }
+    let a = make_peer("peer-a", &[]).await;
+    let sent = legacy_peer(&a.host, Some("old"), LEGACY_START_CAPS);
+    let request = plan_start("legacy-plan");
     let err = a.host.command(request).await.unwrap_err();
     assert_eq!(err.reason, "not_allowed");
     assert!(err.message.contains("interaction mode"));
@@ -379,12 +190,8 @@ async fn remote_ui_plan_refuses_peer_without_ui_interaction_capability() {
 /// A legacy Plan option with no interactionMode still needs a peer that keeps the mode on a start.
 #[tokio::test]
 async fn remote_ui_legacy_plan_option_refuses_peer_without_ui_interaction_capability() {
-    let a = make_peer("peer-a", &[], FakeScript::default()).await;
-    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    a.host.set_peer_dialer(Arc::new(LegacyDialer {
-        sent: sent.clone(),
-        supports_ui_start: true,
-    }));
+    let a = make_peer("peer-a", &[]).await;
+    let sent = legacy_peer(&a.host, Some("old"), LEGACY_START_CAPS);
     let mut request = start("peer-b", "legacy-plan-option", "hello");
     if let ClientFrame::StartThread {
         model_selection: Some(selection),
@@ -419,11 +226,7 @@ fn start(target: &str, key: &str, text: &str) -> ClientFrame {
         bot_id: None,
         parent: None,
         side_chat_of: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-6.1-terra".into(),
-            options: None,
-        }),
+        model_selection: Some(test_model()),
         runtime_mode: Some(RuntimeMode::FullAccess),
         cwd: None,
         text: Some(text.into()),
@@ -431,6 +234,17 @@ fn start(target: &str, key: &str, text: &str) -> ClientFrame {
         workspace_strategy: None,
         project_id: None,
     }
+}
+
+fn plan_start(key: &str) -> ClientFrame {
+    let mut request = start("peer-b", key, "hello");
+    if let ClientFrame::StartThread {
+        interaction_mode, ..
+    } = &mut request
+    {
+        *interaction_mode = Some(ProviderInteractionMode::Plan);
+    }
+    request
 }
 
 fn options(target: &str) -> ClientFrame {
@@ -446,11 +260,8 @@ fn options(target: &str) -> ClientFrame {
 
 #[tokio::test]
 async fn remote_options_return_peer_projects_and_enabled_providers() {
-    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer);
+    let (a, b) = peers().await;
+    connect(&a, &b);
     assert!(
         a.host
             .command(options("peer-b"))
@@ -461,8 +272,8 @@ async fn remote_options_return_peer_projects_and_enabled_providers() {
             .projects
             .is_empty()
     );
-    let repo = b._dir.path().join("repo");
-    let plain = b._dir.path().join("plain");
+    let repo = b.dir.path().join("repo");
+    let plain = b.dir.path().join("plain");
     std::fs::create_dir(&repo).unwrap();
     std::fs::create_dir(&plain).unwrap();
     assert!(
@@ -524,17 +335,12 @@ async fn remote_options_return_peer_projects_and_enabled_providers() {
 
 #[tokio::test]
 async fn remote_options_refuse_unknown_device_and_older_peer() {
-    let a = make_peer("peer-a", &[], FakeScript::default()).await;
-    a.host
-        .set_peer_dialer(LoopbackMeshDialer::new("peer-a", "peer-a"));
+    let a = make_peer("peer-a", &[]).await;
+    a.host.set_peer_dialer(ui_dialer());
     let err = a.host.command(options("missing")).await.unwrap_err();
     assert_eq!(err.reason, "not_available");
     assert!(err.message.contains("Machine missing"));
-    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    a.host.set_peer_dialer(Arc::new(LegacyDialer {
-        sent: sent.clone(),
-        supports_ui_start: false,
-    }));
+    let sent = legacy_peer(&a.host, Some("old"), &["remote_dispatch/1"]);
     let err = a.host.command(options("peer-b")).await.unwrap_err();
     assert_eq!(err.reason, "not_available");
     assert!(err.message.contains("Machine peer-b") && err.message.contains("older"));
@@ -543,12 +349,9 @@ async fn remote_options_refuse_unknown_device_and_older_peer() {
 
 #[tokio::test]
 async fn retry_reuses_thread_and_rejects_changed_payload() {
-    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
+    let (a, b) = peers().await;
     let before = b.host.store().cards().len();
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer);
+    connect(&a, &b);
     let first = a
         .host
         .command(start("peer-b", "same", "hello"))
@@ -571,18 +374,15 @@ async fn retry_reuses_thread_and_rejects_changed_payload() {
 
 #[tokio::test]
 async fn retry_from_new_origin_replays_receiver_receipt() {
-    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
+    let (a, b) = peers().await;
     let before = b.host.store().cards().len();
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer.clone());
+    let dialer = connect(&a, &b);
     let first = a
         .host
         .command(start("peer-b", "receipt", "hello"))
         .await
         .unwrap();
-    let restarted = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
+    let restarted = make_peer("peer-a", &["peer-b"]).await;
     restarted.host.set_peer_dialer(dialer);
     let second = restarted
         .host
@@ -601,7 +401,7 @@ async fn retry_from_new_origin_replays_receiver_receipt() {
 
 #[tokio::test]
 async fn local_target_uses_local_start() {
-    let a = make_peer("peer-a", &[], FakeScript::default()).await;
+    let a = make_peer("peer-a", &[]).await;
     let value = a
         .host
         .command(start("peer-a", "local", "hello"))
@@ -612,9 +412,9 @@ async fn local_target_uses_local_start() {
 
 #[tokio::test]
 async fn local_target_uses_persisted_identity_before_machine_publication() {
-    let a = make_peer_with_machine("unused", &[], FakeScript::default(), false).await;
+    let a = unpublished_peer().await;
     let id =
-        std::fs::read_to_string(a._dir.path().join(goat2_fleet::identity::DEVICE_ID_FILE)).unwrap();
+        std::fs::read_to_string(a.dir.path().join(goat2_fleet::identity::DEVICE_ID_FILE)).unwrap();
     let id = id.trim();
     let value = a
         .host
@@ -626,11 +426,9 @@ async fn local_target_uses_persisted_identity_before_machine_publication() {
 
 #[tokio::test]
 async fn offline_and_wrong_device_fail_before_launch() {
-    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let b = make_peer("wrong-device", &["peer-a"], FakeScript::default()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer);
+    let a = make_peer("peer-a", &["peer-b"]).await;
+    let b = make_peer("wrong-device", &["peer-a"]).await;
+    connect(&a, &b);
     assert_eq!(
         a.host
             .command(start("missing", "missing", "hello"))
@@ -651,7 +449,7 @@ async fn offline_and_wrong_device_fail_before_launch() {
 
 #[tokio::test]
 async fn unsupported_options_fail_before_dial() {
-    let a = make_peer("peer-a", &[], FakeScript::default()).await;
+    let a = make_peer("peer-a", &[]).await;
     let mut frame = start("peer-b", "unsupported", "hello");
     if let ClientFrame::StartThread { kind, .. } = &mut frame {
         *kind = ThreadKind::Worker;
@@ -664,12 +462,8 @@ async fn unsupported_options_fail_before_dial() {
 
 #[tokio::test]
 async fn legacy_peer_is_refused_before_operation_is_sent() {
-    let a = make_peer("peer-a", &[], FakeScript::default()).await;
-    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    a.host.set_peer_dialer(Arc::new(LegacyDialer {
-        sent: sent.clone(),
-        supports_ui_start: false,
-    }));
+    let a = make_peer("peer-a", &[]).await;
+    let sent = legacy_peer(&a.host, Some("old"), &["remote_dispatch/1"]);
     assert_eq!(
         a.host
             .command(start("peer-b", "legacy", "hello"))
@@ -683,12 +477,9 @@ async fn legacy_peer_is_refused_before_operation_is_sent() {
 
 #[tokio::test]
 async fn receiver_cordon_refuses_and_retry_succeeds_after_uncordon() {
-    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
+    let (a, b) = peers().await;
     goat2_host::control::machine::cordon_machine(&b.host, "peer-b");
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer);
+    connect(&a, &b);
     assert_eq!(
         a.host
             .command(start("peer-b", "cordon", "hello"))
@@ -708,12 +499,9 @@ async fn receiver_cordon_refuses_and_retry_succeeds_after_uncordon() {
 
 #[tokio::test]
 async fn failed_reservation_persistence_refuses_without_starting() {
-    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
-    std::fs::write(b._dir.path().join("remote-dispatch"), b"not a directory").unwrap();
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer);
+    let (a, b) = peers().await;
+    std::fs::write(b.dir.path().join("remote-dispatch"), b"not a directory").unwrap();
+    connect(&a, &b);
     assert_eq!(
         a.host
             .command(start("peer-b", "storage", "hello"))
@@ -726,10 +514,9 @@ async fn failed_reservation_persistence_refuses_without_starting() {
 
 #[tokio::test]
 async fn remote_dial_does_not_hold_command_lock_and_cancel_retry_recontacts() {
-    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
-    let inner = LoopbackMeshDialer::new("peer-a", "peer-a");
-    inner.register("peer-b", "peer-b", b.streams.clone());
+    let (a, b) = peers().await;
+    let inner = ui_dialer();
+    inner.register(&b);
     let dialer = Arc::new(PausedDialer {
         inner: inner.clone(),
         started: tokio::sync::Notify::new(),
@@ -854,15 +641,12 @@ async fn send_and_read_ws(
 
 #[tokio::test]
 async fn remote_list_refs_over_ws_and_two_hosts_returns_peer_branches() {
-    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer.clone());
+    let (a, b) = peers().await;
+    let dialer = connect(&a, &b);
 
-    let remote_repo = b._dir.path().join("remote-repo");
+    let remote_repo = b.dir.path().join("remote-repo");
     init_test_repo(&remote_repo);
-    let remote_plain = b._dir.path().join("plain");
+    let remote_plain = b.dir.path().join("plain");
     std::fs::create_dir(&remote_plain).unwrap();
     for (title, path) in [
         ("remote-repo", &remote_repo),
@@ -884,24 +668,23 @@ async fn remote_list_refs_over_ws_and_two_hosts_returns_peer_branches() {
             .await
             .unwrap();
     }
-    let local_repo = a._dir.path().join("local-repo");
+    let local_repo = a.dir.path().join("local-repo");
     init_test_repo(&local_repo);
 
     let (ws_url, _ws_server) = bind_ws(a.host.clone()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
 
     let cwd = remote_repo.to_string_lossy().into_owned();
-    let reply = send_and_read_ws(
-        &mut ws,
+    let list_refs = |suffix: &str, cwd: &str| {
         serde_json::json!({
             "type": "list_refs",
-            "reqId": "r1",
-            "clientRequestId": "c1",
+            "reqId": format!("r{suffix}"),
+            "clientRequestId": format!("c{suffix}"),
             "cwd": cwd,
-            "machine": {"nodeId": "peer-b", "name": "Studio"}
-        }),
-    )
-    .await;
+            "machine": on_studio(),
+        })
+    };
+    let reply = send_and_read_ws(&mut ws, list_refs("1", &cwd)).await;
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(dialer.dialed_hosts(), vec!["peer-b"]);
     let list = &reply["value"]["listRefs"];
@@ -924,58 +707,31 @@ async fn remote_list_refs_over_ws_and_two_hosts_returns_peer_branches() {
         "expected remote ref origin/release/v2: {refs:?}"
     );
 
-    // Multi-page cursor pagination + includeMatchingRemoteRefs + refKind over two hosts.
-    let page1 = send_and_read_ws(
-        &mut ws,
-        serde_json::json!({
-            "type": "list_refs",
-            "reqId": "r2a",
-            "clientRequestId": "c2a",
-            "cwd": cwd,
-            "limit": 1,
-            "includeMatchingRemoteRefs": true,
-            "machine": {"nodeId": "peer-b", "name": "Studio"}
-        }),
-    )
-    .await;
+    let page = |suffix: &str| {
+        let mut request = list_refs(suffix, &cwd);
+        request["limit"] = 1.into();
+        request["includeMatchingRemoteRefs"] = true.into();
+        request
+    };
+    let page1 = send_and_read_ws(&mut ws, page("2a")).await;
     assert_eq!(page1["ok"], true, "{page1}");
     let next_cursor = page1["value"]["listRefs"]["nextCursor"]
         .as_u64()
         .expect("nextCursor");
     assert_eq!(next_cursor, 1);
-    let page2 = send_and_read_ws(
-        &mut ws,
-        serde_json::json!({
-            "type": "list_refs",
-            "reqId": "r2b",
-            "clientRequestId": "c2b",
-            "cwd": cwd,
-            "cursor": next_cursor,
-            "limit": 1,
-            "includeMatchingRemoteRefs": true,
-            "machine": {"nodeId": "peer-b", "name": "Studio"}
-        }),
-    )
-    .await;
+    let mut next = page("2b");
+    next["cursor"] = next_cursor.into();
+    let page2 = send_and_read_ws(&mut ws, next).await;
     assert_eq!(page2["ok"], true, "{page2}");
     assert_ne!(
         page1["value"]["listRefs"]["refs"][0]["name"],
         page2["value"]["listRefs"]["refs"][0]["name"]
     );
-    let remote_only = send_and_read_ws(
-        &mut ws,
-        serde_json::json!({
-            "type": "list_refs",
-            "reqId": "r2c",
-            "clientRequestId": "c2c",
-            "cwd": cwd,
-            "query": "release",
-            "refKind": "remote",
-            "limit": 1,
-            "machine": {"nodeId": "peer-b", "name": "Studio"}
-        }),
-    )
-    .await;
+    let mut filtered = list_refs("2c", &cwd);
+    filtered["query"] = "release".into();
+    filtered["refKind"] = "remote".into();
+    filtered["limit"] = 1.into();
+    let remote_only = send_and_read_ws(&mut ws, filtered).await;
     assert_eq!(remote_only["ok"], true, "{remote_only}");
     assert_eq!(
         remote_only["value"]["listRefs"]["refs"]
@@ -987,18 +743,7 @@ async fn remote_list_refs_over_ws_and_two_hosts_returns_peer_branches() {
         vec!["origin/release/v2"]
     );
 
-    // Non-git folder on peer answers isRepo: false.
-    let non_repo = send_and_read_ws(
-        &mut ws,
-        serde_json::json!({
-            "type": "list_refs",
-            "reqId": "r3",
-            "clientRequestId": "c3",
-            "cwd": remote_plain.to_string_lossy(),
-            "machine": {"nodeId": "peer-b", "name": "Studio"}
-        }),
-    )
-    .await;
+    let non_repo = send_and_read_ws(&mut ws, list_refs("3", &remote_plain.to_string_lossy())).await;
     assert_eq!(non_repo["ok"], true, "{non_repo}");
     assert_eq!(non_repo["value"]["listRefs"]["isRepo"], false);
     assert!(
@@ -1008,18 +753,7 @@ async fn remote_list_refs_over_ws_and_two_hosts_returns_peer_branches() {
             .is_empty()
     );
 
-    // Relative cwd on peer is refused with invalid_request.
-    let rel = send_and_read_ws(
-        &mut ws,
-        serde_json::json!({
-            "type": "list_refs",
-            "reqId": "r4",
-            "clientRequestId": "c4",
-            "cwd": "relative/repo",
-            "machine": {"nodeId": "peer-b", "name": "Studio"}
-        }),
-    )
-    .await;
+    let rel = send_and_read_ws(&mut ws, list_refs("4", "relative/repo")).await;
     assert_eq!(rel["ok"], false, "{rel}");
     assert_eq!(rel["error"]["reason"], "invalid_request");
 
@@ -1050,30 +784,28 @@ async fn remote_list_refs_over_ws_and_two_hosts_returns_peer_branches() {
 
 #[tokio::test]
 async fn remote_list_refs_refuses_unknown_mismatch_legacy_no_dialer_and_unauthorized_peer() {
-    // 1. No dialer configured -> retryable not_available.
-    let solo = make_peer_with_machine("unused", &[], FakeScript::default(), false).await;
+    let studio = |id: &str| MachineRef {
+        node_id: id.into(),
+        name: "Studio".into(),
+    };
+    let req = || goat2_host::vcs_refs::ListRefsRequest {
+        cwd: "/remote/repo".into(),
+        ..Default::default()
+    };
+    let solo = unpublished_peer().await;
     let no_dialer_err = solo
         .host
-        .remote_list_refs(
-            &MachineRef {
-                node_id: "peer-b".into(),
-                name: "Studio".into(),
-            },
-            goat2_host::vcs_refs::ListRefsRequest {
-                cwd: "/remote/repo".into(),
-                ..Default::default()
-            },
-        )
+        .remote_list_refs(&studio("peer-b"), req())
         .await
         .unwrap_err();
     assert_eq!(no_dialer_err.reason, "not_available");
     assert!(no_dialer_err.retryable);
 
     // Self-routing via persisted environment-id before set_machine works locally with no dialer.
-    let solo_repo = solo._dir.path().join("solo-repo");
+    let solo_repo = solo.dir.path().join("solo-repo");
     init_test_repo(&solo_repo);
     let persisted_id =
-        std::fs::read_to_string(solo._dir.path().join(goat2_fleet::identity::DEVICE_ID_FILE))
+        std::fs::read_to_string(solo.dir.path().join(goat2_fleet::identity::DEVICE_ID_FILE))
             .unwrap();
     let self_ok = solo
         .host
@@ -1091,48 +823,24 @@ async fn remote_list_refs_refuses_unknown_mismatch_legacy_no_dialer_and_unauthor
         .expect("persisted self id resolves locally");
     assert!(self_ok.is_repo);
 
-    // 2. Unauthorized (non-member) peer is refused by PeerAccess on /mesh/rpc.
-    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let strict_b = make_peer("peer-b", &[], FakeScript::default()).await;
-    let strict_dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    strict_dialer.register("peer-b", "peer-b", strict_b.streams.clone());
-    a.host.set_peer_dialer(strict_dialer);
+    // The receiver does not list the caller as a member.
+    let a = make_peer("peer-a", &["peer-b"]).await;
+    let strict_b = make_peer("peer-b", &[]).await;
+    connect(&a, &strict_b);
     let unauth_err = a
         .host
-        .remote_list_refs(
-            &MachineRef {
-                node_id: "peer-b".into(),
-                name: "Studio".into(),
-            },
-            goat2_host::vcs_refs::ListRefsRequest {
-                cwd: "/remote/repo".into(),
-                ..Default::default()
-            },
-        )
+        .remote_list_refs(&studio("peer-b"), req())
         .await
         .unwrap_err();
     assert_eq!(unauth_err.reason, "not_available");
 
-    // 3. Unknown device and identity mismatch.
-    let wrong = make_peer("wrong-device", &["peer-a"], FakeScript::default()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", wrong.streams.clone());
-    a.host.set_peer_dialer(dialer);
-
-    let req = || goat2_host::vcs_refs::ListRefsRequest {
-        cwd: "/remote/repo".into(),
-        ..Default::default()
-    };
+    // Unknown device and identity mismatch.
+    let wrong = make_peer("wrong-device", &["peer-a"]).await;
+    connect(&a, &wrong);
 
     let missing_err = a
         .host
-        .remote_list_refs(
-            &MachineRef {
-                node_id: "missing".into(),
-                name: "Studio".into(),
-            },
-            req(),
-        )
+        .remote_list_refs(&studio("missing"), req())
         .await
         .unwrap_err();
     assert_eq!(missing_err.reason, "not_available");
@@ -1145,13 +853,7 @@ async fn remote_list_refs_refuses_unknown_mismatch_legacy_no_dialer_and_unauthor
 
     let mismatch_err = a
         .host
-        .remote_list_refs(
-            &MachineRef {
-                node_id: "peer-b".into(),
-                name: "Studio".into(),
-            },
-            req(),
-        )
+        .remote_list_refs(&studio("peer-b"), req())
         .await
         .unwrap_err();
     assert_eq!(mismatch_err.reason, "not_available");
@@ -1162,21 +864,11 @@ async fn remote_list_refs_refuses_unknown_mismatch_legacy_no_dialer_and_unauthor
         mismatch_err.message
     );
 
-    // 4. Legacy fake peer (missing ui_list_refs/1) is refused before any RPC frame is sent.
-    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    a.host.set_peer_dialer(Arc::new(LegacyDialer {
-        sent: sent.clone(),
-        supports_ui_start: false,
-    }));
+    // A peer missing ui_list_refs/1 must receive no RPC.
+    let sent = legacy_peer(&a.host, Some("old"), &["remote_dispatch/1"]);
     let legacy_err = a
         .host
-        .remote_list_refs(
-            &MachineRef {
-                node_id: "peer-b".into(),
-                name: "Studio".into(),
-            },
-            req(),
-        )
+        .remote_list_refs(&studio("peer-b"), req())
         .await
         .unwrap_err();
     assert_eq!(legacy_err.reason, "not_available");
@@ -1188,85 +880,49 @@ async fn remote_list_refs_refuses_unknown_mismatch_legacy_no_dialer_and_unauthor
     assert!(!legacy_err.retryable);
     assert!(!sent.load(std::sync::atomic::Ordering::SeqCst));
 
-    // 5. Receiver-side PeerRpcBody::UiListRefs fails closed without PeerAccess and rejects blank
-    //    cwd, bad limit, blank/overlong query for an authorized peer.
-    let caller = Peer {
-        node_id: "peer-a".into(),
-        name: "peer-a".into(),
+    // Check denied access separately from invalid parameters on an authorized stream.
+    let caller = peer("peer-a");
+    let list_refs = || UiListRefsRequest {
+        cwd: "/remote/repo".into(),
+        query: None,
+        cursor: None,
+        include_matching_remote_refs: false,
+        ref_kind: None,
+        limit: None,
     };
-    let no_access_resp = goat2_host::mcp::remote_dispatch::handle_peer_rpc(
-        &wrong.host,
-        &caller,
-        goat2_host::mcp::remote_dispatch::PeerRpcRequest {
-            req_id: "no-access-req".into(),
-            body: goat2_host::mcp::remote_dispatch::PeerRpcBody::UiListRefs {
-                request: goat2_host::mcp::remote_dispatch::UiListRefsRequest {
-                    cwd: "/remote/repo".into(),
-                    query: None,
-                    cursor: None,
-                    include_matching_remote_refs: false,
-                    ref_kind: None,
-                    limit: None,
-                },
-            },
-            brain_fence: None,
-        },
-    )
-    .await;
+    let rpc = |id: &str, request| PeerRpcRequest::new(id, PeerRpcBody::UiListRefs { request });
+    let no_access_resp =
+        handle_peer_rpc(&wrong.host, &caller, rpc("no-access-req", list_refs())).await;
     assert!(!no_access_resp.ok);
     assert_eq!(no_access_resp.error.unwrap().reason, "not_allowed");
 
     for bad in [
-        goat2_host::mcp::remote_dispatch::UiListRefsRequest {
+        UiListRefsRequest {
             cwd: "   ".into(),
-            query: None,
-            cursor: None,
-            include_matching_remote_refs: false,
-            ref_kind: None,
-            limit: None,
+            ..list_refs()
         },
-        goat2_host::mcp::remote_dispatch::UiListRefsRequest {
-            cwd: "/remote/repo".into(),
-            query: None,
-            cursor: None,
-            include_matching_remote_refs: false,
-            ref_kind: None,
+        UiListRefsRequest {
             limit: Some(0),
+            ..list_refs()
         },
-        goat2_host::mcp::remote_dispatch::UiListRefsRequest {
-            cwd: "/remote/repo".into(),
-            query: None,
-            cursor: None,
-            include_matching_remote_refs: false,
-            ref_kind: None,
+        UiListRefsRequest {
             limit: Some(201),
+            ..list_refs()
         },
-        goat2_host::mcp::remote_dispatch::UiListRefsRequest {
-            cwd: "/remote/repo".into(),
+        UiListRefsRequest {
             query: Some("  ".into()),
-            cursor: None,
-            include_matching_remote_refs: false,
-            ref_kind: None,
-            limit: None,
+            ..list_refs()
         },
-        goat2_host::mcp::remote_dispatch::UiListRefsRequest {
-            cwd: "/remote/repo".into(),
+        UiListRefsRequest {
             query: Some("a".repeat(257)),
-            cursor: None,
-            include_matching_remote_refs: false,
-            ref_kind: None,
-            limit: None,
+            ..list_refs()
         },
     ] {
-        let resp = goat2_host::mcp::remote_dispatch::handle_peer_rpc_with_access(
+        let resp = handle_peer_rpc_with_access(
             &wrong.host,
             &caller,
-            goat2_host::mcp::remote_dispatch::PeerRpcRequest {
-                req_id: "bad-req".into(),
-                body: goat2_host::mcp::remote_dispatch::PeerRpcBody::UiListRefs { request: bad },
-                brain_fence: None,
-            },
-            Some(&wrong._access),
+            rpc("bad-req", bad),
+            Some(&wrong.access),
         )
         .await;
         assert!(!resp.ok);
@@ -1309,16 +965,10 @@ fn side_chat(key: &str, parent: &goat2_contracts::ThreadId, title: &str) -> Clie
     }
 }
 
-/// ui_thread_control.side_chat_fork/1 (review R1 P1): a person's side chat of a thread on another
-/// machine is started through the owner's peer-scoped start receipt: a repeat of the same key (a
-/// retry after a lost reply) and a restarted origin's repeat get the same side chat, changed
-/// arguments conflict, the owner's own local start with the same client key is a different request,
-/// and the outcome is in the owner's persisted UI start receipts (the store and code path a launch
-/// from another machine uses, which a reopened owner reads). An owner reopen itself is not run here.
+/// A restarted origin replays a peer-scoped side chat receipt. The owner stays running.
 #[tokio::test]
 async fn a_remote_side_chat_start_replays_from_a_persisted_peer_scoped_receipt() {
-    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
+    let (a, b) = peers().await;
     let parent = b
         .host
         .command(local_parent("parent"))
@@ -1326,9 +976,7 @@ async fn a_remote_side_chat_start_replays_from_a_persisted_peer_scoped_receipt()
         .unwrap()
         .thread_id
         .unwrap();
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer.clone());
+    let dialer = connect(&a, &b);
     let first = a
         .host
         .command(side_chat("side", &parent, "Side 1"))
@@ -1367,7 +1015,7 @@ async fn a_remote_side_chat_start_replays_from_a_persisted_peer_scoped_receipt()
     assert_ne!(local, first);
     let cards = cards + 1;
     // The origin restarted.
-    let restarted_a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
+    let restarted_a = make_peer("peer-a", &["peer-b"]).await;
     restarted_a.host.set_peer_dialer(dialer.clone());
     let replay = restarted_a
         .host
@@ -1379,9 +1027,8 @@ async fn a_remote_side_chat_start_replays_from_a_persisted_peer_scoped_receipt()
     assert_eq!(replay, first);
     // The owner keeps the outcome in its persisted UI start receipts (the store a launch from
     // another machine uses), under a key scoped to the sender.
-    let receipts =
-        std::fs::read_to_string(b._dir.path().join("remote-dispatch").join("state.json"))
-            .unwrap_or_default();
+    let receipts = std::fs::read_to_string(b.dir.path().join("remote-dispatch").join("state.json"))
+        .unwrap_or_default();
     assert!(
         receipts.contains("peer-a:ui-side:side"),
         "persisted receipt: {receipts}"
@@ -1394,12 +1041,9 @@ async fn a_remote_side_chat_start_replays_from_a_persisted_peer_scoped_receipt()
 #[tokio::test]
 async fn a_remote_start_from_a_caller_whose_authority_ended_creates_nothing() {
     use goat2_host_mesh::caller_authority::CallerAuthority;
-    let peer_a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let peer_b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
+    let (peer_a, peer_b) = peers().await;
     let before = peer_b.host.store().cards().len();
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer);
+    connect(&peer_a, &peer_b);
     let refused = CallerAuthority::new(|| false)
         .scope(
             peer_a
@@ -1422,25 +1066,20 @@ async fn a_remote_start_from_a_caller_whose_authority_ended_creates_nothing() {
     assert_eq!(peer_b.host.store().cards().len(), before + 1);
 }
 
-// Lane RP (owner P0 2026-12-07): Add project on another machine. Two real hosts over the Pen 2 peer stack: the person's
-// host (peer-a) relays browse / open / create to peer-b, the machine New chat runs on, and the project is made there.
 fn on_studio() -> serde_json::Value {
     serde_json::json!({"nodeId": "peer-b", "name": "Studio"})
 }
 
 #[tokio::test]
 async fn remote_add_project_browses_opens_and_creates_on_the_chosen_machine() {
-    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer.clone());
+    let (a, b) = peers().await;
+    let _dialer = connect(&a, &b);
 
     // The person's host tells its UI that peer-b takes Add project, from peer-b's own hello.
     let options = a.host.command(options("peer-b")).await.unwrap();
     assert!(options.machine_new_thread_options.unwrap().add_project);
 
-    let existing = b._dir.path().join("existing-app");
+    let existing = b.dir.path().join("existing-app");
     std::fs::create_dir(&existing).unwrap();
     let local_before = a.host.watch_projects().unwrap().borrow().len();
     let (ws_url, _ws_server) = bind_ws(a.host.clone()).await;
@@ -1451,7 +1090,7 @@ async fn remote_add_project_browses_opens_and_creates_on_the_chosen_machine() {
         &mut ws,
         serde_json::json!({
             "type": "browse_directory", "reqId": "rb", "clientRequestId": "cb",
-            "partialPath": format!("{}/", b._dir.path().display()), "machine": on_studio()
+            "partialPath": format!("{}/", b.dir.path().display()), "machine": on_studio()
         }),
     )
     .await;
@@ -1489,7 +1128,7 @@ async fn remote_add_project_browses_opens_and_creates_on_the_chosen_machine() {
     );
 
     // A new folder (Create & Add) is made on peer-b, through the command path too.
-    let fresh = b._dir.path().join("fresh-app");
+    let fresh = b.dir.path().join("fresh-app");
     let created = a
         .host
         .command(ClientFrame::CreateProject {
@@ -1527,12 +1166,8 @@ async fn remote_add_project_browses_opens_and_creates_on_the_chosen_machine() {
 
 #[tokio::test]
 async fn remote_add_project_is_refused_in_place_for_an_older_machine_before_anything_is_sent() {
-    let a = make_peer("peer-a", &[], FakeScript::default()).await;
-    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    a.host.set_peer_dialer(Arc::new(LegacyDialer {
-        sent: sent.clone(),
-        supports_ui_start: true,
-    }));
+    let a = make_peer("peer-a", &[]).await;
+    let sent = legacy_peer(&a.host, Some("old"), LEGACY_START_CAPS);
     let err = a
         .host
         .command(ClientFrame::OpenProjectFolder {
@@ -1566,11 +1201,8 @@ async fn remote_add_project_is_refused_in_place_for_an_older_machine_before_anyt
 /// folder being browsed there (never here) and answers its full path; a taken name is refused there.
 #[tokio::test]
 async fn remote_add_project_new_folder_is_made_on_the_chosen_machine() {
-    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
-    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer.clone());
+    let (a, b) = peers().await;
+    let _dialer = connect(&a, &b);
     let browsed = tempfile::tempdir().unwrap();
     let parent = std::fs::canonicalize(browsed.path()).unwrap();
     let (ws_url, _ws_server) = bind_ws(a.host.clone()).await;
@@ -1597,7 +1229,7 @@ async fn remote_add_project_new_folder_is_made_on_the_chosen_machine() {
         &mut ws,
         serde_json::json!({
             "type": "create_directory", "reqId": "rp", "clientRequestId": "cp",
-            "parentPath": b._dir.path().to_string_lossy(), "name": "x", "machine": on_studio()
+            "parentPath": b.dir.path().to_string_lossy(), "name": "x", "machine": on_studio()
         }),
     )
     .await;
@@ -1605,7 +1237,7 @@ async fn remote_add_project_new_folder_is_made_on_the_chosen_machine() {
         protected["error"]["reason"], "protected_location",
         "{protected}"
     );
-    assert!(!b._dir.path().join("x").exists());
+    assert!(!b.dir.path().join("x").exists());
 }
 
 /// P1-5: `UiStartThread`, direct `StartThread`, and `SendMessage` enforce repo-source placement
@@ -1616,7 +1248,7 @@ async fn ui_start_and_send_message_enforce_repo_source_placement_and_capability_
     use goat2_contracts::{GithubRepoSlug, HostFrame, MeshHello, WorkspaceStrategy};
     use tokio_tungstenite::tungstenite::Message;
 
-    let a = make_peer("peer-a", &["peer-legacy"], FakeScript::default()).await;
+    let a = make_peer("peer-a", &["peer-legacy"]).await;
 
     // 1. Direct local StartThread combining cwd + githubRepo is refused.
     let mut bad_local = start("peer-a", "bad-local-cwd", "hello");
@@ -1649,7 +1281,7 @@ async fn ui_start_and_send_message_enforce_repo_source_placement_and_capability_
     {
         *machine = None;
         *text = None;
-        *cwd = Some(a._dir.path().to_string_lossy().into_owned());
+        *cwd = Some(a.dir.path().to_string_lossy().into_owned());
     }
     let tid = a
         .host

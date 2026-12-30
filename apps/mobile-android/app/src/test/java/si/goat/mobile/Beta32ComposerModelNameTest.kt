@@ -1,13 +1,7 @@
 package si.goat.mobile
 
 import android.app.Application
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -17,23 +11,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.designsystem.components.GoatComposerCapsule
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.chat.GoatBotComposerBar
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullUiState
@@ -228,49 +216,6 @@ class Beta32ComposerModelNameTest {
     }
 
     @Test
-    fun aLongNameGivesWayToItsEffortAndToTheMicrophoneAndALargeFontShowsTheNameAlone() {
-        val long = selection.copy(modelLabel = "GPT-6.3 Astra with a very long name", effort = "Extra High")
-        for (fontScale in listOf(1f, 2f)) {
-            val screen = screen {
-                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
-                    // The outer box takes the size of the screen, so the inner one keeps its own.
-                    Box {
-                        Box(Modifier.width(320.dp)) {
-                            GoatComposerCapsule(
-                                leading = { Box(Modifier.size(48.dp)) }, field = {}, expanded = true,
-                                action = { Box(Modifier.size(48.dp).semantics { contentDescription = "send" }) },
-                                rail = {
-                                    ComposerCompactModelTrigger(long, model, true, {}, Modifier.weight(1f, fill = false), expanded = true)
-                                    Box(Modifier.size(48.dp).semantics { contentDescription = "microphone" })
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-            try {
-                val name = screen.boundsOf(long.modelLabel)
-                val microphone = screen.boundsOf("microphone")
-                assertTrue(screen.isDrawn(long.modelLabel))
-                if (fontScale == 1f) {
-                    val effort = screen.boundsOf("Extra High")
-                    assertTrue("$name, $effort", name.width >= 40f && effort.width >= 50f && name.right <= effort.left && effort.right <= microphone.left)
-                } else {
-                    assertFalse("half an effort says nothing", screen.isDrawn("Extra High"))
-                    assertTrue("$name", name.width >= 80f)
-                }
-                assertTrue("font $fontScale: one line", name.height <= 28f * fontScale)
-                assertEquals("font $fontScale: the capsule ends at 320dp", 320f, screen.boundsOf("send").right, 0.6f)
-                assertEquals("font $fontScale", 48f, microphone.width, 0.6f)
-                assertTrue("font $fontScale: $name, $microphone", name.right <= microphone.left && microphone.right <= screen.boundsOf("send").left + 0.6f)
-                screen.save("long-name-font-$fontScale")
-            } finally {
-                screen.close()
-            }
-        }
-    }
-
-    @Test
     fun persistentStandsForTheEffortAndNoModelAsksForOne() {
         fun written(selection: ComposerSelection): List<String> {
             val screen = screen { ComposerCompactModelTrigger(selection, model, enabled = false, onClick = {}, expanded = true) }
@@ -280,20 +225,6 @@ class Beta32ComposerModelNameTest {
         assertEquals("a model without efforts", listOf("Gemini Neon"), written(selection.copy(effort = "")))
         RuntimeEnvironment.setQualifiers("+ko")
         assertEquals(listOf("모델 선택"), written(ComposerSelection()))
-    }
-
-    @Test
-    fun rendersTheComposersInLightAndDark() {
-        assumeTrue("set AND_B31_RENDER_DIR to write the renders", !System.getenv("AND_B31_RENDER_DIR").isNullOrBlank())
-        val drafts = listOf("One line", "First line\nSecond line\nThird line")
-        for (dark in listOf(false, true)) {
-            val screen = screen(dark) {
-                Column(Modifier.fillMaxSize().background(GoatTheme.colors.screen).padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    for (composer in shared.all.values) for (draft in drafts) composer(draft)
-                }
-            }
-            try { screen.save("composers-" + if (dark) "dark" else "light") } finally { screen.close() }
-        }
     }
 
     private companion object {

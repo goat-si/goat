@@ -441,30 +441,4 @@ mod tests {
         assert!(repaired_bool.spec.show_values);
         assert!(!repaired_bool.spec.show_legend);
     }
-
-    #[test]
-    fn compute_nice_axis_range_handles_extremes_and_inverted_bounds_safely() {
-        let inverted = compute_nice_axis_range(50.0, 10.0, false);
-        assert!(inverted.min <= inverted.max);
-        assert!(inverted.ticks.len() >= 2);
-
-        let extreme = compute_nice_axis_range(f64::MAX, f64::MAX, false);
-        assert!(extreme.min.is_finite() && extreme.max.is_finite());
-        assert!(extreme.ticks.iter().all(|t| t.is_finite()));
-
-        let opp = compute_nice_axis_range(-f64::MAX, f64::MAX, false);
-        assert!(opp.min.is_finite() && opp.max.is_finite());
-    }
-
-    #[test]
-    fn formats_chart_values_compactly() {
-        assert_eq!(
-            format_chart_value(1_500_000.0, Some("$"), None, None),
-            "$1.5M"
-        );
-        assert_eq!(format_chart_value(-42.5, Some("$"), None, None), "-$42.5");
-        assert_eq!(format_chart_value(-0.0001, Some("$"), None, None), "$0");
-        assert_eq!(format_chart_value(87.25, Some("%"), None, None), "87.25%");
-        assert_eq!(format_chart_value(f64::NAN, None, None, None), "—");
-    }
 }

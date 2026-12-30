@@ -1,9 +1,8 @@
-import { STARTUP_DELAY, POLL_INTERVAL, DEFAULT_IDLE_INSTALL_DELAY_MS, DEFAULT_AWAY_RECHECK_MS, DEFAULT_RESTART_STALL_TIMEOUT_MS, DOWNLOAD_PROGRESS_THROTTLE_MS, UpdateCheckTimeout } from "./desktopUpdateTimings.ts";
+import { compareSemverVersions } from "@goat2/client/semver";
 import { randomUUID } from "node:crypto";
-import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { UpdateCheckTimeout, UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { desktopText, subscribeDesktopUiStrings } from "../i18n/desktopText.ts";
 // Adapted from apps/desktop/src/updates/DesktopUpdates.ts:291-510,750-930,970-1219,1298-1456 @ 916b5ccc1b2.
-import { compareSemverVersions } from "./semver.ts";
 import type { UpdateStoragePort } from "./UpdateStoragePort.ts";
 import { downloadWithNetworkRetry } from "./automaticDownloadRetry.ts";
 import { checkFailureMessage, classifyTypedUpdateError, describeUpdateErrorCause, downloadFailureMessage, installFailureMessage } from "./updateFailures.ts";
@@ -26,6 +25,8 @@ import { isPersonAway } from "./updatePresence.ts";
 import { readUpdateReadiness } from "./updateReadinessGate.ts";
 
 export type { DesktopUpdateInstallPolicy, DesktopUpdatesOptions, InstallChoice, RunningWorkPort, UpdateActionResult };
+
+const DEFAULT_RESTART_STALL_TIMEOUT_MS = 15_000;
 
 export class DesktopUpdates {
   private state: DesktopUpdateState;
@@ -121,7 +122,7 @@ export class DesktopUpdates {
     this.deferredVersion = null; this.deferredOrigin = null; this.stopWork?.(); this.stopWork = undefined;
   }
   private isFailedInstallVersion(version: string | null): boolean { return version !== null && this.state.notAppliedVersion === version; }
-  private awayRecheckDelay(): number { return Math.max(1, this.options.awayRecheckMs ?? DEFAULT_AWAY_RECHECK_MS); }
+  private awayRecheckDelay(): number { return Math.max(1, this.options.awayRecheckMs ?? 60_000); }
   private readyStatusName(): "ready" | "downloaded" { return this.state.stagedVersion !== null ? "ready" : "downloaded"; }
   private readyVersion(): string | null { return this.state.stagedVersion ?? this.state.downloadedVersion; }
 
@@ -179,7 +180,7 @@ export class DesktopUpdates {
       clearTimeout(this.idleInstallTimer);
       this.idleInstallTimer = undefined;
     }
-    const delayMs = Math.max(1, delayOverrideMs ?? this.options.idleInstallDelayMs ?? DEFAULT_IDLE_INSTALL_DELAY_MS);
+    const delayMs = Math.max(1, delayOverrideMs ?? this.options.idleInstallDelayMs ?? 60_000);
     const timer = setTimeout(() => {
       this.idleInstallTimer = undefined;
       if (
@@ -281,7 +282,7 @@ export class DesktopUpdates {
       const parsed = parseDownloadProgress(raw);
       if (!parsed) return;
       const now = this.nowMs();
-      if (parsed.percent < 100 && now - this.lastProgressEmitMs < DOWNLOAD_PROGRESS_THROTTLE_MS && this.state.downloadPercent !== null) {
+      if (parsed.percent < 100 && now - this.lastProgressEmitMs < 100 && this.state.downloadPercent !== null) {
         return;
       }
       this.lastProgressEmitMs = now;
@@ -307,19 +308,19 @@ export class DesktopUpdates {
         progress: null,
       });
     });
-    const startupTimer = setTimeout(() => { void this.check("startup"); }, STARTUP_DELAY);
-    startupTimer.unref?.();
-    this.timers.push(startupTimer);
+    const schedule = (check: () => void, delay: number) => {
+      const timer = setTimeout(check, delay);
+      timer.unref?.();
+      this.timers.push(timer);
+    };
+    const pollInterval = 4 * 60 * 60_000;
     const poll = () => {
       if (this.disposed) return;
       void this.check("poll");
-      const next = setTimeout(poll, POLL_INTERVAL);
-      next.unref?.();
-      this.timers.push(next);
+      schedule(poll, pollInterval);
     };
-    const firstPoll = setTimeout(poll, POLL_INTERVAL);
-    firstPoll.unref?.();
-    this.timers.push(firstPoll);
+    schedule(() => { void this.check("startup"); }, 15_000);
+    schedule(poll, pollInterval);
   }
 
   private isVersionTransitionAllowed(targetVersion: string): boolean {

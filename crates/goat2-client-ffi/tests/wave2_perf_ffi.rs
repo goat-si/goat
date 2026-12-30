@@ -43,7 +43,7 @@ fn idle_is_immediate_and_a_thousand_frames_keep_fifo() {
             config.idle_fast_path,
             config.offscreen_window_ms
         ),
-        (64, 256 * 1024, 48, true, 250)
+        (64, 256 * 1024, 16, true, 250)
     );
     let b = FrameBatcherHandle::new(config);
     let frames: Vec<_> = (0..1000)
@@ -55,9 +55,9 @@ fn idle_is_immediate_and_a_thousand_frames_keep_fifo() {
     for (i, text) in frames.iter().enumerate().skip(1) {
         batches.extend(b.push_frame("a".into(), 1, text.clone(), i as u64 / 100));
     }
-    // The last queue starts at 9 ms (frame 961) and is due one 48 ms window later.
-    assert!(b.flush_due(56).is_empty());
-    batches.extend(b.flush_due(57));
+    // The last queue starts at 9 ms (frame 961) and is due one 16 ms window later.
+    assert!(b.flush_due(24).is_empty());
+    batches.extend(b.flush_due(25));
     assert_eq!(batches.len(), 17);
     assert_eq!(b.stats().batches_out, 17);
     assert_eq!(b.stats().frames_in, 1000);
@@ -70,11 +70,11 @@ fn idle_is_immediate_and_a_thousand_frames_keep_fifo() {
             .collect::<Vec<_>>(),
         frames
     );
-    assert!(b.push_frame("a".into(), 1, TEXT.into(), 58).is_empty());
-    assert_eq!(b.next_deadline_ms(), Some(106));
-    assert!(b.flush_due(105).is_empty());
-    assert_eq!(b.flush_due(106)[0].frames, [TEXT]);
-    assert_eq!(b.push_frame("a".into(), 1, TEXT.into(), 154).len(), 1);
+    assert!(b.push_frame("a".into(), 1, TEXT.into(), 26).is_empty());
+    assert_eq!(b.next_deadline_ms(), Some(42));
+    assert!(b.flush_due(41).is_empty());
+    assert_eq!(b.flush_due(42)[0].frames, [TEXT]);
+    assert_eq!(b.push_frame("a".into(), 1, TEXT.into(), 58).len(), 1);
 }
 
 #[test]
@@ -118,11 +118,11 @@ fn socket_lifetimes_and_deadlines_are_independent() {
                 .is_empty()
         );
     }
-    assert_eq!(b.next_deadline_ms(), Some(49));
-    let due = b.flush_due(49);
+    assert_eq!(b.next_deadline_ms(), Some(17));
+    let due = b.flush_due(17);
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].generation, 2);
-    assert_eq!(b.next_deadline_ms(), Some(50));
+    assert_eq!(b.next_deadline_ms(), Some(18));
     assert_eq!(b.flush_socket("b".into(), 1).unwrap().frames, [TEXT]);
     assert!(b.push_frame("b".into(), 1, TEXT.into(), 10).is_empty());
     assert_eq!(b.finish_socket("b".into(), 1).unwrap().frames, [TEXT]);
@@ -433,7 +433,7 @@ fn ffi_scope_throttles_background_sockets_and_flushes_the_focused_one() {
         b.push_frame("bg".into(), 1, append("t2", 3, "d"), 4)
             .is_empty()
     );
-    assert_eq!(b.next_deadline_ms(), Some(52));
+    assert_eq!(b.next_deadline_ms(), Some(20));
     assert!(b.clear_active_scope(5).is_empty());
     let stats = b.stats();
     assert_eq!(
@@ -444,4 +444,16 @@ fn ffi_scope_throttles_background_sockets_and_flushes_the_focused_one() {
         ),
         (1, 0, 1)
     );
+}
+
+#[test]
+fn default_frame_batcher_does_not_stack_48ms_window_on_session_coalescer() {
+    let config = default_frame_batcher_config();
+    assert!(
+        config.window_ms <= 16,
+        "default frame batcher active window must not stack a second 48ms delay: got {}ms",
+        config.window_ms
+    );
+    assert!(config.idle_fast_path);
+    assert_eq!(config.offscreen_window_ms, 250);
 }

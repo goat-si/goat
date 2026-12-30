@@ -1,14 +1,5 @@
-//! Modular BYOK Speaking (Text-to-Speech) adapters & voice listing for all 4 providers:
-//! - ElevenLabs Streaming TTS (`POST https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream`, `xi-api-key`) + live `GET /v1/voices`
-//! - OpenAI TTS (`POST https://api.openai.com/v1/audio/speech`, `Authorization: Bearer`)
-//! - Gemini TTS (`POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent`, `x-goog-api-key`)
-//! - Grok (xAI) TTS (`POST https://api.x.ai/v1/tts`, `Authorization: Bearer`)
-//!
-//! All requests pin official HTTPS origins (`https_only`, `redirect::Policy::none`), use
-//! `HeaderValue::set_sensitive(true)`, cap synthesized output size, and never echo upstream errors.
-//!
-//! A reply is synthesized sentence by sentence, a few ahead of the one being delivered. The work belongs
-//! to one generation (the turn it answers): when the turn moves on, every request still open is dropped.
+//! BYOK synthesis and voice listing use fixed HTTPS origins, no redirects, sensitive auth
+//! headers, bounded audio and redacted errors. A turn change cancels outstanding requests.
 
 use std::ops::Range;
 use std::path::Path;
@@ -16,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OnceCell, mpsc, watch};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use goat2_contracts::{LiveVoiceByokProvider, LiveVoiceVoiceOption};
@@ -57,6 +48,10 @@ pub enum ModularTtsError {
     InvalidText,
     #[error("invalid voice identifier")]
     InvalidVoice,
+    #[error(
+        "Could not find an ElevenLabs voice. In Live Voice settings, load and select a voice or enter a voice ID."
+    )]
+    VoiceUnavailable,
     #[error("invalid model identifier")]
     InvalidModel,
     #[error("TTS upstream rejected the request (HTTP {status})")]
@@ -90,38 +85,35 @@ pub(crate) struct TtsRequestSpec {
     pub output_content_type: &'static str,
 }
 
-pub(crate) fn build_tts_request_spec(
-    provider: LiveVoiceByokProvider,
-    text: &str,
-    voice_override: Option<&str>,
-    model_override: Option<&str>,
-) -> Result<TtsRequestSpec, ModularTtsError> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > MAX_TTS_TEXT_CHARS {
+fn validate_tts_input(text: &str, voice: &str, model: Option<&str>) -> Result<(), ModularTtsError> {
+    if text.trim().is_empty() || text.trim().chars().count() > MAX_TTS_TEXT_CHARS {
         return Err(ModularTtsError::InvalidText);
     }
-    let voice = voice_override
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| default_voice(provider));
-    if !is_safe_voice(voice) {
+    if !voice.is_empty() && !is_safe_voice(voice) {
         return Err(ModularTtsError::InvalidVoice);
     }
-    let model = match (
-        provider,
-        model_override.map(str::trim).filter(|m| !m.is_empty()),
-    ) {
+    if model.is_some_and(|m| !is_safe_model(m)) {
+        return Err(ModularTtsError::InvalidModel);
+    }
+    Ok(())
+}
+
+fn build_tts_request_spec(
+    provider: LiveVoiceByokProvider,
+    text: &str,
+    voice: &str,
+    model_override: Option<&str>,
+) -> TtsRequestSpec {
+    let trimmed = text.trim();
+    let model = match (provider, model_override) {
         (LiveVoiceByokProvider::Elevenlabs, m) => m.unwrap_or(DEFAULT_ELEVENLABS_TTS_MODEL),
         (LiveVoiceByokProvider::Openai, m) => m.unwrap_or(DEFAULT_OPENAI_TTS_MODEL),
         (LiveVoiceByokProvider::Gemini, m) => m.unwrap_or(DEFAULT_GEMINI_TTS_MODEL),
         (LiveVoiceByokProvider::Xai, m) => m.unwrap_or("grok-voice-latest"),
     };
-    if !is_safe_model(model) {
-        return Err(ModularTtsError::InvalidModel);
-    }
 
     match provider {
-        LiveVoiceByokProvider::Elevenlabs => Ok(TtsRequestSpec {
+        LiveVoiceByokProvider::Elevenlabs => TtsRequestSpec {
             url: format!("{ELEVENLABS_TTS_BASE_URL}/{voice}/stream"),
             body: json!({
                 "text": trimmed,
@@ -129,8 +121,8 @@ pub(crate) fn build_tts_request_spec(
             }),
             accept: "audio/mpeg",
             output_content_type: "audio/mpeg",
-        }),
-        LiveVoiceByokProvider::Openai => Ok(TtsRequestSpec {
+        },
+        LiveVoiceByokProvider::Openai => TtsRequestSpec {
             url: OPENAI_TTS_URL.to_owned(),
             body: json!({
                 "model": model,
@@ -140,8 +132,8 @@ pub(crate) fn build_tts_request_spec(
             }),
             accept: "audio/mpeg",
             output_content_type: "audio/mpeg",
-        }),
-        LiveVoiceByokProvider::Gemini => Ok(TtsRequestSpec {
+        },
+        LiveVoiceByokProvider::Gemini => TtsRequestSpec {
             url: format!("{GEMINI_TTS_BASE_URL}/{model}:generateContent"),
             body: json!({
                 "contents": [{ "parts": [{ "text": trimmed }] }],
@@ -156,8 +148,8 @@ pub(crate) fn build_tts_request_spec(
             }),
             accept: "application/json",
             output_content_type: "audio/wav",
-        }),
-        LiveVoiceByokProvider::Xai => Ok(TtsRequestSpec {
+        },
+        LiveVoiceByokProvider::Xai => TtsRequestSpec {
             url: XAI_TTS_URL.to_owned(),
             body: json!({
                 "text": trimmed,
@@ -166,7 +158,7 @@ pub(crate) fn build_tts_request_spec(
             }),
             accept: "audio/mpeg",
             output_content_type: "audio/mpeg",
-        }),
+        },
     }
 }
 
@@ -213,7 +205,6 @@ const SENTENCES_AHEAD: usize = 3;
 /// Shorter pieces join the next one. A request per "Yes." costs more time than it saves.
 const MIN_SENTENCE_CHARS: usize = 24;
 
-/// The audio of one sentence, tagged with the turn it was made for.
 pub(crate) struct SpokenSentence {
     pub generation: u64,
     pub audio: Result<SynthesizedAudio, ModularTtsError>,
@@ -244,7 +235,6 @@ pub(crate) fn sentence_ranges(text: &str) -> Vec<Range<usize>> {
         if long {
             ranges.push(from..to);
         } else if let Some(last) = ranges.last_mut() {
-            // Only the last piece can still be short.
             last.end = to;
         } else {
             ranges.push(from..to);
@@ -261,7 +251,6 @@ pub(crate) fn sentence_ranges(text: &str) -> Vec<Range<usize>> {
         chars += 1;
         ended = match c {
             '.' | '!' | '?' | '\u{2026}' => true,
-            // Closing marks stay with the sentence they end.
             '"' | '\'' | ')' | ']' | '\u{201d}' | '\u{2019}' => ended,
             _ => false,
         };
@@ -275,8 +264,8 @@ pub(crate) fn sentence_ranges(text: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-/// Synthesizes the sentences in order, a few ahead. The channel closes early when the turn moves on, the
-/// call ends, the receiver is dropped or a sentence fails. Dropping the stream drops its open requests.
+/// Deliver sentences in order with lookahead. Stop on turn change, call end, receiver drop or error.
+/// Dropping the stream cancels outstanding requests.
 pub(crate) fn prefetch_sentences<F, Fut>(
     generation: u64,
     turns: Option<watch::Receiver<u64>>,
@@ -321,7 +310,6 @@ where
     rx
 }
 
-/// Joins WAV pieces of this module into one file.
 pub(crate) fn join_wav(pieces: &[Vec<u8>]) -> Result<Vec<u8>, ModularTtsError> {
     let mut pcm = Vec::new();
     for piece in pieces {
@@ -330,11 +318,11 @@ pub(crate) fn join_wav(pieces: &[Vec<u8>]) -> Result<Vec<u8>, ModularTtsError> {
     encode_pcm16_wav(&pcm, GEMINI_TTS_RATE_HZ).map_err(|_| ModularTtsError::InvalidResponse)
 }
 
-/// One provider with the person's key, voice and model, ready for a series of sentences.
 pub(crate) struct Synthesizer {
     key: ValidatedByokApiKey,
     client: reqwest::Client,
-    voice: Option<String>,
+    voice: String,
+    account_voice: OnceCell<Option<String>>,
     model: Option<String>,
 }
 
@@ -348,36 +336,73 @@ impl Synthesizer {
         model: Option<&str>,
     ) -> Result<Arc<Self>, ModularTtsError> {
         let key = resolve_byok_api_key(data_dir, provider)?;
-        build_tts_request_spec(provider, text, voice, model)?;
+        let voice = voice
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| default_voice(provider));
+        let model = model.map(str::trim).filter(|m| !m.is_empty());
+        validate_tts_input(text, voice, model)?;
         Ok(Arc::new(Self {
             key,
             client: build_http_client(TTS_TIMEOUT)?,
-            voice: voice.map(str::to_owned),
+            voice: voice.to_owned(),
+            account_voice: OnceCell::new(),
             model: model.map(str::to_owned),
         }))
     }
 
     pub(crate) async fn speak(&self, text: &str) -> Result<SynthesizedAudio, ModularTtsError> {
-        synthesize_tts_with_key(
-            &self.client,
-            &self.key,
-            text,
-            self.voice.as_deref(),
-            self.model.as_deref(),
-        )
-        .await
+        let provider = self.key.provider();
+        let voice = self
+            .resolve_voice(elevenlabs_voices(&self.client, &self.key))
+            .await?;
+        let spec = build_tts_request_spec(provider, text, voice, self.model.as_deref());
+        synthesize_tts_with_key(&self.client, &self.key, spec).await
+    }
+
+    async fn resolve_voice(
+        &self,
+        discovery: impl Future<Output = Option<Vec<LiveVoiceVoiceOption>>>,
+    ) -> Result<&str, ModularTtsError> {
+        // Only former defaults need an account check. Manual IDs work with TTS-only keys.
+        let saved = self.voice.as_str();
+        if self.key.provider() != LiveVoiceByokProvider::Elevenlabs
+            || !matches!(
+                saved,
+                "" | "JBFqnCBsd6RMkjVDRZzb" | "21m00Tcm4TlvDq8ikWAM" | "rachel"
+            )
+        {
+            return Ok(saved);
+        }
+        self.account_voice
+            .get_or_init(|| async {
+                let voices = discovery.await?;
+                voices
+                    .iter()
+                    .find(|v| v.id == saved)
+                    .or_else(|| {
+                        voices.iter().find(|v| {
+                            matches!(
+                                v.category.as_deref(),
+                                Some("premade" | "cloned" | "generated")
+                            )
+                        })
+                    })
+                    .or_else(|| voices.first())
+                    .map(|v| v.id.clone())
+            })
+            .await
+            .as_deref()
+            .ok_or(ModularTtsError::VoiceUnavailable)
     }
 }
 
 async fn synthesize_tts_with_key(
     client: &reqwest::Client,
     key: &ValidatedByokApiKey,
-    text: &str,
-    voice_override: Option<&str>,
-    model_override: Option<&str>,
+    spec: TtsRequestSpec,
 ) -> Result<SynthesizedAudio, ModularTtsError> {
     let provider = key.provider();
-    let spec = build_tts_request_spec(provider, text, voice_override, model_override)?;
     let (auth_name, auth_value) = auth_header_for_key(key)?;
     let label = match provider {
         LiveVoiceByokProvider::Elevenlabs => "ElevenLabs",
@@ -459,94 +484,129 @@ struct ElevenLabsVoiceItem {
     category: Option<String>,
 }
 
-/// Lists available voices for a provider. For ElevenLabs with a configured key, queries the
-/// user's account voices via `GET /v1/voices` and falls back to curated voices on network failure.
+async fn elevenlabs_voices(
+    client: &reqwest::Client,
+    key: &ValidatedByokApiKey,
+) -> Option<Vec<LiveVoiceVoiceOption>> {
+    let (name, value) = auth_header_for_key(key).ok()?;
+    let request = client
+        .get(ELEVENLABS_VOICES_URL)
+        .header(name, value)
+        .timeout(VOICES_TIMEOUT);
+    fetch_voices(request).await
+}
+
+async fn fetch_voices(request: reqwest::RequestBuilder) -> Option<Vec<LiveVoiceVoiceOption>> {
+    let response = request.send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let parsed = response.json::<ElevenLabsVoicesResponse>().await.ok()?;
+    Some(
+        parsed
+            .voices
+            .into_iter()
+            .filter(|v| is_safe_voice(&v.voice_id) && !v.name.trim().is_empty())
+            .map(|v| LiveVoiceVoiceOption {
+                id: v.voice_id,
+                name: v.name.trim().to_owned(),
+                category: v.category,
+            })
+            .collect(),
+    )
+}
+
 pub async fn list_provider_voices(
     provider: LiveVoiceByokProvider,
     data_dir: &Path,
-) -> Vec<LiveVoiceVoiceOption> {
+) -> Result<Vec<LiveVoiceVoiceOption>, ModularTtsError> {
     if provider != LiveVoiceByokProvider::Elevenlabs {
-        return curated_voices(provider);
+        return Ok(curated_voices(provider));
     }
-    let Ok(key) = resolve_byok_api_key(data_dir, provider) else {
-        return curated_voices(provider);
-    };
-    let Ok((auth_name, auth_value)) = auth_header_for_key(&key) else {
-        return curated_voices(provider);
-    };
-    let Ok(client) = build_http_client(VOICES_TIMEOUT) else {
-        return curated_voices(provider);
-    };
-    let Ok(resp) = client
-        .get(ELEVENLABS_VOICES_URL)
-        .header(auth_name, auth_value)
-        .send()
+    let key = resolve_byok_api_key(data_dir, provider)?;
+    let client = build_http_client(VOICES_TIMEOUT)?;
+    let mut voices = elevenlabs_voices(&client, &key)
         .await
-    else {
-        return curated_voices(provider);
-    };
-    if !resp.status().is_success() {
-        return curated_voices(provider);
-    }
-    let Ok(parsed) = resp.json::<ElevenLabsVoicesResponse>().await else {
-        return curated_voices(provider);
-    };
-    let fetched: Vec<LiveVoiceVoiceOption> = parsed
-        .voices
-        .into_iter()
-        .filter(|v| is_safe_voice(&v.voice_id) && !v.name.trim().is_empty())
-        .take(64)
-        .map(|v| LiveVoiceVoiceOption {
-            id: v.voice_id,
-            name: v.name.trim().to_owned(),
-            category: v.category,
-        })
-        .collect();
-    if fetched.is_empty() {
-        curated_voices(provider)
-    } else {
-        fetched
-    }
+        .filter(|v| !v.is_empty())
+        .ok_or(ModularTtsError::VoiceUnavailable)?;
+    voices.truncate(64);
+    Ok(voices)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn elevenlabs_resolves_once_per_reply_and_preserves_explicit_ids() {
+        use axum::{Json, Router, routing::get};
+        let dir = tempfile::tempdir().unwrap();
+        let provider = LiveVoiceByokProvider::Elevenlabs;
+        super::super::byok_vault::set_byok_api_key(
+            dir.path(),
+            provider,
+            "sk_elevenlabs_test_key_0123456789",
+        )
+        .unwrap();
+        let synth = |id| Synthesizer::new(provider, dir.path(), "Hello", id, None).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route(
+                "/v1/voices",
+                get(|| async {
+                    Json(json!({"voices": [
+                        {"voice_id":"library","name":"Shared","category":"professional"},
+                        {"voice_id":"mine","name":"Mine","category":"generated"},
+                        {"voice_id":"rachel","name":"Saved","category":"premade"}
+                    ]}))
+                }),
+            )
+            .route("/empty", get(|| async { Json(json!({"voices": []})) }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        let load = |path| fetch_voices(client.get(format!("http://{addr}/{path}")));
+        let skip = || async { panic!("unnecessary lookup") };
+        for id in [None, Some("JBFqnCBsd6RMkjVDRZzb")] {
+            let reply = synth(id);
+            let voice = reply.resolve_voice(load("v1/voices")).await.unwrap();
+            assert_eq!(voice, "mine");
+            assert_eq!(reply.resolve_voice(skip()).await.unwrap(), voice);
+        }
+        let legacy = synth(Some("rachel"));
+        let current = legacy.resolve_voice(load("v1/voices")).await.unwrap();
+        assert_eq!(current, "rachel");
+        let explicit = synth(Some("saved"));
+        assert_eq!(explicit.resolve_voice(skip()).await.unwrap(), "saved");
+        for path in ["empty", "missing"] {
+            let err = synth(None).resolve_voice(load(path)).await.unwrap_err();
+            assert!(err.to_string().contains("Live Voice settings"));
+        }
+        server.abort();
+    }
+
     #[test]
     fn builds_official_tts_requests_for_all_four_providers() {
         let el = build_tts_request_spec(
             LiveVoiceByokProvider::Elevenlabs,
             "Hello world",
-            Some("JBFqnCBsd6RMkjVDRZzb"),
+            "custom_id",
             None,
-        )
-        .expect("elevenlabs");
+        );
         assert_eq!(
             el.url,
-            "https://api.elevenlabs.io/v1/text-to-speech/JBFqnCBsd6RMkjVDRZzb/stream"
+            "https://api.elevenlabs.io/v1/text-to-speech/custom_id/stream"
         );
         assert_eq!(el.body["model_id"], "eleven_flash_v2_5");
         assert_eq!(el.output_content_type, "audio/mpeg");
 
-        let oa = build_tts_request_spec(
-            LiveVoiceByokProvider::Openai,
-            "Hello world",
-            Some("cedar"),
-            None,
-        )
-        .expect("openai");
+        let oa =
+            build_tts_request_spec(LiveVoiceByokProvider::Openai, "Hello world", "cedar", None);
         assert_eq!(oa.url, "https://api.openai.com/v1/audio/speech");
         assert_eq!(oa.body["voice"], "cedar");
         assert_eq!(oa.body["model"], "gpt-4o-mini-tts");
 
-        let gm = build_tts_request_spec(
-            LiveVoiceByokProvider::Gemini,
-            "Hello world",
-            Some("Puck"),
-            None,
-        )
-        .expect("gemini");
+        let gm = build_tts_request_spec(LiveVoiceByokProvider::Gemini, "Hello world", "Puck", None);
         assert_eq!(
             gm.url,
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"
@@ -557,9 +617,7 @@ mod tests {
         );
         assert_eq!(gm.output_content_type, "audio/wav");
 
-        let xai =
-            build_tts_request_spec(LiveVoiceByokProvider::Xai, "Hello world", Some("Ara"), None)
-                .expect("xai");
+        let xai = build_tts_request_spec(LiveVoiceByokProvider::Xai, "Hello world", "Ara", None);
         assert_eq!(xai.url, "https://api.x.ai/v1/tts");
         assert_eq!(xai.body["voice_id"], "ara");
         assert_eq!(xai.output_content_type, "audio/mpeg");
@@ -568,21 +626,16 @@ mod tests {
     #[test]
     fn rejects_path_traversal_voices_and_empty_or_oversized_text() {
         assert!(matches!(
-            build_tts_request_spec(
-                LiveVoiceByokProvider::Elevenlabs,
-                "hi",
-                Some("../voices"),
-                None,
-            ),
+            validate_tts_input("hi", "../voices", None),
             Err(ModularTtsError::InvalidVoice)
         ));
         assert!(matches!(
-            build_tts_request_spec(LiveVoiceByokProvider::Openai, "   ", None, None),
+            validate_tts_input("   ", "", None),
             Err(ModularTtsError::InvalidText)
         ));
         let too_long = "a".repeat(MAX_TTS_TEXT_CHARS + 1);
         assert!(matches!(
-            build_tts_request_spec(LiveVoiceByokProvider::Openai, &too_long, None, None),
+            validate_tts_input(&too_long, "", None),
             Err(ModularTtsError::InvalidText)
         ));
     }

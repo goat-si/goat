@@ -7,6 +7,7 @@
 mod inbox;
 mod rules;
 mod session;
+mod session_types;
 mod types;
 
 #[cfg(test)]

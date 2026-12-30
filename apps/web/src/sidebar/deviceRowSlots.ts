@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 // A row arrangement kept on this device, for a host that does not store the person's layout (host_status.themeStudio).
 export const ROW_SLOTS_STORAGE_KEY = "goat2:sidebar:row-slots";
 
@@ -34,9 +35,4 @@ export function setDeviceRowSlots(slots: unknown): boolean {
   return true;
 }
 
-export function subscribeDeviceRowSlots(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const subscribeDeviceRowSlots = subscribeToSet(listeners);

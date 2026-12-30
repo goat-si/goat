@@ -236,3 +236,167 @@ fn windows_pin_regular_dir_blocks_rename_and_junctions_while_held() {
         io::ErrorKind::InvalidInput
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_write_file_atomic_with_mode_0600_applies_protected_owner_dacl_before_write() {
+    use crate::owner_acl::{Kind, Pinned, Verdict, is_owner_only};
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("secret-token.json");
+    // Seed an existing target with a permissive Everyone:R ACE so we also prove atomic replacement
+    // replaces a previously loose DACL with a protected owner-only descriptor.
+    fs::write(&target, b"old-loose").unwrap();
+    let grant = std::process::Command::new("icacls")
+        .arg(&target)
+        .args(["/grant", "*S-1-1-0:R"])
+        .output()
+        .unwrap();
+    assert!(grant.status.success(), "icacls grant failed");
+    assert!(
+        !is_owner_only(&target).unwrap(),
+        "precondition: seeded target must not be owner-only"
+    );
+
+    let mut checked_pre_write_temp = false;
+    write_file_atomic_observed(
+        &target,
+        b"{\"token\":\"top-secret\"}",
+        Some(0o600),
+        &mut |stage| {
+            if stage == AtomicWriteStage::WriteBytes {
+                let temps: Vec<_> = fs::read_dir(dir.path())
+                    .unwrap()
+                    .map(|e| e.unwrap().path())
+                    .filter(|p| {
+                        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                            n.starts_with(".secret-token.json.") && n.ends_with(".tmp")
+                        })
+                    })
+                    .collect();
+                assert_eq!(temps.len(), 1, "expected exactly one staged temp file");
+                let tmp = &temps[0];
+                assert_eq!(
+                    fs::metadata(tmp).unwrap().len(),
+                    0,
+                    "no secret bytes may be written before DACL check"
+                );
+                let pinned = Pinned::open_readonly(tmp, Kind::File).unwrap();
+                assert_eq!(
+                    pinned.verdict().unwrap(),
+                    Verdict::Exact,
+                    "staged temp file must already hold protected owner-only DACL before write"
+                );
+                checked_pre_write_temp = true;
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    assert!(checked_pre_write_temp);
+    assert_eq!(fs::read(&target).unwrap(), b"{\"token\":\"top-secret\"}");
+    let pinned = Pinned::open_readonly(&target, Kind::File).unwrap();
+    assert_eq!(pinned.verdict().unwrap(), Verdict::Exact);
+    assert_eq!(pinned.foreign_writer().unwrap(), None);
+    assert!(is_owner_only(&target).unwrap());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_private_atomic_helpers_and_backup_enforce_owner_dacl_while_public_mode_keeps_inherited()
+{
+    use crate::owner_acl::{Kind, Pinned, Verdict, is_owner_only};
+
+    let dir = tempfile::tempdir().unwrap();
+
+    // write_file_atomic_private
+    let private_path = dir.path().join("private.json");
+    write_file_atomic_private(&private_path, b"secret-1").unwrap();
+    assert_eq!(fs::read(&private_path).unwrap(), b"secret-1");
+    assert_eq!(
+        Pinned::open_readonly(&private_path, Kind::File)
+            .unwrap()
+            .verdict()
+            .unwrap(),
+        Verdict::Exact
+    );
+
+    // write_file_atomic_with_mode(0o400) also satisfies mode & 0o077 == 0
+    let ro_private = dir.path().join("ro-private.json");
+    write_file_atomic_with_mode(&ro_private, b"secret-2", 0o400).unwrap();
+    assert_eq!(fs::read(&ro_private).unwrap(), b"secret-2");
+    assert!(is_owner_only(&ro_private).unwrap());
+
+    // write_file_atomic_then_sync_dir with Some(0o600)
+    let split_path = dir.path().join("split-private.json");
+    write_file_atomic_then_sync_dir(&split_path, b"secret-3", Some(0o600))
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read(&split_path).unwrap(), b"secret-3");
+    assert_eq!(
+        Pinned::open_readonly(&split_path, Kind::File)
+            .unwrap()
+            .verdict()
+            .unwrap(),
+        Verdict::Exact
+    );
+
+    // write_file_atomic_private_if_absent
+    let once_path = dir.path().join("once-private.json");
+    assert!(write_file_atomic_private_if_absent(&once_path, b"first").unwrap());
+    assert!(!write_file_atomic_private_if_absent(&once_path, b"second").unwrap());
+    assert_eq!(fs::read(&once_path).unwrap(), b"first");
+    assert_eq!(
+        Pinned::open_readonly(&once_path, Kind::File)
+            .unwrap()
+            .verdict()
+            .unwrap(),
+        Verdict::Exact
+    );
+
+    // clone_file_backup
+    let bak_path = dir.path().join("private.bak");
+    clone_file_backup(&private_path, &bak_path).unwrap();
+    assert_eq!(
+        Pinned::open_readonly(&bak_path, Kind::File)
+            .unwrap()
+            .verdict()
+            .unwrap(),
+        Verdict::Exact
+    );
+
+    // Non-private mode (0o644) writes cleanly and does NOT force protected Verdict::Exact.
+    let public_path = dir.path().join("public.txt");
+    write_file_atomic_with_mode(&public_path, b"public", 0o644).unwrap();
+    assert_eq!(fs::read(&public_path).unwrap(), b"public");
+    assert_eq!(
+        Pinned::open_readonly(&public_path, Kind::File)
+            .unwrap()
+            .verdict()
+            .unwrap(),
+        Verdict::Other
+    );
+}
+
+#[test]
+fn write_file_atomic_private_if_absent_writes_once_and_preserves_existing() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("seed.json");
+    assert!(write_file_atomic_private_if_absent(&target, b"v1").unwrap());
+    assert!(!write_file_atomic_private_if_absent(&target, b"v2").unwrap());
+    assert_eq!(fs::read(&target).unwrap(), b"v1");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let entries: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec!["seed.json"]);
+}

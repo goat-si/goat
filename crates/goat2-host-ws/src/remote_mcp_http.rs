@@ -19,11 +19,12 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use crate::account_http::{
-    attach_no_store_headers, attach_origin_cors, auth_ok, cors_preflight_response, json_response,
-    read_bounded_body,
-};
+use crate::account_http::json_response;
 use crate::api::{RemoteMcpHttpError, WsHost};
+use crate::http_common::{
+    ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, check_bearer_auth, error_json, finish_no_store,
+    preflight, read_bounded,
+};
 use crate::http_guard::HttpGuard;
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -33,6 +34,16 @@ struct RemoteMcpHttpState {
     host: Arc<dyn WsHost>,
     ui_token: String,
     http_guard: HttpGuard,
+}
+
+impl HttpSurfaceGuard for RemoteMcpHttpState {
+    const ENVELOPE: ErrorEnvelope = ErrorEnvelope::Flat;
+    fn http_guard(&self) -> Option<&HttpGuard> {
+        Some(&self.http_guard)
+    }
+    fn ui_token(&self) -> Option<&str> {
+        Some(&self.ui_token)
+    }
 }
 
 /// Build the `/api/fleet/remote-mcp/*` router for local-UI Remote MCP Connect management.
@@ -67,8 +78,8 @@ pub fn router(host: Arc<dyn WsHost>, ui_token: String, http_guard: HttpGuard) ->
 }
 
 async fn preflight_get(State(state): State<RemoteMcpHttpState>, headers: HeaderMap) -> Response {
-    cors_preflight_response(
-        &state.http_guard,
+    preflight(
+        &state,
         &headers,
         "GET, OPTIONS",
         "Authorization, Content-Type",
@@ -76,55 +87,28 @@ async fn preflight_get(State(state): State<RemoteMcpHttpState>, headers: HeaderM
 }
 
 async fn preflight_post(State(state): State<RemoteMcpHttpState>, headers: HeaderMap) -> Response {
-    cors_preflight_response(
-        &state.http_guard,
+    preflight(
+        &state,
         &headers,
         "POST, OPTIONS",
         "Authorization, Content-Type",
     )
 }
 
-fn finish_response(
+/// What the host answered, with this status when it did the work.
+fn answer(
     state: &RemoteMcpHttpState,
     headers: &HeaderMap,
-    mut response: Response,
+    done: StatusCode,
+    result: Result<Value, RemoteMcpHttpError>,
 ) -> Response {
-    attach_no_store_headers(&mut response);
-    attach_origin_cors(&state.http_guard, headers, &mut response);
-    response
-}
-
-fn unauthorized_response(state: &RemoteMcpHttpState, headers: &HeaderMap) -> Response {
-    finish_response(
-        state,
-        headers,
-        json_response(
-            StatusCode::UNAUTHORIZED,
-            json!({
-                "code": "unauthorized",
-                "message": "Missing or invalid host UI bearer token."
-            }),
-        ),
-    )
-}
-
-fn error_response(
-    state: &RemoteMcpHttpState,
-    headers: &HeaderMap,
-    err: RemoteMcpHttpError,
-) -> Response {
-    let status = StatusCode::from_u16(err.status).unwrap_or(StatusCode::BAD_GATEWAY);
-    finish_response(
-        state,
-        headers,
-        json_response(
-            status,
-            json!({
-                "code": err.code,
-                "message": err.message
-            }),
-        ),
-    )
+    match result {
+        Ok(body) => finish_no_store(state, headers, json_response(done, body)),
+        Err(err) => {
+            let status = StatusCode::from_u16(err.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            error_json(state, headers, status, &err.code, &err.message)
+        }
+    }
 }
 
 async fn read_json_body(
@@ -132,126 +116,78 @@ async fn read_json_body(
     headers: &HeaderMap,
     body: Body,
     allow_empty: bool,
-) -> Result<Value, Response> {
-    let bytes = match read_bounded_body(headers, body, MAX_BODY_BYTES).await {
-        Ok(b) => b,
-        Err(resp) => {
-            return Err(finish_response(state, headers, *resp));
-        }
-    };
+) -> Result<Value, Box<Response>> {
+    let bytes = read_bounded(state, headers, body, MAX_BODY_BYTES).await?;
     if allow_empty && bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(json!({}));
     }
-    serde_json::from_slice::<Value>(&bytes).map_err(|_| {
-        finish_response(
+    serde_json::from_slice(&bytes).map_err(|_| {
+        let message = "Request body must be valid JSON.";
+        Box::new(error_json(
             state,
             headers,
-            json_response(
-                StatusCode::BAD_REQUEST,
-                json!({
-                    "code": "invalid_json",
-                    "message": "Request body must be valid JSON."
-                }),
-            ),
-        )
+            StatusCode::BAD_REQUEST,
+            "invalid_json",
+            message,
+        ))
     })
 }
 
-async fn get_status(State(state): State<RemoteMcpHttpState>, headers: HeaderMap) -> Response {
-    if !auth_ok(&headers, &state.ui_token) {
-        return unauthorized_response(&state, &headers);
-    }
-    match state.host.remote_mcp_status().await {
-        Ok(payload) => finish_response(&state, &headers, json_response(StatusCode::OK, payload)),
-        Err(err) => error_response(&state, &headers, err),
-    }
+async fn get_status(State(state): State<RemoteMcpHttpState>, headers: HeaderMap) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    let status = state.host.remote_mcp_status().await;
+    Ok(answer(&state, &headers, StatusCode::OK, status))
 }
 
 async fn post_settings(
     State(state): State<RemoteMcpHttpState>,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    if !auth_ok(&headers, &state.ui_token) {
-        return unauthorized_response(&state, &headers);
-    }
-    let payload = match read_json_body(&state, &headers, body, false).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    match state.host.remote_mcp_update_settings(payload).await {
-        Ok(updated) => finish_response(&state, &headers, json_response(StatusCode::OK, updated)),
-        Err(err) => error_response(&state, &headers, err),
-    }
+) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    let payload = read_json_body(&state, &headers, body, false).await?;
+    let updated = state.host.remote_mcp_update_settings(payload).await;
+    Ok(answer(&state, &headers, StatusCode::OK, updated))
 }
 
 async fn post_grants(
     State(state): State<RemoteMcpHttpState>,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    if !auth_ok(&headers, &state.ui_token) {
-        return unauthorized_response(&state, &headers);
-    }
-    let payload = match read_json_body(&state, &headers, body, false).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    match state.host.remote_mcp_create_grant(payload).await {
-        Ok(created) => finish_response(
-            &state,
-            &headers,
-            json_response(StatusCode::CREATED, created),
-        ),
-        Err(err) => error_response(&state, &headers, err),
-    }
+) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    let payload = read_json_body(&state, &headers, body, false).await?;
+    let created = state.host.remote_mcp_create_grant(payload).await;
+    Ok(answer(&state, &headers, StatusCode::CREATED, created))
 }
 
 async fn post_revoke(
     State(state): State<RemoteMcpHttpState>,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    if !auth_ok(&headers, &state.ui_token) {
-        return unauthorized_response(&state, &headers);
-    }
-    let payload = match read_json_body(&state, &headers, body, false).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
+) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    let payload = read_json_body(&state, &headers, body, false).await?;
+    let grant_id = payload.get("grantId").and_then(Value::as_str);
+    let revoked = match grant_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(grant_id) => state.host.remote_mcp_revoke_grant(grant_id).await,
+        None => Err(RemoteMcpHttpError::bad_request(
+            "invalid_grant_id",
+            "grantId is required.",
+        )),
     };
-    let Some(grant_id) = payload
-        .get("grantId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return error_response(
-            &state,
-            &headers,
-            RemoteMcpHttpError::bad_request("invalid_grant_id", "grantId is required."),
-        );
-    };
-    match state.host.remote_mcp_revoke_grant(grant_id).await {
-        Ok(result) => finish_response(&state, &headers, json_response(StatusCode::OK, result)),
-        Err(err) => error_response(&state, &headers, err),
-    }
+    Ok(answer(&state, &headers, StatusCode::OK, revoked))
 }
 
 async fn post_revoke_all(
     State(state): State<RemoteMcpHttpState>,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    if !auth_ok(&headers, &state.ui_token) {
-        return unauthorized_response(&state, &headers);
-    }
-    if let Err(resp) = read_json_body(&state, &headers, body, true).await {
-        return resp;
-    }
-    match state.host.remote_mcp_revoke_all().await {
-        Ok(result) => finish_response(&state, &headers, json_response(StatusCode::OK, result)),
-        Err(err) => error_response(&state, &headers, err),
-    }
+) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    read_json_body(&state, &headers, body, true).await?;
+    let revoked = state.host.remote_mcp_revoke_all().await;
+    Ok(answer(&state, &headers, StatusCode::OK, revoked))
 }
 
 #[cfg(test)]

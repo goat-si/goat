@@ -1,35 +1,16 @@
 // @vitest-environment jsdom
 // What a person sees in a long fleet: only machines with something to update, each one line until opened.
 import { act } from "react";
-import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CommandValue } from "@goat2/contracts-rs";
-import { HostClient } from "../host/client.ts";
-import { HostProvider } from "../host/HostProvider.tsx";
-import type { OutboxEntry } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
-import type { ClientFrame, HostFrame } from "../host/wire.ts";
-import { setWebLocaleForTest } from "../i18n/index.ts";
-import { V1I18n } from "../i18n.tsx";
-import { UpdateEverythingDialog } from "./UpdateEverythingDialog.tsx";
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  type DialogFixture, setupDialog, applyLabel, getRowCheckbox as rowBox, machine,
+} from "./__tests__/updateDialogFixtures.tsx";
 
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "connecting";
-  sent: Array<Readonly<Record<string, unknown>>> = [];
-  private frames = new Set<(f: HostFrame) => void>();
-  private states = new Set<(s: ConnectionState) => void>();
-  send(f: ClientFrame) { this.sent.push(f as unknown as Readonly<Record<string, unknown>>); }
-  onFrame(cb: (f: HostFrame) => void) { this.frames.add(cb); return () => this.frames.delete(cb); }
-  onState(cb: (s: ConnectionState) => void) { this.states.add(cb); return () => this.states.delete(cb); }
-  close() { this.setState("closed"); }
-  setState(next: ConnectionState) { this.state = next; for (const cb of this.states) cb(next); }
-  replyToLastCheck(value: unknown) {
-    const reqId = this.sent.filter((f) => f["type"] === "fleet_update_check").at(-1)?.["reqId"];
-    if (typeof reqId !== "string") throw new Error("expected a fleet_update_check frame");
-    for (const cb of this.frames) cb({ type: "command_result", reqId, ok: true, value: value as CommandValue });
-  }
-}
+let dialogFixture: DialogFixture;
+beforeEach(() => {
+  dialogFixture = setupDialog();
+  return dialogFixture.cleanup;
+});
 
 // Rows exactly as goat2-host serializes FleetRuntimeUpdateEntry / FleetServerUpdateEntry.
 const runtime = (n: number, name: string, over: Record<string, unknown> = {}) => ({
@@ -46,6 +27,12 @@ const server = (n: number, over: Record<string, unknown> = {}) => ({
   kind: "host_server", currentVersion: "0.4.0", availableVersion: "0.4.0", updateAvailable: false, selectable: false,
   reason: "up_to_date", ...over,
 });
+// goat2-host refuses runtimes it does not install, even when a newer version exists.
+const managed = {
+  kind: "opencodex", currentVersion: "1.2.0", availableVersion: "1.3.0", updateAvailable: true, selectable: false,
+  reason: "Managed by OpenCodex Desktop: update it with Check for Updates\u2026 in the app",
+} as const;
+const noFeed = { availableVersion: undefined, updateAvailable: false, selectable: false, reason: "latest_version_no_feed" } as const;
 // The owner's fleet: cc-11 ... cc-15 already on Codex 0.174.0, cc-16 and cc-17 behind.
 const fleet = {
   checkedAt: "2026-12-05T12:00:00.000Z",
@@ -60,56 +47,7 @@ const fleet = {
   ],
 };
 
-const cleanups: Array<() => void> = [];
-beforeEach(() => {
-  setWebLocaleForTest("en");
-  const origRO = globalThis.ResizeObserver;
-  const origMM = window.matchMedia;
-  const origGA = Element.prototype.getAnimations;
-  Object.defineProperty(globalThis, "ResizeObserver", {
-    configurable: true,
-    value: class { observe() {} unobserve() {} disconnect() {} },
-  });
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    value: vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
-  });
-  Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [] });
-  cleanups.push(() => {
-    Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: origRO });
-    Object.defineProperty(window, "matchMedia", { configurable: true, value: origMM });
-    Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: origGA });
-  });
-});
-afterEach(() => {
-  while (cleanups.length > 0) cleanups.pop()?.();
-  document.body.innerHTML = "";
-  setWebLocaleForTest(null);
-  vi.restoreAllMocks();
-});
-
-async function openWith(check: unknown, initialTab: "runtimes" | "app_and_servers" = "runtimes") {
-  const transport = new ScriptedTransport();
-  let entries: OutboxEntry[] = [];
-  const outbox = { load: () => entries, save: (next: OutboxEntry[]) => { entries = next; } };
-  const client = new HostClient(transport, { outbox, cache: null, demo: null });
-  transport.setState("open");
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  cleanups.push(() => { act(() => root.unmount()); container.remove(); client.close(); });
-  act(() => {
-    root.render(
-      <V1I18n>
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <UpdateEverythingDialog open={true} onOpenChange={() => {}} initialTab={initialTab} />
-        </HostProvider>
-      </V1I18n>,
-    );
-  });
-  act(() => { transport.replyToLastCheck(check); });
-  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-}
+const openWith = (check: unknown, tab: "runtimes" | "app_and_servers" = "runtimes") => dialogFixture.openWith(check, tab);
 
 // A person sees an element only when no ancestor is hidden.
 const seen = (el: Element | null | undefined): boolean => el != null && el.closest("[hidden]") === null;
@@ -123,11 +61,6 @@ const seenText = () =>
     .filter((el) => el.children.length === 0 && seen(el))
     .map((el) => el.textContent ?? "")
     .join(" | ");
-const machine = (host: string) => {
-  const el = document.querySelector<HTMLElement>('[data-fleet-machine="' + host + '"]');
-  if (!el) throw new Error("expected a group for machine " + host);
-  return el;
-};
 const toggle = (host: string) => {
   const el = machine(host).querySelector<HTMLButtonElement>("button[aria-expanded]");
   if (!el) throw new Error("expected a disclosure button for " + host);
@@ -138,12 +71,6 @@ const groupBox = (host: string) => {
   if (!el) throw new Error("expected the machine checkbox for " + host);
   return el;
 };
-const rowBox = (id: string) => {
-  const el = document.querySelector<HTMLElement>('[data-fleet-row="' + id + '"] [data-slot="checkbox"]');
-  if (!el) throw new Error("expected the row checkbox " + id);
-  return el;
-};
-const applyLabel = () => document.querySelector("[data-fleet-update-apply]")?.textContent;
 
 describe("Update dialog in a long fleet", () => {
   it("shows no row and no machine for a runtime already on the latest version", async () => {
@@ -240,7 +167,6 @@ describe("Update dialog in a long fleet", () => {
   });
 
   it("keeps a machine listed when a check failed, but not for a runtime that never publishes a version", async () => {
-    const noFeed = { availableVersion: undefined, updateAvailable: false, selectable: false, reason: "latest_version_no_feed" };
     const unreachable = { ...noFeed, reason: "latest_version_feed_unreachable" };
     await openWith({
       ...fleet,
@@ -258,12 +184,6 @@ describe("Update dialog in a long fleet", () => {
   });
 
   it("names machines with a runtime that cannot be checked or updated here apart from the up-to-date ones", async () => {
-    const noFeed = { availableVersion: undefined, updateAvailable: false, selectable: false, reason: "latest_version_no_feed" };
-    // goat2-host refuses runtimes it does not install, in a plain sentence, even when a newer version exists.
-    const managed = {
-      kind: "opencodex", currentVersion: "1.2.0", availableVersion: "1.3.0", updateAvailable: true, selectable: false,
-      reason: "Managed by OpenCodex Desktop: update it with Check for Updates\u2026 in the app",
-    };
     await openWith({
       ...fleet,
       runtimes: [
@@ -305,10 +225,6 @@ describe("Update dialog in a long fleet", () => {
   });
 
   it("lists OpenCodex Desktop beside OpenCodex and never counts it as an update", async () => {
-    const managed = {
-      kind: "opencodex", currentVersion: "1.2.0", availableVersion: "1.3.0", updateAvailable: true, selectable: false,
-      reason: "Managed by OpenCodex Desktop: update it with Check for Updates\u2026 in the app",
-    };
     await openWith({
       ...fleet,
       runtimes: [
@@ -333,4 +249,3 @@ describe("Update dialog in a long fleet", () => {
     expect(seenText()).toContain("2 machines up to date");
   });
 });
-

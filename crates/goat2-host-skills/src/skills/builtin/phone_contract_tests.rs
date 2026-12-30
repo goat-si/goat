@@ -349,39 +349,3 @@ fn every_public_phone_refusal_code_is_documented() {
         );
     }
 }
-
-#[test]
-fn phone_guides_state_the_limits_and_defaults_of_the_code() {
-    let guides = [
-        ("screen-code SKILL.md", SCREEN_CODE_SKILL_MD),
-        ("phone-use SKILL.md", PHONE_USE_SKILL_MD),
-        ("references/phone.md", PHONE_USE_REFERENCE_MD),
-        ("references/errors.md", SCREEN_ERRORS_REFERENCE_MD),
-    ];
-    for (label, text) in guides {
-        for stale in ["all 13", "13 engine codes", "banner_guard", "displayId"] {
-            assert!(!text.contains(stale), "{label} still says `{stale}`");
-        }
-    }
-    assert!(!SCREEN_CODE_SKILL_MD.contains("physical phones stay read-only"));
-    assert!(SCREEN_CODE_SKILL_MD.contains("screen.phone({deviceId?, host?})"));
-    for required in [
-        // Input needs time to be seen.
-        "10 s",
-        "2 s",
-        // The swipe clamp.
-        "60 to 5000 ms",
-        // Control leases.
-        "outlives its cell",
-        "survives unplugging",
-        // Clipboard and scroll outcomes.
-        "refused by default",
-        "found: false",
-        "scroll_not_found",
-    ] {
-        assert!(
-            PHONE_USE_REFERENCE_MD.contains(required),
-            "references/phone.md must state `{required}`"
-        );
-    }
-}

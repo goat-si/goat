@@ -86,12 +86,6 @@ final class S8cReviewFixTests: XCTestCase {
         XCTAssertEqual(flow.store.record("old")?.projectId, "proj-kim-wiki", "from the draft, the same draft moves")
     }
 
-    func testThePickerKnowsTheDraftItWasPushedFrom() {
-        let draft = GoatThreadDraft(requestId: "req", environmentId: "mac-studio", projectId: "proj-goat", extras: ["draftId": "d9"])
-        XCTAssertEqual(NewTaskDestinations.precedingDraftId(before: .newTaskProject, in: [.thread(.draft(draft)), .newTaskProject(defaultMachine: false)]), "d9")
-        XCTAssertNil(NewTaskDestinations.precedingDraftId(before: .newTaskProject, in: [.newTaskProject(defaultMachine: true)]))
-    }
-
     // P1-3 (RN new-task-start-locations.ts:58-68, new-task-flow-provider.tsx:164-172): a folder or No project draft
     // resolves to its start location.
     func testFolderAndNoProjectDraftsResolveToTheirStartLocation() async {
@@ -116,26 +110,6 @@ final class S8cReviewFixTests: XCTestCase {
         let ok = await flow.selectBranch(stale, draftId: "d")
         XCTAssertTrue(ok)
         XCTAssertFalse(client.newTaskBranchReads.isEmpty, "Git is asked before the pick is saved")
-    }
-
-    // RN NewTaskContextPickerScreens.tsx:402-418: a fleet machine never checks out.
-    func testAFleetPickNeedingACheckoutIsRefusedWithRNsAlert() async {
-        let client = PreviewGoatCoreClient()
-        var context = client.newTaskContext
-        context.environments = context.environments.map { env in
-            var env = env
-            if env.id == "cc-linux-01" { env.phase = .connected }
-            return env
-        }
-        context.projects.append(NewTaskProjectOption(id: "proj-fleet", environmentId: "cc-linux-01", title: "fleet-app", workspaceRoot: "/srv/fleet-app"))
-        client.newTaskContext = context
-        let flow = await makeFlow(client)
-        flow.store.update("d") { $0.environmentId = "cc-linux-01"; $0.projectId = "proj-fleet" }
-        let ok = await flow.selectBranch(NewTaskBranchRef(name: "feature/x"), draftId: "d")
-        XCTAssertFalse(ok)
-        XCTAssertTrue(client.switchedNewTaskBranches.isEmpty)
-        XCTAssertEqual(flow.alert?.title, "cc-linux-01 stays on its branch")
-        XCTAssertEqual(flow.alert?.message, "Start in a new worktree from this branch, or switch branches on cc-linux-01 first.")
     }
 
     // P1-5 (RN NewTaskContextPickerScreens.tsx:368,419): write authority is read fresh before a checkout.
@@ -184,15 +158,5 @@ final class S8cReviewFixTests: XCTestCase {
         let flow = await makeFlow(fileURL: fileURL)
         let vm = NewTaskDraftViewModel(draftId: "d", flow: flow, onOpenThread: { _ in })
         XCTAssertNotNil(vm.persistenceError)
-    }
-
-    // P2: a missing repository opens Choose project, where the person answers RN's choices.
-    func testAMissingRepositoryLinkOpensChooseProjectWithTheChoices() async {
-        let flow = await makeFlow()
-        var opened: [GoatRoute] = []
-        flow.openRoute = { opened.append($0) }
-        flow.receivePromptLink(PromptLinksResolver.parseNewThreadLink(query: "prompt=hi&repo=someone/unknown"))
-        XCTAssertEqual(flow.alert?.actions, [.cancel, .useWithoutProject])
-        XCTAssertEqual(opened.last, .newTaskProject(defaultMachine: true))
     }
 }

@@ -14,7 +14,7 @@ import { __setClientSettingsForTests } from '../hooks/useSettings.ts'
 import { V1I18n } from '../i18n.tsx'
 import { clearThreadSidebarScope, setThreadSidebarScopeKeys, ThreadSidebarHeader } from './ThreadSidebarHeader.tsx'
 import { environmentProjectsOf, sidebarProjectGroupsOf } from './sidebarProjects.ts'
-import { quiet, until } from '../perf/ownerLoadProbe.ts'
+import { quiet, until } from '../test/ownerLoadProbe.ts'
 
 let root: Root | undefined
 const container = document.createElement('div')

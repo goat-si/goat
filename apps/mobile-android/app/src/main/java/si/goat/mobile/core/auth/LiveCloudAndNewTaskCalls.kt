@@ -1,5 +1,6 @@
 package si.goat.mobile.core.auth
 
+import si.goat.mobile.core.rpc.freshCid
 import kotlinx.coroutines.currentCoroutineContext
 import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.models.ScopedUsageWindow
@@ -54,7 +55,6 @@ import si.goat.mobile.features.usage.UsageResetCreditStatus
 import si.goat.mobile.features.usage.UsageScopedTarget
 import si.goat.mobile.features.usage.UsageSnapshotData
 import si.goat.mobile.features.usage.UsageWindowRequest
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -74,8 +74,6 @@ internal class LiveCloudAndNewTaskCalls(
     private val newTaskAndHistory = LiveNewTaskAndHistoryCalls(runtime, actions, uploader)
     private val persistenceByThread = ConcurrentHashMap<String, Boolean>()
     private val pendingShares = ConcurrentHashMap<String, IncomingShareDraft>()
-
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     // ---- NewTask Catalog + Delegates ----
 

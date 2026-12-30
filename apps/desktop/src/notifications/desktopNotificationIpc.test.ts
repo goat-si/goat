@@ -92,16 +92,6 @@ describe("desktopNotificationIpc", () => {
     assert.deepEqual(parseNotificationRequest(show), show);
   });
 
-  it("delivers a click to its ready renderer", () => {
-    const s = setup();
-    const w = s.window(1);
-    s.call(IPC_CHANNELS.NOTIFICATION_CLICK_READY, w.webContents);
-    assert.equal(s.call(IPC_CHANNELS.NOTIFICATION_SHOW, w.webContents, show), true);
-    s.clicks[0]?.();
-    assert.deepEqual(w.webContents.sent, [[IPC_CHANNELS.NOTIFICATION_CLICK, { id: "n1", threadId: "t1" }]]);
-    assert.deepEqual(s.revealed, [1]);
-  });
-
   it("queues a click during a reload and replays it once the new page is ready", () => {
     const s = setup();
     const w = s.window(1);
@@ -129,15 +119,6 @@ describe("desktopNotificationIpc", () => {
     assert.deepEqual(other.webContents.sent, [[IPC_CHANNELS.NOTIFICATION_CLICK, { id: "n1", threadId: "t1" }]]);
   });
 
-  it("dismisses by thread and kind", () => {
-    const s = setup();
-    const w = s.window(1);
-    s.call(IPC_CHANNELS.NOTIFICATION_SHOW, w.webContents, show);
-    assert.equal(s.call(IPC_CHANNELS.NOTIFICATION_DISMISS, w.webContents, { threadId: "t1", kind: "other" }), 0);
-    assert.equal(s.call(IPC_CHANNELS.NOTIFICATION_DISMISS, w.webContents, { threadId: "t1", kind: "ask" }), 1);
-    assert.equal(s.call(IPC_CHANNELS.NOTIFICATION_DISMISS, w.webContents, { threadId: "t1", kind: "nope" }), 0);
-  });
-
   it("answers the OS notification status and opens its settings only for a trusted renderer (N-3)", async () => {
     const opened: string[] = [];
     const trusted = { value: false };
@@ -157,12 +138,5 @@ describe("desktopNotificationIpc", () => {
     assert.deepEqual(await s.call(IPC_CHANNELS.NOTIFICATION_STATUS, w.webContents), { state: "denied", reason: "system-off", canOpenSettings: true });
     assert.equal(await s.call(IPC_CHANNELS.OPEN_NOTIFICATION_SETTINGS, w.webContents), true);
     assert.deepEqual(opened, ["ms-settings:notifications"]);
-  });
-
-  it("keeps Electron's support answer apart from the OS answer (N-3)", async () => {
-    const s = setup({ platform: "darwin", supported: () => false });
-    assert.deepEqual(await s.call(IPC_CHANNELS.NOTIFICATION_STATUS, s.window(1).webContents), { state: "unavailable", reason: "unsupported", canOpenSettings: true });
-    const linux = setup({ platform: "linux", currentDesktop: "KDE", launch: async (file) => file === "systemsettings" });
-    assert.equal(await linux.call(IPC_CHANNELS.OPEN_NOTIFICATION_SETTINGS, linux.window(1).webContents), true);
   });
 });

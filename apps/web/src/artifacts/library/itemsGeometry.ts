@@ -13,9 +13,7 @@ export interface ItemsGeometry {
 
 const CARD_MIN = 216;
 const CARD_GAP = 12;
-/** A card's title and meta lines, below its preview. */
 const CARD_TEXT = 50;
-/** Rows drawn above and below the visible ones. */
 const OVERSCAN = 1;
 
 export function itemsGeometry(layout: ItemsLayout, width: number): ItemsGeometry {
@@ -71,11 +69,8 @@ function inSeenOrder(order: readonly number[]): ReadonlySet<number> {
   return kept;
 }
 
-/**
- * What a list shows while the person is further down, so nothing on screen moves: items that came in between the ones
- * already seen wait, and so do seen ones that moved up from top (the place of the first item on screen) or below it.
- * seen has each key's place when the list was last scrolled. The items to keep are in use and never wait.
- */
+/** To keep the viewport steady, defer new items inserted among seen ones and items that
+ * moved up from the first visible row or below. Always show items in use. */
 export function holdArrivals<T extends { readonly key: string }>(items: readonly T[], seen: ReadonlyMap<string, number> | null, top: number, keep: readonly (string | null)[]): { readonly items: readonly T[]; readonly arrived: number } {
   if (seen === null) return { items, arrived: 0 };
   const order = items.map((item) => seen.get(item.key) ?? -1);

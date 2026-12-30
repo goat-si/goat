@@ -1,4 +1,3 @@
-// Command palette entry for macOS Point and Ask SnapShot capture (PRD Part 6).
 import { SnapShotIcon } from "../components/solar";
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "../components/CommandPalette.logic";
 import {

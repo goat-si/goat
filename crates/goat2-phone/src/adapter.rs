@@ -38,13 +38,11 @@ pub(crate) use gestures::extract_viewport_dims;
 
 type SnapshotGenMap = BTreeMap<String, Vec<(SnapshotId, u64)>>;
 
-/// Pending contact-release confirmation tracked when an in-flight `live_input` gesture is
-/// cancelled or ends with an ambiguous `TouchBegin` outcome.
+/// Contact release after cancellation or an ambiguous `live_input` TouchBegin.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingContactRelease {
-    /// `None` while the cleanup `TouchCancel` is in flight;
-    /// `Some(Ok(released_at_gen))` once `TouchCancel` returned `ActionEffect::Done`;
-    /// `Some(Err(()))` if `TouchCancel` failed, returned non-Done, or could not spawn.
+    /// `None` while TouchCancel runs, `Ok(generation)` only on Done, `Err` on any failure to start
+    /// or confirm release.
     pub status: tokio::sync::watch::Receiver<Option<Result<u64, ()>>>,
     pub control_epoch: u64,
     pub contact_id: u8,
@@ -53,32 +51,26 @@ pub(crate) struct PendingContactRelease {
     pub use_sidecar: bool,
 }
 
-/// Verified foreground bundle and bound peer socket identity returned by
-/// `verify_sidecar_mutation_foreground` so dispatch verifies the connected daemon before writing.
+/// Foreground and peer identity to recheck before writing to the daemon.
 #[derive(Debug, Clone)]
 pub(super) struct VerifiedSidecarForeground {
     pub bundle: Option<String>,
     pub expected_peer: Option<UdsPeerIdentity>,
 }
 
-/// Fail-closed taint record stamped at the exact moment a session becomes tainted.
 #[derive(Debug, Clone)]
 pub(super) struct AdapterTaint {
-    /// Unique monotonic identifier for this taint instance (used for compare-and-update
-    /// so concurrent taints/recoveries never erase a newer taint or pending contact release).
+    /// Compare by ID so recovery cannot erase newer taints or pending releases.
     pub taint_id: u64,
-    /// Monotonic observation generation active at taint time (observations with `gen <= tainted_at_gen`
-    /// cannot clear this taint).
+    /// Recovery requires a capture started after this generation.
     pub tainted_at_gen: u64,
     /// Snapshot ID active at taint time (when any).
     pub snapshot_id: Option<SnapshotId>,
-    /// All outstanding unconfirmed / in-flight contact releases that must complete before recovery
-    /// admits new input (never dropped when a newer taint is recorded).
+    /// Releases survive newer taints and must all complete before recovery.
     pub pending_releases: Vec<PendingContactRelease>,
 }
 
-/// Provenance of a per-device pause so ephemeral teardown recovery can clear only
-/// `SidecarTransition` latches and never override an operator pause, human takeover, or
+/// Teardown may clear only `SidecarTransition`, never an operator pause, human takeover or
 /// emergency stop (#6793).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -143,12 +135,9 @@ impl PauseSource {
     }
 }
 
-/// Alias matching the GOAT 2 Tier-1 runtime naming in PR-11 specs.
 pub type Goat2PhoneRuntime = Goat2PhoneAdapter;
 
-/// Thread-safe Layer-2 adapter bridging GOAT 2 host subsystems to the standalone `agent-iphone`
-/// sidecar over UDS JSON-RPC, with a hermetic in-process [`CommandEngine`] for mock and
-/// injected [`PhoneDriver`] contracts.
+/// Thread-safe adapter for `agent-iphone` JSON-RPC and local drivers via [`CommandEngine`].
 pub struct Goat2PhoneAdapter {
     engine: Arc<CommandEngine>,
     privacy_curtain: Arc<PrivacyCurtainGate>,
@@ -159,18 +148,15 @@ pub struct Goat2PhoneAdapter {
     adapter_tainted: Arc<StdMutex<BTreeMap<String, AdapterTaint>>>,
     /// Monotonic identifier generator for [`AdapterTaint`] compare-and-update ordering.
     taint_seq: Arc<AtomicU64>,
-    /// Monotonic sequence stamped at observation capture start and taint/release completion so
-    /// observations started before taint or contact release can never clear taint.
+    /// Captures must start after both taint and release to count toward recovery.
     obs_seq: Arc<AtomicU64>,
     /// Bounded history of interactive observation generations per `(device_id, snapshot_id)`.
     observed_snapshot_gens: Arc<StdMutex<SnapshotGenMap>>,
-    /// Latest observation summary cached on `observe()` for pre-TouchBegin secure-screen
-    /// and endpoint AX hit-test screening.
+    /// Cached secure-screen and endpoint AX checks before TouchBegin.
     last_observed: Arc<StdMutex<BTreeMap<String, CachedObservationGuard>>>,
     /// Known device platforms learned from device listings, registration, and observations.
     known_device_platforms: StdMutex<BTreeMap<String, Platform>>,
-    /// Sidecar device IDs observed/listed/claimed through this adapter so `emergency_stop_all`
-    /// followed by a per-device `resume` can demote the global curtain onto still-stopped devices.
+    /// On per-device resume, keep the global stop on all other known sidecar devices.
     known_sidecar_devices: StdMutex<BTreeSet<String>>,
     /// Highest-priority pause provenance recorded for local engine devices (lowercase normalized).
     engine_pause_sources: StdMutex<BTreeMap<String, PauseSource>>,
@@ -178,8 +164,7 @@ pub struct Goat2PhoneAdapter {
     unconfirmed_pauses: StdMutex<BTreeSet<String>>,
     /// The pauses to keep when device support is turned on again, while it is off.
     support_off_stop: StdMutex<Option<Vec<(String, PauseSource)>>>,
-    /// Optional host listener invoked when a device's pause/stop visibility changes so SSE
-    /// subscribers (such as `DeviceWorkspace`) refresh immediately without polling.
+    /// Notify host SSE subscribers when pause or stop visibility changes.
     pause_state_listener: StdMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Open `wait_auth` handoffs for sidecar devices (in-process devices keep theirs in the engine).
     sidecar_wait_auth: StdMutex<BTreeMap<String, crate::guards::WaitAuthController>>,
@@ -193,14 +178,11 @@ pub struct Goat2PhoneAdapter {
     driver_tainted: StdMutex<BTreeMap<String, u64>>,
     /// Per-device serialization lock for mutating input admission and taint/release recovery.
     device_recovery_locks: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// When true, mutating sidecar calls fail closed unless the sidecar explicitly advertises
-    /// `capabilities.foregroundBinding: true`.
+    /// Require explicit `capabilities.foregroundBinding: true` for sidecar mutations.
     require_device_foreground_binding: bool,
-    /// Bounded idempotency ledger enforcing payload fingerprint conflict detection and
-    /// `ActionEffect::NotSent` non-consumption.
+    /// Bounded ledger rejects conflicting payloads. `ActionEffect::NotSent` leaves keys free.
     idempotency: StdMutex<idempotency::IdempotencyLedger>,
-    /// Sensitive-app denylist used by secondary multi-window, Recents, and notification-shade guards
-    /// (only the immutable Tier-0 floor while `blockSensitiveApps` is off).
+    /// Secondary surfaces retain Tier-0 and owner additions when `blockSensitiveApps` is off.
     sensitive_denylist: DenylistPolicyGuard,
 }
 
@@ -221,8 +203,7 @@ impl Default for Goat2PhoneAdapter {
 }
 
 impl Goat2PhoneAdapter {
-    /// Builds a production [`Goat2PhoneAdapter`] backed by the lazy supervised `agent-iphone`
-    /// sidecar transport (and local [`CommandEngine`] for any explicitly registered drivers).
+    /// Uses a lazy supervised sidecar and a local [`CommandEngine`] for registered drivers.
     pub fn new(config: Goat2PhoneConfig) -> Self {
         let privacy_curtain = config
             .privacy_curtain
@@ -295,10 +276,8 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Monotonically latches a sidecar-observed pause onto the shared pause records with explicit
-    /// provenance so UI overlays and `describe()` agree with the sidecar lock. Higher-priority
-    /// provenance (`EmergencyStop > Operator > HumanTakeover > Unknown > SidecarTransition`) is never
-    /// downgraded. Read-only observations must NEVER clear an active pause.
+    /// Latch the strongest pause for overlays and `describe()` in descending order of priority
+    /// (EmergencyStop, Operator, HumanTakeover, Unknown, SidecarTransition). Reads never clear it.
     pub(crate) fn latch_sidecar_paused_with_source(&self, device_id: &str, source: PauseSource) {
         let key = device_id.trim().to_ascii_lowercase();
         if key.is_empty() {
@@ -333,8 +312,7 @@ impl Goat2PhoneAdapter {
         self.latch_sidecar_paused_with_source(device_id, self.unexplained_source(device_id));
     }
 
-    /// Records an explicit operator pause synchronously without spawning or probing any sidecar,
-    /// upgrading any weaker `SidecarTransition` latch to `PauseSource::Operator` (#6793).
+    /// Latch an operator pause over weaker reasons without sidecar I/O (#6793).
     pub fn record_operator_pause(&self, device_id: &str) {
         self.latch_sidecar_paused_with_source(device_id, PauseSource::Operator);
     }
@@ -419,15 +397,14 @@ impl Goat2PhoneAdapter {
         self.sidecar.guard_toggles()
     }
 
-    /// Requires the sidecar to advertise `capabilities.foregroundBinding: true` before any mutating
-    /// sidecar action is dispatched; fails closed with `foreground_binding_unsupported` otherwise.
+    /// Refuse mutations with `foreground_binding_unsupported` unless the sidecar advertises
+    /// `capabilities.foregroundBinding: true`.
     pub fn with_require_device_foreground_binding(mut self, required: bool) -> Self {
         self.require_device_foreground_binding = required;
         self
     }
 
-    /// Builds a host-rooted adapter configured with `<data_dir>/tools/agent-iphone/...`
-    /// and SHA-256-verified sidecar auto-install enabled by default.
+    /// Defaults to SHA-256-verified auto-install under `<data_dir>/tools/agent-iphone/`.
     pub fn for_host(data_dir: impl Into<PathBuf>) -> Self {
         Self::new(Goat2PhoneConfig {
             sidecar: SidecarConfig::for_data_dir(data_dir),
@@ -445,8 +422,7 @@ impl Goat2PhoneAdapter {
         })
     }
 
-    /// Creates an adapter attached directly to an existing `agent-iphone` UDS socket
-    /// (never spawning a child process).
+    /// Attaches to an existing `agent-iphone` UDS socket without spawning a child.
     pub fn with_sidecar_socket(socket_path: impl Into<PathBuf>) -> Self {
         Self::new(Goat2PhoneConfig {
             sidecar: SidecarConfig::attach_socket(socket_path),
@@ -502,8 +478,7 @@ impl Goat2PhoneAdapter {
         (adapter, driver)
     }
 
-    /// Registers an explicit local device descriptor and [`PhoneDriver`] into the in-process
-    /// runtime (primarily for deterministic contract/mock tests).
+    /// Registers a local device descriptor and its in-process [`PhoneDriver`].
     pub async fn register_device_driver(
         &self,
         descriptor: DeviceDescriptor,
@@ -538,8 +513,7 @@ impl Goat2PhoneAdapter {
         self.engine.has_local_device(device_id).await
     }
 
-    /// Returns `true` when the sidecar transport is attached to an existing socket or currently
-    /// has a live lazily spawned child process (never triggers provisioning or spawning).
+    /// Checks for an attached socket or live child without provisioning or spawning.
     pub async fn has_active_sidecar(&self) -> bool {
         self.sidecar.is_attached_socket() || self.sidecar.has_running_child().await
     }
@@ -563,8 +537,7 @@ impl Goat2PhoneAdapter {
             .insert(device_id.to_owned(), platform);
     }
 
-    /// Returns the cached [`Platform`] for `device_id` learned from observations, device listings,
-    /// or driver registration, if known.
+    /// Cached [`Platform`] from observation, discovery or registration, if known.
     pub fn cached_device_platform(&self, device_id: &str) -> Option<Platform> {
         if let Some(platform) = self
             .last_observed
@@ -599,8 +572,7 @@ impl Goat2PhoneAdapter {
         Platform::PhysicalIos
     }
 
-    /// Discovers connected devices via the `agent-iphone` sidecar (`refresh_devices`), merging
-    /// any locally registered drivers.
+    /// Merges sidecar discovery (`refresh_devices`) with registered local drivers.
     pub async fn discover_devices(&self) -> DeviceDiscoveryReport {
         let mut devices = self.engine.list_devices().await;
         let mut errors = Vec::new();
@@ -628,8 +600,8 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Lists currently registered local devices, or queries the sidecar when attached or no
-    /// local in-process drivers are registered, propagating sidecar provisioning/transport errors.
+    /// Queries the sidecar when attached or no in-process driver is registered. On sidecar failure,
+    /// returns available companions or propagates the error.
     pub async fn try_list_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
         let local = self.engine.list_devices().await;
         if self.engine.has_in_process_device().await && !self.sidecar.is_attached_socket() {
@@ -650,8 +622,7 @@ impl Goat2PhoneAdapter {
         Ok(devices)
     }
 
-    /// Lists currently registered local devices, or queries the sidecar when attached or no
-    /// local in-process drivers are registered.
+    /// As [Self::try_list_devices], falling back to local devices on sidecar failure.
     pub async fn list_devices(&self) -> Vec<DeviceDescriptor> {
         let local = self.engine.list_devices().await;
         if self.engine.has_in_process_device().await && !self.sidecar.is_attached_socket() {
@@ -696,7 +667,7 @@ impl Goat2PhoneAdapter {
             .ok_or_else(|| PhoneError::DeviceNotFound("no phone devices available".to_owned()))
     }
 
-    /// Returns honest capability descriptors for the `agent-iphone` sidecar platforms.
+    /// Returns platform capabilities for the `agent-iphone` sidecar.
     pub fn capabilities(&self) -> Vec<DeviceCapabilities> {
         default_sidecar_capabilities()
     }
@@ -800,8 +771,7 @@ mod state;
 mod surface_reread;
 mod transition_pause;
 
-/// Wait steps a batch must run through [`Goat2PhoneAdapter::act_with_options`] rather than in one
-/// sidecar call.
+/// Batch waits that require [`Goat2PhoneAdapter::act_with_options`].
 fn is_wait_step(step: &PhoneCommand) -> bool {
     matches!(
         step,

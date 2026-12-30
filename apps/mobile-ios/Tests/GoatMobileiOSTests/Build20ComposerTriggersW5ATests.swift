@@ -410,22 +410,26 @@ final class Build20ComposerTriggersW5ATests: XCTestCase {
         let frames = LiveGoatCoreClientFrames()
         frames.promptSuggestionStore = store
 
-        // Valid frame stores suggestion.
-        frames.handleInboundFrame(
-            environmentID: "env-1",
-            rawJSON: "",
-            preParsedRoot: [
-                "type": "prompt_suggestion",
-                "subId": "sub-1",
-                "threadId": "thr-1",
-                "suggestion": [
-                    "text": "Run the unit tests",
-                    "sourceRunId": "run-10",
-                    "generatedAt": "2026-12-21T19:00:00Z",
+        func deliver(_ suggestion: Any) {
+            frames.handleInboundFrame(
+                environmentID: "env-1",
+                rawJSON: "",
+                preParsedRoot: [
+                    "type": "prompt_suggestion",
+                    "subId": "sub-1",
+                    "threadId": "thr-1",
+                    "suggestion": suggestion,
                 ],
-            ],
-            machineNameLookup: { $0 }
-        )
+                machineNameLookup: { $0 }
+            )
+        }
+
+        // Valid frame stores suggestion.
+        deliver([
+            "text": "Run the unit tests",
+            "sourceRunId": "run-10",
+            "generatedAt": "2026-12-21T19:00:00Z",
+        ])
         let first = try XCTUnwrap(store.suggestion(environmentID: "env-1", threadID: "thr-1"))
         XCTAssertEqual(first.text, "Run the unit tests")
         XCTAssertEqual(first.sourceRunID, "run-10")
@@ -433,39 +437,19 @@ final class Build20ComposerTriggersW5ATests: XCTestCase {
         // Dismiss for run-10 suppresses re-delivery of run-10.
         store.dismiss(environmentID: "env-1", threadID: "thr-1")
         XCTAssertNil(store.suggestion(environmentID: "env-1", threadID: "thr-1"))
-        frames.handleInboundFrame(
-            environmentID: "env-1",
-            rawJSON: "",
-            preParsedRoot: [
-                "type": "prompt_suggestion",
-                "subId": "sub-1",
-                "threadId": "thr-1",
-                "suggestion": [
-                    "text": "Run the unit tests",
-                    "sourceRunId": "run-10",
-                    "generatedAt": "2026-12-21T19:00:01Z",
-                ],
-            ],
-            machineNameLookup: { $0 }
-        )
+        deliver([
+            "text": "Run the unit tests",
+            "sourceRunId": "run-10",
+            "generatedAt": "2026-12-21T19:00:01Z",
+        ])
         XCTAssertNil(store.suggestion(environmentID: "env-1", threadID: "thr-1"))
 
         // New sourceRunId (run-11) appears cleanly.
-        frames.handleInboundFrame(
-            environmentID: "env-1",
-            rawJSON: "",
-            preParsedRoot: [
-                "type": "prompt_suggestion",
-                "subId": "sub-1",
-                "threadId": "thr-1",
-                "suggestion": [
-                    "text": String(repeating: "가", count: 160),
-                    "sourceRunId": "run-11",
-                    "generatedAt": "2026-12-21T19:01:00Z",
-                ],
-            ],
-            machineNameLookup: { $0 }
-        )
+        deliver([
+            "text": String(repeating: "가", count: 160),
+            "sourceRunId": "run-11",
+            "generatedAt": "2026-12-21T19:01:00Z",
+        ])
         XCTAssertEqual(store.suggestion(environmentID: "env-1", threadID: "thr-1")?.sourceRunID, "run-11")
 
         // Invalid (>160 UTF-16 or multiline) is rejected without overwriting valid state.
@@ -473,17 +457,7 @@ final class Build20ComposerTriggersW5ATests: XCTestCase {
         XCTAssertNil(ThreadPromptSuggestion.parse(from: ["text": String(repeating: "x", count: 161), "sourceRunId": "r", "generatedAt": "t"]))
 
         // Null suggestion clears active suggestion.
-        frames.handleInboundFrame(
-            environmentID: "env-1",
-            rawJSON: "",
-            preParsedRoot: [
-                "type": "prompt_suggestion",
-                "subId": "sub-1",
-                "threadId": "thr-1",
-                "suggestion": NSNull(),
-            ],
-            machineNameLookup: { $0 }
-        )
+        deliver(NSNull())
         XCTAssertNil(store.suggestion(environmentID: "env-1", threadID: "thr-1"))
 
         // Chip gating matches RN ThreadPromptSuggestionChip.tsx:36
@@ -705,30 +679,22 @@ final class Build20ComposerTriggersW5ATests: XCTestCase {
         XCTAssertNil(store.suggestion(environmentID: "node-studio", threadID: "thr-42"))
 
         // P1-1: threadCandidates strips goat2-remote:<node>: for pure wire threadId & self-exclusion.
-        let remoteOther = ThreadSummary(
-            id: "env-hub::goat2-remote:node-studio:thr-99",
-            title: "Studio Build",
-            projectName: "goat",
-            machineName: "Mac Studio",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            isArchived: false,
-            machineID: "env-hub"
-        )
-        let remoteSelf = ThreadSummary(
-            id: "env-hub::goat2-remote:node-studio:thr-42",
-            title: "Current Remote",
-            projectName: "goat",
-            machineName: "Mac Studio",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            isArchived: false,
-            machineID: "env-hub"
-        )
+        func remoteThread(_ id: String, title: String) -> ThreadSummary {
+            ThreadSummary(
+                id: "env-hub::goat2-remote:node-studio:\(id)",
+                title: title,
+                projectName: "goat",
+                machineName: "Mac Studio",
+                previewText: "",
+                runState: .idle,
+                unreadCount: 0,
+                isPinned: false,
+                isArchived: false,
+                machineID: "env-hub"
+            )
+        }
+        let remoteOther = remoteThread("thr-99", title: "Studio Build")
+        let remoteSelf = remoteThread("thr-42", title: "Current Remote")
         let candidates = ComposerMentionSource.threadCandidates(
             [remoteOther, remoteSelf],
             excludingThreadID: "node-studio::thr-42"

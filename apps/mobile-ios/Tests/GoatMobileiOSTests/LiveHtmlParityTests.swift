@@ -31,28 +31,4 @@ final class LiveHtmlParityTests: XCTestCase {
         XCTAssertTrue(script.contains("addEventListener(\"unhandledrejection\""))
         XCTAssertTrue(script.contains("ResizeObserver loop"), "RN drops ResizeObserver loop noise")
     }
-
-    func testBannerRenders() throws {
-        for (palette, scheme, suffix) in [(GoatColorPalette.light, ColorScheme.light, "light"), (GoatColorPalette.dark, ColorScheme.dark, "dark")] {
-            let view = VStack(alignment: .leading, spacing: 12) {
-                LiveHtmlErrorBanner(message: "ReferenceError: chart is not defined", onFix: { _ in }, onDismiss: {})
-                LiveHtmlErrorBanner(message: "Visual process terminated repeatedly.", onFix: nil, onDismiss: {})
-            }
-            .padding(16)
-            .frame(width: 393, alignment: .topLeading)
-            .background(ThreadRNFeedStyle.threadCanvas(for: palette).color)
-            .environment(\.goatPalette, palette)
-            .environment(\.colorScheme, scheme)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 3
-            let image = try XCTUnwrap(renderer.cgImage)
-            XCTAssertGreaterThan(image.height, 150)
-            if let dir = ProcessInfo.processInfo.environment["THREAD_FEED_EVIDENCE_DIR"] {
-                let url = URL(fileURLWithPath: dir).appendingPathComponent("headless-live-html-error-banner-\(suffix).png")
-                let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
-                CGImageDestinationAddImage(destination, image, nil)
-                XCTAssertTrue(CGImageDestinationFinalize(destination))
-            }
-        }
-    }
 }

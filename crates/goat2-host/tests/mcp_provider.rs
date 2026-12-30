@@ -1,8 +1,9 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
-
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 use goat2_contracts::{
     FollowUpMode, ProviderProbeResult, RunId, ThreadCard, ThreadCreated, ThreadId, ThreadKind,
@@ -20,10 +21,58 @@ use goat2_host::{
 };
 use serde_json::{Value, json};
 
+#[path = "support/thread_created.rs"]
+mod thread_created;
+use thread_created::thread_created;
+
 fn value(result: SurfaceResult) -> Value {
     match result {
         SurfaceResult::Ok { value, .. } => value,
         other => panic!("expected success: {other:?}"),
+    }
+}
+
+/// provider_list for this machine.
+async fn provider_list(host: &Host, caller: &Caller, search: Option<String>) -> Value {
+    let args = ProviderListArgs {
+        search,
+        host: None,
+        all_hosts: None,
+        compact: None,
+    };
+    value(host.mcp().provider_list(caller, args).await)
+}
+
+/// Starts the host and waits for its first providers list.
+async fn start(host: &Host) {
+    host.start(&[]).await.unwrap();
+    let mut list = host.watch_providers();
+    tokio::time::timeout(Duration::from_secs(10), list.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+fn example_card() -> ThreadCard {
+    serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap()
+}
+
+/// The run of a new thread with this engine.
+fn caller(store: &LaneAStore, engine: goat2_contracts::EngineConfig) -> Caller {
+    let thread_id = ThreadId::new("caller");
+    let created = ThreadCreated {
+        engine,
+        ..thread_created("caller")
+    };
+    store.create(&thread_id, created).unwrap();
+    Caller {
+        process_generation: 1,
+        thread_id,
+        run_id: RunId::new("run"),
+        kind: ThreadKind::User,
     }
 }
 
@@ -71,10 +120,7 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
     };
     let (store, _) = LaneAStore::open(path).unwrap();
     let store = Arc::new(store);
-    let mut card: ThreadCard = serde_json::from_str(include_str!(
-        "../../goat2-contracts/tests/fixtures/thread_card/example.json"
-    ))
-    .unwrap();
+    let mut card = example_card();
     card.engine.model_selection.model = "claude-opus-5-5".into();
     card.engine.model_selection.options = Some(
         serde_json::from_value(
@@ -83,31 +129,7 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
         .unwrap(),
     );
     card.engine.runtime_mode = goat2_contracts::RuntimeMode::FullAccess;
-    let id = ThreadId::new("caller");
-    store
-        .create(
-            &id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "caller".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: card.engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
-        .unwrap();
+    let caller = caller(&store, card.engine);
     let open_host = || {
         Host::open_with_factories(
             HostOptions::new(
@@ -133,31 +155,8 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
         .unwrap();
     drop(host);
     let host = open_host();
-    host.start(&[]).await.unwrap();
-    let mut list = host.watch_providers();
-    tokio::time::timeout(Duration::from_secs(10), list.wait_for(Option::is_some))
-        .await
-        .unwrap()
-        .unwrap();
-    let caller = Caller {
-        process_generation: 1,
-        thread_id: id,
-        run_id: RunId::new("run"),
-        kind: ThreadKind::User,
-    };
-    let all = value(
-        host.mcp()
-            .provider_list(
-                &caller,
-                ProviderListArgs {
-                    search: None,
-                    host: None,
-                    all_hosts: None,
-                    compact: None,
-                },
-            )
-            .await,
-    );
+    start(&host).await;
+    let all = provider_list(&host, &caller, None).await;
     assert!(
         !all.to_string().contains("provider-secret-value"),
         "provider secret leaked"
@@ -192,38 +191,14 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
     assert_eq!(all["features"]["asyncPolling"], true);
     assert_eq!(all["features"]["cancellation"], false);
     assert!(!all.to_string().contains("provider-secret-value"));
-    let filtered = value(
-        host.mcp()
-            .provider_list(
-                &caller,
-                ProviderListArgs {
-                    search: Some("sonnet".into()),
-                    host: None,
-                    all_hosts: None,
-                    compact: None,
-                },
-            )
-            .await,
-    );
+    let filtered = provider_list(&host, &caller, Some("sonnet".into())).await;
     let models = filtered["providers"][0]["models"].as_array().unwrap();
     assert_eq!(models.len(), 1);
     assert_eq!(models[0]["id"], "claude-sonnet-5");
 
     // Search matches redacted/safe text only: searching for a stored secret must not act as an
     // oracle by returning models whose raw label contained it or bumping omittedModels.
-    let secret_search = value(
-        host.mcp()
-            .provider_list(
-                &caller,
-                ProviderListArgs {
-                    search: Some("provider-secret-value".into()),
-                    host: None,
-                    all_hosts: None,
-                    compact: None,
-                },
-            )
-            .await,
-    );
+    let secret_search = provider_list(&host, &caller, Some("provider-secret-value".into())).await;
     assert!(
         secret_search["providers"][0]["models"]
             .as_array()
@@ -280,36 +255,9 @@ async fn provider_list_masks_short_stored_secrets_and_redacts_before_truncating(
     fake.set_capabilities(capabilities);
     let (store, _) = LaneAStore::open(path).unwrap();
     let store = Arc::new(store);
-    let mut card: ThreadCard = serde_json::from_str(include_str!(
-        "../../goat2-contracts/tests/fixtures/thread_card/example.json"
-    ))
-    .unwrap();
+    let mut card = example_card();
     card.engine.model_selection.model = "claude-opus-5-5".into();
-    let id = ThreadId::new("caller");
-    store
-        .create(
-            &id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "caller".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: card.engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
-        .unwrap();
+    let caller = caller(&store, card.engine);
     let host = Host::open_with_factories(
         HostOptions::new(
             path.to_path_buf(),
@@ -325,31 +273,8 @@ async fn provider_list_masks_short_stored_secrets_and_redacts_before_truncating(
         StallRecorder::open(path).unwrap(),
     )
     .unwrap();
-    host.start(&[]).await.unwrap();
-    let mut list = host.watch_providers();
-    tokio::time::timeout(Duration::from_secs(10), list.wait_for(Option::is_some))
-        .await
-        .unwrap()
-        .unwrap();
-    let caller = Caller {
-        process_generation: 1,
-        thread_id: id,
-        run_id: RunId::new("run"),
-        kind: ThreadKind::User,
-    };
-    let all = value(
-        host.mcp()
-            .provider_list(
-                &caller,
-                ProviderListArgs {
-                    search: None,
-                    host: None,
-                    all_hosts: None,
-                    compact: None,
-                },
-            )
-            .await,
-    );
+    start(&host).await;
+    let all = provider_list(&host, &caller, None).await;
     let provider = &all["providers"][0];
     let models = provider["models"].as_array().unwrap();
     assert_eq!(models.len(), 1, "{models:?}");

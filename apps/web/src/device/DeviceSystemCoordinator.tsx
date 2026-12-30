@@ -6,7 +6,6 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 
 const POWER_KEY = "goat2:open-local-physical-devices";
 
-/** Observe the shared device store for wake and power management. */
 export function DeviceSystemCoordinator() {
   const bridge = readGoat2DesktopBridge();
   const { state, loaded } = useDeviceState(bridge ? GOAT2_ENVIRONMENT_ID : null);

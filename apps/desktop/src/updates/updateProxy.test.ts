@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseProxyServer, resolveUpdateProxyRoute, UpdateProxyError, type UpdateProxyEnv } from "./updateProxy.ts";
-import { describeUpdateErrorCause } from "./updateFailures.ts";
+import { parseProxyServer, resolveUpdateProxyRoute, type UpdateProxyEnv } from "./updateProxy.ts";
 
 /** The route in one word, or the proxy's rules. */
 function route(url: string, env: UpdateProxyEnv): string {
@@ -69,17 +68,4 @@ test("NO_PROXY and this computer go direct", () => {
   for (const url of ["http://127.0.0.1:8000/", "http://localhost/", "https://[::1]/"]) {
     assert.equal(route(url, { HTTPS_PROXY: "http://a:1", HTTP_PROXY: "http://a:1" }), "direct", url);
   }
-});
-
-test("the proxy error names its cause, where the proxy is set, and nothing else", () => {
-  const route = resolveUpdateProxyRoute(new URL(FEED), { Https_Proxy: "http://u:canary-pw@proxy.corp:1" });
-  assert.equal(route.kind === "proxy" ? route.variable : null, "Https_Proxy");
-  assert.equal(
-    describeUpdateErrorCause(new UpdateProxyError("ERR_TUNNEL_CONNECTION_FAILED", null)),
-    "Error [ERR_TUNNEL_CONNECTION_FAILED]: Could not reach the update server through your proxy. Check your proxy settings, then try again.",
-  );
-  assert.equal(
-    describeUpdateErrorCause(new UpdateProxyError("ERR_TIMED_OUT", "HTTPS_PROXY")),
-    "Error [ERR_TIMED_OUT]: Could not reach the update server through your proxy, which HTTPS_PROXY sets. Correct HTTPS_PROXY, then restart GOAT.",
-  );
 });

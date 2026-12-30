@@ -16,12 +16,8 @@ import { useWebT } from "../../i18n/index.ts";
 const emptyStateClassName =
   "flex flex-1 items-center justify-center px-5 text-center text-xs text-secondary-label";
 
-/**
- * The turn a diff panel selection shows, or the selected tool call's own patch. The patch comes
- * from the same cached query as the edit row's inline diff and takes the shape of a checkpoint
- * diff. Checkpoint diffs hide whitespace on the server; the edit's patch arrives raw, so it carries
- * the setting for the panel's parser.
- */
+/** The server filters checkpoint whitespace, but the inline edit cache holds raw patches.
+ * Apply the setting when parsing those patches locally. */
 export function useDiffPanelTurn<T extends { readonly runId: RunId }>(input: {
   readonly threadRef: ScopedThreadRef | null;
   readonly workspaceRoot: string | undefined;

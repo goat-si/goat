@@ -1,33 +1,21 @@
-//! Support Share: redacted, integrity-manifested diagnostic bundle (JSON + `.zip`).
-//!
-//! Builds on [`crate::problem_report::ProblemReportBundle`] and enforces:
-//! 1. Double-scrubbing across static secret patterns (`goat2_secret_redaction::redact_diagnostic`),
-//!    dynamic/vault secret redaction (`redact_dynamic` closure backed by host `ApprovalValues`),
-//!    caller-supplied secret needles (`ui_token`, etc.), case-insensitive OS home paths
-//!    (`/Users/`, `/home/`, `/root/`, `C:\Users\`, percent-encoded `%2FUsers%2F` / `%2Fhome%2F`),
-//!    device, network, chat and person ids (numbered markers that go on from those of the report),
-//!    and non-HTTP credential URLs (`ws://`, `wss://`, `postgres://`, `redis://`, `amqp://`,
-//!    `mongodb://`).
-//! 2. An autonomy diagnostic summary (`BotAutonomyDiagnostics`: Pool graduation/concurrency
-//!    limits, channel health counts without secrets, scheduler/gate-script/team-routine summary).
-//! 3. A fail-closed post-redaction verification scan (`verify_no_residual_leaks`) over the
-//!    **final serialized UTF-8 bytes of every archive entry** (`README.md`, `support-share.json`,
-//!    `report.json`, `autonomy.json`, and optional `diagnostics.json`, `thread-outline.json`,
-//!    `transcript.json`). Any residual leak aborts the entire bundle with a generic non-leaking
-//!    error (`SupportShareError::RedactionVerificationFailed`).
-//! 4. Deterministic deflated `.zip` packaging with per-entry SHA-256 checksums and a hard
-//!    archive byte ceiling (`MAX_SUPPORT_SHARE_ZIP_BYTES`).
+//! Support Share packages a [`crate::problem_report::ProblemReportBundle`] and optional
+//! [BotAutonomyDiagnostics] as JSON and a deterministic deflated ZIP with SHA-256 digests.
+//! Scrub twice for static and vault secrets, caller needles, credential URLs and home paths
+//! (including encoded and mixed-case paths). Continue the report's device, network, chat and
+//! person ID numbering. Verify every serialized UTF-8 entry, including the manifest. Any leak
+//! aborts the bundle with [SupportShareError::RedactionVerificationFailed] without echoing
+//! the match. [MAX_SUPPORT_SHARE_ZIP_BYTES] caps the archive.
 
 use std::cell::RefCell;
 use std::io::Write as _;
 
+use goat2_host_kit::primitives::sha256_hex;
 use goat2_secret_redaction::identifiers::singular;
 use goat2_secret_redaction::{
     Pseudonyms, redact_exact_needles, redact_live_values, redact_text, replacement,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
@@ -183,7 +171,6 @@ pub fn support_share_zip_file_name(report_id: &str) -> String {
     format!("goat-support-share-{id}.zip")
 }
 
-/// Cleans the texts of one share and checks them at the end.
 struct ShareScrubber<'a, F: Fn(&str) -> String> {
     needles: Vec<&'a str>,
     redact_dynamic: &'a F,
@@ -233,7 +220,6 @@ impl<'a, F: Fn(&str) -> String> ShareScrubber<'a, F> {
         self.scrub_known(text) == text && self.identifiers.borrow_mut().keeps(name, text)
     }
 
-    /// The value of a field of this name. The name is empty where there is none.
     fn scrub_json(&self, name: &str, value: Value) -> Value {
         match value {
             Value::Array(items) => Value::Array(
@@ -312,8 +298,7 @@ impl<'a, F: Fn(&str) -> String> ShareScrubber<'a, F> {
             }
             Value::String(text) if self.keeps(name, text) => self.is_clear_of_known(text),
             Value::String(text) => {
-                // The header line of the Markdown ("(secrets: N, ...)") and the digests of the archive's own files would
-                // trip the rules for bare hex and free text.
+                // Generated summary headers and digests can trigger free-text and bare-hex rules.
                 let own = matches!(name, "markdownSummary" | "sha256");
                 self.is_clean_text(text, !is_manifest && !own)
             }
@@ -329,7 +314,6 @@ pub fn build_support_share(
     forbidden_needles: &[String],
     redact_dynamic: impl Fn(&str) -> String,
 ) -> Result<(SupportShareBundle, Vec<u8>), SupportShareError> {
-    // Re-scrub every field of the report with dynamic secrets, ui_token, the extended rules and the ids.
     let scrubber = ShareScrubber::new(forbidden_needles, &redact_dynamic);
     scrubber.learn(&report)?;
     report.summary = scrubber.scrub_text(&report.summary);
@@ -355,7 +339,6 @@ pub fn build_support_share(
     report.redaction_summary.private_context += scrubber.identifiers.borrow().replaced();
     report.redaction_summary.recompute_total();
 
-    // Serialize all payload entries deterministically first so we can verify + digest every byte.
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     files.push((
         "README.md".to_owned(),
@@ -380,7 +363,7 @@ pub fn build_support_share(
         .map(|(path, bytes)| SupportShareEntryDigest {
             path: path.clone(),
             bytes: bytes.len(),
-            sha256: hex_sha256(bytes),
+            sha256: sha256_hex(bytes),
         })
         .collect();
 
@@ -398,7 +381,6 @@ pub fn build_support_share(
     let manifest_bytes = serialize_pretty(&manifest)?;
     files.insert(0, ("support-share.json".to_owned(), manifest_bytes));
 
-    // Fail-closed post-redaction leak scan across EVERY final serialized archive entry.
     for (name, bytes) in &files {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return Err(SupportShareError::RedactionVerificationFailed);
@@ -431,9 +413,8 @@ pub fn build_support_share(
     ))
 }
 
-/// Fail-closed leak verifier run on final serialized UTF-8 text.
-/// Returns `true` ONLY when zero residual secret patterns, forbidden needles, credential URLs,
-/// OS home path prefixes, or device, network, chat and person ids remain.
+/// True only if the final UTF-8 text is clear of secrets, forbidden needles, credential URLs,
+/// home prefixes and device, network, chat or person IDs.
 pub fn verify_no_residual_leaks(
     text: &str,
     forbidden_needles: &[String],
@@ -551,11 +532,6 @@ fn serialize_pretty(value: &impl Serialize) -> Result<Vec<u8>, SupportShareError
         .map_err(|e| SupportShareError::ArchiveWriteFailed(e.to_string()))?;
     bytes.push(b'\n');
     Ok(bytes)
-}
-
-fn hex_sha256(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn write_support_share_zip(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, SupportShareError> {

@@ -42,10 +42,8 @@ fn invalid(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, e)
 }
 
-/// Flushes file data and metadata to persistent storage.
-///
-/// On macOS, explicitly invokes `fcntl(F_FULLFSYNC)` in an `EINTR` retry loop so durable writes
-/// always issue a full hardware flush barrier regardless of stdlib implementation details.
+/// Flushes data and metadata. On macOS, retry `F_FULLFSYNC` on `EINTR` to ensure a hardware
+/// barrier regardless of the standard library implementation.
 #[cfg(target_os = "macos")]
 pub(crate) fn durable_sync(file: &File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
@@ -129,10 +127,8 @@ fn rename_durable(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Creates `dir` and any missing ancestors, then syncs each newly created folder's parent,
-/// top-down: a folder's entry lives in its parent, so the path a first write relies on survives a
-/// power loss even when the data dir itself was just made (log.jsonl's own entry is synced by
-/// DiskLogStore::open).
+/// Sync each new directory's parent top-down so the entire path survives power loss.
+/// `DiskLogStore::open` syncs the log's own directory entry.
 fn create_dirs_durably(dir: &Path) -> io::Result<()> {
     let mut missing = Vec::new();
     let mut p = Some(dir);
@@ -228,11 +224,8 @@ impl ControlDir {
     }
 }
 
-/// The Raft log and vote on disk. Clones share one store.
-///
-/// Two locks: the in-memory copy (held only for short, IO-free sections, so a read never waits
-/// behind an fsync) and the file (held by writers across their IO on the blocking pool). Writers
-/// take the file lock first, so the copy changes only in the order the file does.
+/// Clones share the Raft log and vote. Writers lock the file first so memory follows disk order.
+/// Readers take only the in-memory lock, which is never held across I/O.
 #[derive(Debug, Clone)]
 pub struct DiskLogStore {
     mem: Arc<Mutex<Mem>>,
@@ -258,10 +251,8 @@ fn poisoned() -> io::Error {
     io::Error::other("log store lock poisoned")
 }
 
-/// Reads log.jsonl framed by bytes: every newline-terminated record must parse (a bad one is
-/// corruption and refuses to open); an unterminated tail is what a crash mid-append leaves and is
-/// repaired (kept if it parses, dropped if not). Returns the entries and whether the file needs a
-/// rewrite.
+/// Reject malformed newline-terminated records. Repair an unterminated crash tail by
+/// keeping it only if it parses. Returns the entries and whether to rewrite the file.
 fn read_log(path: &Path) -> io::Result<(BTreeMap<u64, Entry>, bool)> {
     let bytes = match fs::read(path) {
         Ok(b) => b,

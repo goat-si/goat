@@ -17,12 +17,8 @@ export function BrowserSurfaceSlot(props: {
   readonly layoutVersion?: string | number;
   readonly className?: string;
   readonly fitSourceContent?: boolean;
-  /**
-   * Shows the tab only while no other slot holds it, and gives it up to any slot that claims it.
-   * An agent card uses this so it never takes a tab from the right panel or the floating player.
-   */
+  /** Passive cards yield to the right panel or floating player whenever either claims the tab. */
   readonly passive?: boolean;
-  /** Whether this slot is the one presenting the tab right now. */
   readonly onPresentedChange?: (presented: boolean) => void;
   /** Page overlays (find bar, agent cursor) that must paint above the webview. */
   readonly children?: ReactNode;

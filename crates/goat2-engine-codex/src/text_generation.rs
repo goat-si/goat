@@ -1,9 +1,6 @@
-//! One-shot structured text generation through `codex exec` (v1 CodexTextGeneration.ts `runCodexJson`,
-//! :440-713 at 916b5ccc1b2): the prompt on stdin, the answer's JSON Schema in a file
-//! (`--output-schema`), the last message read back from `--output-last-message`. The call runs
-//! ephemeral, read-only and without the person's MCP servers, plugins, apps or hooks (a user's
-//! tool could act on the prompt). The OpenCodex route, memory and channel-reception parts of v1's
-//! runner are not carried (GOAT 2 has none of them yet).
+//! Run ephemeral, read-only `codex exec` with a schema file, prompt on stdin and final message on
+//! disk (CodexTextGeneration.ts:440-713). Disable user MCP servers, plugins, apps and hooks to
+//! prevent actions on the prompt.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -406,7 +403,6 @@ async fn isolate(
     })
 }
 
-/// A new empty folder inside folder, for the program to run in.
 fn work_folder(folder: &Path) -> Result<PathBuf, EngineError> {
     let work = folder.join("work");
     std::fs::create_dir(&work)
@@ -761,10 +757,8 @@ async fn run(
         break (status, stdout, stderr);
     };
     if !status.success() {
-        // Owner rule for this crate: Codex's stderr (which can echo the prompt or the answer) never
-        // reaches an error; it goes scrubbed to the host's local diagnostics log and the error
-        // names it by id (engine.rs diagnostic_ref, as session start and exit do). v1 put the
-        // stderr in the message (CodexTextGeneration.ts:648-660).
+        // Stderr may echo the prompt or answer. Keep scrubbed text in local diagnostics and expose
+        // only its ID.
         let detail = if stderr.trim().is_empty() {
             stdout.trim()
         } else {

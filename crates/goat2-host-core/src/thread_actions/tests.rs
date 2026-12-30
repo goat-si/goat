@@ -16,16 +16,33 @@ fn at(ms: i64) -> String {
     format_ms(ms)
 }
 
-fn thread(kind: ThreadKind) -> (ThreadCard, Fold) {
-    let created = ThreadCreated {
+fn creation(kind: ThreadKind, title: &str, engine: EngineConfig) -> ThreadCreated {
+    ThreadCreated {
         capability_ceiling: None,
         kind,
-        title: "t".into(),
+        title: title.into(),
         project_id: None,
         bot_id: None,
         parent: None,
         launched_by: None,
-        engine: EngineConfig {
+        engine,
+        follow_up_mode: FollowUpMode::Steer,
+        side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
+        bot_work_kind: None,
+        google_workspace_connectors: None,
+    }
+}
+
+fn thread(kind: ThreadKind) -> (ThreadCard, Fold) {
+    let created = creation(
+        kind,
+        "t",
+        EngineConfig {
             additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: "codex".into(),
@@ -37,16 +54,7 @@ fn thread(kind: ThreadKind) -> (ThreadCard, Fold) {
             runtime_mode: RuntimeMode::FullAccess,
             cwd: "/tmp".into(),
         },
-        follow_up_mode: FollowUpMode::Steer,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
-    };
+    );
     goat2_thread_store::fold::initial(
         &ThreadId::from("t1"),
         &created,
@@ -1159,9 +1167,9 @@ mod promote_and_delete_receipt_tests {
     use std::sync::Arc;
 
     use goat2_contracts::{
-        EngineConfig, FollowUpMode, LogEvent, ModelSelection, RuntimeMode, ThreadChanged,
-        ThreadCreated, ThreadEnvMode, ThreadEnvModeKnown, ThreadId, ThreadKind, ThreadStatus,
-        ThreadWorkspace, WorktreePreparation,
+        EngineConfig, LogEvent, ModelSelection, RuntimeMode, ThreadChanged, ThreadCreated,
+        ThreadEnvMode, ThreadEnvModeKnown, ThreadId, ThreadKind, ThreadStatus, ThreadWorkspace,
+        WorktreePreparation,
     };
 
     use super::super::{
@@ -1223,21 +1231,16 @@ mod promote_and_delete_receipt_tests {
         (root, wt)
     }
 
+    fn worktree_dirs(base: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let root = base.join("repo");
+        let wt = base.join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        (base.join("data"), root, wt)
+    }
+
     async fn open_host(data: &Path, default_cwd: &Path) -> crate::core::Host {
-        std::fs::create_dir_all(data).unwrap();
-        let (store, _) = crate::store::LaneAStore::open(data).unwrap();
-        let host = crate::core::Host::open(
-            crate::core::HostOptions::new(
-                data.to_path_buf(),
-                1,
-                "t".into(),
-                default_cwd.display().to_string(),
-            ),
-            Arc::new(store),
-            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-            crate::stall::StallRecorder::open(data).unwrap(),
-        )
-        .unwrap();
+        let host = open_quiet_host(data, default_cwd);
         host.start(&[]).await.unwrap();
         host
     }
@@ -1265,34 +1268,23 @@ mod promote_and_delete_receipt_tests {
         host.create(
             &tid,
             ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: format!("Thread {id}"),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
                 workspace: Some(ws),
-                client_request_id: None,
-                request_hash: None,
-                engine: EngineConfig {
-                    additional_workspace_roots: None,
-                    interaction_mode: None,
-                    provider_instance_id: "fake".into(),
-                    model_selection: ModelSelection {
-                        instance_id: "fake".into(),
-                        model: "m".into(),
-                        options: None,
+                ..super::creation(
+                    ThreadKind::User,
+                    &format!("Thread {id}"),
+                    EngineConfig {
+                        additional_workspace_roots: None,
+                        interaction_mode: None,
+                        provider_instance_id: "fake".into(),
+                        model_selection: ModelSelection {
+                            instance_id: "fake".into(),
+                            model: "m".into(),
+                            options: None,
+                        },
+                        runtime_mode: RuntimeMode::FullAccess,
+                        cwd: wt.display().to_string(),
                     },
-                    runtime_mode: RuntimeMode::FullAccess,
-                    cwd: wt.display().to_string(),
-                },
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
+                )
             },
         )
         .unwrap();
@@ -1338,11 +1330,7 @@ mod promote_and_delete_receipt_tests {
     #[tokio::test]
     async fn published_delete_failure_unfences_and_keeps_live_kv_and_replay() {
         let tmp = tempfile::tempdir().unwrap();
-        let data = tmp.path().join("data");
-        let root = tmp.path().join("repo");
-        let wt = tmp.path().join("wt");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&wt).unwrap();
+        let (data, root, wt) = worktree_dirs(tmp.path());
         let host = open_host(&data, &root).await;
         let id = create_worktree_thread(
             &host,
@@ -1381,11 +1369,7 @@ mod promote_and_delete_receipt_tests {
     #[tokio::test]
     async fn successful_host_delete_purges_kv_and_pinned_replay() {
         let tmp = tempfile::tempdir().unwrap();
-        let data = tmp.path().join("data");
-        let root = tmp.path().join("repo");
-        let wt = tmp.path().join("wt");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&wt).unwrap();
+        let (data, root, wt) = worktree_dirs(tmp.path());
         let host = open_host(&data, &root).await;
         let id = create_worktree_thread(&host, "thr-purge-cell-state", &root, &wt, "feat/cell");
         seed_cell_state(&host, &id);
@@ -1421,11 +1405,7 @@ mod promote_and_delete_receipt_tests {
     #[tokio::test]
     async fn failed_host_purge_and_restore_keep_fence_until_restore_succeeds() {
         let tmp = tempfile::tempdir().unwrap();
-        let data = tmp.path().join("data");
-        let root = tmp.path().join("repo");
-        let wt = tmp.path().join("wt");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&wt).unwrap();
+        let (data, root, wt) = worktree_dirs(tmp.path());
         let host = open_host(&data, &root).await;
         let id = create_worktree_thread(
             &host,
@@ -1699,11 +1679,7 @@ mod promote_and_delete_receipt_tests {
     #[tokio::test]
     async fn soft_delete_receipt_persists_seven_days_restores_intact_and_prunes_expired() {
         let tmp = tempfile::tempdir().unwrap();
-        let data = tmp.path().join("data");
-        let root = tmp.path().join("repo");
-        let wt = tmp.path().join("wt");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&wt).unwrap();
+        let (data, root, wt) = worktree_dirs(tmp.path());
         let host = open_host(&data, &root).await;
 
         let tid = create_worktree_thread(&host, "thr-recover", &root, &wt, "feat/recover");
@@ -1950,11 +1926,7 @@ mod promote_and_delete_receipt_tests {
     #[tokio::test]
     async fn corrupt_delete_receipts_and_snapshot_path_escape_fail_closed_and_sweep_prunes() {
         let tmp = tempfile::tempdir().unwrap();
-        let data = tmp.path().join("data");
-        let root = tmp.path().join("repo");
-        let wt = tmp.path().join("wt");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&wt).unwrap();
+        let (data, root, wt) = worktree_dirs(tmp.path());
         let host = open_host(&data, &root).await;
 
         // 1. Corrupt thread-delete-receipts.json fails closed and is never silently wiped.
@@ -2107,25 +2079,7 @@ mod promote_and_delete_receipt_tests {
         let parent_id = ThreadId::new("thr-parent");
         host.create(
             &parent_id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "Parent".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: mk_engine(),
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
+            super::creation(ThreadKind::User, "Parent", mk_engine()),
         )
         .unwrap();
 
@@ -2133,27 +2087,12 @@ mod promote_and_delete_receipt_tests {
         host.create(
             &child_id,
             ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::Worker,
-                title: "Child Worker".into(),
-                project_id: None,
-                bot_id: None,
                 parent: Some(goat2_contracts::ParentRef {
                     thread_id: parent_id.clone(),
                     by_item_id: goat2_contracts::ItemId::new("it-parent-call"),
                     wake_policy: Default::default(),
                 }),
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: mk_engine(),
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
+                ..super::creation(ThreadKind::Worker, "Child Worker", mk_engine())
             },
         )
         .unwrap();
@@ -2175,27 +2114,12 @@ mod promote_and_delete_receipt_tests {
         host.create(
             &archived_child,
             ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::Worker,
-                title: "Archived Child".into(),
-                project_id: None,
-                bot_id: None,
                 parent: Some(goat2_contracts::ParentRef {
                     thread_id: parent_id.clone(),
                     by_item_id: goat2_contracts::ItemId::new("it-arch"),
                     wake_policy: Default::default(),
                 }),
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: mk_engine(),
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
+                ..super::creation(ThreadKind::Worker, "Archived Child", mk_engine())
             },
         )
         .unwrap();
@@ -2343,11 +2267,7 @@ mod promote_and_delete_receipt_tests {
     #[tokio::test]
     async fn soft_delete_default_on_delete_thread_and_restore_end_to_end() {
         let tmp = tempfile::tempdir().unwrap();
-        let data = tmp.path().join("data");
-        let root = tmp.path().join("repo");
-        let wt = tmp.path().join("wt");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&wt).unwrap();
+        let (data, root, wt) = worktree_dirs(tmp.path());
         let host = open_host(&data, &root).await;
 
         assert!(
@@ -2395,11 +2315,7 @@ mod promote_and_delete_receipt_tests {
     #[tokio::test]
     async fn restore_refuses_before_staging_on_an_unsupported_volume() {
         let tmp = tempfile::tempdir().unwrap();
-        let data = tmp.path().join("data");
-        let root = tmp.path().join("repo");
-        let wt = tmp.path().join("wt");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&wt).unwrap();
+        let (data, root, wt) = worktree_dirs(tmp.path());
         std::fs::create_dir_all(&data).unwrap();
         let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
         let store = Arc::new(store);
@@ -2504,11 +2420,7 @@ mod promote_and_delete_receipt_tests {
     #[tokio::test]
     async fn closed_pr_settles_with_inactivity_none_and_on_merge_false() {
         let tmp = tempfile::tempdir().unwrap();
-        let data = tmp.path().join("data");
-        let root = tmp.path().join("repo");
-        let wt = tmp.path().join("wt");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&wt).unwrap();
+        let (data, root, wt) = worktree_dirs(tmp.path());
         let host = open_quiet_host(&data, &root);
         host.inner
             .settings
@@ -2545,11 +2457,7 @@ mod promote_and_delete_receipt_tests {
     #[tokio::test]
     async fn card_pull_requests_are_newest_first_and_cap_drops_the_oldest() {
         let tmp = tempfile::tempdir().unwrap();
-        let data = tmp.path().join("data");
-        let root = tmp.path().join("repo");
-        let wt = tmp.path().join("wt");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&wt).unwrap();
+        let (data, root, wt) = worktree_dirs(tmp.path());
         let host = open_quiet_host(&data, &root);
         let tid = create_worktree_thread(&host, "thr-newest-first", &root, &wt, "feat/newest");
         let max = goat2_contracts::limits::CARD_PULL_REQUESTS_MAX as u32;
@@ -2580,11 +2488,7 @@ mod promote_and_delete_receipt_tests {
     #[tokio::test]
     async fn auto_settle_honors_open_sibling_and_watch_beyond_wire_cap_32() {
         let tmp = tempfile::tempdir().unwrap();
-        let data = tmp.path().join("data");
-        let root = tmp.path().join("repo");
-        let wt = tmp.path().join("wt");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&wt).unwrap();
+        let (data, root, wt) = worktree_dirs(tmp.path());
         let host = open_quiet_host(&data, &root);
         let tid = create_worktree_thread(&host, "thr-cap-32", &root, &wt, "feat/cap32");
         let merged_at = chrono::Utc::now()
@@ -2683,11 +2587,7 @@ mod promote_and_delete_receipt_tests {
     #[tokio::test]
     async fn auto_settle_serializes_with_pr_watch_lock_and_never_destroys_live_watch() {
         let tmp = tempfile::tempdir().unwrap();
-        let data = tmp.path().join("data");
-        let root = tmp.path().join("repo");
-        let wt = tmp.path().join("wt");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&wt).unwrap();
+        let (data, root, wt) = worktree_dirs(tmp.path());
         let host = open_quiet_host(&data, &root);
         let tid = create_worktree_thread(&host, "thr-race-watch", &root, &wt, "feat/race");
         let merged_at = chrono::Utc::now()
@@ -2845,26 +2745,13 @@ async fn restore_deleted_channel_and_unlinked_bot_threads_never_pollutes_chat_ta
     host.create(
         &channel_id,
         ThreadCreated {
-            kind: ThreadKind::Bot,
-            title: "Slack #ops".into(),
-            project_id: None,
             bot_id: Some(bot.bot_id.clone()),
             parent: Some(ParentRef::escalation_only(
                 bot.session_thread_id.clone(),
                 goat2_contracts::ItemId::new("channel-parent"),
             )),
-            launched_by: None,
-            side_chat_of: None,
-            workspace: None,
-            engine: mk_engine(),
             follow_up_mode: FollowUpMode::Followup,
-            capability_ceiling: None,
-            forked_from: None,
-            engine_ref: None,
-            client_request_id: None,
-            request_hash: None,
-            bot_work_kind: None,
-            google_workspace_connectors: None,
+            ..creation(ThreadKind::Bot, "Slack #ops", mk_engine())
         },
     )
     .unwrap();
@@ -2874,23 +2761,8 @@ async fn restore_deleted_channel_and_unlinked_bot_threads_never_pollutes_chat_ta
     host.create(
         &unlinked_id,
         ThreadCreated {
-            kind: ThreadKind::Bot,
-            title: "Slack unlinked".into(),
-            project_id: None,
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            side_chat_of: None,
-            workspace: None,
-            engine: mk_engine(),
             follow_up_mode: FollowUpMode::Followup,
-            capability_ceiling: None,
-            forked_from: None,
-            engine_ref: None,
-            client_request_id: None,
-            request_hash: None,
-            bot_work_kind: None,
-            google_workspace_connectors: None,
+            ..creation(ThreadKind::Bot, "Slack unlinked", mk_engine())
         },
     )
     .unwrap();
@@ -2900,23 +2772,8 @@ async fn restore_deleted_channel_and_unlinked_bot_threads_never_pollutes_chat_ta
     host.create(
         &regular_id,
         ThreadCreated {
-            kind: ThreadKind::User,
-            title: "Regular".into(),
-            project_id: None,
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            side_chat_of: None,
-            workspace: None,
-            engine: mk_engine(),
             follow_up_mode: FollowUpMode::Followup,
-            capability_ceiling: None,
-            forked_from: None,
-            engine_ref: None,
-            client_request_id: None,
-            request_hash: None,
-            bot_work_kind: None,
-            google_workspace_connectors: None,
+            ..creation(ThreadKind::User, "Regular", mk_engine())
         },
     )
     .unwrap();

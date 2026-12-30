@@ -1,13 +1,11 @@
-// Multiplexer shortcuts (Part 7 P1-26, MUX-2), in the window's capture phase so a pane's own keys never see a handled
-// chord. Cmd+W inside a Space pane detaches the pane (terminal panes too: v1's terminal.close would end the PTY);
-// Cmd+Shift+Enter in a composer stays v1's steer-queued-message, so zoom yields there.
+// Capture Cmd+W before the terminal can close its PTY.
+// In the composer, Cmd+Shift+Enter still steers a queued message.
 import { useEffect } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { matchMuxShortcut, type MuxShortcut } from "./muxShortcuts.ts";
 
 export type MuxShortcutHandlers = Partial<Record<MuxShortcut, (event: KeyboardEvent) => boolean>>;
 
-/** Whether the chord applies where the focus is (pure; see the file comment). */
 export function muxShortcutApplies(shortcut: MuxShortcut, target: Element | null): boolean {
   if (shortcut === "zoom") return target?.closest("[data-chat-composer-area]") == null;
   if (shortcut === "closePane") return target?.closest("[data-mux-pane-id]") != null;

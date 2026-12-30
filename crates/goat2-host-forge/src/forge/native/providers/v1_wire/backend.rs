@@ -1,8 +1,5 @@
-//! [WireBackend]: a [WireProvider] behind the host's forge seam.
-//!
-//! Each dispatch builds the RPC params exactly as `HelperBackend` does (`helper/scoped.rs`,
-//! `helper_pr_reads.rs`), runs [WireBackend::rpc] (the provider plus the helper server's rules from
-//! `apps/forge-helper/src/server.ts`) and decodes the answer with the host's own validators.
+//! Build [WireProvider] RPCs as in `helper/scoped.rs` and `helper_pr_reads.rs`. Apply
+//! `apps/forge-helper/src/server.ts` rules before host validation.
 
 use std::{num::NonZeroU32, path::PathBuf, sync::Arc, time::Duration};
 
@@ -10,9 +7,9 @@ use async_trait::async_trait;
 use futures_util::{FutureExt, future::BoxFuture};
 use goat2_contracts::PullRequestSummary;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::super::super::NativeForgeBackend;
+use super::super::shared;
 use super::rules::{
     WRITE_METHODS, contains_secret, github_only, is_mutation, is_write_method, server_write_checks,
 };
@@ -129,11 +126,7 @@ impl<P: WireProvider> WireBackend<P> {
 }
 
 fn cwd_of(request_cwd: &std::path::Path) -> Result<String, ForgeError> {
-    request_cwd
-        .to_str()
-        .filter(|cwd| !cwd.is_empty())
-        .map(str::to_owned)
-        .ok_or(ForgeError::Transport)
+    shared::list_scope::cwd_str(request_cwd).map(str::to_owned)
 }
 
 fn admitted_value<'a>(
@@ -331,43 +324,18 @@ async fn answer<P: WireProvider + ?Sized>(
     }
 }
 
-/// The host-side decode of a PR read, as `helper_pr_reads.rs` `decode` does it for the reads these
-/// providers serve.
+/// Decode supported PR reads as in `helper_pr_reads.rs`.
 fn decode_read(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeError> {
-    let decoded = match operation {
-        PrReadParams::CheckoutInfo => serde_json::from_value(value).map(ForgeRead::CheckoutInfo),
-        PrReadParams::Timeline => serde_json::from_value(value).map(ForgeRead::Timeline),
-        PrReadParams::Diff { .. } => serde_json::from_value(value).map(ForgeRead::Diff),
-        PrReadParams::Contents { .. } => {
-            serde_json::from_value(value).map(ForgeRead::DiffFileContents)
-        }
-        _ => return Err(ForgeError::Transport),
+    if !matches!(
+        operation,
+        PrReadParams::CheckoutInfo
+            | PrReadParams::Timeline
+            | PrReadParams::Diff { .. }
+            | PrReadParams::Contents { .. }
+    ) {
+        return Err(ForgeError::Transport);
     }
-    .map_err(|_| ForgeError::Transport)?;
-    if let ForgeRead::Timeline(activity) = &decoded {
-        let comments = activity
-            .review_threads
-            .iter()
-            .flat_map(|thread| &thread.comments)
-            .chain(
-                activity
-                    .overview_threads
-                    .iter()
-                    .flatten()
-                    .flat_map(|thread| &thread.comments),
-            );
-        let mut used = 0usize;
-        for hunk in comments.filter_map(|comment| comment.diff_hunk.as_ref()) {
-            let bytes = serde_json::to_string(hunk)
-                .map_err(|_| ForgeError::Transport)?
-                .len();
-            used = used.checked_add(bytes + 96).ok_or(ForgeError::Transport)?;
-            if used > frames::MAX_REVIEW_HUNKS_JSON_BYTES {
-                return Err(ForgeError::Transport);
-            }
-        }
-    }
-    Ok(decoded)
+    crate::forge::pr_read_decode::decode_pr_read(operation, value)
 }
 
 #[async_trait]
@@ -465,58 +433,18 @@ impl<P: WireProvider> ScopedForgeBackend for WireBackend<P> {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<ForgeRead> {
-        let cwd = cwd_of(&request.cwd)?;
+        // Issues are GitHub-only. Neither adapter serves the remaining excluded reads.
+        if !matches!(
+            params,
+            PrReadParams::CheckoutInfo
+                | PrReadParams::Timeline
+                | PrReadParams::Diff { .. }
+                | PrReadParams::Contents { .. }
+        ) {
+            return Err(Box::new(ForgeError::Unavailable));
+        }
+        let (method, input) = shared::pr_read::pr_read_input(request, params)?;
         let value = admitted_value(identity, value, ForgeError::Unavailable)?;
-        let mut input = json!({"cwd": cwd, "host": request.host, "repository": request.repository, "number": request.number.get()});
-        let method = match params {
-            PrReadParams::CheckoutInfo => "pr.checkout_info",
-            PrReadParams::Timeline => "pr.timeline",
-            PrReadParams::Diff {
-                cursor,
-                commit,
-                path,
-                revision,
-            } => {
-                if let Some(v) = cursor {
-                    input["cursor"] = json!(v);
-                }
-                if let Some(v) = commit {
-                    input["commit"] = json!(v);
-                }
-                if let Some(v) = path {
-                    input["path"] = json!(v);
-                }
-                if let Some((base, head)) = revision {
-                    input["revision"] = json!({"baseSha": base, "headSha": head});
-                }
-                "pr.diff"
-            }
-            PrReadParams::Contents {
-                commit,
-                change_type,
-                old_path,
-                new_path,
-            } => {
-                if let Some(v) = commit {
-                    input["commit"] = json!(v);
-                }
-                input["changeType"] = json!(change_type);
-                input["oldPath"] = json!(old_path);
-                input["newPath"] = json!(new_path);
-                "pr.diff_file_contents"
-            }
-            // Issues are GitHub-only in the helper registry; the other reads are not implemented
-            // by either helper adapter. Both answer unavailable.
-            PrReadParams::Issue
-            | PrReadParams::IssueComments { .. }
-            | PrReadParams::IssueSearch { .. }
-            | PrReadParams::ViewedFiles
-            | PrReadParams::CheckLog { .. }
-            | PrReadParams::WorkflowRuns { .. }
-            | PrReadParams::BuildArtifacts { .. }
-            | PrReadParams::DiffBatch { .. }
-            | PrReadParams::Deployments => return Err(Box::new(ForgeError::Unavailable)),
-        };
         let operation = params.clone();
         self.spawn(method, input, identity, value, fence, move |value| {
             decode_read(&operation, value)
@@ -531,79 +459,13 @@ impl<P: WireProvider> ScopedForgeBackend for WireBackend<P> {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<ForgeRead> {
-        let cwd = cwd_of(&request.cwd)?;
-        let scope_bytes = serde_json::to_vec(&json!([
-            context.execution,
-            request.host.to_ascii_lowercase(),
-            request.repository.to_ascii_lowercase(),
-            identity.provider(),
-            identity.origin(),
-            identity.account(),
-            identity.source_fingerprint(),
-            identity
-                .configured()
-                .map(|(id, generation)| (id.as_str(), generation))
-        ]))
-        .map_err(|_| ForgeError::Transport)?;
-        let scope_id = format!("{:x}", Sha256::digest(scope_bytes));
-        let mut scope = vec![
-            json!(&scope_id),
-            json!(request.query.as_deref().unwrap_or("")),
-            json!(request.state),
-            json!(request.involvement),
-        ];
-        if request.author.is_some()
-            || request.draft.is_some()
-            || request.review.is_some()
-            || request.checks.is_some()
-            || request.labels.is_some()
-        {
-            scope.extend([json!(request.author), json!(request.draft)]);
-        }
-        if request.review.is_some() || request.checks.is_some() || request.labels.is_some() {
-            scope.extend([
-                json!(request.review),
-                json!(request.checks),
-                json!(request.labels),
-            ]);
-        }
-        let scope_hash = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&scope).map_err(|_| ForgeError::Transport)?)
-        );
-        if request
-            .cursor
-            .as_ref()
-            .is_some_and(|cursor| cursor.scope_hash != scope_hash)
-        {
-            return Err(Box::new(ForgeError::BadRequest));
-        }
+        let (scope_id, scope_hash) = shared::list_scope::list_scope(request, context, identity)?;
+        let params = shared::list_scope::list_params(request, &scope_id, false)?;
         let value = admitted_value(identity, value, ForgeError::Unauthenticated)?;
-        let mut params = json!({"cwd": cwd, "host": request.host, "repository": request.repository, "scopeId": scope_id, "state": request.state, "involvement": request.involvement, "limit": request.limit});
-        if let Some(query) = &request.query {
-            params["query"] = json!(query);
-        }
-        if let Some(author) = &request.author {
-            params["author"] = json!(author);
-        }
-        if let Some(draft) = request.draft {
-            params["draft"] = json!(draft);
-        }
-        if let Some(review) = &request.review {
-            params["review"] = json!(review);
-        }
-        if let Some(checks) = &request.checks {
-            params["checks"] = json!(checks);
-        }
-        if let Some(labels) = &request.labels {
-            params["labels"] = json!(labels);
-        }
-        if let Some(cursor) = &request.cursor {
-            params["cursor"] = json!(cursor);
-        }
         let request = request.clone();
         self.spawn("pr.list", params, identity, value, fence, move |value| {
-            validate_list(value, &request, &scope_id, &scope_hash)
+            shared::list_scope::decode_list(value, &request, &scope_id, &scope_hash, false)
+                .map(ForgeRead::List)
         })
     }
 
@@ -680,51 +542,4 @@ impl<P: WireProvider> ScopedForgeBackend for WireBackend<P> {
             | ForgeOperation::PullRequestDiffFileContents => Err(Box::new(ForgeError::Unavailable)),
         }
     }
-}
-
-/// `HelperBackend::dispatch_list`'s checks of a list page, for a provider that is not GitHub.
-fn validate_list(
-    value: Value,
-    request: &PullRequestListRef,
-    scope_id: &str,
-    scope_hash: &str,
-) -> Result<ForgeRead, ForgeError> {
-    let page: goat2_contracts::PullRequestListResult =
-        serde_json::from_value(value.clone()).map_err(|_| ForgeError::Transport)?;
-    if page.scope_id != scope_id
-        || page.host != request.host
-        || page.repository != request.repository
-        || page.items.len() > usize::from(request.limit)
-        // Server-filtered fields are GitHub's alone.
-        || page.server_filtered_fields.is_some()
-        || page.next_cursor.as_ref().is_some_and(|c| {
-            c.scope_hash != scope_hash
-                || !goat2_contracts::serde_util::is_rfc3339(&c.updated_before)
-                || c.seen_at
-                    .as_ref()
-                    .is_some_and(|seen| seen.len() > 128 || seen.contains(&0))
-                || c.resume_after
-                    .as_ref()
-                    .is_some_and(|s| s.is_empty() || s.len() > 4096)
-        })
-    {
-        return Err(ForgeError::Transport);
-    }
-    for item in value["items"].as_array().ok_or(ForgeError::Transport)? {
-        let number = item["number"]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .and_then(NonZeroU32::new)
-            .ok_or(ForgeError::Transport)?;
-        validate_summary(
-            item.clone(),
-            &PullRequestRef {
-                cwd: request.cwd.clone(),
-                host: request.host.clone(),
-                repository: request.repository.clone(),
-                number,
-            },
-        )?;
-    }
-    Ok(ForgeRead::List(page))
 }

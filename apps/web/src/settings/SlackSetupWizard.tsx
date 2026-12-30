@@ -1,7 +1,4 @@
-// Settings > Channels > Slack while setup is unfinished: three steps for a self-hosted Slack app.
-// 1 Create the app from the manifest, 2 paste the Bot Token and App-Level Token (prefix auto-detect, one-click move),
-// 3 confirm the bot's identity and the Socket Mode connection from what the host reports, then link a Slack account.
-// The step list says exactly what happens in Slack; nothing here promises a time or a click count.
+// Verify the bot identity and Socket Mode connection from host status before linking a Slack account.
 import type { ReactNode } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { Chevron, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";

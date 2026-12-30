@@ -1,7 +1,6 @@
-//! v1 `AzureDevOpsPullRequestProvider` (`packages/v1/source-control-azure-devops/src/server/AzureDevOpsPullRequestProvider.ts`)
-//! over [cli::Scope]: summary, detail, activity, the diff slice and file contents, with the provider's
-//! caches. The helper kept one provider per credential, so these caches never cross credentials.
-//! File reads the helper ran four at a time run here in the same order, one at a time.
+//! `packages/v1/source-control-azure-devops/src/server/AzureDevOpsPullRequestProvider.ts` over
+//! [cli::Scope]. Keep caches separate per credential and read files serially in the order v1
+//! used for batches of four.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -50,7 +49,6 @@ impl<V: Clone> Lru<V> {
     }
 }
 
-/// The request a provider operation reads.
 #[derive(Clone, Debug)]
 pub(super) struct Key<'a> {
     pub cwd: &'a str,
@@ -71,7 +69,6 @@ impl Key<'_> {
     }
 }
 
-/// The slice `getDiff` answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DiffSlice {
     pub patch: String,
@@ -79,7 +76,6 @@ pub(super) struct DiffSlice {
     pub next_cursor: Option<String>,
 }
 
-/// One provider: the caches of one credential.
 pub(super) struct Provider {
     locations: Mutex<Lru<Location>>,
     iterations: Mutex<Lru<Vec<Iteration>>>,

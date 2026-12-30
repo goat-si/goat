@@ -1,18 +1,15 @@
 // @vitest-environment jsdom
 // Lane goat2_right_panel_git_pr S2: the details card of a thread on another machine reads its git, diff and PRs on the
-// owner through the host (packages/contracts-rs/src/remoteThreadOps.ts OWNER); the transport harness follows
-// remote/RemoteSurfaceNotice.test.tsx.
+// owner through the host (packages/contracts-rs/src/remoteThreadOps.ts OWNER).
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi, beforeAll } from "vitest";
 import GitActionsControl from "../components/GitActionsControl.tsx";
-import type { ClientFrame, HostFrame, ThreadCard } from "@goat2/contracts-rs";
-import { HostClient } from "../host/client";
-import type { ConnectionState, Transport } from "../host/transport";
-import { memoryStorage } from "../host/outbox";
+import type { HostFrame, ThreadCard } from "@goat2/contracts-rs";
+import type { HostClient } from "../host/client";
+import { installRemoteGitDom, remoteGitClient, type GitHandler } from "../forge/testing/forgePortTestHarness.ts";
 import { demoWorld } from "../host/demoWorld";
 import { HostProvider } from "../host/HostProvider";
-import { threadKey } from "../host/threadIdentity";
 import { useRightPanelStore } from "../rightPanelStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { V1I18n } from "../i18n";
@@ -21,34 +18,7 @@ import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsP
 // Loaded ahead, as the idle page does (markdownPrewarm.ts).
 beforeAll(() => GitActionsControl.preload());
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-if (typeof globalThis.ResizeObserver === "undefined") {
-  globalThis.ResizeObserver = class ResizeObserver { observe() {} unobserve() {} disconnect() {} };
-}
-if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
-  Element.prototype.getAnimations = () => [];
-}
-if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
-  window.matchMedia = () => ({ matches: false, media: "", onchange: null, addListener: () => {}, removeListener: () => {},
-    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as MediaQueryList;
-}
-
-class ScriptedTransport implements Transport {
-  private readonly handler: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void;
-  state: ConnectionState = "closed";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(frame: HostFrame) => void>();
-  private stateCbs = new Set<(state: ConnectionState) => void>();
-  constructor(handler: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void) {
-    this.handler = handler;
-  }
-  send(frame: ClientFrame) { this.sent.push(frame); this.handler(frame, (reply) => this.emit(reply)); }
-  onFrame(cb: (frame: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-  onState(cb: (state: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
-  open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
-  emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-  close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
-}
+installRemoteGitDom();
 
 const machine = { nodeId: "remote-node", name: "mac-studio" };
 const base = Object.values(demoWorld().threads)[0]!.card;
@@ -59,21 +29,38 @@ const linkedPr = {
   title: "Remote linked PR", headBranch: "feat/remote", baseBranch: "main", isDraft: false, updatedAt: "2026-12-08T00:00:00Z",
 };
 const remoteCard: ThreadCard = { ...base, id: "remote-thread", machine, engine: { ...base.engine, cwd: "/repo" }, pullRequests: [linkedPr] };
-const remoteCards = { [threadKey(remoteCard.id, machine)]: remoteCard };
-
-function makeClient(cards: Record<string, ThreadCard>, handler: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void) {
-  const transport = new ScriptedTransport((frame, emit) => {
-    if (frame.type === "subscribe_host_status") emit({ type: "host_status", subId: frame.subId, forge: true, remotePanels: true } as HostFrame);
-    handler(frame, emit);
-  });
-  const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards, bots: {}, lines: {} }), save: () => {} }, demo: "test" });
-  transport.open();
-  return { client, transport };
-}
 
 afterEach(() => {
   useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
 });
+
+async function renderDetails(card: ThreadCard, handler: GitHandler, setup?: (client: HostClient) => void) {
+  const { client, transport } = remoteGitClient(card, { forge: true, remotePanels: true }, handler);
+  setup?.(client);
+  const box = document.createElement("div");
+  document.body.appendChild(box);
+  const root = createRoot(box);
+  useRightPanelStore.getState().setThreadPanelOpen(rightPanelThreadRef(card.id), "inline", true);
+  await act(async () => {
+    root.render(
+      <V1I18n>
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <V1StartedThreadDetailsProvider>
+            <V1ThreadDetailsPopover threadId={card.id} card={card} cards={{ [card.id]: card }} />
+            <V1StartedThreadCanvas threadId={card.id} card={card} cards={{ [card.id]: card }}>
+              <div />
+            </V1StartedThreadCanvas>
+          </V1StartedThreadDetailsProvider>
+        </HostProvider>
+      </V1I18n>,
+    );
+    await new Promise((r) => setTimeout(r, 30));
+  });
+  const toggle = document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!;
+  if (toggle.getAttribute("aria-expanded") !== "true") act(() => toggle.click());
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  return { transport, cleanup: () => { act(() => root.unmount()); client.close(); box.remove(); } };
+}
 
 describe("Thread details card Version Control on another machine (lane goat2_right_panel_git_pr S2)", () => {
   const STATUS = {
@@ -81,35 +68,8 @@ describe("Thread details card Version Control on another machine (lane goat2_rig
     aheadCount: 1, behindCount: 0, aheadOfDefaultCount: 1, hasWorkingTreeChanges: false,
     workingTree: { rootPath: "/repo", files: [], insertions: 0, deletions: 0 }, pr: null,
   };
-  async function renderDetails(handler: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void) {
-    const { client, transport } = makeClient(remoteCards, handler);
-    const box = document.createElement("div");
-    document.body.appendChild(box);
-    const root = createRoot(box);
-    useRightPanelStore.getState().setThreadPanelOpen(rightPanelThreadRef(remoteCard.id), "inline", true);
-    await act(async () => {
-      root.render(
-        <V1I18n>
-          <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-            <V1StartedThreadDetailsProvider>
-              <V1ThreadDetailsPopover threadId={remoteCard.id} card={remoteCard} cards={{ [remoteCard.id]: remoteCard }} />
-              <V1StartedThreadCanvas threadId={remoteCard.id} card={remoteCard} cards={{ [remoteCard.id]: remoteCard }}>
-                <div />
-              </V1StartedThreadCanvas>
-            </V1StartedThreadDetailsProvider>
-          </HostProvider>
-        </V1I18n>,
-      );
-      await new Promise((r) => setTimeout(r, 30));
-    });
-    const toggle = document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!;
-    if (toggle.getAttribute("aria-expanded") !== "true") act(() => toggle.click());
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    return { box, transport, cleanup: () => { act(() => root.unmount()); client.close(); box.remove(); } };
-  }
-
   it("shows GOAT 1's Version Control, sends every git, diff and PR read to the owner machine, and shows card PRs without polling", async () => {
-    const { transport, cleanup } = await renderDetails((frame, emit) => {
+    const { transport, cleanup } = await renderDetails(remoteCard, (frame, emit) => {
       if (!("reqId" in frame)) return;
       if (frame.type === "git_status") {
         queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitStatus: STATUS } } as HostFrame));
@@ -146,7 +106,7 @@ describe("Thread details card Version Control on another machine (lane goat2_rig
 
   it("initializes a non-repository workspace on the owner and refreshes status", async () => {
     let initialized = false;
-    const { transport, cleanup } = await renderDetails((frame, emit) => {
+    const { transport, cleanup } = await renderDetails(remoteCard, (frame, emit) => {
       if (!("reqId" in frame)) return;
       if (frame.type === "git_status") queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitStatus: { ...STATUS, isRepo: initialized } } } as HostFrame));
       if (frame.type === "git_init") { initialized = true; queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitInit: { cwd: frame.cwd } } } as HostFrame)); }
@@ -163,7 +123,7 @@ describe("Thread details card Version Control on another machine (lane goat2_rig
 
   it("says the owner machine needs an update instead of reading locally", async () => {
     const message = "mac-studio needs an update to open this panel.";
-    const { transport, cleanup } = await renderDetails((frame, emit) => {
+    const { transport, cleanup } = await renderDetails(remoteCard, (frame, emit) => {
       if ("reqId" in frame && (frame.type === "git_status" || frame.type === "thread_pull_request")) {
         queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: false,
           error: { code: "failed_precondition", reason: "remote_outdated", message, retryable: false } } as HostFrame));
@@ -184,7 +144,7 @@ describe("Commit on another machine (lane goat2_right_panel_git_pr S4)", () => {
       aheadCount: 0, behindCount: 0, aheadOfDefaultCount: 0, hasWorkingTreeChanges: true,
       workingTree: { rootPath: "/repo", files: [{ path: "src/a.ts", insertions: 3, deletions: 1 }], insertions: 3, deletions: 1 }, pr: null,
     };
-    const { client, transport } = makeClient(remoteCards, (frame, emit) => {
+    const { transport, cleanup } = await renderDetails(remoteCard, (frame, emit) => {
       if (!("reqId" in frame)) return;
       if (frame.type === "git_status") queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitStatus: status } } as HostFrame));
       else if (frame.type === "thread_pull_request") queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { threadPullRequest: { pullRequest: null } } } as HostFrame));
@@ -192,22 +152,7 @@ describe("Commit on another machine (lane goat2_right_panel_git_pr S4)", () => {
         action: "commit", branch: { status: "skipped_not_requested" }, commit: { status: "created", commitSha: "abc", subject: "Fix" },
         push: { status: "skipped_not_requested" }, pr: { status: "skipped_not_requested" } } } } as HostFrame));
     });
-    const box = document.createElement("div");
-    document.body.appendChild(box);
-    const root = createRoot(box);
-    useRightPanelStore.getState().setThreadPanelOpen(rightPanelThreadRef(remoteCard.id), "inline", true);
     try {
-      await act(async () => {
-        root.render(<V1I18n><HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <V1StartedThreadDetailsProvider>
-            <V1ThreadDetailsPopover threadId={remoteCard.id} card={remoteCard} cards={{ [remoteCard.id]: remoteCard }} />
-            <V1StartedThreadCanvas threadId={remoteCard.id} card={remoteCard} cards={{ [remoteCard.id]: remoteCard }}><div /></V1StartedThreadCanvas>
-          </V1StartedThreadDetailsProvider>
-        </HostProvider></V1I18n>);
-        await new Promise((r) => setTimeout(r, 30));
-      });
-      const toggle = document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!;
-      if (toggle.getAttribute("aria-expanded") !== "true") act(() => toggle.click());
       await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
       // The contextual quick action for a dirty branch without a remote PR flow opens the commit dialog.
       const options = document.querySelector<HTMLButtonElement>('[aria-label="Git action options"]')!;
@@ -229,9 +174,7 @@ describe("Commit on another machine (lane goat2_right_panel_git_pr S4)", () => {
       expect(writes).toHaveLength(1);
       expect(writes[0]).toMatchObject({ threadId: "remote-thread", machine, action: "commit" });
     } finally {
-      act(() => root.unmount());
-      client.close();
-      box.remove();
+      cleanup();
     }
   });
 });
@@ -245,30 +188,10 @@ describe("Thread details of a lane on another machine (lane goat2_remote_workspa
     workspace: { mode: "worktree", root: "/home/ubuntu/Developer/goat2", worktreePath: "/home/ubuntu/.goat2/worktrees/goat2/goat2_perf_invariants-1f604bf5e95a4c1e",
       branch: "goat2_perf_invariants", baseRef: "goat2", managed: true, preparation: "ready" },
   };
-  async function renderLane(handler: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void, setup?: (client: HostClient) => void) {
-    const { client, transport } = makeClient({ [threadKey(lane.id, lane.machine)]: lane }, handler);
-    setup?.(client);
-    const box = document.createElement("div");
-    document.body.appendChild(box);
-    const root = createRoot(box);
-    useRightPanelStore.getState().setThreadPanelOpen(rightPanelThreadRef(lane.id), "inline", true);
-    await act(async () => {
-      root.render(<V1I18n><HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <V1StartedThreadDetailsProvider>
-          <V1ThreadDetailsPopover threadId={lane.id} card={lane} cards={{ [lane.id]: lane }} />
-          <V1StartedThreadCanvas threadId={lane.id} card={lane} cards={{ [lane.id]: lane }}><div /></V1StartedThreadCanvas>
-        </V1StartedThreadDetailsProvider>
-      </HostProvider></V1I18n>);
-      await new Promise((r) => setTimeout(r, 30));
-    });
-    const toggle = document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!;
-    if (toggle.getAttribute("aria-expanded") !== "true") act(() => toggle.click());
-    return { transport, cleanup: () => { act(() => root.unmount()); client.close(); box.remove(); } };
-  }
 
   it("shows the worktree on its machine and the branch, as a local thread shows them, never the raw folder", async () => {
     // The owner's Git status read is still on its way: the card already names the workspace and the branch.
-    const { cleanup } = await renderLane(() => {});
+    const { cleanup } = await renderDetails(lane, () => {});
     try {
       await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
       const runContext = document.querySelector("[data-thread-panel-run-context] [data-composer-context-control]");
@@ -281,7 +204,7 @@ describe("Thread details of a lane on another machine (lane goat2_remote_workspa
   });
 
   it("ends a Git status read the owner never answers with an error and Retry, which reads again", async () => {
-    const { transport, cleanup } = await renderLane((frame, emit) => {
+    const { transport, cleanup } = await renderDetails(lane, (frame, emit) => {
       if ("reqId" in frame && frame.type === "thread_pull_request") {
         queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { threadPullRequest: { pullRequest: null } } } as HostFrame));
       }

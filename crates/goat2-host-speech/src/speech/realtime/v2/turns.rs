@@ -1,10 +1,8 @@
-//! What a call shows and says when the Codex turn behind the voice is in trouble (#7453): one work
-//! card per turn, which every page and phone already draws, and the same words spoken.
+//! Use one work card per Codex turn and speak the same trouble reports shown on the card.
 use super::*;
 use goat2_contracts::{LiveV2WorkState as State, LiveVoiceServerEvent};
 use goat2_engine_codex::realtime::{DelegatedTurn, TurnFault};
 
-/// The host writes these words, so they follow the language the call was started in.
 struct Words {
     connection: &'static str,
     sign_in: &'static str,

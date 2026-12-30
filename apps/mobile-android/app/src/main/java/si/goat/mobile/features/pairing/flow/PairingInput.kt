@@ -22,7 +22,11 @@ enum class UnrecognizedReason { NOT_GOAT_QR, MISSING_PEN_PARAM, NON_PAIRING_URL 
 data class PenChannelMismatch(val expected: PenChannel, val scanned: PenChannel, val scannedScheme: String)
 
 object PairingInput {
-    val PEN_SCHEMES = setOf("goat2", "goat2-dev", "goat2-preview", "goat", "goat-dev", "goat-preview")
+    val PEN_SCHEMES = setOf(
+        "goat2", "goat2-dev", "goat2-preview",
+        "goat2-native", "goat2-native-dev", "goat2-native-preview",
+        "goat", "goat-dev", "goat-preview",
+    )
     private val HUB_WRAPPER_SCHEMES = PEN_SCHEMES + setOf("t3code", "t3code-dev", "t3code-preview")
     private const val APPROVE_SCHEME = "goat2-approve:"
     private val EXTERNAL_APPROVAL_DEEP_LINK = Regex("^goat2[a-z0-9+.-]*://+(?:[^/?#]*/--/)?(?:approve|mesh-join|web-login)", RegexOption.IGNORE_CASE)
@@ -41,7 +45,11 @@ object PairingInput {
     fun penChannelForScheme(scheme: String): PenChannel? {
         val normalized = scheme.lowercase()
         if (normalized !in PEN_SCHEMES) return null
-        return if (normalized == "goat2-dev" || normalized == "goat-dev") PenChannel.DEV else PenChannel.RELEASE
+        return if (normalized == "goat2-dev" || normalized == "goat-dev" || normalized == "goat2-native-dev") {
+            PenChannel.DEV
+        } else {
+            PenChannel.RELEASE
+        }
     }
 
     fun classify(raw: String, currentChannel: PenChannel?): ClassifiedPairingInput {

@@ -1,9 +1,5 @@
-// Bot chat rhythm in data (Bot-Perf-UX-2). The bot chat draws a small gap between messages of one speaker and a larger one
-// between speakers, and keeps one meta row for a run of consecutive answers (botChatPolish.css). That used to be stamped
-// on the DOM after each commit: the list virtualizes and reuses its row containers, so the overlay measured every row
-// (getBoundingClientRect) to find page order, in a frame after the rows painted, and the rows moved when it landed.
-// Here the same rules run over the final rows (after outbox and caption rows go in), which already are page order, and
-// MessagesTimeline draws the result as data-bot-gap / data-bot-group / data-bot-group-meta in the row's own commit.
+// Virtualized rows reuse DOM nodes. Compute speaker gaps and bubble groups in final page order
+// after adding the outbox and captions so rows paint with their spacing on the first commit.
 import type { BotRowRhythm, MessagesTimelineRow } from "./messages-timeline/types.ts";
 
 type RowsFilter = (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];
@@ -29,10 +25,7 @@ export function botChatRhythmFilter(base: RowsFilter | undefined, groupBreakIds:
 
 type Group = { readonly bubbles: number[]; pendingMeta: number[]; readonly hiddenMeta: number[] };
 
-/**
- * Marks each row's rhythm. groupBreakIds: assistant message ids that start a new bubble group (the unread divider
- * stands above them). A row whose rhythm is unchanged keeps its object; an unchanged list keeps its array.
- */
+// Unread dividers start new bubble groups. Preserve unchanged row and array identities.
 export function withBotChatRhythm(rows: MessagesTimelineRow[], groupBreakIds: ReadonlySet<string>): MessagesTimelineRow[] {
   const gap: Array<BotRowRhythm["gap"]> = [];
   const group: Array<BotRowRhythm["group"]> = [];

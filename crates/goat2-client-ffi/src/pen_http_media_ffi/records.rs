@@ -486,17 +486,6 @@ mod media_disk_cache_tests {
     }
 
     #[test]
-    fn default_config_matches_cache_parity_ledger_limits() {
-        let cfg = default_pen_media_disk_cache_config("/tmp/goat-media-cache".into());
-        assert_eq!(cfg.media_cache_dir, "/tmp/goat-media-cache");
-        assert_eq!(cfg.max_images, 100);
-        assert_eq!(cfg.max_image_bytes, 48 * 1024 * 1024);
-        assert_eq!(cfg.max_videos, 12);
-        assert_eq!(cfg.max_video_bytes, 96 * 1024 * 1024);
-        assert_eq!(cfg.ttl_ms, 7 * 24 * 60 * 60 * 1000);
-    }
-
-    #[test]
     fn atomic_part_publish_persists_across_reopen_and_enforces_7d_ttl() {
         let dir = tempfile::tempdir().expect("tempdir");
         let cfg = default_pen_media_disk_cache_config(

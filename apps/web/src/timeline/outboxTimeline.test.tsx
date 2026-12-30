@@ -24,13 +24,7 @@ vi.mock("@legendapp/list/react", () => ({
         scrollToIndex: vi.fn(),
         scrollToOffset: vi.fn(),
         getScrollableNode: () => null,
-        getState: () => ({
-          listen: () => () => {},
-          scroll: 0,
-          scrollLength: 0,
-          contentLength: 0,
-          isAtEnd: true,
-        }),
+        getState: () => ({ listen: () => () => {}, scroll: 0, scrollLength: 0, contentLength: 0, isAtEnd: true }),
       };
       if (typeof props.ref === "function") props.ref(handle);
       else if (props.ref) props.ref.current = handle;
@@ -39,15 +33,9 @@ vi.mock("@legendapp/list/react", () => ({
       "div",
       { "data-mock-legend-list": "" },
       props.data.map((item, index) =>
-        h(
-          Fragment,
-          { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) },
-          props.renderItem({ item, index }),
-        ),
+        h(Fragment, { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) }, props.renderItem({ item, index })),
       ),
-      typeof props.ListFooterComponent === "function"
-        ? h(props.ListFooterComponent)
-        : props.ListFooterComponent ?? null,
+      typeof props.ListFooterComponent === "function" ? h(props.ListFooterComponent) : props.ListFooterComponent ?? null,
     );
   },
 }));
@@ -56,13 +44,7 @@ import { HostClient } from "../host/client.ts";
 import type { CacheStorage } from "@goat2/client";
 import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost, line as makeLine } from "../host/fakeHost.ts";
-import {
-  HostProvider,
-  useClient,
-  useHostSelector,
-  useThread,
-  useThreadView,
-} from "../host/HostProvider.tsx";
+import { HostProvider, useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
 import type { Transport } from "../host/transport.ts";
@@ -78,80 +60,58 @@ import { findProjectedMatches, initialFindIndex } from "./ThreadFind.tsx";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 if (typeof globalThis.ResizeObserver === "undefined") {
-  globalThis.ResizeObserver = class ResizeObserver {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  };
+  globalThis.ResizeObserver = class ResizeObserver { observe() {} unobserve() {} disconnect() {} };
 }
 if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
+  const noop = () => {};
   window.matchMedia = () =>
-    ({
-      matches: false,
-      media: "",
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }) as MediaQueryList;
+    ({ matches: false, media: "", onchange: null, addListener: noop, removeListener: noop, addEventListener: noop, removeEventListener: noop, dispatchEvent: () => false }) as MediaQueryList;
 }
+
+const NOW = new Date("2026-12-03T03:00:00.000Z");
+
+const ev = (seq: number, at: string, payload: Record<string, unknown>) =>
+  makeLine(seq, at, payload as Parameters<typeof makeLine>[2]);
+
+const inputAcceptedLine = (seq: number, at: string, inputId: string, text: string, clientRequestId: string, startsRun?: boolean) =>
+  ev(seq, at, { type: "input.accepted", inputId, from: { kind: "user" }, mode: "followup", text, clientRequestId, ...(startsRun ? { startsRun } : {}) });
+
+const runStartedLine = (seq: number, at: string, runId: string, inputId: string) =>
+  ev(seq, at, { type: "run.started", runId, inputIds: [inputId], engine: { provider: "codex", model: "gpt-5" } });
 
 function makeCard(id: string, overrides: Partial<ThreadCard> = {}): ThreadCard {
   const base = Object.values(demoWorld().threads)[0]!.card;
-  return {
-    ...base,
-    id,
-    kind: "user",
-    status: "idle",
-    projectId: "proj-1",
-    sideChatOf: undefined,
-    ...overrides,
-  } as unknown as ThreadCard;
+  return { ...base, id, kind: "user", status: "idle", projectId: "proj-1", sideChatOf: undefined, ...overrides } as unknown as ThreadCard;
 }
 
-function wrapHost(
-  host: FakeHost,
-  onSend?: (frame: ClientFrame, forward: (f: ClientFrame) => void) => void,
-): {
-  readonly transport: Transport;
-  readonly inject: (frame: HostFrame) => void;
-  readonly subIdForThread: (threadId: string) => string | undefined;
-} {
+function makeSingleThreadWorld(threadId: string) {
+  const world = demoWorld();
+  world.threads = { [threadId]: { card: makeCard(threadId), lines: [] } };
+  return world;
+}
+
+function wrapHost(host: FakeHost, onSend?: (frame: ClientFrame, forward: (f: ClientFrame) => void) => void) {
   const frameListeners = new Set<(frame: HostFrame) => void>();
   const threadSubIds = new Map<string, string>();
   const transport: Transport = {
-    get state() {
-      return host.state;
-    },
+    get state() { return host.state; },
     onState: (cb) => host.onState(cb),
     onFrame: (cb) => {
       frameListeners.add(cb);
       const off = host.onFrame(cb);
-      return () => {
-        frameListeners.delete(cb);
-        off();
-      };
+      return () => { frameListeners.delete(cb); off(); };
     },
     send: (frame) => {
-      if (frame.type === "subscribe_thread") {
-        threadSubIds.set(frame.threadId, frame.subId);
-      }
-      if (onSend) {
-        onSend(frame, (f) => host.send(f));
-      } else {
-        host.send(frame);
-      }
+      if (frame.type === "subscribe_thread") threadSubIds.set(frame.threadId, frame.subId);
+      if (onSend) onSend(frame, (f) => host.send(f));
+      else host.send(frame);
     },
     close: () => host.close(),
   };
   return {
     transport,
-    inject: (frame) => {
-      for (const cb of frameListeners) cb(frame);
-    },
-    subIdForThread: (threadId) => threadSubIds.get(threadId),
+    inject: (frame: HostFrame) => { for (const cb of frameListeners) cb(frame); },
+    subIdForThread: (threadId: string) => threadSubIds.get(threadId),
   };
 }
 
@@ -167,21 +127,12 @@ function OutboxTimelineHarness({
   const client = useClient();
   const thread = useThread(threadId);
   const view = useThreadView(threadId);
-  const snap = useHostSelector((s) => ({
-    outbox: s.outbox,
-    connection: s.connection,
-  }));
+  const snap = useHostSelector((s) => ({ outbox: s.outbox, connection: s.connection }));
 
   const outbox = useMemo(
-    () =>
-      snap.outbox.filter(
-        (o) =>
-          o.target.threadId === threadId &&
-          !thread.acceptedClientRequestIds.has(o.clientRequestId),
-      ),
+    () => snap.outbox.filter((o) => o.target.threadId === threadId && !thread.acceptedClientRequestIds.has(o.clientRequestId)),
     [snap.outbox, threadId, thread.acceptedClientRequestIds],
   );
-
   const pending = useMemo(
     () =>
       buildPendingTimelineMessages({
@@ -195,7 +146,6 @@ function OutboxTimelineHarness({
       }),
     [outbox, thread.starting, snap.connection, client, onCopyToComposer],
   );
-
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
 
   if (!view) return null;
@@ -229,9 +179,7 @@ describe("Outbox immediate user bubble & reconciliation (Finding 30a)", () => {
 
   afterEach(() => {
     if (root) {
-      act(() => {
-        root?.unmount();
-      });
+      act(() => { root?.unmount(); });
       root = null;
     }
     for (const c of clients) c.close();
@@ -240,9 +188,7 @@ describe("Outbox immediate user bubble & reconciliation (Finding 30a)", () => {
   });
 
   const flush = async (ms = 50) => {
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(ms);
-    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   };
 
   const mountClient = async (
@@ -255,17 +201,13 @@ describe("Outbox immediate user bubble & reconciliation (Finding 30a)", () => {
       readonly onCopyToComposer?: (text: string) => void;
     },
   ) => {
-    const client = new HostClient(transport, {
-      outbox: options?.storage ?? memoryStorage(),
-      cache: options?.cache ?? null,
-      demo: null,
-    });
+    const client = new HostClient(transport, { outbox: options?.storage ?? memoryStorage(), cache: options?.cache ?? null, demo: null });
     client.watchCards(() => {});
     clients.push(client);
     root = createRoot(container);
     await act(async () => {
       root!.render(
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <HostProvider value={{ client, now: () => NOW, desktop: false, build: null }}>
           <V1I18n>
             <OutboxTimelineHarness
               threadId={threadId}
@@ -282,100 +224,60 @@ describe("Outbox immediate user bubble & reconciliation (Finding 30a)", () => {
 
   it("renders a pending bubble with attachments, context chips, Sending caption, and Working row immediately while host acceptance is delayed 5 s, then reconciles in place", async () => {
     const threadId = "t-delay";
-    const world = demoWorld();
-    world.threads = {
-      [threadId]: { card: makeCard(threadId), lines: [] },
-    };
-    const host = new FakeHost(world, { connect: "open", startDelayMs: 500, runStepMs: 1000 });
+    const host = new FakeHost(makeSingleThreadWorld(threadId), { connect: "open", startDelayMs: 500, runStepMs: 1000 });
     const held: Array<{ frame: Extract<ClientFrame, { type: "send_input" }>; forward: (f: ClientFrame) => void }> = [];
     const { transport } = wrapHost(host, (frame, forward) => {
-      if (frame.type === "send_input") {
-        held.push({ frame, forward });
-        return;
-      }
+      if (frame.type === "send_input") { held.push({ frame, forward }); return; }
       forward(frame);
     });
 
     const { client } = await mountClient(transport, threadId);
-
-    const attachments: ChatAttachmentInput[] = [
-      {
-        type: "file",
-        id: "att-1",
-        name: "spec.md",
-        mimeType: "text/markdown",
-        sizeBytes: 1024,
-      },
-    ];
-    const messageWithCapabilityAndReview =
+    const attachments: ChatAttachmentInput[] = [{ type: "file", id: "att-1", name: "spec.md", mimeType: "text/markdown", sizeBytes: 1024 }];
+    const text =
       `${expandCapabilityChipsForSend("Ship the outbox bubble fix [@Browser](capability:browser)")}\n\n<review_comment filePath="src/app.ts" sectionId="hunk-1" startIndex="10" endIndex="12" rangeLabel="L10-L12">check this</review_comment>`;
 
     let clientRequestId = "";
-    act(() => {
-      clientRequestId = client.sendMessage(
-        { threadId },
-        messageWithCapabilityAndReview,
-        "followup",
-        attachments,
-      ).clientRequestId;
-    });
-    // Within 1 animation frame (16 ms), long before the 5 s host acceptance:
+    act(() => { clientRequestId = client.sendMessage({ threadId }, text, "followup", attachments).clientRequestId; });
     await flush(16);
 
+    const expectUserBubble = () => {
+      const bubbles = container.querySelectorAll('[data-message-role="user"]');
+      expect(bubbles).toHaveLength(1);
+      expect(bubbles[0]?.getAttribute("data-message-id")).toBe(userMessageIdForRequest(clientRequestId));
+      expect(bubbles[0]?.textContent).toContain("Ship the outbox bubble fix");
+      expect(bubbles[0]?.textContent).toContain("spec.md");
+      expect(bubbles[0]?.querySelector('[data-capability-reference="capability_browser"]')).not.toBeNull();
+      expect(bubbles[0]?.querySelector("[data-review-comment-reference]")).not.toBeNull();
+    };
+
     expect(held).toHaveLength(1);
-    const pendingBubbles = container.querySelectorAll('[data-message-role="user"]');
-    expect(pendingBubbles).toHaveLength(1);
-    expect(pendingBubbles[0]?.getAttribute("data-message-id")).toBe(userMessageIdForRequest(clientRequestId));
-    expect(pendingBubbles[0]?.textContent).toContain("Ship the outbox bubble fix");
-    expect(pendingBubbles[0]?.textContent).toContain("spec.md");
-    expect(pendingBubbles[0]?.querySelector('[data-capability-reference="capability_browser"]')).not.toBeNull();
-    expect(pendingBubbles[0]?.querySelector('[data-review-comment-reference]')).not.toBeNull();
+    expectUserBubble();
     expect(latestMaintainScrollAtEnd).toMatchObject({ on: { dataChange: true } });
 
     const statusRow = container.querySelector('[data-outbox="sending"]');
-    expect(statusRow).not.toBeNull();
     expect(statusRow?.getAttribute("role")).toBe("status");
     expect(statusRow?.textContent).toBe("Sending");
     expect(container.querySelectorAll('[data-timeline-row-kind="working"]')).toHaveLength(1);
 
-    // 5 seconds later, the host finally accepts the input (startsRun: true, run starts 500 ms later).
-    setTimeout(() => {
-      const next = held[0]!;
-      next.forward(next.frame);
-    }, 5000);
-    await flush(5050);
+    // 5 seconds later, host accepts input (run starts 500 ms later).
+    await flush(5000);
+    act(() => { held[0]!.forward(held[0]!.frame); });
+    await flush(50);
 
-    // Reconciled into starting state: still 1 bubble, same message id, no Sending caption, Working row stays.
-    const startingBubbles = container.querySelectorAll('[data-message-role="user"]');
-    expect(startingBubbles).toHaveLength(1);
-    expect(startingBubbles[0]?.getAttribute("data-message-id")).toBe(userMessageIdForRequest(clientRequestId));
-    expect(startingBubbles[0]?.textContent).toContain("spec.md");
-    expect(startingBubbles[0]?.querySelector('[data-capability-reference="capability_browser"]')).not.toBeNull();
-    expect(startingBubbles[0]?.querySelector('[data-review-comment-reference]')).not.toBeNull();
-    expect(container.querySelector('[data-outbox]')).toBeNull();
+    expectUserBubble();
+    expect(container.querySelector("[data-outbox]")).toBeNull();
     expect(container.querySelectorAll('[data-timeline-row-kind="working"]')).toHaveLength(1);
 
-    // 500 ms later, run.started arrives from FakeHost: still exactly 1 bubble with the exact same message id.
+    // 500 ms later, run.started arrives: still 1 bubble with same id.
     await flush(550);
-
-    const committedBubbles = container.querySelectorAll('[data-message-role="user"]');
-    expect(committedBubbles).toHaveLength(1);
-    expect(committedBubbles[0]?.getAttribute("data-message-id")).toBe(userMessageIdForRequest(clientRequestId));
-    expect(committedBubbles[0]?.textContent).toContain("Ship the outbox bubble fix");
-    expect(committedBubbles[0]?.textContent).toContain("spec.md");
-    expect(committedBubbles[0]?.querySelector('[data-capability-reference="capability_browser"]')).not.toBeNull();
-    expect(committedBubbles[0]?.querySelector('[data-review-comment-reference]')).not.toBeNull();
-    expect(container.querySelector('[data-outbox]')).toBeNull();
+    expectUserBubble();
+    expect(container.querySelector("[data-outbox]")).toBeNull();
     expect(container.querySelectorAll('[data-timeline-row-kind="working"]')).toHaveLength(1);
   });
 
   it("keeps the bubble on host refusal with role=alert, reason, Retry, Copy to composer, and Delete, and no Working row", async () => {
     const threadId = "t-refuse";
-    const world = demoWorld();
-    world.threads = {
-      [threadId]: { card: makeCard(threadId), lines: [] },
-    };
-    const host = new FakeHost(world, { connect: "open" });
+    const host = new FakeHost(makeSingleThreadWorld(threadId), { connect: "open" });
     let rejectNext = true;
     const seenClientRequestIds: string[] = [];
     const { transport, inject } = wrapHost(host, (frame, forward) => {
@@ -388,62 +290,42 @@ describe("Outbox immediate user bubble & reconciliation (Finding 30a)", () => {
               type: "command_result",
               reqId: frame.reqId,
               ok: false,
-              error: {
-                code: "failed_precondition",
-                reason: "worktree_missing",
-                message: "The thread worktree is missing.",
-                retryable: false,
-              },
+              error: { code: "failed_precondition", reason: "worktree_missing", message: "The thread worktree is missing.", retryable: false },
             });
           });
-          return;
         }
-        return; // keep retry pending so we can assert it transitions back to sending + Working
+        return;
       }
       forward(frame);
     });
 
     const copied: string[] = [];
-    const { client } = await mountClient(transport, threadId, {
-      onCopyToComposer: (text) => copied.push(text),
-    });
-
-    act(() => {
-      client.sendMessage({ threadId }, "Keep my draft safe", "followup");
-    });
+    const { client } = await mountClient(transport, threadId, { onCopyToComposer: (text) => copied.push(text) });
+    act(() => { client.sendMessage({ threadId }, "Keep my draft safe", "followup"); });
     await flush(30);
 
     expect(container.querySelectorAll('[data-message-role="user"]')).toHaveLength(1);
     expect(container.querySelector('[data-message-role="user"]')?.textContent).toContain("Keep my draft safe");
     const failedRow = container.querySelector('[data-outbox="failed"]');
-    expect(failedRow).not.toBeNull();
     expect(failedRow?.getAttribute("role")).toBe("alert");
     expect(failedRow?.textContent).toContain("Not sent · The thread worktree is missing.");
     expect(container.querySelectorAll('[data-timeline-row-kind="working"]')).toHaveLength(0);
 
-    const buttons = Array.from(failedRow!.querySelectorAll("button"));
-    const byText = (label: string) => buttons.find((b) => b.textContent === label);
+    const byText = (label: string) => Array.from(failedRow!.querySelectorAll("button")).find((b) => b.textContent === label);
     expect(byText("Retry")).toBeDefined();
     expect(byText("Copy to composer")).toBeDefined();
     expect(byText("Delete")).toBeDefined();
 
-    // Copy to composer recovers exact text.
-    act(() => {
-      byText("Copy to composer")!.click();
-    });
+    act(() => { byText("Copy to composer")!.click(); });
     expect(copied).toEqual(["Keep my draft safe"]);
 
-    // Retry re-sends with the same clientRequestId and shows Sending + Working.
-    act(() => {
-      byText("Retry")!.click();
-    });
+    act(() => { byText("Retry")!.click(); });
     await flush(30);
     expect(seenClientRequestIds).toHaveLength(2);
     expect(seenClientRequestIds[1]).toBe(seenClientRequestIds[0]);
     expect(container.querySelector('[data-outbox="sending"]')?.textContent).toBe("Sending");
     expect(container.querySelectorAll('[data-timeline-row-kind="working"]')).toHaveLength(1);
 
-    // Simulate another failure then Delete removes the bubble.
     act(() => {
       inject({
         type: "command_result",
@@ -453,52 +335,33 @@ describe("Outbox immediate user bubble & reconciliation (Finding 30a)", () => {
       } as unknown as HostFrame);
     });
     await flush(30);
-    const deleteBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-outbox="failed"] button')).find(
-      (b) => b.textContent === "Delete",
-    );
+    const deleteBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-outbox="failed"] button')).find((b) => b.textContent === "Delete");
     expect(deleteBtn).toBeDefined();
-    act(() => {
-      deleteBtn!.click();
-    });
+    act(() => { deleteBtn!.click(); });
     await flush(30);
     expect(container.querySelectorAll('[data-message-role="user"]')).toHaveLength(0);
-    expect(container.querySelector('[data-outbox]')).toBeNull();
+    expect(container.querySelector("[data-outbox]")).toBeNull();
   });
 
   it("shows localized Waiting for the host / Sending captions when offline or connected in Korean", async () => {
     const threadId = "t-offline";
-    const world = demoWorld();
-    world.threads = {
-      [threadId]: { card: makeCard(threadId), lines: [] },
-    };
-    const host = new FakeHost(world, { connect: "open" });
+    const host = new FakeHost(makeSingleThreadWorld(threadId), { connect: "open" });
     const { transport } = wrapHost(host, (frame, forward) => {
-      if (frame.type === "send_input") return; // keep sending pending after reconnect
+      if (frame.type === "send_input") return;
       forward(frame);
     });
 
     const { client } = await mountClient(transport, threadId, { locale: "ko" });
-
-    // Disconnect while keeping the thread view open.
-    act(() => {
-      host.drop();
-    });
+    act(() => { host.drop(); });
     await flush(30);
-
-    act(() => {
-      client.sendMessage({ threadId }, "오프라인 메시지", "followup");
-    });
+    act(() => { client.sendMessage({ threadId }, "오프라인 메시지", "followup"); });
     await flush(30);
 
     expect(container.querySelectorAll('[data-message-role="user"]')).toHaveLength(1);
-    const offlineRow = container.querySelector('[data-outbox="queued"]');
-    expect(offlineRow?.textContent).toBe("호스트 연결을 기다리는 중");
+    expect(container.querySelector('[data-outbox="queued"]')?.textContent).toBe("호스트 연결을 기다리는 중");
     expect(container.querySelectorAll('[data-timeline-row-kind="working"]')).toHaveLength(0);
 
-    // Reconnect: flushes as sending -> Korean "보내는 중" + Working row.
-    act(() => {
-      host.reconnect();
-    });
+    act(() => { host.reconnect(); });
     await flush(50);
     expect(container.querySelector('[data-outbox="sending"]')?.textContent).toBe("보내는 중");
     expect(container.querySelectorAll('[data-timeline-row-kind="working"]')).toHaveLength(1);
@@ -507,82 +370,45 @@ describe("Outbox immediate user bubble & reconciliation (Finding 30a)", () => {
   it("reloads an in-flight message before acceptance as Not confirmed, and clears it cleanly if host replays input.accepted", async () => {
     const threadId = "t-reload";
     const storage = memoryStorage();
-    const world = demoWorld();
-    world.threads = {
-      [threadId]: { card: makeCard(threadId), lines: [] },
-    };
-    const host1 = new FakeHost(world, { connect: "open" });
-    const wrapped1 = wrapHost(host1, (frame, forward) => {
-      if (frame.type === "send_input") return; // never acked before reload
+    const world = makeSingleThreadWorld(threadId);
+    const wrapped1 = wrapHost(new FakeHost(world, { connect: "open" }), (frame, forward) => {
+      if (frame.type === "send_input") return;
       forward(frame);
     });
 
-    // Session 1: user sends a message and reloads before host accepts.
     const first = await mountClient(wrapped1.transport, threadId, { storage });
     let clientRequestId = "";
-    act(() => {
-      clientRequestId = first.client.sendMessage({ threadId }, "Before reload", "followup").clientRequestId;
-    });
+    act(() => { clientRequestId = first.client.sendMessage({ threadId }, "Before reload", "followup").clientRequestId; });
     await flush(30);
     expect(storage.saved).toHaveLength(1);
     expect(storage.saved[0]?.status).toBe("sending");
 
-    // Simulate reload: unmount + close first client, mount second client against same persisted storage.
-    act(() => {
-      root?.unmount();
-    });
+    act(() => { root?.unmount(); });
     root = null;
     first.client.close();
 
-    const host2 = new FakeHost(world, { connect: "open" });
-    const wrapped2 = wrapHost(host2);
+    const wrapped2 = wrapHost(new FakeHost(world, { connect: "open" }));
     await mountClient(wrapped2.transport, threadId, { storage });
 
-    // Outbox turns persisted "sending" into "unconfirmed" without auto-resending.
     expect(container.querySelectorAll('[data-message-role="user"]')).toHaveLength(1);
     const unconfirmedRow = container.querySelector('[data-outbox="unconfirmed"]');
-    expect(unconfirmedRow).not.toBeNull();
     expect(unconfirmedRow?.textContent).toContain("Not confirmed");
     expect(unconfirmedRow?.textContent).toContain("Retry");
     expect(unconfirmedRow?.textContent).toContain("Copy to composer");
     expect(unconfirmedRow?.textContent).toContain("Delete");
     expect(container.querySelectorAll('[data-timeline-row-kind="working"]')).toHaveLength(0);
 
-    // If the host actually accepted it before reload and replays input.accepted + run.started, it reconciles to 1 bubble.
     const subId = wrapped2.subIdForThread(threadId)!;
     act(() => {
-      wrapped2.inject({
-        type: "thread_event",
-        subId,
-        threadId,
-        line: makeLine(1, "2026-12-03T03:00:00.000Z", {
-          type: "input.accepted",
-          inputId: "in-replayed",
-          from: { kind: "user" },
-          mode: "followup",
-          text: "Before reload",
-          clientRequestId,
-          startsRun: true,
-        } as unknown as Parameters<typeof makeLine>[2]),
-      });
-      wrapped2.inject({
-        type: "thread_event",
-        subId,
-        threadId,
-        line: makeLine(2, "2026-12-03T03:00:01.000Z", {
-          type: "run.started",
-          runId: "run-replayed",
-          inputIds: ["in-replayed"],
-          engine: { provider: "codex", model: "gpt-5" },
-        } as unknown as Parameters<typeof makeLine>[2]),
-      });
+      wrapped2.inject({ type: "thread_event", subId, threadId, line: inputAcceptedLine(1, "2026-12-03T03:00:00.000Z", "in-replayed", "Before reload", clientRequestId, true) });
+      wrapped2.inject({ type: "thread_event", subId, threadId, line: runStartedLine(2, "2026-12-03T03:00:01.000Z", "run-replayed", "in-replayed") });
     });
     await flush(30);
 
     const bubbles = container.querySelectorAll('[data-message-role="user"]');
     expect(bubbles).toHaveLength(1);
     expect(bubbles[0]?.getAttribute("data-message-id")).toBe(userMessageIdForRequest(clientRequestId));
-    expect(container.querySelector('[data-outbox]')).toBeNull();
+    expect(container.querySelector("[data-outbox]")).toBeNull();
     expect(container.querySelectorAll('[data-timeline-row-kind="working"]')).toHaveLength(1);
   });
 
@@ -590,16 +416,7 @@ describe("Outbox immediate user bubble & reconciliation (Finding 30a)", () => {
     const threadId = "t-cache-reload";
     const clientRequestId = "cr-cached-1";
     const storage = memoryStorage([
-      {
-        clientRequestId,
-        target: { threadId },
-        text: "Cached accepted message",
-        mode: "followup",
-        reqIds: ["req-1"],
-        status: "sending",
-        error: null,
-        createdAt: "2026-12-03T03:00:00.000Z",
-      },
+      { clientRequestId, target: { threadId }, text: "Cached accepted message", mode: "followup", reqIds: ["req-1"], status: "sending", error: null, createdAt: "2026-12-03T03:00:00.000Z" },
     ]);
     const cache: CacheStorage = {
       load: () => ({
@@ -607,81 +424,34 @@ describe("Outbox immediate user bubble & reconciliation (Finding 30a)", () => {
         bots: {},
         lines: {
           [threadId]: [
-            makeLine(1, "2026-12-03T03:00:00.000Z", {
-              type: "input.accepted",
-              inputId: "in-c1",
-              from: { kind: "user" },
-              mode: "followup",
-              text: "Cached accepted message",
-              clientRequestId,
-              startsRun: true,
-            } as unknown as Parameters<typeof makeLine>[2]),
-            makeLine(2, "2026-12-03T03:00:01.000Z", {
-              type: "run.started",
-              runId: "run-c1",
-              inputIds: ["in-c1"],
-              engine: { provider: "codex", model: "gpt-5" },
-            } as unknown as Parameters<typeof makeLine>[2]),
+            inputAcceptedLine(1, "2026-12-03T03:00:00.000Z", "in-c1", "Cached accepted message", clientRequestId, true),
+            runStartedLine(2, "2026-12-03T03:00:01.000Z", "run-c1", "in-c1"),
           ],
         },
       }),
       save: () => {},
     };
-    const world = demoWorld();
-    world.threads = {
-      [threadId]: { card: makeCard(threadId), lines: [] },
-    };
-    const host = new FakeHost(world, { connect: "never" });
-    const wrapped = wrapHost(host);
+    const wrapped = wrapHost(new FakeHost(makeSingleThreadWorld(threadId), { connect: "never" }));
     const { client } = await mountClient(wrapped.transport, threadId, { storage, cache });
 
     expect(client.getSnapshot().outbox).toEqual([]);
     const bubbles = container.querySelectorAll('[data-message-role="user"]');
     expect(bubbles).toHaveLength(1);
     expect(bubbles[0]?.getAttribute("data-message-id")).toBe(userMessageIdForRequest(clientRequestId));
-    expect(container.querySelector('[data-outbox]')).toBeNull();
+    expect(container.querySelector("[data-outbox]")).toBeNull();
   });
 
   it("maps host search inputId anchors to the right user message in ThreadFind even when messageId is namespaced by clientRequestId", () => {
     const lines = [
-      makeLine(1, "2026-12-03T03:00:00.000Z", {
-        type: "input.accepted",
-        inputId: "in-first",
-        from: { kind: "user" },
-        mode: "followup",
-        text: "needle in first turn",
-        clientRequestId: "cr-first",
-      } as unknown as Parameters<typeof makeLine>[2]),
-      makeLine(2, "2026-12-03T03:00:01.000Z", {
-        type: "run.started",
-        runId: "run-1",
-        inputIds: ["in-first"],
-        engine: { provider: "codex", model: "gpt-5" },
-      } as unknown as Parameters<typeof makeLine>[2]),
-      makeLine(3, "2026-12-03T03:00:05.000Z", {
-        type: "input.accepted",
-        inputId: "in-second",
-        from: { kind: "user" },
-        mode: "followup",
-        text: "needle in second turn",
-        clientRequestId: "cr-second",
-      } as unknown as Parameters<typeof makeLine>[2]),
-      makeLine(4, "2026-12-03T03:00:06.000Z", {
-        type: "run.started",
-        runId: "run-2",
-        inputIds: ["in-second"],
-        engine: { provider: "codex", model: "gpt-5" },
-      } as unknown as Parameters<typeof makeLine>[2]),
+      inputAcceptedLine(1, "2026-12-03T03:00:00.000Z", "in-first", "needle in first turn", "cr-first"),
+      runStartedLine(2, "2026-12-03T03:00:01.000Z", "run-1", "in-first"),
+      inputAcceptedLine(3, "2026-12-03T03:00:05.000Z", "in-second", "needle in second turn", "cr-second"),
+      runStartedLine(4, "2026-12-03T03:00:06.000Z", "run-2", "in-second"),
     ];
     const projected = projectGoat2Thread({ threadId: "t-find", lines, streaming: {} });
     const matches = findProjectedMatches(projected.visibleTurnItems, "needle");
     expect(matches).toHaveLength(2);
     expect(initialFindIndex(projected.visibleTurnItems, matches, { entryId: "in-second", occurrence: 0 })).toBe(1);
-    expect(
-      initialFindIndex(projected.visibleTurnItems, matches, {
-        entryId: userMessageIdForRequest("cr-second"),
-        occurrence: 0,
-      }),
-    ).toBe(1);
+    expect(initialFindIndex(projected.visibleTurnItems, matches, { entryId: userMessageIdForRequest("cr-second"), occurrence: 0 })).toBe(1);
   });
 });

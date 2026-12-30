@@ -1,7 +1,4 @@
-// Seam (lane P3-F / Part 3 files-archive): renders safe read-only ZIP archive inspection via
-// lazy-loaded ArchiveFilePreview (with zip-slip, symlink, and zip-bomb guards). Non-ZIP archives
-// (.tar, .gz, .7z, etc.) and SQLite databases keep the localized NoFilePreview state until
-// dedicated viewers are added.
+// Only ZIP uses the read-only viewer with guards against path traversal, symlinks and decompression bombs.
 import { lazy, Suspense } from "react";
 import { FileSurfaceLoading } from "./fileSurfaceChrome.tsx";
 import { NoFilePreview } from "./NoFilePreview.tsx";

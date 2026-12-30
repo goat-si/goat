@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
@@ -35,25 +35,45 @@ afterEach(() => {
 });
 
 function setNativeValue(
-  element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+  el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
   value: string,
 ): void {
   const proto =
-    element instanceof HTMLTextAreaElement
+    el instanceof HTMLTextAreaElement
       ? HTMLTextAreaElement.prototype
-      : element instanceof HTMLSelectElement
+      : el instanceof HTMLSelectElement
         ? HTMLSelectElement.prototype
         : HTMLInputElement.prototype;
-  const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
-  descriptor?.set?.call(element, value);
-  element.dispatchEvent(new Event("input", { bubbles: true }));
-  element.dispatchEvent(new Event("change", { bubbles: true }));
+  Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
 async function flush(): Promise<void> {
   await act(async () => {
-    await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  });
+}
+
+async function click(el: HTMLElement | null | undefined): Promise<void> {
+  await act(async () => {
+    el?.click();
+  });
+}
+
+async function fill(
+  el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null | undefined,
+  value: string,
+): Promise<void> {
+  await act(async () => {
+    if (el) setNativeValue(el, value);
+  });
+}
+
+async function setDocLang(lang: string): Promise<void> {
+  await act(async () => {
+    document.documentElement.lang = lang;
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
   });
 }
 
@@ -80,82 +100,47 @@ function makeRoutine(
   };
 }
 
-function makeMemoryStore(
-  initial: readonly RoutineEntry[],
-  overrides?: Partial<RoutinesStorePort>,
-): {
-  readonly store: RoutinesStorePort;
-  readonly listSpy: ReturnType<typeof vi.fn>;
-  readonly createSpy: ReturnType<typeof vi.fn>;
-  readonly toggleSpy: ReturnType<typeof vi.fn>;
-  readonly runNowSpy: ReturnType<typeof vi.fn>;
-  readonly deleteSpy: ReturnType<typeof vi.fn>;
-  readonly updateSpy: ReturnType<typeof vi.fn>;
-} {
+function makeMemoryStore(initial: readonly RoutineEntry[], overrides?: Partial<RoutinesStorePort>) {
   let routines = [...initial];
-  const listSpy = vi.fn(async (): Promise<RoutinesListResult> => ({
-    ok: true,
-    routines: [...routines],
-  }));
-  const createSpy = vi.fn(
-    async (input: CreateRoutineInput): Promise<RoutinesMutationResult<RoutineEntry>> => {
-      const created: RoutineEntry = {
-        id: `rt-${routines.length + 1}`,
-        title: input.title,
-        prompt: input.prompt,
-        enabled: input.enabled,
-        schedule: input.schedule,
-        nextRunAt: input.schedule.type === "webhook" ? null : "2026-12-02T09:00:00.000Z",
-        lastRunAt: null,
-        lastRunStatus: "never",
-        lastRunError: null,
-        lastRunThreadId: null,
-        notificationPolicy: input.notificationPolicy,
-        projectTitle: input.projectTitle ?? null,
-        createdBy: "user",
-        createdByThreadId: null,
-        createdByThreadTitle: null,
-        createdAt: "2026-12-01T12:00:00.000Z",
-        boundThreadId: input.boundThreadId ?? null,
-      };
-      routines = [created, ...routines];
-      return { ok: true, routine: created };
-    },
-  );
-  const toggleSpy = vi.fn(
-    async (id: string, enabled: boolean): Promise<RoutinesMutationResult<RoutineEntry>> => {
-      const existing = routines.find((item) => item.id === id);
-      if (!existing) return { ok: false, message: "Not found" };
-      const updated: RoutineEntry = { ...existing, enabled };
-      routines = routines.map((item) => (item.id === id ? updated : item));
-      return { ok: true, routine: updated };
-    },
-  );
-  const runNowSpy = vi.fn(async (id: string): Promise<RoutinesMutationResult<RoutineEntry>> => {
+  const updateItem = (id: string, fn: (item: RoutineEntry) => RoutineEntry): RoutinesMutationResult<RoutineEntry> => {
     const existing = routines.find((item) => item.id === id);
     if (!existing) return { ok: false, message: "Not found" };
-    const updated: RoutineEntry = { ...existing, lastRunStatus: "running" };
+    const updated = fn(existing);
     routines = routines.map((item) => (item.id === id ? updated : item));
     return { ok: true, routine: updated };
+  };
+  const listSpy = vi.fn(async (): Promise<RoutinesListResult> => ({ ok: true, routines: [...routines] }));
+  const createSpy = vi.fn(async (input: CreateRoutineInput): Promise<RoutinesMutationResult<RoutineEntry>> => {
+    const created = makeRoutine({
+      id: `rt-${routines.length + 1}`,
+      title: input.title,
+      prompt: input.prompt,
+      enabled: input.enabled,
+      schedule: input.schedule,
+      nextRunAt: input.schedule.type === "webhook" ? null : "2026-12-02T09:00:00.000Z",
+      lastRunAt: null,
+      lastRunStatus: "never",
+      notificationPolicy: input.notificationPolicy,
+      projectTitle: input.projectTitle ?? null,
+      createdAt: "2026-12-01T12:00:00.000Z",
+      boundThreadId: input.boundThreadId ?? null,
+    });
+    routines = [created, ...routines];
+    return { ok: true, routine: created };
   });
+  const toggleSpy = vi.fn(async (id: string, enabled: boolean) => updateItem(id, (r) => ({ ...r, enabled })));
+  const runNowSpy = vi.fn(async (id: string) => updateItem(id, (r) => ({ ...r, lastRunStatus: "running" })));
   const deleteSpy = vi.fn(async (id: string): Promise<RoutinesMutationResult> => {
     routines = routines.filter((item) => item.id !== id);
     return { ok: true };
   });
-  const updateSpy = vi.fn(
-    async (id: string, input: UpdateRoutineInput): Promise<RoutinesMutationResult<RoutineEntry>> => {
-      const existing = routines.find((item) => item.id === id);
-      if (!existing) return { ok: false, message: "Not found" };
-      const updated: RoutineEntry = {
-        ...existing,
-        ...(input.boundThreadId !== undefined ? { boundThreadId: input.boundThreadId } : {}),
-        ...(input.notificationPolicy ? { notificationPolicy: input.notificationPolicy } : {}),
-      };
-      routines = routines.map((item) => (item.id === id ? updated : item));
-      return { ok: true, routine: updated };
-    },
+  const updateSpy = vi.fn(async (id: string, input: UpdateRoutineInput) =>
+    updateItem(id, (r) => ({
+      ...r,
+      ...(input.boundThreadId !== undefined ? { boundThreadId: input.boundThreadId } : {}),
+      ...(input.notificationPolicy ? { notificationPolicy: input.notificationPolicy } : {}),
+    })),
   );
-
   const store: RoutinesStorePort = {
     listRoutines: overrides?.listRoutines ?? listSpy,
     createRoutine: overrides?.createRoutine ?? createSpy,
@@ -167,26 +152,12 @@ function makeMemoryStore(
   return { store, listSpy, createSpy, toggleSpy, runNowSpy, deleteSpy, updateSpy };
 }
 
-async function renderRoutinesPage(options?: {
-  readonly store?: RoutinesStorePort;
-  readonly onOpenThread?: (threadId: string) => void;
-  readonly bots?: readonly RoutineBotOption[];
-  readonly draftBotThreadId?: string | null;
-  readonly onDraftDone?: () => void;
-}): Promise<{ readonly container: HTMLDivElement; readonly root: Root }> {
+async function mountNode(node: ReactNode): Promise<{ readonly container: HTMLDivElement; readonly root: Root }> {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => {
-    root.render(
-      <RoutinesSettingsMain
-        {...(options?.store ? { store: options.store } : {})}
-        {...(options?.onOpenThread ? { onOpenThread: options.onOpenThread } : {})}
-        {...(options?.bots ? { bots: options.bots } : {})}
-        {...(options?.draftBotThreadId !== undefined ? { draftBotThreadId: options.draftBotThreadId } : {})}
-        {...(options?.onDraftDone ? { onDraftDone: options.onDraftDone } : {})}
-      />,
-    );
+    root.render(node);
   });
   cleanups.push(() => {
     act(() => root.unmount());
@@ -195,10 +166,49 @@ async function renderRoutinesPage(options?: {
   return { container, root };
 }
 
+async function renderRoutinesPage(options?: {
+  readonly store?: RoutinesStorePort;
+  readonly onOpenThread?: (threadId: string) => void;
+  readonly bots?: readonly RoutineBotOption[];
+  readonly draftBotThreadId?: string | null;
+  readonly onDraftDone?: () => void;
+}) {
+  return mountNode(
+    <RoutinesSettingsMain
+      {...(options?.store ? { store: options.store } : {})}
+      {...(options?.onOpenThread ? { onOpenThread: options.onOpenThread } : {})}
+      {...(options?.bots ? { bots: options.bots } : {})}
+      {...(options?.draftBotThreadId !== undefined ? { draftBotThreadId: options.draftBotThreadId } : {})}
+      {...(options?.onDraftDone ? { onDraftDone: options.onDraftDone } : {})}
+    />,
+  );
+}
+
 function findButton(container: HTMLElement, label: string): HTMLButtonElement | undefined {
   return [...container.querySelectorAll<HTMLButtonElement>("button")].find(
     (btn) => btn.textContent?.trim() === label,
   );
+}
+
+const REALISTIC_HOST_STATUS = {
+  type: "host_status" as const,
+  subId: "h-live",
+  pressure: { level: "ok" as const, since: "2026-12-01T00:00:00.000Z", reasons: [], loadPerCore: 0.25, eventLoopDelayMs: 1 },
+  disk: { level: "ok" as const, since: "2026-12-01T00:00:00.000Z", availableBytes: 120_000_000_000, totalBytes: 500_000_000_000 },
+  admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: 4 },
+  forge: true,
+  phones: { max: 5 },
+};
+
+function makeFakeHostClient(command: ReturnType<typeof vi.fn>) {
+  return {
+    getSnapshot: () => ({ connection: "open" as const }),
+    watchHostStatus: (cb: (status: Record<string, unknown> | null) => void) => {
+      cb(REALISTIC_HOST_STATUS);
+      return () => {};
+    },
+    command,
+  };
 }
 
 describe("RoutinesSettingsPage", () => {
@@ -208,7 +218,9 @@ describe("RoutinesSettingsPage", () => {
   ];
   const botSelect = (root: ParentNode, routineId?: string) =>
     root.querySelector<HTMLSelectElement>(
-      routineId ? `[data-routine-row="${routineId}"] select[data-routine-bot-select]` : "form select[data-routine-bot-select]",
+      routineId
+        ? `[data-routine-row="${routineId}"] select[data-routine-bot-select]`
+        : "form select[data-routine-bot-select]",
     );
 
   it("shows a routine's start and end only when it has them", async () => {
@@ -217,13 +229,10 @@ describe("RoutinesSettingsPage", () => {
       makeRoutine({ id: "once", title: "January run", startsAt: "2027-01-18T12:00:00Z", expiresAt: "2027-01-19T12:00:00Z" }),
       makeRoutine({ id: "open", title: "Open run" }),
     ]);
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root: Root = createRoot(host);
-    cleanups.push(() => act(() => root.unmount()));
-    act(() => root.render(<RoutinesSettingsPage store={store} />));
+    const { container } = await mountNode(<RoutinesSettingsPage store={store} />);
     await flush();
-    const cells = (id: string) => [...host.querySelectorAll('[data-routine-row="' + id + '"] [data-routine-window]')].map((cell) => cell.textContent);
+    const cells = (id: string) =>
+      [...container.querySelectorAll(`[data-routine-row="${id}"] [data-routine-window]`)].map((c) => c.textContent);
     expect(cells("once")).toEqual([expect.stringMatching(/^StartJan 18/), expect.stringMatching(/^EndJan 19/)]);
     expect(cells("open")).toEqual([]);
   });
@@ -234,27 +243,28 @@ describe("RoutinesSettingsPage", () => {
       makeRoutine({ id: "b", title: "Review", lastRunStatus: "failed" }),
     ]);
     const { container } = await renderRoutinesPage({ store });
-    const rows = () => [...container.querySelectorAll("[data-routine-row]")].map(row => row.getAttribute("data-routine-row"));
-    const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+    const rows = () => [...container.querySelectorAll("[data-routine-row]")].map((r) => r.getAttribute("data-routine-row"));
+    const clickSel = (sel: string) => click(container.querySelector<HTMLButtonElement>(sel));
+
     expect(rows()).toEqual(["b"]);
     expect(container.querySelector('[data-routine-filter="active"]')?.textContent).toBe("Active (1)");
-    await click('[role="switch"]');
+    await clickSel('[role="switch"]');
     expect(toggleSpy).toHaveBeenCalledWith("b", false);
     expect(rows()).toEqual([]);
     expect(container.textContent).toContain("No active routines");
     expect(container.querySelector("[data-view-paused]")?.textContent).toBe("View paused routines (2)");
-    await click("[data-view-paused]");
+    await clickSel("[data-view-paused]");
     expect(rows()).toEqual(["a", "b"]);
-    await click('[role="switch"]');
+    await clickSel('[role="switch"]');
     expect(rows()).toEqual(["b"]);
-    await click('[data-routine-filter="all"]');
+    await clickSel('[data-routine-filter="all"]');
     expect(rows()).toEqual(["a", "b"]);
-    await click('[data-routine-filter="active"]');
+    await clickSel('[data-routine-filter="active"]');
     expect(rows()).toEqual(["a"]);
-    await act(async () => setNativeValue(container.querySelector("input[type=search]")!, "Review"));
+    await fill(container.querySelector<HTMLInputElement>("input[type=search]"), "Review");
     expect(rows()).toEqual([]);
     expect(container.querySelector("[data-view-paused]")).toBeNull();
-    await click('[data-routine-filter="paused"]');
+    await clickSel('[data-routine-filter="paused"]');
     expect(rows()).toEqual(["b"]);
   });
 
@@ -275,17 +285,13 @@ describe("RoutinesSettingsPage", () => {
     expect(label("r-code")).toBe("Another thread");
     expect(botSelect(container, "r-main")?.getAttribute("aria-label")).toBe("Bot for Main brief");
 
-    await act(async () => {
-      setNativeValue(botSelect(container, "r-none")!, "t-reviewer");
-    });
+    await fill(botSelect(container, "r-none"), "t-reviewer");
     await flush();
     expect(updateSpy).toHaveBeenLastCalledWith("r-none", { boundThreadId: "t-reviewer" });
     expect(label("r-none")).toBe("Reviewer");
 
-    // Important updates post into a chat, so unbinding switches the routine to every run in the same request.
-    await act(async () => {
-      setNativeValue(botSelect(container, "r-rev")!, "");
-    });
+    // Unbinding switches Important updates to all_runs in the same request.
+    await fill(botSelect(container, "r-rev"), "");
     await flush();
     expect(updateSpy).toHaveBeenLastCalledWith("r-rev", { boundThreadId: null, notificationPolicy: "all_runs" });
     expect(label("r-rev")).toBe("No bot · new thread each run");
@@ -299,9 +305,7 @@ describe("RoutinesSettingsPage", () => {
     const { store } = makeMemoryStore([makeRoutine({ id: "r1", title: "Digest", boundThreadId: "t-main" })], { updateRoutine });
     const { container } = await renderRoutinesPage({ store, bots: BOTS });
     await flush();
-    await act(async () => {
-      setNativeValue(botSelect(container, "r1")!, "t-reviewer");
-    });
+    await fill(botSelect(container, "r1"), "t-reviewer");
     await flush();
     expect(botSelect(container, "r1")?.value).toBe("t-main");
     expect(container.querySelector('[data-routine-row="r1"] [role="alert"]')?.textContent).toContain("different project");
@@ -311,9 +315,8 @@ describe("RoutinesSettingsPage", () => {
     const { store, createSpy } = makeMemoryStore([]);
     const { container } = await renderRoutinesPage({ store, bots: BOTS });
     await flush();
-    await act(async () => {
-      findButton(container, "Create routine")?.click();
-    });
+    await click(findButton(container, "Create routine"));
+
     const select = botSelect(container)!;
     const policy = container.querySelector<HTMLSelectElement>('select[name="notificationPolicy"]')!;
     expect([...select.options].map((o) => o.textContent)).toEqual(["GOAT", "Reviewer", "No bot · new thread each run"]);
@@ -321,17 +324,11 @@ describe("RoutinesSettingsPage", () => {
     expect([...policy.options].map((o) => o.value)).toEqual(["all_runs", "failed_runs_only"]);
     expect(policy.value).toBe("all_runs");
 
-    await act(async () => {
-      setNativeValue(select, "t-reviewer");
-    });
+    await fill(select, "t-reviewer");
     expect([...policy.options].map((o) => o.value)).toEqual(["important_updates", "all_runs", "failed_runs_only"]);
-    await act(async () => {
-      setNativeValue(container.querySelector<HTMLInputElement>('input[name="routineTitle"]')!, "Review digest");
-      setNativeValue(container.querySelector<HTMLTextAreaElement>('textarea[name="routinePrompt"]')!, "Summarize open reviews");
-    });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
-    });
+    await fill(container.querySelector<HTMLInputElement>('input[name="routineTitle"]'), "Review digest");
+    await fill(container.querySelector<HTMLTextAreaElement>('textarea[name="routinePrompt"]'), "Summarize open reviews");
+    await click(container.querySelector<HTMLButtonElement>('button[type="submit"]'));
     await flush();
     expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ title: "Review digest", boundThreadId: "t-reviewer" }));
     expect(botSelect(container, "rt-1")?.value).toBe("t-reviewer");
@@ -342,16 +339,12 @@ describe("RoutinesSettingsPage", () => {
     const { store, createSpy } = makeMemoryStore([]);
     const { container } = await renderRoutinesPage({ store, bots: BOTS, draftBotThreadId: "t-reviewer", onDraftDone });
     await flush();
-    const select = botSelect(container);
-    expect(select?.value).toBe("t-reviewer");
+    expect(botSelect(container)?.value).toBe("t-reviewer");
     expect(container.querySelector<HTMLSelectElement>('select[name="notificationPolicy"]')?.value).toBe("important_updates");
-    await act(async () => {
-      setNativeValue(container.querySelector<HTMLInputElement>('input[name="routineTitle"]')!, "Review digest");
-      setNativeValue(container.querySelector<HTMLTextAreaElement>('textarea[name="routinePrompt"]')!, "Summarize open reviews");
-    });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
-    });
+
+    await fill(container.querySelector<HTMLInputElement>('input[name="routineTitle"]'), "Review digest");
+    await fill(container.querySelector<HTMLTextAreaElement>('textarea[name="routinePrompt"]'), "Summarize open reviews");
+    await click(container.querySelector<HTMLButtonElement>('button[type="submit"]'));
     await flush();
     expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ boundThreadId: "t-reviewer", notificationPolicy: "important_updates" }));
     expect(onDraftDone).toHaveBeenCalled();
@@ -361,15 +354,12 @@ describe("RoutinesSettingsPage", () => {
     const { store } = makeMemoryStore([]);
     const { container, root } = await renderRoutinesPage({ store, bots: [] });
     await flush();
-    // A person opened the form before the bots arrived: it starts with no bot.
-    await act(async () => {
-      findButton(container, "Create routine")?.click();
-    });
-    expect(container.querySelector<HTMLSelectElement>("form select[data-routine-bot-select]")?.value).toBe("");
+    await click(findButton(container, "Create routine"));
+    expect(botSelect(container)?.value).toBe("");
     await act(async () => {
       root.render(<RoutinesSettingsMain store={store} bots={BOTS} draftBotThreadId="t-reviewer" onDraftDone={() => {}} />);
     });
-    expect(container.querySelector<HTMLSelectElement>("form select[data-routine-bot-select]")?.value).toBe("t-reviewer");
+    expect(botSelect(container)?.value).toBe("t-reviewer");
   });
 
   it("exports path constant, alias, schedule formatter, and HH:MM validator", () => {
@@ -380,9 +370,7 @@ describe("RoutinesSettingsPage", () => {
     expect(formatRoutineSchedule({ type: "interval", everyMs: 30 * 60_000 }, "en")).toBe("Every 30 min");
     expect(formatRoutineSchedule({ type: "interval", everyMs: 30 * 60_000 }, "ko")).toBe("30분마다");
     expect(formatRoutineSchedule({ type: "fixed_time", timeOfDay: "09:30" }, "en")).toBe("Daily at 09:30");
-    expect(
-      formatRoutineSchedule({ type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 3, 5] }, "en"),
-    ).toBe("Mon, Wed, Fri at 09:00");
+    expect(formatRoutineSchedule({ type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 3, 5] }, "en")).toBe("Mon, Wed, Fri at 09:00");
     expect(formatRoutineSchedule({ type: "webhook" }, "ko")).toBe("웹훅");
   });
 
@@ -392,17 +380,9 @@ describe("RoutinesSettingsPage", () => {
     expect(noHostContainer.querySelector('[role="alert"]')?.textContent).toContain("Host not connected");
 
     let resolveList: ((result: RoutinesListResult) => void) | null = null;
-    const store: RoutinesStorePort = {
-      listRoutines: () =>
-        new Promise((resolve) => {
-          resolveList = resolve;
-        }),
-      createRoutine: vi.fn(),
-      updateRoutine: vi.fn(),
-      setRoutineEnabled: vi.fn(),
-      runRoutineNow: vi.fn(),
-      deleteRoutine: vi.fn(),
-    };
+    const { store } = makeMemoryStore([], {
+      listRoutines: () => new Promise((resolve) => { resolveList = resolve; }),
+    });
     const { container } = await renderRoutinesPage({ store });
     expect(container.querySelector('[role="status"]')?.textContent).toContain("Loading scheduled tasks");
 
@@ -410,36 +390,25 @@ describe("RoutinesSettingsPage", () => {
       resolveList?.({ ok: true, routines: [] });
     });
     await flush();
-
     expect(container.textContent).toContain("No routines scheduled yet");
-    await act(async () => {
-      findButton(container, "Create routine")?.click();
-    });
+    await click(findButton(container, "Create routine"));
     expect(container.querySelector('input[name="routineTitle"]')).not.toBeNull();
   });
 
   it("recovers from error state on Retry click", async () => {
     let calls = 0;
-    const listRoutines = vi.fn(async (): Promise<RoutinesListResult> => {
-      calls += 1;
-      if (calls === 1) {
-        return { ok: false, kind: "error", message: "Schedule store busy." };
-      }
-      return {
-        ok: true,
-        routines: [makeRoutine({ id: "r1", title: "Nightly sweep" })],
-      };
-    });
+    const listRoutines = vi.fn(async (): Promise<RoutinesListResult> =>
+      ++calls === 1
+        ? { ok: false, kind: "error", message: "Schedule store busy." }
+        : { ok: true, routines: [makeRoutine({ id: "r1", title: "Nightly sweep" })] },
+    );
     const { store } = makeMemoryStore([], { listRoutines });
     const { container } = await renderRoutinesPage({ store });
     await flush();
 
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Schedule store busy.");
-    await act(async () => {
-      findButton(container, "Try again")?.click();
-    });
+    await click(findButton(container, "Try again"));
     await flush();
-
     expect(listRoutines).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain("Nightly sweep");
   });
@@ -480,91 +449,72 @@ describe("RoutinesSettingsPage", () => {
     });
 
     const runNowDeferred = vi.fn(
-      (_id: string) =>
-        new Promise<RoutinesMutationResult<RoutineEntry>>((resolve) => {
-          resolveRunNow = resolve;
-        }),
+      (_id: string) => new Promise<RoutinesMutationResult<RoutineEntry>>((resolve) => { resolveRunNow = resolve; }),
     );
     const { store, toggleSpy, deleteSpy } = makeMemoryStore(
       [intervalRoutine, fixedRoutine, webhookRoutine],
       { runRoutineNow: runNowDeferred },
     );
-
     const { container } = await renderRoutinesPage({ store, onOpenThread });
     await flush();
 
     expect(container.querySelector('[data-routine-row="r-fixed"]')).toBeNull();
-    await act(async () => container.querySelector<HTMLButtonElement>('[data-routine-filter="all"]')!.click());
-    expect(container.textContent).toContain("Every 30 min");
-    expect(container.textContent).toContain("Mon, Wed, Fri at 09:30");
-    expect(container.textContent).toContain("Webhook");
-    expect(container.textContent).toContain("Signature check enabled");
-    expect(container.textContent).toContain("Build runner timed out after 120s.");
+    await click(container.querySelector<HTMLButtonElement>('[data-routine-filter="all"]'));
+    for (const text of [
+      "Every 30 min",
+      "Mon, Wed, Fri at 09:30",
+      "Webhook",
+      "Signature check enabled",
+      "Build runner timed out after 120s.",
+    ]) {
+      expect(container.textContent).toContain(text);
+    }
 
-    // "Created by agent · [thread]" attribution button invokes onOpenThread.
     const attribution = container.querySelector('[data-routine-attribution="r-int"]');
     expect(attribution?.textContent).toContain("Created by agent");
     expect(attribution?.textContent).toContain("Release readiness audit");
-    await act(async () => {
-      attribution?.querySelector<HTMLButtonElement>("button")?.click();
-    });
+    await click(attribution?.querySelector<HTMLButtonElement>("button"));
     expect(onOpenThread).toHaveBeenCalledWith("thread-agent-42");
 
-    // Last run thread link invokes onOpenThread too.
-    await act(async () => {
-      findButton(container, "Open run thread")?.click();
-    });
+    await click(findButton(container, "Open run thread"));
     expect(onOpenThread).toHaveBeenCalledWith("thread-run-99");
 
-    // Enable/disable Toggle updates enabled state.
     const toggleSwitch = container.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Enable routine CI pulse check"]',
     );
     expect(toggleSwitch?.getAttribute("aria-checked")).toBe("true");
-    await act(async () => {
-      toggleSwitch?.click();
-    });
+    await click(toggleSwitch);
     await flush();
     expect(toggleSpy).toHaveBeenCalledWith("r-int", false);
     expect(toggleSwitch?.getAttribute("aria-checked")).toBe("false");
 
-    // Run now prevents double-fire while pending and transitions to Running.
-    const intRow = container.querySelector<HTMLElement>('[data-routine-row="r-int"]');
-    const runBtn = intRow ? findButton(intRow, "Run now") : undefined;
+    const intRow = container.querySelector<HTMLElement>('[data-routine-row="r-int"]')!;
+    const runBtn = findButton(intRow, "Run now");
     expect(runBtn).toBeDefined();
     await act(async () => {
       runBtn?.click();
       runBtn?.click();
     });
     expect(runNowDeferred).toHaveBeenCalledTimes(1);
-    expect(intRow?.textContent).toContain("Starting...");
+    expect(intRow.textContent).toContain("Starting...");
 
     await act(async () => {
       resolveRunNow?.({ ok: true, routine: { ...intervalRoutine, enabled: false, lastRunStatus: "running" } });
     });
     await flush();
-    expect(intRow?.textContent).toContain("Running");
+    expect(intRow.textContent).toContain("Running");
 
     // Delete requires inline confirmation (never window.confirm).
     const confirmSpy = vi.spyOn(window, "confirm");
-    const hookRow = container.querySelector<HTMLElement>('[data-routine-row="r-hook"]');
-    await act(async () => {
-      if (hookRow) findButton(hookRow, "Delete")?.click();
-    });
-    expect(hookRow?.textContent).toContain('Delete "Inbound deploy hook"?');
-    await act(async () => {
-      if (hookRow) findButton(hookRow, "Cancel")?.click();
-    });
+    const hookRow = container.querySelector<HTMLElement>('[data-routine-row="r-hook"]')!;
+    await click(findButton(hookRow, "Delete"));
+    expect(hookRow.textContent).toContain('Delete "Inbound deploy hook"?');
+    await click(findButton(hookRow, "Cancel"));
     expect(deleteSpy).not.toHaveBeenCalled();
 
-    await act(async () => {
-      if (hookRow) findButton(hookRow, "Delete")?.click();
-    });
-    await act(async () => {
-      if (hookRow) findButton(hookRow, "Confirm delete")?.click();
-    });
+    await click(findButton(hookRow, "Delete"));
+    await click(findButton(hookRow, "Confirm delete"));
     await flush();
-
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(deleteSpy).toHaveBeenCalledWith("r-hook");
     expect(container.querySelector('[data-routine-row="r-hook"]')).toBeNull();
@@ -572,32 +522,27 @@ describe("RoutinesSettingsPage", () => {
 
   it("validates routine creation and preserves user input when server submit fails", async () => {
     let failFirst = true;
-    const createRoutine = vi.fn(
-      async (input: CreateRoutineInput): Promise<RoutinesMutationResult<RoutineEntry>> => {
-        if (failFirst) {
-          failFirst = false;
-          return { ok: false, message: "Routine quota reached." };
-        }
-        return {
-          ok: true,
-          routine: makeRoutine({
-            id: "r-created",
-            title: input.title,
-            prompt: input.prompt,
-            schedule: input.schedule,
-            lastRunStatus: "never",
-            lastRunAt: null,
-          }),
-        };
-      },
-    );
+    const createRoutine = vi.fn(async (input: CreateRoutineInput): Promise<RoutinesMutationResult<RoutineEntry>> => {
+      if (failFirst) {
+        failFirst = false;
+        return { ok: false, message: "Routine quota reached." };
+      }
+      return {
+        ok: true,
+        routine: makeRoutine({
+          id: "r-created",
+          title: input.title,
+          prompt: input.prompt,
+          schedule: input.schedule,
+          lastRunStatus: "never",
+          lastRunAt: null,
+        }),
+      };
+    });
     const { store } = makeMemoryStore([], { createRoutine });
     const { container } = await renderRoutinesPage({ store });
     await flush();
-
-    await act(async () => {
-      findButton(container, "Create routine")?.click();
-    });
+    await click(findButton(container, "Create routine"));
 
     const titleInput = container.querySelector<HTMLInputElement>('input[name="routineTitle"]');
     const promptInput = container.querySelector<HTMLTextAreaElement>('textarea[name="routinePrompt"]');
@@ -605,31 +550,19 @@ describe("RoutinesSettingsPage", () => {
     const submitBtn = container.querySelector<HTMLButtonElement>('button[type="submit"]');
     expect(titleInput && promptInput && intervalInput && submitBtn).toBeTruthy();
 
-    // Invalid empty fields + interval 0 caught client-side.
-    await act(async () => {
-      if (intervalInput) setNativeValue(intervalInput, "0");
-    });
-    await act(async () => {
-      submitBtn?.click();
-    });
+    await fill(intervalInput, "0");
+    await click(submitBtn);
     expect(container.textContent).toContain("Enter a routine title.");
     expect(container.textContent).toContain("Enter instructions for this routine.");
     expect(container.textContent).toContain("Enter an interval of at least 1 minute.");
     expect(createRoutine).not.toHaveBeenCalled();
 
-    // Switch to Fixed time, fill valid values; first server call fails and preserves input!
-    await act(async () => {
-      findButton(container, "Fixed time")?.click();
-    });
+    await click(findButton(container, "Fixed time"));
     const timeInput = container.querySelector<HTMLInputElement>('input[name="timeOfDay"]');
-    await act(async () => {
-      if (titleInput) setNativeValue(titleInput, "Daily QA triage");
-      if (promptInput) setNativeValue(promptInput, "Summarize failing checks from overnight runs.");
-      if (timeInput) setNativeValue(timeInput, "08:45");
-    });
-    await act(async () => {
-      submitBtn?.click();
-    });
+    await fill(titleInput, "Daily QA triage");
+    await fill(promptInput, "Summarize failing checks from overnight runs.");
+    await fill(timeInput, "08:45");
+    await click(submitBtn);
     await flush();
 
     expect(container.textContent).toContain("Routine quota reached.");
@@ -637,10 +570,7 @@ describe("RoutinesSettingsPage", () => {
     expect(promptInput?.value).toBe("Summarize failing checks from overnight runs.");
     expect(timeInput?.value).toBe("08:45");
 
-    // Second submit succeeds and adds routine to the list.
-    await act(async () => {
-      submitBtn?.click();
-    });
+    await click(submitBtn);
     await flush();
     expect(container.textContent).toContain("Daily QA triage");
     expect(container.textContent).toContain("Daily at 08:45");
@@ -660,58 +590,35 @@ describe("RoutinesSettingsPage", () => {
       createdByThreadTitle: "Triage alert workflow",
     });
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
+    const { container } = await mountNode(
+      <RoutineCreationCard
+        routine={routine}
+        onToggleEnabled={onToggleEnabled}
+        onRunNow={onRunNow}
+        onOpenSettings={onOpenSettings}
+        onOpenThread={onOpenThread}
+      />,
+    );
 
-    await act(async () => {
-      root.render(
-        <RoutineCreationCard
-          routine={routine}
-          onToggleEnabled={onToggleEnabled}
-          onRunNow={onRunNow}
-          onOpenSettings={onOpenSettings}
-          onOpenThread={onOpenThread}
-        />,
-      );
-    });
-
-    expect(container.textContent).toContain("Routine created");
-    expect(container.textContent).toContain("Hourly error scan");
-    expect(container.textContent).toContain("Every hour");
-    expect(container.textContent).toContain("Created by agent");
-
-    await act(async () => {
-      findButton(container, "Triage alert workflow")?.click();
-      findButton(container, "Pause")?.click();
-    });
+    for (const text of ["Routine created", "Hourly error scan", "Every hour", "Created by agent"]) {
+      expect(container.textContent).toContain(text);
+    }
+    await click(findButton(container, "Triage alert workflow"));
+    await click(findButton(container, "Pause"));
     await flush();
-    await act(async () => {
-      findButton(container, "Run now")?.click();
-    });
+    await click(findButton(container, "Run now"));
     await flush();
-    await act(async () => {
-      findButton(container, "Open in Settings")?.click();
-    });
+    await click(findButton(container, "Open in Settings"));
 
     expect(onOpenThread).toHaveBeenCalledWith("thread-origin-7");
     expect(onToggleEnabled).toHaveBeenCalledWith("r-card-1", false);
     expect(onRunNow).toHaveBeenCalledWith("r-card-1");
     expect(onOpenSettings).toHaveBeenCalledWith("r-card-1");
 
-    // Verify Korean live translation on RoutineCreationCard.
-    await act(async () => {
-      document.documentElement.lang = "ko";
-      await new Promise((resolve) => setTimeout(resolve, 15));
-    });
-    expect(container.textContent).toContain("루틴 생성됨");
-    expect(container.textContent).toContain("1시간마다");
-    expect(container.textContent).toContain("에이전트가 만듦");
-    expect(container.textContent).toContain("설정에서 열기");
+    await setDocLang("ko");
+    for (const text of ["루틴 생성됨", "1시간마다", "에이전트가 만듦", "설정에서 열기"]) {
+      expect(container.textContent).toContain(text);
+    }
   });
 
   it("updates RoutinesSettingsMain live between EN and KO via document.documentElement.lang", async () => {
@@ -728,20 +635,13 @@ describe("RoutinesSettingsPage", () => {
     const { container } = await renderRoutinesPage({ store });
     await flush();
 
-    expect(container.textContent).toContain("Scheduled tasks");
-    expect(container.textContent).toContain("Daily at 09:00");
-    expect(container.textContent).toContain("Created by agent");
-
-    await act(async () => {
-      document.documentElement.lang = "ko";
-      await new Promise((resolve) => setTimeout(resolve, 15));
-    });
-
-    expect(container.textContent).toContain("예약 작업");
-    expect(container.textContent).toContain("매일 09:00");
-    expect(container.textContent).toContain("에이전트가 만듦");
-    expect(container.textContent).toContain("지금 실행");
-    expect(container.textContent).toContain("삭제");
+    for (const text of ["Scheduled tasks", "Daily at 09:00", "Created by agent"]) {
+      expect(container.textContent).toContain(text);
+    }
+    await setDocLang("ko");
+    for (const text of ["예약 작업", "매일 09:00", "에이전트가 만듦", "지금 실행", "삭제"]) {
+      expect(container.textContent).toContain(text);
+    }
   });
 
   it("maps real host bad_frame errors to unavailable and renders plain-text attribution when onOpenThread is omitted", async () => {
@@ -751,19 +651,13 @@ describe("RoutinesSettingsPage", () => {
         type: "command_result" as const,
         reqId: "r-bad-frame",
         ok: false as const,
-        error: {
-          code: "bad_frame",
-          reason: "bad_frame",
-          message: "not a valid list_scheduled_tasks frame",
-        },
+        error: { code: "bad_frame", reason: "bad_frame", message: "not a valid list_scheduled_tasks frame" },
       })),
     };
     const hostStore = createHostRoutinesStore(fakeClient as never);
     const listed = await hostStore.listRoutines();
     expect(listed.ok).toBe(false);
-    if (!listed.ok) {
-      expect(listed.kind).toBe("unavailable");
-    }
+    if (!listed.ok) expect(listed.kind).toBe("unavailable");
 
     const { container: unavailContainer } = await renderRoutinesPage({ store: hostStore });
     await flush();
@@ -787,32 +681,6 @@ describe("RoutinesSettingsPage", () => {
   });
 
   it("lists routines live against realistic host_status without scheduledTasks bit and degrades unsupported commands to unavailable", async () => {
-    const realisticHostStatus = {
-      type: "host_status" as const,
-      subId: "h-live",
-      pressure: {
-        level: "ok" as const,
-        since: "2026-12-01T00:00:00.000Z",
-        reasons: [],
-        loadPerCore: 0.25,
-        eventLoopDelayMs: 1,
-      },
-      disk: {
-        level: "ok" as const,
-        since: "2026-12-01T00:00:00.000Z",
-        availableBytes: 120_000_000_000,
-        totalBytes: 500_000_000_000,
-      },
-      admission: {
-        running: 0,
-        waiting: 0,
-        waitingThreadIds: [],
-        maxRuns: 4,
-      },
-      forge: true,
-      phones: { max: 5 },
-    };
-
     const liveCommand = vi.fn(async () => ({
       type: "command_result" as const,
       reqId: "r-ok",
@@ -831,21 +699,9 @@ describe("RoutinesSettingsPage", () => {
         ],
       },
     }));
-    const liveClient = {
-      getSnapshot: () => ({ connection: "open" as const }),
-      watchHostStatus: (cb: (status: Record<string, unknown> | null) => void) => {
-        cb(realisticHostStatus);
-        return () => {};
-      },
-      command: liveCommand,
-    };
-
-    const liveStore = createHostRoutinesStore(liveClient as never);
-    const okListed = await liveStore.listRoutines();
+    const okListed = await createHostRoutinesStore(makeFakeHostClient(liveCommand) as never).listRoutines();
     expect(okListed.ok).toBe(true);
-    if (okListed.ok) {
-      expect(okListed.routines.map((r) => r.title)).toEqual(["Morning digest"]);
-    }
+    if (okListed.ok) expect(okListed.routines.map((r) => r.title)).toEqual(["Morning digest"]);
     expect(liveCommand).toHaveBeenCalledTimes(1);
     expect(liveCommand).toHaveBeenCalledWith({ type: "list_scheduled_tasks" });
 
@@ -853,25 +709,10 @@ describe("RoutinesSettingsPage", () => {
       type: "command_result" as const,
       reqId: "r-unsupported",
       ok: false as const,
-      error: {
-        code: "invalid_request",
-        reason: "unsupported_command",
-        retryable: false,
-        message: `unsupported command ${body.type}`,
-      },
+      error: { code: "invalid_request", reason: "unsupported_command", retryable: false, message: `unsupported command ${body.type}` },
     }));
-    const unsupportedClient = {
-      getSnapshot: () => ({ connection: "open" as const }),
-      watchHostStatus: (cb: (status: Record<string, unknown> | null) => void) => {
-        cb(realisticHostStatus);
-        return () => {};
-      },
-      command: unsupportedCommand,
-    };
-
-    const unsupportedStore = createHostRoutinesStore(unsupportedClient as never);
-    const listed = await unsupportedStore.listRoutines();
-    expect(listed).toEqual({
+    const unsupportedStore = createHostRoutinesStore(makeFakeHostClient(unsupportedCommand) as never);
+    expect(await unsupportedStore.listRoutines()).toEqual({
       ok: false,
       kind: "unavailable",
       message: "unsupported command list_scheduled_tasks",
@@ -887,75 +728,44 @@ describe("RoutinesSettingsPage", () => {
     if (!created.ok) expect(created.code).toBe("unavailable");
     expect(unsupportedCommand).toHaveBeenCalledTimes(2);
     expect(unsupportedCommand).toHaveBeenNthCalledWith(1, { type: "list_scheduled_tasks" });
-    expect(unsupportedCommand).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({ type: "create_scheduled_task" }),
-    );
+    expect(unsupportedCommand).toHaveBeenNthCalledWith(2, expect.objectContaining({ type: "create_scheduled_task" }));
   });
 
   it("renders RoutinesGlobalSettingsMain strictly for global defaults with Open Routines link and propagates defaults to RoutineCreatePanel", async () => {
     const onOpenRoutines = vi.fn();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
-
-    await act(async () => {
-      root.render(<RoutinesGlobalSettingsMain onOpenRoutines={onOpenRoutines} />);
-    });
+    const { container } = await mountNode(<RoutinesGlobalSettingsMain onOpenRoutines={onOpenRoutines} />);
     await flush();
 
-    // Must not duplicate individual routine CRUD rows or creation form.
     expect(container.querySelector("[data-routines-global-settings]")).not.toBeNull();
     expect(container.querySelectorAll("[data-routine-row]")).toHaveLength(0);
     expect(container.querySelector('input[name="routineTitle"]')).toBeNull();
 
-    // Clicking Open Routines delegates to Rail Routines.
     const openBtn = container.querySelector<HTMLButtonElement>("[data-open-rail-routines]");
     expect(openBtn).not.toBeNull();
-    await act(async () => {
-      openBtn?.click();
-    });
+    await click(openBtn);
     expect(onOpenRoutines).toHaveBeenCalledTimes(1);
 
-    // Save custom global defaults.
     const fixedTimeRadio = findButton(container, "Fixed time");
     const intervalInput = container.querySelector<HTMLInputElement>('input[name="defaultIntervalMinutes"]');
     const timeInput = container.querySelector<HTMLInputElement>('input[name="defaultTimeOfDay"]');
     const policySelect = container.querySelector<HTMLSelectElement>('select[name="defaultNotificationPolicy"]');
     expect(fixedTimeRadio && intervalInput && timeInput && policySelect).toBeTruthy();
 
-    await act(async () => {
-      fixedTimeRadio?.click();
-      if (intervalInput) setNativeValue(intervalInput, "45");
-      if (timeInput) setNativeValue(timeInput, "07:15");
-      if (policySelect) setNativeValue(policySelect, "failed_runs_only");
-    });
-    await act(async () => {
-      findButton(container, "Save defaults")?.click();
-    });
+    await click(fixedTimeRadio);
+    await fill(intervalInput, "45");
+    await fill(timeInput, "07:15");
+    await fill(policySelect, "failed_runs_only");
+    await click(findButton(container, "Save defaults"));
     expect(container.textContent).toContain("Saved routine defaults.");
 
-    // Full routine manager's create form inherits the saved global defaults.
     const { store } = makeMemoryStore([]);
     const { container: managerContainer } = await renderRoutinesPage({ store });
     await flush();
-    await act(async () => {
-      findButton(managerContainer, "Create routine")?.click();
-    });
-    const managerTimeInput = managerContainer.querySelector<HTMLInputElement>('input[name="timeOfDay"]');
-    const managerPolicySelect = managerContainer.querySelector<HTMLSelectElement>('select[name="notificationPolicy"]');
-    expect(managerTimeInput?.value).toBe("07:15");
-    expect(managerPolicySelect?.value).toBe("failed_runs_only");
+    await click(findButton(managerContainer, "Create routine"));
+    expect(managerContainer.querySelector<HTMLInputElement>('input[name="timeOfDay"]')?.value).toBe("07:15");
+    expect(managerContainer.querySelector<HTMLSelectElement>('select[name="notificationPolicy"]')?.value).toBe("failed_runs_only");
 
-    // Korean live localization on global settings page.
-    await act(async () => {
-      document.documentElement.lang = "ko";
-      await new Promise((resolve) => setTimeout(resolve, 15));
-    });
+    await setDocLang("ko");
     expect(container.textContent).toContain("루틴 열기");
     expect(container.textContent).toContain("루틴 기본 설정");
   });

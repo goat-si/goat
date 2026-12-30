@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Some threads of one read call could not be read.
 struct ThreadReadsFailure: Error, LocalizedError {
@@ -7,95 +10,79 @@ struct ThreadReadsFailure: Error, LocalizedError {
     var errorDescription: String? { cause.localizedDescription }
 }
 
-/// Reads single threads: those of one machine with one `mark_read_many` where its host takes that, otherwise with one
-/// `mark_read` each (web: `packages/goat2-client/src/readMarks.ts`).
+/// Sends the reads that wait on this phone. One whose computer is away stays and goes out when it is back.
 extension LiveGoatCoreClient {
-    struct NotedThreadRead: Sendable {
-        let threadID: String
-        let target: ThreadReadTarget
-        /// The machine that owns the thread, behind the host that carries the command.
-        var route: String { target.environmentID + "|" + (target.machine?.nodeID ?? "") }
-    }
-
-    /// `MARK_READ_MANY_MAX` in `crates/goat2-contracts/src/limits.rs`.
-    private static let readsPerCommand = 500
-    /// The host or the machine does not take the batch at all, and marked nothing. The native client hands over a refusal's
-    /// code without its reason, so an older machine's remote_outdated arrives as failed_precondition.
-    private static let batchRefusals: Set<String> = ["failed_precondition", "remote_outdated", "invalid_request", "bad_frame", "remote_unsupported"]
-
-    func takesReadBatches(_ read: NotedThreadRead) -> Bool {
-        frames.threadList.hostStatus(for: read.target.environmentID).markReadMany
-            && !lock.withLock { unbatchedReadMarkRoutes.contains(read.route) }
-    }
-
-    /// One call for as many threads of one machine as its host takes at once.
-    func readBatches(_ reads: [NotedThreadRead]) -> [ThreadReadRequest] {
-        var routes: [String] = [], byRoute: [String: [NotedThreadRead]] = [:]
-        for read in reads {
-            if byRoute[read.route] == nil { routes.append(read.route) }
-            byRoute[read.route, default: []].append(read)
+    /// Keeps reads, shows them, and gives the call that sends them. 'threadIDs' are the caller's names by scoped id.
+    func queueReads(_ targets: [ThreadReadTarget], threadIDs: [String: String]) -> ThreadReadRequest {
+        let left = Set(frames.waitingReads.note(targets))
+        frames.waitingReadsChanged()
+        // Said hello, and its status is still on the way or never comes.
+        for environmentID in Set(targets.map(\.environmentID)) where frames.fleetPages.hasNegotiatedHello(for: environmentID) {
+            guard let socketID = lock.withLock({ socketIDByEnv[environmentID] }), !frames.waitingReads.isReady(environmentID, socketID: socketID) else { continue }
+            frames.waitingReads.hostReady(environmentID, socketID: socketID, status: frames.threadList.hostStatus(for: environmentID))
         }
-        return routes.flatMap { route -> [ThreadReadRequest] in
-            let all = byRoute[route] ?? []
-            return stride(from: 0, to: all.count, by: Self.readsPerCommand).map { start in
-                let chunk = Array(all[start ..< min(start + Self.readsPerCommand, all.count)])
-                return ThreadReadRequest(threadIDs: chunk.map(\.threadID)) { [weak self] visitedAt in
-                    try await self?.sendReads(chunk, visitedAt: visitedAt)
-                }
+        return ThreadReadRequest(threadIDs: targets.map { threadIDs[$0.scopedID] ?? $0.scopedID }, isWaiting: true) { [weak self] visitedAt in
+            guard let self else { return }
+            self.frames.waitingReads.setVisit(visitedAt, of: threadIDs.keys)
+            // The screen can close meanwhile. The answers must still arrive.
+            var refused = await Task { await self.sendWaitingReads() }.value
+            for id in left { refused[id] = GoatCoreError.rpcFailure(message: Self.notMarked) }
+            self.notifyWorkspaceChanged()
+            let mine = refused.filter { threadIDs[$0.key] != nil }
+            guard let cause = mine.first?.value else { return }
+            throw ThreadReadsFailure(threadIDs: mine.keys.compactMap { threadIDs[$0] }, cause: cause)
+        }
+    }
+
+    /// Sends what can go out now. Gives the threads that were refused for good.
+    @discardableResult
+    func sendWaitingReads() async -> [String: any Error] {
+        await withTaskGroup(of: [String: any Error].self) { group in
+            func start() {
+                for command in frames.waitingReads.nextCommands() { group.addTask { await self.send(command) } }
             }
+            var refused: [String: any Error] = [:]
+            start()
+            while let next = await group.next() {
+                refused.merge(next) { $1 }
+                start()
+            }
+            return refused
         }
     }
 
-    private func sendReads(_ reads: [NotedThreadRead], visitedAt: Date?) async throws {
-        if reads.count == 1 { return try await sendThreadRead(reads[0].target, visitedAt: visitedAt) }
-        guard let refused = try await sendReadBatch(reads) else { return try await sendOneByOne(reads, visitedAt: visitedAt) }
-        for read in reads where !refused.contains(read.target.rawThreadID) { noteAcceptedRead(read.target, visitedAt: visitedAt) }
-        notifyWorkspaceChanged()
-        let failed = reads.filter { refused.contains($0.target.rawThreadID) }.map(\.threadID)
-        guard failed.isEmpty else {
-            throw ThreadReadsFailure(threadIDs: failed, cause: GoatCoreError.rpcFailure(message: "Some threads could not be marked as read."))
+    /// For news from a host. Does nothing when no read waits for it.
+    func resumeWaitingReads() {
+        guard !frames.waitingReads.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.sendWaitingReads()
+            self.notifyWorkspaceChanged()
         }
     }
 
-    /// The host's ids of the threads it did not mark, or nil when the batch is not taken there and single marks must be sent.
-    private func sendReadBatch(_ reads: [NotedThreadRead]) async throws -> Set<String>? {
-        guard let first = reads.first, takesReadBatches(first) else { return nil }
-        var params: [String: Any] = ["entries": reads.map { ["threadId": $0.target.rawThreadID, "seq": $0.target.sequence] as [String: Any] }]
-        if let machine = first.target.machine { params["machine"] = ["nodeId": machine.nodeID, "name": machine.name] }
-        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(params)
-        let answer: String?
+    private func send(_ command: FfiReadCommand) async -> [String: any Error] {
+        var answer: String?, code: String?, cause: any Error = GoatCoreError.rpcFailure(message: Self.notMarked)
         do {
             answer = try await sendRead(
-                environmentID: first.target.environmentID, method: "mark_read_many", paramsJSON: paramsJSON,
-                key: "many::\(first.route)::\(paramsJSON)", keepsReason: true
-            )
-        } catch let refusal as LiveStructuredRPCError where Self.batchRefusals.contains(refusal.reason) {
-            lock.withLock { _ = unbatchedReadMarkRoutes.insert(first.route) }
-            return nil
+                environmentID: command.hostId, method: command.method, paramsJSON: command.paramsJson,
+                key: "\(command.hostId)::\(command.paramsJson)", keepsReason: true
+            ) ?? "{}"
+        } catch {
+            code = (error as? LiveStructuredRPCError)?.reason
+            if code != nil { cause = error }
         }
-        // An answer without the per-thread result says nothing about any thread: never taken as marked.
-        guard let value = answer.flatMap(LiveGoatCoreClientProjections.parseJSONObject),
-              let result = value["markReadMany"] as? [String: Any], let failed = result["failed"] as? [[String: Any]]
-        else {
-            throw GoatCoreError.rpcFailure(message: "The computer did not say which threads it marked. Try again.")
-        }
-        return Set(failed.compactMap { $0["threadId"] as? String })
-    }
-
-    /// A full outbound queue stops the rest: more calls would only fill it again.
-    private func sendOneByOne(_ reads: [NotedThreadRead], visitedAt: Date?) async throws {
-        var failed: [String] = [], cause: (any Error)?
-        for (index, read) in reads.enumerated() {
-            do {
-                try await sendThreadRead(read.target, visitedAt: visitedAt)
-            } catch {
-                failed.append(read.threadID)
-                cause = error
-                guard GoatCoreError.isTransportBackpressure(error) else { continue }
-                failed += reads[(index + 1)...].map(\.threadID)
-                break
+        let outcome = frames.waitingReads.finish(command, answer: answer, errorCode: code, isOnline: frames.isMachineOnline) { read in
+            for mark in read {
+                noteAcceptedRead(ThreadReadTarget(
+                    scopedID: mark.key, environmentID: mark.route.hostId, rawThreadID: mark.threadId, machine: nil, sequence: mark.seq,
+                    hostTimeMs: heldReadTarget(scopedID: mark.key)?.hostTimeMs
+                ), visitedAt: frames.waitingReads.takeVisit(mark.key))
             }
         }
-        if let cause { throw ThreadReadsFailure(threadIDs: failed, cause: cause) }
+        frames.waitingReadsChanged()
+        return outcome.refused.reduce(into: [:]) { $0[$1.key] = cause }
     }
+
+    private static let notMarked = "Some threads could not be marked as read."
 }

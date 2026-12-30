@@ -1,16 +1,5 @@
-// Perf-R1: wires the idle memory reclaimer (idleMemoryReclaim.ts) to the app's own windows. main.ts attaches every app
-// window and routes the two renderer channels here; nothing else reaches it.
-//
-// - Candidates: the window hiding, minimizing or losing focus, and the trusted page's goat2:renderer-activity signals
-//   (thread switch, closed panel, stream busy/idle). Input events only hold an armed timer back.
-// - Samples: main asks the window's preload over goat2:renderer-memory-probe and takes the goat2:renderer-memory-sample
-//   answer only from that window's own top frame, while main trusts the page (main.ts trustedInvoke), for an id it asked
-//   for. An unanswered probe gives up after RECLAIM_PROBE_TIMEOUT_MS (a timer that exists only while a probe is out).
-// - Full reclaim: first the page drops its own caches (probe op "flush-caches", apps/web/src/lib/idleMemoryReclaim.ts),
-//   because a GC keeps whatever they still reference. A page that does not answer within RECLAIM_FLUSH_TIMEOUT_MS is
-//   collected as it is. Then HeapProfiler.collectGarbage over this page's own webContents.debugger (a V8 full GC, which
-//   traces Oilpan through the unified heap). No --js-flags / --expose-gc switch is ever set, so no other renderer (a guest
-//   <webview> in a browser partition included) gets a GC hook, and guestPreload.cts has no reclaim channel.
+// Flush page caches first so GC can free the objects they retain. Use the app window's
+// debugger to avoid exposing a GC hook to guests.
 import {
   IDLE_RECLAIM,
   createIdleMemoryReclaimer,
@@ -27,7 +16,6 @@ export interface ReclaimProbeRequest {
   readonly op: "sample" | "clear-web-cache" | "flush-caches";
 }
 
-/** How long main waits for the preload's sample before it skips the reclaim. */
 export const RECLAIM_PROBE_TIMEOUT_MS = 5_000;
 /** How long main waits for the page to drop its caches before it collects without them. */
 export const RECLAIM_FLUSH_TIMEOUT_MS = 250;
@@ -62,28 +50,23 @@ export interface ReclaimIpcEvent {
 }
 
 export interface IdleMemoryReclaimOptions<E extends ReclaimIpcEvent> {
-  /** idleReclaimEnabled(process.env): false behind GOAT2_RENDERER_IDLE_RECLAIM=0. */
   readonly enabled: boolean;
   readonly log: (line: string) => void;
   /** main.ts trustedInvoke: a live app window's current top frame on the app's origin. */
   readonly trusted: (event: E) => boolean;
-  /** Sends goat2:renderer-memory-probe to the window's page. */
   readonly sendProbe: (contents: ReclaimWebContentsLike, request: ReclaimProbeRequest) => void;
   /** Optional hook fired after a renderer completes a full reclaim pass (coordinates main V8 reclaim). */
   readonly onFullReclaim?: () => void;
+  /** Optional hook fired when an attached app window hides or minimizes (coordinates main V8 reclaim). */
+  readonly onWindowHidden?: () => void;
   readonly clock?: IdleReclaimClock;
 }
 
 export interface IdleMemoryReclaim<E extends ReclaimIpcEvent> {
   attach(win: ReclaimWindowLike): void;
-  /** goat2:renderer-activity */
   activity(event: E, payload: unknown): void;
-  /** goat2:renderer-memory-sample */
   sample(event: E, payload: unknown): void;
-  /**
-   * Pressure-driven reclaim across all live attached windows (H-23 watchdog); answers how many gave memory back now. A
-   * warning clears a web cache worth clearing. Critical runs each window's full reclaim within that window's cooldown.
-   */
+  // Warnings flush caches. Critical pressure requests a full reclaim subject to each window's cooldown.
   reclaimOnMemoryPressure(severity: "warning" | "critical"): Promise<number>;
   reclaimerFor(contents: unknown): IdleMemoryReclaimer | null;
 }
@@ -123,7 +106,6 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
   if (!options.enabled) options.log("idle reclaim: off (GOAT2_RENDERER_IDLE_RECLAIM=0)");
   let probeSeq = 0;
 
-  /** The page's answer to one request; null when it did not come in time. */
   const ask = (entry: Pick<Entry, "contents" | "pending">, op: ReclaimProbeRequest["op"], timeoutMs: number): Promise<unknown> =>
     new Promise((resolve) => {
       if (entry.contents.isDestroyed()) {
@@ -187,7 +169,6 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
     }
   };
 
-  /** The window's entry, when the event came from its own top frame and main trusts the page. */
   const trustedEntry = (event: E): Entry | null => {
     if (!options.enabled) return null;
     const entry = entries.get(event.sender);
@@ -223,8 +204,12 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
       };
       entries.set(contents, entry);
       const { reclaimer } = entry;
-      win.on("hide", () => reclaimer.candidate("window-hidden"));
-      win.on("minimize", () => reclaimer.candidate("window-hidden"));
+      const onHidden = () => {
+        reclaimer.candidate("window-hidden");
+        options.onWindowHidden?.();
+      };
+      win.on("hide", onHidden);
+      win.on("minimize", onHidden);
       win.on("blur", () => reclaimer.candidate("window-blur"));
       for (const shown of ["show", "restore", "focus"] as const) win.on(shown, () => reclaimer.setHidden(false));
       contents.on("input-event", () => reclaimer.recordUserInput());

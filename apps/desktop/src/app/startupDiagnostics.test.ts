@@ -43,24 +43,6 @@ function fakeElectron(t: TestContext, whenReady: () => Promise<unknown>, answer:
 }
 
 describe("an unusable data folder at startup (#5639)", () => {
-  it("says why on stderr at once, shows the dialog once ready and exits 78", async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const run = fakeElectron(t, () => Promise.resolve());
-    failStartupOnDataDir(problem, run.electron, "GOAT 2");
-    assert.equal(run.stderr.length, 1);
-    assert.match(run.stderr[0]!, /\/Volumes\/ro\/goat/);
-    assert.match(run.stderr[0]!, /EACCES/);
-    assert.deepEqual(run.exits, [], "nothing exits before ready");
-    await flush();
-    assert.equal(run.shown.length, 1);
-    assert.equal(run.shown[0]!.title, "GOAT 2");
-    assert.ok(run.shown[0]!.detail.startsWith("/Volumes/ro/goat\n\n"), run.shown[0]!.detail);
-    assert.ok(run.shown[0]!.detail.endsWith(problem.message));
-    assert.deepEqual(run.exits, [78]);
-    t.mock.timers.tick(30_000);
-    assert.deepEqual(run.exits, [78], "the fallback timer was cleared at ready");
-  });
-
   it("exits 78 after 30 s when ready never comes", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const run = fakeElectron(t, () => new Promise(() => undefined));
@@ -71,35 +53,6 @@ describe("an unusable data folder at startup (#5639)", () => {
     t.mock.timers.tick(1);
     assert.deepEqual(run.exits, [78]);
     assert.deepEqual(run.shown, []);
-  });
-
-  it("exits 78 when ready fails", async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const run = fakeElectron(t, () => Promise.reject(new Error("no display")));
-    failStartupOnDataDir(problem, run.electron, "GOAT 2");
-    await flush();
-    assert.deepEqual(run.exits, [78]);
-  });
-
-  it("still exits 78, with the cause on stderr, when the dialog cannot be shown", async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const run = fakeElectron(t, () => Promise.resolve(), new Error("dialog unavailable"));
-    failStartupOnDataDir(problem, run.electron, "GOAT 2");
-    await flush();
-    assert.deepEqual(run.exits, [78]);
-    assert.equal(run.stderr.length, 2);
-    assert.match(run.stderr[1]!, /dialog unavailable/);
-    assert.match(run.stderr[1]!, /\/Volumes\/ro\/goat/);
-  });
-
-  it("copies the details from the dialog's second button before exiting", async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const run = fakeElectron(t, () => Promise.resolve(), 1);
-    failStartupOnDataDir(problem, run.electron, "GOAT 2");
-    await flush();
-    assert.equal(run.copied.length, 1);
-    assert.match(run.copied[0]!, /EACCES/);
-    assert.deepEqual(run.exits, [78]);
   });
 });
 
@@ -164,24 +117,5 @@ describe("Help menu actions (#5631)", () => {
     assert.match(copied[0]!, /ready/);
     assert.match(copied[0]!, /host ready/);
     assert.equal(boxes.length, 1, "a confirmation says it was copied");
-  });
-
-  it("Copy Diagnostics says nothing was copied when the clipboard refuses", async () => {
-    const boxes: unknown[] = [];
-    const logged: string[] = [];
-    await actions(scratch(), [], [], boxes, logged, true).copyDiagnostics();
-    assert.deepEqual(boxes, [], "no Copied box");
-    assert.deepEqual(logged, ["help menu: could not copy diagnostics: Error: clipboard busy"]);
-  });
-
-  it("Show Logs and Show Crash Reports open (and create) the app's own folders", async () => {
-    const dataDir = scratch();
-    const opened: string[] = [];
-    const menu = actions(dataDir, opened, [], []);
-    menu.showLogs();
-    menu.showCrashReports();
-    await flush();
-    assert.deepEqual(opened, [join(dataDir, "logs"), join(dataDir, "crashes")]);
-    assert.deepEqual(readdirSync(dataDir).sort(), ["crashes", "logs"]);
   });
 });

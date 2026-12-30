@@ -1,6 +1,3 @@
-// Wave A-2 automation port actions (extracted from AutomationPorts.ts to keep every module strictly under 600 lines):
-// capture/capturePng (CaptureRedaction), listTabs, selectTab, claimTab, keepTab, tabStatus, querySelector,
-// plus delegated live-frame, DOM-form, evaluate/fetch, secret-fill, witness, and reload action modules.
 import { REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import {

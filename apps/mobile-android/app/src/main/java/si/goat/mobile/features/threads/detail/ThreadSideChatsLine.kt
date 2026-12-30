@@ -4,30 +4,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -39,7 +26,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -57,13 +43,10 @@ import si.goat.mobile.R
 import si.goat.mobile.core.ffi.RustSideChatState
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.ThreadSummary
-import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadListItemMetadata
-import si.goat.mobile.features.threads.ThreadSideChat
 import si.goat.mobile.features.threads.ThreadSideChats
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.find.plainFindText
@@ -106,7 +89,7 @@ private fun ThreadSideChats.label(): String =
 
 /** Null when there is nothing to say. */
 @Composable
-private fun RustSideChatState.word(): String? = when (this) {
+internal fun RustSideChatState.word(): String? = when (this) {
     RustSideChatState.NEEDS_YOU -> stringResource(R.string.launched_status_needs_you)
     RustSideChatState.WORKING -> stringResource(R.string.thread_row_working)
     RustSideChatState.FAILED -> stringResource(R.string.launched_status_failed)
@@ -115,7 +98,7 @@ private fun RustSideChatState.word(): String? = when (this) {
 }
 
 @Composable
-private fun RustSideChatState.color(): Color = when (this) {
+internal fun RustSideChatState.color(): Color = when (this) {
     RustSideChatState.FAILED -> GoatTheme.colors.danger
     RustSideChatState.NEEDS_YOU, RustSideChatState.NEW_ANSWER -> GoatTheme.colors.foreground
     RustSideChatState.WORKING, RustSideChatState.IDLE -> GoatTheme.colors.foregroundMuted
@@ -130,7 +113,13 @@ internal fun ThreadSideChatsSegment(sideChats: ThreadSideChats, isAlone: Boolean
     val colors = GoatTheme.colors
     val name = sideChats.label()
     val word = sideChats.state.word()
-    val opens = stringResource(if (sideChats.chats.size == 1) R.string.w11f_mount_open_side_chat else R.string.side_chats_title)
+    val opens = stringResource(
+        if (sideChats.chats.size == 1 && sideChats.archivedChats.isEmpty()) {
+            R.string.w11f_mount_open_side_chat
+        } else {
+            R.string.side_chats_title
+        },
+    )
     val style = GoatTheme.textAppearance.text(PendingNoteStyle.copy(fontWeight = FontWeight.SemiBold))
     Row(
         modifier = modifier.sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
@@ -164,58 +153,5 @@ internal fun ThreadSideChatsSegment(sideChats: ThreadSideChats, isAlone: Boolean
     }
 }
 
-/** Every side chat of the thread, for a thread with more than one, and a new one. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ThreadSideChatsSheet(sideChats: ThreadSideChats, onOpen: (ThreadSideChat) -> Unit, onStart: (() -> Unit)?, onClose: () -> Unit) {
-    ModalBottomSheet(
-        onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = GoatTheme.colors.screen, shape = RoundedCornerShape(topStart = GoatTokens.SheetRadius, topEnd = GoatTokens.SheetRadius),
-    ) {
-        ThreadSideChatsList(sideChats, onOpen, onStart, onClose)
-    }
-}
-
 /** The start of the last answer as one text, without Markdown. */
 internal fun ThreadSummary.answerLine(): String = plainFindText(lastMessagePreview).lineSequence().map(String::trim).filter(String::isNotEmpty).joinToString(" ")
-
-@Composable
-internal fun ThreadSideChatsList(sideChats: ThreadSideChats, onOpen: (ThreadSideChat) -> Unit, onStart: (() -> Unit)?, onClose: () -> Unit) {
-    val colors = GoatTheme.colors
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp).navigationBarsPadding()) {
-        Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                stringResource(R.string.side_chats_title), style = PendingBodyStyle.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground,
-                modifier = Modifier.weight(1f).semantics { heading() },
-            )
-            GoatHeaderCircleButton(icon = Icons.Rounded.Close, contentDescription = stringResource(R.string.action_close), onClick = onClose)
-        }
-        sideChats.chats.forEach { chat ->
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = GoatLayout.MinTouchTarget).clickable(role = Role.Button) { onClose(); onOpen(chat) }
-                    .padding(vertical = 10.dp).testTag("side_chat_row"),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(chat.thread.title, style = PendingBodyStyle.copy(fontWeight = FontWeight.Medium), color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val answer = remember(chat.thread.lastMessagePreview) { chat.thread.answerLine() }
-                    if (answer.isNotEmpty()) {
-                        Text(answer, style = PendingNoteStyle, color = colors.foregroundMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                chat.state.word()?.let { Text(it, style = PendingNoteStyle.copy(fontWeight = FontWeight.Medium), color = chat.state.color(), maxLines = 1) }
-                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary, modifier = Modifier.size(16.dp))
-            }
-            HorizontalDivider(thickness = GoatLayout.BorderWidth, color = colors.border)
-        }
-        if (onStart != null) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = GoatLayout.MinTouchTarget).clickable(role = Role.Button) { onClose(); onStart() }.testTag("side_chat_new"),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ThreadBannerIcon(Icons.Rounded.Add, colors.foreground)
-                Text(stringResource(R.string.side_chats_new), style = PendingBodyStyle.copy(fontWeight = FontWeight.Medium), color = colors.foreground)
-            }
-        }
-    }
-}

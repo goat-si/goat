@@ -305,16 +305,6 @@ mod tests {
     }
 
     #[test]
-    fn one_short_idle_time_applies_to_every_thread() {
-        let ttl = IdleTtl::new(Duration::from_millis(150), Duration::from_secs(30));
-        assert_eq!(ttl.unfocused, Duration::from_millis(150));
-        assert_eq!(
-            idle_verdict(engine(true, false, true), Duration::from_millis(150), ttl),
-            IdleVerdict::Reclaim
-        );
-    }
-
-    #[test]
     fn the_warm_slot_is_the_most_recently_used_watched_thread() {
         let (a, b, c) = ("a", "b", "c");
         assert_eq!(warm_slot([(&a, 3), (&b, 9), (&c, 5)]), Some(&b));

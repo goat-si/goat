@@ -2,7 +2,11 @@
 
 use super::*;
 
-pub(super) use crate::bot::proactive::harvester::parse_rfc3339_ms as rfc3339_ms;
+pub(super) fn rfc3339_ms(text: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|t| t.timestamp_millis())
+}
 
 /// The run a running card shows ([work_ledger::RunWatch]).
 pub(super) fn run_of(card: &ThreadCard) -> Option<work_ledger::RunWatch> {

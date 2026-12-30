@@ -20,11 +20,7 @@ export const DEFAULT_ROUTINES_GLOBAL_SETTINGS: RoutinesGlobalSettings = {
   defaultNotificationPolicy: "important_updates",
 };
 
-/**
- * Schedule types a new routine, or the saved default, may use.
- * `interval` repeats after a number of minutes, `fixed_time` runs at a local clock time,
- * and `webhook` runs when an inbound HTTP request arrives. All three are creatable.
- */
+/** Intervals use minutes and fixed times use the local clock. */
 export const CREATABLE_SCHEDULE_TYPES: readonly RoutineScheduleType[] = ["interval", "fixed_time", "webhook"];
 
 const VALID_SCHEDULE_TYPES: ReadonlySet<string> = new Set<RoutineScheduleType>(CREATABLE_SCHEDULE_TYPES);

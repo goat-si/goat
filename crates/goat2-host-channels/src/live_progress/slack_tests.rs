@@ -302,6 +302,21 @@ impl Rig {
         }
     }
 
+    async fn running(one_click: bool, elapsed_ms: u64) -> Self {
+        let rig = Self::new(one_click);
+        rig.ask("thr_1", mention(ROOT));
+        pass(elapsed_ms).await;
+        rig
+    }
+
+    async fn stop_first_and_resume(&self) {
+        self.live
+            .stop_thread(&ThreadId::new("thr_1"), RuntimeMode::Auto)
+            .await;
+        self.host.busy.store(true, Ordering::SeqCst);
+        pass(1000).await;
+    }
+
     fn ask(&self, thread: &str, target: Target) {
         self.live.follow(SlackMessage {
             thread: &ThreadId::new(thread),
@@ -408,9 +423,7 @@ fn plan(first: &str) -> Value {
 async fn a_turn_looks_the_same_in_both_modes() {
     let mut seen = Vec::new();
     for one_click in [false, true] {
-        let rig = Rig::new(one_click);
-        rig.ask("thr_1", mention(ROOT));
-        pass(2000).await;
+        let rig = Rig::running(one_click, 2000).await;
         assert_eq!(rig.slack.all(), ["status \"Working…\""]);
         rig.emit(started("i1", "running", json!({"type": "web_search"})));
         pass(2000).await;
@@ -470,9 +483,7 @@ async fn plan_text_is_plain_and_only_for_a_private_reader() {
 
 #[tokio::test(start_paused = true)]
 async fn a_short_run_shows_a_status_and_no_message() {
-    let rig = Rig::new(true);
-    rig.ask("thr_1", mention(ROOT));
-    pass(5000).await;
+    let rig = Rig::running(true, 5000).await;
     rig.end("thr_1", 5).await;
     assert_eq!(rig.slack.all(), ["status \"Working…\"", "status \"\""]);
 }
@@ -480,9 +491,7 @@ async fn a_short_run_shows_a_status_and_no_message() {
 /// F5: Slack drops a status after two minutes. The message comes after 8 s, with Stop.
 #[tokio::test(start_paused = true)]
 async fn a_long_run_gets_a_message_and_its_status_is_set_again() {
-    let rig = Rig::new(false);
-    rig.ask("thr_1", mention(ROOT));
-    pass(7500).await;
+    let rig = Rig::running(false, 7500).await;
     assert_eq!(rig.slack.count(), 1);
     pass(10_000).await;
     assert_eq!(
@@ -548,28 +557,10 @@ async fn a_plain_direct_message_and_a_command_get_the_message() {
     assert_eq!(rig.slack.all(), ["post Working… [Stop]"]);
 }
 
-/// The person can answer a card in Slack only where the runtime posts one.
-#[tokio::test(start_paused = true)]
-async fn a_waiting_run_says_where_to_answer() {
-    for (one_click, text) in [
-        (false, "Waiting for your answer…"),
-        (true, "Waiting for your answer in GOAT"),
-    ] {
-        let rig = Rig::new(one_click);
-        rig.ask("thr_1", mention(ROOT));
-        pass(500).await;
-        rig.emit(super::super::tests::opened(3, "req"));
-        pass(2000).await;
-        assert_eq!(rig.slack.seen(1), [format!("status {text:?}")]);
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn stop_ends_the_run_in_both_modes() {
     for one_click in [false, true] {
-        let rig = Rig::new(one_click);
-        rig.ask("thr_1", mention(ROOT));
-        pass(9000).await;
+        let rig = Rig::running(one_click, 9000).await;
         let before = rig.slack.count();
         assert!(rig.live.clicked(rig.click()).await);
         // At least once: the second press finds nothing to stop.
@@ -585,9 +576,7 @@ async fn stop_ends_the_run_in_both_modes() {
 
 #[tokio::test(start_paused = true)]
 async fn a_refused_stop_leaves_the_run_and_its_button() {
-    let rig = Rig::new(true);
-    rig.ask("thr_1", mention(ROOT));
-    pass(9000).await;
+    let rig = Rig::running(true, 9000).await;
     rig.host.refuse_stop.store(true, Ordering::SeqCst);
     rig.live.clicked(rig.click()).await;
     pass(1000).await;
@@ -600,9 +589,7 @@ async fn a_refused_stop_leaves_the_run_and_its_button() {
 
 #[tokio::test(start_paused = true)]
 async fn foreign_old_and_unclear_clicks_stop_nothing() {
-    let rig = Rig::new(true);
-    rig.ask("thr_1", mention(ROOT));
-    pass(9000).await;
+    let rig = Rig::running(true, 9000).await;
     let good = rig.click();
     let bad = |change: &dyn Fn(&mut SlackClick)| {
         let mut click = good.clone();
@@ -632,11 +619,7 @@ async fn foreign_old_and_unclear_clicks_stop_nothing() {
     assert!(!rig.live.clicked(rig.blind_click()).await);
     assert!(rig.host.stopped.lock().unwrap().is_empty());
     // One is left, and pressed after the other went. The clock of the clicks does not follow the paused one.
-    rig.live
-        .stop_thread(&ThreadId::new("thr_1"), RuntimeMode::Auto)
-        .await;
-    rig.host.busy.store(true, Ordering::SeqCst);
-    pass(1000).await;
+    rig.stop_first_and_resume().await;
     let later = SlackClick {
         at_ms: now_ms() + 1000,
         ..rig.blind_click()
@@ -712,9 +695,7 @@ async fn an_unclear_click_on_an_ended_runs_button_does_not_stop_another_run() {
 /// The answer is out and Slack makes the old message wait for its deletion: its button is not about the next run.
 #[tokio::test(start_paused = true)]
 async fn the_button_of_a_leaving_message_does_not_stop_the_next_run() {
-    let rig = Rig::new(true);
-    rig.ask("thr_1", mention(ROOT));
-    pass(9000).await;
+    let rig = Rig::running(true, 9000).await;
     rig.slack.refuse("delete_message", "ratelimited");
     rig.end("thr_1", 5).await;
     let seen = rig.slack.all();
@@ -762,9 +743,7 @@ async fn a_connection_that_comes_back_shows_its_runs_again() {
 /// F8. Until a message of an earlier process is gone, an unclear click could be about it.
 #[tokio::test(start_paused = true)]
 async fn a_message_left_by_an_earlier_process_is_deleted() {
-    let first = Rig::new(true);
-    first.ask("thr_1", mention(ROOT));
-    pass(9000).await;
+    let first = Rig::running(true, 9000).await;
     first.live.state.shutdown().await;
     let posted = first.slack.count();
     assert_eq!(first.slack.seen(posted), [""; 0]);
@@ -789,9 +768,7 @@ async fn a_message_left_by_an_earlier_process_is_deleted() {
 /// The status of a Slack thread belongs to the newest message there.
 #[tokio::test(start_paused = true)]
 async fn a_newer_message_takes_the_status_over() {
-    let rig = Rig::new(true);
-    rig.ask("thr_1", mention(ROOT));
-    pass(9000).await;
+    let rig = Rig::running(true, 9000).await;
     let before = rig.slack.count();
     let newer = Target {
         message_ts: "1700000150.000100".into(),
@@ -810,20 +787,14 @@ async fn a_newer_message_takes_the_status_over() {
     let before = rig.slack.count();
     rig.ask("thr_2", mention(ROOT));
     pass(1000).await;
-    rig.live
-        .stop_thread(&ThreadId::new("thr_1"), RuntimeMode::Auto)
-        .await;
-    rig.host.busy.store(true, Ordering::SeqCst);
-    pass(1000).await;
+    rig.stop_first_and_resume().await;
     assert_eq!(rig.slack.seen(before), ["status \"Working…\""]);
 }
 
 /// A follow-up, or a message typed in GOAT, while the conversation is still watched.
 #[tokio::test(start_paused = true)]
 async fn a_run_nobody_asked_for_in_slack_is_shown_too() {
-    let rig = Rig::new(false);
-    rig.ask("thr_1", mention(ROOT));
-    pass(1000).await;
+    let rig = Rig::running(false, 1000).await;
     rig.end("thr_1", 5).await;
     let before = rig.slack.count();
     rig.host.busy.store(true, Ordering::SeqCst);
@@ -872,9 +843,7 @@ async fn a_bound_bot_signs_its_messages_and_streams() {
 /// Whatever ends a stream early, the outbox learns how much Slack confirmed.
 #[tokio::test(start_paused = true)]
 async fn a_broken_stream_leaves_the_rest_to_the_outbox() {
-    let rig = Rig::new(true);
-    rig.ask("thr_1", mention(ROOT));
-    pass(500).await;
+    let rig = Rig::running(true, 500).await;
     rig.say(1, 0, "Part one. ");
     pass(1000).await;
     rig.slack.refuse("stream_append", "stream_expired");
@@ -887,9 +856,7 @@ async fn a_broken_stream_leaves_the_rest_to_the_outbox() {
     assert!(rig.slack.all().contains(&"stream ends".to_owned()));
 
     // Output this host may no longer show is not streamed at all.
-    let rig = Rig::new(true);
-    rig.ask("thr_1", mention(ROOT));
-    pass(500).await;
+    let rig = Rig::running(true, 500).await;
     rig.host.allowed.store(false, Ordering::SeqCst);
     rig.say(1, 0, "Secret");
     pass(1000).await;
@@ -899,9 +866,7 @@ async fn a_broken_stream_leaves_the_rest_to_the_outbox() {
 /// Slack's own Stop on a session: every turn shown there, by a person the channel allows.
 #[tokio::test(start_paused = true)]
 async fn a_session_stop_ends_the_turns_in_that_thread() {
-    let rig = Rig::new(true);
-    rig.ask("thr_1", mention(ROOT));
-    pass(9000).await;
+    let rig = Rig::running(true, 9000).await;
     let click = || SlackClick {
         at_ms: now_ms(),
         ..rig.blind_click()

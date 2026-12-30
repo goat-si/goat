@@ -91,8 +91,6 @@ class UniFFINativeClientBridge internal constructor(
         session.activeMarkdownTextForThread(environmentId, threadId)
     fun shellSummary(): NativeShellSummaryRecord? = session.shellSummary()
 
-    // ---- Wave 18-A: Managed Socket Info, SQLite v3 ShellStore & Unbounded Cursor KV ----
-
     internal fun managedSocketInfo(socketId: String): RustManagedSocketInfo? = session.managedSocketInfo(socketId)
     internal fun queryRootCardsPage(
         query: RustRootCardsPageQuery = DirectNativeClientUniFfi.defaultRootCardsPageQuery() ?: RustRootCardsPageQuery(),
@@ -240,6 +238,7 @@ class UniFFINativeClientBridge internal constructor(
 
     override fun isClientPingGranted(socketId: String): Boolean = DirectLinkHealthUniFfi.isClientPingGranted(penTransport, socketId)
     override fun sendClientPing(socketId: String): Long? = DirectLinkHealthUniFfi.sendClientPing(penTransport, socketId)
+    override fun noteNetworkChanged() { penTransport?.let(DirectNativeClientListenersUniFfi::noteNetworkChanged) }
     override fun socketLinkHealth(socketId: String): SocketLinkHealth? = DirectLinkHealthUniFfi.socketLinkHealth(penTransport, socketId)
 
     override fun offerTransportCapabilitiesWithPing(
@@ -314,6 +313,9 @@ class UniFFINativeClientBridge internal constructor(
         session.pollDeviceToken(noiseKeyB64, loginUrl, deviceCode, timeoutMs)
     override fun requestAccountPhoneAdmit(dial: PenPairingDialRequest, assertionJson: String, deviceName: String, platform: String) =
         session.requestAccountPhoneAdmit(dial, assertionJson, deviceName, platform)
+    override fun fetchAccountRoomKey(dial: PenPairingDialRequest) = session.fetchAccountRoomKey(dial)
+    override fun pairReadFirstFrame(dial: PenPairingDialRequest, wsPath: String, timeoutMs: Long) =
+        session.pairReadFirstFrame(dial, wsPath, timeoutMs)
     override fun registerPushDevice(noiseKeyB64: String, baseUrl: String, accountId: String, deviceId: String, platform: String, pushToken: String, environment: String, entitlement: String, timeoutMs: Long) =
         session.registerPushDevice(noiseKeyB64, baseUrl, accountId, deviceId, platform, pushToken, environment, entitlement, timeoutMs)
     override fun unregisterPushDevice(noiseKeyB64: String, baseUrl: String, accountId: String, deviceId: String, entitlement: String, timeoutMs: Long) =

@@ -1,14 +1,7 @@
-//! POSIX exec hijacking guard (`PATH` and relative executable validation).
-//!
-//! Defends against CWD / relative-`PATH` / world-writable-`PATH` binary hijacking:
-//! - Empty `PATH` entries (leading `:`, trailing `:`, `::`) mean `.` under POSIX `execvp`.
-//! - Relative `PATH` entries (`.`, `./bin`, `scripts`, `../bin`) let an untrusted checkout supply
-//!   shadowed binaries (`git`, `sh`, `node`, `cargo`).
-//! - Relative program paths (`./tool`, `../tool`, `bin/tool`) can execute untrusted binaries from
-//!   an arbitrary working directory.
-//! - On Unix, world-writable directories in `PATH` (mode `0o002` without sticky bit, or `/tmp` /
-//!   `/var/tmp` / `/dev/shm`) allow another local user or writable temp drop to hijack bare command
-//!   resolution.
+//! Guard POSIX command resolution against checkout and temporary-directory hijacking.
+//! `execvp` treats empty `PATH` segments as `.`. Relative entries and executables trust the working
+//! directory. Reject world-writable directories without the sticky bit. Always reject temporary
+//! roots (`/tmp`, `/var/tmp`, `/dev/shm`), even when sticky.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -63,10 +56,8 @@ pub fn unsafe_posix_path_entry_reason(entry: &str) -> Option<&'static str> {
     None
 }
 
-/// Validate a POSIX `PATH` environment variable fail-closed.
-///
-/// Rejects empty `PATH`, empty segments (`:a`, `a:`, `a::b`), relative entries (`.`, `bin`),
-/// traversal (`..`), and temp/world-writable directories.
+/// Reject empty `PATH` values or segments, relative paths, traversal and unsafe writable or
+/// temporary directories.
 pub fn validate_posix_path_env(raw_path: &str) -> Result<(), SandboxError> {
     if raw_path.is_empty() {
         return Err(SandboxError::ExecHijackBlocked {
@@ -83,9 +74,7 @@ pub fn validate_posix_path_env(raw_path: &str) -> Result<(), SandboxError> {
     Ok(())
 }
 
-/// Sanitize a POSIX `PATH` string by removing unsafe entries (empty, relative, `..`, temp/world-writable).
-///
-/// Fails closed if no safe absolute `PATH` entries remain.
+/// Drop unsafe `PATH` entries and fail if no safe absolute directory remains.
 pub fn sanitize_posix_path_env(raw_path: &str) -> Result<String, SandboxError> {
     let mut safe: Vec<&str> = Vec::new();
     for entry in raw_path.split(':') {
@@ -196,11 +185,8 @@ pub fn is_posix_env_assignment_token(token: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// Parse a direct command token slice into optional leading `KEY=VALUE` assignments plus the
-/// executable path and arguments.
-///
-/// Absolute paths containing `=` (such as `/opt/tool=v2/bin/run=fast`) are never misclassified as
-/// environment assignments and are returned verbatim as `program`.
+/// Split leading `KEY=VALUE` assignments from the program and arguments. Preserve absolute
+/// executable paths containing `=` verbatim.
 pub fn parse_direct_exec_target(tokens: &[&str]) -> Result<ParsedDirectExec, SandboxError> {
     if tokens.is_empty() {
         return Err(SandboxError::ExecHijackBlocked {

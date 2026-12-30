@@ -158,9 +158,6 @@ pub fn without_window_watch(
     result
 }
 
-#[cfg(test)]
-mod tests;
-
 /// v1 KEY_HOLD_DRIVER_VERSION: no pinned driver supports held keys yet.
 const KEY_HOLD_DRIVER_VERSION: Option<&str> = None;
 
@@ -370,9 +367,8 @@ fn build_forwarded_input(
             forwarded.remove("delivery_mode");
         }
         forwarded.insert("pid".into(), json!(bound.pid));
-        // DF-201-R1: always forward `bound.window_id` alongside `element_token` so cua-driver's
-        // cross-window guard (`conflicting_element_target`) fires instead of silently targeting
-        // another window of the same PID.
+        // Pair tokens with window IDs so `conflicting_element_target` catches other windows of
+        // the same PID.
         forwarded.insert("window_id".into(), json!(bound.window_id));
     }
     forwarded
@@ -399,9 +395,7 @@ pub fn requests_foreground_delivery(args: &Map<String, Value>) -> bool {
         || args.get("delivery_mode").and_then(Value::as_str) == Some("foreground")
 }
 
-/// Whether `method` is a pointer click carrying non-empty `modifiers` (e.g. Cmd+click /
-/// Shift+click) eligible for automatic foreground promotion under an active window foreground
-/// lease (`D017`).
+/// Modifier clicks qualify for foreground promotion only under an active window lease.
 pub fn is_modifier_click(method: &str, args: &Map<String, Value>) -> bool {
     matches!(method, "click" | "right_click")
         && args
@@ -410,10 +404,8 @@ pub fn is_modifier_click(method: &str, args: &Map<String, Value>) -> bool {
             .is_some_and(|m| !m.is_empty())
 }
 
-/// Whether `method` accepts `delivery_mode`. `set_value_has_it` is what the running driver's own schema says of
-/// `set_value` (`CuaDriver::set_value_takes_delivery_mode`): the macOS drivers so far have none.
-///
-/// Excludes `move_cursor`, `bring_to_front` and `launch_app`.
+/// Follow the running driver's `set_value` schema for `delivery_mode`. Cursor moves, foreground
+/// activation and launch never accept it.
 pub fn supports_foreground_delivery_mode(method: &str, set_value_has_it: bool) -> bool {
     matches!(
         method,
@@ -494,6 +486,3 @@ impl Default for DriverVersions<'_> {
 
 #[cfg(test)]
 mod prepare_tests;
-
-#[cfg(test)]
-mod settle_planning_tests;

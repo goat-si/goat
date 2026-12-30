@@ -6,21 +6,8 @@ import { HostClient } from "./client.ts";
 import { CARD_PUBLISH_HIDDEN_MS, CARD_PUBLISH_MS } from "@goat2/client";
 import { memoryStorage } from "./outbox.ts";
 import { blankCard } from "./fakeHost.ts";
-import type { ClientFrame, HostFrame, ThreadCard } from "./wire.ts";
-import type { ConnectionState, Transport } from "./transport.ts";
-
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "connecting";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
-  send(frame: ClientFrame) { this.sent.push(frame); }
-  onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-  onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
-  open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
-  emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-  close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
-}
+import type { HostFrame, ThreadCard } from "./wire.ts";
+import { ScriptedTransport } from "./__tests__/clientFixtures.ts";
 
 const N = 10_000;
 const AT = "2026-11-30T00:00:00.000Z";
@@ -247,7 +234,7 @@ describe("card revision metadata", () => {
   it("reports direct replacements, but not missed publishes, structural changes or in-place drafts", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const { changedCardKeys } = await import("./cardRevisions.ts");
+      const { changedCardKeys } = await import("@goat2/client/card-sync");
       const { transport, client, subId } = connected();
       reset(transport, subId, [card(1, 1), card(2, 2)]);
       const a = client.getSnapshot().state.cards;

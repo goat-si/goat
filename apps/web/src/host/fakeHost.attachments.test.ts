@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_UPLOAD_URL_TTL_MS } from "@goat2/contracts-rs";
+import { tick } from "./client.test-utils.ts";
 import { HostClient } from "./client.ts";
 import { demoWorld } from "./demoWorld.ts";
 import { FakeHost } from "./fakeHost.ts";
@@ -15,7 +16,7 @@ async function setup(scene = true) {
   hosts.push(fake);
   if (scene) fake.enableComposerAttachments();
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await tick(5);
   return { fake, client, advance: (ms: number) => { now += ms; } };
 }
 function put(url: string, bytes: Blob, method = "PUT"): Promise<{ status: number; body: string }> {
@@ -38,7 +39,8 @@ describe("composer attachment fake scene", () => {
     if (!first.ok) throw new Error("mint failed");
     const { attachmentId, relativeUrl, expiresAt } = first.value;
     const ref = { ...attachment, id: attachmentId };
-    const premature = await client.command({ type: "send_input", threadId: "t-copy", text: "test", mode: "followup", attachments: [ref] });
+    const send = (threadId: string) => client.command({ type: "send_input", threadId, text: "test", mode: "followup", attachments: [ref] });
+    const premature = await send("t-copy");
     expect(premature).toMatchObject({ ok: false, error: { code: "not_found", reason: "attachment_not_uploaded" } });
     expect((await put(relativeUrl, new Blob(["ab"]))).status).toBe(400);
     const uploaded = await put(relativeUrl, new Blob(["abc"]), "POST");
@@ -48,9 +50,9 @@ describe("composer attachment fake scene", () => {
     expect((await put(relativeUrl, new Blob(["xyz"]))).status).toBe(409);
     const asset = await client.command({ type: "create_asset_url", threadId: "t-copy", attachmentId });
     expect(asset.value?.assetUrl?.relativeUrl).toBe("data:text/plain;base64,YWJj");
-    const foreign = await client.command({ type: "send_input", threadId: "t-attachments", text: "test", mode: "followup", attachments: [ref] });
+    const foreign = await send("t-attachments");
     expect(foreign).toMatchObject({ ok: false, error: { reason: "attachment_not_uploaded" } });
-    const sent = await client.command({ type: "send_input", threadId: "t-copy", text: "test", mode: "followup", attachments: [ref] });
+    const sent = await send("t-copy");
     expect(sent.ok).toBe(true);
     expect(fake.world.threads["t-copy"]!.lines).toContainEqual(expect.objectContaining({ type: "input.accepted", attachments: [ref] }));
     advance(ATTACHMENT_UPLOAD_URL_TTL_MS);

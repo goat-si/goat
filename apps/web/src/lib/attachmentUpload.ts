@@ -4,6 +4,7 @@
 import type { AttachmentCreateUploadUrlInput, EnvironmentId } from "@goat2/contracts";
 import type { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import { executeAtomQuery, squashAtomCommandFailure } from "./atomCommands";
+import { formatBytes } from "./formatBytes.ts";
 
 export type PersistedAttachmentVerification = { status: "verified" } | { status: "missing" } | { status: "failed"; error: unknown };
 
@@ -61,5 +62,9 @@ export function formatAttachmentSize(sizeBytes: number): string {
   if (sizeBytes === 0) return "0 bytes";
   const kilobytes = Math.max(1, Math.ceil(sizeBytes / 1024));
   // Pick the unit after rounding, so 1023.5 KB reads "1.0 MB", not "1024 KB".
-  return kilobytes >= 1024 ? `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB` : `${kilobytes} KB`;
+  return formatBytes(kilobytes >= 1024 ? sizeBytes : kilobytes * 1024, {
+    locale: "en",
+    maxUnit: "MB",
+    scaledDigits: (_scaled, unit) => (unit === "MB" ? 1 : 0),
+  });
 }

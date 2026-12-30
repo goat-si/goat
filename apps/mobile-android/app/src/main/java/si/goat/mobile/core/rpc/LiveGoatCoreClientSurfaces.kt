@@ -507,6 +507,7 @@ internal class LiveGoatCoreClientSurfaces :
     override suspend fun stopThread(threadId: String) = inboxAndThreads.stopThread(threadId)
     override suspend fun markThreadRead(threadId: String, visitedAtEpochMs: Long) = inboxAndThreads.markThreadRead(threadId, visitedAtEpochMs)
     override suspend fun markThreadUnread(threadId: String) = inboxAndThreads.markThreadUnread(threadId)
+    override fun cancelWaitingRead(threadId: String) = inboxAndThreads.cancelWaitingRead(threadId)
     override suspend fun renameThread(threadId: String, title: String) = inboxAndThreads.renameThread(threadId, title)
     override suspend fun deleteThread(threadId: String) = inboxAndThreads.deleteThread(threadId)
     override suspend fun archiveThread(threadId: String) = inboxAndThreads.archiveThread(threadId)

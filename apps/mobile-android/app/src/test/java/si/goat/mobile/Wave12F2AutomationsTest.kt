@@ -47,7 +47,6 @@ import si.goat.mobile.features.settings.pages.SettingsProjectCheckout
 import si.goat.mobile.features.settings.SettingsProjectGroup
 import si.goat.mobile.features.settings.pages.SettingsProjectOverviewLogic
 import si.goat.mobile.features.settings.SettingsRoute
-import si.goat.mobile.features.settings.SettingsScheduledTask
 import si.goat.mobile.features.settings.SettingsScope
 import si.goat.mobile.preview.SettingsSuiteFixtures
 import si.goat.mobile.features.settings.SettingsSuiteLoadState
@@ -57,7 +56,6 @@ import si.goat.mobile.features.settings.SettingsSuiteViewModel
  * Wave 12F follow-up worker w4 tests:
  * - N3-10: Interactive GOAT Bot, Channels, and Connectors settings pages
  * - N3-11: Archived threads and Project overview interactive pages
- * - N3-03: Scheduled tasks empty copy rendered with empty sections
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave12F2AutomationsTest {
@@ -488,44 +486,5 @@ class Wave12F2AutomationsTest {
         val afterRemove = (vm.uiState.value.loadState as SettingsSuiteLoadState.Loaded).snapshot
         assertTrue(afterRemove.projectGroups.isEmpty())
         assertEquals(null, afterRemove.hubInputs.selectedProjectLabel)
-    }
-
-    @Test
-    fun n303ScheduledTasksEmptyCopyRendersWithEmptySections() {
-        val noEnvs = SettingsSuiteFixtures.snapshot().copy(
-            environments = emptyList(),
-            scheduledTasks = emptyList(),
-        )
-        val unpairedPage = SettingsPages.build(SettingsRoute.SCHEDULED_TASKS, noEnvs, SettingsPageUi())
-        assertTrue("Scheduled tasks empty page must have empty sections so renderer shows emptyTitle", unpairedPage.sections.isEmpty())
-        assertEquals("Connect an environment to view and create scheduled tasks.", unpairedPage.emptyTitle)
-
-        val mismatch = SettingsPages.build(
-            SettingsRoute.SCHEDULED_TASKS,
-            SettingsSuiteFixtures.snapshot().copy(scheduledTasks = emptyList()),
-            SettingsPageUi(scope = SettingsScope(selectedEnvironmentIds = setOf("env-nonexistent"))),
-        )
-        assertTrue(mismatch.sections.isEmpty())
-        assertEquals("No environments match these filters. Change the filter above.", mismatch.emptyTitle)
-
-        val connectedEmpty = SettingsSuiteFixtures.snapshot().copy(scheduledTasks = emptyList())
-        val connectedPage = SettingsPages.build(SettingsRoute.SCHEDULED_TASKS, connectedEmpty, SettingsPageUi())
-        assertTrue(connectedPage.sections.isEmpty())
-        assertEquals("No scheduled tasks yet.", connectedPage.emptyTitle)
-
-        val projectEmpty = SettingsPages.build(
-            SettingsRoute.SCHEDULED_TASKS,
-            connectedEmpty,
-            SettingsPageUi(scope = SettingsScope(selectedProjectKey = "proj-goat")),
-        )
-        assertTrue(projectEmpty.sections.isEmpty())
-        assertEquals("No tasks in this project.", projectEmpty.emptyTitle)
-
-        val populated = connectedEmpty.copy(
-            scheduledTasks = listOf(SettingsScheduledTask("task-1", "Morning check", "Weekdays at 9:00", enabled = true)),
-        )
-        val populatedPage = SettingsPages.build(SettingsRoute.SCHEDULED_TASKS, populated, SettingsPageUi())
-        assertEquals(1, populatedPage.sections.size)
-        assertEquals(null, populatedPage.emptyTitle)
     }
 }

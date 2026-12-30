@@ -44,11 +44,8 @@ export function setMarkdownTaskChecked(
   return `${markdown.slice(0, markerOffset + 1)}${checked ? "x" : " "}${markdown.slice(markerOffset + 2)}`;
 }
 
-/**
- * The server only signs `workspace-file` assets below the workspace root, so a
- * file opened from outside it, such as an absolute link in the thread, goes
- * through the host `media-file` resource the direct media viewer uses.
- */
+/** The server signs workspace-file assets only under the workspace root.
+ * Outside paths need the host's media-file resource. */
 export function workspaceAssetResource(input: {
   readonly kind: "workspace-file" | "media-file";
   readonly threadRef: ScopedThreadRef;
@@ -83,7 +80,6 @@ export function workspacePreviewAssetResource(input: {
   });
 }
 
-/** A revision that also changes each time the person refreshes the open file. */
 export function refreshedRevision(revision: string | null, refreshRequestId: number) {
   return refreshRequestId === 0 ? revision : `${revision ?? ""}:files:${refreshRequestId}`;
 }

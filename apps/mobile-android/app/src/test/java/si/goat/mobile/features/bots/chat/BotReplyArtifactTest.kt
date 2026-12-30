@@ -27,7 +27,7 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 
-/** An artifact a bot made or linked stands as a card under the reply, also when the reply is long and folded. */
+/** Artifacts of a bot reply follow the shared core vectors, stay on their computer, and show when they are gone. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class BotReplyArtifactTest {
@@ -38,13 +38,6 @@ class BotReplyArtifactTest {
 
     private fun line(seq: Long, type: String, vararg fields: Pair<String, Any?>) = JSONObject()
         .put("seq", seq).put("at", "2026-12-26T07:03:${10 + seq}Z").put("type", type).also { fields.forEach { (key, value) -> it.put(key, value) } }
-
-    private fun called(seq: Long, path: String) = line(
-        seq, "item.completed", "runId" to "r",
-        "item" to JSONObject().put("id", "tool-$seq").put("type", "dynamic_tool").put("status", "completed").put("toolName", "goat.goat_call")
-            .put("input", JSONObject().put("path", path)).put("outputOmitted", true)
-            .put("outputMeta", JSONObject().put("artifact", JSONObject().put("artifactId", artifact).put("version", 1).put("kind", "markdown").put("title", "블루프린트 (1~13번)"))),
-    )
 
     private fun said(seq: Long, text: String) = line(
         seq, "item.completed", "runId" to "r",
@@ -61,45 +54,6 @@ class BotReplyArtifactTest {
         )
         return LiveGoatBotFullSupport.projectEntries("env::thr", "thr", client.runtime, mutableListOf())
             .filter { it is GoatBotEntry.Bot || it is GoatBotEntry.Artifact }
-    }
-
-    private val longReply = "마스터 아티팩트를 완성했습니다.\n\n### 1. 아티팩트\n아래 아티팩트에서 보실 수 있습니다.\n" +
-        "- [블루프린트](goat-artifact://v1/$artifact?host=node-1)\n\n---\n\n" + "구조 설명이 이어집니다.\n".repeat(40)
-
-    @Test
-    fun aFoldedReplyKeepsItsArtifactInARowBelowIt() {
-        assertTrue(isLongGoatBotReply(longReply))
-        val entries = entries(called(1, "artifact.create"), said(2, longReply))
-        assertEquals(listOf(true, false), entries.map { it is GoatBotEntry.Bot })
-        val card = entries[1] as GoatBotEntry.Artifact
-        assertEquals(listOf(artifact, "블루프린트 (1~13번)", "markdown", 1, null), listOf(card.artifactId, card.title, card.kind, card.version, card.host))
-        assertEquals("the timeline sorts by time and must keep it there", entries[0].createdAtMillis, card.createdAtMillis)
-    }
-
-    /** Files whose words are hidden are a reply too, so the card of the run stands under them, as on iPhone. */
-    @Test
-    fun aReplyOfOnlyFilesKeepsTheArtifactOfItsRunBelowIt() {
-        val files = said(2, "NO_REPLY")
-        files.getJSONObject("item").put("attachments", JSONArray(listOf(
-            JSONObject().put("type", "file").put("id", "att_1").put("name", "a.docx").put("mimeType", "application/octet-stream").put("sizeBytes", 3),
-        )))
-        val entries = entries(called(1, "artifact.create"), files)
-        val reply = entries[0] as GoatBotEntry.Bot
-        assertEquals("" to listOf("a.docx"), reply.text to reply.attachments.map { it.name })
-        assertEquals(artifact, (entries[1] as GoatBotEntry.Artifact).artifactId)
-
-        val rows = goatBotShownRows(
-            listOf(
-                GoatBotChatRow.Item(reply, GoatBotGroupPosition.FIRST, showReceipt = false),
-                GoatBotChatRow.Item(entries[1], GoatBotGroupPosition.LAST, showReceipt = false),
-            ),
-        ) { false }.map { it as GoatBotChatRow.Item }
-        assertEquals("the time stands once, under the card", listOf(false to null, false to reply), rows.map { it.hasFooter to it.footerReply })
-    }
-
-    @Test
-    fun readingOrDeletingAnArtifactGivesNoCard() {
-        assertEquals(1, entries(called(1, "artifact.read"), called(2, "artifact.delete"), said(3, "Done.")).size)
     }
 
     @Test

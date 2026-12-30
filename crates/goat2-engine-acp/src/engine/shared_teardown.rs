@@ -4,6 +4,12 @@ use std::sync::PoisonError;
 
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShutdownMode {
+    Graceful { planned_idle: bool },
+    Force,
+}
+
 impl Shared {
     /// v1 an `onStderr` transport error: the open turn fails with `message` and the process ends,
     /// so the next turn starts a fresh one.
@@ -38,7 +44,13 @@ impl Shared {
     }
 
     pub(super) async fn stop(&self, reason: String) {
-        self.stop_inner(reason, false).await;
+        self.stop_inner(
+            reason,
+            ShutdownMode::Graceful {
+                planned_idle: false,
+            },
+        )
+        .await;
     }
 
     /// Planned idle engine reclaim shutdown: claims teardown ownership first, verifies zero
@@ -47,15 +59,31 @@ impl Shared {
     /// in [Shared::idle_reclaimed]. Any concurrent crash, non-idle stop, or budget-timeout drop
     /// leaves no planned idle-reclaim marker behind.
     pub(super) async fn stop_for_idle_reclaim(&self) {
-        self.stop_inner("idle".into(), true).await;
+        self.stop_inner("idle".into(), ShutdownMode::Graceful { planned_idle: true })
+            .await;
     }
 
-    async fn stop_inner(&self, reason: String, planned_idle: bool) {
-        if self
-            .stopping
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
+    /// Hard process-group teardown for wedged cancels and restart-after-interrupt: skips the
+    /// stdin-close grace, sends TERM then KILL within 300 ms, reaps the leader, and emits
+    /// `EngineEvent::Exited` before returning so the next turn immediately respawns cleanly.
+    pub(super) async fn force_stop(&self, reason: String) {
+        self.stop_inner(reason, ShutdownMode::Force).await;
+    }
+
+    async fn stop_inner(&self, reason: String, mode: ShutdownMode) {
+        let (already_stopping, planned_idle) = match mode {
+            ShutdownMode::Graceful { planned_idle } => (
+                self.stopping
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err(),
+                planned_idle,
+            ),
+            ShutdownMode::Force => {
+                self.closing.store(true, Ordering::SeqCst);
+                (self.stopping.swap(true, Ordering::SeqCst), false)
+            }
+        };
+        if already_stopping {
             self.closing.store(true, Ordering::SeqCst);
             self.wait_teardown().await;
             if !planned_idle && let Some(session_id) = self.session_id.get() {
@@ -65,20 +93,23 @@ impl Shared {
             return;
         }
         let was_closing = self.closing.swap(true, Ordering::SeqCst);
-        let terminals_running = self
-            .terminals
-            .as_ref()
-            .is_some_and(|terminals| terminals.has_running());
-        let mcp_in_flight = self
-            .mcp_over_acp
-            .get()
-            .is_some_and(|bridge| bridge.has_in_flight());
+        let terminals_running = planned_idle
+            && self
+                .terminals
+                .as_ref()
+                .is_some_and(|terminals| terminals.has_running());
+        let mcp_in_flight = planned_idle
+            && self
+                .mcp_over_acp
+                .get()
+                .is_some_and(|bridge| bridge.has_in_flight());
         // Take the child BEFORE signalling shutdown_tx so the connection exit task cannot grab
         // the `child` mutex and wait 2 s on `wait_stderr_closed` during an explicit stop.
         let child = self.child.lock().await.take();
         // Require the child process group to still be alive before teardown so a crash right
         // before `stop_for_idle_reclaim` claimed `stopping` cannot record a planned-reclaim marker.
-        let child_alive_before_stop = child.as_ref().is_none_or(|c| c.group_alive());
+        let child_alive_before_stop =
+            !planned_idle || child.as_ref().is_none_or(|c| c.group_alive());
         if let Some(bridge) = self.mcp_over_acp.get() {
             bridge.dispose().await;
         }
@@ -95,7 +126,14 @@ impl Shared {
             terminals.dispose_all().await;
         }
         if let Some(mut child) = child {
-            let summary = child.shutdown().await;
+            let summary = match mode {
+                ShutdownMode::Graceful { .. } => child.shutdown().await,
+                ShutdownMode::Force => {
+                    child
+                        .terminate_group_within(Duration::from_millis(300))
+                        .await
+                }
+            };
             if let Some(status) = summary.status {
                 let mut exit = self
                     .last_exit
@@ -105,14 +143,16 @@ impl Shared {
                     *exit = Some(status.to_string());
                 }
             }
-            let tail = child.stderr_tail();
-            if !tail.is_empty() {
-                let mut stderr = self
-                    .last_stderr
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                if stderr.is_empty() {
-                    *stderr = tail;
+            if matches!(mode, ShutdownMode::Graceful { .. }) {
+                let tail = child.stderr_tail();
+                if !tail.is_empty() {
+                    let mut stderr = self
+                        .last_stderr
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if stderr.is_empty() {
+                        *stderr = tail;
+                    }
                 }
             }
         }
@@ -124,52 +164,6 @@ impl Shared {
                 && !mcp_in_flight
                 && child_alive_before_stop,
         );
-        self.teardown_done.send_replace(true);
-    }
-
-    /// Hard process-group teardown for wedged cancels and restart-after-interrupt: skips the
-    /// stdin-close grace, sends TERM then KILL within 300 ms, reaps the leader, and emits
-    /// `EngineEvent::Exited` before returning so the next turn immediately respawns cleanly.
-    pub(super) async fn force_stop(&self, reason: String) {
-        self.closing.store(true, Ordering::SeqCst);
-        if self.stopping.swap(true, Ordering::SeqCst) {
-            self.wait_teardown().await;
-            if let Some(session_id) = self.session_id.get() {
-                self.idle_reclaimed
-                    .remove(&self.provider_instance_key, session_id);
-            }
-            return;
-        }
-        let child = self.child.lock().await.take();
-        if let Some(bridge) = self.mcp_over_acp.get() {
-            bridge.dispose().await;
-        }
-        if let Some(tx) = self
-            .shutdown_tx
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
-            let _ = tx.send(());
-        }
-        if let Some(terminals) = &self.terminals {
-            terminals.dispose_all().await;
-        }
-        if let Some(mut child) = child {
-            let summary = child
-                .terminate_group_within(Duration::from_millis(300))
-                .await;
-            if let Some(status) = summary.status {
-                let mut exit = self
-                    .last_exit
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                if exit.is_none() {
-                    *exit = Some(status.to_string());
-                }
-            }
-        }
-        self.on_exit(reason);
         self.teardown_done.send_replace(true);
     }
 

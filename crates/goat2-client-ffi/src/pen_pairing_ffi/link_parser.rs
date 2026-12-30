@@ -942,18 +942,7 @@ fn percent_decode_literal_plus(raw: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn decode_hex_pair(hi: u8, lo: u8) -> Option<u8> {
-    Some((hex_nibble(hi)? << 4) | hex_nibble(lo)?)
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
+use goat2_client_core::text_util::decode_hex_pair;
 
 #[cfg(test)]
 #[path = "link_parser_tests.rs"]

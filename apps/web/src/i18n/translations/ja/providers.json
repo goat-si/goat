@@ -59,7 +59,7 @@
   "providers.aside.host": "ホスト",
   "providers.aside.profile": "プロファイル",
   "providers.aside.shareThread": "実行中の GOAT スレッドを共有",
-  "providers.aside.shareThreadHint": "Aside のターンの実行中、Aside の goat2 MCP サーバーがその GOAT スレッドとして動作します。同じブラウザやフルアクセスの GOAT トークンを使う他のプログラムも同様です。",
+  "providers.aside.shareThreadHint": "Aside のターンの実行中、Aside の goat2 MCP サーバーがその GOAT スレッドとして動作します。ターンごとに固有の ID があるため、他の会話やプログラムがそのスレッドとして動作することはできません。",
   "providers.aside.summaryToken": "API トークン",
   "providers.aside.usesCliOrToken": "Aside CLI のログイン（aside login）または下の詳細にある Remote Control API トークンを使用します。",
   "providers.badge.added": "追加",

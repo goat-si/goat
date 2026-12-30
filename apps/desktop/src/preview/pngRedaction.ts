@@ -1,6 +1,3 @@
-// Pure-TypeScript fail-closed PNG pixel redactor (RFC 2083 + node:zlib) for zero-DOM-mutation
-// capture redaction (B033). Paints opaque #808080 boxes directly onto captured PNG pixels without
-// touching live DOM attributes or inline styles.
 import { deflateSync, inflateSync } from "node:zlib";
 
 export interface RedactCssRect {

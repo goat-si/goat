@@ -1,9 +1,10 @@
+import { stripCitationTags } from "@goat2/client/goat-bot-preview-text";
 import { stripLeafDirectives } from "@goat2/client/leaf-directives";
 import {
   couldBeBotNoReplyPlaceholderPrefix,
   isBotNoReplyPlaceholder,
   stripLeadingNoReplyEcho,
-} from "../host/botNotifyDedup.ts";
+} from "@goat2/client/bot-notify-dedup";
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)/;
 const LEAKED_CLOSE_BY_OPEN: Readonly<Record<string, string>> = {
@@ -109,7 +110,9 @@ function isPartialEnvelopeTail(trimmedLine: string): boolean {
 export function sanitizeBotAssistantText(raw: string, streaming = false): string {
   const text = withoutDirectives(raw, streaming);
   const answer = stripLeadingNoReplyEcho(text);
-  return answer === text ? stripTrailingLeakedEnvelopes(text) : stripTrailingLeakedEnvelopes(answer.trimStart());
+  const stripped =
+    answer === text ? stripTrailingLeakedEnvelopes(text) : stripTrailingLeakedEnvelopes(answer.trimStart());
+  return stripCitationTags(stripped);
 }
 
 /** {@link sanitizeBotAssistantText} for leaked envelopes after the reply's text (and before an answer that follows them). */

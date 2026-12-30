@@ -10,7 +10,7 @@
 
 pub mod alerts;
 pub mod asks;
-pub mod async_promise;
+pub use goat2_host_ports::bot::async_promise;
 pub mod attention;
 pub mod capabilities;
 pub mod commands;
@@ -30,12 +30,12 @@ pub use hooks::{
 };
 pub mod model_policy;
 pub mod models;
-pub mod notes;
+pub use goat2_host_memory::bot::notes;
 pub mod registry;
 pub mod routing;
 pub mod runtime;
 pub mod tools;
-pub mod untrusted;
+pub use goat2_host_ports::untrusted;
 
 use std::sync::Mutex;
 

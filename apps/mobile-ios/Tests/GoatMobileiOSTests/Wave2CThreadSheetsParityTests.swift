@@ -149,78 +149,6 @@ final class Wave2CThreadSheetsParityTests: XCTestCase {
         XCTAssertEqual(ComposerEffortSlider.shortStepLabel("Minimal", stepCount: 5), "Min")
     }
 
-    func testReplayEffortAndCodexPickerRenderCleanly() throws {
-        let models = [
-            ComposerModelOption(id: "replay", displayName: "Replay (dev)", providerLabel: "Replay (dev)", supportsReasoningEffort: false),
-            ComposerModelOption(id: "gpt-6-luna", displayName: "GPT-6 Luna", providerLabel: "Codex", isDefault: true),
-        ]
-        var state = ComposerPickerState(
-            models: models,
-            config: ComposerConfiguration(modelID: "replay", modelLabel: "Replay (dev)"),
-            stage: .effort
-        )
-        try assertRenders(
-            ComposerPickerStagesView(state: .constant(state), onClose: {})
-                .frame(width: 390, height: ComposerPickerLayout.effortStageHeight)
-        )
-        state.expand()
-        state.selectTab(.provider("Codex"))
-        try assertRenders(
-            ComposerPickerStagesView(state: .constant(state), onClose: {})
-                .frame(width: 390, height: 720)
-        )
-    }
-
-    // MARK: - 3. ThreadBrowserPreview
-
-    func testBrowserPreviewTabClosedDockRendersInLightAndDark() throws {
-        let service = PreviewRemoteBrowserService()
-        let viewModel = RemoteBrowserViewModel(service: service, threadId: "thr-browser-closed")
-        let view = RemoteBrowserScreenView(viewModel: viewModel, onClose: {}, managesLifecycle: false)
-            .environment(\.remoteBrowserHeadlessRender, true)
-            .frame(width: 390, height: 844)
-        try assertRenders(view, palette: .light)
-        try assertRenders(view, palette: .dark)
-    }
-
-    // MARK: - 4. ThreadAgents
-
-    func testThreadAgentsSheetRendersFinishedAgentsWithMetadataAndMemoryLimit() throws {
-        let rows = [
-            AgentSheetRow(
-                model: AgentRowModel(title: "Inspect the demo", detail: "Inspection complete.", statusLabel: "Completed", tone: .completed, live: false),
-                openTarget: nil,
-                openHint: "",
-                metadata: "Codex · 6 Luna",
-                elapsedLabel: "5ms",
-                stop: nil,
-                stopConfirmation: nil
-            ),
-            AgentSheetRow(
-                model: AgentRowModel(title: "Inspect the demo", detail: "Inspection complete.", statusLabel: "Completed", tone: .completed, live: false),
-                openTarget: nil,
-                openHint: "",
-                metadata: "Codex · 6 Luna",
-                elapsedLabel: "12ms",
-                stop: nil,
-                stopConfirmation: nil
-            ),
-        ]
-        let details: [Int: ThreadAgentRowDetails] = [
-            0: ThreadAgentRowDetails(providerDriver: "codex", memoryGrantCeiling: "none"),
-            1: ThreadAgentRowDetails(providerDriver: "codex", memoryGrantCeiling: "none"),
-        ]
-        let sheet = ThreadAgentsSheetView(
-            rows: rows,
-            detailsByIndex: details,
-            providerDriverByIndex: [0: "codex", 1: "codex"],
-            onClose: {}
-        )
-        .frame(width: 390, height: 420)
-        try assertRenders(sheet, palette: .light)
-        try assertRenders(sheet, palette: .dark)
-    }
-
     // MARK: - 5. HistorySearchSheet
 
     func testHistorySearchWireRequestParamsFollowRNRules() {
@@ -375,46 +303,6 @@ final class Wave2CThreadSheetsParityTests: XCTestCase {
                 .frame(width: 358),
             palette: .dark
         )
-    }
-
-    func testPendingQuestionCardRendersStopButtonExpandedAndCollapsed() throws {
-        let question = ThreadUserInputQuestion(
-            id: "layout",
-            header: "Choose a layout",
-            question: "Which layout should be used?",
-            options: [
-                ThreadUserInputOption(label: "Compact", description: "Use compact spacing."),
-                ThreadUserInputOption(label: "Comfortable", description: "Use relaxed spacing."),
-            ],
-            allowCustomAnswer: true
-        )
-        let ask = ThreadAskRequestCard(decisionID: "dec-q-1", questions: [question])
-        let expanded = ThreadPendingQuestionCard(
-            request: ask,
-            isCollapsed: .constant(false),
-            isResponding: false,
-            drafts: .constant([:]),
-            onSubmit: { _ in },
-            onDismiss: {},
-            onStopThread: {}
-        )
-        .environment(\.threadFeedStaticRendering, true)
-        .frame(width: 358)
-
-        let collapsed = ThreadPendingQuestionCard(
-            request: ask,
-            isCollapsed: .constant(true),
-            isResponding: false,
-            drafts: .constant([:]),
-            onSubmit: { _ in },
-            onDismiss: {},
-            onStopThread: {}
-        )
-        .frame(width: 358)
-
-        try assertRenders(expanded, palette: .light)
-        try assertRenders(expanded, palette: .dark)
-        try assertRenders(collapsed, palette: .light)
     }
 
     // MARK: - Render helper

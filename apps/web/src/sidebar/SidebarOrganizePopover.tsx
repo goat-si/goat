@@ -1,5 +1,3 @@
-// Unified sidebar organize popover triggered by SlidersHorizontalIcon in Row 2 of ThreadSidebarHeader.
-// The panel in it (SidebarOrganizePanel.tsx) loads after the first frame. It consolidates Group By, Sort By (2-axis in Project mode), Archived Only, and Advanced sidebar controls.
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { cn } from "~/lib/utils";
 import { useWebT } from "../i18n/index.ts";
@@ -15,13 +13,10 @@ import { isSidebarOrganizeNonDefault, resolveSidebarGroupMode, useSidebarArchive
 export type ExpandableSection = "group-by" | "sort-by" | null;
 
 export interface SidebarOrganizePopoverProps {
-  /** Optional override when a parent explicitly controls GOAT/Project state (e.g. test harnesses). */
   readonly activityActive?: boolean | undefined;
   readonly onToggleActivity?: (() => void) | undefined;
   readonly activityShortcutLabel?: string | null | undefined;
-  /** MUX-2: the Priority (N) header's 24px trigger instead of the 28px sidebar header button. */
   readonly compact?: boolean | undefined;
-  /** MUX-2: "Mark all as read" moved here from the Priority header's removed … menu. */
   readonly onMarkAllRead?: (() => void) | undefined;
   readonly canMarkAllRead?: boolean | undefined;
 }
@@ -44,7 +39,6 @@ function useOrganizeUiState(): readonly [OrganizeUi, (patch: OrganizeUiPatch) =>
   return [ui, patch];
 }
 
-/** Holds the organize popover's open state for one sidebar list, across the trigger moving between its rows. */
 export function SidebarOrganizeUiScope({ children }: { readonly children: ReactNode }) {
   const value = useOrganizeUiState();
   return <SidebarOrganizeUiContext value={value}>{children}</SidebarOrganizeUiContext>;
@@ -54,8 +48,6 @@ type SidebarOrganizeActivity = Pick<SidebarOrganizePopoverProps, "activityActive
 
 const SidebarOrganizeContext = createContext<SidebarOrganizeActivity>({});
 
-/** MUX-2 (Part 7 P1-26): the organize trigger lives in the Priority (N) header, deep in the list renderers; the thread
- * screen provides the activity state it used to pass to the sidebar header's trigger. */
 export function SidebarOrganizeProvider({ children, ...value }: SidebarOrganizeActivity & { readonly children: ReactNode }) {
   return <SidebarOrganizeContext value={value}>{children}</SidebarOrganizeContext>;
 }
@@ -71,7 +63,6 @@ export function SidebarOrganizeRow({ label }: { readonly label: string }) {
   );
 }
 
-/** The organize trigger with the provided activity state (the Priority header's [⫶]). */
 export function SidebarOrganizeFromContext(props: Omit<SidebarOrganizePopoverProps, keyof SidebarOrganizeActivity>) {
   const activity = useContext(SidebarOrganizeContext);
   return <SidebarOrganizePopover {...activity} {...props} />;

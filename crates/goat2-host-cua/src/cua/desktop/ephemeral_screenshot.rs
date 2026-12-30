@@ -1,13 +1,6 @@
-//! In-memory-only ephemeral final window screenshot controller.
-//!
-//! Guarantees:
-//! - Zero disk writes (strictly RAM-backed).
-//! - Single-use consumption + short TTL expiry (default 15 s).
-//! - Never populates `bound.screenshots`, `bound.latest_screenshot`, or `bound.last_screenshot_hash`,
-//!   so `cached_zoom` can never crop or reuse an ephemeral frame.
-//! - A finished run's last picture moves to a separate shelf (60 s, 16 MiB, taken once) for the app.
-//! - Immediately purged on turn end, emergency stop, disable, screen lock, privacy refusal,
-//!   target unbind, or shutdown.
+//! Single-use RAM frames expire after 15 s and never enter screenshot caches or `cached_zoom`.
+//! Purge on turn end, stop, disable, lock, privacy refusal, unbind or shutdown. The app can
+//! fetch a finished run's final frame once from separate storage (60 s, 16 MiB total).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

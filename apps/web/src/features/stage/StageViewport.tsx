@@ -1,13 +1,6 @@
-// The stage's right 62% (Part 15 P15-4): the live surface the agent drives, its Glow HUD and AppLock.
-//
-// AppLock (on by default): the person's press, or a typed key (stageKeyYields), inside the viewport yields the surface
-// at once. The yield is dispatched in the capture-phase handler of that very event, before any await, so the host
-// command leaves in the same task; that press or key goes no further, and the stage says "Pausing the agent…" until
-// the host answers, then whatever the host reports. Once the person holds the surface, focus moves into the picture and
-// input passes through to its live-view control or the phone's stream. Resume hands it back; the shell's Escape layer
-// stops the agent while it drives. A co-driven physical phone gets the press itself: the host yields the agent on the
-// person's touch. With AppLock off the picture is inert: view only, nothing reaches the surface and nothing yields,
-// except a surface the person already holds, which stays theirs until Resume hands it back.
+// AppLock consumes the triggering press or key and dispatches yield during capture, before any await.
+// Co-driven phones receive the touch directly and the host yields. With AppLock off, the picture is
+// view-only unless the person already holds the surface. Resume returns control to the agent.
 import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type WheelEvent } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { STAGE_SURFACE_SHARE, pickStageSurface, stageKeyYields, stageSurfaceYields } from "./stageModel.ts";

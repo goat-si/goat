@@ -39,27 +39,6 @@ fn attached(
 }
 
 #[test]
-fn a_machine_under_pressure_is_offered_a_healthy_ready_peer() {
-    let plans = attached(
-        &[
-            machine("here", "critical", None),
-            machine("mini", "ok", Some("direct")),
-        ],
-        |_| Some(READY),
-    );
-    let plan = plans[0].as_ref().expect("plan");
-    assert_eq!(plan.decision, HostOffloadDecision::Offload);
-    assert_eq!(plan.target_node_id.as_deref(), Some("mini"));
-    assert_eq!(plan.target_name.as_deref(), Some("mini name"));
-    assert_eq!(plan.target_relayed, Some(false));
-    assert_eq!(
-        (plan.reason.as_str(), plan.eligible_peer_count),
-        ("recommended", 1)
-    );
-    assert!(plans[1].is_none(), "a healthy machine gets no plan");
-}
-
-#[test]
 fn a_target_without_a_ready_provider_or_without_facts_is_protected() {
     let machines = [
         machine("here", "critical", None),

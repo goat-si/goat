@@ -1,12 +1,4 @@
-//! Pure state machine and durable ledger for bot-to-bot board collaboration flows (split from
-//! board_collab.rs).
-
-use std::collections::BTreeSet;
-use std::path::Path;
-
-use goat2_board::limits::MAX_AUTO_HOPS;
-use goat2_contracts::{BotId, InputId, ThreadId};
-use serde::{Deserialize, Serialize};
+use super::*;
 
 /// The file the host keeps flows in.
 pub const FLOWS_FILE: &str = "bot-board-flows.json";
@@ -16,8 +8,6 @@ pub const FLOWS_MAX: usize = 256;
 pub const FLOW_HOPS_MAX: usize = 64;
 /// A flow nobody wrote to for this long is over.
 pub const FLOW_TTL_MS: i64 = 24 * 60 * 60 * 1000;
-/// Internal workers kept at most (the oldest go first).
-pub const WORKERS_MAX: usize = 1024;
 
 /// One hand-off from one bot to another.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +67,9 @@ pub struct InternalWorker {
     pub parent: Option<String>,
     pub at_ms: i64,
 }
+
+/// Internal workers kept at most (the oldest go first).
+pub const WORKERS_MAX: usize = 1024;
 
 impl Flow {
     fn hop(&self, delivery: &str) -> Option<&Hop> {
@@ -198,39 +191,29 @@ impl Ledger {
     /// stores that too).
     pub fn admit(&mut self, r: &HopRequest<'_>) -> Result<Admitted, Refusal> {
         self.prune(r.now_ms);
-        let found = match r.cursor {
-            Some(c) => Some((
-                self.flows
-                    .iter()
-                    .position(|f| f.id == c.flow)
-                    // Aged out or lost: never a fresh count.
-                    .ok_or(Refusal::FlowUnknown)?,
-                c,
-            )),
-            None => None,
+        let admitted = if let Some(cursor) = r.cursor {
+            // An expired flow cannot restart its hop count.
+            let flow = self
+                .flows
+                .iter_mut()
+                .find(|f| f.id == cursor.flow)
+                .ok_or(Refusal::FlowUnknown)?;
+            Self::admit_in(flow, r, cursor.hop.saturating_add(1), cursor.parent.clone())?
+        } else {
+            let mut flow = Flow {
+                id: format!("flow_{}", r.delivery),
+                origin: r.from.clone(),
+                external: false,
+                halted: false,
+                hops: Vec::new(),
+                updated_at_ms: r.now_ms,
+            };
+            let admitted = Self::admit_in(&mut flow, r, 1, None)?;
+            self.flows.push(flow);
+            admitted
         };
-        let (index, hop, parent) = match found {
-            Some((index, c)) => (index, c.hop.saturating_add(1), c.parent.clone()),
-            None => {
-                self.flows.push(Flow {
-                    id: format!("flow_{}", r.delivery),
-                    origin: r.from.clone(),
-                    external: false,
-                    halted: false,
-                    hops: Vec::new(),
-                    updated_at_ms: r.now_ms,
-                });
-                (self.flows.len() - 1, 1, None)
-            }
-        };
-        let result = Self::admit_in(&mut self.flows[index], r, hop, parent);
-        if found.is_none() && result.is_err() {
-            self.flows.pop();
-        }
-        if result.is_ok() {
-            self.prune(r.now_ms);
-        }
-        result
+        self.prune(r.now_ms);
+        Ok(admitted)
     }
 
     /// A board delivery starts a flow at `to` (hop 0): the run that takes it is the flow's root.

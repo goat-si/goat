@@ -389,8 +389,8 @@ struct SettingsProviderAsideShareThreadRow: View {
         )
         let stateText = GoatL10n.sourceText(shareActiveThreadMcp ? "On" : "Off", locale: effectiveLocale)
         let hint = ProviderAccountL10n.text(
-            "While an Aside turn runs, its goat2 MCP server acts as that GOAT thread. Anything else using the same browser or a full-access GOAT token can too.",
-            "Aside 턴이 실행되는 동안 Aside의 goat2 MCP 서버가 그 GOAT 스레드로 동작해요. 같은 브라우저나 전체 액세스 GOAT 토큰을 쓰는 다른 프로그램도 똑같이 할 수 있어요.",
+            "While an Aside turn runs, its goat2 MCP server acts as that GOAT thread. Each turn has its own ID, so other conversations and programs cannot act as the thread.",
+            "Aside 턴이 실행되는 동안 Aside의 goat2 MCP 서버가 그 GOAT 스레드로 동작해요. 턴마다 고유 ID가 있어서 다른 대화나 프로그램은 그 스레드로 동작할 수 없어요.",
             locale: effectiveLocale
         )
         let desktopNote = ProviderAccountL10n.text(

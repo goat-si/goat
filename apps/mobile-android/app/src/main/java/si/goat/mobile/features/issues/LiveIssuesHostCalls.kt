@@ -1,8 +1,8 @@
 package si.goat.mobile.features.issues
 
+import si.goat.mobile.core.rpc.freshCid
 import java.net.URLDecoder
 import java.util.Locale
-import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -23,8 +23,6 @@ internal class LiveIssuesHostCalls(
         val machineRef: JSONObject?,
         val rawThreadId: String?,
     )
-
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private fun isAbsolutePath(path: String): Boolean {
         val p = path.trim()

@@ -6,10 +6,7 @@ export const AGENT_CARD_WIDTH_PX = 240;
 export const AGENT_CARD_GAP_PX = 12;
 /** Something on the column this close below the cards' top leaves no room for a card above it. */
 const MIN_CARD_SPACE_PX = 160;
-/**
- * Every card's picture is 16:10: the server browser opens pages at 1280x800, and Mac displays,
- * where desktop apps run, are 16:10. Any page or window letterboxes inside it.
- */
+/** Match the 1280×800 browser and Mac display aspect ratio, letterboxing other sizes as needed. */
 const AGENT_VIEW_ASPECT = 16 / 10;
 /** The card's padding and two-line header around its picture's well, in px. */
 const CARD_CHROME = { width: 24, height: 70 } as const;
@@ -18,25 +15,18 @@ const LARGE_MAX_WIDTH_PX = 720;
 /** The large view takes up to this share of the pane, so the conversation stays in sight. */
 const LARGE_PANE_SHARE = 0.5;
 
-/**
- * Whether a card fits in the gutter right of the conversation column. Cards overlay the pane, so
- * when one would cover the conversation they hide instead of moving it.
- */
+/** Hide cards that would cover the conversation so the column never shifts. */
 export function agentCardFits(paneWidth: number, contentWidth: number) {
   const gutter = (paneWidth - Math.min(contentWidth, paneWidth)) / 2;
   return gutter >= AGENT_CARD_WIDTH_PX + 2 * AGENT_CARD_GAP_PX;
 }
 
-/** The card's height for a width; the picture keeps its aspect at every size. */
 const agentCardHeight = (width: number, browser: boolean) => {
   const chrome = browser ? LARGE_BROWSER_CHROME : CARD_CHROME;
   return chrome.height + (width - chrome.width) / AGENT_VIEW_ASPECT;
 };
 
-/**
- * The large view's width: it follows the pane's width, capped so the whole card fits the height
- * it has. Only its frame changes size; the page inside keeps its own viewport.
- */
+/** Fit the frame to the available height without changing the page viewport. */
 function largeAgentViewWidth(paneWidth: number, maxHeight: number, browser: boolean) {
   const chrome = browser ? LARGE_BROWSER_CHROME : CARD_CHROME;
   const byHeight = (maxHeight - chrome.height) * AGENT_VIEW_ASPECT + chrome.width;
@@ -119,7 +109,6 @@ export interface AgentScreenLayout {
   readonly large: (AgentCardsPlacement & { readonly width: number }) | null;
 }
 
-/** Lays out cards and the large view for a pane, a viewport, and what already floats there. */
 export function layoutAgentScreen(input: {
   readonly pane: Box;
   readonly viewport: { readonly width: number; readonly height: number };

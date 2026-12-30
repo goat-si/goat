@@ -1,17 +1,7 @@
 // Parity-Pair: crates/goat2-client-core/src/thread_control/resend_fold.rs
-// Fold-level queue reducer: a line-for-line TypeScript port of the queue arms of crates/goat2-thread-store/src/fold.rs
-// (apply + apply_event) over the generated contracts-rs Fold. It is the one client queue state machine: the phone's
-// tracker (queueTracker.ts) and the web's deriveThread fold through it, so both show what the host's fold holds
-// (owner decision 2026-12-07, docs/design/devlog/2026-12-08-goat2-client-s4-queue-unify.md).
-//
-// One client policy differs from the store: a checkpoint line restores its fold (a client that subscribed mid-log
-// replays from it), while the store never restores its own state from a checkpoint.
+// Mirrors crates/goat2-thread-store/src/fold.rs, except checkpoint lines restore fold for mid-log subscribers.
 import type { Fold, HeldInputs, LogLine, QueuedInput, RequestOpened } from "@goat2/contracts-rs";
 
-/**
- * Resolves the seq at which `checkpointFold` should be applied when replaying `lines`, or `null`
- * if a `checkpoint` line at or after `checkpointFoldSeq` already supersedes it.
- */
 export function resolveCaughtUpFoldSeq(state: {
   readonly checkpointFold: Fold | null;
   readonly checkpointFoldSeq?: number | null | undefined;
@@ -38,12 +28,8 @@ export function emptyFold(): Fold {
   };
 }
 
-// fold.rs resend_request_id.
 const resendRequestId = (runId: string): string => `resend:${runId}`;
 
-// goat2_contracts::serde_util::is_rfc3339: YYYY-MM-DDTHH:MM:SS, optional fraction, then Z or +HH:MM / -HH:MM, with
-// field ranges checked (a leap second :60 passes, Feb 30 does not). fold.rs iso: a malformed line time leaves the run
-// start unknown.
 export function isRfc3339(s: string): boolean {
   const digitsAt = (from: number, to: number): boolean => {
     if (to > s.length) return false;
@@ -84,14 +70,12 @@ export function isRfc3339(s: string): boolean {
 
 const iso = (at: string): string | undefined => (isRfc3339(at) ? at : undefined);
 
-// goat2_contracts::limits::NEEDS_YOU_SUMMARY_MAX_CHARS and text::clamp_chars (Unicode scalar values).
 const NEEDS_YOU_SUMMARY_MAX_CHARS = 200;
 const clampChars = (text: string, max: number): string => {
   const chars = Array.from(text);
   return chars.length > max ? chars.slice(0, max).join("") : text;
 };
 
-/** The mutable working copy of the queue fields one line may change (fold.rs mutates the Fold in place). */
 interface Work {
   activeRunId: string | null;
   activeRunStartedAt: string | undefined;
@@ -113,7 +97,6 @@ function takeAt<T extends { readonly inputId: string }>(list: T[], inputId: stri
   return pos < 0 ? undefined : list.splice(pos, 1)[0];
 }
 
-// fold.rs ensure_resend: index of the hold for 'runId', creating it and its resend request if needed.
 function ensureResend(w: Work, runId: string, at: string): number {
   const requestId = resendRequestId(runId);
   if (!w.openRequests.some((r) => r.requestId === requestId)) {
@@ -336,9 +319,53 @@ function applyEvent(w: Work, line: LogLine): void {
   }
 }
 
-/** Applies one log line to the queue fields of a `Fold` (fold.rs apply). Returns a new Fold; the input is not changed. */
+function needsFoldNormalization(fold: Fold): boolean {
+  if (fold.steeredInputs !== undefined && fold.steeredInputs.length === 0) return true;
+  if (fold.pendingSteers !== undefined && fold.pendingSteers.length === 0) return true;
+  if (fold.startingInputIds !== undefined) {
+    if (fold.startingInputIds.length === 0) return true;
+    for (const id of fold.startingInputIds) {
+      if (!fold.queuedInputs.some((q) => q.inputId === id) || fold.activeRunInputIds.includes(id)) return true;
+    }
+  }
+  return false;
+}
+
 export function applyQueueFoldLine(fold: Fold, line: LogLine): Fold {
   if (line.type === "checkpoint") return line.fold;
+  // Fast paths for the high-frequency lines that never mutate queue arrays: avoids cloning 6+ arrays per line.
+  if (!needsFoldNormalization(fold)) {
+    switch (line.type) {
+      case "item.completed": {
+        const reached =
+          fold.activeRunReachedEngine ||
+          (line.runId !== null && line.runId !== undefined && fold.activeRunId === line.runId);
+        return {
+          ...fold,
+          activeRunReachedEngine: reached,
+          counters: { ...fold.counters, items: fold.counters.items + 1 },
+        };
+      }
+      case "run.accepted": {
+        if (fold.activeRunReachedEngine || line.runId === null || line.runId === undefined || fold.activeRunId !== line.runId) {
+          return fold;
+        }
+        return { ...fold, activeRunReachedEngine: true };
+      }
+      case "input.steering":
+      case "input.steer_read":
+      case "input.accepted":
+      case "input.changed":
+      case "input.delivered":
+      case "run.started":
+      case "request.opened":
+      case "request.resolved":
+      case "run.finished":
+        break;
+      default:
+        return fold;
+    }
+  }
   const w: Work = {
     activeRunId: fold.activeRunId,
     activeRunStartedAt: fold.activeRunStartedAt,
@@ -392,15 +419,10 @@ export function applyQueueFoldLine(fold: Fold, line: LogLine): Fold {
   };
 }
 
-/** The host's pending queue (actor.rs pending_in): queued inputs not carried by the active run, in order. */
 export function pendingQueuedInputs(fold: Fold): QueuedInput[] {
   return fold.queuedInputs.filter((q) => !fold.activeRunInputIds.includes(q.inputId));
 }
 
-/**
- * What a client shows of the pending queue: inputs the host admitted to start the next run (startingInputIds) are the
- * start of that run, drawn as sent; every other pending input is a queue row. The same on every client.
- */
 export function queueRows(fold: Fold): { readonly queued: QueuedInput[]; readonly starting: QueuedInput[] } {
   const starting = new Set(fold.startingInputIds ?? []);
   const queued: QueuedInput[] = [];
@@ -409,7 +431,6 @@ export function queueRows(fold: Fold): { readonly queued: QueuedInput[]; readonl
   return { queued, starting: startingRows };
 }
 
-/** What a client holds of a thread's log: the lines in seq order and the fold it caught up from, if any. */
 export interface QueueReplayState {
   readonly checkpointFold: Fold | null;
   readonly checkpointFoldSeq?: number | null | undefined;
@@ -418,18 +439,11 @@ export interface QueueReplayState {
 }
 
 export interface QueueReplay {
-  /** The fold so far. */
   readonly fold: () => Fold;
-  /** Folds one line of `state.lines` (in order); seeds the caught-up fold first when the line is past its seq. */
   readonly apply: (line: LogLine) => { readonly before: Fold; readonly after: Fold; readonly seeded: Fold | null };
-  /** Seeds the caught-up fold if no line was past its seq; returns the final fold. */
   readonly finish: () => { readonly fold: Fold; readonly seeded: Fold | null };
 }
 
-/**
- * Replays a client's lines through the queue fold: a caught-up fold (a subscription snapshot or a checkpoint whose
- * line is no longer held) is seeded at its seq (`resolveCaughtUpFoldSeq`), then every later line is folded.
- */
 export function createQueueReplay(state: QueueReplayState): QueueReplay {
   const caughtUpSeq = resolveCaughtUpFoldSeq(state);
   let fold = emptyFold();

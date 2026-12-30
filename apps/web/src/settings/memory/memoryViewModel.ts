@@ -44,7 +44,7 @@ export const DREAM_STAGE_ORDER = ["collect", "consolidate", "gate", "commit"] as
 
 export type MemoryOverviewScopeFilter = "all" | "shared" | `bot:${string}`;
 
-export interface NewPageFolderOption {
+interface NewPageFolderOption {
   readonly prefix: string;
   readonly label: string;
   readonly templateTitle: string;
@@ -65,13 +65,13 @@ export const NEW_PAGE_FOLDER_OPTIONS: readonly NewPageFolderOption[] = [
   { prefix: "tasks/", label: "Tasks", templateTitle: "Task name" },
 ];
 
-export interface EpisodicMonthGroup {
+interface EpisodicMonthGroup {
   readonly monthKey: string;
   readonly label: string;
   readonly files: readonly MemoryFileEntry[];
 }
 
-export interface DiffWordSpan {
+interface DiffWordSpan {
   readonly text: string;
   readonly changed: boolean;
 }
@@ -83,13 +83,13 @@ export interface UnifiedDiffRow {
   readonly spans: readonly DiffWordSpan[];
 }
 
-export interface HistoryRunDayGroup {
+interface HistoryRunDayGroup {
   readonly dayKey: string;
   readonly label: string;
   readonly runs: readonly MemoryHistoryRun[];
 }
 
-export interface MemoryForgetPurgeTarget {
+interface MemoryForgetPurgeTarget {
   readonly path?: string;
   readonly sentence?: string;
   readonly historyVersionCount?: number;
@@ -103,7 +103,7 @@ export interface MemoryForgetPurgeScope {
   readonly hasGitDir: boolean;
 }
 
-export interface MemoryTreeGroup {
+interface MemoryTreeGroup {
   readonly id: string;
   readonly label: string;
   readonly prefix: string | null;
@@ -933,7 +933,7 @@ export function estimateForgetPurgeScope(
 }
 
 /** What a memory tree row shows: a human title when the host knows one, the file name otherwise. */
-export interface MemoryFileRowLabel {
+interface MemoryFileRowLabel {
   /** Main label: the file's title (project name, thread title, bot name, page title) or file name. */
   readonly primary: string;
   /** Smaller second line: the file name under a title, plus the host's context (date, bot). */

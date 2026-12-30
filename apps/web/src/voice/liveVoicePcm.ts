@@ -20,7 +20,6 @@ export interface LivePcmPlayer {
   enqueue(buffer: ArrayBuffer, generation: string): void;
   /** Stops what is queued of that generation and refuses the rest of it. Other generations keep playing. */
   cut(generation: string): void;
-  /** Milliseconds of that generation that reached the speaker. */
   heardMs(generation: string): number;
   setGain(gain: number, rampSeconds: number): void;
   close(): void;

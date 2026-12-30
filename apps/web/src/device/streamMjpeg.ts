@@ -142,7 +142,6 @@ export function openMjpegFeed(options: {
 export interface MjpegPainter {
   readonly attach: (image: HTMLImageElement | null) => void;
   readonly push: (picture: Blob) => void;
-  /** Lets go of the image and the last picture. */
   readonly reset: () => void;
 }
 

@@ -9,11 +9,9 @@ pub(super) struct CachedRead {
     pub body: Vec<u8>,
 }
 
-/// Entries are keyed by (credential scope, request key) so an answer read with one credential is
-/// never served to another. Oldest entries leave first once either bound is reached. Each scope has
-/// a generation that a mutation bumps: a read that started under an older generation may not
-/// publish its answer or be served from the cache. Generations are one integer per credential that
-/// ever wrote through this client, plus one for writes sent without a credential.
+/// Isolate reads by credential and request. Evict oldest first at either limit. Writes advance
+/// the credential's generation (global for unscoped writes), preventing older reads from using
+/// or populating the cache.
 pub(super) struct ConditionalCache {
     max_entries: usize,
     max_bytes: usize,

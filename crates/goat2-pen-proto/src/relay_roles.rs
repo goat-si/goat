@@ -1,18 +1,14 @@
-//! Which relays carry this node's traffic (primary) and which only take over when every primary is unusable (standby).
-//!
-//! A role belongs to a relay origin, never to a list: relay lists, invite tokens and pairing codes stay plain URLs, so
-//! older builds read them unchanged. A relay without a recorded role is primary.
+//! Relay roles are keyed by origin and default to primary. Lists, invites and pairing codes
+//! retain plain URLs for older clients.
 
 use std::collections::BTreeMap;
 
 use crate::strictjson::{Fields, Value};
 use crate::wire::relay_key;
 
-/// The note after a relay in a compiled list that marks it standby. It sits in the comment, so a reader that knows no
-/// roles still reads the plain URL.
+/// Mark standby relays in comments so older readers still see plain URLs.
 pub const STANDBY_NOTE: &str = "role=standby";
 
-/// A relay's role.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum RelayRole {
     /// Dialed first, and kept connected by a node that lists it.
@@ -51,18 +47,15 @@ impl RelayRoles {
         self.0.get(&relay_key(url)).copied().unwrap_or_default()
     }
 
-    /// Whether `url` is a standby relay.
     pub fn is_standby(&self, url: &str) -> bool {
         self.role(url) == RelayRole::Standby
     }
 
-    /// Whether a node configured with `configured` keeps `url` in reserve: it is standby and the node has a primary.
-    /// A node that lists standby relays only has nothing to stand by for and uses them as its relays.
+    /// Reserve standby relays only if the node has a primary. Otherwise use them directly.
     pub fn stands_by(&self, configured: &[String], url: &str) -> bool {
         self.is_standby(url) && configured.iter().any(|u| !self.is_standby(u))
     }
 
-    /// Records a role.
     pub fn set(&mut self, url: &str, role: RelayRole) {
         self.0.insert(relay_key(url), role);
     }
@@ -99,7 +92,6 @@ impl RelayRoles {
         ])
     }
 
-    /// Reads the saved form.
     pub fn from_value(v: &Value) -> Result<Self, String> {
         let f = Fields::of(v, &["primary", "standby"]).map_err(|e| e.to_string())?;
         let mut roles = Self::default();

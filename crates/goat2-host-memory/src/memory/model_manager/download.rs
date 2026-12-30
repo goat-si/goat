@@ -182,10 +182,6 @@ impl BekkoModelManager {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Internal download & status helpers
-    // -----------------------------------------------------------------------
-
     pub(super) fn reset_cancel_channel(&self) -> watch::Receiver<bool> {
         let mut guard = self.cancel_tx.lock().unwrap_or_else(|p| p.into_inner());
         let (tx, rx) = watch::channel(false);
@@ -474,10 +470,6 @@ pub async fn verify_file_sha256(
     }
     Ok(actual_hex)
 }
-
-// ---------------------------------------------------------------------------
-// Internal validation, I/O & error classification helpers
-// ---------------------------------------------------------------------------
 
 pub(super) fn manifest_onnx_sha256(manifest: &BekkoModelManifest) -> Option<String> {
     manifest

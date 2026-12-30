@@ -9,9 +9,7 @@ pub mod server;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-/// JSON-RPC method-not-found error code.
 pub const METHOD_NOT_FOUND: i64 = -32601;
-/// JSON-RPC internal error code.
 pub const INTERNAL_ERROR: i64 = -32603;
 
 /// A JSON-RPC request id. Codex uses integers for its own requests; GOAT does too.
@@ -73,7 +71,6 @@ pub enum Incoming {
     },
 }
 
-/// Why a line could not be read as a frame.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ProtocolError {
     #[error("line is not JSON: {0}")]
@@ -86,7 +83,6 @@ pub enum ProtocolError {
     BadMember(String),
 }
 
-/// Classify one line from Codex.
 pub fn parse_incoming(line: &str) -> Result<Incoming, ProtocolError> {
     let value: Value =
         serde_json::from_str(line).map_err(|error| ProtocolError::NotJson(error.to_string()))?;

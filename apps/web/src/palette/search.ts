@@ -1,7 +1,4 @@
 import { useLatestRef } from "../lib/useLatest";
-// Global thread search helpers & debounced host search RPC adapter for Wave 6-W2 Command Palette.
-// Matches P5-S SearchRequest / SearchMatch / SearchResults shapes (crates/goat2-host/src/search/mod.rs)
-// with honest offline/error fallback.
 import { useEffect, useRef, useState } from "react";
 import type { ThreadKindKnown } from "@goat2/contracts-rs";
 import { useWebLocale, webT } from "../i18n/index.ts";
@@ -116,11 +113,7 @@ const hostSearcherCache = new WeakMap<
   { readonly fn: unknown; readonly searcher: HostThreadSearcher }
 >();
 
-/**
- * Runtime detection of a P5-S `searchThreads` RPC on `HostClient` (or an injected test/host adapter).
- * Returns null when the connected client does not expose a search RPC yet, so the palette stays on
- * instant local card search without showing false errors.
- */
+/** Clients without a search RPC can still search local cards without showing an error. */
 /** Matches `THREAD_SEARCH_PROJECT_IDS_MAX` in `goat2-contracts` (`crates/goat2-host/src/search/ws.rs`). */
 const WIRE_SEARCH_PROJECT_IDS_MAX = 200;
 /** Matches `THREAD_SEARCH_HOSTS_MAX` in `goat2-contracts`. */

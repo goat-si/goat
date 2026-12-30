@@ -280,50 +280,13 @@ fn split_secret_flag_assignment(arg: &str) -> Option<(&str, &str)> {
 }
 
 fn scrub_scalar(arg: &str, live_secrets: &SecretSet, rep: &str) -> String {
-    let step1 = scrub_url_userinfo(arg, rep);
+    let step1 = crate::redact_url_userinfo_with_mode(
+        arg,
+        rep,
+        crate::UrlUserinfoMode::PreserveUsernameWithPassword,
+    );
     let step2 = live_secrets.replace_in(&step1, rep);
     crate::redact_text(&step2)
-}
-
-/// Masks `scheme://user:pass@host` and `scheme://token@host` embedded anywhere in `text`.
-fn scrub_url_userinfo(text: &str, rep: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut cursor = 0;
-    while let Some(rel) = text[cursor..].find("://") {
-        let scheme_end = cursor + rel;
-        let auth_start = scheme_end + 3;
-        let rest = &text[auth_start..];
-        // Authority ends at the first `/`, `?`, `#`, whitespace, or quote.
-        let auth_end_rel = rest
-            .find(['/', '?', '#', ' ', '\t', '\n', '\r', '"', '\''])
-            .unwrap_or(rest.len());
-        let authority = &rest[..auth_end_rel];
-        if let Some(at_pos) = authority.rfind('@') {
-            let userinfo = &authority[..at_pos];
-            if !userinfo.is_empty() {
-                out.push_str(&text[cursor..auth_start]);
-                if let Some((user, pass)) = userinfo.split_once(':') {
-                    if pass.is_empty() {
-                        out.push_str(rep);
-                        out.push(':');
-                    } else {
-                        out.push_str(user);
-                        out.push(':');
-                        out.push_str(rep);
-                    }
-                } else {
-                    out.push_str(rep);
-                }
-                out.push('@');
-                cursor = auth_start + at_pos + 1;
-                continue;
-            }
-        }
-        out.push_str(&text[cursor..auth_start]);
-        cursor = auth_start;
-    }
-    out.push_str(&text[cursor..]);
-    out
 }
 
 #[cfg(test)]
@@ -385,6 +348,10 @@ mod tests {
             "--",
             "note-ephemeral-live-token-xyz",
             "https://user:pw@git.example.com/org/repo.git",
+            "git+ssh://git@github.com/org/repo.git",
+            "https://git:s3cr3t@github.com/org/repo.git",
+            "https://user:pa<ss@git.example.com/org/repo.git",
+            "https://to<ken@registry.example.com/pkg",
         ]
         .into_iter()
         .map(String::from)
@@ -401,6 +368,10 @@ mod tests {
                 "--",
                 "note-[REDACTED]",
                 "https://user:[REDACTED]@git.example.com/org/repo.git",
+                "git+ssh://git@github.com/org/repo.git",
+                "https://git:[REDACTED]@github.com/org/repo.git",
+                "https://user:[REDACTED]@git.example.com/org/repo.git",
+                "https://[REDACTED]@registry.example.com/pkg",
             ]
         );
     }

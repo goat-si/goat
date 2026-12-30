@@ -1,17 +1,11 @@
-//! Capability flags equal to GOAT v1 `CodexProviderCapabilitiesV2`
-//! (`apps/server/src/orchestration-v2/Adapters/CodexCapabilities.ts:3-101`, goat origin/dev 916b5ccc).
-//!
-//! The flags describe Codex itself, as v1 declares them. The driver implements a subset of the
-//! operations they imply; callers check [IMPLEMENTED_OPERATIONS] before using one, and the host
-//! never infers an operation from a flag alone. Native fork (`canForkThread`, `canForkFromTurn`,
-//! `forkHonorsTargetCwd`) is backed by `thread/fork` (src/engine/fork.rs); rollback, snapshot
-//! reads and dynamic tool callbacks are not implemented.
+//! Codex capabilities follow CodexCapabilities.ts:3-101. Check [IMPLEMENTED_OPERATIONS] separately
+//! before dispatch. The driver supports native fork but lacks rollback, snapshot reads and dynamic
+//! tool callbacks.
 
 use serde_json::json;
 
 use crate::contract::ProviderCapabilities;
 
-/// Operations the driver implements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operation {
     ThreadStart,

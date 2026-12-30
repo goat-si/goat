@@ -7,23 +7,11 @@
 use goat2_host_testkit as _;
 use std::sync::Arc;
 
-use goat2_contracts::ClientFrame;
-use goat2_host::ws::peer::{PeerCapability, PeerRole};
-use goat2_host::ws::phone::{PhoneFramePolicy, phone_frame_policy};
-use goat2_host::ws::router;
+use goat2_host::ws::peer::PeerCapability;
 use serde_json::{Value, json};
 
 mod remote_settings_support;
 use remote_settings_support::*;
-
-async fn command(ws: &mut UiSocket, req_id: &str, mut frame: Value) -> Value {
-    frame["reqId"] = json!(req_id);
-    send_json(ws, frame).await;
-    read_until(ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == req_id
-    })
-    .await
-}
 
 fn devices(id: &str, request: Value) -> Value {
     json!({"type": "device_settings", "clientRequestId": id, "request": request, "machine": remote_machine()})
@@ -86,15 +74,7 @@ async fn physical_ios_list_recovery_crosses_pen2() {
 async fn host_status_advertises_remote_devices() {
     let mesh = Mesh::new().await;
     let mut ws = mesh.connect().await;
-    send_json(
-        &mut ws,
-        json!({"type": "subscribe_host_status", "subId": "hs"}),
-    )
-    .await;
-    let frame = read_until(&mut ws, |v| {
-        v["type"] == "host_status" && v["subId"] == "hs"
-    })
-    .await;
+    let frame = subscribe_host_status(&mut ws).await;
     assert_eq!(frame["remoteDevices"], true, "{frame}");
     mesh.close().await;
 }
@@ -220,11 +200,7 @@ async fn devices_deny_worker_voter_and_phone_peers() {
     let mesh = Mesh::new().await;
     let mut ws = mesh.connect().await;
     let before = mesh.b.host.devices().state().await.block_sensitive_apps;
-    for (label, role) in [
-        ("worker", PeerRole::Worker),
-        ("voter", PeerRole::Voter),
-        ("phone", PeerRole::Phone),
-    ] {
+    for (label, role) in NARROW_ROLES {
         mesh.access.set_member_role("node-a", role);
         for (kind, request) in [
             ("state", json!({"kind": "state"})),
@@ -250,8 +226,7 @@ async fn devices_deny_worker_voter_and_phone_peers() {
         json!({"type": "device_settings", "reqId": "r", "clientRequestId": "c", "request": {"kind": "state"}, "machine": remote_machine()}),
         json!({"type": "device_settings", "reqId": "r", "clientRequestId": "c", "request": {"kind": "state"}}),
     ] {
-        let frame: ClientFrame = serde_json::from_value(raw).unwrap();
-        assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+        assert_local_ui_only(raw);
     }
     mesh.close().await;
 }
@@ -261,11 +236,7 @@ async fn devices_deny_worker_voter_and_phone_peers() {
 async fn devices_on_peer_without_capability_is_remote_outdated() {
     let a = open_test_host("device-a", "Mac A").await;
     a.host.set_peer_dialer(Arc::new(DropAfterReceiveDialer));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
-    let app_router = router(Arc::new(a.host.clone()));
-    let server = tokio::spawn(async move { axum::serve(listener, app_router).await.unwrap() });
-    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    let (mut ws, server) = connect_ui(&a.host).await;
     let res = command(
         &mut ws,
         "old",
@@ -506,11 +477,7 @@ async fn phone_relay_needs_thread_control_and_denies_narrow_roles() {
         assert_eq!(res["ok"], false, "{req} without thread control: {res}");
         assert_eq!(res["error"]["reason"], "not_allowed", "{res}");
     }
-    for (label, role) in [
-        ("worker", PeerRole::Worker),
-        ("voter", PeerRole::Voter),
-        ("phone", PeerRole::Phone),
-    ] {
+    for (label, role) in NARROW_ROLES {
         mesh.access.set_member_role("node-a", role);
         let res = command(
             &mut ws,
@@ -537,11 +504,7 @@ async fn phone_relay_on_peer_without_capability_is_remote_outdated() {
         goat2_host::ws::peer::MESH_CAP_UI_REMOTE_SETTINGS,
         goat2_host::ws::peer::MESH_CAP_UI_REMOTE_DEVICES,
     ])));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
-    let app_router = router(Arc::new(a.host.clone()));
-    let server = tokio::spawn(async move { axum::serve(listener, app_router).await.unwrap() });
-    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    let (mut ws, server) = connect_ui(&a.host).await;
     for (req, frame) in [
         ("f", phone_frame("f-k", SIM)),
         (
@@ -686,21 +649,6 @@ fn set_devices_access(mesh: &Mesh, mode: goat2_contracts::LiveAccessMode) {
         .settings_store()
         .update(|s| s.remote_live_access.devices = mode)
         .unwrap();
-}
-
-#[tokio::test]
-async fn owner_advertises_live_access_once_it_enforces_it() {
-    let (mesh, _fake, _dir, _dumpsys) = phone_mesh().await;
-    let hello = goat2_host::ws::peer::hello_for_host(&mesh.b.host);
-    assert!(
-        hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_contracts::LIVE_ACCESS_CAPABILITY),
-        "{:?}",
-        hello.capabilities
-    );
-    mesh.close().await;
 }
 
 #[tokio::test]

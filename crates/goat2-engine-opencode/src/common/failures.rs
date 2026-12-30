@@ -265,31 +265,19 @@ pub(crate) fn safe_failure(
     engine: &str,
     category: FailureCategory,
 ) -> (String, &'static str, bool) {
-    match category {
-        FailureCategory::Auth => (
-            format!("{engine} sign-in required: the provider rejected the credentials."),
-            "provider_error",
-            true,
-        ),
-        FailureCategory::UsageLimit => (
-            format!("{engine} usage limit reached."),
-            "usage_limit",
-            false,
-        ),
-        FailureCategory::Billing => (
-            format!("{engine} stopped: the provider account needs billing or credits."),
-            "provider_error",
-            false,
-        ),
-        FailureCategory::ModelNotFound => (
-            format!("{engine} stopped: the selected model was not found."),
-            "provider_error",
-            false,
-        ),
-        FailureCategory::SchemaEnforcement => (
-            goat2_engine_api::schema_failure_message(engine, false),
-            super::step_end::SCHEMA_CLASS,
-            false,
-        ),
-    }
+    let core = match category {
+        FailureCategory::Auth => goat2_engine_sdk::SafeFailureCategory::Auth,
+        FailureCategory::UsageLimit => goat2_engine_sdk::SafeFailureCategory::UsageLimit,
+        FailureCategory::Billing => goat2_engine_sdk::SafeFailureCategory::Billing,
+        FailureCategory::ModelNotFound => goat2_engine_sdk::SafeFailureCategory::ModelNotFound,
+        FailureCategory::SchemaEnforcement => {
+            return (
+                goat2_engine_api::schema_failure_message(engine, false),
+                super::step_end::SCHEMA_CLASS,
+                false,
+            );
+        }
+    };
+    let failure = goat2_engine_sdk::safe_failure(engine, core);
+    (failure.message, failure.kind, failure.auth)
 }

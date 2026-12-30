@@ -1,4 +1,4 @@
-//! Unified `0xdead10cc`-safe `SiblingShellStore` combining KV, Shell Cards, FTS5, and Legacy Import.
+//! Shell store access and schema migration.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,7 +20,6 @@ use crate::shell_cards::{
 use crate::sibling_store::SchemaHook;
 use crate::{CacheConfig, LifecycleOutcome, Phase, QuiesceReport, ReadClass, WriteClass};
 
-/// Target `PRAGMA user_version` for `shell-store.sqlite` (v2: narrowed `shell_cards_au` FTS5 trigger).
 pub const SHELL_STORE_SCHEMA_VERSION: i64 = 2;
 
 /// Unified `SchemaHook` initializing `kv_entries`, `shell_cards`, and `shell_cards_fts` atomically.
@@ -50,13 +49,13 @@ impl SchemaHook for ShellStoreSchema {
     }
 }
 
-/// Complete `0xdead10cc`-safe sibling shell store for KV, shell cards, FTS5, and legacy cutover.
+/// Suspension-aware access to shell cards, search, KV data and legacy import.
 pub struct SiblingShellStore {
     engine: SiblingDbEngine,
 }
 
 impl SiblingShellStore {
-    /// Opens `shell-store.sqlite` immediately and verifies schema v1.
+    /// Open the shell store and verify its schema immediately.
     pub fn open(
         path: impl Into<PathBuf>,
         generation: u64,
@@ -113,7 +112,7 @@ impl SiblingShellStore {
         self.engine.trim_memory()
     }
 
-    // ---- KV ----
+    // Generic KV writes cannot change cutover markers.
 
     pub fn kv_get(
         &self,
@@ -224,7 +223,7 @@ impl SiblingShellStore {
             .read(generation, class, |c| kv::stats(c, namespace, now_ms))
     }
 
-    // ---- Shell Cards ----
+    // Card identity includes the environment as well as the thread.
 
     pub fn cards_get(
         &self,
@@ -316,7 +315,7 @@ impl SiblingShellStore {
         })
     }
 
-    // ---- FTS5 ----
+    // FTS5 integrity checks issue an INSERT and require writer admission.
 
     pub fn fts_search(
         &self,
@@ -341,7 +340,7 @@ impl SiblingShellStore {
             .write(generation, class, fts::verify_fts_integrity)
     }
 
-    // ---- Legacy Import ----
+    // Reading the migration report does not open the legacy databases.
 
     pub fn legacy_import_status(
         &self,
@@ -354,11 +353,8 @@ impl SiblingShellStore {
         })
     }
 
-    /// Runs the race-free, crash-safe one-time legacy import.
-    ///
-    /// Fast-paths if already `ImportedPendingCleanup` or `Complete` without touching legacy files;
-    /// otherwise stages legacy sources read-only under suspension accounting (`ExternalOpGuard`),
-    /// then commits atomically under `PRAGMA synchronous = FULL` before authorizing cleanup.
+    /// Skip legacy files once imported. Track read-only staging through suspension and
+    /// commit atomically with FULL sync before authorizing cleanup.
     pub fn legacy_import_run(
         &self,
         generation: u64,

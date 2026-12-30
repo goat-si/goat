@@ -15,14 +15,7 @@ fn emit_item(t: &T, id: &ThreadId, item_id: &str, body: TurnItemBody) {
     let mut item = late_text(id, item_id, "");
     item.status = TurnItemStatus::Completed;
     item.body = body;
-    t.fake.emit(
-        id,
-        goat2_host::engine::EngineEvent::ItemCompleted {
-            turn_id: t.fake.active_turn(id).unwrap(),
-            item: Box::new(item),
-            locator: None,
-        },
-    );
+    t.emit_item(id, &t.fake.active_turn(id).unwrap(), item);
 }
 
 fn logged(t: &T, id: &ThreadId, item_id: &str) -> bool {
@@ -59,8 +52,7 @@ async fn oversized_engine_items_leave_the_thread_running_and_sendable() {
     assert!(!shut_down(&t, &id));
     // The full text is read back through the item detail a client asks for.
     let detail = t
-        .host
-        .command(ClientFrame::GetTurnItem {
+        .command_ok(ClientFrame::GetTurnItem {
             machine: None,
             req_id: "r-detail".into(),
             client_request_id: "big-detail".into(),
@@ -68,8 +60,7 @@ async fn oversized_engine_items_leave_the_thread_running_and_sendable() {
             item_id: "big-command".into(),
             run_id: None,
         })
-        .await
-        .unwrap();
+        .await;
     let detail = serde_json::to_string(&detail).unwrap();
     assert!(detail.contains(&serde_json::to_string(&huge("cmd")).unwrap()));
     assert!(t.fake.finish_turn(&id, "done"));
@@ -137,10 +128,8 @@ async fn a_thread_fenced_by_an_io_error_recovers_without_a_host_restart() {
     emit_item(&t, &id, "lost", reasoning());
     eventually("engine stopped", || shut_down(&t, &id)).await;
     let refused = t
-        .host
-        .command(send_frame(&id, "io-refused", InputMode::Followup))
-        .await
-        .unwrap_err();
+        .command_err(send_frame(&id, "io-refused", InputMode::Followup))
+        .await;
     assert_eq!(refused.reason, "restart_required", "{refused:?}");
     fail_syncs(&store, false);
 
@@ -162,10 +151,8 @@ async fn a_thread_fenced_by_an_io_error_recovers_without_a_host_restart() {
     assert_eq!(seqs, (1..=seqs.len() as u64).collect::<Vec<_>>());
     // The refused message is sent again under its own id, as a client's Retry does: it runs once.
     let before = turns_of(&t, &id);
-    t.host
-        .command(send_frame(&id, "io-refused", InputMode::Followup))
-        .await
-        .unwrap();
+    t.command_ok(send_frame(&id, "io-refused", InputMode::Followup))
+        .await;
     eventually("a new run", || turns_of(&t, &id) == before + 1).await;
     assert_eq!(count(&t, &id, "input.accepted"), 2);
     assert!(running(&t, &other), "the other thread never stopped");
@@ -218,20 +205,7 @@ async fn a_child_result_sent_to_a_fenced_parent_is_reported_once_it_is_back() {
         let parent = start_user_thread(&t, "io-parent", Some("go")).await;
         eventually("the parent runs", || t.fake.active_turn(&parent).is_some()).await;
         let me = caller(&t, &parent).await;
-        let child = child_id(
-            &t.host
-                .mcp()
-                .thread_start(
-                    &me,
-                    ThreadStartMcpInput {
-                        capabilities: None,
-                        interaction_mode: None,
-                        task: "child work".into(),
-                        ..thread_start_input("")
-                    },
-                )
-                .await,
-        );
+        let child = t.child(&me, "child work").await;
         eventually("the child runs", || {
             t.fake.active_turn(&child).is_some() && first_input_delivered(&t, &child)
         })

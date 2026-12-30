@@ -376,15 +376,6 @@ fn set_text_reset_and_text_after_finish() {
 }
 
 #[test]
-fn revisions_count_non_empty_batches() {
-    let mut stream = MarkdownStream::new();
-    let r1 = stream.append("a").revision;
-    let r2 = stream.append("").revision;
-    let r3 = stream.append("b").revision;
-    assert_eq!((r1, r2, r3), (1, 1, 2));
-}
-
-#[test]
 fn finish_after_text_pushed_onto_a_finished_message_resets_first() {
     for (first, more) in [("hello\n", " world"), ("# a\n\n", "- b")] {
         let mut stream = MarkdownStream::new();

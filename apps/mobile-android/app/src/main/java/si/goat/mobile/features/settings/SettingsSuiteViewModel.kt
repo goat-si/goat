@@ -62,6 +62,8 @@ class SettingsSuiteViewModel(
     private val appLocaleStore: SettingsAppLocaleStore? = null,
     /** This device's lock-screen preview choice, AppPreferences.notificationPrivacy (R13-01). */
     private val lockScreenStore: SettingsLockScreenPreviewStore = InMemoryLockScreenPreviewStore(),
+    /** Live workspace snapshot stream for reactive paired-host & connection refreshes without app restart. */
+    private val workspaceFlow: StateFlow<si.goat.mobile.core.models.WorkspaceSnapshot>? = null,
 ) : ViewModel() {
     internal val useDeviceAlertPreferences: Boolean = service !is PreviewSettingsSuiteService
     private val state = MutableStateFlow(
@@ -89,9 +91,13 @@ class SettingsSuiteViewModel(
     private val notificationPrivacy =
         SettingsNotificationPrivacyController(state, service, lockScreenStore, viewModelScope, writeMutex) { ++loadGeneration }
 
-    init {
-        observeSettingsSources(viewModelScope, state, appThemeStore, appLocaleStore, lockScreenStore)
-    }
+    private val observers = SettingsSuiteObservers(
+        viewModelScope, state, service, workspaceFlow, appThemeStore, appLocaleStore, lockScreenStore,
+    ) { load(preserveStatus = true) }
+
+    internal fun setScreenVisible(visible: Boolean) = observers.setScreenVisible(visible)
+
+    internal fun refreshIfLoaded(reloadRemote: Boolean = true) = observers.refreshIfLoaded(reloadRemote)
 
     fun load(preserveStatus: Boolean = false) {
         val generation = ++loadGeneration

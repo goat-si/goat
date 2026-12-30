@@ -8,10 +8,10 @@
 //! do not replace the richer platform-owned runtime schemas.
 
 use crate::{
-    ActionResult, ClickInput, ClipboardReadInput, ClipboardReadOutput, ClipboardWriteInput,
-    ClipboardWriteOutput, CursorAction, CursorPositionOutput, CursorSemantics, DesktopStateOutput,
+    outputs::DesktopObservation, ActionResult, ClickInput, ClipboardReadInput, ClipboardReadOutput,
+    ClipboardWriteInput, ClipboardWriteOutput, CursorAction, CursorPositionOutput, CursorSemantics,
     DragInput, GetCursorPositionInput, GetDesktopStateInput, GetScreenSizeInput,
-    GetWindowStateInput, HotkeyInput, InvokeMenuInput, ListAppsInput, ListAppsOutput,
+    GetWindowStateInput, HotkeyInput, HoverInput, InvokeMenuInput, ListAppsInput, ListAppsOutput,
     ListWindowsInput, ListWindowsOutput, MoveCursorInput, Platform, PressKeyInput, SchemaMode,
     ScreenSizeOutput, ScrollInput, SetWindowFrameInput, ToolAnnotations, ToolContract, ToolInput,
     ToolOutput, TypeTextInput, WindowStateOutput,
@@ -31,6 +31,7 @@ pub fn contracts() -> Vec<ToolContract> {
         set_window_frame(),
         invoke_menu(),
         click(),
+        hover(),
         drag(),
         scroll(),
         clipboard_read(),
@@ -153,10 +154,10 @@ fn contract<I: ToolInput, O: ToolOutput>(
 }
 
 fn get_desktop_state() -> ToolContract {
-    contract::<GetDesktopStateInput, DesktopStateOutput>(
+    contract::<GetDesktopStateInput, DesktopObservation>(
         "get_desktop_state",
-        "Capture the complete primary display for a desktop-scope GUI loop. Linux and Windows return native resolution unless max_image_dimension caps it; macOS caps the long edge at the configured default (1366 px unless changed) when max_image_dimension is omitted, and returns native resolution for 0.",
-        &["screen.capture", "screen.dimensions"],
+        "Read display geometry or pointer position with metadata_only, or capture the complete primary display for a desktop-scope GUI loop (omitting max_image_dimension defaults to 1366 px on macOS; pass 0 for full-size native capture; Linux and Windows return full-size capture by default).",
+        &["screen.capture", "screen.dimensions", "screen.cursor.position"],
         ToolAnnotations {
             read_only: true,
             destructive: false,
@@ -249,10 +250,12 @@ fn invoke_menu() -> ToolContract {
 fn click() -> ToolContract {
     contract::<ClickInput, ActionResult>(
         "click",
-        "Click coordinates or a snapshot-bound element with an explicit target and delivery mode.",
+        "Click coordinates or a snapshot-bound element with an explicit target and delivery mode. Use count 2 for a double-click or button right for a context menu.",
         &[
             "input.pointer.click",
             "input.pointer.click.left",
+            "input.pointer.click.double",
+            "input.pointer.click.right",
             "accessibility.element_tokens",
             "input.delivery_mode",
         ],
@@ -263,6 +266,25 @@ fn click() -> ToolContract {
             open_world: true,
         },
         CursorAction::Click,
+    )
+}
+
+fn hover() -> ToolContract {
+    contract::<HoverInput, ActionResult>(
+        "hover",
+        "Move the pointer to x/y without pressing a button. A window target takes window screenshot pixels. A desktop target takes desktop screenshot pixels and moves the real pointer.",
+        &[
+            "input.pointer.move",
+            "agent_cursor.move",
+            "input.delivery_mode",
+        ],
+        ToolAnnotations {
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+        },
+        CursorAction::Navigate,
     )
 }
 

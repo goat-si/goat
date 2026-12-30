@@ -281,12 +281,13 @@ struct Build11SettingsKoI18nTests {
         #expect(vm.snapshot == nil)
 
         // When Hub A finishes late, stale response must not overwrite state or leave loading stuck.
-        service.snapshotGate?.resume(returning: SettingsHubNodesSnapshot(
+        let hubASnapshot = SettingsHubNodesSnapshot(
             hubID: hubA.id,
             hubLabel: hubA.label,
             hubConnected: true,
             importNotices: [SettingsHubImportNotice(id: "n1", text: "Imported")]
-        ))
+        )
+        service.snapshotGate?.resume(returning: hubASnapshot)
         service.snapshotGate = nil
         await loadTask.value
         #expect(vm.loading == false)
@@ -295,12 +296,7 @@ struct Build11SettingsKoI18nTests {
         // Load Hub A cleanly, then switch to failing connected Hub C: stale Hub A snapshot must be cleared.
         let loadHubA = Task { await vm.selectHub(hubA.id) }
         while service.snapshotGate == nil { await Task.yield() }
-        service.snapshotGate?.resume(returning: SettingsHubNodesSnapshot(
-            hubID: hubA.id,
-            hubLabel: hubA.label,
-            hubConnected: true,
-            importNotices: [SettingsHubImportNotice(id: "n1", text: "Imported")]
-        ))
+        service.snapshotGate?.resume(returning: hubASnapshot)
         service.snapshotGate = nil
         await loadHubA.value
         #expect(vm.snapshot?.hubID == hubA.id)
@@ -315,12 +311,7 @@ struct Build11SettingsKoI18nTests {
         service.failingHubIDs = []
         let reloadTask = Task { await vm.selectHub(hubA.id) }
         while service.snapshotGate == nil { await Task.yield() }
-        service.snapshotGate?.resume(returning: SettingsHubNodesSnapshot(
-            hubID: hubA.id,
-            hubLabel: hubA.label,
-            hubConnected: true,
-            importNotices: [SettingsHubImportNotice(id: "n1", text: "Imported")]
-        ))
+        service.snapshotGate?.resume(returning: hubASnapshot)
         service.snapshotGate = nil
         await reloadTask.value
         #expect(vm.snapshot?.importNotices.count == 1)

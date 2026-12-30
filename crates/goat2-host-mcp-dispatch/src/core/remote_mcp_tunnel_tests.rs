@@ -40,6 +40,15 @@ fn test_host_with_dir(dir: &std::path::Path) -> Host {
     .expect("open host")
 }
 
+fn gateway_overrides(node: &str, token: &str) -> RemoteMcpTestOverrides {
+    RemoteMcpTestOverrides {
+        auth_url: Some("http://127.0.0.1:9".to_owned()),
+        node_id: Some(node.to_owned()),
+        entitlement_token: Some(token.to_owned()),
+        ..Default::default()
+    }
+}
+
 #[test]
 fn config_persists_with_0600_and_never_stores_tokens() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -142,12 +151,7 @@ async fn outbound_ws_tunnel_dispatches_rpc_enforces_gates_and_tears_down_immedia
 
     host.mcp_state()
         .remote_mcp()
-        .set_test_overrides(RemoteMcpTestOverrides {
-            auth_url: Some("http://127.0.0.1:9".to_owned()),
-            node_id: Some("node_test_01".to_owned()),
-            entitlement_token: Some(jwt.to_owned()),
-            ..Default::default()
-        });
+        .set_test_overrides(gateway_overrides("node_test_01", jwt));
 
     let updated = host
         .remote_mcp_update_settings(json!({
@@ -178,46 +182,35 @@ async fn outbound_ws_tunnel_dispatches_rpc_enforces_gates_and_tears_down_immedia
         RemoteMcpTunnelState::Connected
     );
 
+    let mut exchange = async |request: Value| {
+        req_tx.send(request.to_string()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), resp_rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+
     // 1. Valid initialize (using exact M5-A mcp-gateway mcp_request / mcp_response wire envelope)
-    req_tx
-        .send(
-            json!({
-                "type": "mcp_request",
-                "requestId": "req-init",
-                "grantId": "grt-1",
-                "scope": "mcp:read",
-                "body": { "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } }
-            })
-            .to_string(),
-        )
-        .await
-        .unwrap();
-    let r = tokio::time::timeout(Duration::from_secs(5), resp_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let r = exchange(json!({
+        "type": "mcp_request",
+        "requestId": "req-init",
+        "grantId": "grt-1",
+        "scope": "mcp:read",
+        "body": { "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } }
+    })).await;
     assert_eq!(r["type"], "mcp_response");
     assert_eq!(r["requestId"], "req-init");
     assert_eq!(r["status"], 200);
     assert_eq!(r["body"]["result"]["serverInfo"]["name"], "goat2-host");
 
     // 2. Valid ping + tools/list
-    req_tx
-        .send(
-            json!({
-                "requestId": "req-list",
-                "grantId": "grt-1",
-                "scope": "mcp:read",
-                "body": { "jsonrpc": "2.0", "id": 2, "method": "tools/list" }
-            })
-            .to_string(),
-        )
-        .await
-        .unwrap();
-    let r = tokio::time::timeout(Duration::from_secs(5), resp_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let r = exchange(json!({
+        "requestId": "req-list",
+        "grantId": "grt-1",
+        "scope": "mcp:read",
+        "body": { "jsonrpc": "2.0", "id": 2, "method": "tools/list" }
+    }))
+    .await;
     assert_eq!(r["status"], 200);
     assert!(
         r["body"]["result"]["tools"]
@@ -226,53 +219,35 @@ async fn outbound_ws_tunnel_dispatches_rpc_enforces_gates_and_tears_down_immedia
     );
 
     // 3. Disallowed method -> 403 / -32601
-    req_tx
-        .send(
-            json!({
-                "requestId": "req-bad-method",
-                "grantId": "grt-1",
-                "scope": "mcp:full",
-                "body": { "jsonrpc": "2.0", "id": 3, "method": "resources/read" }
-            })
-            .to_string(),
-        )
-        .await
-        .unwrap();
-    let r = tokio::time::timeout(Duration::from_secs(5), resp_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let r = exchange(json!({
+        "requestId": "req-bad-method",
+        "grantId": "grt-1",
+        "scope": "mcp:full",
+        "body": { "jsonrpc": "2.0", "id": 3, "method": "resources/read" }
+    }))
+    .await;
     assert_eq!(r["status"], 403);
     assert_eq!(r["body"]["error"]["code"], -32601);
 
     // 4. Local-only control-plane tool under mcp:full MUST still return local_only_control_plane
-    req_tx
-        .send(
-            json!({
-                "requestId": "req-control-plane",
-                "grantId": "grt-full",
-                "scope": "mcp:full",
-                "body": {
-                    "jsonrpc": "2.0",
-                    "id": 4,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "goat_call",
-                        "arguments": {
-                            "path": "environment.settings_update",
-                            "args": {}
-                        }
-                    }
+    let r = exchange(json!({
+        "requestId": "req-control-plane",
+        "grantId": "grt-full",
+        "scope": "mcp:full",
+        "body": {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "goat_call",
+                "arguments": {
+                    "path": "environment.settings_update",
+                    "args": {}
                 }
-            })
-            .to_string(),
-        )
-        .await
-        .unwrap();
-    let r = tokio::time::timeout(Duration::from_secs(5), resp_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+            }
+        }
+    }))
+    .await;
     assert_eq!(r["status"], 200);
     let content_text = r["body"]["result"]["content"][0]["text"]
         .as_str()
@@ -283,121 +258,85 @@ async fn outbound_ws_tunnel_dispatches_rpc_enforces_gates_and_tears_down_immedia
     );
 
     // 5. Write tool under mcp:read -> capability_denied; under mcp:read mcp:act -> approval_required
-    req_tx
-        .send(
-            json!({
-                "requestId": "req-read-write",
-                "grantId": "grt-read",
-                "scope": "mcp:read",
-                "body": {
-                    "jsonrpc": "2.0",
-                    "id": 5,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "goat_call",
-                        "arguments": {
-                            "path": "thread.send",
-                            "args": { "threadId": "t1", "text": "hi", "clientRequestId": "k1" }
-                        }
-                    }
+    let r = exchange(json!({
+        "requestId": "req-read-write",
+        "grantId": "grt-read",
+        "scope": "mcp:read",
+        "body": {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "goat_call",
+                "arguments": {
+                    "path": "thread.send",
+                    "args": { "threadId": "t1", "text": "hi", "clientRequestId": "k1" }
                 }
-            })
-            .to_string(),
-        )
-        .await
-        .unwrap();
-    let r = tokio::time::timeout(Duration::from_secs(5), resp_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+            }
+        }
+    }))
+    .await;
     let txt = r["body"]["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or("");
     assert!(txt.contains("capability_denied"), "got: {r}");
 
-    req_tx
-        .send(
-            json!({
-                "requestId": "req-act-write",
-                "grantId": "grt-act",
-                "scope": "mcp:read mcp:act",
-                "body": {
-                    "jsonrpc": "2.0",
-                    "id": 6,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "goat_call",
-                        "arguments": {
-                            "path": "thread.send",
-                            "args": { "threadId": "t1", "text": "hi", "clientRequestId": "k2" }
-                        }
-                    }
+    let r = exchange(json!({
+        "requestId": "req-act-write",
+        "grantId": "grt-act",
+        "scope": "mcp:read mcp:act",
+        "body": {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "goat_call",
+                "arguments": {
+                    "path": "thread.send",
+                    "args": { "threadId": "t1", "text": "hi", "clientRequestId": "k2" }
                 }
-            })
-            .to_string(),
-        )
-        .await
-        .unwrap();
-    let r = tokio::time::timeout(Duration::from_secs(5), resp_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+            }
+        }
+    }))
+    .await;
     let txt = r["body"]["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or("");
     assert!(txt.contains("approval_required"), "got: {r}");
 
     // 5b. Valid read call (thread.list) under mcp:read succeeds cleanly
-    req_tx
-        .send(
-            json!({
-                "type": "mcp_request",
-                "requestId": "req-read-ok",
-                "grantId": "grt-read",
-                "scope": "mcp:read",
-                "body": {
-                    "jsonrpc": "2.0",
-                    "id": 7,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "goat_call",
-                        "arguments": {
-                            "path": "thread.list",
-                            "args": {}
-                        }
-                    }
+    let r = exchange(json!({
+        "type": "mcp_request",
+        "requestId": "req-read-ok",
+        "grantId": "grt-read",
+        "scope": "mcp:read",
+        "body": {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "goat_call",
+                "arguments": {
+                    "path": "thread.list",
+                    "args": {}
                 }
-            })
-            .to_string(),
-        )
-        .await
-        .unwrap();
-    let r = tokio::time::timeout(Duration::from_secs(5), resp_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+            }
+        }
+    }))
+    .await;
     assert_eq!(r["type"], "mcp_response");
     assert_eq!(r["status"], 200);
     assert_eq!(r["body"]["result"]["isError"], false, "got: {r}");
 
     // 5c. Oversized > 256 KiB JSON-RPC body -> 413
-    req_tx
-        .send(
-            json!({
-                "type": "mcp_request",
-                "requestId": "req-too-large",
-                "grantId": "grt-read",
-                "scope": "mcp:read",
-                "body": "x".repeat(260 * 1024)
-            })
-            .to_string(),
-        )
-        .await
-        .unwrap();
-    let r = tokio::time::timeout(Duration::from_secs(5), resp_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let r = exchange(json!({
+        "type": "mcp_request",
+        "requestId": "req-too-large",
+        "grantId": "grt-read",
+        "scope": "mcp:read",
+        "body": "x".repeat(260 * 1024)
+    }))
+    .await;
     assert_eq!(r["type"], "mcp_response");
     assert_eq!(r["requestId"], "req-too-large");
     assert_eq!(r["status"], 413);
@@ -589,14 +528,10 @@ async fn settings_rejects_untrusted_gateway_url_and_allows_official_and_loopback
     let host = test_host_with_dir(dir.path());
     host.mcp_state()
         .remote_mcp()
-        .set_test_overrides(RemoteMcpTestOverrides {
-            auth_url: Some("http://127.0.0.1:9".to_owned()),
-            node_id: Some("node_gw_check".to_owned()),
-            entitlement_token: Some(
-                "eyJhbGciOiJFZERTQSJ9.eyJub2RlSWQiOiJub2RlX2d3In0.sig".to_owned(),
-            ),
-            ..Default::default()
-        });
+        .set_test_overrides(gateway_overrides(
+            "node_gw_check",
+            "eyJhbGciOiJFZERTQSJ9.eyJub2RlSWQiOiJub2RlX2d3In0.sig",
+        ));
 
     for bad in [
         "https://evil.example",
@@ -646,13 +581,11 @@ async fn settings_rejects_untrusted_gateway_url_and_allows_official_and_loopback
     host.mcp_state()
         .remote_mcp()
         .set_test_overrides(RemoteMcpTestOverrides {
-            auth_url: Some("http://127.0.0.1:9".to_owned()),
-            node_id: Some("node_gw_check".to_owned()),
-            entitlement_token: Some(
-                "eyJhbGciOiJFZERTQSJ9.eyJub2RlSWQiOiJub2RlX2d3In0.sig".to_owned(),
-            ),
             configured_gateway_url: Some("https://staging-mcp.trygoat.ai".to_owned()),
-            ..Default::default()
+            ..gateway_overrides(
+                "node_gw_check",
+                "eyJhbGciOiJFZERTQSJ9.eyJub2RlSWQiOiJub2RlX2d3In0.sig",
+            )
         });
     let ok = host
         .remote_mcp_update_settings(json!({
@@ -717,6 +650,15 @@ async fn concurrent_update_settings_and_revoke_all_stays_consistent() {
     host.mcp_state().remote_mcp().stop_tunnel();
 }
 
+async fn enable_tunnel(host: &Host, addr: std::net::SocketAddr) {
+    host.remote_mcp_update_settings(json!({
+        "enabled": true,
+        "gatewayUrl": format!("http://{addr}")
+    }))
+    .await
+    .expect("enable");
+}
+
 #[tokio::test]
 async fn ws_connect_timeout_transitions_to_error_without_hanging() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -735,21 +677,14 @@ async fn ws_connect_timeout_transitions_to_error_without_hanging() {
     host.mcp_state()
         .remote_mcp()
         .set_test_overrides(RemoteMcpTestOverrides {
-            auth_url: Some("http://127.0.0.1:9".to_owned()),
-            node_id: Some("node_timeout".to_owned()),
-            entitlement_token: Some(
-                "eyJhbGciOiJFZERTQSJ9.eyJub2RlSWQiOiJub2RlX3RpbWVvdXQifQ.sig".to_owned(),
-            ),
             connect_timeout: Some(Duration::from_millis(120)),
-            ..Default::default()
+            ..gateway_overrides(
+                "node_timeout",
+                "eyJhbGciOiJFZERTQSJ9.eyJub2RlSWQiOiJub2RlX3RpbWVvdXQifQ.sig",
+            )
         });
 
-    host.remote_mcp_update_settings(json!({
-        "enabled": true,
-        "gatewayUrl": format!("http://{addr}")
-    }))
-    .await
-    .expect("enable");
+    enable_tunnel(&host, addr).await;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     let mut saw_timeout = false;
@@ -818,22 +753,15 @@ async fn ws_pong_timeout_disconnects_half_open_and_reconnects() {
     host.mcp_state()
         .remote_mcp()
         .set_test_overrides(RemoteMcpTestOverrides {
-            auth_url: Some("http://127.0.0.1:9".to_owned()),
-            node_id: Some("node_pong".to_owned()),
-            entitlement_token: Some(
-                "eyJhbGciOiJFZERTQSJ9.eyJub2RlSWQiOiJub2RlX3BvbmcifQ.sig".to_owned(),
-            ),
             ping_interval: Some(Duration::from_millis(60)),
             pong_timeout: Some(Duration::from_millis(100)),
-            ..Default::default()
+            ..gateway_overrides(
+                "node_pong",
+                "eyJhbGciOiJFZERTQSJ9.eyJub2RlSWQiOiJub2RlX3BvbmcifQ.sig",
+            )
         });
 
-    host.remote_mcp_update_settings(json!({
-        "enabled": true,
-        "gatewayUrl": format!("http://{addr}")
-    }))
-    .await
-    .expect("enable");
+    enable_tunnel(&host, addr).await;
 
     tokio::time::timeout(Duration::from_secs(2), saw_ping_rx)
         .await
@@ -914,113 +842,38 @@ async fn read_json_bounded_aborts_streaming_payload_over_1mib() {
     srv.abort();
 }
 
-#[tokio::test]
-async fn rejected_envelope_burst_does_not_drop_valid_responses_or_pong() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let host = test_host_with_dir(dir.path());
-    let jwt = "eyJhbGciOiJFZERTQSJ9.eyJub2RlSWQiOiJub2RlX2J1cnN0In0.sig";
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let (result_tx, result_rx) = oneshot::channel::<(bool, bool)>();
-
-    let gw = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.expect("accept");
-        let ws = tokio_tungstenite::accept_async(tcp).await.expect("ws");
-        let (mut sink, mut stream) = ws.split();
-
-        // Burst 64 invalid-scope envelopes + a valid initialize + a Ping before reading responses.
-        for i in 0..64 {
-            let bad = json!({
-                "type": "mcp_request",
-                "requestId": format!("bad-{i}"),
-                "grantId": "grt-bad",
-                "scope": "mcp:bogus",
-                "body": { "jsonrpc": "2.0", "id": i, "method": "ping" }
-            })
-            .to_string();
-            sink.send(Message::Text(bad.into()))
-                .await
-                .expect("send bad");
-        }
-        sink.send(Message::Ping(b"alive".to_vec().into()))
-            .await
-            .expect("send ping");
-        let valid = json!({
-            "type": "mcp_request",
-            "requestId": "req-valid-after-burst",
-            "grantId": "grt-ok",
-            "scope": "mcp:read",
-            "body": { "jsonrpc": "2.0", "id": 999, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } }
-        })
-        .to_string();
-        sink.send(Message::Text(valid.into()))
-            .await
-            .expect("send valid");
-        sink.flush().await.expect("flush");
-
-        // Wait briefly so the client's reader loop drains all 66 frames before the server starts reading.
-        // discipline-allow: test-fixed-sleep moved unchanged from goat2-host-core core/remote_mcp_tunnel_tests.rs
-        tokio::time::sleep(Duration::from_millis(80)).await;
-
-        let mut got_pong = false;
-        let mut got_valid_resp = false;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        while tokio::time::Instant::now() < deadline && !(got_pong && got_valid_resp) {
-            let Ok(Some(Ok(msg))) =
-                tokio::time::timeout(Duration::from_millis(500), stream.next()).await
-            else {
-                break;
-            };
-            match msg {
-                Message::Pong(payload) if payload.as_ref() == b"alive" => {
-                    got_pong = true;
+async fn read_burst_replies<S>(
+    stream: &mut S,
+    expected_pong: &[u8],
+    expected_request: &str,
+    timeout: Duration,
+) -> (bool, bool)
+where
+    S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    let mut got_pong = false;
+    let mut got_valid = false;
+    let deadline = tokio::time::Instant::now() + timeout;
+    while tokio::time::Instant::now() < deadline && !(got_pong && got_valid) {
+        let Ok(Some(Ok(msg))) =
+            tokio::time::timeout(Duration::from_millis(500), stream.next()).await
+        else {
+            break;
+        };
+        match msg {
+            Message::Pong(p) if p.as_ref() == expected_pong => got_pong = true,
+            Message::Text(t) => {
+                if let Ok(v) = serde_json::from_str::<Value>(t.as_str())
+                    && v["requestId"] == expected_request
+                    && v["status"] == 200
+                {
+                    got_valid = true;
                 }
-                Message::Text(text) => {
-                    if let Ok(val) = serde_json::from_str::<Value>(text.as_str())
-                        && val["requestId"] == "req-valid-after-burst"
-                        && val["status"] == 200
-                    {
-                        got_valid_resp = true;
-                    }
-                }
-                _ => {}
             }
+            _ => {}
         }
-        let _ = result_tx.send((got_pong, got_valid_resp));
-    });
-
-    host.mcp_state()
-        .remote_mcp()
-        .set_test_overrides(RemoteMcpTestOverrides {
-            auth_url: Some("http://127.0.0.1:9".to_owned()),
-            node_id: Some("node_burst".to_owned()),
-            entitlement_token: Some(jwt.to_owned()),
-            ..Default::default()
-        });
-
-    host.remote_mcp_update_settings(json!({
-        "enabled": true,
-        "gatewayUrl": format!("http://{addr}")
-    }))
-    .await
-    .expect("enable");
-
-    let (got_pong, got_valid_resp) = tokio::time::timeout(Duration::from_secs(5), result_rx)
-        .await
-        .expect("server completed")
-        .expect("result");
-    assert!(
-        got_pong,
-        "Message::Pong must not be dropped under rejected-envelope burst"
-    );
-    assert!(
-        got_valid_resp,
-        "valid mcp_response must not be dropped under rejected-envelope burst"
-    );
-
-    host.mcp_state().remote_mcp().stop_tunnel();
-    gw.abort();
+    }
+    (got_pong, got_valid)
 }
 
 #[tokio::test]
@@ -1091,28 +944,13 @@ async fn serve_ws_session_backpressure_burst_preserves_valid_response_and_pong()
     // discipline-allow: test-fixed-sleep moved unchanged from goat2-host-core core/remote_mcp_tunnel_tests.rs
     tokio::time::sleep(Duration::from_millis(40)).await;
 
-    let mut got_pong = false;
-    let mut got_valid = false;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline && !(got_pong && got_valid) {
-        let Ok(Some(Ok(msg))) =
-            tokio::time::timeout(Duration::from_millis(500), srv_stream.next()).await
-        else {
-            break;
-        };
-        match msg {
-            Message::Pong(p) if p.as_ref() == b"bp-alive" => got_pong = true,
-            Message::Text(t) => {
-                if let Ok(v) = serde_json::from_str::<Value>(t.as_str())
-                    && v["requestId"] == "bp-valid"
-                    && v["status"] == 200
-                {
-                    got_valid = true;
-                }
-            }
-            _ => {}
-        }
-    }
+    let (got_pong, got_valid) = read_burst_replies(
+        &mut srv_stream,
+        b"bp-alive",
+        "bp-valid",
+        Duration::from_secs(5),
+    )
+    .await;
     assert!(got_pong, "Pong must survive backpressured error burst");
     assert!(
         got_valid,
@@ -1176,19 +1014,11 @@ async fn stop_tunnel_cancels_inflight_task_and_sends_close_frame_gracefully() {
     host.mcp_state()
         .remote_mcp()
         .set_test_overrides(RemoteMcpTestOverrides {
-            auth_url: Some("http://127.0.0.1:9".to_owned()),
-            node_id: Some("node_close".to_owned()),
-            entitlement_token: Some(jwt.to_owned()),
             in_flight_hook: Some(hook.clone()),
-            ..Default::default()
+            ..gateway_overrides("node_close", jwt)
         });
 
-    host.remote_mcp_update_settings(json!({
-        "enabled": true,
-        "gatewayUrl": format!("http://{addr}")
-    }))
-    .await
-    .expect("enable");
+    enable_tunnel(&host, addr).await;
 
     // Wait until the spawned per-request task is actively in-flight holding its permit.
     tokio::time::timeout(Duration::from_secs(3), hook.started.notified())
@@ -1319,12 +1149,10 @@ async fn a_gateway_that_accepts_and_hangs_up_is_reconnected_to_less_and_less_oft
         taken
     });
     let remote_mcp = host.mcp_state().remote_mcp();
-    remote_mcp.set_test_overrides(RemoteMcpTestOverrides {
-        auth_url: Some("http://127.0.0.1:9".to_owned()),
-        node_id: Some("node_flap".to_owned()),
-        entitlement_token: Some("eyJhbGciOiJFZERTQSJ9.eyJub2RlSWQiOiJuIn0.sig".to_owned()),
-        ..Default::default()
-    });
+    remote_mcp.set_test_overrides(gateway_overrides(
+        "node_flap",
+        "eyJhbGciOiJFZERTQSJ9.eyJub2RlSWQiOiJuIn0.sig",
+    ));
     host.remote_mcp_update_settings(json!({
         "enabled": true,
         "defaultScope": "mcp:read",

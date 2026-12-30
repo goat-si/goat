@@ -15,20 +15,14 @@ import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 type HandoffCommand = (body: { type: "handoff_worktree"; threadId: string; branch: string }) => Promise<{ ok: boolean; error?: { message?: string }; value?: { worktreeHandoff?: WorktreeMcpHandoffResult } }>;
 
-/**
- * Whether a thread offers "Create worktree for this thread": it has a workspace but no worktree yet, is not archived and
- * runs nothing. A fenced thread or one whose workspace preparation failed runs nothing either.
- */
+/** Fenced threads and threads whose workspace preparation failed count as idle. */
 export function threadOffersWorktreeHandoff(card: ThreadCard | null | undefined): boolean {
   if (!card?.workspace || card.workspace.worktreePath || card.archivedAt) return false;
   if ((card.fenced !== undefined && card.fenced !== null) || preparationFailed(card)) return true;
   return cardActiveRun(card, []) === null;
 }
 
-/**
- * The last handoff's result, outside the form: the form leaves the thread details once the thread has its worktree, and
- * the result (a failed setup script among it) shows above that thread's composer until dismissed.
- */
+/** The form unmounts when the worktree appears, but setup failures must stay visible until dismissed. */
 export const useWorktreeHandoffFeedback = create<{
   readonly feedback: { readonly threadId: string; readonly result: WorktreeMcpHandoffResult } | null;
   readonly show: (threadId: string, result: WorktreeMcpHandoffResult) => void;
@@ -39,10 +33,6 @@ export const useWorktreeHandoffFeedback = create<{
   dismiss: () => set({ feedback: null }),
 }));
 
-/**
- * Create a managed worktree for an idle thread that is still in its root workspace: a row in the thread details'
- * workspace section that opens a branch form under it.
- */
 export function WorktreeHandoff({ threadId, command, onComplete }: { threadId: string; command: HandoffCommand; onComplete: (result: WorktreeMcpHandoffResult) => void }) {
   const t = useWebT();
   const formId = useId();

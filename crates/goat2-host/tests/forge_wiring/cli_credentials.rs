@@ -52,15 +52,7 @@ fn fake_gh(dir: &Path) -> CliCredentialConfig {
 #[tokio::test]
 async fn settings_choice_reaches_gh_and_unavailable_choice_fails_closed() {
     let (_repo_dir, _bare, work) = init_repo_with_origin();
-    run_git(
-        &work,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "git@github.com:owner/repo.git",
-        ],
-    );
+    set_origin(&work, "git@github.com:owner/repo.git");
     let data = tempfile::tempdir().unwrap();
     let gh_home = tempfile::tempdir().unwrap();
     let cli = fake_gh(gh_home.path());
@@ -69,12 +61,7 @@ async fn settings_choice_reaches_gh_and_unavailable_choice_fails_closed() {
         "tok-bob-cli\n",
     )
     .unwrap();
-    let backend = Arc::new(MockScopedBackend {
-        calls: AtomicUsize::new(0),
-        involvements: Mutex::new(Vec::new()),
-        detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
-        expected_token: "tok-bob-cli".into(),
-    });
+    let backend = MockScopedBackend::new("tok-bob-cli");
     let (host, mut ws, server) = start_ws_host_with_config(
         data.path(),
         Some(cli_host_config(backend.clone(), Some(cli))),
@@ -103,7 +90,7 @@ async fn settings_choice_reaches_gh_and_unavailable_choice_fails_closed() {
         recv_until(&mut ws, |v| v["reqId"] == "invalid-host").await["ok"],
         false
     );
-    send_json(&mut ws, get_frame("read-bob", &cwd)).await;
+    send_json(&mut ws, pr_get("read-bob", &cwd)).await;
     let read_bob = recv_until(&mut ws, |v| v["reqId"] == "read-bob").await;
     assert_eq!(read_bob["ok"], true, "{read_bob}");
     let calls = backend.calls.load(Ordering::SeqCst);
@@ -112,8 +99,7 @@ async fn settings_choice_reaches_gh_and_unavailable_choice_fails_closed() {
         recv_until(&mut ws, |v| v["reqId"] == "choose-missing").await["ok"],
         true
     );
-    send_json(&mut ws, get_frame("read-missing", &cwd)).await;
-    let reply = recv_until(&mut ws, |v| v["reqId"] == "read-missing").await;
+    let reply = reply_to(&mut ws, pr_get("read-missing", &cwd)).await;
     assert_eq!(reply["ok"], false);
     assert!(
         reply["error"]["message"]
@@ -121,8 +107,7 @@ async fn settings_choice_reaches_gh_and_unavailable_choice_fails_closed() {
             .unwrap()
             .contains("missing")
     );
-    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"list-missing","clientRequestId":"list-missing","cwd":cwd,"state":"all","involvement":"all","limit":20})).await;
-    let list = recv_until(&mut ws, |v| v["reqId"] == "list-missing").await;
+    let list = reply_to(&mut ws, json!({"type":"pull_request_list","reqId":"list-missing","clientRequestId":"list-missing","cwd":cwd,"state":"all","involvement":"all","limit":20})).await;
     assert!(
         list["error"]["message"]
             .as_str()
@@ -139,47 +124,19 @@ fn cli_host_config(
     cli: Option<CliCredentialConfig>,
 ) -> ForgeHostConfig {
     ForgeHostConfig {
-        service: Some(ForgeService::with_credentials(backend)),
-        pr_driver: Some(MockPrDriver::new()),
-        poll: ForgePollCadence {
-            open_interval: Duration::from_secs(600),
-            checks_pending_interval: Duration::from_secs(600),
-            merged_interval: Duration::from_secs(600),
-        },
         cli_credentials: cli,
-        ..Default::default()
+        ..backend.slow_config()
     }
-}
-
-fn get_frame(id: &str, cwd: &str) -> Value {
-    json!({
-        "type": "pull_request_get", "reqId": id, "clientRequestId": id, "cwd": cwd,
-        "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42},
-        "includeDetail": true, "refresh": true,
-    })
 }
 
 #[tokio::test]
 async fn pull_request_reads_use_the_gh_login_when_no_credential_is_stored() {
     let (_repo_dir, _bare, work) = init_repo_with_origin();
-    run_git(
-        &work,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "git@github.com:owner/repo.git",
-        ],
-    );
+    set_origin(&work, "git@github.com:owner/repo.git");
     let data = tempfile::tempdir().unwrap();
     let gh_home = tempfile::tempdir().unwrap();
     let cli = fake_gh(gh_home.path());
-    let backend = Arc::new(MockScopedBackend {
-        calls: AtomicUsize::new(0),
-        involvements: Mutex::new(Vec::new()),
-        detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
-        expected_token: "tok-octocat-cli".into(),
-    });
+    let backend = MockScopedBackend::new("tok-octocat-cli");
     let (host, mut ws, server) = start_ws_host_with_config(
         data.path(),
         Some(cli_host_config(backend.clone(), Some(cli))),
@@ -189,16 +146,14 @@ async fn pull_request_reads_use_the_gh_login_when_no_credential_is_stored() {
     let cwd = work.to_string_lossy().into_owned();
 
     // Not signed in: the panel says what to run on this host, and no read is dispatched.
-    send_json(&mut ws, get_frame("signed-out", &cwd)).await;
-    let reply = recv_until(&mut ws, |v| v["reqId"] == "signed-out").await;
+    let reply = reply_to(&mut ws, pr_get("signed-out", &cwd)).await;
     assert_eq!(reply["ok"], false, "{reply}");
     let message = reply["error"]["message"].as_str().unwrap();
     assert!(
         message.contains("gh auth login --hostname github.com"),
         "{reply}"
     );
-    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"list-out","clientRequestId":"list-out","cwd":cwd,"state":"all","involvement":"all","limit":20})).await;
-    let list = recv_until(&mut ws, |v| v["reqId"] == "list-out").await;
+    let list = reply_to(&mut ws, json!({"type":"pull_request_list","reqId":"list-out","clientRequestId":"list-out","cwd":cwd,"state":"all","involvement":"all","limit":20})).await;
     assert_eq!(list["error"]["reason"], "authentication_required", "{list}");
     assert!(
         list["error"]["message"]
@@ -215,7 +170,7 @@ async fn pull_request_reads_use_the_gh_login_when_no_credential_is_stored() {
         "tok-octocat-cli\n",
     )
     .unwrap();
-    send_json(&mut ws, get_frame("signed-in", &cwd)).await;
+    send_json(&mut ws, pr_get("signed-in", &cwd)).await;
     let reply = recv_until(&mut ws, |v| v["reqId"] == "signed-in").await;
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["value"]["pullRequestDetail"]["headSha"], "deadbeef");
@@ -232,17 +187,11 @@ async fn without_the_cli_login_an_empty_store_keeps_the_old_answer() {
     // The base behavior this lane fixes: an empty store and no CLI login source.
     let (_repo_dir, _bare, work) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();
-    let backend = Arc::new(MockScopedBackend {
-        calls: AtomicUsize::new(0),
-        involvements: Mutex::new(Vec::new()),
-        detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
-        expected_token: "unused".into(),
-    });
+    let backend = MockScopedBackend::new("unused");
     let (host, mut ws, server) =
         start_ws_host_with_config(data.path(), Some(cli_host_config(backend.clone(), None))).await;
     let _thread = start_thread(&host, &work).await;
-    send_json(&mut ws, get_frame("no-cli", &work.to_string_lossy())).await;
-    let reply = recv_until(&mut ws, |v| v["reqId"] == "no-cli").await;
+    let reply = reply_to(&mut ws, pr_get("no-cli", &work.to_string_lossy())).await;
     assert_eq!(
         reply["error"]["message"], "No forge credential is configured for this host.",
         "{reply}"

@@ -8,7 +8,7 @@ use super::Inner;
 use super::agents::{Outliving, is_agent};
 use super::state::{EVENT_BUFFER_CAP, State, Turn, Wake};
 use crate::muse::items::{project_item, todo_list_item, turn_failure};
-use crate::muse::usage::parse_subscription_usage;
+use goat2_usage::muse::usage::parse_subscription_usage;
 
 /// `typeof value === "string"`.
 pub(super) fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

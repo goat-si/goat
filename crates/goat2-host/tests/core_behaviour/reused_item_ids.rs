@@ -50,20 +50,14 @@ async fn decision_history_keeps_each_requests_own_card_when_item_ids_repeat() {
                 .map(|r| r.request_id.clone())
         };
         eventually("approval open", || open().is_some()).await;
-        t.host
-            .command(ClientFrame::ResolveRequest {
-                machine: None,
-                req_id: format!("resolve-{n}"),
-                client_request_id: format!("resolve-{n}"),
-                thread_id: id.clone(),
-                request_id: open().unwrap(),
-                outcome: RequestOutcome::Accept,
-                text: None,
-                answers: None,
-                option_id: None,
-            })
-            .await
-            .unwrap();
+        t.command_ok(resolve_frame(
+            id.clone(),
+            format!("resolve-{n}"),
+            format!("resolve-{n}"),
+            open().unwrap(),
+            RequestOutcome::Accept,
+        ))
+        .await;
         eventually("approval answered", || open().is_none()).await;
         assert!(t.fake.emit(
             &id,

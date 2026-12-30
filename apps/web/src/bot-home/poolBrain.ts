@@ -1,7 +1,5 @@
-// The Pool's brain in the Bot home (host_status.poolBrain, W2-Pool Step 3): which desktop answers for the Pool's main
-// bot now, the primary computer (named with pool_primary_set, or Auto: the main bot's machine), and the failover notice
-// while the primary computer is asleep or offline. The host sends poolBrain only while the Pool switch (GOAT2_POOL) is
-// on and this machine is in a Pool, so with the Pool off every reader here answers null and nothing is drawn.
+// The host omits poolBrain unless the Pool is enabled and this machine belongs to it.
+// Auto uses the main bot’s machine as primary.
 import { useSyncExternalStore } from "react";
 import type { PoolBrainStatus, PoolFailoverNotice } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
@@ -29,7 +27,6 @@ export interface PoolBrainSnapshotReader {
 
 const EMPTY_BRAIN_SNAPSHOT: PoolBrainSnapshot = { brain: null, automaticHub: false };
 
-/** Follows host_status.poolBrain plus whether host_status carries poolOwner (Automatic Hub mode). */
 export function createPoolBrainSnapshotReader(client: BrainClient): PoolBrainSnapshotReader {
   let value: PoolBrainSnapshot = EMPTY_BRAIN_SNAPSHOT;
   let key = JSON.stringify([null, false]);

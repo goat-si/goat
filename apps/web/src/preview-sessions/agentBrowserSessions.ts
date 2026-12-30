@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { extractRuntimeTabId } from "../host/agentCursor.ts";
+import { extractRuntimeTabId } from "@goat2/client";
 
 export type AgentBrowserSession = {
   readonly environmentId: string;

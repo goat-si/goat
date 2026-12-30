@@ -135,3 +135,20 @@ fn subagent_bounds_refuse_invalid_writes_and_count_utf16() {
     let bad = json!({"kind":"input", "text":format!("{}a", "😀".repeat(2048))});
     assert!(serde_json::from_value::<SubagentStep>(bad).is_err());
 }
+
+#[test]
+fn command_result_limits_activity_to_200_steps() {
+    let mut frame: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/host_frame/command_result_subagent_activity.json"
+    ))
+    .unwrap();
+    let schema = jsonschema::validator_for(&codegen::schema_value::<HostFrame>()).unwrap();
+    for n in [200, 201] {
+        frame["value"]["subagentActivity"]["steps"] = json!(vec![json!({"kind":"input"}); n]);
+        assert_eq!(schema.is_valid(&frame), n == 200);
+        assert_eq!(
+            serde_json::from_value::<HostFrame>(frame.clone()).is_ok(),
+            n == 200
+        );
+    }
+}

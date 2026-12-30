@@ -1,5 +1,4 @@
-import type { OrchestrationV2Run, OrchestrationV2RunStatus, RunId } from "@goat2/contracts";
-import { latestExecutedRun } from "../shared/orchestrationV2ThreadError.ts";
+import type { OrchestrationV2RunStatus, RunId } from "@goat2/contracts";
 
 export type ThreadActivityStatus = "working" | "approval" | "input" | "idle";
 
@@ -59,25 +58,6 @@ export function runOutcomeText(status: OrchestrationV2RunStatus | null): string 
     default:
       return null;
   }
-}
-
-interface RunState {
-  readonly runId: RunId;
-  readonly status: OrchestrationV2RunStatus;
-}
-
-/**
- * A queued message cancelled before it started keeps its place in line, so it
- * shows up as the thread's latest run. It never ran, so the turn ended however
- * the last run that did ran.
- */
-export function announcedRun(
-  activityRun: (RunState & { readonly startedAt: string | null }) | null,
-  runs: ReadonlyArray<OrchestrationV2Run>,
-): RunState | null {
-  if (activityRun?.status !== "cancelled" || activityRun.startedAt !== null) return activityRun;
-  const run = latestExecutedRun(runs);
-  return run === null ? null : { runId: run.id, status: run.status };
 }
 
 /**

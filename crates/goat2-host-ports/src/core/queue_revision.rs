@@ -474,12 +474,7 @@ fn write_json_temp<T: serde::Serialize>(path: &Path, value: &T) -> std::io::Resu
 }
 
 fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
-    let tmp = write_json_temp(path, value)?;
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    Ok(())
+    goat2_host_kit::durable_fs::write_json_atomic(path, value, false)
 }
 
 #[cfg(test)]

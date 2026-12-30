@@ -1,12 +1,6 @@
-//! Persisted per-provider ON/OFF preferences (`<data_dir>/media-gen/provider-prefs.json`).
-//!
-//! Security & concurrency invariants:
-//! - Only hardcoded allowlisted media provider ids are accepted.
-//! - Read-modify-write updates are serialized per canonical `data_dir` via `PREFS_DIR_LOCKS` so
-//!   concurrent toggles or key saves can never lose an OFF preference.
-//! - Missing file (`NotFound`) defaults every provider to `enabled = true`.
-//! - Any existing unreadable or corrupt file **fails closed** (all providers treated as disabled)
-//!   so corruption can never silently re-enable an OFF paid BYOK provider.
+//! Serialize updates per canonical data directory so key saves cannot undo a provider
+//! opt-out. Accept only allowlisted IDs. A missing file enables all providers, while
+//! an unreadable or corrupt file disables them all.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -52,7 +46,6 @@ pub struct MediaProviderPrefs {
 }
 
 impl MediaProviderPrefs {
-    /// Fail-closed snapshot used when an existing preferences file is corrupt or unreadable.
     pub fn all_disabled() -> Self {
         let mut enabled = BTreeMap::new();
         for p in ALLOWLISTED_PROVIDERS {
@@ -108,8 +101,7 @@ fn read_prefs_strict(data_dir: &Path) -> Result<MediaProviderPrefs, MediaGenErro
     }
 }
 
-/// Load persisted provider preferences (defaults all-enabled only on `NotFound`; fails closed
-/// on any read error or corrupt JSON).
+/// Default to enabled only on `NotFound`. Other read or parse failures disable all providers.
 pub fn load_prefs(data_dir: &Path) -> MediaProviderPrefs {
     let lock = prefs_dir_lock(data_dir);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -119,8 +111,7 @@ pub fn load_prefs(data_dir: &Path) -> MediaProviderPrefs {
     })
 }
 
-/// Atomically serialize a read-modify-write update on provider preferences under the per-dir lock.
-/// Refuses to overwrite an existing unreadable/corrupt preferences file.
+/// Update under the directory lock without overwriting corrupt or unreadable preferences.
 pub fn update_prefs(
     data_dir: &Path,
     mutate: impl FnOnce(&mut MediaProviderPrefs) -> Result<(), MediaGenError>,
@@ -135,29 +126,6 @@ pub fn update_prefs(
 
 fn save_prefs_unlocked(data_dir: &Path, prefs: &MediaProviderPrefs) -> Result<(), MediaGenError> {
     let path = prefs_path(data_dir);
-    let parent = path
-        .parent()
-        .ok_or_else(|| MediaGenError::Storage("Invalid media-gen preferences path.".into()))?;
-    fs::create_dir_all(parent).map_err(|e| {
-        MediaGenError::Storage(format!("Failed to create media-gen directory: {e}"))
-    })?;
-    let bytes = serde_json::to_vec_pretty(prefs).map_err(|e| {
-        MediaGenError::Storage(format!("Failed to serialize provider preferences: {e}"))
-    })?;
-    let tmp = parent.join(format!(".provider-prefs.{}.tmp", uuid::Uuid::new_v4()));
-    fs::write(&tmp, &bytes).map_err(|e| {
-        MediaGenError::Storage(format!("Failed to write provider preferences: {e}"))
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    }
-    if let Err(e) = fs::rename(&tmp, &path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(MediaGenError::Storage(format!(
-            "Failed to save provider preferences: {e}"
-        )));
-    }
-    Ok(())
+    goat2_host_kit::durable_fs::write_json_atomic_private(&path, prefs, true)
+        .map_err(|e| MediaGenError::Storage(format!("Failed to save provider preferences: {e}")))
 }

@@ -8,6 +8,7 @@ use goat2_contracts::{
 };
 use goat2_host::api::{
     Caller, McpHost, SurfaceResult, WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs,
+    WorkspaceWriteArgs,
 };
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
@@ -15,6 +16,7 @@ use goat2_host::projects::{ProjectCreate, Projects, ProjectsOptions};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::Arc;
 
 fn value(result: SurfaceResult) -> Value {
@@ -36,7 +38,7 @@ fn read(path: &str) -> WorkspaceReadArgs {
         max_bytes: None,
     }
 }
-fn add_thread(store: &LaneAStore, id: &str, root: &std::path::Path, parent: Option<&str>) {
+fn add_thread(store: &LaneAStore, id: &str, root: &Path, parent: Option<&str>) {
     let engine: EngineConfig = serde_json::from_value(json!({"providerInstanceId":"codex", "modelSelection":{"instanceId":"codex","model":"test"}, "runtimeMode":"full-access", "cwd":"/"})).unwrap();
     let thread = ThreadId::from(id);
     store
@@ -72,15 +74,102 @@ fn add_thread(store: &LaneAStore, id: &str, root: &std::path::Path, parent: Opti
         )
         .unwrap();
     let workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":root, "worktreePath":null, "branch":null, "baseRef":null, "managed":false, "preparation":null})).unwrap();
+    set_workspace(store, &thread, workspace);
+}
+
+fn set_workspace(store: &LaneAStore, thread: &ThreadId, workspace: ThreadWorkspace) {
     store
         .append(
-            &thread,
+            thread,
             vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
                 workspace: Some(Some(workspace)),
                 ..Default::default()
             }))],
         )
         .unwrap();
+}
+
+fn open_host(data: &Path, root: &Path, store: LaneAStore) -> Host {
+    Host::open(
+        HostOptions::new(
+            data.to_path_buf(),
+            1,
+            "token".into(),
+            root.display().to_string(),
+        ),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(data).unwrap(),
+    )
+    .unwrap()
+}
+
+fn as_thread(id: &str) -> Caller {
+    Caller {
+        process_generation: 1,
+        thread_id: ThreadId::from(id),
+        run_id: RunId::from("run"),
+        kind: ThreadKind::Bot,
+    }
+}
+
+fn list(path: Option<&str>) -> WorkspaceListArgs {
+    WorkspaceListArgs {
+        host: None,
+        project_id: None,
+        thread_id: None,
+        path: path.map(Into::into),
+        limit: None,
+        cursor: None,
+    }
+}
+
+fn search(query: &str, kind: Option<&str>) -> WorkspaceSearchArgs {
+    WorkspaceSearchArgs {
+        host: None,
+        project_id: None,
+        thread_id: None,
+        query: query.into(),
+        limit: None,
+        kind: kind.map(Into::into),
+        case_sensitive: None,
+        whole_word: None,
+        use_regex: None,
+    }
+}
+
+fn write(path: &str, contents: &str, key: &str) -> WorkspaceWriteArgs {
+    WorkspaceWriteArgs {
+        project_id: None,
+        thread_id: None,
+        path: path.into(),
+        contents: contents.into(),
+        expected_version: None,
+        text_format: None,
+        client_request_id: key.into(),
+    }
+}
+
+fn read_in_thread(path: &str, id: &str) -> WorkspaceReadArgs {
+    WorkspaceReadArgs {
+        thread_id: Some(ThreadId::from(id)),
+        ..read(path)
+    }
+}
+
+fn add_child_worktree(store: &LaneAStore, id: &str, root: &Path, dir: &Path, preparation: Value) {
+    add_thread(store, id, dir, Some("caller"));
+    let workspace = serde_json::from_value(json!({
+        "mode": "worktree",
+        "root": root,
+        "worktreePath": dir,
+        "branch": id,
+        "baseRef": null,
+        "managed": true,
+        "preparation": preparation
+    }))
+    .unwrap();
+    set_workspace(store, &ThreadId::from(id), workspace);
 }
 
 #[tokio::test]
@@ -118,17 +207,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
     drop(projects);
     let (store, _) = LaneAStore::open(&data).unwrap();
     add_thread(&store, "caller", &root, None);
-    add_thread(&store, "child", &child_root, Some("caller"));
-    let child_workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":child_root, "branch":"child", "baseRef":null, "managed":true, "preparation":null})).unwrap();
-    store
-        .append(
-            &ThreadId::from("child"),
-            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
-                workspace: Some(Some(child_workspace)),
-                ..Default::default()
-            }))],
-        )
-        .unwrap();
+    add_child_worktree(&store, "child", &root, &child_root, Value::Null);
     add_thread(&store, "stranger", &other_root, None);
     // A managed worktree under <data>/worktrees is readable; elsewhere in the data folder is not.
     let managed = data.join("worktrees").join("own").join("managed-child");
@@ -136,39 +215,16 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
     for (id, dir) in [("managed", &managed), ("private", &private)] {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("note.txt"), "inside data").unwrap();
-        add_thread(&store, id, dir, Some("caller"));
-        let workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":dir, "branch":id, "baseRef":null, "managed":true, "preparation":null})).unwrap();
-        store
-            .append(
-                &ThreadId::from(id),
-                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
-                    workspace: Some(Some(workspace)),
-                    ..Default::default()
-                }))],
-            )
-            .unwrap();
+        add_child_worktree(&store, id, &root, dir, Value::Null);
     }
-    let host = Host::open(
-        HostOptions::new(data.clone(), 1, "token".into(), root.display().to_string()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(&data).unwrap(),
-    )
-    .unwrap();
-    let caller = Caller {
-        process_generation: 1,
-        thread_id: ThreadId::from("caller"),
-        run_id: RunId::from("run"),
-        kind: ThreadKind::Bot,
-    };
-    let mut in_managed = read("note.txt");
-    in_managed.thread_id = Some(ThreadId::from("managed"));
+    let host = open_host(&data, &root, store);
+    let caller = as_thread("caller");
+    let in_managed = read_in_thread("note.txt", "managed");
     assert_eq!(
         value(host.mcp().workspace_read(&caller, in_managed).await)["contents"],
         "inside data"
     );
-    let mut in_private = read("note.txt");
-    in_private.thread_id = Some(ThreadId::from("private"));
+    let in_private = read_in_thread("note.txt", "private");
     assert_eq!(
         failure(host.mcp().workspace_read(&caller, in_private).await)["reason"],
         "workspace_path_outside_root"
@@ -219,14 +275,12 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         failure(host.mcp().workspace_read(&caller, read("dangling")).await)["reason"],
         "invalid_workspace_path"
     );
-    let mut child = read("child.txt");
-    child.thread_id = Some(ThreadId::from("child"));
+    let child = read_in_thread("child.txt", "child");
     assert_eq!(
         value(host.mcp().workspace_read(&caller, child).await)["contents"],
         "child data"
     );
-    let mut stranger = read("file.txt");
-    stranger.thread_id = Some(ThreadId::from("stranger"));
+    let stranger = read_in_thread("file.txt", "stranger");
     assert_eq!(
         failure(host.mcp().workspace_read(&caller, stranger).await)["reason"],
         "not_your_child"
@@ -242,17 +296,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         failure(host.mcp().workspace_read(&caller, project).await)["reason"],
         "not_your_project"
     );
-    let mut search = WorkspaceSearchArgs {
-        host: None,
-        project_id: None,
-        thread_id: None,
-        query: "file".into(),
-        limit: None,
-        kind: None,
-        case_sensitive: None,
-        whole_word: None,
-        use_regex: None,
-    };
+    let mut search = search("file", None);
     let names = value(host.mcp().workspace_search(&caller, search.clone()).await);
     assert!(
         names["entries"]
@@ -301,21 +345,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         failure(host.mcp().workspace_search(&caller, search).await)["reason"],
         "not_your_project"
     );
-    let listing = value(
-        host.mcp()
-            .workspace_list(
-                &caller,
-                WorkspaceListArgs {
-                    host: None,
-                    project_id: None,
-                    thread_id: None,
-                    path: None,
-                    limit: None,
-                    cursor: None,
-                },
-            )
-            .await,
-    );
+    let listing = value(host.mcp().workspace_list(&caller, list(None)).await);
     let entries = listing["entries"].as_array().unwrap();
     assert!(entries.iter().any(|e| e["path"] == "file.txt"));
     assert!(
@@ -323,14 +353,8 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
             .iter()
             .any(|e| e["path"] == ".git" || e["path"] == "escape")
     );
-    let mut listing_args = WorkspaceListArgs {
-        host: None,
-        project_id: None,
-        thread_id: None,
-        path: None,
-        limit: Some(1),
-        cursor: None,
-    };
+    let mut listing_args = list(None);
+    listing_args.limit = Some(1);
     let first_page = value(
         host.mcp()
             .workspace_list(&caller, listing_args.clone())
@@ -361,14 +385,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         ("escape", "invalid_workspace_path"),
         ("dangling", "invalid_workspace_path"),
     ] {
-        let args = WorkspaceListArgs {
-            host: None,
-            project_id: None,
-            thread_id: None,
-            path: Some(path.into()),
-            limit: None,
-            cursor: None,
-        };
+        let args = list(Some(path));
         assert_eq!(
             failure(host.mcp().workspace_list(&caller, args).await)["reason"],
             reason,
@@ -395,7 +412,6 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
 #[tokio::test]
 async fn workspace_write_is_conditional_and_authorized() {
     use goat2_contracts::RuntimeMode;
-    use goat2_host::api::WorkspaceWriteArgs;
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
     let root = tmp.path().join("root");
@@ -419,28 +435,9 @@ async fn workspace_write_is_conditional_and_authorized() {
             }))],
         )
         .unwrap();
-    let host = Host::open(
-        HostOptions::new(data.clone(), 1, "token".into(), root.display().to_string()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(&data).unwrap(),
-    )
-    .unwrap();
-    let caller = Caller {
-        process_generation: 1,
-        thread_id: ThreadId::from("caller"),
-        run_id: RunId::from("run"),
-        kind: ThreadKind::Bot,
-    };
-    let mut args = WorkspaceWriteArgs {
-        project_id: None,
-        thread_id: None,
-        path: "note".into(),
-        contents: "first".into(),
-        expected_version: None,
-        text_format: None,
-        client_request_id: "key".into(),
-    };
+    let host = open_host(&data, &root, store);
+    let caller = as_thread("caller");
+    let mut args = write("note", "first", "key");
     let created = value(host.mcp().workspace_write(&caller, args.clone()).await);
     assert!(created["version"].is_string());
     assert_eq!(
@@ -516,38 +513,7 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
     add_thread(&store, "inside-data", &data, None);
     add_thread(&store, "container", &data.join("worktrees"), None);
     add_thread(&store, "project-dir", &data.join("worktrees/own"), None);
-    let host = Host::open(
-        HostOptions::new(data.clone(), 1, "token".into(), home.display().to_string()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(&data).unwrap(),
-    )
-    .unwrap();
-    let as_thread = |id: &str| Caller {
-        process_generation: 1,
-        thread_id: ThreadId::from(id),
-        run_id: RunId::from("run"),
-        kind: ThreadKind::Bot,
-    };
-    let list = |path: Option<&str>| WorkspaceListArgs {
-        host: None,
-        project_id: None,
-        thread_id: None,
-        path: path.map(Into::into),
-        limit: None,
-        cursor: None,
-    };
-    let search = |query: &str, kind: &str| WorkspaceSearchArgs {
-        host: None,
-        project_id: None,
-        thread_id: None,
-        query: query.into(),
-        limit: None,
-        kind: Some(kind.into()),
-        case_sensitive: None,
-        whole_word: None,
-        use_regex: None,
-    };
+    let host = open_host(&data, &home, store);
     let refused = "workspace_path_outside_root";
     let no_search = "workspace_contains_host_data";
 
@@ -586,7 +552,7 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
     ] {
         let found = value(
             host.mcp()
-                .workspace_search(&caller, search(query, kind))
+                .workspace_search(&caller, search(query, Some(kind)))
                 .await,
         );
         let text = found.to_string();
@@ -594,17 +560,9 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
         assert!(!text.contains(".goat2"), "{kind} {query}: {found}");
         assert_eq!(found["truncated"], false, "{kind} {query}: {found}");
     }
-    let write = goat2_host::api::WorkspaceWriteArgs {
-        project_id: None,
-        thread_id: None,
-        path: ".goat2/planted.txt".into(),
-        contents: "x".into(),
-        expected_version: None,
-        text_format: None,
-        client_request_id: "k".into(),
-    };
+    let planted = write(".goat2/planted.txt", "x", "k");
     assert_eq!(
-        failure(host.mcp().workspace_write(&caller, write).await)["reason"],
+        failure(host.mcp().workspace_write(&caller, planted).await)["reason"],
         refused
     );
     assert!(!data.join("planted.txt").exists());
@@ -617,7 +575,7 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
     assert_eq!(kept["contents"], "worktree");
     let found = value(
         host.mcp()
-            .workspace_search(&worktree, search("worktree", "content"))
+            .workspace_search(&worktree, search("worktree", Some("content")))
             .await,
     );
     assert!(found.to_string().contains("kept.txt"), "{found}");
@@ -637,7 +595,7 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
     for kind in ["name", "content"] {
         let answer = failure(
             host.mcp()
-                .workspace_search(&inner, search("secret", kind))
+                .workspace_search(&inner, search("secret", Some(kind)))
                 .await,
         );
         assert_eq!(answer["reason"], no_search, "{kind}");
@@ -657,21 +615,13 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
         assert_eq!(answer["reason"], refused, "{id}");
         let found = failure(
             host.mcp()
-                .workspace_search(&thread, search("worktree", "content"))
+                .workspace_search(&thread, search("worktree", Some("content")))
                 .await,
         );
         assert_eq!(found["reason"], no_search, "{id}");
-        let write = goat2_host::api::WorkspaceWriteArgs {
-            project_id: None,
-            thread_id: None,
-            path: "planted.txt".into(),
-            contents: "x".into(),
-            expected_version: None,
-            text_format: None,
-            client_request_id: id.into(),
-        };
+        let planted = write("planted.txt", "x", id);
         assert_eq!(
-            failure(host.mcp().workspace_write(&thread, write).await)["reason"],
+            failure(host.mcp().workspace_write(&thread, planted).await)["reason"],
             refused,
             "{id}"
         );
@@ -706,39 +656,14 @@ async fn workspace_tools_refuse_unreadable_missing_and_preparing_worktrees() {
         ("missing", &missing, Value::Null),
         ("preparing", &preparing, json!("preparing")),
     ] {
-        add_thread(&store, id, dir, Some("caller"));
-        let workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":dir, "branch":id, "baseRef":null, "managed":true, "preparation":preparation})).unwrap();
-        store
-            .append(
-                &ThreadId::from(id),
-                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
-                    workspace: Some(Some(workspace)),
-                    ..Default::default()
-                }))],
-            )
-            .unwrap();
+        add_child_worktree(&store, id, &root, dir, preparation);
     }
     // Traversable, not listable: a known file inside still opens, but the folder is no workspace.
     std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o311)).unwrap();
     let listable = std::fs::read_dir(&unreadable).is_ok();
-    let host = Host::open(
-        HostOptions::new(data.clone(), 1, "token".into(), root.display().to_string()),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(&data).unwrap(),
-    )
-    .unwrap();
-    let caller = Caller {
-        process_generation: 1,
-        thread_id: ThreadId::from("caller"),
-        run_id: RunId::from("run"),
-        kind: ThreadKind::Bot,
-    };
-    let in_thread = |id: &str| {
-        let mut args = read("note.txt");
-        args.thread_id = Some(ThreadId::from(id));
-        args
-    };
+    let host = open_host(&data, &root, store);
+    let caller = as_thread("caller");
+    let in_thread = |id: &str| read_in_thread("note.txt", id);
     assert_eq!(
         value(
             host.mcp()

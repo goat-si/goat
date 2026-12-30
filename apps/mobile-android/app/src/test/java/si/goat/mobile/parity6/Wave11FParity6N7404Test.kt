@@ -1,5 +1,7 @@
 package si.goat.mobile.parity6
 
+import si.goat.mobile.testsupport.rootViews
+import si.goat.mobile.testsupport.findComposeRoots
 import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -120,21 +122,7 @@ class Wave11FParity6N7404Test {
 
     private fun pump() = repeat(32) { shadowOf(Looper.getMainLooper()).runOneTask() }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun allRoots(): List<RootForTest> {
-        val global = Class.forName("android.view.WindowManagerGlobal")
-        val instance = global.getMethod("getInstance").invoke(null)
-        val views = (global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<View>).toList()
-        val roots = mutableListOf<RootForTest>()
-        fun walk(view: View) {
-            if (view is RootForTest) roots += view
-            if (view is ViewGroup) {
-                for (i in 0 until view.childCount) walk(view.getChildAt(i))
-            }
-        }
-        views.forEach(::walk)
-        return roots
-    }
+    private fun allRoots(): List<RootForTest> = rootViews().flatMap(::findComposeRoots)
 
     private fun allNodes(): List<SemanticsNode> {
         fun collect(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::collect)

@@ -27,7 +27,7 @@ const WINDOW_KIND_ORDER: Readonly<Record<ServerProviderUsageWindow["kind"], numb
 };
 
 
-export interface SplitWindowLabelResult {
+interface SplitWindowLabelResult {
   readonly group: string | null;
   readonly label: string;
 }
@@ -73,7 +73,7 @@ export interface QuotaSection {
   readonly alsoVia: ReadonlyArray<string>;
 }
 
-export type QuietProviderReason = "unavailable" | "sign_in" | "no_reading";
+type QuietProviderReason = "unavailable" | "sign_in" | "no_reading";
 
 export interface QuietProvider {
   readonly instanceId: string;

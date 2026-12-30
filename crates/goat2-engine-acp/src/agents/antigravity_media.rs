@@ -375,17 +375,8 @@ fn location(rest: &str, whole: bool) -> Option<Location> {
     if parts.is_empty() || parts.len() > MAX_PARTS {
         return None;
     }
-    for part in &parts {
-        if part.is_empty()
-            || *part == "."
-            || *part == ".."
-            || part.len() > MAX_NAME_BYTES
-            || part.contains([':', '\0', '%'])
-            || part.chars().any(char::is_control)
-            || part.eq_ignore_ascii_case(".git")
-        {
-            return None;
-        }
+    if !parts.iter().all(|part| tool_media::is_plain_name(part)) {
+        return None;
     }
     if parts.len() >= 2
         && parts[0].eq_ignore_ascii_case(".system_generated")
@@ -393,18 +384,7 @@ fn location(rest: &str, whole: bool) -> Option<Location> {
     {
         return None;
     }
-    let name = parts.last()?;
-    let (stem, extension) = name.rsplit_once('.')?;
-    if stem.is_empty() {
-        return None;
-    }
-    let mime = match extension.to_ascii_lowercase().as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => return None,
-    };
+    let mime = tool_media::image_mime_for_name(parts.last()?)?;
     Some(Location {
         parts: parts.into_iter().map(str::to_owned).collect(),
         mime,

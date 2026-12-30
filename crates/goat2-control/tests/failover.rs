@@ -1270,6 +1270,14 @@ impl ControlTransport for NoPeers {
     }
 }
 
+fn open_stores(path: &std::path::Path) -> (DiskLogStore, StateMachineStore) {
+    let dir = ControlDir::open(path).expect("dir");
+    (
+        DiskLogStore::open(&dir).expect("log"),
+        StateMachineStore::open(&dir).expect("sm"),
+    )
+}
+
 /// A promotion that crashed after seeding (or after initialize) finishes when run again on the
 /// same folder, with the carried state.
 #[tokio::test]
@@ -1280,22 +1288,15 @@ async fn an_interrupted_promotion_finishes_on_retry() {
         5,
         &goat2_control::ControlEntry::new(1_000, &acquire("home")),
     );
-    let open = || {
-        let dir = ControlDir::open(tmp.path()).expect("dir");
-        (
-            DiskLogStore::open(&dir).expect("log"),
-            StateMachineStore::open(&dir).expect("sm"),
-        )
-    };
     // Crash 1: right after the seed was made durable.
     {
-        let (_log, state) = open();
+        let (_log, state) = open_stores(tmp.path());
         state
             .seed_durable(old.clone().into_new_lineage(5, second()))
             .await
             .expect("seed");
     }
-    let (log, state) = open();
+    let (log, state) = open_stores(tmp.path());
     assert_eq!(
         state.read(|s| s.lineage.clone()).await,
         second(),
@@ -1317,7 +1318,7 @@ async fn an_interrupted_promotion_finishes_on_retry() {
     node.shutdown().await;
     drop(node);
     // Crash 2: after everything; running it again is harmless.
-    let (log, state) = open();
+    let (log, state) = open_stores(tmp.path());
     let node = ControlNode::start_new_home(
         me,
         "studio",
@@ -1342,21 +1343,14 @@ async fn an_interrupted_promotion_finishes_on_retry() {
 #[tokio::test]
 async fn a_promotion_refuses_a_folder_of_another_lineage() {
     let tmp = tempfile::TempDir::new().expect("tmp");
-    let open = || {
-        let dir = ControlDir::open(tmp.path()).expect("dir");
-        (
-            DiskLogStore::open(&dir).expect("log"),
-            StateMachineStore::open(&dir).expect("sm"),
-        )
-    };
     {
-        let (_log, state) = open();
+        let (_log, state) = open_stores(tmp.path());
         state
             .seed_durable(ControlState::default().into_new_lineage(5, second()))
             .await
             .expect("seed");
     }
-    let (log, state) = open();
+    let (log, state) = open_stores(tmp.path());
     let other = LineageId::first().next("epyc:t9");
     let r = ControlNode::start_new_home(
         NodeConfig::voter(3, other, ControlTimings::direct()),
@@ -1370,7 +1364,7 @@ async fn a_promotion_refuses_a_folder_of_another_lineage() {
     )
     .await;
     assert!(r.is_err(), "refused");
-    let (_log, state) = open();
+    let (_log, state) = open_stores(tmp.path());
     assert_eq!(
         state.read(|s| s.lineage.clone()).await,
         second(),
@@ -1383,15 +1377,8 @@ async fn a_promotion_refuses_a_folder_of_another_lineage() {
 #[tokio::test]
 async fn a_promotion_refuses_a_folder_with_a_log_and_no_snapshot() {
     let tmp = tempfile::TempDir::new().expect("tmp");
-    let open = || {
-        let dir = ControlDir::open(tmp.path()).expect("dir");
-        (
-            DiskLogStore::open(&dir).expect("log"),
-            StateMachineStore::open(&dir).expect("sm"),
-        )
-    };
     {
-        let (log, state) = open();
+        let (log, state) = open_stores(tmp.path());
         let me = NodeConfig::voter(1, LineageId::first(), ControlTimings::direct());
         let node = ControlNode::start(
             me,
@@ -1418,7 +1405,7 @@ async fn a_promotion_refuses_a_folder_with_a_log_and_no_snapshot() {
         }
         node.shutdown().await;
     }
-    let (log, state) = open();
+    let (log, state) = open_stores(tmp.path());
     let r = ControlNode::start_new_home(
         NodeConfig::voter(2, second(), ControlTimings::direct()),
         "studio",

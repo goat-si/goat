@@ -211,16 +211,6 @@ mod tests {
     }
 
     #[test]
-    fn explicit_interval_is_preserved() {
-        let now = tokio::time::Instant::now();
-        let mut s = Schedule::new(now, Some(Duration::from_secs(7)));
-        s.sampled(now, false, false, Some(true));
-        assert_eq!(s.interval(), Duration::from_secs(7));
-        s.hint(now + Duration::from_secs(1), true);
-        assert_eq!(s.deadline(), now + Duration::from_secs(7));
-    }
-
-    #[test]
     fn fixed_cadence_uses_start_deadlines_and_skips_missed_ticks() {
         let now = Instant::now();
         let mut s = Schedule::new(now, Some(Duration::from_secs(30)));

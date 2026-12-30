@@ -1,9 +1,4 @@
-//! Cross-platform credential-masking catalog for filesystem and environment isolation.
-//!
-//! Defines the sensitive home-relative credential directories, files, and environment
-//! variables that sandboxed workloads must never read, write, or inherit—while
-//! preserving GOAT-managed worktrees (`~/.goat2*/worktrees/**`) and Cargo toolchains
-//! (`~/.cargo/bin`, `~/.cargo/registry`) so project builds continue to function.
+//! Mask credential paths and environment keys while keeping GOAT worktrees and Cargo tools usable.
 
 use std::path::{Path, PathBuf};
 
@@ -23,11 +18,7 @@ pub struct CredentialMaskTarget {
     pub kind: CredentialMaskKind,
 }
 
-/// Home-relative directories containing credentials, keys, or host secrets.
-///
-/// NOTE: `.goat2`, `.goat2-dev`, and `.goat2-release` are NOT blanket-masked at their root
-/// because GOAT-managed worktrees live under `<data_dir>/worktrees/<project>/<branch>-<id>`.
-/// Instead, their sensitive subdirectories and files are masked individually below.
+/// Mask sensitive subtrees individually so `.goat2*` worktrees remain usable.
 pub const UNIX_CREDENTIAL_DIRS: &[&str] = &[
     ".ssh",
     ".gnupg",
@@ -111,10 +102,7 @@ pub const MACOS_CREDENTIAL_DIRS: &[&str] = &[
     "Library/Application Support/Firefox/Profiles",
 ];
 
-/// Home-relative individual credential files.
-///
-/// NOTE: Only `~/.cargo/credentials` and `~/.cargo/credentials.toml` are masked inside
-/// `~/.cargo` so Cargo binaries and registries remain usable.
+/// Mask only Cargo's two credentials files within `.cargo` so binaries and registries work.
 pub const UNIX_CREDENTIAL_FILES: &[&str] = &[
     ".netrc",
     "_netrc",
@@ -431,8 +419,7 @@ pub fn is_sensitive_credential_file_name(name: &str) -> bool {
             .any(|pattern| normalized.contains(pattern))
 }
 
-/// Sensitive subdirectories relative to any GOAT data folder root (default `.goat2*` or custom
-/// `GOAT2_DATA_DIR` / `GOAT2_HOME`). Managed `worktrees/` is intentionally excluded.
+/// Sensitive subdirectories of default or custom GOAT roots, excluding `worktrees/`.
 pub const GOAT_DATA_DIR_CREDENTIAL_DIRS: &[&str] = &[
     "secrets",
     "secret-files",
@@ -455,8 +442,7 @@ pub const GOAT_DATA_DIR_CREDENTIAL_DIRS: &[&str] = &[
     "cache/mcp-lazy",
 ];
 
-/// Sensitive individual files relative to any GOAT data folder root (default `.goat2*` or custom
-/// `GOAT2_DATA_DIR` / `GOAT2_HOME`).
+/// Sensitive files relative to default or custom GOAT data roots.
 pub const GOAT_DATA_DIR_CREDENTIAL_FILES: &[&str] = &[
     "host.json",
     "secrets/mcp-oauth.sealed",
@@ -490,10 +476,8 @@ pub const GOAT_DATA_DIR_CREDENTIAL_FILES: &[&str] = &[
     "statev2.sqlite-shm",
 ];
 
-/// Build the credential-masking targets for a specific GOAT data folder root (`data_dir`).
-///
-/// Use `windows = true` to emit Windows backslash-joined paths, or `windows = false` for Unix
-/// forward-slash-joined paths. Never masks `data_dir` itself so `worktrees/**` remains usable.
+/// Build masks below `data_dir` using backslashes for Windows and slashes otherwise. Leave the root
+/// unmasked for managed worktrees.
 pub fn goat_data_dir_credential_targets(
     data_dir: &Path,
     windows: bool,
@@ -564,12 +548,9 @@ fn configured_custom_goat_data_dirs(windows: bool) -> Vec<PathBuf> {
     dirs
 }
 
-/// Build the deduplicated list of Unix credential targets for a single Unix absolute `home`
-/// (plus any configured custom Unix `GOAT2_DATA_DIR` / `GOAT2_HOME`).
-///
-/// `granted` is what the policy opens: those folders are searched first for credential files known by name. A
-/// folder that could not be searched to its end is a target itself. On macOS the person's content folders are
-/// not searched, and the Seatbelt profile has rules for the names.
+/// Deduplicate targets for an absolute home and custom `GOAT2_DATA_DIR` or `GOAT2_HOME`. Search
+/// `granted` first and mask incompletely searched directories in full. macOS uses Seatbelt name
+/// rules instead of scanning content folders.
 pub fn unix_credential_targets_for_home(
     home: &str,
     include_macos: bool,
@@ -628,8 +609,7 @@ pub fn unix_credential_targets_for_home_os(
     targets
 }
 
-/// Build the list of Windows credential targets for a Windows `%USERPROFILE%` path
-/// (plus any configured custom Windows `GOAT2_DATA_DIR` / `GOAT2_HOME`). For `granted` see
+/// Include `%USERPROFILE%` and custom `GOAT2_DATA_DIR` or `GOAT2_HOME` targets. For `granted` see
 /// [unix_credential_targets_for_home].
 pub fn windows_credential_targets_for_profile(
     profile: &Path,
@@ -712,8 +692,7 @@ const CREDENTIAL_ENV_SUFFIXES: &[&str] = &[
     "_SECRET",
 ];
 
-/// Returns `true` if `key` names a credential/secret environment variable that should
-/// never leak into an isolated sandbox process.
+/// Whether `key` names a credential the sandbox must never inherit.
 pub fn is_sensitive_credential_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     if CREDENTIAL_ENV_EXACT.contains(&upper.as_str()) {

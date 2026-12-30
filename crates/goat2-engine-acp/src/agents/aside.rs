@@ -42,7 +42,7 @@ pub fn locate_aside_acp_binary(explicit: Option<&Path>) -> PathBuf {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
     {
-        return expand_home(&path);
+        return goat2_engine_api::home::expand_home(&path).unwrap_or_else(|| PathBuf::from(&path));
     }
     if let Some(env_path) = std::env::var_os(ASIDE_ACP_BIN_ENV).filter(|p| !p.is_empty()) {
         return PathBuf::from(env_path);
@@ -54,19 +54,6 @@ pub fn locate_aside_acp_binary(explicit: Option<&Path>) -> PathBuf {
         return sibling;
     }
     PathBuf::from(ASIDE_ACP_BINARY)
-}
-
-fn expand_home(path: &str) -> PathBuf {
-    let home = std::env::var("HOME")
-        .ok()
-        .or_else(|| std::env::var("USERPROFILE").ok());
-    match (path, home) {
-        ("~", Some(home)) => PathBuf::from(home),
-        (p, Some(home)) if p.starts_with("~/") || p.starts_with("~\\") => {
-            PathBuf::from(format!("{home}{}", &p[1..]))
-        }
-        (p, _) => PathBuf::from(p),
-    }
 }
 
 pub fn aside_session_mode_for_policy(mode: RuntimeMode) -> &'static str {

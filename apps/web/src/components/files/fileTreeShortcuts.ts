@@ -24,11 +24,8 @@ export interface FileTreeShortcutContext {
   readonly focusViewer: (openedPath?: string) => void;
 }
 
-/**
- * Pierre keeps a model focus that moves without the DOM: a row the virtualizer has not
- * mounted yet, or a tree that lost DOM focus, would leave the next key press elsewhere.
- * Focus the mounted row button, waiting one frame for the virtualizer when needed.
- */
+/** Pierre's model focus can move without DOM focus. Give the virtualizer one frame
+ * to mount the row button so it receives the next keypress. */
 export function focusTreeRow(host: HTMLElement | null, model: FileTree, path: string): void {
   model.focusPath(path);
   model.scrollToPath(path, { offset: "nearest" });
@@ -77,11 +74,7 @@ function setExpanded(model: FileTree, paths: readonly string[], expanded: boolea
   }
 }
 
-/**
- * Toggles a folder with everything below it, as Option-click does in Finder and
- * VS Code. Only folders the tree has already listed are reached; each one listed
- * after expanding is picked up by the next press.
- */
+/** Each press reaches only listed folders. Press again to include newly loaded descendants. */
 export function toggleDirectoryRecursively(
   context: FileTreeShortcutContext,
   folderPath: string,
@@ -102,7 +95,6 @@ export function typeToFindSeed(event: KeyboardEvent): string | null {
   return /^\S$/u.test(event.key) ? event.key : null;
 }
 
-/** Runs a tree command against the focused row. Returns whether it applied. */
 export function runFileTreeCommand(
   command: FileTreeCommand,
   context: FileTreeShortcutContext,

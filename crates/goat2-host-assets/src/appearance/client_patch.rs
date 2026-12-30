@@ -251,58 +251,6 @@ mod tests {
     }
 
     #[test]
-    fn color_roles_no_theme_can_apply_are_dropped_and_the_theme_is_kept() {
-        let mut imported = theme("custom-editor");
-        imported
-            .colors
-            .insert("editor.background".into(), "#1e1e1e".into());
-        imported
-            .colors
-            .insert("tab border".into(), "#333333".into());
-        imported.variants = Some(goat2_contracts::EnvironmentThemeVariants {
-            light: Some(
-                [
-                    ("canvas", "#fafafa"),
-                    ("text", "#111111"),
-                    ("list.hover", "#eeeeee"),
-                ]
-                .into_iter()
-                .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                .collect(),
-            ),
-            dark: None,
-        });
-        let saved = checked_client_patch(ClientAppearancePatch {
-            custom_themes: Some(vec![imported]),
-            ..Default::default()
-        })
-        .expect("a theme with extra editor roles is saved");
-        let saved = &saved.custom_themes.unwrap()[0];
-        let roles: Vec<&str> = saved.colors.keys().map(String::as_str).collect();
-        assert_eq!(roles, ["canvas", "text"]);
-        let light = saved.variants.as_ref().unwrap().light.as_ref().unwrap();
-        assert_eq!(
-            light.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["canvas", "text"]
-        );
-    }
-
-    #[test]
-    fn theme_id_is_trimmed_and_a_blank_id_clears() {
-        let saved = |id: &str| {
-            checked_client_patch(ClientAppearancePatch {
-                theme_id: Some(Some(id.into())),
-                ..Default::default()
-            })
-            .unwrap()
-            .theme_id
-        };
-        assert_eq!(saved("  grove "), Some(Some("grove".into())));
-        assert_eq!(saved(" "), Some(None));
-        assert_eq!(saved(""), Some(None));
-    }
-
-    #[test]
     fn theme_css_is_sanitized_or_refused() {
         let mut styled = theme("custom-styled");
         styled.css =

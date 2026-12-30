@@ -120,6 +120,33 @@ fn is_open_side_chat(card: &SideChatCard, parent_id: &str, machine: &str) -> boo
         && card.side_chat_of.as_deref().map(str::trim) == Some(parent_id)
 }
 
+fn is_archived_side_chat(card: &SideChatCard, parent_id: &str, machine: &str) -> bool {
+    card.is_archived
+        && card.machine == machine
+        && card.side_chat_of.as_deref().map(str::trim) == Some(parent_id)
+}
+
+/// Archived side chats of a main thread, newest activity first, for the reversible "Archived side chats"
+/// disclosure in mobile Side Chats sheets (1:1 mirrored in Swift & Kotlin until the next UniFFI refresh).
+pub fn archived_side_chats(parent_id: &str, machine: &str, cards: &[SideChatCard]) -> Vec<String> {
+    let parent_id = parent_id.trim();
+    if parent_id.is_empty() {
+        return Vec::new();
+    }
+    let mut archived: Vec<&SideChatCard> = cards
+        .iter()
+        .filter(|card| is_archived_side_chat(card, parent_id, machine))
+        .collect();
+    archived.sort_by_key(|card| {
+        std::cmp::Reverse((
+            card.updated_ms.max(card.created_ms),
+            card.created_ms,
+            card.id.as_str(),
+        ))
+    });
+    archived.into_iter().map(|card| card.id.clone()).collect()
+}
+
 /// The side chat to go back to: the one opened last, else the newest with a conversation, else the newest. None when the
 /// main thread has no open side chat, and then the client starts one.
 pub fn resume_side_chat(

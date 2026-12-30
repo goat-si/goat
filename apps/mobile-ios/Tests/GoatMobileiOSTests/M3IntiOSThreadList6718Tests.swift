@@ -76,8 +76,8 @@ final class M3IntiOSThreadList6718Tests: XCTestCase {
         )
         XCTAssertTrue(before.calls.contains(.markRead))
 
-        // Refused mark_read must NOT clear isWoke or unreadCount
-        bridge.rpcResponder = { _, _ in (false, nil, "temporarily_unavailable") }
+        // Refused mark_read must NOT clear isWoke or unreadCount. A refusal carries a code; a read without an answer waits instead.
+        bridge.rpcStructuredResponder = { _, _ in (false, nil, "forbidden", "This phone may not do that.") }
         do {
             try await client.markThreadRead(threadID: scopedID, visitedAt: wokeDate)
             XCTFail("Expected refused mark_read to throw")
@@ -88,6 +88,7 @@ final class M3IntiOSThreadList6718Tests: XCTestCase {
         XCTAssertTrue(afterFail.lifecycle(for: scopedID).isWoke, "Refused mark_read must preserve isWoke")
 
         // Accepted mark_read with visitedAt BEFORE wokeAt keeps isWoke active
+        bridge.rpcStructuredResponder = nil
         bridge.rpcResponder = { _, _ in (true, "{}", nil) }
         try await client.markThreadRead(threadID: scopedID, visitedAt: wokeDate.addingTimeInterval(-60))
         let earlierVisit = try await client.loadThreadListLifecycle(threadIDs: [scopedID])

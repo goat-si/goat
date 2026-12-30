@@ -50,7 +50,6 @@ export const MarkdownFileLink = memo(function MarkdownFileLink(props: {
   const title = props.targetPath ?? props.href ?? (typeof props.label === "string" ? props.label : undefined);
   const iconPath =
     props.iconPath ?? props.appIconPath ?? props.targetPath ?? (typeof props.label === "string" ? props.label : "");
-  // v1's FileTagChipContent (chat/FileTagChip.tsx:5-23): the entry's file-type icon, then the label.
   const fileIcon = (
     <PierreEntryIcon
       pathValue={iconPath}

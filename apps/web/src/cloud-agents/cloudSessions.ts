@@ -2,6 +2,7 @@
 // book. Only a session that works is asked about at its provider, a few at a time and only while the window is in front. A session
 // that sleeps, waits or has finished is never asked about from here.
 import type { CloudAgentSessionState, MachineRef } from "@goat2/contracts-rs";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { clientStore } from "./clientStore.ts";
 import { listCloudSessions, readCloudSession, type CloudClient } from "./cloudAgentClient.ts";
 import { asksProvider } from "./cloudLifecycle.ts";
@@ -89,11 +90,9 @@ function watchSessions(client: CloudClient): () => void {
   const known = watchers.get(client);
   if (known) known.count += 1;
   else {
-    const tick = () => { if (document.visibilityState === "visible") void refreshCloudSessions(client); };
-    const timer = setInterval(tick, SESSION_POLL_MS);
-    document.addEventListener("visibilitychange", tick);
-    watchers.set(client, { count: 1, stop: () => { clearInterval(timer); document.removeEventListener("visibilitychange", tick); } });
-    void refreshCloudSessions(client);
+    const tick = () => { void refreshCloudSessions(client); };
+    watchers.set(client, { count: 1, stop: visibleInterval(tick, SESSION_POLL_MS) });
+    if (document.visibilityState === "visible") tick();
   }
   return () => {
     const watcher = watchers.get(client);

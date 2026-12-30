@@ -158,7 +158,8 @@ impl GrokSlotConfig {
             } else {
                 GrokAuthSlot::Unified
             },
-            legacy_binary_path: text(GROK_LEGACY_BINARY_PATH_CONFIG_KEY).and_then(expand_home),
+            legacy_binary_path: text(GROK_LEGACY_BINARY_PATH_CONFIG_KEY)
+                .and_then(goat2_engine_api::home::expand_home),
             private_inference: flag(GROK_PRIVATE_INFERENCE_CONFIG_KEY),
             private_inference_endpoint: text(GROK_PRIVATE_ENDPOINT_CONFIG_KEY).map(str::to_owned),
             ocx_passthrough: flag(GROK_OCX_PASSTHROUGH_CONFIG_KEY),
@@ -187,20 +188,6 @@ pub fn persisted_slot_config(data_dir: &Path, instance_id: &str) -> Option<GrokS
         })
         .unwrap_or_default();
     Some(GrokSlotConfig::from_instance_config(&config))
-}
-
-/// `~` and `~/...` name the person's home; anything else is taken as written.
-fn expand_home(value: &str) -> Option<PathBuf> {
-    if value == "~" || value.starts_with("~/") {
-        let mut path = goat2_engine_api::home::home_dir()?;
-        let rest = value[1..].trim_start_matches('/');
-        if !rest.is_empty() {
-            path.push(rest);
-        }
-        Some(path)
-    } else {
-        Some(PathBuf::from(value))
-    }
 }
 
 /// Persisted metadata stored inside a slot's isolated `GROK_HOME` (`slot-state.json`, 0600).
@@ -407,7 +394,7 @@ impl GrokSlotStore {
         };
         let path = self.slot_record_path(slot, instance_id);
         let bytes = serde_json::to_vec_pretty(&record).map_err(std::io::Error::other)?;
-        write_private_atomic(&path, &bytes)?;
+        goat2_engine_api::private_fs::write_private_atomic(&path, &bytes)?;
         Ok(record)
     }
 
@@ -426,7 +413,7 @@ impl GrokSlotStore {
                 "Grok auth slot artifact must not be a symlink",
             ));
         }
-        write_private_atomic(&path, bytes)
+        goat2_engine_api::private_fs::write_private_atomic(&path, bytes)
     }
 
     /// Remove persisted sign-in artifacts for ONE slot only (leaving the other slot intact).
@@ -773,31 +760,6 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
         return Err(std::io::Error::other(
             "Grok auth slot directory must be a real directory, not a symlink",
         ));
-    }
-    Ok(())
-}
-
-fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let tmp = path.with_extension(format!(
-        "json.tmp-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    let mut file = goat2_engine_api::private_fs::create_private_file(&tmp)?;
-    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    drop(file);
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        // The temporary copy holds the same credentials: it never outlives a failed write.
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
     }
     Ok(())
 }

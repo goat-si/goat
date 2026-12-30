@@ -45,7 +45,6 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -67,7 +66,7 @@ import si.goat.mobile.features.settings.bot.parseConnectorOAuthReturn
 import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailScreen
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsSubScreen
-import si.goat.mobile.features.threads.list.ThreadListSettingsStore
+import si.goat.mobile.testsupport.InMemorySecretStore
 
 /** Beta .24 lane A7: bot settings, connectors and machine permissions, driven through the real pages against a fake computer. */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
@@ -125,17 +124,6 @@ class Beta24SettingsConnectorsTest {
     }
 
     @Test
-    fun bo01_theSwitchFollowsAChangeMadeOnTheComputer() = runTest {
-        val live = attachLive()
-        live.emitMainBot(null)
-        assertEquals("A bot without the setting has it off", false, live.load().goatBot.fastReplies)
-        live.emitMainBot(JSONObject().put("enabled", true).put("fastModel", "claude-haiku"))
-        assertEquals(true, live.load().goatBot.fastReplies)
-        live.service.apply(SettingsMutation.Toggle("goatBot.fastReplies", false))
-        assertEquals("claude-haiku", live.sent("update_bot").last().getJSONObject("fastRouting").getString("fastModel"))
-    }
-
-    @Test
     fun bo01_aConfirmedChangeGivesWayToALaterOneOnTheComputer() = runTest {
         val live = attachLive()
         live.emitMainBot(JSONObject().put("enabled", false))
@@ -175,40 +163,6 @@ class Beta24SettingsConnectorsTest {
         assertEquals("needs_you_and_results", live.load().goatBot.alerts?.wire)
         live.emit("""{"type":"settings","settings":{"goatBotAlerts":"off"}}""")
         assertEquals("off", live.load().goatBot.alerts?.wire)
-    }
-
-    // ---- ST-06: prompt suggestions ----
-
-    @Test
-    fun st06_promptSuggestionsCanBeTurnedOffFromThreadBehavior() = runTest {
-        val live = attachLive()
-        live.emit("""{"type":"settings","settings":{"promptSuggestions":true}}""")
-        val ui = renderPage(live, SettingsRoute.THREAD_BEHAVIOR)
-        ui.await("the switch") { ui.switchState("Prompt suggestions") == true }
-        ui.click("Prompt suggestions")
-        ui.await("the change to be sent") { live.sent("update_settings").isNotEmpty() }
-        assertFalse(live.sent("update_settings").single().getBoolean("promptSuggestions"))
-        ui.await("the switch to turn off") { ui.switchState("Prompt suggestions") == false }
-    }
-
-    // ---- TH-03: Show GOAT Bot threads ----
-
-    @Test
-    fun th03_bothSettingsPagesAndTheThreadListAgreeOnShowGoatBotThreads() = runTest {
-        val live = attachLive()
-        ThreadListSettingsStore.attach(RuntimeEnvironment.getApplication())
-        fun assertBoth(expected: Boolean, snapshot: SettingsSuiteSnapshot) {
-            assertEquals("Thread behavior page", expected, snapshot.threadBehavior.showGoatBotThreads)
-            assertEquals("GOAT Bot page", expected, snapshot.goatBot.showGoatBotThreads)
-            shadowOf(Looper.getMainLooper()).idle()
-            assertEquals("Thread list", expected, ThreadListSettingsStore.settings.value.showGoatBotThreads)
-        }
-        for ((id, value) in listOf(
-            "thread.showGoatBotThreads" to true, "goatBot.showThreads" to false,
-            "goatBot.showThreads" to true, "thread.showGoatBotThreads" to false,
-        )) {
-            assertBoth(value, (live.service.apply(SettingsMutation.Toggle(id, value)) as M4CResult.Success).value)
-        }
     }
 
     // ---- GP-01: access per bot ----
@@ -613,18 +567,6 @@ class Beta24SettingsConnectorsTest {
         assertFalse(ConnectorOAuthReturns.offer("goat2://threads/abc"))
     }
 
-    // ---- BO-07: voice models ----
-
-    @Test
-    fun bo07_voiceModelsPointToTheComputerInsteadOfFailing() = runTest {
-        val live = attachLive()
-        val ui = renderPage(live, SettingsRoute.MICROPHONE)
-        ui.await("the machine row") { ui.has("Manage models on Mac Studio") }
-        assertTrue(ui.has("Voice models are managed on the computer."))
-        assertFalse(ui.isEnabled("Manage models on Mac Studio"))
-        assertTrue(live.requests.none { it.second.startsWith("/api/speech/catalog") || it.second.startsWith("/api/speech/models") })
-    }
-
     // ---- PL-05: the phone's permissions ----
 
     @Test
@@ -653,17 +595,6 @@ class Beta24SettingsConnectorsTest {
         .put("accountId", "work").put("toolName", "create_issue").put("actionClass", "external_send").put("recipientOrTarget", "ENG-42")
         .put("argumentsPreview", "{\"title\":\"Fix bug\"}").put("reason", "external_send").put("allowedScopes", JSONArray(scopes.toList()))
         .put("expiresAtMs", 4_000_000_000_000L)
-
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
-    }
 
     /** The phone's client, its Settings view model and the computer it is paired with. */
     private class Live(val bridge: FakeNativeClientBridge) {

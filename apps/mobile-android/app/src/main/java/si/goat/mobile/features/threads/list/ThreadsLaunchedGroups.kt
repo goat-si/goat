@@ -29,6 +29,8 @@ data class LaunchedSlice(
     val openRows: Set<String> = emptySet(),
     /** Every thread on screen. */
     val onScreen: Set<String> = openRows,
+    /** Projects with unread threads, also threads this phone does not hold. */
+    val unreadProjects: List<CountedGroup> = emptyList(),
 ) {
     /** A thread on screen keeps its row in the list, and does not get one because it is open. */
     internal fun keepingRowsOf(list: ThreadListV2PartitionResult): LaunchedSlice =
@@ -37,11 +39,31 @@ data class LaunchedSlice(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 internal fun Flow<LaunchedThreadsClient?>.launchedSlices(): Flow<LaunchedSlice> = flatMapLatest { client ->
-    if (client == null) flowOf(LaunchedSlice()) else combine(client.groupCounts, client.externalJobs, client.threadsOnScreen) { counts, jobs, open -> LaunchedSlice(counts, jobs, open) }
+    if (client == null) flowOf(LaunchedSlice()) else combine(
+        client.groupCounts, client.externalJobs, client.threadsOnScreen, client.unreadProjects,
+    ) { counts, jobs, open, projects -> LaunchedSlice(counts, jobs, open, unreadProjects = projects) }
 }.distinctUntilChanged()
 
-internal fun ThreadsHeavyProjection.listedThreads() =
-    ListedThreads(partition.groups, workspace.threads.associateBy { it.id }, metadataByThreadId, workspace.hosts.size)
+internal fun ThreadsHeavyProjection.listedThreads(): ListedThreads {
+    val online = buildSet {
+        for (h in workspace.hosts) if (h.isOnline) { add(h.id); addAll(h.nodeIds) }
+    }
+    val offline = buildSet {
+        for (h in workspace.hosts) if (!h.isOnline) {
+            if (h.id !in online) add(h.id)
+            for (n in h.nodeIds) if (n !in online) add(n)
+        }
+    }
+    return ListedThreads(
+        partition.groups,
+        workspace.threads.associateBy { it.id },
+        metadataByThreadId,
+        workspace.hosts.size,
+        onlineHostIds = online,
+        offlineHostIds = offline,
+        hasHostCatalog = true,
+    )
+}
 
 /** A coordinator with the threads it started, as its line and its sheet need them. */
 data class LaunchedGroup(

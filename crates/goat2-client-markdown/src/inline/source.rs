@@ -1,10 +1,6 @@
-//! Reads inline Markdown for the passes that rewrite source text: where the Codex directives are, and where
-//! code spans and raw HTML lie. Follows micromark, which the TypeScript originals use, so reference links,
-//! raw HTML and link tails count here although the feed parser shows some of them as text.
-//!
-//! Linear like the feed parser: a failed search for a closer that is missing from the rest of the text is
-//! remembered, labels are bounded, and each bracket is tried once. The exception is a run of directives with
-//! unfinished `{.class` attributes, each of which is read to its end.
+//! Source rewrites follow micromark even where the feed renders literal text, including
+//! reference links and raw HTML. Cache missing closers and try each bracket once.
+//! Unfinished `{.class` attributes can still force repeated scans to the end.
 
 use super::autolink::{is_email, is_uri_autolink};
 use super::classify::parse_entity;

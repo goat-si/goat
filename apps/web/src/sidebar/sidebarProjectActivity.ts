@@ -1,7 +1,7 @@
 import type { SidebarProjectSortOrder } from "@goat2/contracts/settings";
 import { getThreadSortTimestamp, toSortableTimestamp } from "@goat2/client/thread-sort";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping";
-import { changedCardKeys } from "../host/cardRevisions.ts";
+import { changedCardKeys } from "@goat2/client/card-sync";
 import type { ThreadCard } from "../host/wire.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import type { Goat2SidebarCard } from "./cardShell";

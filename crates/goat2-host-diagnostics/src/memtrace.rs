@@ -1,13 +1,7 @@
-//! Opt-in RSS trace. Off unless `GOAT2_MEMTRACE` is `1`, `true`, or `on`.
-//! When it is off, nothing reads RSS, nothing spawns a thread, and nothing creates a file.
-//!
-//! Security & loop hygiene:
-//! - Opens `memtrace.ndjson` with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK` on Unix and verifies
-//!   `S_IFREG` + `st_nlink == 1` via `fstat`, rejecting symlinks, FIFOs, devices, and hardlinks.
-//! - Redacts optional structured event labels/details through `goat2_secret_redaction`.
-//! - Uses an adaptive `Condvar::wait_timeout` cadence (`5s -> 15s -> 30s -> 60s` when RSS is
-//!   comfortably below threshold, snapping back to `5s` near or over threshold) and supports
-//!   clean shutdown via [`MemtraceHandle::stop`].
+//! Unless `GOAT2_MEMTRACE` is `1`, `true` or `on`, sampling starts no thread, reads no RSS
+//! and creates no file. Unix opens `memtrace.ndjson` with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`
+//! and rejects nonregular files and hard links. Event fields are redacted.
+//! [`MemtraceHandle::stop`] wakes the adaptive polling loop.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -52,9 +46,8 @@ pub fn enabled(value: Option<&OsStr>) -> bool {
     matches!(text, "1" | "true" | "on")
 }
 
-/// Computes the next adaptive poll interval based on observed RSS and current threshold state.
-/// Stays responsive (`5s`) while near (`>= 75%`) or above threshold; backs off (`15s -> 30s -> 60s`)
-/// when RSS is quietly low.
+/// Poll every 5s if RSS reaches 75% of the threshold or `was_over` is true.
+/// Otherwise back off to 15, 30 and 60s.
 pub fn next_poll_interval(rss: Option<u64>, was_over: bool, current: Duration) -> Duration {
     let near_threshold = (MEMTRACE_RSS_THRESHOLD_BYTES / 4).saturating_mul(3);
     if was_over || rss.is_some_and(|v| v >= near_threshold) {
@@ -87,26 +80,18 @@ pub fn step(state: &mut TraceState, rss: u64, now: SystemTime) -> TraceStep {
     }
 }
 
-/// Scrubs and clamps an optional diagnostic label/detail string so `memtrace.ndjson` never
-/// persists tokens, API keys, or unbounded control text.
+/// Redacts and bounds event labels and details before persistence.
 pub fn redact_field(input: &str) -> String {
     let redacted = goat2_secret_redaction::redact_text(input);
-    let cleaned: String = redacted
+    let mut cleaned: String = redacted
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    if cleaned.len() <= MAX_DETAIL_BYTES {
-        return cleaned;
-    }
-    let mut end = MAX_DETAIL_BYTES;
-    while end > 0 && !cleaned.is_char_boundary(end) {
-        end -= 1;
-    }
-    cleaned[..end].to_owned()
+    goat2_host_kit::primitives::truncate_utf8_in_place(&mut cleaned, MAX_DETAIL_BYTES);
+    cleaned
 }
 
-/// Appends one RSS line. Creates the file at mode `0600` (symlink/hardlink/FIFO-safe) and rotates
-/// it past 1 MiB.
+/// Append RSS and rotate past 1 MiB. Unix requires a regular file and sets mode `0600`.
 pub fn write_sample(dir: &Path, rss: u64, now: SystemTime) -> io::Result<()> {
     let ms = now
         .duration_since(UNIX_EPOCH)
@@ -246,8 +231,7 @@ impl Drop for MemtraceHandle {
     }
 }
 
-/// Spawns one stoppable memtrace thread when `flag` is enabled; returns `None` (zero threads,
-/// zero RSS reads, zero file creation) when disabled.
+/// Start a stoppable sampler. Disabled flags yield `None` without reading RSS or creating files.
 pub fn spawn_tracer(dir: &Path, flag: Option<&OsStr>) -> Option<MemtraceHandle> {
     if !enabled(flag) {
         return None;
@@ -291,8 +275,7 @@ pub fn spawn_tracer(dir: &Path, flag: Option<&OsStr>) -> Option<MemtraceHandle> 
     })
 }
 
-/// Starts nothing when `flag` is off: no thread, no RSS read, no file.
-/// One process-wide thread when it is on. Tests pass the flag in; they do not read the environment.
+/// Start one process-wide sampler only when the supplied flag enables tracing.
 pub fn start_if_enabled(dir: &Path, flag: Option<&OsStr>) -> bool {
     if !enabled(flag) {
         return false;

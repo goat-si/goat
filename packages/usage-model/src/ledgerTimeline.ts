@@ -15,17 +15,17 @@ const DAY_MS = 86_400_000;
 /** Weeks the all-time calendar shows at least, so a short history still reads as a year. */
 export const HEATMAP_MIN_ALL_WEEKS = 53;
 /** Most weeks the calendar draws (two years and a little, as the host sends at most 731 days). */
-export const HEATMAP_MAX_WEEKS = 106;
+const HEATMAP_MAX_WEEKS = 106;
 
 /** The 24 hour keys of the hourly series, "00" to "23". */
-export const HOURS_OF_DAY: readonly string[] = Array.from({ length: 24 }, (_, hour) => String(hour).padStart(2, "0"));
+const HOURS_OF_DAY: readonly string[] = Array.from({ length: 24 }, (_, hour) => String(hour).padStart(2, "0"));
 
 function positive(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 /** True when the bucket carries hourly rows (hosts before them send none). */
-export function ledgerBucketHasHours(bucket: UsageLedgerBucket): boolean {
+function ledgerBucketHasHours(bucket: UsageLedgerBucket): boolean {
   return Array.isArray(bucket.byHour);
 }
 
@@ -92,7 +92,7 @@ export interface HeatmapDay {
   readonly weekday: number;
 }
 
-export interface HeatmapMonthMarker {
+interface HeatmapMonthMarker {
   /** 0 January to 11 December. */
   readonly month: number;
   readonly year: number;

@@ -59,25 +59,8 @@ fn deferred_note_rotation_waits_for_the_idle_or_daily_boundary() {
 #[tokio::test]
 async fn brief_omits_duplicate_standing_notes_when_l1_carries_bot_memory_and_rotates_on_isolation_change()
  {
-    use crate::core::{Host, HostOptions};
-    use crate::stall::StallRecorder;
-    use std::sync::Arc;
-
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        {
-            let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
-            opts.bot_runtime = Some(crate::BotService::FACTORY);
-            opts
-        },
-        Arc::new(store),
-        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+    let host = test_host(dir.path()).await;
 
     let bot = host.bots_snapshot()[0].clone();
     // Write BOTH a legacy `<dataDir>/bots/<id>/MEMORY.md` note and a canonical v2 note to

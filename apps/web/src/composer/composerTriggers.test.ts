@@ -6,8 +6,6 @@ import { TextSelection } from "@tiptap/pm/state";
 import type {
   GlobalSkillEntry,
   ProjectSearchEntriesInput,
-  ServerProviderEntry,
-  ThreadCard,
 } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
@@ -29,6 +27,7 @@ import {
   detectComposerTriggerAtCursor,
   detectTriggerInEditorState,
   routeTriggerMenuKeyDown,
+  type ComposerTriggerKind,
 } from "./composerTriggerEngine.ts";
 import {
   __resetComposerTriggerCachesForTests,
@@ -72,6 +71,24 @@ function createChipEditor(markdown: string, richText = true): Editor {
   });
 }
 
+function placeCaret(editor: Editor, position = editor.state.doc.content.size - 1) {
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, position)));
+}
+
+function chipTypes(editor: Editor) {
+  const names: string[] = [];
+  editor.state.doc.descendants((node) => {
+    if (node.type.name.startsWith("composer-")) names.push(node.type.name);
+    return true;
+  });
+  return names;
+}
+
+function workspaceFile(path: string) {
+  const entries = [{ path, kind: "file" }];
+  return { ok: true, value: { workspaceSearchEntries: { entries, truncated: false } } };
+}
+
 beforeEach(() => {
   __resetComposerTriggerCachesForTests();
 });
@@ -82,30 +99,13 @@ afterEach(() => {
 
 describe("composerTriggerEngine — detection, guards, Escape-dismiss, and keyboard routing", () => {
   it("detects @, #, $, and / triggers while enforcing path and currency guards", () => {
-    expect(detectComposerTriggerAtCursor("check @src/app", 14)).toEqual({
-      kind: "path",
-      query: "src/app",
-      rangeStart: 6,
-      rangeEnd: 14,
-    });
-    expect(detectComposerTriggerAtCursor("see #123", 8)).toEqual({
-      kind: "pull-request",
-      query: "123",
-      rangeStart: 4,
-      rangeEnd: 8,
-    });
-    expect(detectComposerTriggerAtCursor("run $goat:review", 16)).toEqual({
-      kind: "skill",
-      query: "goat:review",
-      rangeStart: 4,
-      rangeEnd: 16,
-    });
-    expect(detectComposerTriggerAtCursor("/model", 6)).toEqual({
-      kind: "slash-command",
-      query: "model",
-      rangeStart: 0,
-      rangeEnd: 6,
-    });
+    const trigger = (kind: ComposerTriggerKind, query: string, rangeStart: number, rangeEnd: number) =>
+      ({ kind, query, rangeStart, rangeEnd });
+
+    expect(detectComposerTriggerAtCursor("check @src/app", 14)).toEqual(trigger("path", "src/app", 6, 14));
+    expect(detectComposerTriggerAtCursor("see #123", 8)).toEqual(trigger("pull-request", "123", 4, 8));
+    expect(detectComposerTriggerAtCursor("run $goat:review", 16)).toEqual(trigger("skill", "goat:review", 4, 16));
+    expect(detectComposerTriggerAtCursor("/model", 6)).toEqual(trigger("slash-command", "model", 0, 6));
 
     // Path guard: suppresses `/` inside paths (`foo/bar`, `/usr/bin`, caret before second slash)
     expect(detectComposerTriggerAtCursor("open foo/bar", 12)).toBeNull();
@@ -119,12 +119,7 @@ describe("composerTriggerEngine — detection, guards, Escape-dismiss, and keybo
     expect(detectComposerTriggerAtCursor("about ($5)", 9)).toBeNull();
     // Empty `$` or non-currency `$g` still triggers skills
     expect(detectComposerTriggerAtCursor("$", 1)?.kind).toBe("skill");
-    expect(detectComposerTriggerAtCursor("$g", 2)).toEqual({
-      kind: "skill",
-      query: "g",
-      rangeStart: 0,
-      rangeEnd: 2,
-    });
+    expect(detectComposerTriggerAtCursor("$g", 2)).toEqual(trigger("skill", "g", 0, 2));
   });
 
   it("enforces Escape-dismiss semantics (edits re-open only on new range; caret moves only close)", () => {
@@ -154,74 +149,48 @@ describe("composerTriggerEngine — detection, guards, Escape-dismiss, and keybo
   });
 
   it("routes ArrowDown/ArrowUp/Enter/Tab/Escape with IME and closed-menu guards", () => {
-    const base = { shiftKey: false, altKey: false, ctrlKey: false, metaKey: false };
-
-    expect(
-      routeTriggerMenuKeyDown({ open: false, event: { ...base, key: "Enter" }, itemCount: 3, highlightedIndex: 0 }),
-    ).toBeNull();
-    expect(
+    const route = (key: string, highlightedIndex: number, { open = true, itemCount = 3, composing = false } = {}) =>
       routeTriggerMenuKeyDown({
-        open: true,
-        event: { ...base, key: "Enter", isComposing: true },
-        itemCount: 3,
-        highlightedIndex: 0,
-      }),
-    ).toBeNull();
+        open,
+        itemCount,
+        highlightedIndex,
+        event: {
+          key,
+          shiftKey: false,
+          altKey: false,
+          ctrlKey: false,
+          metaKey: false,
+          ...(composing ? { isComposing: true } : {}),
+        },
+      });
 
-    // Wrapping navigation
-    expect(
-      routeTriggerMenuKeyDown({ open: true, event: { ...base, key: "ArrowDown" }, itemCount: 3, highlightedIndex: 2 }),
-    ).toEqual({ type: "highlight", nextIndex: 0 });
-    expect(
-      routeTriggerMenuKeyDown({ open: true, event: { ...base, key: "ArrowUp" }, itemCount: 3, highlightedIndex: 0 }),
-    ).toEqual({ type: "highlight", nextIndex: 2 });
-
-    // Enter & Tab accept highlighted item
-    expect(
-      routeTriggerMenuKeyDown({ open: true, event: { ...base, key: "Enter" }, itemCount: 3, highlightedIndex: 1 }),
-    ).toEqual({ type: "accept", index: 1 });
-    expect(
-      routeTriggerMenuKeyDown({ open: true, event: { ...base, key: "Tab" }, itemCount: 3, highlightedIndex: 2 }),
-    ).toEqual({ type: "accept", index: 2 });
-
-    // Escape dismisses even when empty (e.g. # empty state)
-    expect(
-      routeTriggerMenuKeyDown({ open: true, event: { ...base, key: "Escape" }, itemCount: 0, highlightedIndex: 0 }),
-    ).toEqual({ type: "dismiss" });
-    // Enter with 0 items does not accept
-    expect(
-      routeTriggerMenuKeyDown({ open: true, event: { ...base, key: "Enter" }, itemCount: 0, highlightedIndex: 0 }),
-    ).toBeNull();
+    expect(route("Enter", 0, { open: false })).toBeNull();
+    expect(route("Enter", 0, { composing: true })).toBeNull();
+    expect(route("ArrowDown", 2)).toEqual({ type: "highlight", nextIndex: 0 });
+    expect(route("ArrowUp", 0)).toEqual({ type: "highlight", nextIndex: 2 });
+    expect(route("Enter", 1)).toEqual({ type: "accept", index: 1 });
+    expect(route("Tab", 2)).toEqual({ type: "accept", index: 2 });
+    expect(route("Escape", 0, { itemCount: 0 })).toEqual({ type: "dismiss" });
+    expect(route("Enter", 0, { itemCount: 0 })).toBeNull();
   });
 
   it("detects ProseMirror triggers cleanly after inline chips and suppresses inside codeBlock", () => {
-    const editor = createChipEditor("[App.tsx](src/App.tsx) @lib", true);
-    const endPos = editor.state.doc.content.size - 1;
-    editor.view.dispatch(
-      editor.state.tr.setSelection(TextSelection.create(editor.state.doc, endPos)),
-    );
-    const match = detectTriggerInEditorState(editor.state);
+    function detect(markdown: string, position?: number) {
+      const editor = createChipEditor(markdown);
+      try {
+        placeCaret(editor, position);
+        return detectTriggerInEditorState(editor.state);
+      } finally {
+        editor.destroy();
+      }
+    }
+
+    const match = detect("[App.tsx](src/App.tsx) @lib");
     expect(match?.kind).toBe("path");
     expect(match?.query).toBe("lib");
-    editor.destroy();
-
-    const codeEditor = createChipEditor("```ts\nconst x = /model\n```", true);
-    // Position inside the codeBlock text right after /model
-    const codeEnd = codeEditor.state.doc.content.size - 1;
-    codeEditor.view.dispatch(
-      codeEditor.state.tr.setSelection(TextSelection.create(codeEditor.state.doc, codeEnd)),
-    );
-    expect(detectTriggerInEditorState(codeEditor.state)).toBeNull();
-    codeEditor.destroy();
-
-    // P2: suppress trigger detection when caret sits inside an inline `code` mark
-    const inlineCodeEditor = createChipEditor("Check `/model` here", true);
+    expect(detect("```ts\nconst x = /model\n```")).toBeNull();
     // Paragraph starts at 1; "Check " is 6 chars -> inline code "/model" spans positions 7..13
-    inlineCodeEditor.view.dispatch(
-      inlineCodeEditor.state.tr.setSelection(TextSelection.create(inlineCodeEditor.state.doc, 13)),
-    );
-    expect(detectTriggerInEditorState(inlineCodeEditor.state)).toBeNull();
-    inlineCodeEditor.destroy();
+    expect(detect("Check `/model` here", 13)).toBeNull();
   });
 
   it("ignores literal backticks in already formatted code before prose", () => {
@@ -287,15 +256,8 @@ describe("composerChipNodes + composerMarkdown — round-trip, serialization gua
 
     for (const richText of [true, false]) {
       const editor = createChipEditor(prompt, richText);
-      const nodeTypes: string[] = [];
-      editor.state.doc.descendants((node) => {
-        if (node.type.name.startsWith("composer-")) {
-          nodeTypes.push(node.type.name);
-        }
-        return true;
-      });
       // Ordinary HTTP(S) links stay editable text on re-hydration (P1-1); other 4 chip kinds restore as chips.
-      expect(nodeTypes).toEqual([
+      expect(chipTypes(editor)).toEqual([
         "composer-mention",
         "composer-mention",
         "composer-mention",
@@ -324,12 +286,7 @@ describe("composerChipNodes + composerMarkdown — round-trip, serialization gua
 
     for (const richText of [true, false]) {
       const editor = createChipEditor(sample, richText);
-      const chipNodes: string[] = [];
-      editor.state.doc.descendants((node) => {
-        if (node.type.name.startsWith("composer-")) chipNodes.push(node.type.name);
-        return true;
-      });
-      expect(chipNodes).toEqual([]);
+      expect(chipTypes(editor)).toEqual([]);
       expect(serializeComposerDoc(editor.state.doc, richText)).toBe(sample);
       editor.destroy();
     }
@@ -344,12 +301,7 @@ describe("composerChipNodes + composerMarkdown — round-trip, serialization gua
     ].join("\n");
 
     const editor = createChipEditor(sample, true);
-    const chipNodes: string[] = [];
-    editor.state.doc.descendants((node) => {
-      if (node.type.name.startsWith("composer-")) chipNodes.push(node.type.name);
-      return true;
-    });
-    expect(chipNodes).toEqual([]);
+    expect(chipTypes(editor)).toEqual([]);
     expect(serializeComposerDoc(editor.state.doc, true)).toBe(sample);
     editor.destroy();
   });
@@ -357,19 +309,8 @@ describe("composerChipNodes + composerMarkdown — round-trip, serialization gua
   it("deletes an inline chip atom cleanly in a single Backspace keystroke", () => {
     const editor = createChipEditor("Hi [App.tsx](src/App.tsx)", true);
     // Caret right after the chip at end of paragraph
-    const endPos = editor.state.doc.content.size - 1;
-    editor.view.dispatch(
-      editor.state.tr.setSelection(TextSelection.create(editor.state.doc, endPos)),
-    );
-
-    const beforeCount = (() => {
-      let c = 0;
-      editor.state.doc.descendants((n) => {
-        if (n.type.name === "composer-mention") c += 1;
-      });
-      return c;
-    })();
-    expect(beforeCount).toBe(1);
+    placeCaret(editor);
+    expect(chipTypes(editor).filter((name) => name === "composer-mention").length).toBe(1);
 
     // Trigger our Backspace shortcut once
     editor.view.someProp("handleKeyDown", (fn) =>
@@ -450,15 +391,7 @@ describe("useComposerTriggerSources — host workspace_search_entries, models, t
       if (attempt === 1) return { ok: false };
       if (attempt === 2) return { ok: true, value: {} };
       if (attempt === 3) throw new Error("Disconnected");
-      return {
-        ok: true,
-        value: {
-          workspaceSearchEntries: {
-            entries: [{ path: "README.md", kind: "file" }],
-            truncated: false,
-          },
-        },
-      };
+      return workspaceFile("README.md");
     });
 
     const port = createHostWorkspacePathSearchPort(searchEntries);
@@ -497,28 +430,10 @@ describe("useComposerTriggerSources — host workspace_search_entries, models, t
 
     // In-flight abort rejects after await and NEVER caches
     let resolvePending!: () => void;
-    const slowSearch = vi.fn(
-      () =>
-        new Promise<{
-          readonly ok: boolean;
-          readonly value: {
-            readonly workspaceSearchEntries: {
-              readonly entries: ReadonlyArray<{ readonly path: string; readonly kind: string }>;
-              readonly truncated: boolean;
-            };
-          };
-        }>((resolve) => {
-          resolvePending = () =>
-            resolve({
-              ok: true,
-              value: {
-                workspaceSearchEntries: {
-                  entries: [{ path: "src/late.ts", kind: "file" }],
-                  truncated: false,
-                },
-              },
-            });
-        }),
+    const slowSearch = vi.fn(() =>
+      new Promise<ReturnType<typeof workspaceFile>>((resolve) => {
+        resolvePending = () => resolve(workspaceFile("src/late.ts"));
+      }),
     );
     const slowPort = createHostWorkspacePathSearchPort(slowSearch);
     const midAbort = new AbortController();
@@ -579,25 +494,16 @@ describe("useComposerTriggerSources — host workspace_search_entries, models, t
   });
 
   it("gates / commands (/side, /model, /fork, /status) and supports pluggable # pull requests", () => {
-    expect(
-      buildSlashCommandItems({ query: "", sideChatAvailable: true, canFork: true }).map((c) => c.command),
-    ).toEqual(["side", "model", "fork", "status"]);
-    expect(
-      buildSlashCommandItems({ query: "", sideChatAvailable: false, canFork: false }).map((c) => c.command),
-    ).toEqual(["model", "status"]);
-    expect(
-      buildSlashCommandItems({ query: "fo", sideChatAvailable: true, canFork: true }).map((c) => c.command),
-    ).toEqual(["fork"]);
+    const commands = (query: string, options: Partial<Parameters<typeof buildSlashCommandItems>[0]> = {}) =>
+      buildSlashCommandItems({ query, sideChatAvailable: true, canFork: true, ...options }).map((c) => c.command);
+
+    expect(commands("")).toEqual(["side", "model", "fork", "status"]);
+    expect(commands("", { sideChatAvailable: false, canFork: false })).toEqual(["model", "status"]);
+    expect(commands("fo")).toEqual(["fork"]);
     // /board: only for a thread whose board this host serves.
-    expect(
-      buildSlashCommandItems({ query: "", sideChatAvailable: true, canFork: true, boardAvailable: true }).map((c) => c.command),
-    ).toEqual(["side", "model", "fork", "board", "status"]);
-    expect(
-      buildSlashCommandItems({ query: "boa", sideChatAvailable: true, canFork: true, boardAvailable: true }).map((c) => c.command),
-    ).toEqual(["board"]);
-    expect(
-      buildSlashCommandItems({ query: "boa", sideChatAvailable: true, canFork: true }).map((c) => c.command),
-    ).toEqual([]);
+    expect(commands("", { boardAvailable: true })).toEqual(["side", "model", "fork", "board", "status"]);
+    expect(commands("boa", { boardAvailable: true })).toEqual(["board"]);
+    expect(commands("boa")).toEqual([]);
 
     expect(buildPullRequestItems(null, "12")).toEqual([]);
     const prs = buildPullRequestItems(
@@ -618,16 +524,19 @@ describe("useComposerTriggerSources — host workspace_search_entries, models, t
       { name: "goat:internal", path: "/skills/int", scope: "goat", enabled: true, userInvocable: false, displayName: "Internal" },
     ];
 
-    // showSkillsInSlashMenu = true -> commands first, then deduped global + built-in skills
-    const withSkills = buildSlashMenuItems({
-      query: "",
-      sideChatAvailable: true,
-      canFork: true,
-      showSkillsInSlashMenu: true,
-      globalSkills,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-    });
+    const menu = (query: string, skills = globalSkills, showSkillsInSlashMenu = true) =>
+      buildSlashMenuItems({
+        query,
+        sideChatAvailable: true,
+        canFork: true,
+        showSkillsInSlashMenu,
+        globalSkills: skills,
+        disabledGlobalSkills: [],
+        disabledBuiltInSkills: [],
+      });
+
+    // Commands first, then deduped global + built-in skills
+    const withSkills = menu("");
     expect(withSkills.map((item) => item.id)).toEqual([
       "slash:side",
       "slash:model",
@@ -639,27 +548,11 @@ describe("useComposerTriggerSources — host workspace_search_entries, models, t
     ]);
 
     // `/skill:review` matches skill query after `skill:` prefix (GOAT v1 composerSlashCommandSearch.ts)
-    const prefixMatch = buildSlashMenuItems({
-      query: "skill:review",
-      sideChatAvailable: true,
-      canFork: true,
-      showSkillsInSlashMenu: true,
-      globalSkills,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-    });
+    const prefixMatch = menu("skill:review");
     expect(prefixMatch.map((item) => item.id)).toEqual(["skill:global:goat:review-pr"]);
 
     // `/sk` surfaces skills even though no command starts with "sk"
-    const skMatch = buildSlashMenuItems({
-      query: "sk",
-      sideChatAvailable: true,
-      canFork: true,
-      showSkillsInSlashMenu: true,
-      globalSkills,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-    });
+    const skMatch = menu("sk");
     expect(skMatch.map((item) => item.kind)).toEqual(["skill", "skill", "skill"]);
 
     // `/s` keeps all Global skills contiguous before Built-in skills (no interleaved categories)
@@ -667,15 +560,7 @@ describe("useComposerTriggerSources — host workspace_search_entries, models, t
       { name: "goat:style-lint", path: "/skills/style", scope: "goat", enabled: true, displayName: "Style Lint", description: "Check style" },
       { name: "goat:deploy-app", path: "/skills/deploy", scope: "goat", enabled: true, displayName: "Deploy App", description: "Run deploy" },
     ];
-    const sMatch = buildSlashMenuItems({
-      query: "s",
-      sideChatAvailable: true,
-      canFork: true,
-      showSkillsInSlashMenu: true,
-      globalSkills: mixedGlobals,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-    });
+    const sMatch = menu("s", mixedGlobals);
     expect(sMatch.map((item) => [item.category, item.id])).toEqual([
       ["Commands", "slash:side"],
       ["Commands", "slash:status"],
@@ -686,15 +571,7 @@ describe("useComposerTriggerSources — host workspace_search_entries, models, t
     ]);
 
     // showSkillsInSlashMenu = false -> only slash commands
-    const withoutSkills = buildSlashMenuItems({
-      query: "",
-      sideChatAvailable: true,
-      canFork: true,
-      showSkillsInSlashMenu: false,
-      globalSkills,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-    });
+    const withoutSkills = menu("", globalSkills, false);
     expect(withoutSkills.map((item) => item.id)).toEqual([
       "slash:side",
       "slash:model",

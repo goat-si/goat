@@ -93,7 +93,15 @@ function renderCards(
   const emit = (frame: HostFrame) => {
     for (const cb of listeners) cb(frame);
   };
-  return { container, onOpenThread, sent, client, emit };
+  const cardsSubId = client.getSnapshot().state.cardsSubId!;
+  function publish(card: ThreadCard) {
+    return act(async () => {
+      const published = nextPublish(client);
+      emit({ type: "card_changed", subId: cardsSubId, card });
+      await published;
+    });
+  }
+  return { container, onOpenThread, sent, emit, publish };
 }
 
 // Card frames publish on a timer; wait (bounded) for the client's own cards publish instead of a fixed sleep.
@@ -116,75 +124,81 @@ function nextPublish(client: HostClient, timeoutMs = 2_000): Promise<void> {
 const interestFrames = (sent: ReadonlyArray<ClientFrame>) =>
   sent.map((frame) => JSON.stringify(frame)).filter((frame) => frame.includes("set_machine_interest"));
 
+function projectCards(start: string, text: string, events: [id: string, body: Parameters<typeof item>[4]][]) {
+  const at = (seq: number) => new Date(Date.parse(start) + seq * 1000).toISOString();
+  const end = events.length + 3;
+  const lines: LogLine[] = [
+    line(1, at(1), {
+      type: "input.accepted", inputId: "in-1", from: { kind: "user" },
+      mode: "followup", text, clientRequestId: "cr-1",
+    }),
+    line(2, at(2), { type: "run.started", runId: "r1", inputIds: ["in-1"], generation: 1, engineRef: null }),
+    ...events.map(([id, body], index) => {
+      const seq = index + 3;
+      return line(seq, at(seq), {
+        type: "item.completed",
+        runId: "r1",
+        engineLocator: null,
+        item: item("t-parent", "r1", id, at(seq), body),
+      });
+    }),
+    line(end, at(end), { type: "run.finished", runId: "r1", outcome: "completed" }),
+  ];
+  const projected = projectGoat2Thread({ threadId: "t-parent", lines, streaming: {} });
+  const rows = deriveMessagesTimelineRows({
+    timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: projected.visibleTurnItems,
+      optimisticMessages: [],
+    }),
+    isWorking: false,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+    expandedRunIds: new Set(),
+  });
+  return rows.find((r): r is CardsRow => r.kind === "thread-cards");
+}
+
+function created(targetThreadId: string, targetModel: string) {
+  return {
+    type: "thread_created",
+    targetThreadId,
+    targetRunId: null,
+    targetProviderInstanceId: "codex",
+    targetModel,
+  } as const;
+}
+
 describe("turn thread cards for a thread on another machine", () => {
   it("keeps the machine a remote thread.launch named on the turn's card target", () => {
-    const at = (s: number) => new Date(Date.parse("2026-12-01T12:00:00.000Z") + s * 1000).toISOString();
-    const lines: LogLine[] = [
-      line(1, at(1), { type: "input.accepted", inputId: "in-1", from: { kind: "user" }, mode: "followup", text: "Launch it on the studio", clientRequestId: "cr-1" }),
-      line(2, at(2), { type: "run.started", runId: "r1", inputIds: ["in-1"], generation: 1, engineRef: null }),
+    const cardsRow = projectCards("2026-12-01T12:00:00.000Z", "Launch it on the studio", [
       // The host records the remote launch as a thread_created item, which carries no machine of its own...
-      line(3, at(3), {
-        type: "item.completed", runId: "r1", engineLocator: null,
-        item: item("t-parent", "r1", "launch:corr-1", at(3), {
-          type: "thread_created", targetThreadId: "t-remote", targetRunId: null, targetProviderInstanceId: "codex", targetModel: "gpt-6",
-        } as never),
-      }),
+      ["launch:corr-1", created("t-remote", "gpt-6")],
       // ...and the tool result names the peer (remote_dispatch.rs launch_on_remote_peer: host + peerNodeId).
-      line(4, at(4), {
-        type: "item.completed", runId: "r1", engineLocator: null,
-        item: item("t-parent", "r1", "call-1", at(4), {
-          type: "dynamic_tool", toolName: "goat_thread_launch",
-          input: { title: "Studio probe", host: "Mac Studio", message: "go" },
-          output: { threadId: "t-remote", runId: "rr-1", host: "Mac Studio", peerNodeId: "peer-b" },
-        } as never),
-      }),
+      ["call-1", {
+        type: "dynamic_tool", toolName: "goat_thread_launch",
+        input: { title: "Studio probe", host: "Mac Studio", message: "go" },
+        output: { threadId: "t-remote", runId: "rr-1", host: "Mac Studio", peerNodeId: "peer-b" },
+      }],
       // A local launch's result names this machine without a peer node id: the thread is here.
-      line(5, at(5), {
-        type: "item.completed", runId: "r1", engineLocator: null,
-        item: item("t-parent", "r1", "launch:corr-2", at(5), {
-          type: "thread_created", targetThreadId: "t-local", targetRunId: null, targetProviderInstanceId: "codex", targetModel: "gpt-6",
-        } as never),
-      }),
-      line(6, at(6), {
-        type: "item.completed", runId: "r1", engineLocator: null,
-        item: item("t-parent", "r1", "call-2", at(6), {
-          type: "dynamic_tool", toolName: "goat_thread_launch",
-          input: { title: "Local probe", host: "This Mac", message: "go" },
-          output: { threadId: "t-local", runId: "rr-2", host: "This Mac" },
-        } as never),
-      }),
+      ["launch:corr-2", created("t-local", "gpt-6")],
+      ["call-2", {
+        type: "dynamic_tool", toolName: "goat_thread_launch",
+        input: { title: "Local probe", host: "This Mac", message: "go" },
+        output: { threadId: "t-local", runId: "rr-2", host: "This Mac" },
+      }],
       // Two different threads with one id: a local send and a send to the studio stay two cards.
-      line(7, at(7), {
-        type: "item.completed", runId: "r1", engineLocator: null,
-        item: item("t-parent", "r1", "call-3", at(7), {
-          type: "dynamic_tool", toolName: "goat_thread_send",
-          input: { threadId: "t-same", text: "hi" },
-          output: { threadId: "t-same", messageId: "m-1" },
-        } as never),
-      }),
-      line(8, at(8), {
-        type: "item.completed", runId: "r1", engineLocator: null,
-        item: item("t-parent", "r1", "call-4", at(8), {
-          type: "dynamic_tool", toolName: "goat_thread_send",
-          input: { threadId: "t-same", text: "hi", host: "Mac Studio" },
-          output: { threadId: "t-same", messageId: "m-2", host: "Mac Studio" },
-        } as never),
-      }),
-      line(9, at(9), {
-        type: "item.completed", runId: "r1", engineLocator: null,
-        item: item("t-parent", "r1", "a1", at(9), { type: "assistant_message", messageId: "m-a1", text: "Started it on the studio.", streaming: false } as never),
-      }),
-      line(10, at(10), { type: "run.finished", runId: "r1", outcome: "completed" }),
-    ];
-    const projected = projectGoat2Thread({ threadId: "t-parent", lines, streaming: {} });
-    const rows = deriveMessagesTimelineRows({
-      timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: projected.visibleTurnItems, optimisticMessages: [] }),
-      isWorking: false,
-      turnDiffSummaries: [],
-      supportsConversationRollback: false,
-      expandedRunIds: new Set(),
-    });
-    const cardsRow = rows.find((r): r is CardsRow => r.kind === "thread-cards");
+      ["call-3", {
+        type: "dynamic_tool", toolName: "goat_thread_send",
+        input: { threadId: "t-same", text: "hi" },
+        output: { threadId: "t-same", messageId: "m-1" },
+      }],
+      ["call-4", {
+        type: "dynamic_tool", toolName: "goat_thread_send",
+        input: { threadId: "t-same", text: "hi", host: "Mac Studio" },
+        output: { threadId: "t-same", messageId: "m-2", host: "Mac Studio" },
+      }],
+      ["a1", { type: "assistant_message", messageId: "m-a1", text: "Started it on the studio.", streaming: false }],
+    ]);
     // Each send also carries what it said (botCrossThread.test.ts).
     expect(cardsRow?.targets.map(({ sentText: _sentText, ...target }) => target)).toEqual([
       { threadId: "t-remote", title: "Studio probe", via: "launch", host: "Mac Studio", nodeId: "peer-b" },
@@ -318,26 +332,17 @@ describe("turn thread cards for a thread on another machine", () => {
 
   it("keeps the remote machine linked while its card is shown, so the card follows the thread live", async () => {
     const other = card("t-other", "Other studio thread", { machine: STUDIO });
-    const { container, sent, client, emit } = renderCards([other], [
+    const { container, sent, publish } = renderCards([other], [
       { threadId: "t-live", title: "Live probe", via: "launch", host: "Mac Studio", nodeId: "peer-b" },
     ]);
-    const cardsSubId = client.getSnapshot().state.cardsSubId!;
     expect(container.textContent).toContain("On Mac Studio · can't reach it from here right now");
 
     const live = card("t-live", "Live probe on the studio", { machine: STUDIO, status: "running", cardSeq: 1 });
-    await act(async () => {
-      const published = nextPublish(client);
-      emit({ type: "card_changed", subId: cardsSubId, card: live });
-      await published;
-    });
+    await publish(live);
     expect(container.querySelector("button")?.textContent).toContain("Live probe on the studio");
     expect(container.querySelector("button")?.textContent).toContain("Working");
 
-    await act(async () => {
-      const published = nextPublish(client);
-      emit({ type: "card_changed", subId: cardsSubId, card: { ...live, status: "idle", latestAnswerExcerpt: "Finished on the studio.", cardSeq: 2 } });
-      await published;
-    });
+    await publish({ ...live, status: "idle", latestAnswerExcerpt: "Finished on the studio.", cardSeq: 2 });
     expect(container.querySelector("button")?.textContent).toContain("Done");
     expect(container.querySelector("button")?.textContent).toContain("Finished on the studio.");
     // The hold never fell back to summary while the card was on screen (summary detaches the machine's link).
@@ -357,6 +362,12 @@ describe("turn thread cards for a thread on another machine", () => {
       ],
       STUDIO.nodeId,
     );
+    const summarySub = sent.find((frame): frame is Extract<ClientFrame, { type: "subscribe_fleet_summary" }> => frame.type === "subscribe_fleet_summary");
+    if (summarySub) {
+      await act(async () => {
+        emit({ type: "error", subId: summarySub.subId, code: "unknown_frame", message: "unknown variant `subscribe_fleet_summary`" } as unknown as HostFrame);
+      });
+    }
     const fleetSub = sent.find((frame): frame is Extract<ClientFrame, { type: "subscribe_fleet" }> => frame.type === "subscribe_fleet");
     expect(fleetSub).toBeDefined();
     await act(async () => {
@@ -435,49 +446,20 @@ describe("turn thread cards for a thread on another machine", () => {
 // output out of the log (thread-store blob.rs prepare_item), so the launch call carries only outputOmitted and its
 // compact metadata (the thread id, never host or peerNodeId), and the thread_created item names no machine either.
 describe("turn thread cards after a reload, when the log kept no tool output", () => {
-  const at = (s: number) => new Date(Date.parse("2026-12-05T08:00:00.000Z") + s * 1000).toISOString();
-  const storedLines = (): LogLine[] => [
-    line(1, at(1), { type: "input.accepted", inputId: "in-1", from: { kind: "user" }, mode: "followup", text: "Dispatch the fix", clientRequestId: "cr-1" }),
-    line(2, at(2), { type: "run.started", runId: "r1", inputIds: ["in-1"], generation: 1, engineRef: null }),
-    line(3, at(3), {
-      type: "item.completed", runId: "r1", engineLocator: null,
-      item: { ...item("t-parent", "r1", "launch:corr-1", at(3), {
-        type: "thread_created", targetThreadId: "t-remote", targetRunId: null, targetProviderInstanceId: "codex", targetModel: "claude",
-      } as never), title: "P0 Fix" } as never,
-    }),
+  const storedCardsRow = () => projectCards("2026-12-05T08:00:00.000Z", "Dispatch the fix", [
+    ["launch:corr-1", { ...created("t-remote", "claude"), title: "P0 Fix" }],
     // Antigravity's goat_call as the ACP engine records it: the target path only, and the output left to its blob.
-    line(4, at(4), {
-      type: "item.completed", runId: "r1", engineLocator: null,
-      item: item("t-parent", "r1", "call-1", at(4), {
-        type: "dynamic_tool", toolName: "goat.goat_call", input: { path: "thread.launch" },
-        outputOmitted: true, outputMeta: { threadId: "t-remote" },
-      } as never),
-    }),
+    ["call-1", {
+      type: "dynamic_tool", toolName: "goat.goat_call", input: { path: "thread.launch" },
+      outputOmitted: true, outputMeta: { threadId: "t-remote" },
+    }],
     // A remote task.create through Antigravity's own spelling of the tool: its thread is on the studio too.
-    line(5, at(5), {
-      type: "item.completed", runId: "r1", engineLocator: null,
-      item: item("t-parent", "r1", "call-2", at(5), {
-        type: "dynamic_tool", toolName: "mcp_goat_goat_call", input: { path: "task.create" },
-        outputOmitted: true, outputMeta: { threadId: "t-task", taskId: "task-1" },
-      } as never),
-    }),
-    line(6, at(6), {
-      type: "item.completed", runId: "r1", engineLocator: null,
-      item: item("t-parent", "r1", "a1", at(6), { type: "assistant_message", messageId: "m-a1", text: "Dispatched.", streaming: false } as never),
-    }),
-    line(7, at(7), { type: "run.finished", runId: "r1", outcome: "completed" }),
-  ];
-  const storedCardsRow = () => {
-    const projected = projectGoat2Thread({ threadId: "t-parent", lines: storedLines(), streaming: {} });
-    const rows = deriveMessagesTimelineRows({
-      timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: projected.visibleTurnItems, optimisticMessages: [] }),
-      isWorking: false,
-      turnDiffSummaries: [],
-      supportsConversationRollback: false,
-      expandedRunIds: new Set(),
-    });
-    return rows.find((r): r is CardsRow => r.kind === "thread-cards");
-  };
+    ["call-2", {
+      type: "dynamic_tool", toolName: "mcp_goat_goat_call", input: { path: "task.create" },
+      outputOmitted: true, outputMeta: { threadId: "t-task", taskId: "task-1" },
+    }],
+    ["a1", { type: "assistant_message", messageId: "m-a1", text: "Dispatched.", streaming: false }],
+  ]);
   // What get_turn_item answers for a call: the host restores its kept output (commands.rs get_turn_item).
   const keptCall = (id: string, path: string, output: Record<string, unknown>) =>
     ({ id, type: "dynamic_tool", status: "completed", toolName: "goat.goat_call", input: { path }, output }) as never;
@@ -505,19 +487,14 @@ describe("turn thread cards after a reload, when the log kept no tool output", (
       "call-1": keptCall("call-1", "thread.launch", { threadId: "t-remote", runId: "rr-1", host: "Mac Studio", peerNodeId: "peer-b" }),
       "call-2": keptCall("call-2", "task.create", { taskId: "task-1", threadId: "t-task", host: "Mac Studio", peerNodeId: "peer-b" }),
     });
-    const { container, sent, client, emit, onOpenThread } = renderCards([], targets, GOAT2_ENVIRONMENT_ID, source);
+    const { container, sent, publish, onOpenThread } = renderCards([], targets, GOAT2_ENVIRONMENT_ID, source);
     expect(asked).toEqual(["call-1", "call-2"]);
     // The machine is named and asked to link, so its cards can arrive; never "not available in this app".
     expect(container.textContent).toContain("On Mac Studio · can't reach it from here right now");
     expect(container.textContent).not.toContain("Not available in this app");
     expect(interestFrames(sent).some((frame) => frame.includes("peer-b") && frame.includes("visible"))).toBe(true);
 
-    const cardsSubId = client.getSnapshot().state.cardsSubId!;
-    await act(async () => {
-      const published = nextPublish(client);
-      emit({ type: "card_changed", subId: cardsSubId, card: card("t-remote", "P0 Fix on the studio", { machine: STUDIO, status: "running" }) });
-      await published;
-    });
+    await publish(card("t-remote", "P0 Fix on the studio", { machine: STUDIO, status: "running" }));
     const button = container.querySelector<HTMLButtonElement>("button");
     expect(button?.textContent).toContain("P0 Fix on the studio");
     expect(button?.textContent).toContain("Working");

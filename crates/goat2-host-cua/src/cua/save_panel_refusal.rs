@@ -1,17 +1,11 @@
-//! The sub-reason a `save_panel_restricted` refusal carries (live field retro 20261211.1, slice
-//! M1). The driver refuses Open/Save panel input only for some paths and names, and says which
-//! rule fired: `dotfile_or_traversal`, `unreadable_panel_folder`, `executable_extension`, or a
-//! later one. The host keeps that token as the refusal's `detail` (it used to overwrite it with
-//! the code itself), so the agent can fix the name or path instead of abandoning the panel.
-//!
-//! Only a strict snake_case token crosses the screen boundary ([SafeRefusalCode]); driver prose,
-//! paths and file names never do. A known token also picks its own static guidance.
+//! Keep the driver's `save_panel_restricted` rule token as `detail` so callers can correct the
+//! name or path. Only strict snake_case tokens ([SafeRefusalCode]) cross the screen boundary.
+//! Never expose driver prose, paths or filenames. Known tokens select static guidance.
 
 use serde_json::{Map, Value};
 
 use super::refusal_routing::{PassThroughGuidance, RecoveryAction, SafeRefusalCode};
 
-/// The refusal code these sub-reasons belong to.
 pub const SAVE_PANEL_RESTRICTED: &str = "save_panel_restricted";
 
 /// Keys a driver may name the sub-reason with, nested under `refusal` first, then top level.

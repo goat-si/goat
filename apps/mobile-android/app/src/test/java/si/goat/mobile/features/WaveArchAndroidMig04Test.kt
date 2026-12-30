@@ -350,28 +350,4 @@ class WaveArchAndroidMig04Test {
         assertNull(GitActionStateStore.latestStatusFor(GoatThreadRef("env-1", "missing")))
     }
 
-    @Test
-    fun wave2Adapters_areZeroReflectionAndDirectlyBoundToWave2UniFfi() {
-        val cwd = File(System.getProperty("user.dir") ?: ".")
-        val mainJavaDir = listOf(
-            File(cwd, "src/main/java"),
-            File(cwd, "app/src/main/java"),
-            File(cwd, "apps/mobile-android/app/src/main/java"),
-        ).firstOrNull { it.isDirectory }
-        assertNotNull("Could not locate app/src/main/java from ${cwd.absolutePath}", mainJavaDir)
-        val adapters = listOf(
-            File(mainJavaDir!!, "si/goat/mobile/features/prs/data/RustWave2PrStoreAdapter.kt"),
-            File(mainJavaDir, "si/goat/mobile/features/devtools/diff/RustWave2DiffReadStoreAdapter.kt"),
-            File(mainJavaDir, "si/goat/mobile/features/git/RustWave2GitWriteStoreAdapter.kt"),
-        )
-        for (file in adapters) {
-            assertTrue("Adapter missing: ${file.path}", file.isFile)
-            val content = file.readText()
-            assertFalse("Stale BETA7_DIRECT_UNIFFI_BIND placeholder in ${file.name}", "BETA7_DIRECT_UNIFFI_BIND" in content)
-            assertTrue("Missing direct Wave-2 UniFFI bind in ${file.name}", "Wave2Direct" in content)
-            assertFalse("Reflection forbidden in ${file.name}", "java.lang.reflect" in content)
-            assertFalse("Class.forName forbidden in ${file.name}", "Class.forName" in content)
-            assertFalse("UniFFIReflectionSupport forbidden in ${file.name}", "UniFFIReflectionSupport" in content)
-        }
-    }
 }

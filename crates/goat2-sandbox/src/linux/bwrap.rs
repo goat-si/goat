@@ -1,24 +1,13 @@
-//! Linux Bubblewrap (`bwrap`) mount-namespace credential masking, FD-pinned mounts
-//! (`--bind-fd` / `--ro-bind-fd`), and `/proc/self/fd` fd-passing.
-//!
-//! Landlock LSM is strictly additive (allow-only) and cannot carve out denied subpaths inside an
-//! allowed read root. Bubblewrap complements Landlock+Seccomp by constructing a default-deny mount
-//! namespace that:
-//! - Binds only explicitly permitted `read_paths` (`--ro-bind-fd` or `--ro-bind`) and
-//!   `write_paths` (`--bind-fd` or `--bind`) — never mounting `--ro-bind / /`.
-//! - Passes raw [`std::ffi::OsString`] mount paths (zero `to_string_lossy()`) through NUL-delimited
-//!   `--args <fd>` memfds so non-UTF-8 Unix mount paths are preserved verbatim without mangling.
-//! - Uses FD-pinned mounts (`--bind-fd` / `--ro-bind-fd`) with component-walked `O_NOFOLLOW`
-//!   descriptors and pre/post ancestor `(dev, ino)` swap verification when `bwrap` supports them,
-//!   falling back safely to `--bind` / `--ro-bind` when `bwrap` lacks `--bind-fd`.
-//! - Masks credential directories with empty `--tmpfs <dir>` mounts and masks individual
-//!   credential files with `--ro-bind-data <empty_fd> <file>` (never `--tmpfs` on regular files,
-//!   which fails with `ENOTDIR`), ordered after parent binds and before nested worktree binds.
-//! - Isolates the network namespace with `--unshare-net` (for `Deny` and `ProxyOnly`), binding
-//!   only the proxy Unix domain socket when `ProxyOnly { proxy_socket: Some(sock) }` is requested.
-//! - Named loopback ports and host lists keep `--unshare-net`: the launcher's network helper reads
-//!   `--info-fd`, opens its listeners inside that namespace and only then lets the program start through
-//!   `--block-fd` ([needs_gate]).
+//! Landlock cannot deny descendants of an allowed root. Bubblewrap mounts only explicit read and
+//! write paths, never `--ro-bind / /`. NUL-delimited `--args` memfds preserve raw
+//! [`std::ffi::OsString`] paths.
+//! Prefer `--bind-fd` and `--ro-bind-fd` with `O_NOFOLLOW` component walks and ancestor identity
+//! checks before and after opening. Older binaries use `--bind` and `--ro-bind`.
+//! Mask credentials after parent binds and before nested worktrees. Use empty tmpfs for directories
+//! and empty `--ro-bind-data` for files because tmpfs on a file fails with `ENOTDIR`.
+//! `Deny` and `ProxyOnly` use `--unshare-net` with only the requested proxy socket bound. Named
+//! loopback ports and host lists also isolate networking. The helper reads `--info-fd` and opens
+//! listeners inside the namespace before releasing `--block-fd` (`needs_gate`).
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
@@ -316,12 +305,9 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
     )
 }
 
-/// Build a fail-closed [`BubblewrapPlan`] with explicit `avoid_fd` and [`BwrapBindMode`].
-///
-/// When `bind_mode` is [`BwrapBindMode::FdPinned`], mount entries emit `--ro-bind-fd <fd> <dest>`
-/// and `--bind-fd <fd> <dest>` backed by [`BwrapFdKind::BindMount`] entries targeting the
-/// canonicalized source paths; when [`BwrapBindMode::PathFallback`], mounts emit raw `OsString`
-/// `--ro-bind` / `--bind` pairs.
+/// Build a [`BubblewrapPlan`] reserving `avoid_fd`. [`BwrapBindMode`] selects canonical sources
+/// via [`BwrapFdKind::BindMount`] descriptors ([`BwrapBindMode::FdPinned`]) or raw `OsString` paths
+/// ([`BwrapBindMode::PathFallback`]).
 pub fn build_bwrap_plan_for_homes_with_options(
     policy: &SandboxPolicy,
     arch: SeccompArch,

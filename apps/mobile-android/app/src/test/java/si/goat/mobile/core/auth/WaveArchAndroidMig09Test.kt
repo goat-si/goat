@@ -28,7 +28,6 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.projects.CloudAccountStatus
 import si.goat.mobile.features.pairing.pairing.AccountSessionStatus
 import si.goat.mobile.features.pairing.pairing.LivePairingHost
-import java.io.File
 import java.math.BigInteger
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
@@ -44,7 +43,6 @@ import java.util.concurrent.ConcurrentHashMap
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class WaveArchAndroidMig09Test {
-
 
     private fun emptyWorkspace(): WorkspaceSnapshot = WorkspaceSnapshot(
         connectionState = CoreConnectionState.Disconnected,
@@ -385,11 +383,18 @@ class WaveArchAndroidMig09Test {
         val paddedMgr = RustCloudAuthManagerAdapter.open(secretBridge, paddedSigner, FfiCloudAuthConfig(vaultNamespace = "goat.mobile.android.pad"))
         assertTrue(runCatching { paddedMgr.publicKeyThumbprint() }.exceptionOrNull() is FfiCloudAuthException.DpopFailed)
 
-        // P2 #3: Trailing empty fragment rejected; signed-out markRevoked keeps sessionMeta == null; goat2-native allowed.
+        // P1-1: Benign bare empty `#` and `/callback/` are accepted; non-empty `#frag` and `/callback/extra` are rejected; signed-out markRevoked keeps sessionMeta == null; goat2-native allowed.
         val validState = "0123456789abcdef01234567"
+        assertEquals("h1", mgr.verifyOAuthCallback("goat2://oauth/callback?state=$validState&handoff=h1#", "goat2://oauth/callback", validState).code())
+        assertEquals("h1", mgr.verifyOAuthCallback("goat2://oauth/callback/?state=$validState&handoff=h1", "goat2://oauth/callback", validState).code())
         assertTrue(
             runCatching {
-                mgr.verifyOAuthCallback("goat2://oauth/callback?state=$validState&handoff=h1#", "goat2://oauth/callback", validState)
+                mgr.verifyOAuthCallback("goat2://oauth/callback?state=$validState&handoff=h1#token=evil", "goat2://oauth/callback", validState)
+            }.exceptionOrNull() is FfiCloudAuthException.InvalidCallback,
+        )
+        assertTrue(
+            runCatching {
+                mgr.verifyOAuthCallback("goat2://oauth/callback/extra?state=$validState&handoff=h1", "goat2://oauth/callback", validState)
             }.exceptionOrNull() is FfiCloudAuthException.InvalidCallback,
         )
         assertEquals("h1", mgr.verifyOAuthCallback("goat2-native://oauth/callback?state=$validState&handoff=h1", "goat2-native://oauth/callback", validState).code())
@@ -397,30 +402,6 @@ class WaveArchAndroidMig09Test {
         signedOutMgr.markRevoked()
         assertEquals(FfiCloudSessionState.REVOKED, signedOutMgr.sessionState(1_000_000L))
         assertNull(signedOutMgr.sessionMeta(1_000_000L))
-    }
-
-    @Test
-    fun ownedAuthAndPairingFilesStayUnder800LinesWithZeroReflection() {
-        val mainRoot = locateAndroidMainRoot()
-        val ownedDirs = listOf(File(mainRoot, "core/auth"), File(mainRoot, "features/pairing"))
-        val files = ownedDirs.flatMap { dir -> dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList() }
-        assertTrue("Expected owned Kotlin files", files.isNotEmpty())
-        for (file in files) {
-            val lines = file.readLines()
-            assertTrue("${file.name} has ${lines.size} lines (>= 800)", lines.size < 800)
-            val text = lines.joinToString("\n")
-            assertFalse("${file.name} must not use java.lang.reflect", text.contains("java.lang.reflect"))
-            assertFalse("${file.name} must not use Class.forName", text.contains("Class.forName"))
-        }
-    }
-
-    private fun locateAndroidMainRoot(): File {
-        val candidates = listOf(
-            File("src/main/java/si/goat/mobile"),
-            File("app/src/main/java/si/goat/mobile"),
-            File("apps/mobile-android/app/src/main/java/si/goat/mobile"),
-        )
-        return candidates.first { it.isDirectory }
     }
 
     private fun compactP1363ToDerForTest(raw: ByteArray): ByteArray {

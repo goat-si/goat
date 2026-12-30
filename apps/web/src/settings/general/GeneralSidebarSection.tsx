@@ -1,4 +1,3 @@
-// Settings › General: live client-local Sidebar & navigation preferences plus destination rail reset.
 import {
   DEFAULT_SIDEBAR_ROW_LAYOUT,
   setSidebarRowLayout,

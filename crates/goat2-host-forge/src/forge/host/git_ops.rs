@@ -18,9 +18,8 @@ impl ForgeHost {
         self.repo_lock(target.common.clone()).lock_owned().await
     }
 
-    /// Apply one patch to the index or the working tree (`git_apply_patch`), serialized with the
-    /// other writes to the same repository. `git apply --check` runs first, so a patch that no
-    /// longer applies changes nothing.
+    /// Serialize per repository and run `git apply --check` before patching the index or
+    /// worktree.
     pub async fn git_apply_patch(
         &self,
         cwd: PathBuf,
@@ -45,9 +44,8 @@ impl ForgeHost {
         Ok(result)
     }
 
-    /// Initialize Git, serialized with other writes to the same repository. cwd is the folder the
-    /// caller validated; it must still resolve to itself, so a symlink swapped after the check never
-    /// moves the new .git elsewhere, and git runs on that resolved folder.
+    /// Serialize init with repository writes. Require `cwd` to still resolve to itself and run
+    /// there to prevent symlink swaps redirecting `.git`.
     pub async fn git_init(&self, cwd: PathBuf) -> Result<GitInitResult, ForgeHostError> {
         let canonical = tokio::fs::canonicalize(&cwd)
             .await
@@ -91,9 +89,8 @@ impl ForgeHost {
         Ok(result)
     }
 
-    /// Run a local stacked Git action (`commit`, `push`, `create_pr`, `commit_push`,
-    /// `commit_push_pr`), serialized per repository. Links created/opened PRs to `thread_id` and
-    /// invalidates PR caches on push (including on partial failure after push succeeded).
+    /// Serialize per repository. Link created or opened PRs to `thread_id` and invalidate caches
+    /// after push even if later steps fail.
     pub async fn git_run_action(
         &self,
         input: StackedActionInput,
@@ -115,9 +112,8 @@ impl ForgeHost {
             .await
     }
 
-    /// Run while the caller retains the repository mutation guard. A blank commit message, branch
-    /// name or PR text is generated with the given options only while the host text generator is
-    /// ready (HostStatus.gitTextGeneration); otherwise the action runs as without a generator.
+    /// Caller holds the mutation guard. Generate missing commit, branch or PR text only when
+    /// `HostStatus.gitTextGeneration` is ready.
     pub async fn git_run_action_guarded(
         &self,
         mut input: StackedActionInput,
@@ -176,9 +172,8 @@ impl ForgeHost {
                         number: summary.number,
                     };
                     if let Some(tid) = thread_id.clone() {
-                        // Link via link_discovered_prs so OpenedExisting or an in-flight action
-                        // racing a concurrent unlink never silently clears an unlink tombstone;
-                        // newly created PRs have no tombstone and are linked immediately.
+                        // Discovery respects tombstones when opening an existing PR or racing an
+                        // unlink. New PRs link immediately.
                         let touched = self.link_discovered_prs(&tid, &cwd, vec![summary], None);
                         if touched.is_empty() {
                             self.invalidate_pr(&pr_ref);

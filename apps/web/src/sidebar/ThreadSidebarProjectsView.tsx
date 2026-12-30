@@ -29,7 +29,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip.
 import type { SidebarSection } from "../components/Sidebar.logic.ts";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
-import type { ProjectGroupingSettings } from "../logicalProject.ts";
+import type { ProjectGroupingSettings } from "@goat2/client/runtime/state/projectGrouping";
 import { updateClientSettings, useClientSettings } from "../hooks/useSettings.ts";
 import { beginNewThreadDraft, newThreadDraftSession, targetNewThread, targetNewThreadRemoteGroup } from "../newThreadDraft.ts";
 import { currentPalettePort } from "../palette/palettePort.ts";

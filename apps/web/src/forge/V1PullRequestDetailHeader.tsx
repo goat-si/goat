@@ -1,12 +1,6 @@
 import "../i18n/groups/providers.ts";
 import { useWebLocale, useWebT, getWebLocale } from "../i18n/index";
-// GOAT 2 seam: PR detail header pieces lifted from GOAT 1 (origin/dev, apps/web/src/components/pullRequest):
-// PullRequestDetailLayout.tsx:9-57 (header body: author, updated, base <- head, files, diff stat),
-// PullRequestCopyableCode.tsx (copyable head branch), pullRequestPresentation.tsx:383-470 (actor avatar/label),
-// PullRequestSummarySection.tsx:83-101 + PullRequestSummaryTab.tsx:716-765 (Reviewers row) and
-// PullRequestActionsMenu.tsx:401-420 + PullRequestDetailPanel.tsx:395-404 (Open on host / Copy link / Copy number).
-// Only data pull_request_get already returns is shown. Review verdict rings, reviewer requests, merge and state
-// actions need host methods GOAT 2 does not have yet (docs/backlog.md "PR detail parity").
+// Adapted from GOAT 1 apps/web/src/components/pullRequest. Each section cites its source below.
 import { useState, type ReactNode } from "react";
 import type { PullRequestActor, PullRequestSummary } from "@goat2/contracts-rs";
 import {

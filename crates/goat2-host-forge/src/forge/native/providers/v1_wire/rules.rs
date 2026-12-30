@@ -3,67 +3,17 @@
 
 use serde_json::Value;
 
+use super::super::shared::write_methods::{
+    is_base_write_method, is_github_only_method, is_mutation_method,
+};
 use crate::forge::ForgeError;
 use crate::secrets::SecretValue;
 
-/// Every PR write method `HelperBackend::dispatch_pr_write` forwards.
-pub(super) const WRITE_METHODS: [&str; 28] = [
-    "issue.capabilities",
-    "issue.candidates",
-    "issue.create",
-    "issue.comment",
-    "issue.update",
-    "issue.state",
-    "pr.capabilities",
-    "pr.routing_identity",
-    "pr.merge_hold",
-    "pr.run_action",
-    "pr.update",
-    "pr.comment",
-    "pr.update_comment",
-    "pr.submit_review",
-    "pr.reply_thread",
-    "pr.set_thread_resolution",
-    "pr.set_reaction",
-    "pr.set_file_viewed",
-    "pr.reviewer_candidates",
-    "pr.request_reviewers",
-    "pr.label_candidates",
-    "pr.base_candidates",
-    "pr.set_labels",
-    "pr.assignee_candidates",
-    "pr.set_assignees",
-    "pr.milestone_candidates",
-    "pr.set_milestone",
-    "pr.watch_fingerprints",
-];
-
-/// Write methods that read only (`pr-writes.ts` `isMutationMethod`).
-const READ_ONLY_WRITES: [&str; 11] = [
-    "issue.capabilities",
-    "issue.candidates",
-    "pr.capabilities",
-    "pr.routing_identity",
-    "pr.merge_hold",
-    "pr.reviewer_candidates",
-    "pr.label_candidates",
-    "pr.base_candidates",
-    "pr.assignee_candidates",
-    "pr.milestone_candidates",
-    "pr.watch_fingerprints",
-];
+pub(super) use super::super::shared::write_methods::BASE_WRITE_METHODS as WRITE_METHODS;
 
 /// Write methods the helper server refuses as `unavailable` for every provider but GitHub.
 pub(super) fn github_only(method: &str) -> bool {
-    method.starts_with("issue.")
-        || matches!(
-            method,
-            "pr.assignee_candidates"
-                | "pr.set_assignees"
-                | "pr.milestone_candidates"
-                | "pr.set_milestone"
-                | "pr.watch_fingerprints"
-        )
+    is_github_only_method(method)
 }
 
 /// The helper server's `parseWriteRequest` rules that depend on the provider not being GitHub, and
@@ -138,36 +88,14 @@ pub(super) fn server_write_checks(method: &str, input: &Value) -> Result<(), For
 }
 
 pub(in super::super::super) fn is_write_method(method: &str) -> bool {
-    WRITE_METHODS.contains(&method)
+    is_base_write_method(method)
 }
 
 pub(super) fn is_mutation(method: &str) -> bool {
-    is_write_method(method) && !READ_ONLY_WRITES.contains(&method)
+    is_mutation_method(method, false)
 }
 
 /// True when any string in `value` (key or value) carries the credential (`containsCredential`).
 pub(super) fn contains_secret(value: &Value, secret: &SecretValue) -> bool {
-    let secret = secret.expose();
-    if secret.is_empty() {
-        return false;
-    }
-    match value {
-        Value::String(text) => text.contains(secret),
-        Value::Array(items) => items.iter().any(|item| contains_secret_str(item, secret)),
-        Value::Object(map) => map
-            .iter()
-            .any(|(key, item)| key.contains(secret) || contains_secret_str(item, secret)),
-        _ => false,
-    }
-}
-
-fn contains_secret_str(value: &Value, secret: &str) -> bool {
-    match value {
-        Value::String(text) => text.contains(secret),
-        Value::Array(items) => items.iter().any(|item| contains_secret_str(item, secret)),
-        Value::Object(map) => map
-            .iter()
-            .any(|(key, item)| key.contains(secret) || contains_secret_str(item, secret)),
-        _ => false,
-    }
+    crate::forge::json_contains_secret(value, secret.expose())
 }

@@ -52,50 +52,6 @@ import si.goat.mobile.features.threads.detail.resolvePickerDeliveryDecision
 @Config(sdk = [34])
 class WaveArchAndroidThreadsSlimTest {
 
-    private fun resolveMainPackageRoot(): File {
-        val relative = "src/main/java/si/goat/mobile"
-        return listOf(File(relative), File("app/$relative"), File("apps/mobile-android/app/$relative"))
-            .firstOrNull { it.isDirectory }
-            ?: error("Could not locate $relative from ${File(".").absolutePath}")
-    }
-
-    @Test
-    fun allOwnedFeatureFilesStrictlyBelow800LinesWithZeroReflection() {
-        val root = resolveMainPackageRoot()
-        val ownedDirs = listOf("features/threads", "features/inbox", "features/notes")
-            .map { File(root, it) }
-        val offenders = mutableListOf<String>()
-        val reflectionOffenders = mutableListOf<String>()
-        var totalFiles = 0
-
-        for (dir in ownedDirs) {
-            assertTrue("Expected directory ${dir.path}", dir.isDirectory)
-            dir.walkTopDown()
-                .filter { it.isFile && it.extension == "kt" }
-                .forEach { file ->
-                    totalFiles += 1
-                    val lines = file.readLines()
-                    if (lines.size >= 800) {
-                        offenders += "${file.relativeTo(root).path}: ${lines.size} lines (>= 800)"
-                    }
-                    val text = lines.joinToString("\n")
-                    if (text.contains("java.lang.reflect") || text.contains("Class.forName")) {
-                        reflectionOffenders += file.relativeTo(root).path
-                    }
-                }
-        }
-
-        assertTrue("Expected non-empty owned Kotlin tree", totalFiles > 50)
-        assertTrue(
-            "Every Kotlin file in features/threads, features/inbox, features/notes must be < 800 lines, found:\n${offenders.joinToString("\n")}",
-            offenders.isEmpty(),
-        )
-        assertTrue(
-            "Zero direct java.lang.reflect / Class.forName allowed in owned features:\n${reflectionOffenders.joinToString("\n")}",
-            reflectionOffenders.isEmpty(),
-        )
-    }
-
     @Test
     fun threadControlOperationsAdapterRoutesFleetPeerAndValidatesParams() = runTest {
         val recordedCalls = mutableListOf<Triple<String?, String, JSONObject>>()

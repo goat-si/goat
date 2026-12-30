@@ -33,10 +33,8 @@ async fn config(git: &Git, cwd: &Path, key: &str) -> Result<Option<String>, GitA
         .filter(|v| !v.is_empty()))
 }
 
-/// Fixed text for a pull run that could not finish. The runner's detail repeats the command and
-/// stderr, and the single-upstream retry names the configured remote, which can be a URL with
-/// credentials, so none of it is returned (v1 runs pull through executeGitWithStableDiagnostics,
-/// GitVcsDriverCore.ts:2441-2446 @ 064e2b2814d).
+/// Return fixed diagnostics because command and stderr may expose remote credentials on retry (v1
+/// `executeGitWithStableDiagnostics`, GitVcsDriverCore.ts:2441-2446 @ 064e2b2814d).
 pub(super) fn pull_run_error(err: crate::worktree::git::GitCommandError) -> GitActionError {
     use crate::worktree::git::GitFailureReason;
     match err.reason {
@@ -51,8 +49,7 @@ pub(super) fn pull_run_error(err: crate::worktree::git::GitCommandError) -> GitA
     }
 }
 
-/// One line of git output without its line break; never trims other whitespace, which ref names
-/// may contain (v1 GitRefName).
+/// Strip only the line break to preserve ref whitespace (v1 GitRefName).
 fn line(stdout: &str) -> &str {
     stdout.trim_end_matches(['\n', '\r'])
 }

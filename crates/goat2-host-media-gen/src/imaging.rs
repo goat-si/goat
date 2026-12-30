@@ -1,9 +1,4 @@
-//! Pure-Rust image post-processing and pre-processing built on `image 0.25.10`.
-//!
-//! - `preserve_outside_mask`: deterministic pixel lock for soft-mask image edit backends.
-//! - `verify_alpha`: inspects decoded RGBA pixels to verify real transparency (`alpha < 255`).
-//! - `image_dimensions`: lightweight header-only `(width, height)` probe.
-//! - `compress_reference_image`: Lanczos3 downscale + JPEG quality ladder for oversized refs.
+//! Bounded image decoding, mask compositing and reference compression.
 
 use std::io::Cursor;
 use std::sync::LazyLock;
@@ -20,8 +15,7 @@ pub const MAX_COMPOSITE_PIXELS: u64 = 4096 * 4096;
 /// Maximum width or height accepted when decoding any raster image in memory.
 pub const MAX_DECODE_DIMENSION: u32 = 16_384;
 
-/// Maximum total pixel count accepted when decoding any raster image (32 MiP, bounding RGBA8
-/// expansion to <= 128 MiB even for 1-bpp grayscale/indexed inputs).
+/// Bound RGBA8 expansion to 128 MiB even for single-bit inputs.
 pub const MAX_DECODE_PIXELS: u64 = 32 * 1024 * 1024;
 
 /// Maximum decoder buffer allocation allowed when decoding raster images (128 MiB).
@@ -38,8 +32,7 @@ pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     reader.into_dimensions().ok()
 }
 
-/// Decode raster image bytes with strict width, height, pixel-count, and allocation limits so
-/// crafted decompression or pixel bombs cannot exhaust host memory.
+/// Limit dimensions, pixels and allocations to bound decompression.
 pub fn decode_image_bounded(bytes: &[u8]) -> Result<DynamicImage, ImageError> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = Limits::default();
@@ -62,8 +55,7 @@ pub fn decode_image_bounded(bytes: &[u8]) -> Result<DynamicImage, ImageError> {
     DynamicImage::from_decoder(decoder)
 }
 
-/// Verify that decoded image bytes actually contain at least one pixel with `alpha < 255`.
-/// Immediately returns `Ok(false)` for JPEG payloads without decoding.
+/// Check for any pixel with alpha below 255. JPEG skips decoding and returns false.
 pub fn verify_alpha(bytes: &[u8]) -> Result<bool, MediaGenError> {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return Ok(false);
@@ -75,10 +67,8 @@ pub fn verify_alpha(bytes: &[u8]) -> Result<bool, MediaGenError> {
     Ok(rgba.pixels().any(|p| p[3] < 255))
 }
 
-/// Preserve pixels outside an edit mask (`mask alpha == 255` keeps source byte-for-byte;
-/// `mask alpha == 0` takes edited pixel; intermediate alpha blends smoothly).
-///
-/// Runs under a 1-permit semaphore and enforces [MAX_COMPOSITE_PIXELS].
+/// Mask alpha 255 preserves the source, 0 takes the edit, and other values blend.
+/// Serialize composites and enforce [MAX_COMPOSITE_PIXELS].
 pub async fn preserve_outside_mask(
     source_bytes: Vec<u8>,
     edited_bytes: Vec<u8>,
@@ -95,7 +85,6 @@ pub async fn preserve_outside_mask(
     .map_err(|e| MediaGenError::Storage(format!("Image composite worker failed: {e}")))?
 }
 
-/// Synchronous mask compositor (tested directly in unit tests).
 pub fn preserve_outside_mask_sync(
     source_bytes: &[u8],
     edited_bytes: &[u8],

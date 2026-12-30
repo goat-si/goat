@@ -1,6 +1,5 @@
-//! What the Codex turn behind the voice runs into. The voice hands work to a turn on the call's own
-//! thread, and that turn reports trouble with the ordinary "error" and "turn/completed"
-//! notifications, never with a realtime one (#7453).
+//! Voice-delegated turns report failures through ordinary `error` and `turn/completed` notifications
+//! on the call's thread.
 
 use std::collections::HashSet;
 

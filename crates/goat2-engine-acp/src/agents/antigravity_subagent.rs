@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use super::antigravity_protocol::bound_text;
 use super::antigravity_workflow;
+use super::is_hyphenated_uuid;
 use crate::{
     flavor::{SubagentBatch, SubagentUpdate},
     items::ToolState,
@@ -83,12 +84,11 @@ impl SwarmCall {
 
 /// v1 `identifyAntigravitySwarmToolCall` (AntigravitySwarmProtocol.ts:41-120).
 fn identify_swarm_tool_call(tool: &ToolState) -> Option<SwarmCall> {
-    let meta = tool.meta.as_ref();
-    let mcp = meta
-        .and_then(|m| m.get("is_mcp_tool_call"))
-        .and_then(Value::as_bool)
-        == Some(true);
-    let swarm_meta = meta.and_then(|m| m.pointer("/antigravity/swarm"));
+    let mcp = tool.is_mcp_tool_call();
+    let swarm_meta = tool
+        .meta
+        .as_ref()
+        .and_then(|m| m.pointer("/antigravity/swarm"));
     let meta_tool = swarm_meta
         .and_then(|s| s.get("tool"))
         .and_then(Value::as_str)
@@ -145,11 +145,7 @@ pub fn is_subagent_tool_call(tool: &ToolState) -> bool {
     if !title_matches && !name_matches {
         return false;
     }
-    tool.meta
-        .as_ref()
-        .and_then(|m| m.get("is_mcp_tool_call"))
-        .and_then(Value::as_bool)
-        != Some(true)
+    !tool.is_mcp_tool_call()
 }
 
 /// Before the dispatch acknowledgement a single apparent swarm worker can still expand
@@ -392,24 +388,6 @@ pub(super) fn child_session_id(tool: &ToolState) -> Option<String> {
         })
 }
 
-fn is_hyphenated_uuid(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() != 36 {
-        return false;
-    }
-    for (index, &byte) in bytes.iter().enumerate() {
-        let is_dash = matches!(index, 8 | 13 | 18 | 23);
-        if is_dash {
-            if byte != b'-' {
-                return false;
-            }
-        } else if !byte.is_ascii_hexdigit() {
-            return false;
-        }
-    }
-    true
-}
-
 /// `agy_acp_server 1.5.20` emits child subagent `tool_call` / `tool_call_update` notifications on
 /// the root `sessionId` with `toolCallId` formatted as `<childUuid>:<callId>`. Returns the
 /// normalized lowercase UUID when matched.
@@ -468,12 +446,7 @@ pub fn subagent_report(tool: &ToolState, caller: &str) -> Option<String> {
 /// The recipients a `send_message` call names, at any status (an MCP tool of the same name is
 /// not agy's): a child it names is woken by the message.
 pub fn message_recipients(tool: &ToolState) -> Vec<String> {
-    let mcp = tool
-        .meta
-        .as_ref()
-        .and_then(|m| m.get("is_mcp_tool_call"))
-        .and_then(Value::as_bool)
-        == Some(true);
+    let mcp = tool.is_mcp_tool_call();
     let named = |value: Option<&str>| {
         value
             .map(str::trim)

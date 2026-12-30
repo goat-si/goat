@@ -2,6 +2,8 @@ import { workspaceRelativeFilePath } from "@goat2/client/path";
 import type { EnvironmentId, EnvironmentMachineKind, VcsRef, ProjectId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { sanitizeNewRefName } from "@goat2/client/runtime/shared/git";
+import type { DraftSshDestination } from "../lib/draftSshDestination";
+import { uiText } from "../lib/uiText.ts";
 import type { ThreadStructureRuntime } from "@goat2/client/runtime/state/models";
 import { deriveCanInterruptRunningThread } from "../session-logic";
 import "../i18n/groups/composerView.ts";
@@ -20,6 +22,26 @@ export interface EnvironmentOption {
   machine: EnvironmentMachineKind;
 }
 
+type MachineArrival =
+  | { readonly kind: "clone"; readonly remoteUrl: string; readonly destinationPath: string }
+  | { readonly kind: "ssh"; readonly destination: DraftSshDestination }
+  | { readonly kind: "unavailable"; readonly reason: string };
+
+export interface MachineWithoutProject extends EnvironmentOption {
+  readonly arrival: MachineArrival;
+}
+
+export function machineArrivalLabel(arrival: MachineArrival): string {
+  switch (arrival.kind) {
+    case "clone":
+      return uiText("appError.arrivalClone", { path: arrival.destinationPath });
+    case "ssh":
+      return uiText("appError.arrivalSsh");
+    case "unavailable":
+      return arrival.reason;
+  }
+}
+
 /** "Add to another machine" stays muted until hovered: easy to find, quieter than the machines. */
 export const ADD_TO_MACHINE_LABEL_CLASS =
   "flex min-w-0 items-center gap-1.5 opacity-55 in-data-highlighted:opacity-100 in-data-popup-open:opacity-100";
@@ -29,7 +51,6 @@ export type EnvMode = typeof EnvMode.Type;
 
 const GENERIC_LOCAL_ENVIRONMENT_LABELS = new Set(["local", "local environment"]);
 
-/** The primary environment's name when it has no specific one. Translated sentences swap it in. */
 const PRIMARY_ENVIRONMENT_FALLBACK_LABEL = "This device";
 
 function normalizeDisplayLabel(value: string | null | undefined): string | null {
@@ -90,7 +111,6 @@ const CHANGE_REQUEST_NOUN_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   "change request": "composerView.changeRequest",
 };
 
-/** The code host's own word for a change request, in the interface language. */
 export function changeRequestNoun(singular: string, t: WebT): string {
   const key = CHANGE_REQUEST_NOUN_KEYS[singular];
   return key === undefined ? singular : t(key);
@@ -169,10 +189,7 @@ export function resolveBranchToolbarValue(input: {
 export interface BranchHold {
   readonly branch: string | null;
   readonly environmentId: EnvironmentId;
-  /**
-   * Each checkout the thread can show before it catches up, with the branch its status reported
-   * before the switch. A move from a worktree to the project root lists both.
-   */
+  /** While status catches up, a move to the project root can still show either checkout's previous branch. */
   readonly checkouts: ReadonlyArray<{ readonly cwd: string; readonly replaces: string | null }>;
 }
 
@@ -196,10 +213,7 @@ export function isBranchHoldCurrent(
   );
 }
 
-/**
- * The base a New worktree thread gets without the user picking one. Only a listed ref qualifies:
- * during a clone the status names an unborn HEAD that no ref backs.
- */
+/** Use only listed refs because status can report an unborn HEAD during a clone. */
 export function resolveDefaultWorktreeBaseBranch(
   refs: ReadonlyArray<Pick<VcsRef, "name" | "isDefault" | "current">>,
 ): string | null {

@@ -7,10 +7,10 @@ import type {
   UsageLedgerSessionRow,
   UsageLedgerSnapshot,
 } from "@goat2/contracts-rs";
+import { parseIsoDayUtcMs, safeAddFinite } from "./ledgerChart.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const QUARTER_90D_MS = 90 * DAY_MS;
-const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function isFiniteNonNegative(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
@@ -18,33 +18,6 @@ function isFiniteNonNegative(value: unknown): value is number {
 
 function nonNegative(value: unknown): number {
   return isFiniteNonNegative(value) ? value : 0;
-}
-
-function safeAddFinite(sum: number, delta: number): number {
-  if (!Number.isFinite(delta) || delta <= 0) return sum;
-  const next = sum + delta;
-  return Number.isFinite(next) ? next : sum;
-}
-
-function parseIsoDayUtcMs(day: string): number | null {
-  if (!ISO_DAY_RE.test(day)) return null;
-  const [yearStr, monthStr, dayStr] = day.split("-");
-  const year = Number(yearStr);
-  const month = Number(monthStr);
-  const dayOfMonth = Number(dayStr);
-  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(dayOfMonth)) {
-    return null;
-  }
-  const ms = Date.UTC(year, month - 1, dayOfMonth);
-  const check = new Date(ms);
-  if (
-    check.getUTCFullYear() !== year ||
-    check.getUTCMonth() !== month - 1 ||
-    check.getUTCDate() !== dayOfMonth
-  ) {
-    return null;
-  }
-  return ms;
 }
 
 function mergeLedgerAggregates(

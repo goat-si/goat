@@ -1,6 +1,3 @@
-// GOAT 2 seam (G25-5): deterministic click-resolution for Antigravity `conversation://<uuid>` links.
-// Pure helpers kept outside apps/web/src/agents/* so P3-A owns agents/* independently while both
-// V1ThreadTimeline (lines/running) and ThreadMode (agents.entries + rightPanel.openAgents) plug in cleanly.
 import { isKnownTurnItem, type LogLine, type ThreadCard, type TurnItem } from "@goat2/contracts-rs";
 
 export interface ConversationSubagentCandidate {
@@ -10,7 +7,7 @@ export interface ConversationSubagentCandidate {
   readonly driver?: string | null | undefined;
   readonly itemId?: string | null | undefined;
   readonly childThreadId?: string | null | undefined;
-  /** Phase 2: provider-native child session / conversation UUID (e.g. Antigravity child_session_id). */
+  /** Provider-native child session / conversation UUID (e.g. Antigravity child_session_id). */
   readonly childSessionId?: string | null | undefined;
   readonly subagentId?: string | null | undefined;
   readonly title?: string | null | undefined;
@@ -44,6 +41,24 @@ function normalizedEquals(value: string | null | undefined, target: string): boo
   return cleaned !== null && cleaned.toLowerCase() === target;
 }
 
+// Lazily built once per cards map reference so many conversation:// links share a single O(1) index
+// instead of allocating Object.values(cards) and scanning 4,200+ cards per link on every update.
+const cardsByLowerIdCache = new WeakMap<Readonly<Record<string, ThreadCard>>, ReadonlyMap<string, ThreadCard>>();
+
+function cardsByLowerId(cards: Readonly<Record<string, ThreadCard>>): ReadonlyMap<string, ThreadCard> {
+  const cached = cardsByLowerIdCache.get(cards);
+  if (cached !== undefined) return cached;
+  const index = new Map<string, ThreadCard>();
+  for (const key in cards) {
+    const card = cards[key];
+    if (!card || typeof card.id !== "string") continue;
+    const lower = card.id.toLowerCase();
+    if (!index.has(lower)) index.set(lower, card);
+  }
+  cardsByLowerIdCache.set(cards, index);
+  return index;
+}
+
 function findCardById(
   cards: Readonly<Record<string, ThreadCard>>,
   targetLower: string,
@@ -52,10 +67,7 @@ function findCardById(
     const direct = cards[targetLower];
     if (direct) return direct;
   }
-  for (const card of Object.values(cards)) {
-    if (card && typeof card.id === "string" && card.id.toLowerCase() === targetLower) return card;
-  }
-  return null;
+  return cardsByLowerId(cards).get(targetLower) ?? null;
 }
 
 /**

@@ -1,8 +1,5 @@
-// Lease & dialog helpers for AutomationPorts.ts:
-// - BD-209-R1: race effecting CDP input calls against JS dialog open events so confirm()/prompt()
-//   never deadlock click/key dispatch, and mask pendingDialog messages through DeliverySession.
-// - BT-E03a: Playwright-style Input.setInterceptDrags + Input.dragIntercepted capture kept strictly
-//   inside the desktop process (sanitized, never exposing raw DragData to untrusted lease callers).
+// Race input against dialog opens because confirm() and prompt() can block CDP dispatch.
+// Keep intercepted DragData inside the desktop. Lease callers must never receive the raw payload.
 import { REDACTION_REPLACEMENT, SENSITIVE_FIELD_PAGE_SOURCE } from "@goat2/secret-redaction";
 import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPorts.ts";
 import { refusal, type AutomationReceipt, type AutomationRefusal, type CdpLease } from "./AutomationPort.ts";
@@ -219,11 +216,7 @@ export type DragInterceptState = {
 
 const MAX_SYNTHETIC_DRAG_TEXT_CHARS = 256;
 
-/**
- * Builds a single self-contained page script that synthesizes HTML5 dragstart -> dragenter ->
- * dragover -> drop -> dragend with a bounded text-only DataTransfer (no files, no text/uri-list,
- * no .value/.innerHTML reads, and self-node + descendant sensitive-field blanking).
- */
+// Omit fallback text if the drag source is or contains a sensitive field. Never transfer files or URI lists.
 export function buildSyntheticHtml5DragExpression(
   from: { readonly x: number; readonly y: number },
   to: { readonly x: number; readonly y: number },
@@ -430,21 +423,14 @@ export async function runWithDragIntercept<T>(input: {
   }
 }
 
-/** Upper bound on enabling focus emulation; the command normally answers within milliseconds. */
 export const FOCUS_EMULATION_TIMEOUT_MS = 2_000;
 
-/** The tab's JS dialog state, as far as focus emulation needs it. */
 export interface LeaseDialogProbe {
   readonly hasOpen: () => boolean;
   readonly waitForOpen?: () => { readonly promise: Promise<unknown>; readonly cancel: () => void };
 }
 
-/**
- * The leases that want focus emulation on a tab, across every automation port on the tab's debugger. A lease joins
- * right before it sends the enable and leaves when it gives up or ends; the one that leaves the set empty sends the
- * disable. The debugger runs commands in the order they were sent, so the last command it applies is an enable while
- * any lease wants emulation and a disable once none does, whichever enables land late or fail.
- */
+// CDP preserves send order. Claim before enabling so only the last lease to leave disables focus emulation.
 export interface FocusEmulationClaim {
   readonly acquire: () => void;
   /** Leaves the set; true when this claim was held and no other lease still wants emulation on the tab. */
@@ -475,7 +461,6 @@ export const focusEmulationClaim = (tabId: string): FocusEmulationClaim => {
   };
 };
 
-/** Test seam: how many leases want focus emulation on the tab. */
 export const focusEmulationClaimCount = (tabId: string): number => focusEmulationWanted.get(tabId)?.size ?? 0;
 
 /** A lease stops wanting focus emulation; the last one out turns it off. Without a claim, it always turns it off. */
@@ -484,13 +469,8 @@ export function releaseLeaseFocusEmulation(session: Pick<AutomationCdpSession, "
   void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
 }
 
-/**
- * BD-207: awaits focus emulation before returning a CDP lease, rolling back cleanly if the lease ended mid-await.
- * A confirm()/prompt() paused in the page blocks the renderer, and Emulation commands do not answer until it is
- * closed, so the lease must not wait on them: emulation is skipped while a dialog is open, given up when one opens
- * mid-flight, and bounded by a timeout. A lease that does not end up holding emulation leaves its claim at once
- * (releaseLeaseFocusEmulation), so an enable that lands later is followed by the disable already queued after it.
- */
+// Dialogs block emulation commands. Release the claim on timeout or dialog open so
+// a late enable still has a matching disable once the last lease leaves.
 export async function enableLeaseFocusEmulation(
   session: Pick<AutomationCdpSession, "send">,
   isStillActive: () => boolean,

@@ -68,7 +68,6 @@ function tabFromHash(hash?: string): GeneralSettingsTab | null {
   return null;
 }
 
-/** The ref of a section below the shortcuts that the address names. */
 function openHere(section: HTMLElement | null): void {
   if (section !== null) scrollToSettingsTarget(section.id, { highlight: false });
 }

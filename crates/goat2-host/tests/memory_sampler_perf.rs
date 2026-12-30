@@ -10,9 +10,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use goat2_contracts::log::EngineItemLocator;
-use goat2_contracts::{
-    ClientFrame, ModelSelection, ProviderCapabilities, ThreadId, ThreadKind, TurnItem,
-};
+use goat2_contracts::{ProviderCapabilities, TurnItem};
 use goat2_engine_api::{
     EngineError, EngineFactory, EngineHandle, EngineInput, EngineSession, RequestAnswer,
     SessionSpec, SteerResult, TurnSettings, TurnStartResult,
@@ -23,6 +21,10 @@ use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::pressure::{Sample, Sampler};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use start_thread::start_thread;
 
 #[derive(Debug)]
 struct QuietMachine;
@@ -37,31 +39,27 @@ impl Sampler for QuietMachine {
     }
 }
 
-/// Wraps `FakeEngine` so `group_rss_bytes()` blocks on a synchronization channel,
-/// deterministically proving (with zero wall-clock flake under CPU load) that the
-/// single-threaded Tokio runtime stays responsive while sampling executes on the blocking pool.
-struct BlockingRssEngine {
+/// Wraps `FakeEngine` and runs `on_rss` on each `group_rss_bytes()` call. With `os_backed` its sessions
+/// say that their memory comes from the process table, as real Unix sessions do.
+#[derive(Clone)]
+struct RssEngine {
     inner: FakeEngine,
-    gate: Arc<BlockingGate>,
+    os_backed: bool,
+    on_rss: Arc<dyn Fn() + Send + Sync>,
 }
 
-struct BlockingGate {
-    entered_tx: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<std::thread::ThreadId>>>,
-    release_rx: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-}
-
-struct BlockingRssSession {
+struct RssSession {
     inner: Box<dyn EngineSession>,
-    gate: Arc<BlockingGate>,
+    engine: RssEngine,
 }
 
 #[async_trait]
-impl EngineFactory for BlockingRssEngine {
+impl EngineFactory for RssEngine {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         let mut handle = self.inner.start(spec).await?;
-        handle.session = Box::new(BlockingRssSession {
+        handle.session = Box::new(RssSession {
             inner: handle.session,
-            gate: self.gate.clone(),
+            engine: self.clone(),
         });
         Ok(handle)
     }
@@ -72,7 +70,7 @@ impl EngineFactory for BlockingRssEngine {
 }
 
 #[async_trait]
-impl EngineSession for BlockingRssSession {
+impl EngineSession for RssSession {
     fn live_capabilities(&self) -> Option<goat2_contracts::ProviderCapabilities> {
         self.inner.live_capabilities()
     }
@@ -83,44 +81,51 @@ impl EngineSession for BlockingRssSession {
     ) -> TurnStartResult {
         self.inner.start_turn(inputs, settings).await
     }
-
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
         self.inner.steer(turn_id, inputs).await
     }
-
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
         self.inner.interrupt(turn_id).await
     }
-
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
         self.inner.answer_request(key, answer).await
     }
-
     async fn set_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
         self.inner.set_config(settings).await
     }
-
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
         self.inner.read_item(locator).await
     }
-
     fn group_rss_bytes(&self) -> Option<u64> {
-        if let Some(tx) = self.gate.entered_tx.lock().unwrap().take() {
-            let _ = tx.send(std::thread::current().id());
-            if let Some(rx) = self.gate.release_rx.lock().unwrap().take() {
-                let _ = rx.recv_timeout(Duration::from_secs(5));
-            }
-        }
+        (self.engine.on_rss)();
         self.inner.group_rss_bytes()
     }
-
+    fn uses_os_group_rss(&self) -> bool {
+        self.engine.os_backed
+    }
     fn process_group_id(&self) -> Option<i32> {
         self.inner.process_group_id()
     }
-
     async fn shutdown(&self) {
         self.inner.shutdown().await;
     }
+}
+
+/// A started host on this engine. It samples memory every `sample` and stops a session over `limit` bytes.
+async fn host(dir: &std::path::Path, engine: RssEngine, limit: u64, sample: Duration) -> Host {
+    let (store, _) = LaneAStore::open(dir).unwrap();
+    let opts = HostOptions {
+        idle_stop: Duration::from_secs(30),
+        memory_limit_bytes: limit,
+        memory_sample: sample,
+        pressure_sampler: Some(Arc::new(QuietMachine)),
+        pressure_interval: Duration::from_secs(3600),
+        ..HostOptions::new(dir.to_path_buf(), 1, "ui-token".into(), "/tmp".into())
+    };
+    let stall = StallRecorder::open(dir).unwrap();
+    let host = Host::open(opts, Arc::new(store), Arc::new(engine), stall).unwrap();
+    host.start(&[]).await.unwrap();
+    host
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -132,64 +137,28 @@ async fn memory_sampler_does_not_stall_tokio_event_loop() {
         ..FakeScript::default()
     });
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
-    let engine = Arc::new(BlockingRssEngine {
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    // The first sample says which thread it runs on, then blocks until it is released.
+    let gate = std::sync::Mutex::new(Some((entered_tx, release_rx)));
+    let engine = RssEngine {
         inner: fake.clone(),
-        gate: Arc::new(BlockingGate {
-            entered_tx: std::sync::Mutex::new(Some(entered_tx)),
-            release_rx: std::sync::Mutex::new(Some(release_rx)),
+        os_backed: false,
+        on_rss: Arc::new(move || {
+            let first = gate.lock().unwrap().take();
+            if let Some((entered, release)) = first {
+                let _ = entered.send(std::thread::current().id());
+                let _ = release.recv_timeout(Duration::from_secs(5));
+            }
         }),
-    });
-    let (store, report) = LaneAStore::open(dir.path()).unwrap();
-    let settled: Vec<ThreadId> = report
-        .settled
-        .iter()
-        .map(|s| ThreadId::new(s.thread_id.clone()))
-        .collect();
-    let opts = HostOptions {
-        idle_stop: Duration::from_secs(30),
-        memory_limit_bytes: 1_000_000_000,
-        memory_sample: Duration::from_millis(30),
-        pressure_sampler: Some(Arc::new(QuietMachine)),
-        pressure_interval: Duration::from_secs(3600),
-        ..HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "ui-token".into(),
-            "/tmp".into(),
-        )
     };
-    let stall = StallRecorder::open(dir.path()).unwrap();
-    let host = Host::open(opts, Arc::new(store), engine, stall).unwrap();
-    host.start(&settled).await.unwrap();
+    let host = host(dir.path(), engine, 1_000_000_000, Duration::from_millis(30)).await;
 
     // Start one live session so the periodic memory sampler actually calls group_rss_bytes().
     let created = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r1".into(),
-            client_request_id: "c1".into(),
-            kind: ThreadKind::User,
-            title: Some("stall-probe".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-5.4".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("go".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(start_thread("c1", serde_json::json!({
+            "title": "stall-probe", "modelSelection": {"instanceId": "codex", "model": "gpt-5.4"},
+            "text": "go"
+        })))
         .await
         .unwrap();
     let tid = created.thread_id.unwrap();
@@ -224,77 +193,6 @@ async fn memory_sampler_does_not_stall_tokio_event_loop() {
     host.shutdown().await;
 }
 
-/// Wraps `FakeEngine` as an OS-backed Unix session (`uses_os_group_rss() == true`) so we can
-/// prove `sample_memory_with_snapshot` calls the process-table snapshot once (O(1)) across N
-/// sessions instead of spawning `/bin/ps` N times.
-struct OsBackedEngine {
-    inner: FakeEngine,
-    fallback_rss_calls: Arc<AtomicUsize>,
-}
-
-struct OsBackedSession {
-    inner: Box<dyn EngineSession>,
-    fallback_rss_calls: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl EngineFactory for OsBackedEngine {
-    async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
-        let mut handle = self.inner.start(spec).await?;
-        handle.session = Box::new(OsBackedSession {
-            inner: handle.session,
-            fallback_rss_calls: self.fallback_rss_calls.clone(),
-        });
-        Ok(handle)
-    }
-
-    fn capabilities(&self) -> ProviderCapabilities {
-        self.inner.capabilities()
-    }
-}
-
-#[async_trait]
-impl EngineSession for OsBackedSession {
-    fn live_capabilities(&self) -> Option<goat2_contracts::ProviderCapabilities> {
-        self.inner.live_capabilities()
-    }
-    async fn start_turn(
-        &self,
-        inputs: Vec<EngineInput>,
-        settings: &TurnSettings,
-    ) -> TurnStartResult {
-        self.inner.start_turn(inputs, settings).await
-    }
-    async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
-        self.inner.steer(turn_id, inputs).await
-    }
-    async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
-        self.inner.interrupt(turn_id).await
-    }
-    async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
-        self.inner.answer_request(key, answer).await
-    }
-    async fn set_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
-        self.inner.set_config(settings).await
-    }
-    async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
-        self.inner.read_item(locator).await
-    }
-    fn group_rss_bytes(&self) -> Option<u64> {
-        self.fallback_rss_calls.fetch_add(1, Ordering::SeqCst);
-        self.inner.group_rss_bytes()
-    }
-    fn uses_os_group_rss(&self) -> bool {
-        true
-    }
-    fn process_group_id(&self) -> Option<i32> {
-        self.inner.process_group_id()
-    }
-    async fn shutdown(&self) {
-        self.inner.shutdown().await;
-    }
-}
-
 #[tokio::test]
 async fn sample_memory_batches_os_sessions_into_single_snapshot() {
     let dir = tempfile::tempdir().unwrap();
@@ -303,32 +201,15 @@ async fn sample_memory_batches_os_sessions_into_single_snapshot() {
         ..FakeScript::default()
     });
     let fallback_rss_calls = Arc::new(AtomicUsize::new(0));
-    let engine = Arc::new(OsBackedEngine {
+    let calls = fallback_rss_calls.clone();
+    let engine = RssEngine {
         inner: fake.clone(),
-        fallback_rss_calls: fallback_rss_calls.clone(),
-    });
-    let (store, report) = LaneAStore::open(dir.path()).unwrap();
-    let settled: Vec<ThreadId> = report
-        .settled
-        .iter()
-        .map(|s| ThreadId::new(s.thread_id.clone()))
-        .collect();
-    let opts = HostOptions {
-        idle_stop: Duration::from_secs(30),
-        memory_limit_bytes: 1_000,
-        memory_sample: Duration::from_secs(3600),
-        pressure_sampler: Some(Arc::new(QuietMachine)),
-        pressure_interval: Duration::from_secs(3600),
-        ..HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "ui-token".into(),
-            "/tmp".into(),
-        )
+        os_backed: true,
+        on_rss: Arc::new(move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+        }),
     };
-    let stall = StallRecorder::open(dir.path()).unwrap();
-    let host = Host::open(opts, Arc::new(store), engine, stall).unwrap();
-    host.start(&settled).await.unwrap();
+    let host = host(dir.path(), engine, 1_000, Duration::from_secs(3600)).await;
 
     // With 0 live sessions, snapshot_os must not be invoked at all.
     let idle_snapshots = Arc::new(AtomicUsize::new(0));
@@ -342,31 +223,13 @@ async fn sample_memory_batches_os_sessions_into_single_snapshot() {
     let mut tids = Vec::new();
     for i in 1..=3 {
         let created = host
-            .command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                context_records: None,
-                interaction_mode: None,
-                attachments: None,
-                machine: None,
-                req_id: format!("r-{i}"),
-                client_request_id: format!("c-{i}"),
-                kind: ThreadKind::User,
-                title: Some(format!("os-{i}")),
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                model_selection: Some(ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-5.4".into(),
-                    options: None,
+            .command(start_thread(
+                &format!("c-{i}"),
+                serde_json::json!({
+                    "title": format!("os-{i}"),
+                    "modelSelection": {"instanceId": "codex", "model": "gpt-5.4"}, "text": "go"
                 }),
-                runtime_mode: None,
-                cwd: Some("/tmp".into()),
-                text: Some("go".into()),
-                mode: None,
-                workspace_strategy: None,
-                project_id: None,
-            })
+            ))
             .await
             .unwrap();
         let tid = created.thread_id.unwrap();

@@ -33,7 +33,6 @@ export interface DeviceSnapshotPoller {
   readonly start: () => void;
   /** Aborts the request in flight; nothing it still returns is shown. */
   readonly stop: () => void;
-  /** The person did something: the next picture comes soon. */
   readonly refreshSoon: () => void;
 }
 

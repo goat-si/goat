@@ -1,8 +1,4 @@
-//! Rich Markdown structured AST: YAML frontmatter masking, `<details><summary>` folds,
-//! currency-safe display & inline LaTeX math, GFM task checkboxes with source byte offsets,
-//! GitHub Alerts (`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`), backtick-safe bounded GFM tables,
-//! Hangul-stopping bare URLs, and CJK-flanking emphasis — built directly on the single core
-//! CommonMark + GFM parser in this crate.
+//! Build rich blocks from the core parser, preserving source offsets for task checkboxes.
 
 use crate::block::{BlockParser, Kind, ListData, RawNode, Seg, trimmed_len};
 use crate::details::{DetailSegment, MAX_DETAILS_NESTING, split_details};

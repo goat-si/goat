@@ -5,7 +5,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::fake::{Fake, held, input, instant, params, settings, tick, with_mcp};
+use super::fake::{Fake, held, input, params, settings, tick, with_mcp};
+use super::recovery_tests::{instant_session, start_held_turn};
 use super::session_tests::{me, open, status, steer_status, turn_id};
 use crate::seam::{Backend, ExternalServer, Input, StartParams};
 use crate::v2::test_support::RecordingSink;
@@ -270,13 +271,8 @@ async fn shutdown_during_mcp_readiness_cannot_release_a_later_prompt() {
 #[tokio::test]
 async fn reconnects_backfills_the_owned_prompt_and_settles_from_native_history() {
     let fake = Fake::new().await;
-    let sink = RecordingSink::new();
-    let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    let (sink, session) = instant_session(&fake).await;
+    start_held_turn(&session).await;
     let prompt = fake.calls_of("session.prompt")[0]["id"].clone();
     fake.emit("session.execution.started", json!({"sessionID": me()}));
     fake.emit(
@@ -313,13 +309,8 @@ async fn reconnects_backfills_the_owned_prompt_and_settles_from_native_history()
 #[tokio::test]
 async fn fails_visibly_when_reconnect_cannot_establish_the_owned_prompt() {
     let fake = Fake::new().await;
-    let sink = RecordingSink::new();
-    let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    let (sink, session) = instant_session(&fake).await;
+    start_held_turn(&session).await;
     fake.break_stream();
     assert!(sink.wait_until(|s| !s.failures().is_empty()).await);
     assert_eq!(
@@ -333,8 +324,7 @@ async fn fails_visibly_when_reconnect_cannot_establish_the_owned_prompt() {
 #[tokio::test]
 async fn a_stream_that_cannot_reconnect_fails_the_session() {
     let fake = Fake::new().await;
-    let sink = RecordingSink::new();
-    let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
+    let (sink, session) = instant_session(&fake).await;
     fake.with(|st| st.reconnect_failures = 5);
     fake.break_stream();
     assert!(sink.wait_until(|s| !s.failures().is_empty()).await);
@@ -349,8 +339,7 @@ async fn a_stream_that_cannot_reconnect_fails_the_session() {
 #[tokio::test]
 async fn an_event_that_is_not_json_is_a_lost_stream_that_reconnects() {
     let fake = Fake::new().await;
-    let sink = RecordingSink::new();
-    let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
+    let (sink, session) = instant_session(&fake).await;
     let active_before = fake.count("session.active");
     fake.emit_raw("not json");
     assert!(fake_wait(&fake, "reconnect", 1).await);
@@ -564,11 +553,7 @@ async fn late_own_prompt_is_not_replayed(prefix: &str) {
 async fn an_unsupported_form_fails_once_and_cannot_terminate_a_later_turn() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     fake.emit("form.created", json!({"form": {"id": "unsupported", "sessionID": me(), "title": "Q", "fields": [{"key": "url", "type": "external", "url": "https://example.invalid"}]}}));
     assert!(sink.wait_until(|s| s.finished() == ["failed"]).await);
     assert_eq!(fake.count("session.form.cancel"), 1);
@@ -623,11 +608,7 @@ async fn pre_submission_failures_decline_and_never_claim_uncertain_prompt_delive
 async fn usage_limit_retry_carries_reset_at_to_terminal_v2_execution_failure() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     fake.emit("session.execution.started", json!({"sessionID": me()}));
     fake.emit(
         "session.step.failed",

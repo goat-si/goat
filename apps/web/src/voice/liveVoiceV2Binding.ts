@@ -1,5 +1,3 @@
-// What a Live v2 session is bound to: the canonical target a call names, the work proposals the host would take
-// for it, and the wait for the host to acknowledge a scope change. Loaded with the session module (lazy).
 import { resolveLiveVoiceContextSource } from "./liveVoiceContext.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import { liveVoiceInputOf } from "./liveVoiceStateMachine.ts";
@@ -18,12 +16,8 @@ function cardOf(threadId: string) {
   return source?.client.getSnapshot().state.cards[threadId];
 }
 
-/**
- * How the host names a thread (scope.rs `target`): "thread:<id>" for a user or worker thread; a bot's chat only
- * through its bot. A thread this page does not know is left to the host as a thread; another kind is not named.
- * A thread another machine holds is never named: the host resolves "thread:<id>" to whichever machine holds that id
- * now, without the machine this page asked for, so the call could bind a same-id thread elsewhere.
- */
+// Reject remote targets because thread:<id> omits the machine and could bind a same-id thread elsewhere.
+// Let the host resolve unknown ids. Address bot chats through their bot (scope.rs target).
 function threadTargetRef(threadId: string): string | null {
   const card = cardOf(threadId);
   if (threadKeyParts(threadId) !== null || card?.machine) return null;
@@ -31,31 +25,21 @@ function threadTargetRef(threadId: string): string | null {
   return card.kind === "bot" && card.botId ? liveV2TargetRef("bot_live", threadId, card.botId, botSessionThreadOf(card.botId)) : null;
 }
 
-/**
- * A Bot Live call names its bot and, for a chat tab, that tab; a Thread Live call names its thread, or the bot of a
- * bot's chat. Null keeps the call on v1.
- */
+/** Null means the target cannot use v2. */
 export function liveV2TargetOf(input: StartLiveVoiceInput): string | null {
   if (input.mode === "bot_live") return liveV2TargetRef("bot_live", input.threadId ?? null, input.botId ?? null, botSessionThreadOf(input.botId));
   return threadTargetRef(input.threadId ?? input.scopeKey);
 }
 
-/**
- * Whether the call's conversation lives on another machine (a machine-scoped key or a card that names a machine). v2
- * cannot name it (threadTargetRef) and on v1 only the OpenAI key route can serve it: its tools run on this page and
- * name that machine. Every other route would start on this host with an id this host does not hold, so such a call
- * fails with "remote_machine" instead of silently talking to the wrong place.
- */
+// Only the v1 OpenAI key route runs tools here with the remote machine id.
+// Reject other routes with remote_machine to avoid addressing the wrong host.
 export function liveTargetIsRemote(input: StartLiveVoiceInput): boolean {
   const key = input.threadId ?? input.scopeKey;
   return threadKeyParts(key) !== null || Boolean(cardOf(key)?.machine);
 }
 
-/**
- * The target a running session can be moved to with select_scope, or null when the call must restart instead. The
- * host keeps a session only when the new scope grants the same features (v2.rs `complete`, else revoked): a move
- * between two known local user or worker threads. A bot's chat, a peer's thread or an unknown thread restarts.
- */
+// A change in granted features revokes the session (v2.rs complete). Only move between known
+// local user or worker threads. Restart for bots, peers and unknown threads.
 export function liveV2MoveTarget(channel: LiveV2Channel, threadId: string): string | null {
   const local = (id: string | undefined) => {
     const card = id === undefined ? undefined : cardOf(id);
@@ -65,11 +49,7 @@ export function liveV2MoveTarget(channel: LiveV2Channel, threadId: string): stri
   return local(from) && local(threadId) ? liveV2TargetRef("thread_live", threadId, null) : null;
 }
 
-/**
- * The target a v2 write proposal for this thread names, or null when the host would refuse it: the host takes a
- * proposal only for the target the session is bound to (Thread Live: the bound thread; Bot Live: the bot's own
- * chat, never another thread) and only when the session may propose work there.
- */
+/** A write requires the bound thread or bot chat and permission to propose work in that scope. */
 export function liveV2ProposalTarget(snap: LiveVoiceUiSnapshot, channel: LiveV2Channel | null, threadId: string): string | null {
   const input = liveVoiceInputOf(snap);
   if (!input) return null;

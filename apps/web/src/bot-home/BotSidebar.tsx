@@ -49,7 +49,6 @@ export interface BotSidebarProps {
   readonly onOpenRoom: (threadId: string) => void;
   /** Whose home this is and whether its computers answer (BotHomeOwner in the app). */
   readonly owner: ReactNode;
-  /** The deferred App Connections launcher in the bottom dock. */
   readonly appConnections?: ReactNode;
   /** The main bot has a proactive update this window has not shown yet (proactiveAttention.tsx). */
   readonly proactiveUnread?: boolean | undefined;
@@ -108,7 +107,6 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
   const searching = query.trim() !== "";
   const shelf = searching ? [] : shelfRows(rows);
   const shownShelf = shelfOpen ? shelf : shelf.slice(0, SHELF_MAX);
-  // What happens to a bot behind Show more is said on the button.
   const behind = shelf.slice(shownShelf.length);
   const behindNeeds = behind.some((r) => r.state === "needs-you");
   const behindUnread = behind.some((r) => unread.has(r.botId));

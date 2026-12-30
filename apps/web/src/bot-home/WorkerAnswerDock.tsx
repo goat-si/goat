@@ -49,7 +49,6 @@ export function WorkerAnswerDock({ card, threadId, thread, loading, onOpen }: {
   /** The store key (threadKey: machine-scoped for a remote card); commands take card.id plus card.machine. */
   readonly threadId: string;
   readonly thread: ReturnType<typeof useThread>;
-  /** The thread's lines are still on their way. */
   readonly loading: boolean;
   readonly onOpen: () => void;
 }): ReactNode {

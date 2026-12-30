@@ -1,6 +1,4 @@
-// Single-line `goat_screen_run` row icon & inline summary for TimelineWorkEntryRow:
-// replaces the leading goat-horn icon with the bespoke Browser / Computer / Phone SVG
-// and keeps target, tense-aware verb, action count, and single duration on ONE flush row.
+// Show one duration for the entire screen run, even when it includes multiple actions.
 import type { ScreenRunMeta } from "@goat2/contracts-rs";
 import { Fragment, use, useState } from "react";
 import { SurfaceUseIcon } from "../icons/SurfaceUseIcons.tsx";

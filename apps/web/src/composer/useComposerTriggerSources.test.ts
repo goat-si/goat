@@ -2,6 +2,7 @@
 import { act, createElement, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ComposerSkillEntry } from "@goat2/client";
 import type { GlobalSkillEntry, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type {
   ServerProviderSkill,
@@ -22,7 +23,6 @@ import {
   buildSkillTriggerItems,
   buildSlashCommandItems,
   buildSlashMenuItems,
-  useComposerTriggerSources,
   slashCommandItemsForPromptPosition,
   type ProviderSkillSourceKind,
 } from "./useComposerTriggerSources.ts";
@@ -109,24 +109,30 @@ function makeProviderSkill(
   };
 }
 
+function skillInput(globalSkills: GlobalSkillEntry[] = [], query = "") {
+  return { globalSkills, query, disabledGlobalSkills: [], disabledBuiltInSkills: [] };
+}
+
+function makeGlobalSkill(
+  name: string,
+  displayName: string,
+  description: string,
+  path = `/skills/${name}`,
+): GlobalSkillEntry {
+  return { name, displayName, description, path, scope: "goat", enabled: true };
+}
+
 describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/delivery gating", () => {
   it("inserts provider skills as chips through a nonempty catalog", () => {
     const items = buildSkillTriggerItems({
-      globalSkills: [], disabledGlobalSkills: [], disabledBuiltInSkills: [], query: "remote",
+      ...skillInput([], "remote"),
       catalogSkills: [{ name: "local", source: "workspace", path: "/repo/local" }],
       providerSkills: [{ name: "remote", path: "acp://skill/remote", enabled: true }], providerDriver: "codex",
     });
     expect(items.find((item) => item.kind === "skill" && item.name === "remote")).toMatchObject({ pickBehavior: "skill-chip" });
   });
-  const globalSkills: GlobalSkillEntry[] = [
-    {
-      name: "goat:review",
-      path: "/home/.goat/skills/review",
-      scope: "goat",
-      enabled: true,
-      displayName: "Code Review",
-      description: "Review pull request diffs",
-    },
+  const globalSkills = [
+    makeGlobalSkill("goat:review", "Code Review", "Review pull request diffs", "/home/.goat/skills/review"),
   ];
 
   const providerSkills: ServerProviderSkill[] = [
@@ -135,7 +141,6 @@ describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/del
       displayName: "Repo Audit",
       shortDescription: "Audit repository layout",
       scope: "repo",
-      path: "/repo/.agents/skills/repo-audit/SKILL.md",
     }),
     makeProviderSkill({
       name: "goat:spoofed",
@@ -153,7 +158,6 @@ describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/del
       name: "goat-discipline",
       displayName: "Custom Repo Discipline",
       scope: "repo",
-      path: "/repo/.agents/skills/goat-discipline/SKILL.md",
     }),
   ];
 
@@ -163,14 +167,21 @@ describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/del
     { name: "review-branch", description: "Review current git branch", input: { hint: "[branch]" } },
   ];
 
+  const providerMenu = (options: Partial<Parameters<typeof buildSlashMenuItems>[0]>) =>
+    buildSlashMenuItems({
+      ...skillInput(),
+      rangeStart: 0,
+      sideChatAvailable: false,
+      canFork: false,
+      showSkillsInSlashMenu: false,
+      providerDriver: "claudeAgent",
+      providerSlashCommands,
+      ...options,
+    });
+
   it("merges providerSkills, filters spoofed goat:* names and userInvocable:false, and lets provider/global skills override built-ins", () => {
     const items = buildSkillTriggerItems({
-      globalSkills,
-      providerSkills,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-      providerDriver: "codex",
-      query: "",
+      ...skillInput(globalSkills), providerSkills, providerDriver: "codex",
     });
 
     expect(items.map((item) => [item.name, item.sourceKind, item.category])).toEqual([
@@ -183,23 +194,13 @@ describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/del
 
   it("gates goat:* and built-in skills by BUILTIN_SKILL_PROVIDER_DRIVERS when providerDriver is provided, preserving backward compatibility when omitted", () => {
     const unsupportedDriverItems = buildSkillTriggerItems({
-      globalSkills,
-      providerSkills,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-      providerDriver: "muse",
-      query: "",
+      ...skillInput(globalSkills), providerSkills, providerDriver: "muse",
     });
     expect(unsupportedDriverItems.map((i) => i.name)).toEqual(["goat-discipline", "repo-audit"]);
     expect(unsupportedDriverItems.every((i) => i.sourceKind === "repo")).toBe(true);
 
     const supportedDriverItems = buildSkillTriggerItems({
-      globalSkills,
-      providerSkills: [],
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-      providerDriver: "claudeAgent",
-      query: "",
+      ...skillInput(globalSkills), providerSkills: [], providerDriver: "claudeAgent",
     });
     expect(supportedDriverItems.map((i) => i.name)).toEqual([
       "goat:review",
@@ -208,12 +209,7 @@ describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/del
     ]);
 
     // Omitting providerDriver preserves backward-compatible behavior for current callers
-    const omittedDriverItems = buildSkillTriggerItems({
-      globalSkills,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-      query: "",
-    });
+    const omittedDriverItems = buildSkillTriggerItems(skillInput(globalSkills));
     expect(omittedDriverItems.map((i) => i.name)).toEqual([
       "goat:review",
       "goat-discipline",
@@ -223,31 +219,24 @@ describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/del
 
   it("respects optional deliveredBuiltInSkills when advertised by the host environment", () => {
     const items = buildSkillTriggerItems({
-      globalSkills: [],
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
+      ...skillInput(),
       providerDriver: "codex",
       deliveredBuiltInSkills: ["goat-discipline"],
-      query: "",
     });
     expect(items.map((i) => i.name)).toEqual(["goat-discipline"]);
   });
 
   it("deduplicates providerSlashCommands against visible skills and enforces rangeStart === 0 prompt-position filtering", () => {
-    const atStart = buildSlashMenuItems({
-      query: "",
-      rangeStart: 0,
+    const menuAt = (rangeStart: number) => providerMenu({
+      rangeStart,
       sideChatAvailable: true,
       canFork: true,
       showSkillsInSlashMenu: true,
       globalSkills,
-      providerDriver: "claudeAgent",
       providerSkills,
-      providerSlashCommands,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
     });
 
+    const atStart = menuAt(0);
     const providerCmdNamesAtStart = atStart
       .filter((item) => item.kind === "provider-slash-command")
       .map((item) => item.command.name);
@@ -255,19 +244,7 @@ describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/del
     expect(providerCmdNamesAtStart).toEqual(["compact", "review-branch"]);
 
     // Mid-prompt (`rangeStart > 0`): provider slash commands are filtered out; built-in commands + skills stay!
-    const midPrompt = buildSlashMenuItems({
-      query: "",
-      rangeStart: 12,
-      sideChatAvailable: true,
-      canFork: true,
-      showSkillsInSlashMenu: true,
-      globalSkills,
-      providerDriver: "claudeAgent",
-      providerSkills,
-      providerSlashCommands,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-    });
+    const midPrompt = menuAt(12);
     expect(midPrompt.filter((item) => item.kind === "provider-slash-command")).toEqual([]);
     expect(midPrompt.some((item) => item.kind === "slash-command" && item.command === "model")).toBe(true);
     expect(midPrompt.some((item) => item.kind === "skill" && item.name === "repo-audit")).toBe(true);
@@ -286,9 +263,7 @@ describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/del
   });
 
   it("hides compact when unavailable and keeps the other provider commands in order", () => {
-    const items = buildSlashMenuItems({ query: "", rangeStart: 0, sideChatAvailable: false, canFork: false,
-      showSkillsInSlashMenu: false, globalSkills: [], disabledGlobalSkills: [], disabledBuiltInSkills: [],
-      providerDriver: "claudeAgent", providerSlashCommands, compactSlashCommandAvailable: false });
+    const items = providerMenu({ compactSlashCommandAvailable: false });
     expect(items.filter((item) => item.kind === "provider-slash-command").map((item) => item.command.name))
       .toEqual(["repo-audit", "review-branch"]);
   });
@@ -301,18 +276,7 @@ describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/del
       { name: "review-branch", description: "Review branch" },
     ];
 
-    const items = buildSlashMenuItems({
-      query: "",
-      rangeStart: 0,
-      sideChatAvailable: false,
-      canFork: false,
-      showSkillsInSlashMenu: false,
-      globalSkills: [],
-      providerDriver: "claudeAgent",
-      providerSlashCommands: duplicateCommands,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-    });
+    const items = providerMenu({ providerSlashCommands: duplicateCommands });
 
     const providerItems = items.filter((item) => item.kind === "provider-slash-command");
     expect(providerItems.map((item) => [item.id, item.description])).toEqual([
@@ -324,98 +288,29 @@ describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/del
 
 describe("Web-S3 — GOAT 1 skill & trigger ranking, Korean/multi-token/NFKD, 8-kind badges, /skill:<name>, /status", () => {
   it("strips leading currency symbols ($, €, £, ¥, ₩, ₿) and uses GOAT 1 fuzzy + multi-token + Korean + NFKD ranking", () => {
-    const skills: GlobalSkillEntry[] = [
-      {
-        name: "gh-fix-ci",
-        path: "/skills/gh-fix-ci",
-        scope: "goat",
-        enabled: true,
-        displayName: "Gh Fix Ci",
-        description: "Diagnose and repair GitHub Actions CI failures",
-      },
-      {
-        name: "gdrive",
-        path: "/skills/gdrive",
-        scope: "goat",
-        enabled: true,
-        displayName: "Google Drive",
-        description: "구글 드라이브 업로드 및 폴더 동기화 via gws CLI and rclone",
-      },
-      {
-        name: "pdf-expert",
-        path: "/skills/pdf-expert",
-        scope: "goat",
-        enabled: true,
-        displayName: "PDF Expert",
-        description: "PDF RAG pipeline: text extraction + Apple Vision OCR + embedding",
-      },
-      {
-        name: "café-notes",
-        path: "/skills/cafe-notes",
-        scope: "goat",
-        enabled: true,
-        displayName: "Café Notes",
-        description: "Organize résumé drafts and naïve outlines",
-      },
+    const skills = [
+      makeGlobalSkill("gh-fix-ci", "Gh Fix Ci", "Diagnose and repair GitHub Actions CI failures"),
+      makeGlobalSkill("gdrive", "Google Drive", "구글 드라이브 업로드 및 폴더 동기화 via gws CLI and rclone"),
+      makeGlobalSkill("pdf-expert", "PDF Expert", "PDF RAG pipeline: text extraction + Apple Vision OCR + embedding"),
+      makeGlobalSkill("café-notes", "Café Notes", "Organize résumé drafts and naïve outlines", "/skills/cafe-notes"),
     ];
+    const search = (query: string) => buildSkillTriggerItems(skillInput(skills, query));
+    const names = (query: string) => search(query).map((item) => item.name);
 
-    // Unicode currency symbol stripping
     for (const prefix of ["$", "€", "£", "¥", "₩", "₿"]) {
-      const matched = buildSkillTriggerItems({
-        globalSkills: skills,
-        disabledGlobalSkills: [],
-        disabledBuiltInSkills: [],
-        query: `${prefix}gdrive`,
-      });
-      expect(matched[0]?.name).toBe("gdrive");
+      expect(search(`${prefix}gdrive`)[0]?.name).toBe("gdrive");
     }
 
-    // GOAT 1 fuzzy subsequence ranking (`gfc` -> `gh-fix-ci`)
-    const fuzzy = buildSkillTriggerItems({
-      globalSkills: skills,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-      query: "gfc",
-    });
-    expect(fuzzy.map((i) => i.name)).toEqual(["gh-fix-ci"]);
-
-    // Korean multi-token non-adjacent trigger ("드라이브 동기화")
-    const koreanMulti = buildSkillTriggerItems({
-      globalSkills: skills,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-      query: "드라이브 동기화",
-    });
-    expect(koreanMulti.map((i) => i.name)).toEqual(["gdrive"]);
-
-    // macOS NFD Korean query matches NFC Korean description
+    // Fuzzy subsequence and non-adjacent Korean tokens, including macOS NFD input.
+    expect(names("gfc")).toEqual(["gh-fix-ci"]);
+    expect(names("드라이브 동기화")).toEqual(["gdrive"]);
     const nfdKorean = "드라이브".normalize("NFD");
     expect(foldSearchText(nfdKorean)).toBe(foldSearchText("드라이브"));
-    const nfdMatch = buildSkillTriggerItems({
-      globalSkills: skills,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-      query: `${nfdKorean} 동기화`,
-    });
-    expect(nfdMatch.map((i) => i.name)).toEqual(["gdrive"]);
+    expect(names(`${nfdKorean} 동기화`)).toEqual(["gdrive"]);
 
-    // Multi-token across name + description ("pdf rag")
-    const pdfRag = buildSkillTriggerItems({
-      globalSkills: skills,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-      query: "pdf rag",
-    });
-    expect(pdfRag.map((i) => i.name)).toEqual(["pdf-expert"]);
-
-    // NFKD diacritic folding ("cafe resume" matches "Café Notes" + "résumé")
-    const accented = buildSkillTriggerItems({
-      globalSkills: skills,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
-      query: "cafe resume",
-    });
-    expect(accented.map((i) => i.name)).toEqual(["café-notes"]);
+    // Tokens span the name and description, including folded diacritics.
+    expect(names("pdf rag")).toEqual(["pdf-expert"]);
+    expect(names("cafe resume")).toEqual(["café-notes"]);
 
     // Scores shortDescription above description and name above scope
     const shortDescSkill = makeProviderSkill({
@@ -480,52 +375,30 @@ describe("Web-S3 — GOAT 1 skill & trigger ranking, Korean/multi-token/NFKD, 8-
   });
 
   it("gates /plan and /default and strips leading slashes on search", () => {
-    expect(
-      buildSlashCommandItems({ query: "", sideChatAvailable: false, canFork: false }).map((c) => c.command),
-    ).toEqual(["model", "status"]);
+    const basic = { sideChatAvailable: false, canFork: false };
+    const withThread = { sideChatAvailable: true, canFork: true };
+    const withModes = { ...basic, interactionModeEnabled: true };
+    const commands = (query: string, options: typeof basic & { interactionModeEnabled?: boolean }) =>
+      buildSlashCommandItems({ query, ...options }).map((c) => c.command);
 
-    expect(
-      buildSlashCommandItems({ query: "", sideChatAvailable: true, canFork: true }).map((c) => c.command),
-    ).toEqual(["side", "model", "fork", "status"]);
+    expect(commands("", basic)).toEqual(["model", "status"]);
+    expect(commands("", withThread)).toEqual(["side", "model", "fork", "status"]);
 
     // Disabled mode omits /plan and /default, even on explicit search
-    for (const legacyQuery of ["plan", "/plan", "default", "/default"]) {
-      expect(
-        buildSlashCommandItems({ query: legacyQuery, sideChatAvailable: true, canFork: true }),
-      ).toEqual([]);
-      expect(
-        buildSlashMenuItems({
-          query: legacyQuery,
-          rangeStart: 0,
-          sideChatAvailable: true,
-          canFork: true,
-          showSkillsInSlashMenu: false,
-          globalSkills: [],
-          disabledGlobalSkills: [],
-          disabledBuiltInSkills: [],
-        }),
-      ).toEqual([]);
+    for (const query of ["plan", "/plan", "default", "/default"]) {
+      expect(buildSlashCommandItems({ query, ...withThread })).toEqual([]);
+      expect(buildSlashMenuItems({
+        ...skillInput([], query),
+        ...withThread,
+        rangeStart: 0,
+        showSkillsInSlashMenu: false,
+      })).toEqual([]);
     }
 
-    expect(buildSlashCommandItems({ query: "", sideChatAvailable: false, canFork: false, interactionModeEnabled: true }).map((c) => c.command)).toEqual(["plan", "default", "model", "status"]);
-    expect(buildSlashCommandItems({ query: "/plan", sideChatAvailable: false, canFork: false, interactionModeEnabled: true }).map((c) => c.command)).toEqual(["plan"]);
-
-    // Leading slashes are stripped and `/status` matches prefix queries
-    expect(
-      buildSlashCommandItems({
-        query: "//status",
-        sideChatAvailable: false,
-        canFork: false,
-      }).map((c) => c.command),
-    ).toEqual(["status"]);
-
-    expect(
-      buildSlashCommandItems({
-        query: "stat",
-        sideChatAvailable: true,
-        canFork: true,
-      }).map((c) => c.command),
-    ).toEqual(["status"]);
+    expect(commands("", withModes)).toEqual(["plan", "default", "model", "status"]);
+    expect(commands("/plan", withModes)).toEqual(["plan"]);
+    expect(commands("//status", basic)).toEqual(["status"]);
+    expect(commands("stat", withThread)).toEqual(["status"]);
   });
 });
 
@@ -631,15 +504,8 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
     const providerSlashCommands: ServerProviderSlashCommand[] = [
       { name: "compact", description: "Compact thread context" },
     ];
-    const globalSkills: GlobalSkillEntry[] = [
-      {
-        name: "goat:review-pr",
-        path: "/home/.goat/skills/review-pr",
-        scope: "goat",
-        enabled: true,
-        displayName: "Review PR",
-        description: "Review pull request diffs",
-      },
+    const globalSkills = [
+      makeGlobalSkill("goat:review-pr", "Review PR", "Review pull request diffs", "/home/.goat/skills/review-pr"),
     ];
 
     function ParityHarness() {
@@ -702,6 +568,14 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
 
     act(() => root.render(createElement(ParityHarness)));
 
+    const menuItem = (id: string) => document.querySelector<HTMLElement>(`[data-composer-item-id="${id}"]`);
+    const compactId = "provider-slash-command:claudeAgent:compact";
+    const reviewId = "skill:global:goat:review-pr";
+    function enterPrompt(text: string) {
+      act(() => editorHandle!.setValue(""));
+      act(() => editorHandle!.insertText(text));
+    }
+
     // 1. `$` popup shows crisp "<Scope> Skill" badges
     act(() => editorHandle!.insertText("$"));
     const dollarBadges = Array.from(
@@ -715,24 +589,19 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
     ]);
 
     // 2. `/` at prompt start shows `/status`, `/compact` (provider slash), and `/skill:<name>` with scope badges (no " Skill" suffix), and NEVER `/plan` or `/default`
-    act(() => editorHandle!.setValue(""));
-    act(() => editorHandle!.insertText("/"));
+    enterPrompt("/");
 
-    expect(document.querySelector('[data-composer-item-id="slash:plan"]')).toBeNull();
-    expect(document.querySelector('[data-composer-item-id="slash:default"]')).toBeNull();
-    expect(
-      document.querySelector('[data-composer-item-id="provider-slash-command:claudeAgent:compact"]'),
-    ).not.toBeNull();
-    const slashSkillOpt = document.querySelector<HTMLElement>(
-      '[data-composer-item-id="skill:global:goat:review-pr"]',
-    );
+    expect(menuItem("slash:plan")).toBeNull();
+    expect(menuItem("slash:default")).toBeNull();
+    expect(menuItem(compactId)).not.toBeNull();
+    const slashSkillOpt = menuItem(reviewId);
     expect(slashSkillOpt?.textContent).toContain("/skill:goat:review-pr");
     const slashBadge = slashSkillOpt?.querySelector<HTMLElement>("[data-skill-source-badge]");
     expect(slashBadge?.dataset.skillSourceBadge).toBe("goat");
     expect(slashBadge?.textContent?.trim()).toBe("GOAT");
 
     // Clicking `/status` clears the trigger, notifies onOpenStatusSheet, and renders the one-shot status sheet
-    const statusOpt = document.querySelector<HTMLElement>('[data-composer-item-id="slash:status"]');
+    const statusOpt = menuItem("slash:status");
     expect(statusOpt).not.toBeNull();
     act(() => statusOpt!.click());
     expect(latestValue).toBe("");
@@ -760,7 +629,7 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
 
     // Re-opening via `/stat` and pressing Escape in the composer editor (without focusing the sheet) closes it
     act(() => editorHandle!.insertText("/stat"));
-    const statusOptAgain = document.querySelector<HTMLElement>('[data-composer-item-id="slash:status"]');
+    const statusOptAgain = menuItem("slash:status");
     expect(statusOptAgain).not.toBeNull();
     act(() => statusOptAgain!.click());
     expect(host.querySelector('[data-composer-status-sheet="true"]')).not.toBeNull();
@@ -773,68 +642,41 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
 
     // Clicking `/compact` inserts `/compact ` into editor
     act(() => editorHandle!.insertText("/com"));
-    const compactOpt = document.querySelector<HTMLElement>(
-      '[data-composer-item-id="provider-slash-command:claudeAgent:compact"]',
-    );
+    const compactOpt = menuItem(compactId);
     expect(compactOpt).not.toBeNull();
     act(() => compactOpt!.click());
     expect(latestValue).toBe("/compact ");
 
-    act(() => editorHandle!.setValue(""));
-    act(() => editorHandle!.insertText("$repo"));
-    const providerSkill = document.querySelector<HTMLElement>('[data-composer-item-id="skill:provider:repo-audit"]');
+    enterPrompt("$repo");
+    const providerSkill = menuItem("skill:provider:repo-audit");
     expect(providerSkill).not.toBeNull();
     act(() => providerSkill!.click());
     expect(latestValue).toBe("$repo-audit ");
 
-    act(() => editorHandle!.setValue(""));
-    act(() => editorHandle!.insertText("$review"));
-    const globalSkill = document.querySelector<HTMLElement>('[data-composer-item-id="skill:global:goat:review-pr"]');
+    enterPrompt("$review");
+    const globalSkill = menuItem(reviewId);
     expect(globalSkill).not.toBeNull();
     await act(async () => { globalSkill!.click(); await Promise.resolve(); });
     expect(host.querySelector('[data-composer-chip="skill"]')).not.toBeNull();
 
     // Mid-prompt (`rangeStart > 0`) hides provider slash commands like `/compact` while keeping `/skill:` entries
-    act(() => editorHandle!.setValue(""));
-    act(() => editorHandle!.insertText("hello /"));
-    expect(
-      document.querySelector('[data-composer-item-id="provider-slash-command:claudeAgent:compact"]'),
-    ).toBeNull();
-    expect(
-      document.querySelector('[data-composer-item-id="skill:global:goat:review-pr"]'),
-    ).not.toBeNull();
+    enterPrompt("hello /");
+    expect(menuItem(compactId)).toBeNull();
+    expect(menuItem(reviewId)).not.toBeNull();
   });
 
   it("merges providerSkills into non-empty catalogSkills and expands Other harnesses groups inline on empty $", () => {
+    const skill = (source: ComposerSkillEntry["source"], name: string, path: string, displayName = name) =>
+      ({ source, name, path, displayName });
     const catalogSkills = [
-      {
-        name: "workspace-lint",
-        displayName: "Workspace Lint",
-        source: "workspace" as const,
-        path: "/repo/.agents/skills/workspace-lint/SKILL.md",
-      },
-      {
-        name: "cxc-loop",
-        displayName: "cxc-loop",
-        source: "antigravity" as const,
-        path: "/home/.antigravity/skills/cxc-loop/SKILL.md",
-      },
-      {
-        name: "wrangler",
-        displayName: "wrangler",
-        source: "codex" as const,
-        path: "/home/.codex/skills/wrangler/SKILL.md",
-      },
-      {
-        name: "goat-discipline",
-        displayName: "Development discipline",
-        source: "builtIn" as const,
-        path: "goat:builtin/goat-discipline",
-      },
+      skill("workspace", "workspace-lint", "/repo/.agents/skills/workspace-lint/SKILL.md", "Workspace Lint"),
+      skill("antigravity", "cxc-loop", "/home/.antigravity/skills/cxc-loop/SKILL.md"),
+      skill("codex", "wrangler", "/home/.codex/skills/wrangler/SKILL.md"),
+      skill("builtIn", "goat-discipline", "goat:builtin/goat-discipline", "Development discipline"),
     ];
 
     const collapsed = buildSkillTriggerItems({
-      globalSkills: [],
+      ...skillInput(),
       catalogSkills,
       providerSkills: [
         makeProviderSkill({
@@ -844,10 +686,7 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
           path: "/home/.antigravity/plugins/demo/skills/runtime-plugin-skill/SKILL.md",
         }),
       ],
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
       providerDriver: "antigravity",
-      query: "",
     });
     expect(collapsed.some((i) => i.kind === "skill" && i.name === "runtime-plugin-skill")).toBe(true);
     expect(collapsed.map((i) => i.id)).toEqual([
@@ -859,13 +698,10 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
     ]);
 
     const expanded = buildSkillTriggerItems({
-      globalSkills: [],
+      ...skillInput(),
       catalogSkills,
-      disabledGlobalSkills: [],
-      disabledBuiltInSkills: [],
       providerDriver: "antigravity",
       expandedOtherHarnesses: new Set(["codex"]),
-      query: "",
     });
     expect(expanded.map((i) => i.id)).toEqual([
       "skill:catalog:workspace:workspace-lint",

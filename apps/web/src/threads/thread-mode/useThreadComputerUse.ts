@@ -1,4 +1,3 @@
-// Computer Use stop, resume and return to bot for a thread column (split from ThreadMode.tsx).
 import { useRef, useState } from "react";
 import { useThread } from "../../host/HostProvider.tsx";
 import { threadKey, threadKeyParts } from "../../host/threadIdentity.ts";

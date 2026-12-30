@@ -56,7 +56,7 @@ interface FakeHost {
   count(path: string): number;
 }
 
-function createFakeHost(): FakeHost {
+function installFakeHost(): FakeHost {
   const calls: string[] = [];
   const holdPaths = new Set<string>();
   const heldSettlers = new Map<string, () => void>();
@@ -78,6 +78,10 @@ function createFakeHost(): FakeHost {
   });
   // The small-message transport must never carry a blob load when an asset transport is registered.
   const primaryFetch = vi.fn(() => Promise.reject(new Error("primary transport used for an asset blob")));
+  hosted.setHostedHttpSource(
+    () => primaryFetch as unknown as typeof fetch,
+    () => assetFetch as unknown as typeof fetch,
+  );
   return {
     assetFetch,
     primaryFetch,
@@ -97,16 +101,10 @@ function createFakeHost(): FakeHost {
   };
 }
 
-function installHost(host: FakeHost): void {
-  hosted.setHostedHttpSource(
-    () => host.primaryFetch as unknown as typeof fetch,
-    () => host.assetFetch as unknown as typeof fetch,
-  );
-}
-
 /** Takes all 4 fetch slots with requests that stay pending until released. */
-function fillSlots(host: FakeHost): string[] {
-  const blockers = [0, 1, 2, 3].map((i) => "/api/assets/blocker-" + i + ".png");
+function fillSlots(host: FakeHost) {
+  const blocker = (i: number) => `/api/assets/blocker-${i}.png`;
+  const blockers = [blocker(0), blocker(1), blocker(2), blocker(3)] as const;
   for (const path of blockers) {
     host.hold(path);
     void hosted.loadHostedAssetBlob(path);
@@ -143,8 +141,7 @@ afterEach(async () => {
 
 describe("hosted blob cache: loading", () => {
   it("fetches a path once and serves the second call from the cache", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const path = "/api/assets/thread-1/a-1.png";
 
     const first = await hosted.fetchHostedAssetBlobUrl(path);
@@ -164,8 +161,7 @@ describe("hosted blob cache: loading", () => {
   });
 
   it("returns nothing and fetches nothing for a path whose session cleared while the cache module loaded", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const path = "/api/assets/thread-1/old-host.png";
     const pending = hosted.fetchHostedAssetBlobUrl(path);
     // A host change or sign-out before the request reached the cache.
@@ -175,8 +171,7 @@ describe("hosted blob cache: loading", () => {
   });
 
   it("refuses an active MIME type (text/html) without minting a blob URL", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const path = "/api/assets/thread-1/page.html";
     host.respond(
       path,
@@ -190,8 +185,7 @@ describe("hosted blob cache: loading", () => {
   });
 
   it("refuses a declared content-length over the cap without reading the body", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const path = "/api/media-gen/file/huge-token";
     let pulls = 0;
     let response: Response | null = null;
@@ -237,8 +231,7 @@ describe("hosted blob cache: loading", () => {
   });
 
   it("dedupes two capability paths that share a cacheKey into one request", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const cacheKey = "item-1:original:sha256-abc";
     const pathA = "/api/media-gen/file/token-a";
     const pathB = "/api/media-gen/file/token-b";
@@ -262,8 +255,7 @@ describe("hosted blob cache: loading", () => {
 
 describe("hosted blob cache: queue, abort and clear", () => {
   it("keeps a queued fetch alive for the remaining subscriber when another aborts", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const [blocker] = fillSlots(host);
     const path = "/api/assets/thread-1/queued.png";
     const leaving = new AbortController();
@@ -276,14 +268,13 @@ describe("hosted blob cache: queue, abort and clear", () => {
     leaving.abort();
     await expect(leavingResult).resolves.toEqual({ status: "cancelled" });
 
-    host.release(blocker as string);
+    host.release(blocker);
     await expect(stayingResult).resolves.toEqual({ status: "ok", url: expect.any(String), bytes: 4 });
     expect(host.count(path)).toBe(1);
   });
 
   it("skips a queued fetch when every subscriber aborts before it gets a slot", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const blockers = fillSlots(host);
     const path = "/api/assets/thread-1/abandoned.png";
     const first = new AbortController();
@@ -303,8 +294,7 @@ describe("hosted blob cache: queue, abort and clear", () => {
   });
 
   it("StrictMode attach, abort, reattach on a free slot makes one request", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const path = "/api/assets/thread-1/strict-free.png";
     host.hold(path);
     const mount1 = new AbortController();
@@ -322,8 +312,7 @@ describe("hosted blob cache: queue, abort and clear", () => {
   });
 
   it("StrictMode attach, abort, reattach while queued makes one request", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const [blocker] = fillSlots(host);
     const path = "/api/assets/thread-1/strict-queued.png";
     const mount1 = new AbortController();
@@ -335,15 +324,14 @@ describe("hosted blob cache: queue, abort and clear", () => {
     const secondResult = hosted.loadHostedAssetBlob(path, { signal: mount2.signal });
     expect(host.count(path)).toBe(0);
 
-    host.release(blocker as string);
+    host.release(blocker);
     // The released blocker mints blob URL 1, so the queued load gets URL 2.
     await expect(secondResult).resolves.toEqual({ status: "ok", url: "blob:hosted-test/2", bytes: 4 });
     expect(host.count(path)).toBe(1);
   });
 
   it("cancels a fetch in flight across a clear, and the next call fetches again", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const path = "/api/assets/thread-1/across-clear.png";
     host.hold(path);
 
@@ -365,8 +353,7 @@ describe("hosted blob cache: queue, abort and clear", () => {
   });
 
   it("grants a high-priority waiter a slot before an earlier normal waiter", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const blockers = fillSlots(host);
     const normalPath = "/api/media-gen/file/thumb-token";
     const highPath = "/api/media-gen/file/opened-token";
@@ -377,11 +364,11 @@ describe("hosted blob cache: queue, abort and clear", () => {
     const normalResult = hosted.loadHostedAssetBlob(normalPath, { cacheKey: "thumb" });
     const highResult = hosted.loadHostedAssetBlob(highPath, { cacheKey: "opened", priority: "high" });
 
-    host.release(blockers[0] as string);
+    host.release(blockers[0]);
     await flushTasks();
     expect(host.calls.slice(blockers.length)).toEqual([highPath]);
 
-    host.release(blockers[1] as string);
+    host.release(blockers[1]);
     await flushTasks();
     expect(host.calls.slice(blockers.length)).toEqual([highPath, normalPath]);
     host.release(highPath);
@@ -391,8 +378,7 @@ describe("hosted blob cache: queue, abort and clear", () => {
   });
 
   it("promotes an already queued fetch when a high-priority caller joins it", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const blockers = fillSlots(host);
     const earlier = "/api/assets/thread-1/earlier.png";
     const joined = "/api/assets/thread-1/joined.png";
@@ -403,11 +389,11 @@ describe("hosted blob cache: queue, abort and clear", () => {
     void hosted.loadHostedAssetBlob(joined);
     void hosted.loadHostedAssetBlob(joined, { priority: "high" });
 
-    host.release(blockers[0] as string);
+    host.release(blockers[0]);
     await flushTasks();
     expect(host.calls.slice(blockers.length)).toEqual([joined]);
 
-    host.release(blockers[1] as string);
+    host.release(blockers[1]);
     await flushTasks();
     expect(host.calls.slice(blockers.length)).toEqual([joined, earlier]);
   });
@@ -423,8 +409,7 @@ describe("hosted blob cache: pins and the keyed byte budget", () => {
   }
 
   it("keeps a pinned keyed entry through byte-budget eviction and lets it go once released", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const releasePin = hosted.retainHostedAssetBlob("item-0");
 
     const urls: string[] = [];
@@ -444,8 +429,7 @@ describe("hosted blob cache: pins and the keyed byte budget", () => {
   });
 
   it("names each evicted key to eviction listeners after revoking it, never a pinned key, and never on a clear", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const evicted: Array<{ key: string; cached: string | null; revoked: number }> = [];
     const stop = hosted.onEvictHostedAssetBlob((key) => {
       evicted.push({ key, cached: hosted.peekHostedAssetBlob(key), revoked: revokedUrls.length });
@@ -466,8 +450,7 @@ describe("hosted blob cache: pins and the keyed byte budget", () => {
   });
 
   it("never evicts or revokes a path-keyed entry under keyed byte pressure", async () => {
-    const host = createFakeHost();
-    installHost(host);
+    const host = installFakeHost();
     const pathKeyed = "/api/assets/thread-1/large-video.mp4";
     host.respond(pathKeyed, () => largeFakeResponse());
     const pathUrl = await hosted.fetchHostedAssetBlobUrl(pathKeyed);

@@ -1,13 +1,7 @@
-//! The FCM provider (`push_fcm.go`): the HTTP v1 send API, authenticated with OAuth2 access tokens the provider mints
-//! itself from a Google service account (an RS256 JWT bearer grant). It never trusts URLs found in the credentials
-//! file: the token endpoint and the send API are Google's unless the configuration names others.
-//!
-//! Access tokens are cached until five minutes before they expire (a short-lived one for half its life, a gateway's
-//! lifetime capped at 24 hours), fetched by one sender at a time while the others wait for it, and dropped and
-//! fetched once more when FCM answers 401. Only FCM's structured `UNREGISTERED` code means the token is gone; a bare
-//! 404 (a wrong project or endpoint) must not prune every registration.
-//!
-//! Error texts are Go's and name the HTTP status and the FCM or OAuth error code only.
+//! FCM HTTP v1 with RS256 service-account OAuth (`push_fcm.go`). Only configuration can override Google's
+//! endpoints. One sender refreshes access tokens five minutes early (half-life for short tokens, lifetime capped
+//! at 24 hours), retrying once on 401. Only structured `UNREGISTERED` warrants removal. A bare 404 can mean a
+//! wrong project. Errors expose only status and code.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -93,8 +87,7 @@ impl fmt::Debug for FcmConfig {
     }
 }
 
-/// `LoadFCMCredentialsFile`: reads a service account JSON file of at most 64 KiB. Errors name the path, never the
-/// contents.
+/// Read up to 64 KiB of service account JSON. Errors expose only the path.
 pub fn load_fcm_credentials_file(
     path: impl AsRef<Path>,
 ) -> Result<Zeroizing<Vec<u8>>, PushConfigError> {
@@ -135,8 +128,7 @@ struct Credentials {
     client_email: String,
 }
 
-/// Go's `json.Unmarshal` of the credentials into that struct: an object (or `null`), field names matched
-/// ignoring case, other fields ignored, a non-string value in one of the five refused.
+/// Go accepts null or an object, ignores unknown fields and matches string fields case-insensitively.
 fn parse_credentials(raw: &[u8]) -> Result<Credentials, ()> {
     let object = go_object(raw)?;
     Ok(Credentials {
@@ -340,8 +332,7 @@ impl FcmProvider {
         Ok((answer.access_token, cache))
     }
 
-    /// Go's `Send` with its `(PushOutcome, error)`: posts one notification. Dropping the future cancels the request
-    /// (and a token fetch it is running).
+    /// Dropping the send future cancels the request and any token fetch it owns.
     pub async fn deliver(&self, target: &PushTarget, message: &PushMessage) -> Delivery {
         let m = message;
         if !valid_device_token(&target.token) {
@@ -407,8 +398,7 @@ impl PushProvider for FcmProvider {
     }
 }
 
-/// The token endpoint's answer as Go's `json.Unmarshal` reads it into `{access_token string; expires_in int64;
-/// token_type string}`: a mistyped field, a fraction or an out-of-range `expires_in` fails the whole answer.
+/// Reject the full token response on type mismatch or non-integral or out-of-range `expires_in`.
 struct TokenAnswer {
     access_token: String,
     expires_in: i64,
@@ -429,8 +419,7 @@ fn parse_token_answer(raw: &[u8]) -> Result<TokenAnswer, ()> {
     })
 }
 
-/// `fcmErrorCode`: the FcmError `errorCode` of an error answer, else the google.rpc status, else `unknown`; a
-/// body Go's `json.Unmarshal` would refuse (invalid JSON, a mistyped field) is `unknown`.
+/// Prefer FcmError `errorCode`, then RPC status. Malformed replies yield `unknown`.
 fn error_code(raw: &[u8]) -> String {
     fn read(raw: &[u8]) -> Result<(Vec<String>, String), ()> {
         let object = go_object(raw)?;
@@ -513,8 +502,7 @@ struct SendBody<'a> {
     message: Message<'a>,
 }
 
-/// `fcmSealedBody`: data-only, so the app's messaging service always runs and nothing shows before it opened the
-/// envelope. A clear shares its alert's collapse key, so it replaces one that was not delivered yet.
+/// Data-only keeps sealed alerts hidden until opened. Clears reuse the alert collapse key.
 fn sealed_send_body(token: &str, m: &PushMessage, e: &SealedEnvelope) -> Result<Vec<u8>, ()> {
     let data = BTreeMap::from([
         ("goat_seal_v", e.v.to_string()),
@@ -539,10 +527,9 @@ fn sealed_send_body(token: &str, m: &PushMessage, e: &SealedEnvelope) -> Result<
     go_json(&SendBody { message }).map_err(|_| ())
 }
 
-/// The send body (`push_fcm.go:404-449`). FCM collapses notification messages by default, so each needs_you gets
-/// its own collapse key and tray tag (its event id): one approval never replaces another (stored offline, FCM keeps
-/// at most 4 distinct collapse keys per device; the app re-syncs pending approvals when it opens). A dismiss is
-/// data-only: nothing shows; the app syncs its badge and clears the thread's notifications.
+/// Use event IDs for needs_you collapse keys and tray tags to separate approvals (`push_fcm.go:404-449`). FCM
+/// retains only four keys offline, so the app resyncs on open. Data-only dismissals trigger badge sync and
+/// thread cleanup.
 fn send_body(token: &str, m: &PushMessage) -> Result<Vec<u8>, ()> {
     if let Some(e) = &m.sealed {
         return sealed_send_body(token, m, e);
@@ -596,9 +583,7 @@ fn send_body(token: &str, m: &PushMessage) -> Result<Vec<u8>, ()> {
     go_json(&SendBody { message: msg }).map_err(|_| ())
 }
 
-/// `fcmParseKey` with Go's texts: PKCS#8 (`PRIVATE KEY`) or PKCS#1 (`RSA PRIVATE KEY`), RSA, at least 2048
-/// bits. ring signs RS256 with keys of 2048 to 8192 bits and a public exponent of at least 65537 (Google's are
-/// 2048-bit, e = 65537); a larger or otherwise unusual key Go would take is refused as not valid.
+/// Accept PKCS#8 or PKCS#1 RSA keys. Unlike Go, ring requires 2048–8192 bits and an exponent of at least 65537.
 fn parse_key(key_pem: &str) -> Result<RsaKeyPair, PushConfigError> {
     let Some((kind, der)) = first_pem_block(key_pem.as_bytes()) else {
         return Err(PushConfigError::new(
@@ -658,8 +643,7 @@ fn valid_project_id(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
-/// `fcmValidDeviceToken`: 1-4096 printable ASCII characters without spaces; anything else can never be valid. Also
-/// the shape an access token must have.
+/// Device and access tokens must be 1–4096 printable ASCII characters without spaces.
 fn valid_device_token(s: &str) -> bool {
     !s.is_empty() && s.len() <= FCM_MAX_DEVICE_TOKEN && s.bytes().all(|c| c > b' ' && c < 0x7f)
 }

@@ -2,6 +2,7 @@
 // per-thread isolation, traversal/error rejection, 1-click reset, and remote Pen 2 scoping).
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
+import { userEvent } from "vitest/browser";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
@@ -10,7 +11,7 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
-import type { ClientFrame, CommandError, HostFrame, ThreadCard } from "../host/wire.ts";
+import type { ClientFrame, CommandError, CommandValue, HostFrame, ThreadCard, WorkspaceEntry } from "../host/wire.ts";
 import { V1Boundary } from "../V1Boundary";
 import { setFilesBrowseRoot } from "./filesBrowseRoot";
 import { V1FilesSurface } from "./V1FilesSurface";
@@ -70,15 +71,15 @@ class SwitcherScriptedHost implements Transport {
   readonly state = "open" as const;
   private cbs = new Set<(frame: HostFrame) => void>();
   threadScope = false;
-  entries: Array<{ path: string; kind: "file" | "directory" }> = [];
-  entriesByDir = new Map<string, Array<{ path: string; kind: "file" | "directory" }>>();
-  dirErrors = new Map<string, { code: string; reason: string; message: string }>();
+  entries: WorkspaceEntry[] = [];
+  entriesByDir = new Map<string, WorkspaceEntry[]>();
+  dirErrors = new Map<string, Omit<CommandError, "retryable">>();
   files = new Map<string, string>();
   reads: string[] = [];
   listFrames: Array<Extract<ClientFrame, { type: "workspace_list_entries" }>> = [];
   createFrames: Array<Extract<ClientFrame, { type: "workspace_create_directory" }>> = [];
   browseFrames: Array<Extract<ClientFrame, { type: "browse_directory" }>> = [];
-  browseErrors = new Map<string, { code: string; reason: string; message: string }>();
+  browseErrors = new Map<string, Omit<CommandError, "retryable">>();
   cards: ThreadCard[] = [];
 
   send(frame: ClientFrame) {
@@ -86,6 +87,12 @@ class SwitcherScriptedHost implements Transport {
   }
   emit(frame: HostFrame) {
     for (const cb of this.cbs) cb(frame);
+  }
+  private success({ reqId }: { reqId: string }, value: CommandValue) {
+    this.emit({ type: "command_result", reqId, ok: true, value });
+  }
+  private fail({ reqId }: { reqId: string }, error: Omit<CommandError, "retryable">) {
+    this.emit({ type: "command_result", reqId, ok: false, error: { ...error, retryable: false } });
   }
   private answer(frame: ClientFrame) {
     if (frame.type === "subscribe_host_status") {
@@ -103,43 +110,27 @@ class SwitcherScriptedHost implements Transport {
       this.emit({ type: "projects", subId: frame.subId, projects: [] } as unknown as HostFrame);
     } else if (frame.type === "browse_directory") {
       this.browseFrames.push(frame);
-      const err = this.browseErrors.get(frame.partialPath);
-      this.emit(
-        err !== undefined
-          ? { type: "command_result", reqId: frame.reqId, ok: false, error: { ...(err as Omit<CommandError, "retryable">), retryable: false } }
-          : { type: "command_result", reqId: frame.reqId, ok: false, error: { code: "not_found", reason: "path_missing", message: "The folder does not exist.", retryable: false } },
-      );
+      this.fail(frame, this.browseErrors.get(frame.partialPath) ?? {
+        code: "not_found", reason: "path_missing", message: "The folder does not exist.",
+      });
     } else if (frame.type === "workspace_list_entries") {
       this.listFrames.push(frame);
       const directoryPath = frame.directoryPath ?? "";
       const dirError = this.dirErrors.get(directoryPath);
       const entries = this.entriesByDir.get(directoryPath) ?? this.entries;
-      this.emit(
-        dirError !== undefined
-          ? { type: "command_result", reqId: frame.reqId, ok: false, error: { ...(dirError as Omit<CommandError, "retryable">), retryable: false } }
-          : { type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceListing: { entries, truncated: false } } },
-      );
+      if (dirError) this.fail(frame, dirError);
+      else this.success(frame, { workspaceListing: { entries, truncated: false } });
     } else if (frame.type === "workspace_read_file") {
-      this.reads.push(frame.relativePath);
-      const contents = this.files.get(frame.relativePath);
-      this.emit(
-        contents === undefined
-          ? { type: "command_result", reqId: frame.reqId, ok: false, error: { code: "not_found", reason: "deleted_on_disk", message: "Missing.", retryable: false } }
-          : {
-              type: "command_result",
-              reqId: frame.reqId,
-              ok: true,
-              value: {
-                workspaceFile: {
-                  relativePath: frame.relativePath,
-                  contents,
-                  byteLength: contents.length,
-                  truncated: false,
-                  version: "v1",
-                },
-              },
-            },
-      );
+      const { relativePath } = frame;
+      this.reads.push(relativePath);
+      const contents = this.files.get(relativePath);
+      if (contents === undefined) {
+        this.fail(frame, { code: "not_found", reason: "deleted_on_disk", message: "Missing." });
+      } else {
+        this.success(frame, {
+          workspaceFile: { relativePath, contents, byteLength: contents.length, truncated: false, version: "v1" },
+        });
+      }
     } else if (frame.type === "workspace_create_directory") {
       this.createFrames.push(frame);
       const parent = frame.relativePath.includes("/")
@@ -147,14 +138,9 @@ class SwitcherScriptedHost implements Transport {
         : "";
       const current = this.entriesByDir.get(parent) ?? this.entries;
       this.entriesByDir.set(parent, [...current, { path: frame.relativePath, kind: "directory" }]);
-      this.emit({
-        type: "command_result",
-        reqId: frame.reqId,
-        ok: true,
-        value: { workspaceDirectoryCreated: { relativePath: frame.relativePath } },
-      });
+      this.success(frame, { workspaceDirectoryCreated: { relativePath: frame.relativePath } });
     } else if (frame.type === "workspace_git_status") {
-      this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceGitStatus: { entries: [], truncated: false } } } as HostFrame);
+      this.success(frame, { workspaceGitStatus: { entries: [], truncated: false } });
     } else if (frame.type === "subscribe_workspace") {
       this.emit({ type: "workspace_watching", subId: frame.subId, directories: frame.directories });
     }
@@ -196,10 +182,31 @@ function mountSurface(
   return box;
 }
 
+const activeRoot = (box: HTMLElement) =>
+  box.querySelector("[data-files-active-root]")?.getAttribute("data-files-active-root");
+const customRoot = (box: HTMLElement) =>
+  box.querySelector("[data-files-custom-root]")?.getAttribute("data-files-custom-root");
+const rootInput = () => document.querySelector<HTMLInputElement>("[data-files-root-input]");
+
+async function openLocalSwitcher(box: HTMLElement) {
+  box.querySelector<HTMLButtonElement>("[data-files-root-switcher]")!.click();
+  await expect.poll(() => rootInput() !== null, { timeout: 5_000 }).toBe(true);
+}
+
+async function applyRoot(path: string) {
+  await userEvent.fill(rootInput()!, path);
+  document.querySelector<HTMLButtonElement>("[data-files-root-apply]")!.click();
+}
+
+async function openFile(box: HTMLElement, host: SwitcherScriptedHost, name: string, expectedPath: string) {
+  await expect.poll(() => clickRow(box, name), { timeout: 10_000 }).toBe(true);
+  await expect.poll(() => host.reads, { timeout: 10_000 }).toContain(expectedPath);
+  await expect.poll(() => box.querySelector("[data-file-breadcrumbs]")?.textContent).toBe(name);
+}
+
 it("switches base folder to another folder, reads files under it, rejects traversal/missing/file paths, and resets in 1 click", async () => {
   setFilesBrowseRoot(`${threadRef.threadId}::switcher-test::/w`, null);
   localStorage.clear();
-  const { userEvent } = await import("vitest/browser");
   const host = new SwitcherScriptedHost();
   host.threadScope = true;
   host.entries = [
@@ -224,41 +231,25 @@ it("switches base folder to another folder, reads files under it, rejects traver
 
   const box = mountSurface(host);
   await expect.poll(() => rowAttribute(box, "README.md", "data-item-path"), { timeout: 10_000 }).toBe("README.md");
-  expect(box.querySelector("[data-files-custom-root]")?.getAttribute("data-files-custom-root")).toBe("false");
+  expect(customRoot(box)).toBe("false");
   expect(box.querySelector("[data-files-reset-root]")).toBeNull();
 
-  // Open switcher popover.
-  box.querySelector<HTMLButtonElement>("[data-files-root-switcher]")!.click();
-  const input = () => document.querySelector<HTMLInputElement>("[data-files-root-input]");
-  const apply = () => document.querySelector<HTMLButtonElement>("[data-files-root-apply]");
-  const errorBox = () => document.querySelector<HTMLElement>("[data-files-root-error]");
-  await expect.poll(() => input() !== null, { timeout: 5_000 }).toBe(true);
-
-  // Traversal path (`..`) is rejected immediately without switching root.
-  await userEvent.fill(input()!, "/other-project/../secret");
-  apply()!.click();
-  await expect.poll(() => errorBox()?.textContent ?? "").toContain("..");
-  expect(box.querySelector("[data-files-active-root]")?.getAttribute("data-files-active-root")).toBe("/w");
-
-  // Missing folder error is surfaced cleanly without switching root.
-  await userEvent.fill(input()!, "/missing-dir");
-  apply()!.click();
-  await expect.poll(() => errorBox()?.textContent ?? "").toContain("does not exist");
-  expect(box.querySelector("[data-files-active-root]")?.getAttribute("data-files-active-root")).toBe("/w");
-
-  // File path (not a directory) is rejected cleanly.
-  await userEvent.fill(input()!, "/other-project/guide.md");
-  apply()!.click();
-  await expect.poll(() => errorBox()?.textContent ?? "").toContain("not a folder");
-  expect(box.querySelector("[data-files-active-root]")?.getAttribute("data-files-active-root")).toBe("/w");
+  await openLocalSwitcher(box);
+  // Reject traversal, missing folders and file paths without changing the active root.
+  for (const [path, message] of [
+    ["/other-project/../secret", ".."],
+    ["/missing-dir", "does not exist"],
+    ["/other-project/guide.md", "not a folder"],
+  ] as const) {
+    await applyRoot(path);
+    await expect.poll(() => document.querySelector("[data-files-root-error]")?.textContent ?? "").toContain(message);
+    expect(activeRoot(box)).toBe("/w");
+  }
 
   // Valid folder switches root, keeping cwd = default workspace and directoryPath = /other-project.
-  await userEvent.fill(input()!, "/other-project");
-  apply()!.click();
-  await expect
-    .poll(() => box.querySelector("[data-files-active-root]")?.getAttribute("data-files-active-root"), { timeout: 10_000 })
-    .toBe("/other-project");
-  expect(box.querySelector("[data-files-custom-root]")?.getAttribute("data-files-custom-root")).toBe("true");
+  await applyRoot("/other-project");
+  await expect.poll(() => activeRoot(box), { timeout: 10_000 }).toBe("/other-project");
+  expect(customRoot(box)).toBe("true");
   expect(box.querySelector("[data-files-reset-root]")).not.toBeNull();
   expect(box.querySelector("[data-files-tree] [data-files-new-folder]")).toBeNull();
 
@@ -267,9 +258,7 @@ it("switches base folder to another folder, reads files under it, rejects traver
   expect(switchedList).toMatchObject({ cwd: "/w", directoryPath: "/other-project", threadId: "root-switch-test" });
 
   // Clicking a file opens it read-only under the new root and highlights it in the tree.
-  await expect.poll(() => clickRow(box, "guide.md"), { timeout: 10_000 }).toBe(true);
-  await expect.poll(() => host.reads, { timeout: 10_000 }).toContain("/other-project/guide.md");
-  await expect.poll(() => box.querySelector("[data-file-breadcrumbs]")?.textContent).toBe("guide.md");
+  await openFile(box, host, "guide.md", "/other-project/guide.md");
   const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
   await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("Other Project Guide");
   await expect.poll(() => rowAttribute(box, "guide.md", "aria-selected"), { timeout: 5_000 }).toBe("true");
@@ -279,7 +268,7 @@ it("switches base folder to another folder, reads files under it, rejects traver
   expect(openRoot).not.toBeNull();
   await userEvent.click(openRoot!);
   await expect.poll(() => box.querySelector("[data-current-file-crumb=true]")?.getAttribute("data-file-path")).toBe("/other-project");
-  expect(box.querySelector("[data-files-active-root]")?.getAttribute("data-files-active-root")).toBe("/other-project");
+  expect(activeRoot(box)).toBe("/other-project");
   const backToFile = box.querySelector<HTMLButtonElement>('[data-file-path="/other-project/guide.md"] button');
   expect(backToFile?.textContent).toBe("guide.md");
   await userEvent.click(backToFile!);
@@ -287,10 +276,8 @@ it("switches base folder to another folder, reads files under it, rejects traver
 
   // 1-click Reset returns immediately to default workspace root and restores New folder.
   box.querySelector<HTMLButtonElement>("[data-files-reset-root]")!.click();
-  await expect
-    .poll(() => box.querySelector("[data-files-active-root]")?.getAttribute("data-files-active-root"), { timeout: 10_000 })
-    .toBe("/w");
-  expect(box.querySelector("[data-files-custom-root]")?.getAttribute("data-files-custom-root")).toBe("false");
+  await expect.poll(() => activeRoot(box), { timeout: 10_000 }).toBe("/w");
+  expect(customRoot(box)).toBe("false");
   expect(box.querySelector("[data-files-reset-root]")).toBeNull();
   await expect.poll(() => rowAttribute(box, "README.md", "data-item-path"), { timeout: 10_000 }).toBe("README.md");
   expect(box.querySelector("[data-files-tree] [data-files-new-folder]")).not.toBeNull();
@@ -301,33 +288,22 @@ it("keeps subfolder roots inside workspace writable, scopes and selects new fold
   const otherRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("other-thread"));
   setFilesBrowseRoot(`${otherRef.threadId}::other-thread-surface::/w`, null);
   localStorage.clear();
-  const { userEvent } = await import("vitest/browser");
   const host = new SwitcherScriptedHost();
   host.entries = [{ path: "README.md", kind: "file" }];
-  host.entriesByDir.set("packages/web", [
-    { path: "packages/web/index.ts", kind: "file" },
-  ]);
+  host.entriesByDir.set("packages/web", [{ path: "packages/web/index.ts", kind: "file" }]);
   host.files.set("packages/web/index.ts", "export const ok = true;\n");
 
   const box = mountSurface(host);
   await expect.poll(() => rowAttribute(box, "README.md", "data-item-path"), { timeout: 10_000 }).toBe("README.md");
 
   // Switch to an in-workspace subfolder `/w/packages/web`.
-  box.querySelector<HTMLButtonElement>("[data-files-root-switcher]")!.click();
-  const input = () => document.querySelector<HTMLInputElement>("[data-files-root-input]");
-  await expect.poll(() => input() !== null, { timeout: 5_000 }).toBe(true);
-  await userEvent.fill(input()!, "/w/packages/web");
-  document.querySelector<HTMLButtonElement>("[data-files-root-apply]")!.click();
-
-  await expect
-    .poll(() => box.querySelector("[data-files-active-root]")?.getAttribute("data-files-active-root"), { timeout: 10_000 })
-    .toBe("/w/packages/web");
+  await openLocalSwitcher(box);
+  await applyRoot("/w/packages/web");
+  await expect.poll(() => activeRoot(box), { timeout: 10_000 }).toBe("/w/packages/web");
   await expect.poll(() => rowAttribute(box, "index.ts", "data-item-path"), { timeout: 10_000 }).toBe("index.ts");
 
   // Opening a file inside the workspace subfolder keeps it workspace-relative (`packages/web/index.ts`).
-  await expect.poll(() => clickRow(box, "index.ts"), { timeout: 10_000 }).toBe(true);
-  await expect.poll(() => host.reads, { timeout: 10_000 }).toContain("packages/web/index.ts");
-  await expect.poll(() => box.querySelector("[data-file-breadcrumbs]")?.textContent).toBe("index.ts");
+  await openFile(box, host, "index.ts", "packages/web/index.ts");
 
   // Creating a new folder inside the subfolder targets `packages/web/components` AND selects `components/` in the tree.
   box.querySelector<HTMLButtonElement>("[data-files-tree] [data-files-new-folder]")!.click();
@@ -341,15 +317,12 @@ it("keeps subfolder roots inside workspace writable, scopes and selects new fold
 
   // Another thread mounted concurrently is completely unaffected by the first thread's override.
   const secondBox = mountSurface(host, { surfaceId: "other-thread-surface", ref: otherRef });
-  await expect
-    .poll(() => secondBox.querySelector("[data-files-active-root]")?.getAttribute("data-files-active-root"))
-    .toBe("/w");
-  expect(secondBox.querySelector("[data-files-custom-root]")?.getAttribute("data-files-custom-root")).toBe("false");
+  await expect.poll(() => activeRoot(secondBox)).toBe("/w");
+  expect(customRoot(secondBox)).toBe("false");
 });
 
 it("scopes folder switcher to remote Pen 2 machine, hides local native picker, and handles remote_outdated gracefully", async () => {
   localStorage.clear();
-  const { userEvent } = await import("vitest/browser");
   const prevDesktop = window.goat2Desktop;
   Object.defineProperty(window, "goat2Desktop", {
     configurable: true,
@@ -411,8 +384,7 @@ it("scopes folder switcher to remote Pen 2 machine, hides local native picker, a
   expect(document.querySelector("[data-files-root-pick-native]")).toBeNull();
 
   // Typing a path routes browse_directory with machine=remoteMachine and surfaces remote_outdated cleanly.
-  const input = document.querySelector<HTMLInputElement>("[data-files-root-input]")!;
-  await userEvent.fill(input, "/remote/");
+  await userEvent.fill(rootInput()!, "/remote/");
   await expect
     .poll(() => host.browseFrames.some((f) => f.partialPath === "/remote/" && f.machine?.nodeId === "peer-macmini"), {
       timeout: 5_000,

@@ -1,55 +1,15 @@
 //! Write admission rules ported from `apps/forge-helper/src/pr-writes.ts`.
+use super::super::shared::write_methods::{
+    allowed_base_write_fields as fields, is_mutation_method as shared_is_mutation_method,
+};
 use crate::forge::ForgeError;
 use serde_json::{Map, Value};
 
-/// The helper dispatch allow-list (`helper/scoped.rs:293-320`).
-pub(crate) const WRITE_METHODS: [&str; 28] = [
-    "issue.capabilities",
-    "issue.candidates",
-    "issue.create",
-    "issue.comment",
-    "issue.update",
-    "issue.state",
-    "pr.capabilities",
-    "pr.routing_identity",
-    "pr.merge_hold",
-    "pr.run_action",
-    "pr.update",
-    "pr.comment",
-    "pr.update_comment",
-    "pr.submit_review",
-    "pr.reply_thread",
-    "pr.set_thread_resolution",
-    "pr.set_reaction",
-    "pr.set_file_viewed",
-    "pr.reviewer_candidates",
-    "pr.request_reviewers",
-    "pr.label_candidates",
-    "pr.base_candidates",
-    "pr.set_labels",
-    "pr.assignee_candidates",
-    "pr.set_assignees",
-    "pr.milestone_candidates",
-    "pr.set_milestone",
-    "pr.watch_fingerprints",
-];
+pub(crate) use super::super::shared::write_methods::BASE_WRITE_METHODS as WRITE_METHODS;
+
 /// `isMutationMethod` (`pr-writes.ts:70-72`).
 pub(crate) fn is_mutation_method(method: &str) -> bool {
-    WRITE_METHODS.contains(&method)
-        && !matches!(
-            method,
-            "issue.capabilities"
-                | "issue.candidates"
-                | "pr.capabilities"
-                | "pr.routing_identity"
-                | "pr.merge_hold"
-                | "pr.reviewer_candidates"
-                | "pr.label_candidates"
-                | "pr.base_candidates"
-                | "pr.assignee_candidates"
-                | "pr.milestone_candidates"
-                | "pr.watch_fingerprints"
-        )
+    shared_is_mutation_method(method, false)
 }
 
 /// `failClosedPermissions` (`pr-writes.ts:8-11`).
@@ -84,52 +44,6 @@ pub(crate) fn capability_metadata(detail: &Value, identity: Option<&Value>) -> M
 #[cfg(test)]
 #[path = "write_rules_tests.rs"]
 mod tests;
-
-fn fields(method: &str) -> Option<&'static [&'static str]> {
-    Some(match method {
-        "issue.capabilities"
-        | "pr.capabilities"
-        | "pr.routing_identity"
-        | "pr.merge_hold"
-        | "pr.label_candidates"
-        | "pr.base_candidates" => &[],
-        "issue.candidates"
-        | "pr.reviewer_candidates"
-        | "pr.assignee_candidates"
-        | "pr.milestone_candidates" => &["query"],
-        "issue.create" | "issue.update" => &["title", "body", "labels", "assignees"],
-        "issue.comment" | "pr.comment" => &["body"],
-        "issue.state" => &["state", "stateReason"],
-        "pr.run_action" => &[
-            "action",
-            "headSha",
-            "mergeMethod",
-            "updateMethod",
-            "stackNumber",
-            "expectedStackHeads",
-            "replyWithSummary",
-            "runId",
-            "reviewId",
-            "message",
-            "workflowId",
-            "workflowInputs",
-            "environmentIds",
-        ],
-        "pr.update" => &["title", "body", "maintainerCanModify", "baseRefName"],
-        "pr.update_comment" => &["commentId", "kind", "body"],
-        "pr.submit_review" => &["expectedHeadSha", "verdict", "body", "comments", "revision"],
-        "pr.reply_thread" => &["threadId", "body"],
-        "pr.set_thread_resolution" => &["threadId", "resolved"],
-        "pr.set_reaction" => &["subjectId", "content", "reacted"],
-        "pr.set_file_viewed" => &["path", "viewed"],
-        "pr.request_reviewers" => &["reviewers", "requested"],
-        "pr.set_labels" => &["labels", "applied"],
-        "pr.set_assignees" => &["assignees", "assigned"],
-        "pr.set_milestone" => &["milestone"],
-        "pr.watch_fingerprints" => &["items"],
-        _ => return None,
-    })
-}
 fn only(obj: &Map<String, Value>, fields: &[&str]) -> bool {
     obj.keys().all(|k| fields.contains(&k.as_str()))
 }

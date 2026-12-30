@@ -1,6 +1,4 @@
-//! Strict legacy SQLite schema inspection and durable payload validators matching
-//! `packages/contracts/src/notes.ts`, `packages/goat2-client/runtime/notes/outbox.ts`,
-//! `apps/mobile/src/state/thread-outbox-model.ts`, and `apps/mobile/src/lib/composer-image-schema.ts`.
+//! Check legacy schemas and durable payloads against the note and thread outbox contracts.
 
 use std::collections::HashSet;
 
@@ -9,8 +7,7 @@ use serde_json::Value as JsonValue;
 
 use crate::error::CacheError;
 
-/// Lists all non-internal SQLite user tables using literal `GLOB` (`sqlite_*`) so user tables
-/// like `SQLiteDocuments` are NEVER hidden by SQL `LIKE`'s `_` wildcard.
+/// Use GLOB for `sqlite_*` because LIKE treats the underscore as a wildcard.
 pub(crate) fn list_user_tables(conn: &Connection) -> Result<HashSet<String>, CacheError> {
     let mut stmt = conn.prepare(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND lower(name) NOT GLOB 'sqlite_*'",
@@ -46,7 +43,6 @@ pub(crate) fn verify_table_columns(
     Ok(())
 }
 
-/// Matches `NoteRevision` (`^[0-9a-f]{64}$` SHA-256 lowercase hex).
 fn is_note_revision(value: &str) -> bool {
     value.len() == 64
         && value
@@ -54,7 +50,6 @@ fn is_note_revision(value: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Matches `NoteStatus` (`"idea" | "doing" | "done"`).
 fn is_note_status(value: &str) -> bool {
     matches!(value, "idea" | "doing" | "done")
 }
@@ -185,8 +180,7 @@ fn validate_note_document(
     Ok(())
 }
 
-/// Validates a `note_outbox` JSON payload against `NoteOutboxRow` including SQLite row identity
-/// consistency and nested `NoteDocument` / `SentEdit` contracts.
+/// Check note identity against the row and validate nested documents and sent edits.
 pub(crate) fn validate_note_outbox_payload(
     env_id: &str,
     note_path: &str,

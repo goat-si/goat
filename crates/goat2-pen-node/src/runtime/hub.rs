@@ -13,7 +13,8 @@
 //! `unregister`, `markSeen`) and `snapshot.go` (`publishSnapshotLocked`, the watcher bookkeeping).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use goat2_pen_proto::control::snapshot::SnapshotRelay;
 use goat2_pen_proto::mesh::view::View;
@@ -100,30 +101,86 @@ pub(crate) struct HubState {
     snap_watchers: HashMap<u64, mpsc::Sender<Line>>,
 }
 
-/// The hub.
-pub(crate) struct Hub(Mutex<HubState>);
+/// The hub: `state` guards the admission gate, watchers and snapshot publication, while
+/// `published_view`, `published_records` and `fail_closed` serve hot read paths (`Core::view`,
+/// `Core::records`, `Core::fail_closed`) without contending on the hub mutex. Writers update the
+/// read-optimized fields while holding `state`, so readers never observe a stale state after a
+/// write unlocks.
+pub(crate) struct Hub {
+    state: Mutex<HubState>,
+    published_view: RwLock<Arc<View>>,
+    published_records: AtomicUsize,
+    fail_closed: AtomicBool,
+}
 
 impl Hub {
     /// A hub for the loaded view; the snapshot generation starts at 1 (`New`).
     pub fn new(view: Arc<View>, records: usize) -> Self {
-        Hub(Mutex::new(HubState {
-            last_view: view,
-            records,
-            snap_gen: 1,
-            snap_relays: Vec::new(),
-            lan_advice: String::new(),
-            seen: HashMap::new(),
-            fail_closed: None,
-            stopping: false,
-            next: 0,
-            lives: HashMap::new(),
-            view_watchers: HashMap::new(),
-            snap_watchers: HashMap::new(),
-        }))
+        Hub {
+            published_view: RwLock::new(Arc::clone(&view)),
+            published_records: AtomicUsize::new(records),
+            fail_closed: AtomicBool::new(false),
+            state: Mutex::new(HubState {
+                last_view: view,
+                records,
+                snap_gen: 1,
+                snap_relays: Vec::new(),
+                lan_advice: String::new(),
+                seen: HashMap::new(),
+                fail_closed: None,
+                stopping: false,
+                next: 0,
+                lives: HashMap::new(),
+                view_watchers: HashMap::new(),
+                snap_watchers: HashMap::new(),
+            }),
+        }
     }
 
     pub fn lock(&self) -> MutexGuard<'_, HubState> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The last published view, read through the dedicated leaf `RwLock` without taking the hub
+    /// mutex.
+    pub fn view(&self) -> Arc<View> {
+        Arc::clone(
+            &self
+                .published_view
+                .read()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    }
+
+    /// Record count as of the last publication, read lock-free.
+    pub fn records(&self) -> usize {
+        self.published_records.load(Ordering::Acquire)
+    }
+
+    /// Lock-free check of whether the node entered the one-way D7a fail-closed state.
+    pub fn is_fail_closed(&self) -> bool {
+        self.fail_closed.load(Ordering::Acquire)
+    }
+
+    /// Updates the read-optimized view and record count; caller must hold [`Self::lock`].
+    pub fn publish_view_snapshot(&self, view: Arc<View>, records: usize) {
+        *self
+            .published_view
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = view;
+        self.published_records.store(records, Ordering::Release);
+    }
+
+    /// Updates only the read-optimized record count when a commit did not change the view; caller
+    /// must hold [`Self::lock`].
+    pub fn publish_records(&self, records: usize) {
+        self.published_records.store(records, Ordering::Release);
+    }
+
+    /// Marks the one-way fail-closed fast-path flag; caller must hold [`Self::lock`] after setting
+    /// `HubState::fail_closed`.
+    pub fn mark_fail_closed(&self) {
+        self.fail_closed.store(true, Ordering::Release);
     }
 }
 
@@ -159,9 +216,11 @@ impl HubState {
         self.lives.remove(&key.0)
     }
 
-    /// Makes `view` the published view, sends `watch_line` to the view watchers and returns the handles it no
-    /// longer keeps (removed; the caller closes them after unlocking).
-    pub fn swap_view(&mut self, view: Arc<View>, records: usize, watch_line: &Line) -> Vec<Live> {
+    /// Makes `view` the published view and returns the handles it no longer keeps (removed; the
+    /// caller closes them after unlocking). Callers must publish the read-optimized snapshot and
+    /// then call [`Self::notify_view_watchers`] while still holding the hub lock so woken watchers
+    /// immediately observe the new view and record count.
+    pub fn swap_view(&mut self, view: Arc<View>, records: usize) -> Vec<Live> {
         let doomed_keys: Vec<u64> = self
             .lives
             .iter()
@@ -170,11 +229,16 @@ impl HubState {
             .collect();
         self.last_view = view;
         self.records = records;
-        send_all(&mut self.view_watchers, watch_line);
         doomed_keys
             .into_iter()
             .filter_map(|k| self.lives.remove(&k))
             .collect()
+    }
+
+    /// Sends `watch_line` to every registered `watch` stream (after the read-optimized view
+    /// snapshot has been published).
+    pub fn notify_view_watchers(&mut self, watch_line: &Line) {
+        send_all(&mut self.view_watchers, watch_line);
     }
 
     /// Takes every admitted handle (fail-closed and shutdown) and ends every watcher stream.
@@ -268,5 +332,65 @@ mod tests {
         st.fail_closed = None;
         st.stopping = true;
         assert_eq!(st.add_view_watcher(1).unwrap_err(), WatchRefused::Stopping);
+    }
+
+    #[test]
+    fn published_view_records_and_fail_closed_fast_path_do_not_block_on_hub_mutex() {
+        let initial = View {
+            mesh_id: "mesh-0".into(),
+            ..Default::default()
+        };
+        let hub = Arc::new(Hub::new(Arc::new(initial), 1));
+
+        // Hold the hub mutex on this thread: view(), records(), and is_fail_closed() must still
+        // succeed immediately without blocking on the hub mutex.
+        let mut st = hub.lock();
+        assert_eq!(hub.view().mesh_id, "mesh-0");
+        assert_eq!(hub.records(), 1);
+        assert!(!hub.is_fail_closed());
+
+        // Concurrent reader threads reading view() while hub.lock() is held make immediate progress.
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let h = Arc::clone(&hub);
+                std::thread::spawn(move || {
+                    for _ in 0..200 {
+                        assert_eq!(h.view().mesh_id, "mesh-0");
+                        assert_eq!(h.records(), 1);
+                        assert!(!h.is_fail_closed());
+                    }
+                })
+            })
+            .collect();
+        for r in readers {
+            r.join().unwrap();
+        }
+
+        // Swapping the view under the hub lock atomically updates the read-optimized snapshot.
+        let next = Arc::new(View {
+            mesh_id: "mesh-1".into(),
+            ..Default::default()
+        });
+        let (_watch_key, mut watch_rx) = st.add_view_watcher(1).unwrap();
+        let line: Line = Arc::from(&b"{}\n"[..]);
+        let _ = st.swap_view(Arc::clone(&next), 42);
+        assert!(
+            watch_rx.try_recv().is_err(),
+            "view_watchers must not wake before publish_view_snapshot updates readers"
+        );
+        hub.publish_view_snapshot(Arc::clone(&next), 42);
+        st.notify_view_watchers(&line);
+        drop(st);
+
+        assert!(watch_rx.try_recv().is_ok());
+        assert_eq!(hub.view().mesh_id, "mesh-1");
+        assert_eq!(hub.records(), 42);
+
+        // Entering fail-closed flips the atomic fast-path flag and keeps admission closed.
+        let mut st = hub.lock();
+        st.fail_closed = Some("account-bound".into());
+        hub.mark_fail_closed();
+        drop(st);
+        assert!(hub.is_fail_closed());
     }
 }

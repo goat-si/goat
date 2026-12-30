@@ -24,11 +24,7 @@ pub(crate) fn is_cjk(c: char) -> bool {
         | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF)
 }
 
-/// Currency-safe plausibility gate for single-dollar `$inner$` spans in `t[inner_start..close]`.
-///
-/// Rejects currency patterns (`$100-$200`, `$10/$20`, `$100–$200`, `$5 and $10`, `$100-$USD`,
-/// `$10/$mo`, `$100-$200($x$)`, `$100은($x$)`) while preserving legitimate inline math (`$x^2$`,
-/// `$1 + 1 = 2$`, `$2x + 3y$`, `$10^6$`, `$x$입니다`, `**확률 $p$**로`).
+/// Distinguish single-dollar math like `$2x + 3y$` from prices like `$100-$200`.
 pub(crate) fn is_currency_safe_inline_dollar(t: &str, inner_start: usize, close: usize) -> bool {
     let b = t.as_bytes();
     if inner_start >= close

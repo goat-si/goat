@@ -29,11 +29,8 @@ interface ChatTerminalDrawersProps {
   readonly onAddTerminalContext: (selection: TerminalContextSelection) => void;
 }
 
-/**
- * Keeps terminal drawers mounted for recently open threads, so switching back
- * to one finds its sessions as they were. Every thread's terminal and draft
- * state feeds the reconcile, so it subscribes here instead of in ChatView.
- */
+/** Keep recent sessions mounted across switches and isolate all
+ * threads' terminal and draft subscriptions from ChatView. */
 export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
   const { activeThreadKey } = props;
   const openTerminalThreadKeys = useTerminalUiStateStore(

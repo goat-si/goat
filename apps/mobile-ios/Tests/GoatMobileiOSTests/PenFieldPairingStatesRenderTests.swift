@@ -1,4 +1,3 @@
-import ImageIO
 import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
@@ -9,7 +8,7 @@ import XCTest
 @MainActor
 final class PenFieldPairingStatesRenderTests: XCTestCase {
     func testWaitingAndCodeStates() async throws {
-        for (palette, scheme, suffix) in [(GoatColorPalette.light, ColorScheme.light, "light"), (GoatColorPalette.dark, ColorScheme.dark, "dark")] {
+        for (palette, scheme, suffix) in PairingRender.themes {
             let live = PenFieldPairingStatesTests.HeldLive()
             let client = PreviewGoatCoreClient()
             let model = PairingViewModel(
@@ -25,36 +24,16 @@ final class PenFieldPairingStatesRenderTests: XCTestCase {
             model.penLinkChanged("goat2://pair?pen=" + String(repeating: "B", count: 120))
             for _ in 0..<200 where !live.holding { await Task.yield() }
             XCTAssertEqual(model.displayedPenView, .requesting)
-            try render(model, palette: palette, scheme: scheme, name: "headless-pen-field-waiting-\(suffix)")
+            try PairingRender.page(model, palette: palette, scheme: scheme, name: "headless-pen-field-waiting-\(suffix)")
 
             live.code("482913")
             for _ in 0..<200 where model.displayedPenView != .code("482913") { await Task.yield() }
             XCTAssertEqual(model.displayedPenView, .code("482913"))
-            try render(model, palette: palette, scheme: scheme, name: "headless-pen-field-code-\(suffix)")
+            try PairingRender.page(model, palette: palette, scheme: scheme, name: "headless-pen-field-code-\(suffix)")
 
             model.teardown()
             live.release()
             await model.activePenTask?.value
-        }
-    }
-
-    private func render(_ model: PairingViewModel, palette: GoatColorPalette, scheme: ColorScheme, name: String) throws {
-        let view = AddEnvironmentContent(viewModel: model, onOpenSettings: {})
-            .padding(16)
-            .frame(width: 393, alignment: .topLeading)
-            .fixedSize(horizontal: false, vertical: true)
-            .background(palette.screen.color)
-            .environment(\.goatPalette, palette)
-            .environment(\.colorScheme, scheme)
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 3
-        let image = try XCTUnwrap(renderer.cgImage, name)
-        XCTAssertGreaterThan(image.height, 300)
-        if let dir = ProcessInfo.processInfo.environment["PAIRING_EVIDENCE_DIR"] {
-            let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name).png")
-            let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
-            CGImageDestinationAddImage(destination, image, nil)
-            XCTAssertTrue(CGImageDestinationFinalize(destination))
         }
     }
 }

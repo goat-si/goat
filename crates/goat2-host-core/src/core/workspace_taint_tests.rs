@@ -1,31 +1,11 @@
 use goat2_host_ports::core::workspace_data::WorkspaceData as _;
-use std::sync::Arc;
 
 use goat2_contracts::{GoogleWorkspaceData, LogEvent, RunId, RunStarted, ThreadCreated};
 
 use super::*;
-use crate::core::HostOptions;
-use crate::engine::fake::{FakeEngine, FakeScript};
-use crate::stall::StallRecorder;
+use crate::core::tool_output_seal_tests::test_host;
 use crate::store::LaneAStore;
 use crate::test_store::created;
-
-fn test_host(dir: &std::path::Path) -> Host {
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(LaneAStore::open(dir).unwrap().0);
-    let opts = HostOptions::new(
-        dir.to_path_buf(),
-        1,
-        "ui-token".into(),
-        dir.display().to_string(),
-    );
-    Host::open(
-        opts,
-        store,
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir).unwrap(),
-    )
-    .unwrap()
-}
 
 fn set(ids: &[&str]) -> WorkspaceSet {
     ids.iter().map(|id| (*id).to_owned()).collect()

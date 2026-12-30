@@ -37,7 +37,6 @@ export function muxHeldTerminalIds(threadId: string): ReadonlyArray<string> {
   return key === "" ? [] : key.split("\0");
 }
 
-/** The drawer's view of muxHeldTerminalIds. */
 export function useMuxHeldTerminalKey(threadId: string): string {
   return useSyncExternalStore(
     (listener) => { heldListeners.add(listener); return () => { heldListeners.delete(listener); }; },
@@ -46,10 +45,8 @@ export function useMuxHeldTerminalKey(threadId: string): string {
   );
 }
 
-// A pane's hold is a subscription (useSyncExternalStore), so it needs no effect hook: subscribing holds the terminal,
-// unsubscribing releases it. Releasing only drops the hold: it never writes the drawer layout, whose newThreadTerminal
-// opens the drawer (React's StrictMode subscribe / unsubscribe / subscribe once opened it and the drawer, finding no
-// terminal of its own, launched a second PTY). One stable subscribe per terminal.
+// Releasing a hold must leave the drawer layout alone.
+// React StrictMode resubscribes and an empty drawer would launch a second PTY.
 const holdSubscriptions = new Map<string, () => () => void>();
 
 export function muxTerminalHoldSubscription(threadId: string, terminalId: string): () => () => void {

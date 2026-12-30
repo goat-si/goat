@@ -104,10 +104,8 @@ export function cuaYield(
   });
 }
 
-/**
- * What the card's own Resume does not release: the browser tab's live-view lease the stage took. The caller runs the
- * card's Resume after it (previewCardControls.ts), which hands back holds, explicit takeovers and paused devices.
- */
+/** Release the stage’s browser lease first because the card’s Resume
+ * handles only its own takeovers, holds and device pauses. */
 export function cuaReleaseBrowserLease(
   card: PreviewCard,
   client: CuaYieldClient | null | undefined,

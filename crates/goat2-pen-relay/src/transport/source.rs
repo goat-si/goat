@@ -1,7 +1,5 @@
-//! What the per-source caps and budgets count (`sourceKey`, `addrSourceKey`, `relayserver.go:313-357`): an IPv4
-//! address, or an IPv6 /64, since one IPv6 host usually holds a whole /64. IPv4-mapped IPv6 addresses count as their
-//! IPv4 address. Which proxy headers may name a request's source instead is lane P3-C's (`clientSourceKey`'s
-//! header walk); until it is wired in the relay refuses to start with trusted proxies.
+//! Source caps and budgets group IPv6 by /64 to cover one host's addresses. Count mapped IPv4 as IPv4
+//! (`relayserver.go:313-357`).
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 

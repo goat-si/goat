@@ -1,5 +1,3 @@
-// Remote & headless provider sign-in helpers and UI components (extracted from ProviderDetail.tsx to
-// stay well under the file-size ratchet while matching GOAT 2's Recessed Precision surface tokens).
 import "../i18n/groups/providers.ts";
 import { hasDesktopOpener, openInDesktopBrowser } from "../auth/signInTab.ts";
 import { getWebLocale, useWebT } from "../i18n/index.ts";
@@ -10,11 +8,7 @@ import type { ProviderAuthState } from "./wire.ts";
 
 export type BrowserOpenOutcome = "opened" | "blocked";
 
-/**
- * Open a provider sign-in URL in the system browser (Electron IPC bridge) or a new browser tab,
- * reporting explicitly when the OS or popup blocker refused it so the UI never silently swallows
- * browser-open failures on headless or restricted environments.
- */
+/** Report OS or popup blocking so headless and restricted clients can offer manual sign-in. */
 export async function openProviderAuthUrl(url: string): Promise<BrowserOpenOutcome> {
   const safe = safeHttpUrl(url);
   if (!safe) return "blocked";
@@ -53,11 +47,6 @@ export function flowSignInUrl(flow: ProviderAuthState | null | undefined): strin
   return null;
 }
 
-/**
- * Recessed status panel shown during remote provider sign-in or whenever browser auto-open is
- * blocked. Explains target machine, loopback relay status (active / portBusy / unsupported), and
- * browser-open fallback without side accent bars or raw hex colors.
- */
 export function RemoteAuthStatusCard({
   remoteMachineLabel,
   loopbackRelay,
@@ -108,10 +97,7 @@ export function RemoteAuthStatusCard({
   );
 }
 
-/**
- * Manual callback URL paste fallback (works for both `browser` and `terminal` interactions whose
- * `acceptsCallback === true`, on Desktop, Web, and remote SSH/headless hosts).
- */
+/** Browser and terminal steps must explicitly accept callbacks before offering manual paste. */
 export function ManualCallbackPasteBox({
   value,
   busy,
@@ -143,10 +129,7 @@ export function ManualCallbackPasteBox({
   );
 }
 
-/**
- * Alternative sign-in method buttons surfaced right beneath a failed or cancelled sign-in so users
- * on headless servers can immediately switch to setup-token, device code, or API key.
- */
+/** A headless user may need another method after a browser sign-in fails or is cancelled. */
 export function FailedAuthAlternatives({
   methods,
   busy,
@@ -172,8 +155,7 @@ export function FailedAuthAlternatives({
   );
 }
 
-/** A credentials step (v1 ProviderAuthInteraction credentials): secret fields are password inputs; values live only in
- * this component until they are sent once with provider_auth_respond. */
+/** Mask secret fields and keep values local to the sign-in step until the single provider_auth_respond. */
 export function CredentialsForm({ fields, values, onChange }: {
   fields: ReadonlyArray<{ name: string; label: string; secret: boolean }>;
   values: Record<string, string>;

@@ -1,7 +1,3 @@
-// Typed view models for Settings > Computer use, wired directly to `@goat2/contracts-rs`
-// `ComputerUsePermissions`, `ComputerUseHelperSource`, and `HostSettings`. Shared by Web
-// (apps/web/src/host/computerUseViewModel.ts binds its catalog) and Mobile: every label goes through the
-// caller's `ComputerUseTranslate`, so this file holds no catalog, locale lookup or DOM.
 import type {
   ComputerUseHelperSource as ContractComputerUseHelperSource,
   ComputerUsePermissions,
@@ -16,7 +12,6 @@ import type {
 import type { UpdateSettingsBody } from "./settings.ts";
 import type { CommandResult } from "./wire.ts";
 
-/** Every catalog key the Computer use view model reads; Web's `webT` must accept each one. */
 export type ComputerUseTextKey =
   | "settings.computerUse.grant.allowed"
   | "settings.computerUse.grant.notAllowed"
@@ -106,10 +101,8 @@ export type ComputerUseTextKey =
 
 export type ComputerUseTextVars = Readonly<Record<string, string | number>>;
 
-/** Looks up one label in the caller's language catalog. */
 export type ComputerUseTranslate = (key: ComputerUseTextKey, vars?: ComputerUseTextVars) => string;
 
-/** The `.app` bundle the macOS floating permission guide points at (Web: `DesktopPermissionGuideTarget`). */
 export interface ComputerUsePermissionGuideTarget {
   readonly bundlePath?: string;
   readonly name?: string;
@@ -183,9 +176,6 @@ export function resolveComputerUseCursorSettings(
 
 type UpdateSettingsPatch = UpdateSettingsBody;
 
-/**
- * Sends cursor settings patches directly over the typed `update_settings` command.
- */
 export function sendCursorSettingsPatch(
   updateSettings: (patch: UpdateSettingsPatch) => Promise<CommandResult>,
   patch: CursorSettingsPatch,
@@ -215,11 +205,8 @@ export interface ComputerUseHelperStatusView {
   readonly displayServer: string | null;
   readonly inputMode: "background" | "foreground_only" | "mixed" | null;
   readonly driverVersion: string | null;
-  /** The host has no driver yet and can install the pinned one itself (`driverState: "not_installed"`). */
   readonly driverInstallable: boolean;
-  /** Not macOS, and the host reports an installed driver (`driverState: "installed"`; a driver version counts only from a host that sends no `driverState`). */
   readonly driverInstalled: boolean;
-  /** Linux, the driver ready, and a `linuxSession` check that needs action, is unavailable or is limited (#5679). */
   readonly linuxGaps: boolean;
   readonly preflightItems: ReadonlyArray<PlatformPreflightItem>;
   readonly healthLabel: string;
@@ -242,10 +229,7 @@ function readTrimmedString(value: string | null | undefined): string | null {
   return trimmed;
 }
 
-/**
- * Returns true when the host reports that the computer-use helper did not answer the readiness check.
- * Kept strictly distinct from `permission_missing` so users are never told to re-grant existing permissions.
- */
+/** Kept distinct from `permission_missing` so users are not told to re-grant existing permissions. */
 export function isHelperUnreachable(permissions: ComputerUsePermissions | null): boolean {
   if (permissions === null) return false;
   if (permissions.state === "helper_unreachable") return true;
@@ -265,19 +249,13 @@ function isSafePosixRevealPath(value: string): boolean {
 
 function isSafeWindowsRevealPath(value: string): boolean {
   if (!WINDOWS_DRIVE_PATH_PATTERN.test(value)) return false;
-  // Reject UNC-like prefixes, alternate data streams (extra colons after drive letter), and shell/reserved chars.
+  // Reject UNC prefixes, ADS colons after the drive letter, and reserved chars.
   const rest = value.slice(2);
   if (rest.includes(":") || WINDOWS_FORBIDDEN_PATH_CHARS.test(rest)) return false;
   if (rest.split(/[\\/]/).includes("..")) return false;
   return true;
 }
 
-/**
- * Validates a local file path before offering "Show in Finder / Explorer / Files".
- * Accepts safe absolute POSIX paths (`/...`) and Windows drive paths (`C:\...` / `C:/...`),
- * rejecting UNC paths (`//...`, `\\...`), relative paths, flag prefixes, traversal (`..`),
- * control characters, and Windows reserved/shell metacharacters.
- */
 export function isSafeRevealPath(
   value: string | null | undefined,
   platform?: ComputerUsePlatformKind,
@@ -289,11 +267,6 @@ export function isSafeRevealPath(
   return isSafePosixRevealPath(value) || isSafeWindowsRevealPath(value);
 }
 
-/**
- * Resolves the explicit `.app` bundle target for the macOS floating permission guide from host permissions.
- * Prefers `helperPath` over `showInFinderPath`; returns `undefined` when no safe `.app` bundle path is reported
- * so desktop falls back to its own smart helper default.
- */
 export function resolvePermissionGuideTarget(
   permissions: ComputerUsePermissions | null,
 ): ComputerUsePermissionGuideTarget | undefined {
@@ -470,10 +443,6 @@ function deriveHealth(
   }
 }
 
-/**
- * Resolves the status badge for an individual permission row (Accessibility / Screen Recording)
- * so check failures and offline hosts are surfaced distinctly instead of misleading "Not granted" / "Not checked yet".
- */
 export function deriveComputerUseGrantStatus(
   value: ComputerUsePermissions["accessibility"] | undefined,
   context?: {
@@ -560,19 +529,13 @@ function deriveStatusSummary(input: {
   return t("settings.computerUse.summary.waiting");
 }
 
-/**
- * Builds the Helper App Status Card view model strictly from `@goat2/contracts-rs` `ComputerUsePermissions`.
- */
 export function deriveComputerUseHelperStatus(
   permissions: ComputerUsePermissions | null,
   t: ComputerUseTranslate,
   options?: {
     readonly capability?: boolean | null;
-    /** Authoritative master toggle override (from HostSettings.computerUseEnabled) when available. */
     readonly enabled?: boolean | null;
-    /** Active target platform when known, used to avoid macOS copy leaks on Windows/Linux. */
     readonly platform?: ComputerUsePlatformKind;
-    /** Latest permissions poll error, if any. */
     readonly permissionsError?: string | null;
   },
 ): ComputerUseHelperStatusView {
@@ -618,7 +581,7 @@ export function deriveComputerUseHelperStatus(
 
   const fromContract = classifySourceFromContract(permissions?.helperSource);
   const fromGrantee = classifySourceFromGrantee(name, bundleId);
-  // Linux and Windows run a driver, not a macOS helper app with a bundle identity (#5679).
+  // Linux and Windows run a driver rather than a macOS helper app with a bundle identity.
   const driverSource = !fromContract && fromGrantee.source === "unknown" && driverInstalled;
   const source = fromContract ? fromContract.source : driverSource ? "installed" : fromGrantee.source;
   const sourceBadge = fromContract
@@ -679,16 +642,11 @@ export function deriveComputerUseHelperStatus(
   };
 }
 
-/**
- * Recovery steps shown inside the "Still not allowed?" disclosure.
- * Never executes tccutil automatically; shows the exact bundle ID commands for manual copy.
- */
 export function cuaTroubleshootingTips(input: {
   readonly name: string;
   readonly bundleId: string | null;
   readonly isHelperApp: boolean;
   readonly source: ComputerUseHelperSourceKind;
-  /** Labels in the caller's language. */
   readonly t: ComputerUseTranslate;
 }): readonly string[] {
   const { name, bundleId, isHelperApp, source, t } = input;
@@ -715,11 +673,9 @@ export function cuaTroubleshootingTips(input: {
   return tips;
 }
 
-/** Waiting hint shown after clicking Open guide while macOS permission grant is pending. */
 export function cuaWaitingHint(input: {
   readonly name: string;
   readonly isHelperApp: boolean;
-  /** Labels in the caller's language. */
   readonly t: ComputerUseTranslate;
 }): string {
   const { t } = input;
@@ -744,12 +700,6 @@ function grantToPreflightStatus(
   return "waiting";
 }
 
-/**
- * Derives structured Windows or Linux readiness items and troubleshooting tips from host permissions.
- * Prefers host-supplied `preflightItems` when available and falls back to accurate OS-specific checks
- * covering Windows (Session 0, UI Automation, UAC, UIPI, Smart App Control) and Linux
- * (X11/XWayland/Wayland, AT-SPI, desktop portal, compositor, foreground input).
- */
 export function derivePlatformReadinessChecklist(
   platform: "windows" | "linux",
   permissions: ComputerUsePermissions | null,
@@ -867,14 +817,9 @@ function linuxTips(t: ComputerUseTranslate): ReadonlyArray<string> {
   ];
 }
 
-/** Turns on toolkit accessibility so apps expose their controls over AT-SPI (GNOME). */
 export const LINUX_ATSPI_COMMAND = "gsettings set org.gnome.desktop.interface toolkit-accessibility true";
-/** Starts a compositor on a bare X11 display so window capture works. */
 export const LINUX_X11_COMPOSITOR_COMMAND = "setsid xcompmgr >/dev/null 2>&1 &";
-/**
- * Optional: lets this user write /dev/uinput (background input on X11) through a dedicated `uinput` group, which
- * grants creating input devices only (never reading keyboards). Takes effect after logging out and back in.
- */
+/** Dedicated `uinput` group grants device creation only (never keyboard reads); requires re-login. */
 export const LINUX_UINPUT_SETUP_COMMAND =
   `sudo groupadd -f uinput && echo 'KERNEL=="uinput", GROUP="uinput", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/60-goat-uinput.rules && sudo usermod -aG uinput "$USER" && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=uinput`;
 
@@ -884,14 +829,12 @@ function probeStatus(value: string | undefined): PlatformPreflightStatus {
   return value !== undefined && PROBE_STATUSES.has(value) ? (value as PlatformPreflightStatus) : "waiting";
 }
 
-/** A Linux check that leaves the driver working with less; `waiting` (the desktop asks on first use) is none. */
 const LINUX_GAP_STATUSES: ReadonlySet<string> = new Set(["action_needed", "unavailable", "limited"]);
 
 function hasLinuxGaps(session: ComputerUsePermissions["linuxSession"]): boolean {
   return session !== undefined && [session.session, session.atspi, session.capture, session.input].some((s) => LINUX_GAP_STATUSES.has(s));
 }
 
-/** The Linux checklist from the host's own session checks (`linuxSession`), which need no driver. */
 function linuxSessionItems(
   session: NonNullable<ComputerUsePermissions["linuxSession"]>,
   t: ComputerUseTranslate,
@@ -931,7 +874,6 @@ function linuxSessionItems(
   ];
 }
 
-/** Non-macOS platform guidance for Linux, Windows, and browser sessions. */
 export function nonMacPlatformGuidance(
   platform: Exclude<ComputerUsePlatformKind, "macos">,
   t: ComputerUseTranslate,
@@ -958,7 +900,6 @@ export function nonMacPlatformGuidance(
   }
 }
 
-/** Clock time of the last helper check, formatted for `locale` (a BCP 47 tag such as "en" or "ko"). */
 export function formatCheckedAt(checkedAt: number | null, locale: string): string | null {
   if (checkedAt === null || !Number.isFinite(checkedAt) || checkedAt <= 0) return null;
   try {

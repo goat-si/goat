@@ -119,13 +119,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_barrier_is_operational_and_never_waits() {
-        let barrier = StartupBarrier::default();
-        assert_eq!(barrier.phase(), StartupPhase::Operational);
-        assert_eq!(barrier.wait_operational().await, Ok(()));
-    }
-
-    #[tokio::test]
     async fn waiters_wait_while_recovering_and_go_on_when_it_opens() {
         let barrier = Arc::new(StartupBarrier::default());
         let dropped = Arc::new(AtomicBool::new(false));

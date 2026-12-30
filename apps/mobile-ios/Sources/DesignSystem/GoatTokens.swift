@@ -106,6 +106,11 @@ public struct GoatColorPalette: Sendable, Equatable {
     /// How marks in replies are drawn.
     public var marks = GoatMarkTheme.plain
 
+    /// High-contrast solid crimson stop-action fill guaranteed >= 4.5:1 with white foreground in both Light and Dark.
+    public var stopActionFill: GoatHexColor {
+        isDark ? GoatHexColor(hex: 0xDC2626) : GoatHexColor(hex: 0x9E1C22)
+    }
+
     public static let light = GoatColorPalette(
         screen: GoatHexColor(hex: 0xF1F2F4),
         card: GoatHexColor(hex: 0xFDFDFE),

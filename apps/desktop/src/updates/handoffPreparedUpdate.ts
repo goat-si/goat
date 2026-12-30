@@ -81,6 +81,10 @@ async function shouldUseSystemdRun(
   return false;
 }
 
+function escapeSystemdExecArgs(args: readonly string[]): string[] {
+  return args.map((arg) => arg.replaceAll("$", () => "$$"));
+}
+
 /**
  * Waits for `$STAGING/helper.ready` (`<swapGeneration>:<helperPid>`) written atomically by
  * `SWAP_HELPER_SCRIPT` on startup. Critical for `systemd-run`, where `spawnDetached` returns the
@@ -236,7 +240,7 @@ export async function handoffPreparedUpdate(
     const supervisor = request.platform === "darwin" ? await findUpdateSupervisor(request.execPath) : null;
     const spawnFile = useSystemd ? "systemd-run" : supervisor ?? "/bin/sh";
     const spawnArgs = useSystemd
-      ? ["--user", "--collect", "--quiet", "--property=KillMode=process", `--unit=goat2-desktop-update-${request.processId}`, "/bin/sh", ...shArgs]
+      ? ["--user", "--collect", "--quiet", "--property=KillMode=process", `--unit=goat2-desktop-update-${request.processId}`, "/bin/sh", ...escapeSystemdExecArgs(shArgs)]
       : supervisor !== null ? ["--handoff-v1", ...shArgs] : shArgs;
 
     let spawnedPid: number | undefined;

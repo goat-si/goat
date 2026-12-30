@@ -6,10 +6,17 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::*;
-use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_host::config::HostConfig;
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+#[path = "support/thread_created.rs"]
+mod thread_created;
+use fake_config::fake_config;
+use thread_created::thread_created;
 
 async fn frame_type(
     ws: &mut tokio_tungstenite::WebSocketStream<
@@ -68,18 +75,8 @@ fn completed(thread: &ThreadId, id: &str, text: &str) -> LogEvent {
 async fn fork_subscription_includes_source_through_boundary() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
         ui_token: Some("test-token".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
+        ..fake_config(dir.path())
     };
     let fake = FakeEngine::new(FakeScript::default());
     let restart_config = cfg.clone();
@@ -94,23 +91,8 @@ async fn fork_subscription_includes_source_through_boundary() {
     let source = ThreadId::new("history-source");
     let child = ThreadId::new("history-child");
     let created = ThreadCreated {
-        capability_ceiling: None,
-        kind: ThreadKind::User,
-        title: "source".into(),
-        project_id: None,
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
         engine: card.engine,
-        follow_up_mode: FollowUpMode::Steer,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..thread_created("source")
     };
     store.create(&source, created.clone()).unwrap();
     store
@@ -238,18 +220,8 @@ async fn fork_subscription_includes_source_through_boundary() {
 async fn inherited_and_child_page_share_the_encoded_budget() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
         ui_token: Some("test-token".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
+        ..fake_config(dir.path())
     };
     let running = goat2_host::server::start_with_engine(
         cfg,
@@ -265,23 +237,8 @@ async fn inherited_and_child_page_share_the_encoded_budget() {
     let source = ThreadId::new("budget-source");
     let child = ThreadId::new("budget-child");
     let created = ThreadCreated {
-        capability_ceiling: None,
-        kind: ThreadKind::User,
-        title: "source".into(),
-        project_id: None,
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
         engine: card.engine,
-        follow_up_mode: FollowUpMode::Steer,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..thread_created("source")
     };
     store.create(&source, created.clone()).unwrap();
     store

@@ -1,11 +1,7 @@
-//! Built-in cloud-agents skill: how an agent starts, follows and ends work on a provider's machines without surprising costs.
-//!
-//! Contains no currency sigil, so skill parsers never read its text as a skill mention.
+//! Keep currency sigils out of the cloud agent guide to avoid accidental mentions.
 
-/// Kebab-case slug of the skill.
 pub const CLOUD_AGENTS_SKILL_SLUG: &str = "cloud-agents";
 
-/// Loaded on a turn whose message names the skill.
 pub const CLOUD_AGENTS_SKILL_MD: &str = r#"---
 name: cloud-agents
 description: Start, follow and end Devin Cloud and Grok Cloud sessions through GOAT without waking machines or adding cost by accident.

@@ -38,8 +38,7 @@ impl Ending {
         if text.ends_with([',', '，', '、', '…']) || text.ends_with("...") {
             return Self::Unfinished;
         }
-        // Only exempt the exact standalone answer. A longer phrase ending in
-        // the same syllables may still be a connective or a particle.
+        // Only standalone answers qualify. A matching suffix may be a connective or particle.
         let standalone = matches!(words, "사과" | "보고서" | "여기서");
         if !punctuated
             && !standalone
@@ -76,8 +75,7 @@ pub(super) fn live_vad(sample_rate_hz: u32) -> EnergyVad {
     })
 }
 
-/// Keep the current preview's timing decisions, without retaining transcript text.
-/// Neither pre-roll nor quiet hangover frames count towards the duration.
+/// Retain timing only. Exclude pre-roll and quiet hangover from speech duration.
 #[derive(Default)]
 pub(super) struct LiveTurn {
     voiced_ms: u32,

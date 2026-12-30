@@ -1,8 +1,4 @@
-// Settings -> Browser -> Chrome Extension Bridge card.
-// Replaces the legacy static "Built-in" stub with real 3-OS Chromium browser discovery,
-// live connected Chrome MV3 profiles, 1-click install/repair, explicit takeover confirmation,
-// two-step uninstall, and localized diagnostics over both local and Pen 2 remote machines.
-// Zero useEffect hooks and zero manual memoization hooks.
+// Both local and remote Chrome bridges require explicit takeover confirmation and a two-step uninstall.
 import { useState, type FormEvent } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";

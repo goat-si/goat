@@ -40,15 +40,14 @@ use super::vcs_watcher::{
 #[cfg(target_os = "linux")]
 use super::vcs_watcher::{remove_linux_watches_under, watch_linux_worktree_dirs};
 
-const LOCAL_DEBOUNCE: Duration = Duration::from_millis(80);
+pub(super) const LOCAL_DEBOUNCE: Duration = Duration::from_millis(300);
 const INDEX_LOCK_RETRY_BASE: Duration = Duration::from_millis(200);
 const INDEX_LOCK_RETRY_MAX: Duration = Duration::from_secs(30);
 const MAX_TRANSIENT_STATUS_RETRIES: usize = 3;
 const MIN_AUTO_FETCH_INTERVAL_MS: u32 = 100;
 const WINDOWS_RESYNC_INTERVAL: Duration = Duration::from_secs(30);
-/// A degraded watcher's fallback polls back off to this many periods once
-/// [DEGRADED_RESYNC_IDLE_STREAK] polls in a row found no change (Perf-R7); a change, a watcher
-/// event or a host Git mutation brings back one poll per period.
+/// After [DEGRADED_RESYNC_IDLE_STREAK] quiet polls, skip to this interval. Changes, watcher
+/// events and host Git mutations restore the base period.
 const DEGRADED_RESYNC_IDLE_FACTOR: u32 = 6;
 const DEGRADED_RESYNC_IDLE_STREAK: u32 = 3;
 const MAX_PENDING_NOISY_PREFIXES: usize = 64;
@@ -82,8 +81,7 @@ pub(super) async fn wait_ready(ready_rx: &watch::Receiver<bool>) {
     }
 }
 
-/// The fallback poll for one watcher: every `period`, backing off while nothing changes when
-/// `backoff` is set. The first poll comes one period after the initial snapshot.
+/// First poll follows one period after the snapshot. Idle backoff is optional.
 fn resync_scan(period: Duration, backoff: bool) -> AdaptiveScanLoop {
     let idle = if backoff {
         period.saturating_mul(DEGRADED_RESYNC_IDLE_FACTOR)
@@ -490,11 +488,8 @@ pub(super) async fn run_status_debouncer(
 
         let revision_before = status_revision(&entry);
         if is_local {
-            // Only force-emit unchanged status snapshots while the working tree is dirty so
-            // same-line-count edits still advance `revision` for live diff refreshes. When the
-            // working tree is clean and status matches `last_status`, suppress spurious frames
-            // caused by delayed OS watcher replays (e.g. macOS FSEvents delivering pre-subscribe
-            // setup events after `FSEventStreamStart`).
+            // Force revisions on dirty trees even when line counts match. Suppress identical
+            // clean snapshots from delayed watcher events such as pre-subscribe macOS FSEvents.
             let force_emit = status.has_working_tree_changes;
             publish_status_update(
                 &entry,

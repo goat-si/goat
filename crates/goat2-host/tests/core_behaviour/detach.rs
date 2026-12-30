@@ -76,10 +76,8 @@ async fn finish(t: &T, id: &ThreadId) {
 async fn start_worker(t: &T, parent: &ThreadId) -> ThreadId {
     let me = caller(t, parent).await;
     let input = ThreadStartMcpInput {
-        capabilities: None,
-        task: "child task".into(),
         mode: Some(StartMode::Async),
-        ..thread_start_input("")
+        ..thread_start_input("child task")
     };
     let started = t.host.mcp().thread_start(&me, input).await;
     ThreadId::new(
@@ -93,8 +91,7 @@ async fn start_worker(t: &T, parent: &ThreadId) -> ThreadId {
 async fn detaching_a_running_launch_ends_its_wakes_and_lets_the_launcher_be_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let t = open_at(dir.path(), None, FakeEngine::new(manual()), 1).await;
-    let old = start_user_thread(&t, "dt-old", Some("go")).await;
-    eventually("launcher running", || running(&t, &old)).await;
+    let old = t.start_running("dt-old", "go", "launcher running").await;
     let launched = launch(
         &t,
         &old,
@@ -130,8 +127,7 @@ async fn detaching_a_running_launch_ends_its_wakes_and_lets_the_launcher_be_dele
 #[tokio::test]
 async fn a_detached_launch_never_wakes_its_old_launcher() {
     let t = setup(manual()).await;
-    let old = start_user_thread(&t, "dw-old", Some("go")).await;
-    eventually("launcher running", || running(&t, &old)).await;
+    let old = t.start_running("dw-old", "go", "launcher running").await;
     let mut lanes = Vec::new();
     for key in ["dw-cut", "dw-linked"] {
         let launched = launch(
@@ -171,8 +167,7 @@ async fn a_detached_launch_never_wakes_its_old_launcher() {
 #[tokio::test]
 async fn detaching_a_finished_worker_makes_it_a_top_level_thread_even_when_archived() {
     let t = setup(manual()).await;
-    let old = start_user_thread(&t, "dk-old", Some("go")).await;
-    eventually("parent running", || running(&t, &old)).await;
+    let old = t.start_running("dk-old", "go", "parent running").await;
     let worker = start_worker(&t, &old).await;
     eventually("worker running", || running(&t, &worker)).await;
     let busy = person_detach(&t, &worker, "dk-busy").await.unwrap_err();
@@ -181,16 +176,8 @@ async fn detaching_a_finished_worker_makes_it_a_top_level_thread_even_when_archi
     finish(&t, &worker).await;
     eventually("report", || count(&t, &old, "child.reported") == 1).await;
     finish(&t, &old).await;
-    t.host
-        .command(ClientFrame::ArchiveThread {
-            req_id: "r-dk-arch".into(),
-            client_request_id: "dk-arch".into(),
-            thread_id: worker.clone(),
-            archived: true,
-            machine: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(archive_frame(worker.clone(), "r-dk-arch", "dk-arch", true))
+        .await;
     let refused = delete(&t, &old, "dk-del-1").await.unwrap_err();
     assert!(refused.contains("detach its linked children"), "{refused}");
     person_detach(&t, &worker, "dk-1").await.unwrap();
@@ -206,9 +193,7 @@ async fn detaching_a_finished_worker_makes_it_a_top_level_thread_even_when_archi
 #[tokio::test]
 async fn a_bots_launch_cannot_be_detached_or_made_unlinked() {
     let t = setup(manual()).await;
-    let bot = main_bot(&t);
-    send(&t, &bot, "db-go", "work", InputMode::Followup).await;
-    eventually("bot running", || running(&t, &bot)).await;
+    let bot = t.running_bot("db-go", "work").await;
     let launched = launch(&t, &bot, serde_json::json!({"clientRequestId": "db-lane"})).await;
     let lane = ThreadId::new(value(&launched)["threadId"].as_str().unwrap());
     let me = caller(&t, &bot).await;
@@ -222,8 +207,7 @@ async fn a_bots_launch_cannot_be_detached_or_made_unlinked() {
 #[tokio::test]
 async fn an_unlinked_launch_is_an_independent_thread() {
     let t = setup(manual()).await;
-    let old = start_user_thread(&t, "ul-old", Some("go")).await;
-    eventually("launcher running", || running(&t, &old)).await;
+    let old = t.start_running("ul-old", "go", "launcher running").await;
     let contradicting = launch(
         &t,
         &old,
@@ -273,8 +257,7 @@ async fn detaching_a_top_level_thread_is_refused_without_waiting_for_its_fence()
 #[tokio::test]
 async fn a_detach_waiting_for_its_thread_leaves_the_launchers_fence_free() {
     let t = setup(manual()).await;
-    let old = start_user_thread(&t, "dl-old", Some("go")).await;
-    eventually("launcher running", || running(&t, &old)).await;
+    let old = t.start_running("dl-old", "go", "launcher running").await;
     let launched = launch(&t, &old, serde_json::json!({"clientRequestId": "dl-lane"})).await;
     let lane = ThreadId::new(value(&launched)["threadId"].as_str().unwrap());
     eventually("lane running", || running(&t, &lane)).await;
@@ -305,8 +288,7 @@ async fn a_detach_waiting_for_its_thread_leaves_the_launchers_fence_free() {
 #[tokio::test]
 async fn an_unlinked_or_detached_thread_keeps_its_launchers_private_mark() {
     let t = setup(manual()).await;
-    let old = start_user_thread(&t, "dp-old", Some("go")).await;
-    eventually("launcher running", || running(&t, &old)).await;
+    let old = t.start_running("dp-old", "go", "launcher running").await;
     let linked = launch(&t, &old, serde_json::json!({"clientRequestId": "dp-lane"})).await;
     let marks = goat2_host_ports::google_disconnect::PurgeHost::connectors(&t.host).unwrap();
     marks.mark_private_output([old.as_str()]);
@@ -323,8 +305,7 @@ async fn an_unlinked_or_detached_thread_keeps_its_launchers_private_mark() {
 #[tokio::test]
 async fn a_repeated_launch_call_does_not_link_a_detached_thread_again() {
     let t = setup(manual()).await;
-    let old = start_user_thread(&t, "dr-old", Some("go")).await;
-    eventually("launcher running", || running(&t, &old)).await;
+    let old = t.start_running("dr-old", "go", "launcher running").await;
     let me = caller(&t, &old).await;
     let again = || {
         let args = serde_json::json!({

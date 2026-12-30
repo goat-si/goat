@@ -127,6 +127,10 @@ pub trait CardSource: Send + Sync + 'static {
     fn commit_upgrade(&self, _candidate: &mut Self::Conn) -> bool {
         true
     }
+
+    /// Notifies the source when a dial fails or times out (including [OPEN_TIMEOUT] cancellation
+    /// after a planned replay kept the previous connection marked connected).
+    fn on_open_failed(&self, _error: &LinkError, _was_replacing: bool) {}
 }
 
 /// Wakes only an active retry wait; requests outside a wait are discarded.
@@ -177,6 +181,10 @@ pub trait CardConn: Send {
     fn relay(&self) -> Option<String> {
         None
     }
+
+    /// Marks this connection as being closed for a planned replay (refill/opened) rather than an
+    /// unexpected disconnect, so its `Drop` does not flash the machine offline/unreachable.
+    fn mark_replacing(&mut self) {}
 }
 
 /// One dial attempt, times in ms since the Unix epoch (lane D cross-checks them with its accept times).
@@ -312,6 +320,7 @@ pub async fn run_link_with_retry<S: CardSource>(
     let mut established = false;
     let mut first = true;
     let mut immediate = false;
+    let mut planned_replay = false;
     let mut reason = None;
     source.link_status_changed(MachineLinkStatus {
         phase: MachineLinkPhase::Connecting,
@@ -350,16 +359,18 @@ pub async fn run_link_with_retry<S: CardSource>(
                 _ = requested => { failures = 0; short_drops = 0; }
             }
         }
-        if !initial {
+        if !initial && !planned_replay {
             source.link_status_changed(MachineLinkStatus {
                 phase: MachineLinkPhase::Reconnecting,
                 retry_at: None,
                 reason: reason.clone(),
             });
         }
+        let was_replacing = planned_replay;
         // Only the first reconnect after a requested replay skips backoff. If that dial fails,
         // the normal retry delay applies rather than spinning on an unavailable peer.
         immediate = false;
+        planned_replay = false;
         let slot = gate.admit(rank).await;
         let (started_seq, released) = (slot.granted(), slot.released());
         let after = feed.apply(|p| {
@@ -400,6 +411,7 @@ pub async fn run_link_with_retry<S: CardSource>(
         let mut conn = match opened {
             Ok(conn) => conn,
             Err(error) => {
+                source.on_open_failed(&error, was_replacing);
                 reason = Some(match error {
                     LinkError::Unreachable => MachineLinkReason::Unreachable,
                     LinkError::Refused => MachineLinkReason::Refused,
@@ -410,8 +422,12 @@ pub async fn run_link_with_retry<S: CardSource>(
                     p.disconnected();
                     (Vec::new(), ())
                 });
-                if let Some(last) = stats.lock().unwrap_or_else(|p| p.into_inner()).last() {
-                    last.failed_ms = Some(now_ms());
+                {
+                    let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
+                    s.connected = false;
+                    if let Some(last) = s.last() {
+                        last.failed_ms = Some(now_ms());
+                    }
                 }
                 failures = failures.saturating_add(1);
                 established = false;
@@ -446,7 +462,8 @@ pub async fn run_link_with_retry<S: CardSource>(
             short_drops = 0;
             refused = false;
         }
-        if !matches!(ended, Some(ReplayReason::Refill | ReplayReason::Opened)) {
+        planned_replay = matches!(ended, Some(ReplayReason::Refill | ReplayReason::Opened));
+        if !planned_replay {
             up_since = None;
         }
         immediate = match ended {
@@ -466,13 +483,17 @@ pub async fn run_link_with_retry<S: CardSource>(
                 false
             }
         };
-        reason = Some(MachineLinkReason::Disconnected);
         feed.apply(|p| {
             p.disconnected();
             (Vec::new(), ())
         });
-        stats.lock().unwrap_or_else(|p| p.into_inner()).connected = false;
-        feed.set_reachable(false);
+        if planned_replay {
+            conn.mark_replacing();
+        } else {
+            reason = Some(MachineLinkReason::Disconnected);
+            stats.lock().unwrap_or_else(|p| p.into_inner()).connected = false;
+            feed.set_reachable(false);
+        }
     }
 }
 
@@ -491,9 +512,17 @@ impl Drop for Settle {
     }
 }
 
-/// The wait before the next upgrade attempt.
-fn upgrade_wait() -> Duration {
-    DIRECT_UPGRADE_INTERVAL + UPGRADE_JITTER.mul_f64(rand::rng().random::<f64>())
+/// Upper bound on backoff between repeated failed direct/primary-relay upgrade attempts.
+const DIRECT_UPGRADE_MAX_INTERVAL: Duration = Duration::from_secs(600);
+
+/// The wait before the next upgrade attempt: 1x for the first two attempts, then doubles up to
+/// [DIRECT_UPGRADE_MAX_INTERVAL] so permanently relayed links do not probe every 60 s forever.
+fn upgrade_wait(consecutive_failures: u32) -> Duration {
+    let shift = consecutive_failures.saturating_sub(1).min(4);
+    let base = DIRECT_UPGRADE_INTERVAL
+        .saturating_mul(1u32 << shift)
+        .min(DIRECT_UPGRADE_MAX_INTERVAL);
+    base + UPGRADE_JITTER.mul_f64(rand::rng().random::<f64>())
 }
 
 /// An upgrade attempt in flight: the direct candidate's open, and the cursor it subscribed from.
@@ -528,7 +557,8 @@ async fn pump<S: CardSource>(
     };
     // A refill is waiting for `next_refill`.
     let mut waiting = false;
-    let mut try_at = tokio::time::Instant::now() + upgrade_wait();
+    let mut upgrade_failures = 0u32;
+    let mut try_at = tokio::time::Instant::now() + upgrade_wait(0);
     let mut attempt: Option<Attempt<'_, S::Conn>> = None;
     loop {
         let first = tokio::select! {
@@ -547,7 +577,7 @@ async fn pump<S: CardSource>(
                 continue;
             }
             _ = tokio::time::sleep_until(try_at), if attempt.is_none() => {
-                try_at = tokio::time::Instant::now() + upgrade_wait();
+                try_at = tokio::time::Instant::now() + upgrade_wait(upgrade_failures);
                 if !conn.relayed() {
                     continue;
                 }
@@ -583,16 +613,18 @@ async fn pump<S: CardSource>(
             }, if attempt.is_some() => {
                 let Some((candidate, epoch)) = candidate else { continue };
                 attempt = None;
-                try_at = tokio::time::Instant::now() + upgrade_wait();
-                let Some(mut candidate) = candidate else {
-                    continue;
-                };
-                let same = feed.apply(|p| (Vec::new(), p.resume_from()))
-                    .is_some_and(|(now, _)| now == epoch);
-                if same && source.commit_upgrade(&mut candidate) {
-                    *conn = candidate;
-                    stats.lock().unwrap_or_else(|p| p.into_inner()).upgrades += 1;
+                let mut upgraded = false;
+                if let Some(mut candidate) = candidate {
+                    let same = feed.apply(|p| (Vec::new(), p.resume_from()))
+                        .is_some_and(|(now, _)| now == epoch);
+                    if same && source.commit_upgrade(&mut candidate) {
+                        *conn = candidate;
+                        stats.lock().unwrap_or_else(|p| p.into_inner()).upgrades += 1;
+                        upgraded = true;
+                    }
                 }
+                upgrade_failures = if upgraded { 0 } else { upgrade_failures.saturating_add(1) };
+                try_at = tokio::time::Instant::now() + upgrade_wait(upgrade_failures);
                 continue;
             }
         };
@@ -660,3 +692,294 @@ mod tests;
 #[cfg(test)]
 #[path = "link_upgrade_tests.rs"]
 mod upgrade_tests;
+
+#[cfg(test)]
+mod p0_inbox_and_storm_tests {
+    use super::*;
+    use crate::remote::{RemoteCards, RemoteEvent};
+    use goat2_contracts::{MachineRef, NeedsYou, RequestKind, ThreadStatus};
+    use std::num::NonZeroUsize;
+    use tokio::sync::mpsc;
+
+    const CARD_JSON: &str =
+        include_str!("../../goat2-contracts/tests/fixtures/thread_card/example.json");
+    const TS: &str = "2026-12-29T00:00:00Z";
+
+    fn make_card(id: &str, seq: u64, at: &str, ask: bool) -> ThreadCard {
+        let mut c: ThreadCard = serde_json::from_str(CARD_JSON).unwrap();
+        c.id = ThreadId::new(id);
+        c.card_seq = seq;
+        c.updated_at = at.into();
+        c.status = if ask {
+            ThreadStatus::NeedsYou
+        } else {
+            ThreadStatus::Idle
+        };
+        c.needs_you = ask.then(|| NeedsYou {
+            kind: RequestKind::Approval,
+            summary: format!("Approve {id}"),
+            request_id: Some(goat2_contracts::RequestId::new(format!("req-{id}"))),
+        });
+        c.needs_you_at = ask.then(|| at.into());
+        c.open_asks = u32::from(ask);
+        c
+    }
+
+    fn peer(node: &str) -> MachineRef {
+        MachineRef {
+            node_id: node.into(),
+            name: node.into(),
+        }
+    }
+
+    type OpenReply =
+        tokio::sync::oneshot::Sender<Result<mpsc::UnboundedReceiver<SourceFrame>, LinkError>>;
+
+    struct ScriptedSource {
+        opened: mpsc::UnboundedSender<(Option<(Epoch, u64)>, OpenReply)>,
+    }
+
+    struct ChanConn(mpsc::UnboundedReceiver<SourceFrame>);
+    impl CardConn for ChanConn {
+        async fn next(&mut self) -> Option<SourceFrame> {
+            self.0.recv().await
+        }
+    }
+
+    impl CardSource for ScriptedSource {
+        type Conn = ChanConn;
+        async fn open(&mut self, after: Option<(Epoch, u64)>) -> Result<ChanConn, LinkError> {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = self.opened.send((after, tx));
+            rx.await
+                .unwrap_or(Err(LinkError::Unreachable))
+                .map(ChanConn)
+        }
+    }
+
+    #[test]
+    fn detached_and_hydrated_peers_retain_remote_inbox_items() {
+        let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+        let mut feed = hub.attach(peer("alpha")).unwrap();
+        feed.apply(|p| {
+            let mut out = p.changed(make_card("thr-a", 1, TS, true));
+            out.extend(p.caught_up(Epoch::new("ep-a"), 1));
+            (out, ())
+        });
+        assert_eq!(hub.inbox_snapshot().len(), 1);
+
+        // Policy detach (LRU / Summary / idle / relay rotate) must NOT vanish inbox items.
+        assert!(hub.detach("alpha"));
+        assert_eq!(
+            hub.inbox_snapshot().len(),
+            1,
+            "detached reachable peer must retain remote inbox items"
+        );
+
+        // Reattaching while dialing keeps inbox items visible.
+        let mut reattached = hub.attach(peer("alpha")).unwrap();
+        assert_eq!(
+            hub.inbox_snapshot().len(),
+            1,
+            "reattaching peer must retain remote inbox items while dialing"
+        );
+
+        // Explicit unreachable on an attached link STILL excludes offline peer (B-F08).
+        reattached.set_reachable(false);
+        assert_eq!(
+            hub.inbox_snapshot().len(),
+            0,
+            "genuinely unreachable attached peer must be excluded (B-F08)"
+        );
+
+        // Hydrated detached peer from disk cache surfaces persisted inbox items immediately.
+        hub.hydrate_detached(
+            peer("beta"),
+            Epoch::new("ep-b"),
+            1,
+            vec![make_card("thr-b", 1, TS, true)],
+        )
+        .unwrap();
+        assert_eq!(
+            hub.inbox_snapshot().len(),
+            1,
+            "hydrated detached peer must expose persisted inbox items"
+        );
+
+        // Unlinked peer surfaces Plane-1 live-head inbox items and reconciles detached peers.
+        hub.set_unlinked_inbox(
+            peer("gamma"),
+            vec![Arc::new(make_card("thr-g", 0, TS, true))],
+            0,
+        );
+        assert_eq!(hub.inbox_snapshot().len(), 2);
+        hub.set_unlinked_inbox(
+            peer("beta"),
+            vec![Arc::new(make_card("thr-b2", 0, TS, true))],
+            0,
+        );
+        let snap = hub.inbox_snapshot();
+        let beta = snap.iter().find(|m| m.machine.node_id == "beta").unwrap();
+        assert_eq!(beta.cards.len(), 1);
+        assert_eq!(beta.cards[0].id, ThreadId::new("thr-b2"));
+        // Attached unreachable peer `alpha` must NOT resurrect via unlinked inbox fallback.
+        hub.set_unlinked_inbox(
+            peer("alpha"),
+            vec![Arc::new(make_card("thr-a", 0, TS, true))],
+            0,
+        );
+        assert!(
+            hub.inbox_snapshot()
+                .iter()
+                .all(|m| m.machine.node_id != "alpha")
+        );
+
+        // C-Gate R1 P1 #1b: clear_unlinked_inbox clears detached inbox_retained (B-F08).
+        hub.clear_unlinked_inbox("beta");
+        assert!(
+            hub.inbox_snapshot()
+                .iter()
+                .all(|m| m.machine.node_id != "beta")
+        );
+
+        // C-Gate R1 P1 #1c: unreachable-then-detached peer recovering via set_unlinked_inbox reappears.
+        assert!(hub.detach("alpha"));
+        hub.set_unlinked_inbox(
+            peer("alpha"),
+            vec![Arc::new(make_card("thr-a-rec", 0, TS, true))],
+            0,
+        );
+        assert!(
+            hub.inbox_snapshot().iter().any(
+                |m| m.machine.node_id == "alpha" && m.cards[0].id == ThreadId::new("thr-a-rec")
+            )
+        );
+
+        // C-Gate R1 P1 #2: freshly attaching an unlinked peer keeps Plane-1 items visible until synced/failed.
+        let mut feed_g = hub.attach(peer("gamma")).unwrap();
+        assert!(
+            hub.inbox_snapshot()
+                .iter()
+                .any(|m| m.machine.node_id == "gamma")
+        );
+        feed_g.set_reachable(false);
+        assert!(
+            hub.inbox_snapshot()
+                .iter()
+                .all(|m| m.machine.node_id != "gamma")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn planned_refill_keeps_remote_inbox_visible_until_reconnect_fails() {
+        let hub = RemoteCards::new(NonZeroUsize::new(2).unwrap());
+        let (opened_tx, mut opened_rx) = mpsc::unbounded_channel();
+        let stats = Arc::new(Mutex::new(LinkStats::default()));
+        let task = tokio::spawn(run_link(
+            hub.attach(peer("m")).unwrap(),
+            ScriptedSource { opened: opened_tx },
+            DialGate::default(),
+            DialRank::Direct,
+            stats.clone(),
+        ));
+
+        let (_, reply1) = tokio::time::timeout(Duration::from_secs(5), opened_rx.recv())
+            .await
+            .expect("first open")
+            .unwrap();
+        let (tx1, rx1) = mpsc::unbounded_channel();
+        reply1.send(Ok(rx1)).unwrap();
+        let mut events = hub.subscribe();
+        for (id, seq, at, ask) in [
+            ("ask-1", 1, "2026-12-29T00:00:02Z", true),
+            ("hot-1", 2, "2026-12-29T00:00:04Z", false),
+            ("hot-2", 3, "2026-12-29T00:00:03Z", false),
+            ("cold-1", 4, "2026-12-29T00:00:01Z", false),
+        ] {
+            tx1.send(SourceFrame::Changed(Box::new(make_card(id, seq, at, ask))))
+                .unwrap();
+        }
+        tx1.send(SourceFrame::CaughtUp {
+            epoch: Epoch::new("ep"),
+            card_seq: 4,
+        })
+        .unwrap();
+        while !matches!(
+            events.recv().await.unwrap(),
+            RemoteEvent::Changes { synced: true, .. }
+        ) {}
+        assert_eq!(hub.inbox_snapshot().len(), 1);
+        assert!(hub.counters()[0].omitted >= 1, "at least one omitted card");
+
+        // Removing a held quiet card triggers a planned Refill replay.
+        tx1.send(SourceFrame::Removed {
+            thread_id: ThreadId::new("hot-1"),
+            card_seq: 5,
+        })
+        .unwrap();
+        let (after2, reply2) = tokio::time::timeout(Duration::from_secs(5), opened_rx.recv())
+            .await
+            .expect("refill open")
+            .unwrap();
+        assert_eq!(after2, None, "refill replays from scratch");
+        assert_eq!(hub.inbox_snapshot().len(), 1);
+        assert!(hub.answer_one("m").unwrap().reachable);
+
+        // If the refill open actually FAILS, then the peer becomes unreachable and inbox hides it.
+        reply2.send(Err(LinkError::Unreachable)).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!hub.answer_one("m").unwrap().reachable);
+        assert_eq!(hub.inbox_snapshot().len(), 0);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_upgrade_attempts_back_off_after_second_failure() {
+        struct RelayedNone(
+            mpsc::UnboundedSender<mpsc::UnboundedSender<SourceFrame>>,
+            Arc<Mutex<Vec<tokio::time::Instant>>>,
+        );
+        struct RConn(mpsc::UnboundedReceiver<SourceFrame>);
+        impl CardConn for RConn {
+            async fn next(&mut self) -> Option<SourceFrame> {
+                self.0.recv().await
+            }
+            fn relayed(&self) -> bool {
+                true
+            }
+        }
+        impl CardSource for RelayedNone {
+            type Conn = RConn;
+            async fn open(&mut self, _: Option<(Epoch, u64)>) -> Result<RConn, LinkError> {
+                let (tx, rx) = mpsc::unbounded_channel();
+                let _ = self.0.send(tx);
+                Ok(RConn(rx))
+            }
+            fn open_direct(&self, _: (Epoch, u64)) -> impl Future<Output = Option<RConn>> + Send {
+                self.1.lock().unwrap().push(tokio::time::Instant::now());
+                std::future::ready(None)
+            }
+        }
+        let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+        let (opened_tx, mut opened_rx) = mpsc::unbounded_channel();
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let task = tokio::spawn(run_link(
+            hub.attach(peer("relayed")).unwrap(),
+            RelayedNone(opened_tx, attempts.clone()),
+            DialGate::default(),
+            DialRank::Relayed,
+            Arc::new(Mutex::new(LinkStats::default())),
+        ));
+        let tx = opened_rx.recv().await.unwrap();
+        tx.send(SourceFrame::CaughtUp {
+            epoch: Epoch::new("e"),
+            card_seq: 1,
+        })
+        .unwrap();
+        // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
+        tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+        let n = attempts.lock().unwrap().len();
+        assert!((4..=10).contains(&n), "backed off attempts in 30m: {n}");
+        task.abort();
+    }
+}

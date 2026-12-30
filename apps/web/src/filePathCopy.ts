@@ -51,10 +51,7 @@ const COPY_KEYS = {
   },
 } as const satisfies Record<FilePathCopyKind, Record<string, WebTranslationKey>>;
 
-/**
- * Reports success only after either the Clipboard API or its fallback succeeds.
- * Several paths go on separate lines, as VS Code and Zed copy a multi-selection.
- */
+/** Copy one path per line like VS Code and Zed. Report success only after a clipboard write succeeds. */
 export async function copyFilePath(path: string | readonly string[], kind: FilePathCopyKind) {
   const paths = typeof path === "string" ? [path] : path;
   if (paths.length === 0) return;

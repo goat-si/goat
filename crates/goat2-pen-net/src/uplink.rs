@@ -7,7 +7,8 @@ use crate::clock::{Cancel, timeout};
 use crate::conn::{BoxConn, close_code};
 use crate::limits::{
     AUTH_REFRESH_WRITE_TIMEOUT, AUTH_TIMEOUT, BACKOFF_RESET_AFTER, MAX_BACKOFF, MAX_SESSIONS,
-    MIN_BACKOFF, PING_INTERVAL, REPLACED_RESET_FACTOR, SILENCE_FACTOR,
+    MIN_BACKOFF, PERMANENT_HTTP_MAX_BACKOFF, PERMANENT_HTTP_MIN_BACKOFF, PING_INTERVAL,
+    REPLACED_RESET_FACTOR, SILENCE_FACTOR,
 };
 use crate::socket::Logf;
 use mux::{ForgetSeq, Mux, MuxSessions, watchdog};
@@ -129,6 +130,12 @@ pub struct UplinkOptions {
     pub min_backoff: Duration,
     /// See `min_backoff`.
     pub max_backoff: Duration,
+    /// Reconnect delay steps for permanent HTTP upgrade refusals (404 Not Found / 410 Gone),
+    /// doubling from `permanent_http_min_backoff` up to `permanent_http_max_backoff`. Zero falls
+    /// back to the normal `min_backoff..max_backoff` schedule.
+    pub permanent_http_min_backoff: Duration,
+    /// See `permanent_http_min_backoff`.
+    pub permanent_http_max_backoff: Duration,
     /// Above zero, `run` outlives a 4409: it waits this step, doubling up to `replaced_max_backoff` (each delay drawn
     /// from the upper half of its step), and dials again. Zero makes `run` return [`UplinkError::Replaced`].
     pub replaced_backoff: Duration,
@@ -154,6 +161,8 @@ impl Default for UplinkOptions {
             logf: None,
             min_backoff: MIN_BACKOFF,
             max_backoff: MAX_BACKOFF,
+            permanent_http_min_backoff: PERMANENT_HTTP_MIN_BACKOFF,
+            permanent_http_max_backoff: PERMANENT_HTTP_MAX_BACKOFF,
             replaced_backoff: Duration::ZERO,
             replaced_max_backoff: Duration::ZERO,
             on_replaced: None,
@@ -246,6 +255,15 @@ pub fn answer_challenge(
     let mut out = id.sign_pub().to_vec();
     out.extend_from_slice(&sig);
     Ok(out)
+}
+
+/// Whether `err` is a permanent HTTP upgrade refusal indicating a missing or retired relay
+/// endpoint (404 Not Found or 410 Gone), rather than a transient network, auth, or 5xx error.
+pub fn is_permanent_relay_http_error(err: &UplinkError) -> bool {
+    matches!(
+        err,
+        UplinkError::Dial(DialError::Http { status: 404 | 410 })
+    )
 }
 
 /// The next 4409 step after an uplink that ran for `lasted` (Go `Uplink.nextReplacedStep`).
@@ -371,6 +389,7 @@ impl Uplink {
     /// Keeps the uplink connected until `cancel` ends or, when `replaced_backoff` is zero, the relay replaces it.
     pub async fn run(&self, cancel: &Cancel) -> UplinkError {
         let mut backoff = self.opts.min_backoff;
+        let mut permanent_backoff = Duration::ZERO;
         let mut replaced_step = Duration::ZERO;
         loop {
             let err = self.run_once(cancel).await;
@@ -402,16 +421,46 @@ impl Uplink {
                     return UplinkError::Cancelled;
                 }
                 backoff = self.opts.min_backoff;
+                permanent_backoff = Duration::ZERO;
                 continue;
             }
             if self.take_kick() {
                 self.logf("uplink: redialing at once");
                 backoff = self.opts.min_backoff;
+                permanent_backoff = Duration::ZERO;
                 continue;
             }
             if lasted > BACKOFF_RESET_AFTER {
                 backoff = self.opts.min_backoff;
+                permanent_backoff = Duration::ZERO;
             }
+            if is_permanent_relay_http_error(&err)
+                && !self.opts.permanent_http_min_backoff.is_zero()
+            {
+                let perm_min = self.opts.permanent_http_min_backoff;
+                let perm_max = self.opts.permanent_http_max_backoff.max(perm_min);
+                if permanent_backoff.is_zero() {
+                    permanent_backoff = perm_min;
+                }
+                let delay = half_jitter(permanent_backoff, &*self.env.jitter);
+                self.logf(&format!(
+                    "uplink: {err} (permanent HTTP status); reconnecting in {delay:?}"
+                ));
+                let sleep = self.env.clock.sleep(delay);
+                tokio::select! {
+                    () = cancel.cancelled() => return UplinkError::Cancelled,
+                    () = self.wait_kick() => {
+                        self.logf("uplink: redialing at once");
+                        backoff = self.opts.min_backoff;
+                        permanent_backoff = Duration::ZERO;
+                        continue;
+                    }
+                    () = sleep => {}
+                }
+                permanent_backoff = permanent_backoff.saturating_mul(2).min(perm_max);
+                continue;
+            }
+            permanent_backoff = Duration::ZERO;
             let delay = half_jitter(backoff, &*self.env.jitter);
             self.logf(&format!("uplink: {err}; reconnecting in {delay:?}"));
             let sleep = self.env.clock.sleep(delay);
@@ -419,6 +468,7 @@ impl Uplink {
                 () = cancel.cancelled() => return UplinkError::Cancelled,
                 () = self.wait_kick() => {
                     backoff = self.opts.min_backoff;
+                    permanent_backoff = Duration::ZERO;
                     continue;
                 }
                 () = sleep => {}

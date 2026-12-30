@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use goat2_contracts::{
     ClientFrame, MachineRef, ModelSelection, ProviderInstanceId, ProviderProbeResult, RuntimeMode,
     ServerProviderAuth, ServerProviderAuthStatus, ServerProviderModel, ServerProviderState,
-    ThreadId, ThreadKind,
+    ThreadId,
 };
 use goat2_host::api::{McpHost, WsHost};
 use goat2_host::core::{Host, HostOptions};
@@ -39,6 +39,10 @@ use goat2_host::store::LaneAStore;
 use goat2_host_mcp_dispatch::HostMcp as _;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use start_thread::start_thread;
 
 fn sample_model(slug: &str) -> ServerProviderModel {
     ServerProviderModel {
@@ -186,31 +190,11 @@ impl TestEnv {
     async fn start_thread(&self, key: &str, provider: &str, model: &str) -> (ThreadId, String) {
         let resp = self
             .host
-            .command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                context_records: None,
-                interaction_mode: None,
-                attachments: None,
-                machine: None,
-                req_id: format!("req-{key}"),
-                client_request_id: format!("crid-{key}"),
-                project_id: None,
-                cwd: Some(self.workspace_dir.display().to_string()),
-                title: Some(format!("Thread {key}")),
-                kind: ThreadKind::User,
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                model_selection: Some(ModelSelection {
-                    instance_id: ProviderInstanceId::new(provider),
-                    model: model.to_owned(),
-                    options: None,
-                }),
-                runtime_mode: Some(RuntimeMode::FullAccess),
-                text: Some("hello".to_owned()),
-                mode: None,
-                workspace_strategy: None,
-            })
+            .command(start_thread(&format!("crid-{key}"), json!({
+                "title": format!("Thread {key}"), "cwd": self.workspace_dir.display().to_string(),
+                "modelSelection": {"instanceId": provider, "model": model},
+                "runtimeMode": RuntimeMode::FullAccess, "text": "hello"
+            })))
             .await
             .expect("start_thread");
         let tid = resp.thread_id.expect("thread_id");
@@ -378,31 +362,14 @@ async fn allowed_model_providers_enforced_across_settings_host_and_mcp() {
     // 5. StartThread targeting codex fails closed eagerly.
     let start_codex = env
         .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "req-codex-blocked".into(),
-            client_request_id: "crid-codex-blocked".into(),
-            project_id: None,
-            cwd: Some(env.workspace_dir.display().to_string()),
-            title: Some("Blocked".into()),
-            kind: ThreadKind::User,
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "gpt-6-astra".into(),
-                options: None,
+        .command(start_thread(
+            "crid-codex-blocked",
+            json!({
+                "title": "Blocked", "cwd": env.workspace_dir.display().to_string(),
+                "modelSelection": {"instanceId": "codex", "model": "gpt-6-astra"},
+                "runtimeMode": RuntimeMode::FullAccess, "text": "hi"
             }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            text: Some("hi".into()),
-            mode: None,
-            workspace_strategy: None,
-        })
+        ))
         .await;
     assert!(
         start_codex.is_err(),

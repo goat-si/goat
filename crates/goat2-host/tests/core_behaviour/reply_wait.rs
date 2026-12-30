@@ -8,17 +8,7 @@ use super::*;
 use goat2_host::api::{ThreadSendArgs, ThreadWaitArgs};
 
 fn send(id: &ThreadId, text: &str, mode: Option<InputMode>) -> ThreadSendArgs {
-    ThreadSendArgs {
-        thread_id: id.clone(),
-        host: None,
-        text: text.into(),
-        mode,
-        client_request_id: None,
-        wait_for_reply: None,
-        wait_timeout_ms: None,
-        reply_to: None,
-        attachments: None,
-    }
+    mcp_send_args(id.clone(), text, mode, None)
 }
 
 fn reply_args(id: &ThreadId, after: Option<u64>, input: Option<&str>, ms: u64) -> ThreadWaitArgs {
@@ -163,8 +153,7 @@ async fn each_caller_gets_the_reply_to_its_own_send_and_not_the_run_in_front() {
 async fn send_with_wait_for_reply_returns_the_reply_in_the_same_call() {
     let t = setup(manual()).await;
     let b = start_user_thread(&t, "rw2-b", None).await;
-    let a = start_user_thread(&t, "rw2-a", Some("a works")).await;
-    eventually("a running", || running(&t, &a)).await;
+    let a = t.start_running("rw2-a", "a works", "a running").await;
     let me = caller(&t, &a).await;
 
     let bad = t
@@ -235,14 +224,11 @@ async fn reply_waits_report_needs_human_still_running_and_idle() {
 
     assert!(t.fake.emit(
         &b,
-        goat2_host::engine::EngineEvent::RequestOpened {
-            turn_id: t.fake.active_turn(&b).unwrap(),
-            key: "rw3-approval".into(),
-            item_id: None,
-            kind: RequestKind::Approval,
-            summary: "May I run it?".into(),
-            item: None,
-        },
+        approval_event(
+            t.fake.active_turn(&b).unwrap(),
+            "rw3-approval",
+            "May I run it?"
+        ),
     ));
     let asks = ok(t
         .host
@@ -288,8 +274,7 @@ async fn a_message_in_a_held_queue_is_not_idle() {
     // Queue the MCP follow-up behind B's active run so Stop holds it in `queued_inputs`.
     t.fake.without_steering();
     let b = start_user_thread(&t, "rw4-b", Some("first")).await;
-    let a = start_user_thread(&t, "rw4-a", Some("a works")).await;
-    eventually("a running", || running(&t, &a)).await;
+    let a = t.start_running("rw4-a", "a works", "a running").await;
     eventually("b running", || running(&t, &b)).await;
     let me = caller(&t, &a).await;
     let sent = ok(t
@@ -299,16 +284,7 @@ async fn a_message_in_a_held_queue_is_not_idle() {
         .await);
     let input = sent["inputId"].as_str().unwrap().to_owned();
     let baseline = sent["baselineSeq"].as_u64().unwrap();
-    t.host
-        .command(ClientFrame::StopThread {
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "rw4-stop".into(),
-            thread_id: b.clone(),
-            expected_run_id: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(stop_frame(b.clone(), "r", "rw4-stop")).await;
     eventually("b stopped", || !running(&t, &b)).await;
     // Only A (running) is busy: B's held queue is not.
     eventually("b's held queue is not busy", || t.host.busy_threads() == 1).await;

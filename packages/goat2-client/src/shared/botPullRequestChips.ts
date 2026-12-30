@@ -1,6 +1,3 @@
-// Moved from packages/v1 client-runtime goatBot/pullRequestChips.ts (Cut 2B): a bot work row's pull request chips,
-// shared by the web bot home and the phone.
-
 /** The fields of a work row's pull request (the channel's bot row pull request) a chip reads. */
 export interface BotRowPullRequestChipInput {
   readonly repository: string;

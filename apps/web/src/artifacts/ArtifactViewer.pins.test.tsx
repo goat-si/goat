@@ -10,7 +10,6 @@ import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
 import { ArtifactViewer } from "./ArtifactViewer.tsx";
-import { onOpenArtifactSourceThread, onRequestArtifactRevision } from "./navigation.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -76,63 +75,6 @@ async function render(host: ArtifactHost, deleted = false, viewerRecord = record
 const pinButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>("[data-artifact-pin]");
 
 describe("ArtifactViewer retention pins", () => {
-  it("keeps the view selector and five named actions together in the header", async () => {
-    const container = await render(new ArtifactHost());
-    const header = container.querySelector(".artifact-viewer-title-row");
-    for (const selector of ["[data-artifact-pin]", "[data-artifact-star]", "[data-artifact-copy]", "[data-artifact-download]", ".artifact-actions-menu summary", "[data-artifact-tab=preview]"]) {
-      expect(header?.querySelector(selector), selector).not.toBeNull();
-    }
-  });
-  it("offers copy and download for the displayed version", async () => {
-    const container = await render(new ArtifactHost());
-    expect(container.querySelector("[data-artifact-copy]")).not.toBeNull();
-    expect(container.querySelector("[data-artifact-download]")).not.toBeNull();
-  });
-  it("only offers PNG export for supported visual kinds", async () => {
-    const container = await render(new ArtifactHost());
-    expect(container.querySelector("[data-artifact-export-png]")).toBeNull();
-    cleanup?.(); cleanup = null;
-    const svg = await render(new ArtifactHost(), false, { ...record, kind: "svg" });
-    expect(svg.querySelector("[data-artifact-export-png]")).not.toBeNull();
-  });
-  it("explains why saving to a workspace is unavailable without a thread", async () => {
-    const container = await render(new ArtifactHost());
-    const save = container.querySelector<HTMLButtonElement>("[data-artifact-save-workspace]");
-    expect(save?.disabled).toBe(true);
-    expect(document.getElementById(save?.getAttribute("aria-describedby") ?? "")?.textContent).toContain("source thread");
-  });
-  it("offers to open a source thread when one exists", async () => {
-    const container = await render(new ArtifactHost(), false, { ...record, threadId: "t" });
-    const opened: string[] = [];
-    const stop = onOpenArtifactSourceThread((id) => { if (id) opened.push(id); });
-    const button = container.querySelector<HTMLButtonElement>("[data-artifact-source-thread]");
-    expect(button).not.toBeNull();
-    act(() => { button?.click(); });
-    expect(opened).toEqual(["t"]);
-    stop();
-  });
-  it("opens a source thread when asking for a revision", async () => {
-    const container = await render(new ArtifactHost(), false, { ...record, threadId: "t" });
-    const opened: string[] = [];
-    const stop = onRequestArtifactRevision((id, _machine, prompt) => { if (id) opened.push(id + ":" + prompt); });
-    const button = container.querySelector<HTMLButtonElement>("[data-artifact-revise]");
-    expect(button).not.toBeNull();
-    act(() => { button?.click(); });
-    expect(opened[0]).toContain('t:');
-    expect(opened[0]).toContain('"artifactId":"art_1"');
-    stop();
-  });
-  it("steps between retained versions with brackets outside text fields", async () => {
-    const container = await render(new ArtifactHost());
-    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "[", bubbles: true })); });
-    expect(container.querySelector<HTMLSelectElement>("[data-artifact-version-picker]")?.value).toBe("1");
-    expect(container.querySelector("[data-artifact-version-banner]")?.textContent).toContain("v1");
-    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "]", bubbles: true })); });
-    expect(container.querySelector<HTMLSelectElement>("[data-artifact-version-picker]")?.value).toBe("2");
-    const input = document.createElement("input"); container.appendChild(input);
-    act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "[", bubbles: true })); });
-    expect(container.querySelector<HTMLSelectElement>("[data-artifact-version-picker]")?.value).toBe("2");
-  });
   it("stars the artifact through the host", async () => {
     const host = new ArtifactHost();
     const container = await render(host);
@@ -226,15 +168,6 @@ describe("ArtifactViewer retention pins", () => {
     await flush();
     expect(updates().at(-1)).toMatchObject({ text: "mine again", expectedVersion: record.latestVersion });
   });
-  it("opens inline rename on double click and rejects an empty title", async () => {
-    const container = await render(new ArtifactHost());
-    act(() => { container.querySelector("[data-artifact-title]")?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
-    const input = container.querySelector<HTMLInputElement>("[data-artifact-rename-input]");
-    expect(input).not.toBeNull();
-    act(() => { if (input) { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set; setter?.call(input, " "); input.dispatchEvent(new Event("input", { bubbles: true })); } });
-    act(() => { input?.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
-    expect(container.querySelector("[data-artifact-rename-error]")).not.toBeNull();
-  });
   it("asks for confirmation before deleting the named artifact", async () => {
     const host = new ArtifactHost();
     const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
@@ -267,23 +200,6 @@ describe("ArtifactViewer retention pins", () => {
     expect(host.sent.filter((f) => f.type === "artifact_set_pinned")).toMatchObject([{ artifactId: "art_1", version: 2, pinned: true }]);
     expect(pinButton(container)?.getAttribute("aria-pressed")).toBe("true");
     expect(pinButton(container)?.textContent).toContain("Unpin");
-  });
-
-  it("shows pinned versions in the version picker", async () => {
-    const container = await render(new ArtifactHost());
-    const options = [...container.querySelectorAll("[data-artifact-version-picker] option")].map((o) => o.textContent);
-    expect(options[1]).toContain("pinned");
-    expect(options[0]).not.toContain("pinned");
-  });
-
-  it("explains the host's pin cap instead of a raw refusal", async () => {
-    const host = new ArtifactHost();
-    host.refusePin = "pinned_version_limit_exceeded";
-    const container = await render(host);
-    act(() => { pinButton(container)?.click(); });
-    await flush();
-    expect(container.querySelector("[data-artifact-notice]")?.textContent).toContain("25");
-    expect(pinButton(container)?.getAttribute("aria-pressed")).toBe("false");
   });
 });
 

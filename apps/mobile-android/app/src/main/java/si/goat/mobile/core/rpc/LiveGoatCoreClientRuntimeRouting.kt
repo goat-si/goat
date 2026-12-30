@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -42,6 +43,9 @@ internal object LiveGoatCoreClientRuntimeRouting {
         }
         if (rt.attachedSockets.containsKey(target) || rt.hostLookup(target) != null) {
             return LiveGoatCoreClientRuntime.ResolvedRouteTarget(target, null)
+        }
+        rt.allHostsProvider().firstOrNull { it.nodeId == target }?.let { paired ->
+            return LiveGoatCoreClientRuntime.ResolvedRouteTarget(paired.environmentId, null)
         }
         val peer = rt.frames.fleetState.relayHubForMachine(target)
         if (peer != null) {
@@ -243,6 +247,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
         val loader = rt.outboxSync.openLoader.also { it.attach(rt) }
         val targetEnv = resolveTransportAndMachine(rt, scoped.environmentId).first
         if (targetEnv == null || !rt.attachedSockets.containsKey(targetEnv) || !rt.isConnected(scoped.environmentId)) {
+            explicitDialPairedHostIfNeeded(rt, targetEnv ?: scoped.environmentId)
             val snap = rt.threadFlows[scoped.compositeId]?.value
             if (snap == null || (!snap.hasLoadedHistory && snap.items.isEmpty())) {
                 rt.scope.launch { rt.outboxSync.hydrateCachedBaselineOnly(scoped.compositeId) }
@@ -260,6 +265,22 @@ internal object LiveGoatCoreClientRuntimeRouting {
         when {
             loadsPage && (needsPage || !isSubscribed) -> loader.open(rt, scoped) { subscribeThread(rt, scoped) }
             !isSubscribed -> subscribeThread(rt, scoped)
+        }
+    }
+
+    private fun explicitDialPairedHostIfNeeded(rt: LiveGoatCoreClientRuntime, targetEnv: String) {
+        val host = rt.hostLookup(targetEnv) ?: rt.allHostsProvider().firstOrNull { it.nodeId == targetEnv } ?: return
+        val envId = host.environmentId
+        if (!host.isEnabled || rt.attachedSockets.containsKey(envId) || rt.pendingSockets.containsKey(envId) ||
+            rt.reconnect.isRevoked(envId) || rt.reconnect.isUserDisconnected(envId)) return
+        rt.scope.launch {
+            if (rt.attachedSockets.containsKey(envId) || rt.pendingSockets.containsKey(envId)) return@launch
+            LiveGoatCoreClientRuntimeSocketLifecycle.markExplicitDemand(rt, envId)
+            try {
+                runCatching { rt.dialHost(host) }.onFailure { if (it is CancellationException) throw it }
+            } finally {
+                LiveGoatCoreClientRuntimeSocketLifecycle.consumeExplicitDemand(rt, envId)
+            }
         }
     }
 
@@ -423,12 +444,19 @@ internal object LiveGoatCoreClientRuntimeRouting {
             knownIds.add(host.environmentId)
             knownIds.add(host.nodeId)
             val online = rt.attachedSockets.containsKey(host.environmentId)
+            val observedPath = rt.activeTransportPathByEnv[host.environmentId]
+            val effectiveRouteKind = when {
+                !online -> ConnectionRouteKind.OFFLINE
+                observedPath == "RELAY" -> ConnectionRouteKind.PEN_RELAY
+                observedPath == "DIRECT" && host.routeKind == ConnectionRouteKind.PEN_RELAY -> ConnectionRouteKind.DIRECT_LAN
+                else -> host.routeKind
+            }
             val localFleet = localFleetByHub[host.environmentId]
             summaries.add(
                 HostConnectionSummary(
                     id = host.environmentId,
                     name = host.label,
-                    routeKind = if (online) host.routeKind else ConnectionRouteKind.OFFLINE,
+                    routeKind = effectiveRouteKind,
                     endpointSummary = host.direct.firstOrNull() ?: host.relays.firstOrNull().orEmpty(),
                     isActive = host.environmentId == activeId,
                     isOnline = online,

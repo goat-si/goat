@@ -1,24 +1,6 @@
-//! UI WebSocket command handlers and `subscribe_memory` feed for memory wire frames:
-//! - `subscribe_memory` → `HostFrame::MemoryStatus` (debounced 500ms)
-//! - `memory_list_files`
-//! - `memory_read_file`
-//! - `memory_write_file`
-//! - `memory_search`
-//! - `memory_forget`
-//! - `memory_sync_now`
-//! - `memory_compact`
-//! - `memory_rebuild_index`
-//! - `memory_external_sources` / `memory_external_source_add` / `_refresh` / `_remove`
-//! - `memory_dream_now`
-//! - `memory_cancel_dream`
-//! - `memory_dream_pending` / `memory_dream_resolve`
-//! - `memory_turn_receipt`
-//! - `memory_approve_pending_l1`
-//! - `memory_reject_pending_l1`
-//! - `memory_list_history_runs`
-//! - `memory_revert_run`
-//! - `memory_semantic_action`
-//! - `memory_effective_prompt`
+//! UI WebSocket commands for memory files, search, sync, consolidation, approvals, history,
+//! receipts, semantic search and prompt previews. `subscribe_memory` emits
+//! `HostFrame::MemoryStatus` with a 500 ms debounce.
 
 use std::collections::HashSet;
 
@@ -213,7 +195,7 @@ pub async fn search(
 ) -> CommandReply {
     let thread_id_str = thread_id.map(|t| t.as_str().to_owned());
     let requested_limit = limit.map(|l| l as usize);
-    // #5709: registered external folders join this search as they join the MCP tool's.
+    // Settings and MCP share the same external-folder policy.
     let external_applies = super::service::external_search_applies(
         scope,
         project_key.is_some() || thread_id_str.is_some(),
@@ -240,9 +222,8 @@ pub async fn search(
         byte_budget: None,
     };
     let v2 = service.search_hybrid(req).await.map_err(map_cmd_err)?;
-    // When an explicit UI query consists solely of short/filler tokens (e.g. "CI", "UI", "Go",
-    // "DB") that v2's per-turn recall stopword filter dropped before scanning any file, fall back
-    // to exact/FTS substring search so explicit Settings searches still find matching files.
+    // Settings searches for short terms like "CI" can lose every token to recall filtering. Try
+    // Exact/FTS substring search if no files were scanned.
     let mut res = if v2.hits.is_empty() && v2.scanned_files == 0 && !query.trim().is_empty() {
         let fallback_req = SearchRequest {
             query,

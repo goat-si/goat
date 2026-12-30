@@ -1,5 +1,3 @@
-// What the host says about writing issues in one repository: the account it writes as, what that account may do, and the
-// labels and assignees to choose from. An answer counts only for the repository it was asked for.
 import { useEffect, useState } from "react";
 import { useLatestRef } from "../lib/useLatest";
 import type { IssueExecute, IssueResult, IssueTarget } from "./IssueWriteControls.tsx";
@@ -9,10 +7,8 @@ export type IssueCandidates = Extract<IssueResult, { kind: "candidates" }>;
 export interface IssueOptions { readonly capabilities: IssueCapabilities | null; readonly candidates: IssueCandidates | null; readonly failed: boolean }
 const NONE: IssueOptions = { capabilities: null, candidates: null, failed: false };
 
-/**
- * `of` names what is asked about; an answer for another name is never returned. A change of `again` asks once more and
- * leaves the last answer in place until the next one. Nothing is asked without a target or while not `ready`.
- */
+// Refresh when `again` changes, retaining the last answer only for the same repository key (`of`).
+// Wait for both a target and readiness before asking the host.
 export function useIssueOptions(execute: IssueExecute, target: IssueTarget | null, { of, again = "", ready = true, candidates = false }: {
   readonly of: string; readonly again?: string; readonly ready?: boolean; readonly candidates?: boolean;
 }): IssueOptions {

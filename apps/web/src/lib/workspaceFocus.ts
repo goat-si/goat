@@ -71,20 +71,14 @@ function isInScrollView(target: HTMLElement) {
   });
 }
 
-/**
- * Whether focus can go back to an element without surprising the user: it is still in a
- * visible workspace area (a closing drawer drops its area) and in view, so no list scrolls.
- */
+/** Restore only visible controls in open workspace areas to avoid scrolling lists or refocusing a closing drawer. */
 export function canReturnFocusTo(element: HTMLElement) {
   return (
     workspaceArea(element) !== null && isWorkspaceElementVisible(element) && isInScrollView(element)
   );
 }
 
-/**
- * Brings a restored control into view, innermost scrolling list first.
- * scrollIntoView would also scroll overflow-hidden layout containers out of place.
- */
+/** Scroll inner lists first because scrollIntoView can displace overflow-hidden layout containers. */
 function revealInScrollers(target: HTMLElement) {
   for (const scroller of scrollingAncestors(target)) {
     const box = scroller.getBoundingClientRect();
@@ -417,10 +411,6 @@ export function createWorkspaceFocusController(doc: Document) {
 
 let controller: ReturnType<typeof createWorkspaceFocusController> | undefined;
 
-/**
- * Starts workspace focus for the app: F6 area moves, focus requests, focus-loss recovery,
- * focus into a panel the user opens, and focus into the Pull Requests page on entry.
- */
 export function startWorkspaceFocus(): () => void {
   const active = createWorkspaceFocusController(document);
   controller = active;

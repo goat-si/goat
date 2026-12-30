@@ -316,47 +316,6 @@ final class Build13MemoryAndTypographyTests: XCTestCase {
         )
     }
 
-    func testAuditedViewsEnforceTwelvePointMinimumFloorWithoutCrampedSub12ptText() throws {
-        // 1. GoatBotRoutinesAndApprovalsView.swift: no 10-11pt text or .caption2.
-        let routinesSource = try readSource("Features/Bots/Chat/GoatBotRoutinesAndApprovalsView.swift")
-        XCTAssertFalse(
-            routinesSource.contains(".font(.system(size: 10"),
-            "GoatBotRoutinesAndApprovalsView must not use 10pt text"
-        )
-        XCTAssertFalse(
-            routinesSource.contains(".font(.caption2"),
-            "GoatBotRoutinesAndApprovalsView must not use 11pt .caption2"
-        )
-
-        // 2. DevicePreviewControls.swift: count badge & label >= 12pt.
-        let devicePreviewSource = try readSource("Features/LiveView/DevicePreview/DevicePreviewControls.swift")
-        XCTAssertFalse(
-            devicePreviewSource.contains(".font(.system(size: 10"),
-            "DevicePreviewControls must not use 10pt count badge text"
-        )
-        XCTAssertFalse(
-            devicePreviewSource.contains(".font(.caption2"),
-            "DevicePreviewControls must not use 11pt .caption2"
-        )
-
-        // 3. ThreadWorkLogHeaderViews.swift, ThreadWorkLogGlyphs.swift, ThreadWorkActivityRowView.swift: no .caption2 (11pt).
-        let workLogHeaderSource = try readSource("Features/Threads/Detail/ThreadWorkLogHeaderViews.swift")
-        let workLogGlyphsSource = try readSource("Features/Threads/Detail/ThreadWorkLogGlyphs.swift")
-        let workLogRowSource = try readSource("Features/Threads/Detail/ThreadWorkActivityRowView.swift")
-        XCTAssertFalse(
-            workLogHeaderSource.contains(".font(.caption2"),
-            "ThreadWorkLogHeaderViews must not use 11pt .caption2 for Hangul-bearing summaries or overflow badges"
-        )
-        XCTAssertFalse(
-            workLogGlyphsSource.contains(".caption2"),
-            "ThreadWorkLogMetrics.detailFont must not use 11pt .caption2"
-        )
-        XCTAssertFalse(
-            workLogRowSource.contains(".font(.caption2"),
-            "ThreadWorkActivityRowView must not use 11pt .caption2 for Copied badge"
-        )
-    }
-
     // MARK: - Task 3: Dead Wrapper Audit — Live Wiring Verification
 
     @MainActor

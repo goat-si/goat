@@ -28,11 +28,8 @@ export function readComputerUsePermissions(
   return readComputerUsePermissionsChecked(enabled, command, (message, detail) => console.error(message, detail));
 }
 
-/**
- * Settings > Computer use > Install driver on this host, or on `machine` over Pen 2 (only when
- * host_status.remoteComputerUse). Each call is its own keyed install. Resolves with the installed driver;
- * throws ComputerUseDriverInstallError with the host's message. It never turns computer use on.
- */
+/** Each install gets a fresh key and never enables computer use.
+ * Remote installs require remoteComputerUse over Pen 2 and failures carry the host message. */
 export function installComputerUseDriver(
   client: { command(body: CommandBody, clientRequestId?: string): Promise<CommandResult> },
   machine?: MachineRef | null,

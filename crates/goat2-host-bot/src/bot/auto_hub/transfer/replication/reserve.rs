@@ -1,6 +1,3 @@
-//! Standby probing, Hub dirty reservations, and brain fence liveness checks (split from
-//! replication.rs).
-
 use std::time::Duration;
 
 use super::super::*;

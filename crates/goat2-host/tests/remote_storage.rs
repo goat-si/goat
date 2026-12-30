@@ -2,301 +2,32 @@
 //! peer RPC (`PeerRpcBody::UiSettings`, `MESH_CAP_UI_REMOTE_STORAGE`): the cleanup feed read as
 //! filtered snapshots and Delete now (`run_storage_cleanup`).
 
-use goat2_host_testkit as _;
-use std::collections::{BTreeSet, HashSet};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{ClientFrame, HostFrame, HostSettings, MachineRef, MeshHello, TurnItem};
-use goat2_host::api::{
-    BotProfile, CardUpdate, Command, CommandReply, StreamingItem, ThreadLive, WsHost,
-};
-use goat2_host::core::{Host, HostOptions};
+use goat2_contracts::{ClientFrame, HostFrame, MachineRef, MeshHello};
+use goat2_host::api::WsHost;
+use goat2_host::core::Host;
+use goat2_host::core::HostOptions;
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
-use goat2_host::mcp::remote_dispatch::{
-    OpenedPeerStream, PeerDialer, PeerRpcRequest, PeerRpcResponse, RemoteDialError,
-};
-use goat2_host::providers::ProviderList;
+use goat2_host::mcp::remote_dispatch::{OpenedPeerStream, PeerDialer, RemoteDialError};
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::{LaneAStore, ThreadStore};
-use goat2_host::ws::peer::{
-    MESH_CAP_REMOTE_DISPATCH, Peer, PeerAccess, PeerIo, PeerRole, peer_io, peer_router, serve_peers,
-};
+use goat2_host::store::LaneAStore;
+use goat2_host::ws::peer::PeerRole;
+use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, peer_io};
 use goat2_host::ws::phone::{PhoneFramePolicy, phone_frame_policy};
-use goat2_host::ws::{WsOptions, router};
+use goat2_host::ws::router;
+use goat2_host_testkit as _;
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc, watch};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
 
-type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+#[path = "support/remote_pair.rs"]
+pub mod remote_pair;
+use remote_pair::{
+    Mesh, Suite, UiSocket, command_result, open_test_host, read_until, remote_machine, send_json,
+};
 
-struct BoundHost {
-    host: Host,
-    binding: Mutex<Option<String>>,
-}
-
-#[async_trait]
-impl WsHost for BoundHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_attention(&self.host)
-    }
-
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_host_status(&self.host)
-    }
-
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        WsHost::watch_project_clones(&self.host)
-    }
-
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        WsHost::watch_projects(&self.host)
-    }
-
-    fn ui_token(&self) -> String {
-        self.host.ui_token()
-    }
-    fn store(&self) -> Arc<dyn ThreadStore> {
-        self.host.store().clone()
-    }
-    fn bots(&self) -> Vec<BotProfile> {
-        self.host.bots()
-    }
-    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
-        self.host.watch_cards()
-    }
-    fn watch_thread(
-        &self,
-        id: &goat2_contracts::ThreadId,
-    ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
-        self.host.watch_thread(id)
-    }
-    fn live_streams(&self, id: &goat2_contracts::ThreadId, streams: &[u64]) -> HashSet<u64> {
-        WsHost::live_streams(&self.host, id, streams)
-    }
-    fn running_items(&self, id: &goat2_contracts::ThreadId) -> Vec<Arc<TurnItem>> {
-        self.host.running_items(id)
-    }
-    fn item_is_running(&self, id: &goat2_contracts::ThreadId, item: &Arc<TurnItem>) -> bool {
-        self.host.item_is_running(id, item)
-    }
-    async fn command(&self, command: Command) -> CommandReply {
-        self.host.command(command).await
-    }
-    fn this_machine(&self) -> Option<MachineRef> {
-        self.host.this_machine()
-    }
-    fn peer_device_id(&self, node: &str) -> Option<String> {
-        if node == "node-a" {
-            self.binding.lock().unwrap().clone()
-        } else {
-            None
-        }
-    }
-    fn watch_settings(&self) -> watch::Receiver<HostSettings> {
-        WsHost::watch_settings(&self.host)
-    }
-    fn watch_providers(&self) -> watch::Receiver<ProviderList> {
-        WsHost::watch_providers(&self.host)
-    }
-    fn current_providers(&self) -> ProviderList {
-        WsHost::current_providers(&self.host)
-    }
-    fn provider_handoff(&self) -> bool {
-        WsHost::provider_handoff(&self.host)
-    }
-    async fn handle_peer_rpc(&self, peer: &Peer, request: PeerRpcRequest) -> PeerRpcResponse {
-        WsHost::handle_peer_rpc(&self.host, peer, request).await
-    }
-    async fn handle_peer_rpc_with_access(
-        &self,
-        peer: &Peer,
-        request: PeerRpcRequest,
-        access: &Arc<PeerAccess>,
-    ) -> PeerRpcResponse {
-        WsHost::handle_peer_rpc_with_access(&self.host, peer, request, access).await
-    }
-}
-
-struct LoopbackDialer {
-    streams: mpsc::Sender<(PeerIo, Peer)>,
-    expected_device: Mutex<Option<String>>,
-    online: std::sync::atomic::AtomicBool,
-}
-
-#[async_trait]
-impl PeerDialer for LoopbackDialer {
-    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
-        if device_id == "device-b" && self.online.load(std::sync::atomic::Ordering::SeqCst) {
-            Some("node-b".to_owned())
-        } else {
-            None
-        }
-    }
-
-    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-        if (host != "device-b" && host != "node-b")
-            || !self.online.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(RemoteDialError::UnknownPeer(host.to_owned()));
-        }
-        let (client, server) = tokio::io::duplex(1 << 16);
-        self.streams
-            .send((
-                peer_io(Vec::new(), server),
-                Peer {
-                    node_id: "node-a".into(),
-                    name: "Mac A".into(),
-                },
-            ))
-            .await
-            .map_err(|_| RemoteDialError::Unreachable("peer closed".into()))?;
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: "node-b".into(),
-            peer_name: "Mac B".into(),
-            expect_device: self.expected_device.lock().unwrap().clone(),
-        })
-    }
-}
-
-struct TestHost {
-    host: Host,
-    _fake: FakeEngine,
-    _dir: tempfile::TempDir,
-}
-
-async fn open_test_host(device: &str, name: &str) -> TestHost {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        .with_worktree_runtime(std::sync::Arc::new(
-            goat2_host::worktree::WorktreeRuntimeDispatch,
-        ))
-        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
-        .with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch));
-    opts.memory_sample = Duration::from_secs(3600);
-    let store = LaneAStore::open(&path).unwrap().0;
-    let fake = FakeEngine::new(FakeScript::default());
-    fake.set_probe(Ok(serde_json::from_value(json!({
-        "installed": true,
-        "version": "1.0.0",
-        "status": "ready",
-        "auth": { "status": "authenticated", "type": "chatgpt" },
-        "models": [],
-        "checkedAt": "2026-12-04T00:00:00Z"
-    }))
-    .unwrap()));
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        StallRecorder::open(&path).unwrap(),
-    )
-    .unwrap();
-    host.set_machine(serde_json::from_value(json!({"nodeId": device, "name": name})).unwrap());
-    host.start(&[]).await.unwrap();
-    TestHost {
-        host,
-        _fake: fake,
-        _dir: dir,
-    }
-}
-
-struct Mesh {
-    a: TestHost,
-    b: TestHost,
-    access: Arc<PeerAccess>,
-    _dialer: Arc<LoopbackDialer>,
-    peer_server: tokio::task::JoinHandle<()>,
-    ui_server: tokio::task::JoinHandle<()>,
-    url: String,
-}
-
-impl Mesh {
-    async fn new() -> Self {
-        let a = open_test_host("device-a", "Mac A").await;
-        let b = open_test_host("device-b", "Mac B").await;
-        let bound = Arc::new(BoundHost {
-            host: b.host.clone(),
-            binding: Mutex::new(Some("device-a".into())),
-        });
-        let access = PeerAccess::new("node-b");
-        access.set_members(
-            ["node-a".to_string(), "node-b".to_string()]
-                .into_iter()
-                .collect::<BTreeSet<_>>(),
-        );
-        let (streams, rx) = mpsc::channel(64);
-        let peer_server = tokio::spawn(serve_peers(
-            rx,
-            peer_router(bound.clone(), access.clone(), WsOptions::default()),
-        ));
-        let dialer = Arc::new(LoopbackDialer {
-            streams,
-            expected_device: Mutex::new(Some("device-b".into())),
-            online: std::sync::atomic::AtomicBool::new(true),
-        });
-        a.host.set_peer_dialer(dialer.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
-        let app = router(Arc::new(a.host.clone()));
-        let ui_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self {
-            a,
-            b,
-            access,
-            _dialer: dialer,
-            peer_server,
-            ui_server,
-            url,
-        }
-    }
-
-    async fn connect(&self) -> UiSocket {
-        tokio_tungstenite::connect_async(format!("{}?token=ui-token", self.url))
-            .await
-            .unwrap()
-            .0
-    }
-
-    async fn close(self) {
-        self.a.host.shutdown().await;
-        self.b.host.shutdown().await;
-        self.peer_server.abort();
-        self.ui_server.abort();
-    }
-}
-
-fn remote_machine() -> Value {
-    json!({"nodeId": "device-b", "name": "Mac B"})
-}
-
-async fn send_json(ws: &mut UiSocket, frame: Value) {
-    ws.send(Message::Text(frame.to_string().into()))
-        .await
-        .unwrap();
-}
-
-async fn read_until(ws: &mut UiSocket, pred: impl Fn(&Value) -> bool) -> Value {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(Ok(Message::Text(text))) = ws.next().await {
-            let value: Value = serde_json::from_str(&text).unwrap();
-            if pred(&value) {
-                return value;
-            }
-        }
-        panic!("socket closed before matching frame");
-    })
-    .await
-    .expect("timed out waiting for frame")
-}
 struct DropAfterReceiveDialer;
 
 #[async_trait]
@@ -366,7 +97,7 @@ fn latest_report_run(host: &Host) -> Option<String> {
 
 #[tokio::test]
 async fn host_status_advertises_remote_storage() {
-    let mesh = Mesh::new().await;
+    let mesh = Mesh::new(Suite::Storage).await;
     let mut ws = mesh.connect().await;
     send_json(
         &mut ws,
@@ -384,7 +115,7 @@ async fn host_status_advertises_remote_storage() {
 
 #[tokio::test]
 async fn remote_cleanup_runs_only_on_the_target_and_its_feed_reaches_home() {
-    let mesh = Mesh::new().await;
+    let mesh = Mesh::new(Suite::Storage).await;
     let mut ws = mesh.connect().await;
     send_json(
         &mut ws,
@@ -406,10 +137,7 @@ async fn remote_cleanup_runs_only_on_the_target_and_its_feed_reaches_home() {
         }),
     )
     .await;
-    let answer = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "run-1"
-    })
-    .await;
+    let answer = command_result(&mut ws, "run-1").await;
     assert_eq!(answer["ok"], true, "{answer}");
     let run_id = answer["value"]["storageCleanupRun"]["runId"]
         .as_str()
@@ -454,10 +182,7 @@ async fn remote_cleanup_runs_only_on_the_target_and_its_feed_reaches_home() {
         }),
     )
     .await;
-    let again = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "run-1b"
-    })
-    .await;
+    let again = command_result(&mut ws, "run-1b").await;
     assert_eq!(again["ok"], true, "{again}");
     assert_eq!(
         again["value"]["storageCleanupRun"]["runId"],
@@ -471,7 +196,7 @@ async fn remote_cleanup_runs_only_on_the_target_and_its_feed_reaches_home() {
 
 #[tokio::test]
 async fn remote_storage_denies_worker_voter_and_phone_peers() {
-    let mesh = Mesh::new().await;
+    let mesh = Mesh::new(Suite::Storage).await;
     let mut ws = mesh.connect().await;
     for (label, role) in [
         ("worker", PeerRole::Worker),
@@ -526,7 +251,7 @@ async fn remote_storage_denies_worker_voter_and_phone_peers() {
 /// request leaves this host (an older peer refuses the whole frame).
 #[tokio::test]
 async fn storage_on_peer_without_capability_is_remote_outdated() {
-    let a = open_test_host("device-a", "Mac A").await;
+    let a = open_test_host("device-a", "Mac A", Suite::Storage).await;
     a.host.set_peer_dialer(Arc::new(DropAfterReceiveDialer));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
@@ -541,10 +266,7 @@ async fn storage_on_peer_without_capability_is_remote_outdated() {
         }),
     )
     .await;
-    let res = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "old-1"
-    })
-    .await;
+    let res = command_result(&mut ws, "old-1").await;
     assert_eq!(res["ok"], false, "{res}");
     assert_eq!(res["error"]["reason"], "remote_outdated", "{res}");
     send_json(

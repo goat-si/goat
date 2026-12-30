@@ -3,7 +3,7 @@
 //! decode and parse to equal values, the cache, advertiser, MagicDNS lookups and dials, TLS and `addrs` answers
 //! behave as Go does.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -24,6 +24,15 @@ fn load(file: &str) -> Value {
     let path = format!("{}/tests/vectors/{file}", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+// Count distinct Go inputs so repeated fuzz mutations cannot hide a missing packet.
+fn distinct_packets(cases: &[Value]) -> usize {
+    cases
+        .iter()
+        .map(|c| s(&c["hex"]))
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -196,7 +205,7 @@ fn mdns_packets_encode_byte_equal() {
 fn mdns_corpus_decodes_and_parses_equal() {
     let v = load("discovery-mdns.json");
     let msgs = v["messages"].as_array().unwrap();
-    assert!(msgs.len() >= 400, "corpus has {} packets", msgs.len());
+    assert!(distinct_packets(msgs) >= 398);
     let now = Instant::now();
     let mut failures = Vec::new();
     for c in msgs {
@@ -772,7 +781,7 @@ fn directaddrs_match_go() {
         }
     }
     let dec = v["decode"].as_array().unwrap();
-    assert!(dec.len() >= 500);
+    assert!(distinct_packets(dec) >= 462);
     let mut failures = Vec::new();
     for c in dec {
         let rec = unhex(s(&c["hex"]));

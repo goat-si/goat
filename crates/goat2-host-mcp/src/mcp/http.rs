@@ -31,7 +31,7 @@ const PROXY_HEADERS: &[&str] = &[
 
 /// Whether the request names this computer itself and no proxy passed it on. The listener is on loopback only, so what
 /// comes from elsewhere came through something on this computer. A raw tunnel that keeps the address looks local.
-fn is_from_this_computer(headers: &axum::http::HeaderMap) -> bool {
+pub(super) fn is_from_this_computer(headers: &axum::http::HeaderMap) -> bool {
     let named = headers
         .get(axum::http::header::HOST)
         .and_then(|host| host.to_str().ok())
@@ -58,12 +58,6 @@ async fn auth(
     let Some(grant) = state.host.grant(&token) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let grant = match &grant.client {
-        Some(client) if is_from_this_computer(req.headers()) => {
-            state.host.aside_turn_grant(client).unwrap_or(grant)
-        }
-        _ => grant,
-    };
     let path = req.uri().path().to_owned();
     if path == crate::http_guard::MCP_RUNTIME_CHALLENGE_PATH {
         req.extensions_mut().insert(grant);
@@ -79,8 +73,12 @@ async fn auth(
     ) {
         return rejection.into_response();
     }
+    let opened_by_aside = aside_turn::OpenedByAside::default();
+    req.extensions_mut().insert(opened_by_aside.clone());
     req.extensions_mut().insert(grant);
-    next.run(req).await
+    let mut answer = next.run(req).await;
+    opened_by_aside.mark(answer.headers_mut());
+    answer
 }
 
 async fn issue_runtime_challenge(

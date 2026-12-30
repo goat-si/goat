@@ -35,7 +35,6 @@ export function withNode(template: string, name: string, node: ReactNode): React
   return <>{template.slice(0, at)}{node}{template.slice(at + marker.length)}</>;
 }
 
-/** A neutral button like ui.tsx's Button that also carries data attributes for the page's tests and styles. */
 export function ActionButton({ children, onClick, disabled, label, primary, data }: {
   readonly children: ReactNode;
   readonly onClick: () => void;
@@ -182,7 +181,6 @@ const PRESET_COPY: Readonly<Record<SlackManifestPreset, { readonly label: "setti
   minimal: { label: "settings.slack.manifest.minimal", hint: "settings.slack.manifest.minimalHint" },
 };
 
-/** Preset, app name, Create Slack App (Slack's prefilled create link) with Copy YAML / Copy JSON beside it, and the YAML. */
 /** `toolOptIns`: the Slack tool opt-ins whose scopes the manifest asks for (Agent tools). */
 export function SlackManifestPanel({ idPrefix, toolOptIns }: { readonly idPrefix: string; readonly toolOptIns?: SlackManifestToolOptIns | null | undefined }) {
   const t = useWebT();
@@ -320,7 +318,6 @@ export function SetupCheckRow({ kind, title, check }: { readonly kind: "identity
   );
 }
 
-/** The one-time code with its DM command and a one-click copy of "link CODE". */
 export function LinkCommandCopy({ command }: { readonly command: string }) {
   const t = useWebT();
   const { feedback, copy } = useSlackCopy();

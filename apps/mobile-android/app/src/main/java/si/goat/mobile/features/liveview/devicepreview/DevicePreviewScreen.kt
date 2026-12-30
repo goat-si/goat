@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -198,7 +199,7 @@ private fun DevicePreviewControlsLayer(
                     fillWidth = true,
                 ) {
                     if (onClose != null) {
-                        DevicePreviewBarButton(Icons.Rounded.Close, stringResource(R.string.w11f_device_close_preview), enabled = true, onClick = onClose)
+                        DevicePreviewBarButton(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.w11f_device_close_preview), enabled = true, onClick = onClose)
                     }
                     Text(
                         text = state.selected?.displayName?.resolve() ?: stringResource(R.string.w11f_device_devices),
@@ -236,10 +237,10 @@ private fun DevicePreviewControlsLayer(
                     fillWidth = false,
                 ) {
                     if (onClose != null) {
-                        DevicePreviewBarButton(Icons.Rounded.Close, stringResource(R.string.w11f_device_close_preview), enabled = true, onClick = onClose)
+                        DevicePreviewBarButton(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.w11f_device_close_preview), enabled = true, onClick = onClose)
                     }
                     DevicePreviewBarButton(
-                        icon = Icons.Rounded.KeyboardArrowDown,
+                        icon = Icons.Rounded.MoreHoriz,
                         contentDescription = stringResource(R.string.w11f_device_show_controls),
                         enabled = true,
                         onClick = viewModel::toggleControls,

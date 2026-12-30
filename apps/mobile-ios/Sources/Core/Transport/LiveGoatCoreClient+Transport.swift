@@ -233,7 +233,13 @@ extension LiveGoatCoreClient {
         var wasRevoked = false
         let (resolvedSocket, cancelledWatchdog): (String?, DispatchWorkItem?) = lock.withLock {
             let candidate = socketID.isEmpty ? (socketIDByEnv[environmentID] ?? pendingSocketIDByEnv[environmentID]) : socketID
-            guard let candidate, !candidate.isEmpty else { connectionStatusByEnv[environmentID] = .online; return (nil, disarmForegroundReconnectWatchdogLocked()) }
+            guard let candidate, !candidate.isEmpty else { return (nil, nil) }
+            // A managed ID includes its generation. Only a previously live socket can return during transient backoff.
+            if candidate.hasPrefix("pen-\(environmentID)-") {
+                let returning = candidate == interruptedSocketIDByEnv[environmentID] && reconnectTokenByEnv[environmentID] != nil
+                guard candidate == pendingSocketIDByEnv[environmentID] || candidate == socketIDByEnv[environmentID] || returning else { return (nil, nil) }
+            }
+            interruptedSocketIDByEnv.removeValue(forKey: environmentID)
             if pendingSocketIDByEnv[environmentID] == candidate { pendingSocketIDByEnv.removeValue(forKey: environmentID) }
             let previous = socketIDByEnv[environmentID]
             socketIDByEnv[environmentID] = candidate
@@ -396,11 +402,15 @@ extension LiveGoatCoreClient {
         socketGovernor.releaseSocket(environmentID: envID, socketID: socketID)
         let closeCode = effectiveSocketCloseCode(environmentID: envID, socketID: socketID, detail: detail)
         let isRevoked = closeCode == 4401
+        if closeCode == Self.relayDataCapCode, isCurrentSocket(environmentID: envID, socketID: socketID) {
+            connectionRecovery.noteDataCap(environmentID: envID)
+        }
         let (wasActive, wasPending, shouldRetry, allOffline) = lock.withLock { () -> (Bool, Bool, Bool, Bool) in
             let activeMatch = (socketIDByEnv[envID] == socketID || socketID.isEmpty)
             let pendingMatch = (pendingSocketIDByEnv[envID] == socketID)
             if pendingMatch { pendingSocketIDByEnv.removeValue(forKey: envID) }
             if activeMatch {
+                interruptedSocketIDByEnv[envID] = closeCode == 1006 && wasGoverned ? socketID : nil
                 socketIDByEnv.removeValue(forKey: envID)
                 subscribedThreadsByEnv.removeValue(forKey: envID)
                 lastDrainedSocketIDByEnv.removeValue(forKey: envID)
@@ -435,6 +445,7 @@ extension LiveGoatCoreClient {
 
     func performSocketClosedTeardown(environmentID: String, socketID: String, wasActive: Bool, closeCode: UInt16?, isRevoked: Bool) {
         frames.rpcSession.onSocketClosed(environmentID: environmentID, socketID: socketID, closeCode: closeCode)
+        connectionRecovery.endActionProbes(ofClosedSocket: socketID)
         heldFirstCards.forget(environmentID: environmentID, socketID: socketID)
         if isRevoked { frames.cardCursorStore.clear(environmentID: environmentID) }
         lock.withLock {
@@ -444,6 +455,7 @@ extension LiveGoatCoreClient {
         guard wasActive else { return }
         presenceAndPush.clearSocket(socketID)
         sealedPush.forgetSocket(socketID)
+        frames.waitingReads.hostGone(environmentID)
         frames.fleetPages.disconnect(environmentID: environmentID); frames.groupsWentAway(environmentID: environmentID)
         frames.memory.clear(environmentID, socketID: socketID)
         frames.threadWork.disconnected(transportID: environmentID)

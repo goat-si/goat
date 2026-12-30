@@ -1,5 +1,4 @@
-// Host client core re-exports (Part 3 Wave 6A): shared host client types, command dispatch, frame routing and remote
-// command gates, kept out of index.ts so the barrel stays under the file-size ratchet.
+// Keep these re-exports separate so index.ts stays under the file-size limit.
 export {
   CACHE_LINES,
   CARD_PUBLISH_HIDDEN_MS,

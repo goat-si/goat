@@ -1,5 +1,4 @@
-//! Live foreground verification and capability negotiation on [`Goat2PhoneAdapter`],
-//! including the fast `probe_foreground` path and graceful `observe_background` fallback.
+//! Live foreground checks on [`Goat2PhoneAdapter`] via probe or background observation.
 
 use super::home_escape::{
     FailedRead, ForegroundUnread, escape_eligible_error, foreground_unread_refusal,
@@ -13,19 +12,16 @@ use crate::guards::{
 };
 use std::time::{Duration, Instant};
 
-/// Maximum age of an unmutated, attested cached observation that may satisfy host pre-dispatch
-/// screening when the sidecar advertises atomic `foregroundBinding` and enforces
-/// `expectedForegroundBundle` on dispatch.
+/// Age limit for unmutated, attested frames when dispatch binds `expectedForegroundBundle`
+/// atomically.
 pub(super) const FRESH_OBSERVATION_FAST_PATH_TTL: Duration = Duration::from_millis(1500);
 
-/// What the check of the live foreground app before an input has to cover.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct ForegroundCheck {
     pub(super) require_fresh_secure_boxes: bool,
     /// A single Home press may leave an app that cannot be read (see [super::home_escape]).
     pub(super) allow_unlocked_home_escape: bool,
-    /// A Home press leaves whatever app is in front, so it may be another one than the caller last
-    /// saw. That app is screened like any other.
+    /// Home may leave a different app than the caller saw. Screen it too.
     pub(super) leaves_app: bool,
     /// Look at the phone even when a fresh observation would do.
     pub(super) live_only: bool,
@@ -93,8 +89,7 @@ impl Goat2PhoneAdapter {
         self.sidecar_capabilities_with_peer().await.0
     }
 
-    /// Merges live security fields from an internal `background: true` foreground probe into
-    /// `last_observed`. The caller's active `snapshot_id` and `cover_elements` stay intact.
+    /// Merge live security fields without replacing the caller's snapshot ID or cover elements.
     fn merge_background_probe_into_cache(
         &self,
         device_id: &str,
@@ -103,8 +98,7 @@ impl Goat2PhoneAdapter {
     ) {
         let mut cache = self.last_observed.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = cache.get_mut(device_id) {
-            // A read that names no app is not evidence the app changed: keep the one we know, so a
-            // denied app seen earlier still guards a later Home escape (#6367).
+            // Keep denied apps across unidentified reads for later Home checks (#6367).
             if allow_fg_update && probe.foreground_bundle.is_some() {
                 existing.foreground_bundle = probe.foreground_bundle;
             }
@@ -142,8 +136,7 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Refreshes live foreground bundle state from the sidecar and evaluates `policy_guard`
-    /// fail-closed before dispatching any mutating sidecar command.
+    /// Check live foreground policy before any sidecar mutation.
     pub(super) async fn verify_sidecar_mutation_foreground(
         &self,
         target: &CommandTarget,
@@ -163,8 +156,7 @@ impl Goat2PhoneAdapter {
         .await
     }
 
-    /// [Self::verify_sidecar_mutation_foreground] with every option of the check. A lock remembered
-    /// from an earlier read also has to be over (see [super::lock_gate]).
+    /// Also require a remembered lock to clear (see [super::lock_gate]).
     pub(super) async fn verify_sidecar_mutation_foreground_inner(
         &self,
         target: &CommandTarget,
@@ -242,14 +234,9 @@ impl Goat2PhoneAdapter {
             ));
         }
 
-        // Fast path when the sidecar advertises atomic `foregroundBinding` + verified peer:
-        // 1. Full on-device atomic guards (`dispatchSecurityGuard` + `atomicSurfaceLeakGuard`,
-        //    plus `atomicSwipeSecureScreening` when trajectory screening is required): any
-        //    unlocked, non-secure, surface-screened cached observation satisfies pre-dispatch.
-        // 2. Foreground-bound sidecar (`foregroundBinding` + `expectedForegroundBundle` enforced
-        //    atomically on dispatch): a fresh (`<= 1.5s`), unmutated, unlocked, non-secure,
-        //    `surface_screened == true` cached observation satisfies host pre-dispatch screening
-        //    without repeating `probe_foreground` + `observe_background` before `act(...)`.
+        // Only a verified peer with atomic foreground binding may reuse an unlocked, non-secure,
+        // screened frame. Without full dispatch guards it must also be fresh and unmutated.
+        // Trajectory checks always require atomic swipe screening for reuse.
         let has_full_atomic_guards = caps.foreground_binding
             && caps.dispatch_security_guard
             && caps.atomic_surface_leak_guard
@@ -336,11 +323,8 @@ impl Goat2PhoneAdapter {
 
         let prev_fg = self.last_foreground_bundle(device_id);
 
-        // Fast lightweight foreground probe (`probe_foreground`) when advertised, full AX
-        // secure-box screening is not required, AND the probe carries attested multi-surface /
-        // Recents / SystemUI / overlay metadata for `detect_sensitive_surface_leak`. Otherwise
-        // falls back cleanly to `observe_background` so secondary sensitive surfaces cannot slip
-        // past host leak guards.
+        // Only an attested probe can rule out secondary sensitive surfaces. Full AX screening needs
+        // a background observation.
         if !require_fresh_secure_boxes && caps.probe_foreground {
             let probe_started = Instant::now();
             match self.sidecar.probe_foreground_with_identity(device_id).await {
@@ -357,11 +341,8 @@ impl Goat2PhoneAdapter {
                     self.remember_denied_foreground(device_id, method, &probe_raw)
                         .await;
                     self.note_lock_evidence(device_id, &probe_raw);
-                    // Fail closed immediately on malformed surface metadata (including conflicting
-                    // `surfaceAttested` aliases) and explicit leaks (overlays, Recents, split
-                    // screen, notification shade), while allowing plain `surfaceAttested: false`
-                    // (e.g. physical iOS `FrontMostApp` probes) to fall through to full
-                    // `observe_background` attestation below.
+                    // Reject leaks and malformed or conflicting metadata immediately. Plain
+                    // `surfaceAttested: false` can still be verified by background observation.
                     if let Some(leak) = detect_sensitive_surface_leak_excluding_unattested(
                         &self.sensitive_denylist,
                         &probe_raw,
@@ -372,8 +353,7 @@ impl Goat2PhoneAdapter {
                         return Err(leaked(&leak, &probe_raw));
                     }
                     if crate::ios_diagnostics::reports_ddi_not_mounted(&probe_raw) {
-                        // A denied app may be named only among all apps: remember it for a later
-                        // read that hangs.
+                        // Keep denied secondary apps for later reads that hang.
                         let named = LiveEvidence::from_payload(&probe_raw).bundles;
                         self.remember_denied_bundle(device_id, method, &named).await;
                         return Err(refused(
@@ -485,11 +465,8 @@ impl Goat2PhoneAdapter {
                                 && curtain_clear
                                 && (probe.locked == Some(false) || transient_ax_unknown)
                             {
-                                // Lightweight unattested `probe_foreground` could not identify the
-                                // foreground app (e.g. physical iOS `FrontMostApp(4)` 2s timeout
-                                // or `transient_ax_unknown`), while privacy curtain is explicitly
-                                // clear and neither locked nor secure screen is true; fall through
-                                // to full attested `observe_background` below.
+                                // A clear curtain with no lock or secure finding permits a full
+                                // read to identify the missing app.
                                 probe_fg_unknown_fallback = true;
                             } else {
                                 return Err(foreground_unread_refusal(
@@ -508,8 +485,7 @@ impl Goat2PhoneAdapter {
                             "foreground app changed since last observation; re-observe before acting",
                         ));
                     }
-                    // Only short-circuit past full background observe when the probe explicitly
-                    // carried typed multi-surface / Recents / notification-shade / overlay state.
+                    // Only typed multi-surface evidence can replace a full read.
                     if !probe_fg_unknown_fallback
                         && detail_has_attested_surface_metadata(&probe_raw)
                     {
@@ -538,8 +514,7 @@ impl Goat2PhoneAdapter {
                     if !is_accessibility_busy(&code) {
                         return Err(refused(&code, &reason));
                     }
-                    // Transient accessibility busy on lightweight probe: fall through to one
-                    // bounded `observe_background` verification below.
+                    // Retry transient AX contention with a bounded background read.
                 }
                 Err(PhoneError::PolicyDenied { code, reason })
                     if crate::ios_diagnostics::is_ddi_not_mounted_code(&code) =>
@@ -571,18 +546,13 @@ impl Goat2PhoneAdapter {
                             probe_started.elapsed(),
                         ));
                     }
-                    // Lightweight `probe_foreground` timed out or hit a transient AX error;
-                    // fall through to one bounded `observe_background` verification below before
-                    // declaring `app_unresponsive`.
+                    // Give the full read a chance before reporting `app_unresponsive`.
                 }
             }
         }
 
-        // Live security verification via `observe_background_with_identity` (`background: true`).
-        // Always start a fresh slow-read timer so a slow `probe_foreground` stall never
-        // pre-poisons a fast `observe_background` fallback read.
-        // Retry briefly on transient mid-animation window transitions (`window_offscreen_transition`
-        // / `window_not_ready`) while input budget remains and no privacy curtain is active (#6588).
+        // Time the full read separately so a slow probe cannot mark it hung. Retry transient window
+        // transitions only within budget and with the privacy curtain inactive (#6588).
         const MUTATION_FG_TRANSITION_MAX_RETRIES: usize = 3;
         const MUTATION_FG_TRANSITION_RETRY_DELAY: std::time::Duration =
             std::time::Duration::from_millis(150);
@@ -597,8 +567,7 @@ impl Goat2PhoneAdapter {
                 ));
             }
             match self.sidecar.observe_background_with_identity(target).await {
-                // One read of a page that keeps changing can come back unattested (#7028). The Home
-                // escape judges that first frame itself.
+                // Home judges the first frame even during rapid changes (#7028).
                 Ok((r, _))
                     if reread_unattested
                         && !allow_unlocked_home_escape
@@ -743,8 +712,7 @@ impl Goat2PhoneAdapter {
                     )
                     .await;
             }
-            // Every app the frame named is remembered, as the escape above does, so a later read that
-            // names none still refuses to leave a denied one.
+            // Retain denied apps across later reads that name none.
             let bundles = LiveEvidence::from_payload(&fresh_obs.detail).bundles;
             self.remember_denied_bundle(device_id, method, &bundles)
                 .await;

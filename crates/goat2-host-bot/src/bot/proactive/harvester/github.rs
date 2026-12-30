@@ -1,51 +1,4 @@
-//! GitHub incremental activity harvester: conditional REST ETag + same-SHA CI/review watch
-//! fingerprints + host circuit breaker.
-
-use std::collections::{HashMap, HashSet};
-use std::num::NonZeroU32;
-use std::path::PathBuf;
-
-use goat2_contracts::{ProactiveBotSettings, ProactiveUrgencyTier, PullRequestRef};
-use goat2_host_core::core::Host;
-use goat2_host_forge::host::{ForgeCredentialSweep, RepoActivityHarvestInput};
-use goat2_host_forge::protocol::WatchFingerprintRead;
-use goat2_host_kit::process_bg::truncate_chars;
-use serde::{Deserialize, Serialize};
-
-use super::github_signals::{HostBreaker, github_item, push_failed_runs, push_releases};
-use super::{
-    FIRST_RUN_MS, HarvestBatch, advance_iso_cursor, failure_backoff_ms, iso_date_prefix,
-    parse_rfc3339_ms,
-};
-use crate::bot::proactive::memory_sync::{
-    StructuredCiState, StructuredPrState, StructuredProjectActivity, StructuredReviewState,
-    sanitize_slug,
-};
-use crate::bot::proactive::store::{ProactiveStore, SourceWatermark, sha256_hex};
-
-const MAX_REPOS_PER_SWEEP: usize = 15;
-const MAX_PRS_PER_REPO: usize = 20;
-const MAX_ISSUES_PER_REPO: usize = 20;
-const MAX_OPEN_PRS_TO_WATCH: usize = 15;
-const MAX_FIRST_RUN_ITEMS_PER_REPO: usize = 5;
-
-/// A forge host without a usable login is asked again after 15 minutes, doubling up to 4 hours.
-pub(super) const HOST_COOLDOWN_MS: i64 = 15 * 60 * 1000;
-const MAX_HOST_COOLDOWN_MS: i64 = 4 * 60 * 60 * 1000;
-pub(super) const HOST_KIND: &str = "github_host";
-
-pub(super) fn host_cooldown_ms(failures: u32) -> i64 {
-    HOST_COOLDOWN_MS
-        .saturating_mul(1 << failures.saturating_sub(1).min(8))
-        .min(MAX_HOST_COOLDOWN_MS)
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct StoredOpenPrFingerprint {
-    status_fp: String,
-    remarks_fp: String,
-    head_sha: String,
-}
+use super::*;
 
 pub(super) async fn harvest_github(
     host: &Host,
@@ -129,8 +82,7 @@ pub(super) async fn harvest_github(
             continue;
         }
         let first_run = wm.cursor.is_none();
-        let day_ago_ms = u64::try_from(now_ms - FIRST_RUN_MS).unwrap_or(0) / 1_000 * 1_000;
-        let day_ago = goat2_host_kit::util::rfc3339_from_ms(day_ago_ms);
+        let day_ago = rfc3339(now_ms - FIRST_RUN_MS);
 
         let input = RepoActivityHarvestInput {
             cwd: Some(workspace_root.clone()),
@@ -151,7 +103,7 @@ pub(super) async fn harvest_github(
             Err(error) if hosts.stops(&forge_host, &error, now_ms, batch) => continue,
             Err(_) => {
                 let failures = wm.consecutive_failures.saturating_add(1);
-                let backoff_ms = failure_backoff_ms(failures);
+                let backoff_ms = (5_000i64 << failures.min(6)).min(300_000);
                 let failed_wm = SourceWatermark {
                     consecutive_failures: failures,
                     backoff_until_ms: Some(now_ms + backoff_ms),
@@ -244,24 +196,28 @@ pub(super) async fn harvest_github(
             let state_hash =
                 sha256_hex(format!("{}:{}:{}", pr.state, pr.head_sha, pr.updated_at).as_bytes());
             let updated_ms = parse_rfc3339_ms(&pr.updated_at).unwrap_or(now_ms);
-            let mut item = github_item(
-                format!("gh_pr:{repo}#{}:{}", pr.number, &state_hash[..12]),
+            batch.items.push(ProactiveBriefingItem {
+                cause_key: format!("gh_pr:{repo}#{}:{}", pr.number, &state_hash[..12]),
+                source_kind: ProactiveSourceKind::Github,
                 urgency,
-                &repo,
-                &project_id,
-                &pr.html_url,
-                updated_ms,
-            );
-            item.title = format!("PR #{}: {}", pr.number, truncate_chars(&pr.title, 88));
-            item.summary = format!(
-                "State: {}{} · by @{}",
-                pr.state,
-                if pr.draft { " (draft)" } else { "" },
-                pr.author_login
-            );
-            item.source_label = format!("{repo} #{}", pr.number);
-            item.why_surfaced = why.into();
-            batch.items.push(item);
+                title: format!("PR #{}: {}", pr.number, truncate_chars(&pr.title, 88)),
+                summary: format!(
+                    "State: {}{} · by @{}",
+                    pr.state,
+                    if pr.draft { " (draft)" } else { "" },
+                    pr.author_login
+                ),
+                source_label: format!("{repo} #{}", pr.number),
+                mute_source_id: repo.clone(),
+                updated_at_ms: updated_ms,
+                thread_id: None,
+                external_url: Some(pr.html_url.clone()),
+                repo: Some(repo.clone()),
+                project_id: Some(project_id.clone()),
+                draft_id: None,
+                why_surfaced: why.into(),
+                watch: None,
+            });
 
             batch
                 .project_memory_updates
@@ -301,40 +257,44 @@ pub(super) async fn harvest_github(
             });
             let state_hash = sha256_hex(format!("{}:{}", issue.state, issue.updated_at).as_bytes());
             let updated_ms = parse_rfc3339_ms(&issue.updated_at).unwrap_or(now_ms);
-            let mut item = github_item(
-                format!("gh_issue:{repo}#{}:{}", issue.number, &state_hash[..12]),
-                if assigned_owner && issue.state == "open" {
+            batch.items.push(ProactiveBriefingItem {
+                cause_key: format!("gh_issue:{repo}#{}:{}", issue.number, &state_hash[..12]),
+                source_kind: ProactiveSourceKind::Github,
+                urgency: if assigned_owner && issue.state == "open" {
                     ProactiveUrgencyTier::Nudge
                 } else {
                     ProactiveUrgencyTier::Digest
                 },
-                &repo,
-                &project_id,
-                &issue.html_url,
-                updated_ms,
-            );
-            item.title = format!(
-                "Issue #{}: {}",
-                issue.number,
-                truncate_chars(&issue.title, 84)
-            );
-            item.summary = format!(
-                "State: {}{} · by @{}",
-                issue.state,
-                if assigned_owner {
-                    " · assigned to you"
+                title: format!(
+                    "Issue #{}: {}",
+                    issue.number,
+                    truncate_chars(&issue.title, 84)
+                ),
+                summary: format!(
+                    "State: {}{} · by @{}",
+                    issue.state,
+                    if assigned_owner {
+                        " · assigned to you"
+                    } else {
+                        ""
+                    },
+                    issue.author_login
+                ),
+                source_label: format!("{repo} #{}", issue.number),
+                mute_source_id: repo.clone(),
+                updated_at_ms: updated_ms,
+                thread_id: None,
+                external_url: Some(issue.html_url.clone()),
+                repo: Some(repo.clone()),
+                project_id: Some(project_id.clone()),
+                draft_id: None,
+                why_surfaced: if assigned_owner {
+                    "Issue assigned to you updated".into()
                 } else {
-                    ""
+                    "Repository issue updated".into()
                 },
-                issue.author_login
-            );
-            item.source_label = format!("{repo} #{}", issue.number);
-            item.why_surfaced = if assigned_owner {
-                "Issue assigned to you updated".into()
-            } else {
-                "Repository issue updated".into()
-            };
-            batch.items.push(item);
+                watch: None,
+            });
 
             batch
                 .project_memory_updates
@@ -401,30 +361,35 @@ pub(super) async fn harvest_github(
                             &fp.remarks
                         };
                         let short_hash = &hash[..hash.len().min(12)];
-                        let mut item = github_item(
-                            format!("gh_pr_{kind}:{repo}#{pr_num}:{short_hash}"),
-                            ProactiveUrgencyTier::Nudge,
-                            &repo,
-                            &project_id,
-                            pr_url,
-                            now_ms,
-                        );
-                        item.title = format!(
-                            "PR #{pr_num} {kind} update: {}",
-                            truncate_chars(pr_title, 72)
-                        );
-                        item.summary = if status_changed {
-                            format!(
-                                "CI / merge status changed on commit {}",
-                                &head_sha[..head_sha.len().min(7)]
-                            )
-                        } else {
-                            "New review or comment activity on your open PR".into()
-                        };
-                        item.source_label = format!("{repo} #{pr_num}");
-                        item.why_surfaced =
-                            format!("Detected same-SHA {kind} state change on open PR");
-                        batch.items.push(item);
+                        batch.items.push(ProactiveBriefingItem {
+                            cause_key: format!("gh_pr_{kind}:{repo}#{pr_num}:{short_hash}"),
+                            source_kind: ProactiveSourceKind::Github,
+                            urgency: ProactiveUrgencyTier::Nudge,
+                            title: format!(
+                                "PR #{pr_num} {kind} update: {}",
+                                truncate_chars(pr_title, 72)
+                            ),
+                            summary: if status_changed {
+                                format!(
+                                    "CI / merge status changed on commit {}",
+                                    &head_sha[..head_sha.len().min(7)]
+                                )
+                            } else {
+                                "New review or comment activity on your open PR".into()
+                            },
+                            source_label: format!("{repo} #{pr_num}"),
+                            mute_source_id: repo.clone(),
+                            updated_at_ms: now_ms,
+                            thread_id: None,
+                            external_url: Some(pr_url.clone()),
+                            repo: Some(repo.clone()),
+                            project_id: Some(project_id.clone()),
+                            draft_id: None,
+                            why_surfaced: format!(
+                                "Detected same-SHA {kind} state change on open PR"
+                            ),
+                            watch: None,
+                        });
                     }
                     let head_sha = meta.map(|(_, s, _, _)| s.clone()).unwrap_or_default();
                     prev_fps.insert(

@@ -1,6 +1,3 @@
-// GOAT 2 seam bridge for modular Settings › General sections under apps/web/src/settings/general/.
-// Exposes the exact lifted v1 settings primitives, reactive ClientSettings accessors, diff hide-test-files
-// localStorage hook, search URL template validator, and scroll/pulse helper across the surfaces.ts barrel.
 import type { KeyboardEvent, ReactNode } from "react";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 import { isValidSearchUrlTemplate } from "@goat2/client/runtime/shared/preview";

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { act, createElement, type ReactNode } from "react";
+import { installSidebarDom, offlineSidebarClient, sidebarListProps, sidebarRoot, sidebarTree } from "./__tests__/sidebarFixtures.tsx";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { preloadWorkspaceRoutes } from "../app/workspaceRoutes.tsx";
 import type { ClientFrame, HostFrame, Project as WireProject, ThreadCard } from "@goat2/contracts-rs";
@@ -8,62 +8,44 @@ import { App } from "../App.tsx";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
-import { OfflineTransport, type ConnectionState, type Transport } from "../host/transport.ts";
+import { type ConnectionState, type Transport } from "../host/transport.ts";
 import { ThreadMode } from "../threads/ThreadMode.tsx";
 import { DEFAULT_UI, UiStore } from "../ui-state/uiState.ts";
 import { dismissContextMenu } from "../contextMenuFallback.ts";
 import { setGoat2Navigator, type NavigateOptions } from "../npm-shims/tanstack-react-router";
-import { V1I18n } from "../i18n.tsx";
+import { makeCard as projectCard } from "./testing/projectViewFixtures.ts";
 import { ThreadSidebarList } from "./ThreadSidebarList.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-class FakeTransport implements Transport {
-  state: ConnectionState = "open";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
-  private projects: WireProject[];
-
-  constructor(projects: WireProject[]) {
-    this.projects = projects;
+function projectTransport(projects: WireProject[]) {
+  const sent: ClientFrame[] = [];
+  const frames = new Set<(f: HostFrame) => void>();
+  const states = new Set<(s: ConnectionState) => void>();
+  function emit(frame: HostFrame) {
+    for (const cb of frames) cb(frame);
   }
-
-  send(frame: ClientFrame): void {
-    this.sent.push(frame);
-    if (frame.type === "subscribe_projects") {
-      this.emit({
-        type: "projects",
-        subId: frame.subId,
-        projects: this.projects,
-      } as unknown as HostFrame);
-    } else if ((frame as { type: string }).type === "subscribe_bots") {
-      this.emit({
-        type: "bots_caught_up",
-        subId: (frame as { subId: string }).subId,
-      } as unknown as HostFrame);
-    }
-  }
-
-  onFrame(cb: (f: HostFrame) => void): () => void {
-    this.frameCbs.add(cb);
-    return () => {
-      this.frameCbs.delete(cb);
-    };
-  }
-
-  onState(cb: (s: ConnectionState) => void): () => void {
-    this.stateCbs.add(cb);
-    return () => {
-      this.stateCbs.delete(cb);
-    };
-  }
-
-  emit(frame: HostFrame): void {
-    for (const cb of this.frameCbs) cb(frame);
-  }
-
-  close(): void {}
+  const transport: Transport = {
+    state: "open",
+    send(frame) {
+      sent.push(frame);
+      if (frame.type === "subscribe_projects") {
+        emit({ type: "projects", subId: frame.subId, projects } as unknown as HostFrame);
+      } else if ((frame as { type: string }).type === "subscribe_bots") {
+        emit({ type: "bots_caught_up", subId: (frame as { subId: string }).subId } as unknown as HostFrame);
+      }
+    },
+    onFrame(cb) {
+      frames.add(cb);
+      return () => { frames.delete(cb); };
+    },
+    onState(cb) {
+      states.add(cb);
+      return () => { states.delete(cb); };
+    },
+    close() {},
+  };
+  return { transport, sent, emit };
 }
 
 function makeProject(id: string, title: string, workspaceRoot: string): WireProject {
@@ -81,26 +63,16 @@ function makeProject(id: string, title: string, workspaceRoot: string): WireProj
 }
 
 function makeCard(id: string, title: string, projectId: string | null, cwd: string): ThreadCard {
+  const base = projectCard(id);
   return {
-    id,
-    kind: "user",
+    ...base,
     botId: null,
     title,
     projectId,
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6" },
-      runtimeMode: "full-access",
-      cwd,
-    },
+    engine: { ...base.engine, cwd },
     engineRef: null,
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "",
     children: { running: 0, waiting: 0, total: 0 },
     followUpMode: "followup",
-    archivedAt: null,
     updatedAt: "2026-11-30T12:00:00.000Z",
     pinnedAt: "2026-11-30T11:00:00.000Z",
     pinOrderKey: "a0",
@@ -127,34 +99,7 @@ beforeAll(() =>
 beforeEach(() => {
   navigated.length = 0;
   setGoat2Navigator((opts) => navigated.push(opts));
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      value: () => ({
-        matches: false,
-        media: "",
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }),
-    });
-  }
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
-  if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
-    Element.prototype.getAnimations = () => [];
-  }
-  if (typeof Element !== "undefined" && typeof Element.prototype.scrollIntoView !== "function") {
-    Element.prototype.scrollIntoView = () => {};
-  }
+  installSidebarDom();
 });
 
 afterEach(() => {
@@ -166,7 +111,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function openContextMenuOnRow(container: HTMLElement, threadId: string): Promise<HTMLButtonElement> {
+async function openProjectSettings(container: HTMLElement, threadId: string, { checkCopy = false } = {}) {
   const row = container.querySelector<HTMLElement>(
     `[data-sidebar-row*="${threadId}"] [role="button"], [data-sidebar-row*="${threadId}"]`,
   );
@@ -179,18 +124,49 @@ async function openContextMenuOnRow(container: HTMLElement, threadId: string): P
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   });
   // Project settings sits in the row menu's More submenu (owner 2026-12-11).
-  const more = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
-    (btn) => btn.textContent?.trim() === "More",
-  );
+  const items = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+  const more = items().find((btn) => btn.textContent?.trim() === "More");
   expect(more, "More submenu").toBeDefined();
-  await act(async () => {
-    more!.click();
-  });
-  const menuBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
-    (btn) => btn.textContent?.includes("Project settings"),
-  );
+  await act(async () => more!.click());
+  const menuBtn = items().find((btn) => btn.textContent?.includes("Project settings"));
   expect(menuBtn, "Project settings menu item").toBeDefined();
-  return menuBtn!;
+  expect(menuBtn!.disabled).toBe(false);
+  if (checkCopy) expect(menuBtn!.textContent).not.toContain("Comes with a later update");
+  await act(async () => {
+    menuBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+function createClient(transport: Transport) {
+  return new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+}
+
+function projectClient(projects: WireProject[], card: ThreadCard) {
+  const { transport, sent, emit } = projectTransport(projects);
+  const client = createClient(transport);
+  const cardsSub = sent.find((f) => f.type === "subscribe_cards");
+  expect(cardsSub).toBeDefined();
+  const subId = cardsSub!.subId;
+  emit({ type: "card_changed", subId, card });
+  emit({
+    type: "cards_caught_up",
+    subId,
+    cursor: { epoch: "e1", seq: 1 } as unknown as Extract<HostFrame, { type: "cards_caught_up" }>["cursor"],
+  });
+  return client;
+}
+
+function mount(client: HostClient, children: ReactNode, { i18n = false } = {}) {
+  const { container, render, unmount } = sidebarRoot();
+  render(i18n ? sidebarTree(client, children) : (
+    <HostProvider value={{ client, now: () => new Date("2026-11-30T12:10:00.000Z"), desktop: false, build: null }}>
+      {children}
+    </HostProvider>
+  ));
+  cleanup = () => unmount(() => client.close());
+  return container;
 }
 
 describe("W8-5b: sidebar thread menu 'project-settings' wired to live Settings â€º Projects", () => {
@@ -199,57 +175,15 @@ describe("W8-5b: sidebar thread menu 'project-settings' wired to live Settings â
       makeProject("proj-alpha", "Alpha Workspace", "/Users/dev/alpha"),
       makeProject("proj-beta", "Beta Service", "/Users/dev/beta"),
     ];
-    const transport = new FakeTransport(projects);
-    const client = new HostClient(transport, {
-      outbox: memoryStorage(),
-      cache: null,
-      demo: null,
-    });
-    const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards");
-    expect(cardsSub).toBeDefined();
     const betaCard = makeCard("t-beta", "Fix beta auth", "proj-beta", "/Users/dev/beta");
-    transport.emit({ type: "card_changed", subId: (cardsSub as { subId: string }).subId, card: betaCard });
-    transport.emit({
-      type: "cards_caught_up",
-      subId: (cardsSub as { subId: string }).subId,
-      cursor: { epoch: "e1", seq: 1 } as unknown as Extract<HostFrame, { type: "cards_caught_up" }>["cursor"],
-    });
-
+    const client = projectClient(projects, betaCard);
     const uiStore = new UiStore(
       { mode: "threads", threadId: betaCard.id, sidebarOpen: true },
       null,
     );
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    act(() => {
-      root.render(
-        createElement(HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>, {
-          value: {
-            client,
-            now: () => new Date("2026-11-30T12:10:00.000Z"),
-            desktop: false,
-            build: null,
-          },
-          children: createElement(App, { ui: uiStore, scene: null }),
-        }),
-      );
-    });
-    cleanup = () => {
-      act(() => root.unmount());
-      client.close();
-      container.remove();
-    };
+    const container = mount(client, createElement(App, { ui: uiStore, scene: null }));
 
-    const menuBtn = await openContextMenuOnRow(container, betaCard.id);
-    expect(menuBtn.disabled).toBe(false);
-    expect(menuBtn.textContent).not.toContain("Comes with a later update");
-
-    await act(async () => {
-      menuBtn.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await openProjectSettings(container, betaCard.id, { checkCopy: true });
 
     expect(uiStore.get()).toMatchObject({
       mode: "settings",
@@ -268,63 +202,23 @@ describe("W8-5b: sidebar thread menu 'project-settings' wired to live Settings â
 
   it("handles ungrouped threads (projectId: null) gracefully in ThreadMode and dismisses overlay sidebar", async () => {
     const projects = [makeProject("proj-alpha", "Alpha Workspace", "/Users/dev/alpha")];
-    const transport = new FakeTransport(projects);
-    const client = new HostClient(transport, {
-      outbox: memoryStorage(),
-      cache: null,
-      demo: null,
-    });
-    const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards") as { subId: string };
     const ungroupedCard = makeCard("t-ungrouped", "Quick scratch note", null, "/tmp/scratch");
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: ungroupedCard });
-    transport.emit({
-      type: "cards_caught_up",
-      subId: cardsSub.subId,
-      cursor: { epoch: "e1", seq: 1 } as unknown as Extract<HostFrame, { type: "cards_caught_up" }>["cursor"],
-    });
-
+    const client = projectClient(projects, ungroupedCard);
     const setUi = vi.fn();
     const onDismissOverlay = vi.fn();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    act(() => {
-      root.render(
-        createElement(HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>, {
-          value: {
-            client,
-            now: () => new Date("2026-11-30T12:10:00.000Z"),
-            desktop: false,
-            build: null,
-          },
-          children: createElement(ThreadMode, {
-            ui: { ...DEFAULT_UI, mode: "threads", threadId: ungroupedCard.id, sidebarOpen: true },
-            setUi,
-            rail: null,
-            lights: null,
-            stamp: null,
-            toggleSidebar: () => {},
-            sidebarOpen: true,
-            sidebarOverlay: true,
-            onDismissOverlay,
-          }),
-        }),
-      );
-    });
-    cleanup = () => {
-      act(() => root.unmount());
-      client.close();
-      container.remove();
-    };
+    const container = mount(client, createElement(ThreadMode, {
+      ui: { ...DEFAULT_UI, mode: "threads", threadId: ungroupedCard.id, sidebarOpen: true },
+      setUi,
+      rail: null,
+      lights: null,
+      stamp: null,
+      toggleSidebar: () => {},
+      sidebarOpen: true,
+      sidebarOverlay: true,
+      onDismissOverlay,
+    }));
 
-    const menuBtn = await openContextMenuOnRow(container, ungroupedCard.id);
-    expect(menuBtn.disabled).toBe(false);
-
-    await act(async () => {
-      menuBtn.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await openProjectSettings(container, ungroupedCard.id);
 
     expect(setUi).toHaveBeenCalledWith({
       mode: "settings",
@@ -336,70 +230,12 @@ describe("W8-5b: sidebar thread menu 'project-settings' wired to live Settings â
 
   it("falls back to the v1 router navigator when ThreadSidebarList has no explicit onOpenProjectSettings prop", async () => {
     const betaCard = makeCard("t-standalone", "Standalone thread", "proj-beta", "/Users/dev/beta");
-    const hostClient = new HostClient(new OfflineTransport(), {
-      outbox: memoryStorage(),
-      cache: null,
-      demo: null,
-    });
-    const noop = () => {};
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    act(() => {
-      root.render(
-        createElement(
-          V1I18n,
-          null,
-          createElement(HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>, {
-            value: {
-              client: hostClient,
-              now: () => new Date("2026-11-30T12:10:00.000Z"),
-              desktop: false,
-              build: null,
-            },
-            children: createElement(ThreadSidebarList, {
-              cards: { [betaCard.id]: betaCard },
-              activeThreadId: betaCard.id,
-              providers: null,
-              projects: [],
-              foldOpen: true,
-              onFoldOpenChange: noop,
-              snoozedOpen: false,
-              onSnoozedOpenChange: noop,
-              onOpenThread: noop,
-              onPin: noop,
-              onUnpin: noop,
-              onReorderPinned: async () => true,
-              onRename: noop,
-              onSettle: noop,
-              onUnsettle: noop,
-              onSnooze: noop,
-              onUnsnooze: noop,
-              onSetAutoSettle: noop,
-              onArchive: noop,
-              onRegenerateTitle: noop,
-              onDelete: noop,
-              onError: noop,
-              onMarkThreadsRead: async () => new Set<string>(),
-            }),
-          }),
-        ),
-      );
-    });
-    cleanup = () => {
-      act(() => root.unmount());
-      hostClient.close();
-      container.remove();
-    };
+    const hostClient = offlineSidebarClient();
+    const props = sidebarListProps({ cards: { [betaCard.id]: betaCard }, activeThreadId: betaCard.id, projects: [] });
+    const list = <ThreadSidebarList {...props} />;
+    const container = mount(hostClient, list, { i18n: true });
 
-    const menuBtn = await openContextMenuOnRow(container, betaCard.id);
-    expect(menuBtn.disabled).toBe(false);
-
-    await act(async () => {
-      menuBtn.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await openProjectSettings(container, betaCard.id);
 
     expect(navigated).toEqual([
       { to: "/settings/projects", search: { projectId: "proj-beta" } },

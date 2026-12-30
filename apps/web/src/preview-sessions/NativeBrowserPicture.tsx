@@ -11,14 +11,9 @@ import { BrowserAgentCursorOverlay } from "../browser/BrowserAgentCursorOverlay"
 import type { Goat2HostedBrowserTab } from "../browser/hostedBrowserTabs";
 import { FittedScreen } from "./PreviewSessionPicture";
 
-/**
- * The stack is fixed at z-index 40, so anything inside a card stays below 40. The tab's webview sits just above the
- * stack, and the picture's controls and cursor sit above the webview in a layer of their own. Dialogs (50), toasts,
- * menus and tooltips stay above both.
- */
+/** The webview must clear the card stack at 40. Keep controls and the cursor above it but below dialogs at 50. */
 const WEBVIEW_Z_INDEX = 41;
 const OVERLAY_Z_INDEX = 42;
-/** Follows the corner setting like the screen the webview stands for. */
 const SCREEN_RADIUS = "calc(var(--radius-control) - 2px)";
 /** Agent tabs open at 1280x800 (Goat2BrowserHost handleAgentTab), so a tab's screen is 16:10. */
 const BROWSER_SCREEN_ASPECT = 16 / 10;
@@ -26,7 +21,6 @@ const BROWSER_SCREEN_ASPECT = 16 / 10;
 /** Marks the stack's scrolling list; a webview is shown only while its picture is fully inside it. */
 export const AGENT_CARDS_SCROLL_ATTRIBUTE = "data-agent-cards-scroll";
 
-/** Whether the element is entirely inside the stack's scrolling list (or the window). */
 function useFullyInView(element: HTMLElement | null) {
   const [inView, setInView] = useState(false);
   // ratchet-allow react-effect-hooks -- observes whether the card's picture is fully inside the stack's scrolling list (v1 NativeBrowserPicture.tsx:75-91)
@@ -46,12 +40,8 @@ function useFullyInView(element: HTMLElement | null) {
   return inView;
 }
 
-/**
- * A browser tab this desktop draws, shown in the card the way the right panel shows it: the tab's own webview placed
- * over the picture. It never takes the tab from the right panel; while the panel shows it, or the picture is scrolled
- * partly out of the stack, the card shows `fallback`. The picture's controls and the agent's cursor follow the
- * webview's rect.
- */
+/** The right panel has priority over the live webview.
+ * Fall back when it owns the tab or the card picture is partly clipped. */
 export function NativeBrowserPicture(props: {
   readonly hosted: Goat2HostedBrowserTab;
   readonly live: boolean;

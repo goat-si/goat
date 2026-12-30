@@ -6,15 +6,12 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.node.RootForTest
-import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -81,6 +78,8 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.registerWorkspaceDestinations
+import si.goat.mobile.testsupport.findComposeRoots
+import si.goat.mobile.testsupport.rootViews
 
 /**
  * Lane B21-A2 (audit B22: P0-03, P2-87, P1-22, P2-88, P2-45). Every test opens the route the app registers and reads
@@ -582,7 +581,7 @@ class Beta21DiffReviewP0AndFilesTest {
         fun settle() = repeat(5) {
             host.pumpFrames(12)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(120))
-            windows().flatMap(::roots).forEach { (it as? ViewRootForTest)?.measureAndLayoutForTest() }
+            rootViews().flatMap(::findComposeRoots).forEach { it.measureAndLayoutForTest() }
         }
 
         /** Waits for work on a real background thread, such as reading an image. */
@@ -595,23 +594,9 @@ class Beta21DiffReviewP0AndFilesTest {
             }
         }
 
-        private fun roots(view: View): List<RootForTest> = when (view) {
-            is RootForTest -> listOf(view)
-            is ViewGroup -> (0 until view.childCount).flatMap { roots(view.getChildAt(it)) }
-            else -> emptyList()
-        }
-
-        @Suppress("UNCHECKED_CAST")
-        private fun windows(): List<View> {
-            val global = Class.forName("android.view.WindowManagerGlobal")
-            val instance = global.getMethod("getInstance").invoke(null)
-            return (global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<View>).toList()
-        }
-
-        private fun nodes(): List<SemanticsNode> {
-            fun all(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::all)
-            return windows().asReversed().flatMap(::roots).flatMap { all(it.semanticsOwner.unmergedRootSemanticsNode) }
-        }
+        private fun nodes(): List<SemanticsNode> =
+            rootViews().asReversed().flatMap(::findComposeRoots)
+                .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
 
         private fun SemanticsNode.texts() = config.getOrNull(SemanticsProperties.Text).orEmpty()
 

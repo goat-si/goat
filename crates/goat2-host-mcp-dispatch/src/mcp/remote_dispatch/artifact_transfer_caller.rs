@@ -1,6 +1,9 @@
 //! The caller side of artifact.pull / artifact.push (lane AT PR 4): keyed pulls and pushes.
 
 use super::*;
+use crate::mcp::remote_dispatch::{
+    PeerRpcAuth, PeerRpcClientExt, open_capable_peer_rpc, stamp_peer_rpc,
+};
 
 /// The peer for `host`, or why there is none (this machine; an outside MCP client).
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
@@ -26,33 +29,35 @@ fn remote_target(host: &Host, caller: &Caller, target: &str) -> Result<String, S
 
 /// A peer stream that serves artifacts, or `remote_outdated` before anything is sent.
 async fn artifacts_client(host: &Host, peer_host: &str) -> Result<PeerRpcClient, SurfaceResult> {
-    let mut client =
-        open_and_handshake_peer_rpc(host.mesh_state().remote_dispatch(), peer_host).await?;
-    if !client.supports_artifacts {
-        let name = client.peer_name.clone();
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(err(
-            ErrorCode::FailedPrecondition,
-            "remote_outdated",
-            format!("Update GOAT 2 on {name} to move artifacts with it; nothing was sent"),
-            false,
-        ));
-    }
-    Ok(client)
+    open_capable_peer_rpc(
+        host,
+        peer_host,
+        |c| c.supports_artifacts,
+        |name| format!("Update GOAT 2 on {name} to move artifacts with it; nothing was sent"),
+    )
+    .await
 }
 
-#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
-fn require_key(key: Option<&str>) -> Result<(), SurfaceResult> {
-    if key.is_some_and(valid_id_token) {
-        Ok(())
-    } else {
-        Err(err(
+async fn check_in_keyed_transfer(
+    host: &Host,
+    caller: &Caller,
+    op: &str,
+    target_host: &str,
+    client_request_id: Option<&str>,
+    fingerprint: String,
+) -> Result<(String, Option<SentLaunch>), SurfaceResult> {
+    if !client_request_id.is_some_and(valid_id_token) {
+        return Err(err(
             ErrorCode::InvalidRequest,
             "invalid_params",
             "clientRequestId is required",
             false,
-        ))
+        ));
     }
+    let peer_host = remote_target(host, caller, target_host)?;
+    let sent = SentLaunch::check_in(host, op, caller, client_request_id, fingerprint)?;
+    verify_caller_active(host, caller).await?;
+    Ok((peer_host, sent))
 }
 
 /// `artifact.pull` on the caller: the file into this thread's `artifacts/` folder.
@@ -62,26 +67,19 @@ pub async fn pull(host: &Host, caller: &Caller, args: ArtifactPullArgs) -> Surfa
         unkeyed.client_request_id = None;
         args_fingerprint(&unkeyed)
     };
-    if let Err(e) = require_key(args.client_request_id.as_deref()) {
-        return e;
-    }
-    let peer_host = match remote_target(host, caller, &args.host) {
-        Ok(peer) => peer,
-        Err(e) => return e,
-    };
-    let sent = match SentLaunch::check_in(
+    let (peer_host, sent) = match check_in_keyed_transfer(
         host,
-        "pull",
         caller,
+        "pull",
+        &args.host,
         args.client_request_id.as_deref(),
         fingerprint,
-    ) {
-        Ok(sent) => sent,
+    )
+    .await
+    {
+        Ok(checked) => checked,
         Err(answer) => return answer,
     };
-    if let Err(e) = verify_caller_active(host, caller).await {
-        return e;
-    }
     let result = pull_inner(host, caller, &peer_host, &args, sent.as_ref()).await;
     if let Some(sent) = &sent {
         sent.record(host, &result);
@@ -96,7 +94,7 @@ async fn pull_inner(
     args: &ArtifactPullArgs,
     sent: Option<&SentLaunch>,
 ) -> SurfaceResult {
-    let client = match artifacts_client(host, peer_host).await {
+    let mut client = match artifacts_client(host, peer_host).await {
         Ok(client) => client,
         Err(e) => return e,
     };
@@ -105,6 +103,7 @@ async fn pull_inner(
     if let Some(sent) = sent
         && let Err(refused) = sent.reserve(host)
     {
+        client.close_bounded().await;
         return refused;
     }
     protocol::pull_file(host, client, caller, args, |digest| {
@@ -121,26 +120,19 @@ pub async fn push(host: &Host, caller: &Caller, args: ArtifactPushArgs) -> Surfa
         unkeyed.client_request_id = None;
         args_fingerprint(&unkeyed)
     };
-    if let Err(e) = require_key(args.client_request_id.as_deref()) {
-        return e;
-    }
-    let peer_host = match remote_target(host, caller, &args.host) {
-        Ok(peer) => peer,
-        Err(e) => return e,
-    };
-    let sent = match SentLaunch::check_in(
+    let (peer_host, sent) = match check_in_keyed_transfer(
         host,
-        "push",
         caller,
+        "push",
+        &args.host,
         args.client_request_id.as_deref(),
         fingerprint,
-    ) {
-        Ok(sent) => sent,
+    )
+    .await
+    {
+        Ok(checked) => checked,
         Err(answer) => return answer,
     };
-    if let Err(e) = verify_caller_active(host, caller).await {
-        return e;
-    }
     let result = push_inner(host, caller, &peer_host, &args, sent.as_ref()).await;
     if let Some(sent) = &sent {
         sent.record(host, &result);
@@ -182,23 +174,21 @@ async fn push_inner(
             false,
         );
     };
-    let stamp = match caller_brain_stamp(host, caller) {
-        Ok(stamp) => stamp,
-        Err(e) => return e,
-    };
     let mut client = match artifacts_client(host, peer_host).await {
         Ok(client) => client,
         Err(e) => return e,
     };
-    if let Err(e) = client.stamp(stamp).await {
+    if let Err(e) = stamp_peer_rpc(host, caller, &mut client, PeerRpcAuth::WriteUnmoded).await {
         return e;
     }
     // Reserved before anything moves, with the bytes this key sends (PR 4 review r1).
     if let Some(sent) = sent {
         if let Err(refused) = sent.reserve(host) {
+            client.close_bounded().await;
             return refused;
         }
         if let Err(refused) = sent.pin_digest(host, &admitted.sha256) {
+            client.close_bounded().await;
             return refused;
         }
     }

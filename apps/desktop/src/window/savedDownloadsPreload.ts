@@ -1,4 +1,3 @@
-// The preload half of savedDownloads.ts: the window hears where a download was saved.
 interface SavedDownload {
   readonly url: string;
   readonly path: string;

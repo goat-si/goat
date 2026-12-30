@@ -151,7 +151,7 @@ fn holder_now(host: &crate::core::Host, path: &Path) -> Option<String> {
 /// Right before a removal step: the Pool brain deadline of the MCP call this task runs (none for
 /// a person's removal) still holds.
 fn brain_holds() -> Result<(), RemoveRefusal> {
-    if goat2_host_ports::brain_deadline::call_brain_deadline_passed() {
+    if goat2_engine_api::brain_deadline::call_brain_deadline_passed() {
         return Err(RemoveRefusal::BrainFenced(BRAIN_PERMIT_RAN_OUT.into()));
     }
     Ok(())
@@ -174,7 +174,7 @@ pub async fn host_cleanup_sweep(
             reason: String::new(),
         };
         // The brain permit of this call ran out (GOAT2_POOL=1): no further worktree is touched.
-        if goat2_host_ports::brain_deadline::call_brain_deadline_passed() {
+        if goat2_engine_api::brain_deadline::call_brain_deadline_passed() {
             entry.reason = BRAIN_PERMIT_RAN_OUT.into();
             preview.kept.push(entry);
             continue;
@@ -438,7 +438,7 @@ async fn host_remove_worktree_with_path_inner(
         let expected_branch = branch.clone();
         let pending = request.pending.clone();
         // Captured: the recheck below may run where this task's call deadline is not visible.
-        let brain = goat2_host_ports::brain_deadline::call_brain_deadline();
+        let brain = goat2_engine_api::brain_deadline::call_brain_deadline();
         let peer_thread = require_managed.then(|| request.thread_id.clone()).flatten();
         let selected_target = target.clone();
         let repo_git = goat2_host_worktree::managed_repo::git_for_verified_root(

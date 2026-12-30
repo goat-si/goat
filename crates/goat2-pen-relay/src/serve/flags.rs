@@ -1,7 +1,4 @@
-//! The value checks of `relay serve`'s flags that build relay settings (`relaycmd.go` `parseTrafficNodes`,
-//! `loopbackHost`; `relaycmd_security.go` `parseTrustProxyCIDRs`, `parseWSTicketAllowedOrigins`,
-//! `parseQuotaFlags`, `validateAdminConfig`), with Go's messages. `goat2-pen-cli`'s `verbs/relay/serve.rs`
-//! parses the command line and calls them; they live here because their results are this crate's types.
+//! Validate `relay serve` settings with Go's messages (`relaycmd.go`, `relaycmd_security.go`).
 
 use std::collections::{BTreeSet, HashSet};
 use std::net::IpAddr;
@@ -20,8 +17,7 @@ fn q(s: &str) -> String {
     go_quote(s.as_bytes())
 }
 
-/// `loopbackHost`: `localhost`, or an IP address in a loopback range (an IPv4-mapped IPv6 address counts as its
-/// IPv4 address, as Go's `net.IP.IsLoopback`).
+/// Accept localhost and loopback IPs, treating IPv4-mapped addresses as IPv4.
 pub fn loopback_host(host: &str) -> bool {
     if host == "localhost" {
         return true;
@@ -73,8 +69,7 @@ pub fn split_host_port(hostport: &str) -> Result<(String, String), String> {
     Ok((host.to_owned(), hostport[i + 1..].to_owned()))
 }
 
-/// `parseTrafficNodes`: full node ids separated by commas (blanks ignored), at most
-/// [`MAX_TRAFFIC_NODES`] of them.
+/// Up to [`MAX_TRAFFIC_NODES`] comma-separated full IDs, ignoring blanks.
 pub fn parse_traffic_nodes(list: &str) -> Result<BTreeSet<String>, String> {
     let mut nodes = BTreeSet::new();
     for id in list.split(',') {
@@ -132,9 +127,8 @@ pub fn parse_trust_proxy_cidrs(raw: &str) -> Result<Vec<IpNet>, String> {
     Ok(out)
 }
 
-/// The parts of an origin Go's `url.Parse` would give: the lower-case scheme, the host with its port as `u.Host`
-/// holds it (percent escapes decoded), and whether a user, a path, a query or a fragment is present (an empty
-/// query or fragment, as in `https://host?`, is none). `None` when Go would fail to parse it.
+/// Match Go's `url.Parse` with lowercase scheme and decoded host including port. Empty queries and fragments
+/// count as absent, as in `https://host?`. Return `None` on parse failure.
 struct OriginParts {
     scheme: String,
     host: String,
@@ -185,10 +179,8 @@ fn parse_origin(s: &str) -> Option<OriginParts> {
     })
 }
 
-/// Go's `parseHost` (Go 1.26.11, strict colons): a bracketed IPv6 literal starting the host (an RFC 6874 zone after `%25`) with an
-/// optional `:port`; else a name whose port starts at its first colon and must be digits; every ASCII byte one of
-/// letters, digits, `-._~!$&'()*+,;=:[]<>"`, and percent escapes only of non-ASCII bytes or `%25`. The host with its
-/// escapes decoded, as `u.Host`.
+/// Decode hosts with Go 1.26.11 strict colons. Require brackets around IPv6 and `%25` before zones. Ports
+/// contain digits only. Outside zones allow escapes only for non-ASCII bytes or `%25`.
 fn go_parse_host(host: &str) -> Option<String> {
     if let Some(open) = host.rfind('[') {
         // Go 1.26.11: a `[` anywhere but at the start is an invalid IP-literal (`https://a[::1]`, `[[::1]`).
@@ -439,9 +431,8 @@ pub fn parse_webhook_flags(
     }))
 }
 
-/// `ValidRoomID` = `ValidAccountID` (`entitlement.go:54-93`, P3-C's): 1 to 128 ASCII characters, the first a letter
-/// or digit, the rest letters, digits, `_`, `-`, `.` or `:`, and no `..`. Kept here for `--entitlement-room`
-/// until the wiring can share P3-C's.
+/// Room IDs follow `ValidAccountID` (`entitlement.go:54-93`). Require 1–128 ASCII bytes, starting with an
+/// alphanumeric. Allow alphanumerics and `_-.:` thereafter, excluding `..`.
 pub fn valid_room_id(id: &str) -> bool {
     let b = id.as_bytes();
     if b.is_empty() || b.len() > 128 || !b[0].is_ascii_alphanumeric() || id.contains("..") {

@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import { isAbsoluteWorkspacePath, stripWorkspaceDirectoryPrefix } from "@goat2/client/workspace-file-read";
 
@@ -249,12 +250,7 @@ function emitOverridesChanged(): void {
   for (const listener of [...overrideListeners]) listener();
 }
 
-function subscribeOverrides(listener: () => void): () => void {
-  overrideListeners.add(listener);
-  return () => {
-    overrideListeners.delete(listener);
-  };
-}
+const subscribeOverrides = subscribeToSet(overrideListeners);
 
 export function setFilesBrowseRoot(scopeKey: string, root: string | null): void {
   const next = root === null ? null : normalizeBrowseRootPath(root);

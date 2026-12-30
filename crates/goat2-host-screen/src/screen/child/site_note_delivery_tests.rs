@@ -1,17 +1,8 @@
 use super::*;
 
-#[tokio::test]
-async fn site_note_delivery_rolls_back_when_send_frame_fails() {
-    use crate::screen::relay::{
-        TabPort as _, TabRelay,
-        fake::{FakeDesktop, tab},
-    };
-    use crate::screen::site_notes::SiteNotesStore;
-    use goat2_contracts::screen_relay::{ScreenRelayValue, ScreenTabOutcome, ScreenTabRequest};
-    use std::os::unix::fs::PermissionsExt as _;
-
+pub(super) fn cell_request() -> CellRequest<'static> {
     static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
-    let request = CellRequest {
+    CellRequest {
         brain_deadline: None,
         run_id: "run",
         turn_id: "turn",
@@ -24,7 +15,62 @@ async fn site_note_delivery_rolls_back_when_send_frame_fails() {
         code_ctx: None,
         binding_hints: &HINTS,
         upload_roots: &[],
+    }
+}
+
+pub(super) fn write_protocol_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    let source = dir.join(format!("{name}.src"));
+    std::fs::write(&source, body).unwrap();
+    assert!(
+        std::process::Command::new("cp")
+            .arg(&source)
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn batch_target(id: &str) -> (Value, Arc<std::sync::Mutex<Bindings>>) {
+    let target_ref = json!({
+        "kind": "app",
+        "environmentId": "thread",
+        "runId": "run",
+        "turnId": "turn",
+        "id": id,
+        "generation": 1
+    });
+    let bindings = Arc::new(std::sync::Mutex::new(Bindings::default()));
+    {
+        let mut b = bindings.lock().unwrap();
+        b.turn = "turn".into();
+        b.mint(
+            id.into(),
+            target_ref.clone(),
+            super::super::app_port::AppBinding {
+                pid: 42,
+                window_id: 7,
+            },
+        );
+    }
+    (target_ref, bindings)
+}
+
+#[tokio::test]
+async fn site_note_delivery_rolls_back_when_send_frame_fails() {
+    use crate::screen::relay::{
+        TabPort as _, TabRelay,
+        fake::{FakeDesktop, tab},
     };
+    use crate::screen::site_notes::SiteNotesStore;
+    use goat2_contracts::screen_relay::{ScreenRelayValue, ScreenTabOutcome, ScreenTabRequest};
+
+    let request = cell_request();
 
     let relay = Arc::new(TabRelay::with_credential(
         crate::screen::relay::new_credential(),
@@ -45,20 +91,9 @@ async fn site_note_delivery_rolls_back_when_send_frame_fails() {
     });
 
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("protocol-child");
-    let source = dir.path().join("protocol-child.src");
     // Close child stdin before emitting the call frame so send_frame fails deterministically.
     let script = "#!/bin/sh\necho '{\"t\":\"hello\",\"version\":1}'\nread boot\necho '{\"t\":\"ready\",\"version\":1}'\nread cell\nexec <&-\necho '{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"open_tab\",\"args\":[{\"url\":\"https://github.com/org/repo\"}]}'\n";
-    std::fs::write(&source, script).unwrap();
-    assert!(
-        std::process::Command::new("cp")
-            .arg(&source)
-            .arg(&path)
-            .status()
-            .unwrap()
-            .success()
-    );
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = write_protocol_script(dir.path(), "protocol-child", script);
 
     let store = Arc::new(SiteNotesStore::new());
     let mut child = ScreenChild::spawn(&path).await.unwrap();
@@ -94,23 +129,8 @@ async fn site_note_write_preserves_landed_when_send_frame_fails() {
     use crate::screen::relay::fake::tab;
     use crate::screen::site_notes::SiteNotesStore;
     use std::collections::BTreeSet;
-    use std::os::unix::fs::PermissionsExt as _;
 
-    static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
-    let request = CellRequest {
-        brain_deadline: None,
-        run_id: "run",
-        turn_id: "turn",
-        cell_id: "cell",
-        code: "",
-        reset: false,
-        limits: json!({}),
-        wall_ms: 30_000,
-        mode: super::super::goat_port::CellMode::Screen,
-        code_ctx: None,
-        binding_hints: &HINTS,
-        upload_roots: &[],
-    };
+    let request = cell_request();
 
     let thread = "thread";
     let store = Arc::new(SiteNotesStore::new());
@@ -127,8 +147,6 @@ async fn site_note_write_preserves_landed_when_send_frame_fails() {
     );
 
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("protocol-child");
-    let source = dir.path().join("protocol-child.src");
     let call_frame = json!({
         "t": "call",
         "runId": "run",
@@ -143,16 +161,7 @@ async fn site_note_write_preserves_landed_when_send_frame_fails() {
         "#!/bin/sh\necho '{{\"t\":\"hello\",\"version\":1}}'\nread boot\necho '{{\"t\":\"ready\",\"version\":1}}'\nread cell\nexec <&-\nprintf '%s\\n' '{}'\n",
         serde_json::to_string(&call_frame).unwrap()
     );
-    std::fs::write(&source, script).unwrap();
-    assert!(
-        std::process::Command::new("cp")
-            .arg(&source)
-            .arg(&path)
-            .status()
-            .unwrap()
-            .success()
-    );
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = write_protocol_script(dir.path(), "protocol-child", &script);
 
     let landed = Arc::new(std::sync::Mutex::new(BTreeSet::new()));
     let mut child = ScreenChild::spawn(&path).await.unwrap();
@@ -189,7 +198,6 @@ async fn site_note_write_preserves_landed_when_send_frame_fails() {
 #[tokio::test]
 async fn cancelled_wait_for_read_never_reports_possible_commit() {
     use std::collections::BTreeSet;
-    use std::os::unix::fs::PermissionsExt as _;
 
     struct BlockingWaitForEngine {
         started: Arc<tokio::sync::Notify>,
@@ -216,21 +224,7 @@ async fn cancelled_wait_for_read_never_reports_possible_commit() {
         }
     }
 
-    static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
-    let request = CellRequest {
-        brain_deadline: None,
-        run_id: "run",
-        turn_id: "turn",
-        cell_id: "cell",
-        code: "",
-        reset: false,
-        limits: json!({}),
-        wall_ms: 30_000,
-        mode: super::super::goat_port::CellMode::Screen,
-        code_ctx: None,
-        binding_hints: &HINTS,
-        upload_roots: &[],
-    };
+    let request = cell_request();
 
     let bindings = Arc::new(std::sync::Mutex::new(Bindings::default()));
     let target_ref = json!({
@@ -259,8 +253,6 @@ async fn cancelled_wait_for_read_never_reports_possible_commit() {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("waitfor-cancel-child");
-    let source = dir.path().join("waitfor-cancel-child.src");
     let call_frame = json!({
         "t": "call",
         "runId": "run",
@@ -275,16 +267,7 @@ async fn cancelled_wait_for_read_never_reports_possible_commit() {
         "#!/bin/sh\necho '{{\"t\":\"hello\",\"version\":1}}'\nread boot\necho '{{\"t\":\"ready\",\"version\":1}}'\nread cell\nprintf '%s\\n' '{}'\nsleep 30\n",
         serde_json::to_string(&call_frame).unwrap()
     );
-    std::fs::write(&source, script).unwrap();
-    assert!(
-        std::process::Command::new("cp")
-            .arg(&source)
-            .arg(&path)
-            .status()
-            .unwrap()
-            .success()
-    );
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = write_protocol_script(dir.path(), "waitfor-cancel-child", &script);
 
     let started = Arc::new(tokio::sync::Notify::new());
     let engine: Arc<dyn super::super::app_port::AppEngine> = Arc::new(BlockingWaitForEngine {
@@ -484,27 +467,7 @@ async fn batch_group_preflight_rejects_atomically_and_tier2_refusal_halts_batch_
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
-    let target_ref = json!({
-        "kind": "app",
-        "environmentId": "thread",
-        "runId": "run",
-        "turnId": "turn",
-        "id": "target-batch-1",
-        "generation": 1
-    });
-    let bindings = std::sync::Arc::new(std::sync::Mutex::new(super::Bindings::default()));
-    {
-        let mut b = bindings.lock().unwrap();
-        b.turn = "turn".into();
-        b.mint(
-            "target-batch-1".into(),
-            target_ref.clone(),
-            super::super::app_port::AppBinding {
-                pid: 42,
-                window_id: 7,
-            },
-        );
-    }
+    let (target_ref, bindings) = batch_target("target-batch-1");
 
     // Case 1: Batch of 2 calls rejected atomically by preflight_batch -> 0 calls dispatched!
     let f1 = json!({
@@ -526,22 +489,6 @@ async fn batch_group_preflight_rejects_atomically_and_tier2_refusal_halts_batch_
     std::fs::write(&p1, script1).unwrap();
     std::fs::set_permissions(&p1, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-    static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
-    let make_req = || CellRequest {
-        brain_deadline: None,
-        run_id: "run",
-        turn_id: "turn",
-        cell_id: "cell",
-        code: "",
-        reset: false,
-        limits: json!({}),
-        wall_ms: 30_000,
-        mode: super::super::goat_port::CellMode::Screen,
-        code_ctx: None,
-        binding_hints: &HINTS,
-        upload_roots: &[],
-    };
-
     let app1 = std::sync::Arc::new(FakeApp::new());
     app1.push_preflight_batch(Some(vec![
         (
@@ -556,7 +503,7 @@ async fn batch_group_preflight_rejects_atomically_and_tier2_refusal_halts_batch_
     let mut child1 = ScreenChild::spawn(&p1).await.unwrap();
     let out1 = child1
         .run_with_engine(
-            make_req(),
+            cell_request(),
             "thread",
             Some(app1.clone()),
             None,
@@ -633,7 +580,7 @@ async fn batch_group_preflight_rejects_atomically_and_tier2_refusal_halts_batch_
     let mut child2 = ScreenChild::spawn(&p2).await.unwrap();
     let out2 = child2
         .run_with_engine(
-            make_req(),
+            cell_request(),
             "thread",
             Some(app2.clone()),
             None,
@@ -691,7 +638,7 @@ fn group_markers_are_bounded_and_only_app_batch_goes_past_sixteen() {
 #[cfg(unix)]
 async fn three_presses_in_one_group(app_batch: bool) -> Value {
     use super::super::app_port::{
-        AppBinding, AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply, Effect,
+        AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply, Effect,
     };
     use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex};
@@ -755,27 +702,7 @@ async fn three_presses_in_one_group(app_batch: bool) -> Value {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let target_ref = json!({
-        "kind": "app",
-        "environmentId": "thread",
-        "runId": "run",
-        "turnId": "turn",
-        "id": "t-c3",
-        "generation": 1
-    });
-    let bindings = Arc::new(Mutex::new(Bindings::default()));
-    {
-        let mut b = bindings.lock().unwrap();
-        b.turn = "turn".into();
-        b.mint(
-            "t-c3".into(),
-            target_ref.clone(),
-            AppBinding {
-                pid: 42,
-                window_id: 7,
-            },
-        );
-    }
+    let (target_ref, bindings) = batch_target("t-c3");
     let frames: Vec<Value> = ["Enter", "Tab", "Escape"]
         .into_iter()
         .enumerate()
@@ -809,7 +736,6 @@ async fn three_presses_in_one_group(app_batch: bool) -> Value {
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-    static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
     let engine = Arc::new(BatchPressKeyEngine {
         batch_dispatches: Mutex::new(Vec::new()),
         single_calls: Mutex::new(Vec::new()),
@@ -819,18 +745,8 @@ async fn three_presses_in_one_group(app_batch: bool) -> Value {
     let out = child
         .run_with_engine(
             CellRequest {
-                brain_deadline: None,
-                run_id: "run",
-                turn_id: "turn",
                 cell_id: "cell-c3",
-                code: "",
-                reset: false,
-                limits: json!({}),
-                wall_ms: 30_000,
-                mode: super::super::goat_port::CellMode::Screen,
-                code_ctx: None,
-                binding_hints: &HINTS,
-                upload_roots: &[],
+                ..cell_request()
             },
             "thread",
             Some(engine.clone()),

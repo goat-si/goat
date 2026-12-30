@@ -1,8 +1,5 @@
-//! M4A (AAC) and Ogg Opus dictation, decoded in pure Rust to the mono 16 kHz PCM16 the engines take.
-//!
-//! Nothing a file says about itself is trusted: the type is checked against its first bytes, and the
-//! length is counted while decoding. Samples are mixed and resampled as they arrive, so memory stays
-//! near the size of the result, which is at most five minutes.
+//! Decode M4A/AAC and Ogg Opus to mono 16 kHz PCM16. Verify magic bytes and count samples
+//! while mixing and resampling to enforce the five-minute limit independently of metadata.
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -85,7 +82,6 @@ pub(super) fn decode(raw: Vec<u8>, kind: CompressedKind, cancel: &AtomicBool) ->
     out.finish()
 }
 
-/// Bounds the work a file can ask for, whatever its packets hold.
 struct Budget<'a> {
     packets: usize,
     started: Instant,
@@ -115,7 +111,6 @@ impl<'a> Budget<'a> {
     }
 }
 
-/// The first audio track of the file. Other tracks (cover art, chapters) are skipped.
 fn decode_aac(raw: Vec<u8>, budget: &mut Budget<'_>, out: &mut Output) -> Decoded<()> {
     let unsupported = CompressedAudioError::Invalid("the file does not contain AAC-LC audio");
     let source = MediaSourceStream::new(Box::new(Cursor::new(raw)), Default::default());
@@ -156,9 +151,7 @@ fn decode_aac(raw: Vec<u8>, budget: &mut Budget<'_>, out: &mut Output) -> Decode
     Ok(())
 }
 
-/// One Opus stream, decoded at its native 48 kHz: at a lower rate the decoder only drops samples, which
-/// folds high noise into speech. It applies the header's gain, and the encoder's delay and padding are
-/// trimmed.
+/// Decode Opus at 48 kHz to avoid aliasing from sample dropping. Apply gain and trim delay and padding.
 fn decode_opus(raw: &[u8], budget: &mut Budget<'_>, out: &mut Output) -> Decoded<()> {
     let mut reader = OggOpusReader::new(raw).map_err(|_| DAMAGED)?;
     let head = reader.head().clone();
@@ -183,7 +176,6 @@ fn decode_opus(raw: &[u8], budget: &mut Budget<'_>, out: &mut Output) -> Decoded
     Ok(())
 }
 
-/// Counts, mixes, resamples and stores. Refuses the first sample past the limit.
 #[derive(Default)]
 struct Output {
     rate: u32,
@@ -244,8 +236,7 @@ fn write(sample: f32, pcm: &mut Vec<u8>) {
     pcm.extend_from_slice(&sample.to_le_bytes());
 }
 
-/// A windowed-sinc filter at a rational rate. Its pass band ends below both half rates, so what the
-/// output rate cannot hold is removed and does not fold into the speech band.
+/// Keep the windowed-sinc passband below both Nyquist frequencies to avoid aliasing.
 struct Resampler {
     /// Output step in input samples is down / up.
     up: usize,
@@ -291,7 +282,6 @@ impl Resampler {
             down,
             half,
             table,
-            // Silence before the first sample.
             input: vec![0.0; half - 1],
             at: (half - 1) * up,
         }

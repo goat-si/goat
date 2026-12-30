@@ -1,6 +1,5 @@
-//! Pull request writes: `apps/forge-helper/src/drivers/provider-writes.ts` `runProviderWrite` and
-//! the answer rules of `server.ts` `dispatch` (`isWriteResult`, credential scan, run-action
-//! identity, and the conservative outcome of a failed mutation).
+//! `apps/forge-helper/src/drivers/provider-writes.ts` with `server.ts` checks for write results,
+//! credential echoes, action identity and uncertain mutation outcomes.
 
 use serde_json::{Map, Value, json};
 
@@ -12,9 +11,8 @@ use super::{
 };
 use crate::forge::{ForgeError, PullRequestRef};
 
-/// Run one validated write and check its answer. A failed mutation may have been applied by an
-/// earlier request of the same operation, so any failure other than a proven precondition is
-/// reported as an unknown outcome (`Transport`, the host's form of `result_unknown`).
+/// An earlier step may have applied. Only proven precondition failures escape `Transport` (the
+/// host's `result_unknown`) after a mutation.
 pub(super) async fn write<P: V1Provider>(
     provider: &P,
     call: &Call,

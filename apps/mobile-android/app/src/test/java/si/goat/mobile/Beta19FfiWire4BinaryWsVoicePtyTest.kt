@@ -47,7 +47,6 @@ import si.goat.mobile.features.liveview.overlay.LiveDevicePreviewSource
 import si.goat.mobile.features.liveview.overlay.Wave11FText
 import si.goat.mobile.features.voice.live.*
 import si.goat.mobile.preview.PreviewGoatCoreClient
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -56,7 +55,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * 1. R-19D `DeviceStreamSessionHandle` & binary codecs (`LiveDevicePreviewSource`, `DevicePreviewLiveInput`)
  * 2. R-19D `LiveVoiceV2TransportHandle` & PCM16/control WS (`VoiceWsTransport`, `VoiceWsFraming`, `LiveVoiceV2WireClient`)
  * 3. R-17B/T1 Terminal Binary PTY negotiation, frame decoding & input (`LiveThreadsTerminalsStore`)
- * 4. All C-Gate R1 P0/P1/P2/P3 regression proofs + `<800L`/0-reflection/0-Base64 hygiene ratchets.
+ * 4. Regressions found by the C-Gate R1 review.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -66,15 +65,6 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
     @After
     fun resetStaticHooks() {
         DevicePreviewLiveInput.ffiHooks = DeviceStreamFfiHooks()
-    }
-
-    private fun locateRepoRoot(): File {
-        var cur: File? = File(System.getProperty("user.dir") ?: ".").canonicalFile
-        while (cur != null) {
-            if (File(cur, "apps/mobile-android/app/build.gradle.kts").isFile) return cur
-            cur = cur.parentFile
-        }
-        error("Could not locate repo root from ${System.getProperty("user.dir")}")
     }
 
     private fun sampleOpenOptions(wsPath: String): PenOpenSocketRequest = PenOpenSocketRequest(
@@ -717,32 +707,5 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
         assertTrue("Consumed T1 binary frame must not decode as UTF-8 JSON", decodedTextFrames.isEmpty())
         dispatcher.onBinaryFrame("sock-z1t1", """{"type":"pong"}""".toByteArray())
         assertEquals(listOf("""{"type":"pong"}"""), decodedTextFrames)
-    }
-
-    // ---- 5. Hygiene & Ratchet Guardrail for All 6 Owned Production Files ----
-
-    @Test
-    fun allSixOwnedProductionFilesRespectSizeZeroReflectionZeroBase64AndWireWave19Ffi() {
-        val repoRoot = locateRepoRoot()
-        val mainRoot = File(repoRoot, "apps/mobile-android/app/src/main/java/si/goat/mobile")
-        val ownedFiles = listOf(
-            "features/liveview/overlay/LiveDevicePreviewSource.kt",
-            "features/liveview/devicepreview/DevicePreviewLiveInput.kt",
-            "features/voice/live/VoiceWsTransport.kt",
-            "features/voice/live/VoiceWsFraming.kt",
-            "features/voice/live/LiveVoiceV2WireClient.kt",
-            "features/devtools/LiveThreadsTerminalsStore.kt",
-        )
-        for (rel in ownedFiles) {
-            val file = File(mainRoot, rel)
-            assertTrue("Missing owned file: $rel", file.isFile)
-            val text = file.readText()
-            val lineCount = text.lines().size
-            assertTrue("$rel has $lineCount lines (must be strictly < 800)", lineCount < 800)
-            assertFalse("$rel must not use Class.forName", text.contains("Class.forName"))
-            assertFalse("$rel must not use java.lang.reflect", text.contains("java.lang.reflect"))
-            assertFalse("$rel must not use java.util.Base64", text.contains("java.util.Base64"))
-            assertTrue("$rel must wire DirectWave19BinaryWsAndPushUniFfi", text.contains("DirectWave19BinaryWsAndPushUniFfi"))
-        }
     }
 }

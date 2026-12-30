@@ -20,10 +20,18 @@ import si.goat.mobile.core.rpc.ThreadPageMerge
 import si.goat.mobile.core.rpc.ThreadPagePlacement
 import si.goat.mobile.core.rpc.forNewLog
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport.withRoute
+import si.goat.mobile.features.bots.chat.GoatBotCleanView
+import si.goat.mobile.features.bots.chat.GoatBotReplyText
+import si.goat.mobile.features.bots.chat.GoatBotSessionCleared
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
+import si.goat.mobile.features.threads.ThreadFeedAnswerPhase
 import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
+import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryKind
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
+import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.core.rpc.withoutAskedAnew
 import si.goat.mobile.core.rpc.withoutRows
@@ -103,6 +111,17 @@ internal class LiveGoatBotThreadPages(
                     readNewest(route, rawTid, scopedKey)
                     disputedThreads.remove(scopedKey)
                 }
+                // If the newest page held only hidden internal/tool/watchdog/silent lines while older history exists,
+                // automatically bridge across bare pages so opening the bot chat never lands on a blank/empty state.
+                val currentItems = runtime.threadFlows[scopedKey]?.value?.items.orEmpty()
+                if (hasMore(scopedKey) && currentItems.none { isBotChatVisibleItem(it) }) {
+                    sync.older.load(
+                        HostScopedThreadId.parse(scopedKey),
+                        PAGE_LIMIT,
+                        maxPageLimit = LiveThreadOlderPages.MAX_PAGE_LIMIT,
+                        hasVisibleItem = { pageItems -> pageItems.any(::isBotChatVisibleItem) },
+                    )
+                }
             } else if (runtime.isDirectlyConnected(transport)) {
                 // Without a connection the chat says that the computer is away.
                 failedThreads.add(scopedKey)
@@ -126,12 +145,58 @@ internal class LiveGoatBotThreadPages(
         if (!hasMore(scopedKey)) return null
         noteRoute(route, scopedKey)
         val before = sync.older.oldestSeq[scopedKey] ?: return false
-        val rows = runtime.threadFlows[scopedKey]?.value?.items?.size
-        if (sync.older.load(HostScopedThreadId.parse(scopedKey), PAGE_LIMIT) != CoreActionResult.Accepted) return false
-        // Page after page was empty, and each took one line off. The chat would ask on and on by itself, so the reader decides.
-        val isBare = before - (sync.older.oldestSeq[scopedKey] ?: 0L) in 1L..LiveThreadOlderPages.MAX_BARE_PAGES.toLong() &&
-            runtime.threadFlows[scopedKey]?.value?.items?.size == rows
-        return !(isBare && hasMore(scopedKey))
+        val outcome = sync.older.load(
+            HostScopedThreadId.parse(scopedKey),
+            PAGE_LIMIT,
+            maxPageLimit = LiveThreadOlderPages.MAX_PAGE_LIMIT,
+            hasVisibleItem = { pageItems -> pageItems.any(::isBotChatVisibleItem) },
+        )
+        if (outcome != CoreActionResult.Accepted) return false
+        val after = sync.older.oldestSeq[scopedKey] ?: before
+        // Progress across bare/hidden pages is valid (never report a false Offline error); only fail if cursor stalled.
+        return after < before || !hasMore(scopedKey)
+    }
+
+    /** Whether a parsed thread item renders as a visible Bot Chat entry (aligned with [LiveGoatBotFullSupport] & [GoatBotCleanView]). */
+    private fun isBotChatVisibleItem(item: ThreadFeedItem): Boolean = when (item.kind) {
+        ThreadMessageKind.USER -> {
+            val text = item.body.trim()
+            if (text.isEmpty() && item.attachments.isEmpty()) false
+            else if (GoatBotCleanView.isRemoteReportsEnvelope(text)) false
+            else if (text.startsWith("Sent from another thread", ignoreCase = true) ||
+                text.startsWith("Update from another thread", ignoreCase = true) ||
+                text.startsWith("[GOAT watchdog:", ignoreCase = true) ||
+                text.startsWith("[GOAT work queue]", ignoreCase = true) ||
+                text.startsWith("[GOAT work ledger", ignoreCase = true) ||
+                text.startsWith("[GOAT: the agent in GOAT thread \"") ||
+                text.startsWith("[child thread ", ignoreCase = true)
+            ) false
+            else true
+        }
+        ThreadMessageKind.ASSISTANT -> {
+            if (item.attachments.isNotEmpty()) true
+            else if (item.phase == ThreadFeedAnswerPhase.COMMENTARY) false
+            else GoatBotReplyText.shown(item.body) != null
+        }
+        ThreadMessageKind.ASK -> item.body.isNotBlank() || item.ask?.options.orEmpty().isNotEmpty()
+        ThreadMessageKind.APPROVAL -> item.approval?.isOpen == true
+        ThreadMessageKind.SYSTEM -> when {
+            GoatBotSessionCleared.isSessionClearedEntryId(item.id) -> true
+            item.source == "fixed" && item.stallNotice == null && item.body.isNotBlank() -> true
+            GoatBotCleanView.isMemoryRecallNotice(item.id, item.body) -> false
+            GoatBotCleanView.isRemoteReportsEnvelope(item.body) -> false
+            item.body.isBlank() -> false
+            else -> {
+                val classified = ThreadInternalDeliveryClassifier.classify(item)
+                val hidden = (classified != null && classified.kind != ThreadInternalDeliveryKind.DECISION) ||
+                    (item.isInternalDelivery && classified?.kind != ThreadInternalDeliveryKind.DECISION) ||
+                    item.body.trim().startsWith("[GOAT watchdog:", ignoreCase = true) ||
+                    item.body.trim().startsWith("[GOAT work queue]", ignoreCase = true)
+                !hidden && ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(item.body).isNotBlank()
+            }
+        }
+        ThreadMessageKind.TOOL -> item.toolCall?.isSevereError == true || LiveGoatBotParityCalls.htmlRenderEntry(item, 0L) != null
+        else -> false
     }
 
     private suspend fun readNewest(route: BotTargetRoute, rawTid: String, scopedKey: String, isAgain: Boolean = false): Boolean {

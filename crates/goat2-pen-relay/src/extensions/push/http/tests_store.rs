@@ -1,15 +1,15 @@
 //! Handler tests over a store and a log (`push_test.go`): ownership and replay state across restarts and crashes,
 //! compaction, tombstone capacity, and log lines that carry aggregates only.
 
+use super::tests::ios_registration;
+use super::tests_notify::broadcast;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::extensions::push::provider::PUSH_KIND_BOT_REPLY;
 use crate::extensions::push::provider::PUSH_KIND_NEEDS_YOU;
 use crate::extensions::push::service::PushConfig;
-use crate::extensions::push::service::testutil::{
-    ACCT, Env, IOS_TOKEN, ident, signed_notify, signed_reg, wait_for,
-};
+use crate::extensions::push::service::testutil::{ACCT, Env, IOS_TOKEN, ident, wait_for};
 
 #[tokio::test]
 async fn p3d_store_persists_ownership_and_replay_state() {
@@ -26,12 +26,7 @@ async fn p3d_store_persists_ownership_and_replay_state() {
     let ent = e.gate.ent(ACCT, "", &["client"]);
     let ts = e.now_ms();
     assert_eq!(
-        e.put(
-            &signed_reg(&phone, ACCT, "dev-1", "ios", IOS_TOKEN, "production", ts),
-            &ent
-        )
-        .await
-        .0,
+        e.put(&ios_registration(&phone, "dev-1", ts), &ent).await.0,
         200
     );
     e.push.close().await.unwrap();
@@ -58,42 +53,17 @@ async fn p3d_store_persists_ownership_and_replay_state() {
     assert_eq!(e.push.stats().registered, 1, "restored registrations");
     let thief_ent = e.gate.ent(ACCT, "", &["client"]);
     assert_eq!(
-        e.put(
-            &signed_reg(
-                &thief,
-                ACCT,
-                "dev-1",
-                "ios",
-                IOS_TOKEN,
-                "production",
-                ts + 1
-            ),
-            &thief_ent
-        )
-        .await
-        .0,
+        e.put(&ios_registration(&thief, "dev-1", ts + 1), &thief_ent)
+            .await
+            .0,
         403
     );
     assert_eq!(
-        e.put(
-            &signed_reg(&phone, ACCT, "dev-1", "ios", IOS_TOKEN, "production", ts),
-            &ent
-        )
-        .await
-        .0,
+        e.put(&ios_registration(&phone, "dev-1", ts), &ent).await.0,
         409
     );
     let host = ident();
-    let q = signed_notify(
-        &host,
-        ACCT,
-        "n-1",
-        PUSH_KIND_BOT_REPLY,
-        None,
-        None,
-        None,
-        e.now_ms(),
-    );
+    let q = broadcast(&host, "n-1", PUSH_KIND_BOT_REPLY, e.now_ms());
     let (code, res) = e
         .notify(&q, &e.gate.ent(ACCT, &host.node_id(), &["uplink"]))
         .await;
@@ -147,16 +117,7 @@ async fn p3d_logs_aggregates_only() {
     e.register_device(&phone, "dev-secret-id", "ios", IOS_TOKEN)
         .await;
     let host_ent = e.gate.ent(ACCT, &host.node_id(), &["uplink"]);
-    let q = signed_notify(
-        &host,
-        ACCT,
-        "event-secret-id",
-        PUSH_KIND_NEEDS_YOU,
-        None,
-        None,
-        None,
-        e.now_ms(),
-    );
+    let q = broadcast(&host, "event-secret-id", PUSH_KIND_NEEDS_YOU, e.now_ms());
     assert_eq!(e.notify(&q, &host_ent).await.0, 202);
     e.ios.next().await;
     let push = e.push.clone();
@@ -198,16 +159,7 @@ async fn p3d_notify_replay_after_restart_refused() {
     let (phone, host) = (ident(), ident());
     e.register_device(&phone, "dev-1", "ios", IOS_TOKEN).await;
     let host_ent = e.gate.ent(ACCT, &host.node_id(), &["uplink"]);
-    let q = signed_notify(
-        &host,
-        ACCT,
-        "ev-1",
-        PUSH_KIND_NEEDS_YOU,
-        None,
-        None,
-        None,
-        e.now_ms(),
-    );
+    let q = broadcast(&host, "ev-1", PUSH_KIND_NEEDS_YOU, e.now_ms());
     let (code, res) = e.notify(&q, &host_ent).await;
     assert!(code == 202 && res.accepted == 1, "notify: {code} {res:?}");
     e.ios.next().await;
@@ -220,16 +172,7 @@ async fn p3d_notify_replay_after_restart_refused() {
         "replayed notify after restart: {code} {res:?}"
     );
     e.ios.none();
-    let fresh = signed_notify(
-        &host,
-        ACCT,
-        "ev-2",
-        PUSH_KIND_NEEDS_YOU,
-        None,
-        None,
-        None,
-        e.now_ms(),
-    );
+    let fresh = broadcast(&host, "ev-2", PUSH_KIND_NEEDS_YOU, e.now_ms());
     let (code, res) = e.notify(&fresh, &host_ent).await;
     assert!(
         code == 202 && res.accepted == 1,
@@ -246,44 +189,19 @@ async fn p3d_without_a_store_requests_signed_before_start_are_fenced() {
     e.clock.advance(Duration::from_millis(10));
     e.restart(None);
     let ent = e.gate.ent(ACCT, "", &["client"]);
-    let r = signed_reg(
-        &phone,
-        ACCT,
-        "dev-1",
-        "ios",
-        IOS_TOKEN,
-        "production",
-        before,
-    );
+    let r = ios_registration(&phone, "dev-1", before);
     assert_eq!(
         e.put(&r, &ent).await,
         (401, "timestamp outside allowed skew\n".into())
     );
     e.register_device(&phone, "dev-1", "ios", IOS_TOKEN).await;
     let host_ent = e.gate.ent(ACCT, &host.node_id(), &["uplink"]);
-    let q = signed_notify(
-        &host,
-        ACCT,
-        "ev-1",
-        PUSH_KIND_NEEDS_YOU,
-        None,
-        None,
-        None,
-        before,
-    );
+    let q = broadcast(&host, "ev-1", PUSH_KIND_NEEDS_YOU, before);
     assert_eq!(e.notify_raw(q.to_json(), &host_ent).await.0, 401);
     // With a store the fence is off: the state on disk covers replays.
     let dir = tempfile::tempdir().unwrap();
     e.restart(Some(&dir.path().join("push.json")));
-    let r = signed_reg(
-        &phone,
-        ACCT,
-        "dev-9",
-        "ios",
-        IOS_TOKEN,
-        "production",
-        before,
-    );
+    let r = ios_registration(&phone, "dev-9", before);
     assert_eq!(e.put(&r, &ent).await.0, 200);
 }
 
@@ -304,15 +222,10 @@ async fn p3d_store_durable_before_ack() {
     let ent = e.gate.ent(ACCT, "", &["client"]);
     let ts = e.now_ms();
     assert_eq!(
-        e.put(
-            &signed_reg(&phone, ACCT, "dev-1", "ios", IOS_TOKEN, "production", ts),
-            &ent
-        )
-        .await
-        .0,
+        e.put(&ios_registration(&phone, "dev-1", ts), &ent).await.0,
         200
     );
-    let old_reg = signed_reg(&phone, ACCT, "dev-2", "ios", IOS_TOKEN, "production", ts);
+    let old_reg = ios_registration(&phone, "dev-2", ts);
     assert_eq!(e.put(&old_reg, &ent).await.0, 200);
     assert_eq!(e.del(&phone, ACCT, "dev-2", ts + 1, &ent).await.0, 204);
     // "Crash": a new service reads the files the old one never compacted; its files are closed, as the operating
@@ -322,20 +235,9 @@ async fn p3d_store_durable_before_ack() {
     assert_eq!(e.push.stats().registered, 1, "after crash");
     let thief_ent = e.gate.ent(ACCT, "", &["client"]);
     assert_eq!(
-        e.put(
-            &signed_reg(
-                &thief,
-                ACCT,
-                "dev-1",
-                "ios",
-                IOS_TOKEN,
-                "production",
-                ts + 5
-            ),
-            &thief_ent
-        )
-        .await
-        .0,
+        e.put(&ios_registration(&thief, "dev-1", ts + 5), &thief_ent)
+            .await
+            .0,
         403
     );
     assert_eq!(
@@ -358,16 +260,11 @@ async fn p3d_tombstones_full_refuse_unregister() {
     let phone = ident();
     let ent = e.gate.ent(ACCT, "", &["client"]);
     let ts = e.now_ms();
-    let old = signed_reg(&phone, ACCT, "dev-1", "ios", IOS_TOKEN, "production", ts);
+    let old = ios_registration(&phone, "dev-1", ts);
     assert_eq!(e.put(&old, &ent).await.0, 200);
     assert_eq!(e.del(&phone, ACCT, "dev-1", ts + 1, &ent).await.0, 204);
     assert_eq!(
-        e.put(
-            &signed_reg(&phone, ACCT, "dev-2", "ios", IOS_TOKEN, "production", ts),
-            &ent
-        )
-        .await
-        .0,
+        e.put(&ios_registration(&phone, "dev-2", ts), &ent).await.0,
         200
     );
     assert_eq!(
@@ -401,15 +298,10 @@ async fn p3d_compaction_keeps_triggering_change() {
     let ent = e.gate.ent(ACCT, "", &["client"]);
     let ts = e.now_ms();
     assert_eq!(
-        e.put(
-            &signed_reg(&phone, ACCT, "dev-1", "ios", IOS_TOKEN, "production", ts),
-            &ent
-        )
-        .await
-        .0,
+        e.put(&ios_registration(&phone, "dev-1", ts), &ent).await.0,
         200
     );
-    let old = signed_reg(&phone, ACCT, "dev-2", "ios", IOS_TOKEN, "production", ts);
+    let old = ios_registration(&phone, "dev-2", ts);
     assert_eq!(e.put(&old, &ent).await.0, 200);
     assert_eq!(e.del(&phone, ACCT, "dev-2", ts + 1, &ent).await.0, 204);
     assert_eq!(
@@ -440,14 +332,10 @@ async fn p3d_future_dated_notify_replay_after_restart() {
     let (phone, host) = (ident(), ident());
     e.register_device(&phone, "dev-1", "ios", IOS_TOKEN).await;
     let host_ent = e.gate.ent(ACCT, &host.node_id(), &["uplink"]);
-    let q = signed_notify(
+    let q = broadcast(
         &host,
-        ACCT,
         "ev-future",
         PUSH_KIND_NEEDS_YOU,
-        None,
-        None,
-        None,
         e.now_ms() + 2 * 60 * 1000,
     );
     let (code, res) = e.notify(&q, &host_ent).await;

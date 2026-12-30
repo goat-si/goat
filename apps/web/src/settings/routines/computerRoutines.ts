@@ -1,6 +1,5 @@
-// Routines of one or more computers as one store (#7636): each computer's scheduled tasks are read and changed there
-// (host_status remoteRoutines). Two computers can use the same task id, so another computer's routine carries its node id in
-// front; a change finds its computer by it and sends the computer's own id.
+// Task IDs can collide across machines.
+// Prefix remote IDs with the node ID locally and strip it before sending changes.
 import "../../i18n/groups/settingsRoutines.ts";
 import type { HostClient } from "../../host/client.ts";
 import { remoteRoutinesClient } from "../../host/remoteBotsClient.ts";
@@ -20,7 +19,6 @@ import type {
 /** How long the page waits for one computer before it shows the others without it. */
 export const COMPUTER_ANSWER_MS = 12_000;
 
-/** What the page says instead of a list when a computer is not connected. */
 export function unreachableText(computer: RoutineComputer): string {
   return webT(
     computer.state === "switched_off" ? "settings.routines.computers.switchedOff" : "settings.routines.computers.offline",
@@ -28,10 +26,8 @@ export function unreachableText(computer: RoutineComputer): string {
   );
 }
 
-/** What the page says when this computer's own host is too old to ask `name`. */
 export const homeOutdatedText = (name: string): string => webT("settings.routines.computers.homeOutdated", { machine: name });
 
-/** The client that reaches one computer's routines. */
 export function computerRoutinesClient(client: HostClient, computer: RoutineComputer): HostClient {
   return computer.isLocal ? client : remoteRoutinesClient(client, computer.ref);
 }
@@ -63,7 +59,6 @@ async function readBots(client: HostClient, computer: RoutineComputer): Promise<
 
 const idOn = (computer: RoutineComputer, id: string) => (computer.isLocal ? id : computer.nodeId + "/" + id);
 
-/** The store of `computers`: one, or all of them in the given order. */
 export function createComputersRoutinesStore(client: HostClient, computers: readonly RoutineComputer[]): RoutinesStorePort {
   const stores = new Map(computers.map((computer) => [computer.nodeId, createHostRoutinesStore(computerRoutinesClient(client, computer))]));
   const local = computers.find((computer) => computer.isLocal);
@@ -77,7 +72,6 @@ export function createComputersRoutinesStore(client: HostClient, computers: read
   });
   const tagged = (computer: RoutineComputer, result: RoutinesMutationResult<RoutineEntry>): RoutinesMutationResult<RoutineEntry> =>
     result.ok && result.routine ? { ...result, routine: tag(computer, result.routine) } : result;
-  /** The computer a routine is on, its store and the id it has there. */
   const owner = (id: string) => {
     const remote = computers.find((computer) => !computer.isLocal && id.startsWith(computer.nodeId + "/"));
     const computer = remote ?? local;

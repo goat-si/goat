@@ -1,9 +1,5 @@
-//! The newest page of a thread as it is saved: the page JSON the apps already store, plus the log epoch and the range of
-//! sequence numbers it holds.
-//!
-//! The extra fields sit at the top level of that JSON, so the SQLite schema stays as it is. An older app version ignores
-//! them, and a row it wrote reads here as a page whose epoch is unknown. The range is always taken from the lines: an
-//! older version can add lines to a page without updating the fields beside them.
+//! Keep optional log metadata in page JSON for compatibility with older clients.
+//! Recompute the range from lines because older writers can append without updating metadata.
 
 use serde_json::{Map, Value};
 
@@ -19,7 +15,6 @@ const MAX_SEQ: &str = "maxSeq";
 const LINES: &str = "lines";
 const INHERITED: &str = "inheritedHistory";
 
-/// What a saved page says about itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SavedPageMeta {
     /// The log the lines come from. `None` when neither the host nor the app version that saved the page named it.
@@ -31,7 +26,6 @@ pub struct SavedPageMeta {
     pub saved_at_ms: Option<u64>,
 }
 
-/// A decoded page row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedPage {
     pub meta: SavedPageMeta,
@@ -40,8 +34,7 @@ pub struct SavedPage {
 }
 
 impl SavedPage {
-    /// Reads a page the apps saved. `None` for any other content of a thread row, such as a React Native baseline
-    /// (`{cursor, state}`) or a fragment of streamed text.
+    /// Return `None` for other row formats such as stream fragments and legacy baselines.
     pub fn decode(payload: &[u8]) -> Option<Self> {
         let Value::Object(page) = serde_json::from_slice(payload).ok()? else {
             return None;
@@ -49,7 +42,6 @@ impl SavedPage {
         Self::from_page(page)
     }
 
-    /// Wraps a page object, taking the metadata out of it.
     pub fn from_page(mut page: Map<String, Value>) -> Option<Self> {
         if page.get("type").is_some_and(|kind| kind != "page") {
             return None;
@@ -103,9 +95,7 @@ impl SavedPage {
         out
     }
 
-    /// Drops the oldest content until the page fits `max_bytes`: first what a fork took over from other threads, oldest
-    /// segment first, then the thread's own oldest lines. The newest line always stays. What was dropped is marked as
-    /// still to be read.
+    /// Drop inherited segments first, then old lines, marking gaps for reload. Keep the newest line.
     pub fn trim_to(&mut self, max_bytes: usize) {
         let mut size = self.encode().len();
         if size <= max_bytes {
@@ -115,8 +105,7 @@ impl SavedPage {
             && let Some(Value::Array(segments)) = inherited.get_mut("segments")
             && drop_oldest(segments, size - max_bytes, 0)
         {
-            // The host's cursor continues before the part that was just dropped. Without a cursor it starts at the
-            // newest part again.
+            // Reset the cursor so the host can resend dropped lines.
             inherited.remove("nextCursor");
             inherited.insert("status".into(), "pending".into());
             size = self.encode().len();
@@ -144,7 +133,6 @@ impl SavedPage {
 fn drop_oldest(items: &mut Vec<Value>, mut excess: usize, keep: usize) -> bool {
     let mut count = 0;
     while excess > 0 && items.len() - count > keep {
-        // The comma after the item goes too.
         excess = excess.saturating_sub(items[count].to_string().len() + 1);
         count += 1;
     }
@@ -162,8 +150,7 @@ fn seq_range(lines: &[Value]) -> (Option<u64>, Option<u64>) {
     (seqs().min(), seqs().max())
 }
 
-/// Holds every thread page in `op` to [MAX_THREAD_PAGE_BYTES]. Runs before the write is queued, so no transaction waits
-/// for JSON. Rows that are not a page stay as they are.
+/// Bound pages before queuing so JSON work stays outside the transaction. Leave other rows intact.
 pub(crate) fn limit_page_sizes(op: &mut CacheWrite) {
     match op {
         CacheWrite::ReplaceBaseline { scope, payload, .. }

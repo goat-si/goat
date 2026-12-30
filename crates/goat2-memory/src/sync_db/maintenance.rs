@@ -225,8 +225,8 @@ impl SyncDb {
         &self,
         truncate_wal: bool,
     ) -> Result<(), MemoryError> {
-        let sql = format!("PRAGMA incremental_vacuum({});", self.limits.vacuum_pages);
-        {
+        if self.limits.vacuum_pages > 0 {
+            let sql = format!("PRAGMA incremental_vacuum({});", self.limits.vacuum_pages);
             let mut stmt = self.conn.prepare(&sql)?;
             let mut rows = stmt.query([])?;
             while rows.next()?.is_some() {}
@@ -238,49 +238,22 @@ impl SyncDb {
     /// Best-effort non-blocking WAL checkpoint (`PASSIVE`, plus non-blocking `TRUNCATE` when
     /// requested or idle). Never fails normal reads or writes on `SQLITE_BUSY`.
     pub fn checkpoint_wal(&self, truncate: bool) {
-        let passive: rusqlite::Result<(i64, i64, i64)> =
-            self.conn
-                .query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                });
-        let can_truncate = match passive {
-            Ok((busy, log, checkpointed)) => {
-                truncate || (busy == 0 && log > 0 && checkpointed == log)
-            }
-            Err(_) => false,
-        };
-        if can_truncate {
-            let _ = self.conn.busy_timeout(Duration::ZERO);
-            let _ = self
-                .conn
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                });
-            let _ = self
-                .conn
-                .busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
-        }
+        crate::sqlite_maintain::checkpoint_wal(&self.conn, truncate);
     }
 
     pub fn journal_stats(&self) -> Result<(u32, u64), MemoryError> {
-        let (cnt, bytes): (i64, i64) = self.conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM sync_ops",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let (cnt, bytes): (i64, i64) = self
+            .conn
+            .prepare_cached("SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM sync_ops")?
+            .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok((cnt.max(0) as u32, bytes.max(0) as u64))
     }
 
     pub fn inbox_stats(&self) -> Result<(u32, u64), MemoryError> {
-        let (cnt, bytes): (i64, i64) = self.conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM sync_inbox",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let (cnt, bytes): (i64, i64) = self
+            .conn
+            .prepare_cached("SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM sync_inbox")?
+            .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok((cnt.max(0) as u32, bytes.max(0) as u64))
     }
 
@@ -294,7 +267,7 @@ impl SyncDb {
         let snapshot_needed = self.snapshot_needed()?;
         let floor = self.floor_vector()?;
 
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT device_id, node_id, name, state, ack_vector_json, last_seen_at_ms, last_synced_at_ms, snapshot_needed, last_error
              FROM sync_peers ORDER BY device_id ASC",
         )?;
@@ -324,24 +297,37 @@ impl SyncDb {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let ack_vecs: Vec<MemoryVersionVector> = peer_rows
+            .iter()
+            .map(|p| serde_json::from_str::<MemoryVersionVector>(&p.ack_json).unwrap_or_default())
+            .collect();
+        let pending_counts = self.count_pending_ops_batch(&ack_vecs)?;
 
         let mut peers = Vec::with_capacity(peer_rows.len());
-        for PeerRow {
-            device_id,
-            node_id,
-            name,
-            state_str,
-            ack_json,
-            seen_ms,
-            synced_ms,
-            snap_flag,
-            last_error,
-        } in peer_rows
+        for (
+            (
+                PeerRow {
+                    device_id,
+                    node_id,
+                    name,
+                    state_str,
+                    seen_ms,
+                    synced_ms,
+                    snap_flag,
+                    last_error,
+                    ..
+                },
+                ack_vec,
+            ),
+            pending_ops,
+        ) in peer_rows
+            .into_iter()
+            .zip(ack_vecs.iter())
+            .zip(pending_counts)
         {
-            let ack_vec =
-                serde_json::from_str::<MemoryVersionVector>(&ack_json).unwrap_or_default();
             let peer_snap = snap_flag != 0 || ack_vec.is_behind(&floor);
-            let pending_ops = self.count_pending_ops_for(&ack_vec)?;
             let parsed_state = str_to_peer_state(&state_str);
             let state = if !sync_enabled || parsed_state == MemorySyncPeerState::Disabled {
                 MemorySyncPeerState::Disabled
@@ -375,20 +361,28 @@ impl SyncDb {
         })
     }
 
-    pub(super) fn count_pending_ops_for(
+    /// Counts pending ops for all peers in a single `sync_ops` scan instead of N full table scans.
+    fn count_pending_ops_batch(
         &self,
-        ack_vec: &MemoryVersionVector,
-    ) -> Result<u32, MemoryError> {
-        let mut stmt = self.conn.prepare("SELECT origin, seq FROM sync_ops")?;
+        ack_vecs: &[MemoryVersionVector],
+    ) -> Result<Vec<u32>, MemoryError> {
+        let mut counts = vec![0u32; ack_vecs.len()];
+        if ack_vecs.is_empty() {
+            return Ok(counts);
+        }
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT origin, seq FROM sync_ops")?;
         let mut rows = stmt.query([])?;
-        let mut pending: u32 = 0;
         while let Some(r) = rows.next()? {
             let origin: String = r.get(0)?;
             let seq = r.get::<_, i64>(1)? as u64;
-            if seq > ack_vec.get(&origin) {
-                pending = pending.saturating_add(1);
+            for (ack_vec, count) in ack_vecs.iter().zip(counts.iter_mut()) {
+                if seq > ack_vec.get(&origin) {
+                    *count = count.saturating_add(1);
+                }
             }
         }
-        Ok(pending)
+        Ok(counts)
     }
 }

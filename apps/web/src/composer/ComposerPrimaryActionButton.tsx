@@ -14,13 +14,10 @@ export interface ComposerPrimaryActionStopState {
 
 export interface ComposerPrimaryActionButtonProps {
   readonly mode: "send" | "stop" | "live" | "live-active";
-  /** For mode="send": whether the draft/context can currently be sent. */
   readonly canSend?: boolean | undefined;
   /** For mode="send": set native HTML disabled attribute instead of aria-disabled. */
   readonly nativeDisabled?: boolean | undefined;
-  /** For mode="send": accessible label. */
   readonly sendAriaLabel?: string | undefined;
-  /** For mode="send": optional tooltip title. */
   readonly sendTitle?: string | undefined;
   /** For mode="send": activation handler; receives alternateModifier for Cmd/Ctrl+Click or Cmd/Ctrl+Enter. */
   readonly onSend?: ((options?: { readonly alternateModifier?: boolean }) => void) | undefined;
@@ -81,13 +78,8 @@ function LiveWaveformGlyph() {
   );
 }
 
-/**
- * Single persistent 26x26 circular primary action button for every GOAT 2 composer (composer controls v23; coarse
- * pointers keep a 44px hit area through a transparent overlay in providers/composerControls.css)
- * (ThreadColumn, BotChat, AgentDetail). Morphs smoothly across Live (empty idle),
- * Live Active (empty while Orb is active -> focus Orb), Send (draft/attachments),
- * Stop, and Stopping with an identical 26x26 footprint (0.0px horizontal shift).
- */
+// Keep one 26px button across live, send and stop states to prevent layout shifts.
+// composerControls.css extends the hit area to 44px for coarse pointers.
 export function ComposerPrimaryActionButton({
   mode,
   canSend = false,

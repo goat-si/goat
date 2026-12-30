@@ -6,16 +6,33 @@ import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_SNOOZE_PRESETS } from "@goat2/contracts";
 import type { HostSettings } from "@goat2/contracts-rs";
 import { HostClient } from "./host/client.ts";
-import { FakeHost } from "./host/fakeHost.ts";
 import { memoryStorage } from "./host/outbox.ts";
 import type { ClientFrame, CommandResult } from "./host/wire.ts";
 import { DEFAULT_HOST_SETTINGS, DEFAULT_TEXT_GENERATION_MODEL_SELECTION, THREAD_TITLE_INSTRUCTIONS_MAX_UTF16, modelSelectionsEqual, normalizeTextGenerationSelection, saveHostGeneralSettings, validateThreadTitleInstructions } from "./generalSettingsHost";
 import { DEFAULT_GENERAL_SNOOZE_SETTINGS, connectSnoozeSettings, __setHostSnoozeSettingsForTests, getSnoozeSettingsStore, narrowHostSnoozePresets, __resetSnoozeSettingsCacheForTests, __liveSnoozeHostForTests, formatSnoozePresetLabel, getSnoozeSettings, nextSnoozePresetCandidate, snoozePresetsChanged, sortSnoozeRows, splitMinutes, updateSnoozeSettings, withSnoozeWhen } from "./generalSnoozePrefs";
 import { __resetNewThreadDraftForTests, chooseNewThreadEnvMode, readNewThreadDraft, setNewWorktreesStartFromOrigin } from "./newThreadDraft";
-import { GeneralSettingsScreen } from "./GeneralSettingsScreen";
 import { installGeneralSettingsTestHooks, unmountMounted, flushMacrotasks, createConnectedHost, ManualTransport, mountScreen, mountHostHook } from "./__tests__/generalSettingsKit.ts";
 
 installGeneralSettingsTestHooks();
+
+function manualSettingsHost(initial: "open" | "connecting" = "open") {
+  const transport = new ManualTransport(initial);
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  return { transport, client };
+}
+
+function sendSettings(transport: ManualTransport, settings: HostSettings, subId = transport.lastSettingsSubId()!) {
+  act(() => transport.emit({ type: "settings", subId, settings }));
+}
+
+function refuseSettings(transport: ManualTransport, subId: string, message: string) {
+  transport.emit({ type: "error", subId, code: "not_available", message });
+}
+
+async function changeConnection(transport: ManualTransport, state: "open" | "closed") {
+  act(() => transport.setState(state));
+  await flushMacrotasks(30);
+}
 
 describe("generalSettingsHost pure helpers and wire integration", () => {
   it("trims and enforces the 4096 UTF-16 unit limit for threadTitleInstructions", () => {
@@ -36,45 +53,26 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
   });
 
   it("compares and normalizes textGenerationModelSelection accurately", () => {
+    const codex = { instanceId: "codex", model: "gpt-6-luna" };
+    const claude = { instanceId: "claudeAgent", model: "claude-haiku-4-5" };
     expect(
       modelSelectionsEqual(DEFAULT_TEXT_GENERATION_MODEL_SELECTION, {
-        instanceId: "codex",
-        model: "gpt-6-luna",
+        ...codex,
         options: [{ id: "reasoningEffort", value: "low" }],
       }),
     ).toBe(true);
+    expect(modelSelectionsEqual({ ...claude }, { ...claude, options: null })).toBe(true);
+
+    const a = { id: "a", value: "1" };
+    const b = { id: "b", value: "2" };
     expect(
       modelSelectionsEqual(
-        { instanceId: "claudeAgent", model: "claude-haiku-4-5" },
-        { instanceId: "claudeAgent", model: "claude-haiku-4-5", options: null },
+        { ...codex, options: [{ ...a }, { ...b }] },
+        { ...codex, options: [{ ...b }, { ...a }] },
       ),
     ).toBe(true);
-    expect(
-      modelSelectionsEqual(
-        {
-          instanceId: "codex",
-          model: "gpt-6-luna",
-          options: [
-            { id: "a", value: "1" },
-            { id: "b", value: "2" },
-          ],
-        },
-        {
-          instanceId: "codex",
-          model: "gpt-6-luna",
-          options: [
-            { id: "b", value: "2" },
-            { id: "a", value: "1" },
-          ],
-        },
-      ),
-    ).toBe(true);
-    expect(
-      normalizeTextGenerationSelection({ instanceId: "codex", model: "gpt-6-luna" }),
-    ).toEqual(DEFAULT_TEXT_GENERATION_MODEL_SELECTION);
-    expect(
-      normalizeTextGenerationSelection({ instanceId: "claudeAgent", model: "claude-haiku-4-5" }),
-    ).toEqual({ instanceId: "claudeAgent", model: "claude-haiku-4-5" });
+    expect(normalizeTextGenerationSelection(codex)).toEqual(DEFAULT_TEXT_GENERATION_MODEL_SELECTION);
+    expect(normalizeTextGenerationSelection({ ...claude })).toEqual(claude);
   });
 
   it("persists all 3 HostSettings fields via update_settings over FakeHost and rejects over-limit instructions locally", async () => {
@@ -120,8 +118,7 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
   });
 
   it("P1-1: tracks loading (including with an existing watcher), live, disconnect, and post-live refusal cleanly", async () => {
-    const transport = new ManualTransport("open");
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = manualSettingsHost();
 
     // Simulate notificationPrefs already subscribed before GeneralSettingsScreen mounts:
     // watchSettings will call our hook's callback synchronously with null while connection === "open".
@@ -134,37 +131,20 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
     expect(hook.get().status).toBe("loading");
 
     // First settings frame arrives -> flips to "live".
-    act(() => {
-      transport.emit({
-        type: "settings",
-        subId: subId1,
-        settings: { ...DEFAULT_HOST_SETTINGS, newWorktreesStartFromOrigin: false },
-      });
-    });
+    sendSettings(transport, { ...DEFAULT_HOST_SETTINGS, newWorktreesStartFromOrigin: false }, subId1);
     expect(hook.get().status).toBe("live");
     expect(hook.get().settings.newWorktreesStartFromOrigin).toBe(false);
 
     // Connection drops -> HostClient notifies subscribers on the next animation frame -> flips to "unavailable".
-    act(() => {
-      transport.setState("closed");
-    });
-    await flushMacrotasks(30);
+    await changeConnection(transport, "closed");
     expect(hook.get().status).toBe("unavailable");
 
     // Connection reopens -> resubscribes; host explicitly refuses subscribe_settings -> stays "unavailable" even after previously being live!
-    act(() => {
-      transport.setState("open");
-    });
-    await flushMacrotasks(30);
+    await changeConnection(transport, "open");
     const subId2 = transport.lastSettingsSubId()!;
     expect(subId2).not.toBe(subId1);
     act(() => {
-      transport.emit({
-        type: "error",
-        subId: subId2,
-        code: "not_available",
-        message: "settings feed unavailable",
-      });
+      refuseSettings(transport, subId2, "settings feed unavailable");
     });
     expect(hook.get().status).toBe("unavailable");
 
@@ -173,8 +153,7 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
   });
 
   it("P1-1 edge 1: cold connecting -> open with immediate pre-rAF refusal stays unavailable (never trapped in loading)", async () => {
-    const transport = new ManualTransport("connecting");
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = manualSettingsHost("connecting");
     const hook = mountHostHook(client);
     expect(hook.get().status).toBe("loading");
 
@@ -183,12 +162,7 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
       transport.setState("open");
       const subId = transport.lastSettingsSubId()!;
       expect(subId).toBeTruthy();
-      transport.emit({
-        type: "error",
-        subId,
-        code: "not_available",
-        message: "settings disabled",
-      });
+      refuseSettings(transport, subId, "settings disabled");
     });
     expect(hook.get().status).toBe("unavailable");
 
@@ -200,35 +174,20 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
   });
 
   it("P1-1 edge 2: reconnect closed -> open with immediate pre-rAF refusal stays unavailable", async () => {
-    const transport = new ManualTransport("open");
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = manualSettingsHost();
     const hook = mountHostHook(client);
 
-    act(() => {
-      transport.emit({
-        type: "settings",
-        subId: transport.lastSettingsSubId()!,
-        settings: DEFAULT_HOST_SETTINGS,
-      });
-    });
+    sendSettings(transport, DEFAULT_HOST_SETTINGS);
     expect(hook.get().status).toBe("live");
 
-    act(() => {
-      transport.setState("closed");
-    });
-    await flushMacrotasks(30);
+    await changeConnection(transport, "closed");
     expect(hook.get().status).toBe("unavailable");
 
     // Reopen and immediately refuse BEFORE rAF runs.
     act(() => {
       transport.setState("open");
       const subId = transport.lastSettingsSubId()!;
-      transport.emit({
-        type: "error",
-        subId,
-        code: "not_available",
-        message: "refused after reconnect",
-      });
+      refuseSettings(transport, subId, "refused after reconnect");
     });
     expect(hook.get().status).toBe("unavailable");
 
@@ -239,52 +198,27 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
   });
 
   it("P1-1 edge 3: reconnect live -> closed -> open transitions through loading (disabled) until fresh settings frame arrives", async () => {
-    const transport = new ManualTransport("open");
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = manualSettingsHost();
     const container = mountScreen(client);
+    const instructions = () =>
+      container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Thread title instructions"]')!;
 
-    act(() => {
-      transport.emit({
-        type: "settings",
-        subId: transport.lastSettingsSubId()!,
-        settings: DEFAULT_HOST_SETTINGS,
-      });
-    });
-    expect(
-      container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Thread title instructions"]')?.disabled,
-    ).toBe(false);
+    sendSettings(transport, DEFAULT_HOST_SETTINGS);
+    expect(instructions().disabled).toBe(false);
 
     // Disconnect -> unavailable & disabled
-    act(() => {
-      transport.setState("closed");
-    });
-    await flushMacrotasks(30);
-    expect(
-      container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Thread title instructions"]')?.disabled,
-    ).toBe(true);
+    await changeConnection(transport, "closed");
+    expect(instructions().disabled).toBe(true);
     expect(container.textContent).toContain("Host settings are not available on this connection.");
 
     // Reopen without emitting fresh settings yet -> MUST be "loading" (controls still disabled, NOT stale "live"!)
-    act(() => {
-      transport.setState("open");
-    });
-    await flushMacrotasks(30);
-    expect(
-      container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Thread title instructions"]')?.disabled,
-    ).toBe(true);
+    await changeConnection(transport, "open");
+    expect(instructions().disabled).toBe(true);
     expect(container.textContent).toContain("Loading host settings…");
 
     // Fresh settings frame arrives -> becomes live & enabled
-    act(() => {
-      transport.emit({
-        type: "settings",
-        subId: transport.lastSettingsSubId()!,
-        settings: { ...DEFAULT_HOST_SETTINGS, threadTitleInstructions: "Fresh rule" },
-      });
-    });
-    const textarea = container.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Thread title instructions"]',
-    )!;
+    sendSettings(transport, { ...DEFAULT_HOST_SETTINGS, threadTitleInstructions: "Fresh rule" });
+    const textarea = instructions();
     expect(textarea.disabled).toBe(false);
     expect(textarea.value).toBe("Fresh rule");
 
@@ -292,17 +226,10 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
   }, 15_000);
 
   it("P1-1 edge 4: cached lastSettings mounts live when open, but unavailable -> loading -> live when mounted closed", async () => {
-    const transport = new ManualTransport("open");
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = manualSettingsHost();
     // Keep another watcher subscribed (like notificationPrefs) so client.lastSettings stays populated across mounts.
     const stopOther = client.watchSettings(() => {});
-    act(() => {
-      transport.emit({
-        type: "settings",
-        subId: transport.lastSettingsSubId()!,
-        settings: { ...DEFAULT_HOST_SETTINGS, newWorktreesStartFromOrigin: false },
-      });
-    });
+    sendSettings(transport, { ...DEFAULT_HOST_SETTINGS, newWorktreesStartFromOrigin: false });
 
     // 1. Mount while connection === "open" with cached lastSettings -> immediately "live".
     const openHook = mountHostHook(client);
@@ -311,29 +238,17 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
     unmountMounted();
 
     // 2. Disconnect, then mount while connection === "closed" (client still holds cached lastSettings).
-    act(() => {
-      transport.setState("closed");
-    });
-    await flushMacrotasks(30);
+    await changeConnection(transport, "closed");
 
     const closedHook = mountHostHook(client);
     expect(closedHook.get().status).toBe("unavailable");
 
     // Reopen -> MUST transition to "loading" (NOT jump straight to "live" using the stale cached replay).
-    act(() => {
-      transport.setState("open");
-    });
-    await flushMacrotasks(30);
+    await changeConnection(transport, "open");
     expect(closedHook.get().status).toBe("loading");
 
     // Fresh settings frame arrives -> transitions to "live" with fresh value.
-    act(() => {
-      transport.emit({
-        type: "settings",
-        subId: transport.lastSettingsSubId()!,
-        settings: { ...DEFAULT_HOST_SETTINGS, newWorktreesStartFromOrigin: true },
-      });
-    });
+    sendSettings(transport, { ...DEFAULT_HOST_SETTINGS, newWorktreesStartFromOrigin: true });
     expect(closedHook.get().status).toBe("live");
     expect(closedHook.get().settings.newWorktreesStartFromOrigin).toBe(true);
 
@@ -342,14 +257,11 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
   });
 
   it("P1-1 + P3: overlapping saves keep latest request authoritative and fresh host frames clear stale errors", async () => {
-    const transport = new ManualTransport("open");
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = manualSettingsHost();
     const hook = mountHostHook(client);
     const subId = transport.lastSettingsSubId()!;
 
-    act(() => {
-      transport.emit({ type: "settings", subId, settings: DEFAULT_HOST_SETTINGS });
-    });
+    sendSettings(transport, DEFAULT_HOST_SETTINGS, subId);
     expect(hook.get().status).toBe("live");
 
     // Start save #1 (will resolve slowly with older value) and save #2 (supersedes #1).
@@ -387,13 +299,7 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
     expect(hook.get().errors.threadTitleInstructions).toBe("save failed");
 
     // A fresh host settings frame clears stale errors (P3).
-    act(() => {
-      transport.emit({
-        type: "settings",
-        subId,
-        settings: { ...DEFAULT_HOST_SETTINGS, threadTitleInstructions: "From host" },
-      });
-    });
+    sendSettings(transport, { ...DEFAULT_HOST_SETTINGS, threadTitleInstructions: "From host" }, subId);
     expect(hook.get().errors.threadTitleInstructions).toBeUndefined();
     expect(hook.get().settings.threadTitleInstructions).toBe("From host");
 
@@ -404,8 +310,7 @@ describe("generalSettingsHost pure helpers and wire integration", () => {
 describe("generalSnoozePrefs persistence and preset helpers", () => {
   it("lets older settings frames reach the new-thread draft when snooze fields are absent", () => {
     __resetNewThreadDraftForTests();
-    const transport = new ManualTransport("open");
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = manualSettingsHost();
     const stopSnooze = connectSnoozeSettings(client);
     const stopDraft = client.watchSettings((settings) => setNewWorktreesStartFromOrigin(settings?.newWorktreesStartFromOrigin));
     const subId = transport.lastSettingsSubId()!;

@@ -1,7 +1,5 @@
-//! What a `/v2/tunnel` socket holds beyond any socket (`sock`'s tunnel fields, `relayserver.go:1342-1349,1363-1365`):
-//! its open streams by client SID, the OPEN and rejected-open buckets, and the wire bytes of the CLOSE frames reserved
-//! on its queue. The socket itself (its queue, `sent` and `acked`, `closed`, timers, control flag) is the room's
-//! (P3-A); [`crate::tunnel::TunnelRoom::tunnel`] hands this part to the ladders.
+//! Tunnel state tracks streams by client SID, admission buckets and reserved CLOSE bytes
+//! (`relayserver.go:1342-1349,1363-1365`). The room owns the socket.
 
 use std::collections::BTreeMap;
 
@@ -14,12 +12,8 @@ pub struct Stream<S> {
     pub session: S,
 }
 
-/// A tunnel socket's streams and buckets. `S` is the room's handle to a stream's session (Go's `*sock`).
-///
-/// A stream is in the map exactly while it is open: Go's `st.closed` is false and `st.tunnelHeld` is true for every
-/// stream in `t.streams`, and `closeTunnelStream` clears both as it deletes it. So the map stands for both flags, and
-/// each stream in it holds one [`super::CLOSE_FRAME_WIRE`] reservation in [`Tunnel::close_wire`] and one CLOSE frame's
-/// reservation on the tunnel's queue.
+/// Map membership means open and held. Each session handle `S` reserves one [`super::CLOSE_FRAME_WIRE`] in
+/// [`Tunnel::close_wire`] and one CLOSE frame on the queue until removal.
 #[derive(Clone, Debug)]
 pub struct Tunnel<S> {
     /// Ordered by client SID, so teardown visits streams in a fixed order (Go's map order is random).

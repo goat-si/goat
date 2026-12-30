@@ -1,11 +1,4 @@
-//! Verb dispatch and exit codes. `version` and `help` answer here; every other verb has its own file (P2-0), so the
-//! Phase 2 lanes port verbs without editing this one: `up`, `down`, `ls`, `identity` and the Rust-only `yield`
-//! (P2-A); `invite`, `join`, `revoke`, `leave` (P2-B); `relay` (P2-C, with `relay serve` and `relay check` from
-//! P3-0); `pipe`, `forward`, `service` (P2-E); `login`, `logout`, `lock`, `approve`, `deny`, `account` (P2-G);
-//! `dashboard`, `ssh_config` (P2-I). The helpers several verbs share are in `common` (P2-A).
-//!
-//! Owner: lane P1-C, then the P2-A integrator from P2-0 on. Ports: `pen/main.go`, `pen/internal/cli`.
-//! The scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md`.
+//! Dispatch Pen verbs and handle `version` and `help` locally.
 use crate::{channel::Channel, pq_flag, usage};
 
 mod account;
@@ -32,9 +25,7 @@ mod ssh_config;
 mod up;
 mod yield_cmd;
 
-/// One verb call: the channel the binary fixes (D2), the verb as typed, the arguments after it with the global
-/// `--require-pq` flag removed, and whether that flag was given (`pen/internal/cli/pqflag.go:17-34`; `up` saves it
-/// as the `pq-require` marker, `pen/internal/cli/up.go:142-149`).
+/// The binary fixes the channel. Global `--require-pq` is extracted before dispatch and persisted by `up`.
 pub struct Invocation<'a> {
     pub channel: Channel,
     pub verb: &'a str,

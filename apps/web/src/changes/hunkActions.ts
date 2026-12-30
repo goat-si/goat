@@ -54,10 +54,7 @@ export function hunkPatchFromFileDiff(fileDiff: FileDiffMetadata, index: number)
   return buildHunkPatch({ path, previousPath: previousPath !== path ? previousPath : null }, hunk);
 }
 
-/**
- * The hunk actions a file offers in a scope. Only edited files qualify: a new, deleted, renamed or binary file has
- * no single hunk git can stage or revert on its own, and a file whose diff is still loading has no hunks yet.
- */
+/** Only loaded edits have hunks we can stage or revert independently of file creation, deletion or renaming. */
 export function fileHunkActions(fileDiff: FileDiffMetadata, scope: string | null): ReadonlyArray<HunkPatchAction> {
   if (!scope || fileDiff.type !== "change" || fileDiff.hunks.length === 0) return [];
   return hunkActionsForScope(scope);

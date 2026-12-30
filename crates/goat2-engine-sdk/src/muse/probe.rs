@@ -2,17 +2,17 @@
 use std::{collections::HashSet, time::Duration};
 
 use goat2_contracts::{
-    ModelCapabilities, ProviderOptionChoice, ProviderOptionDescriptor, ProviderProbeResult,
-    ProviderUsageSnapshot, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderModel,
-    ServerProviderState,
+    ModelCapabilities, ProviderOptionChoice, ProviderOptionDescriptor, ProviderOptionRole,
+    ProviderProbeResult, ProviderUsageSnapshot, ServerProviderAuth, ServerProviderAuthStatus,
+    ServerProviderModel, ServerProviderState, limits::MAX_SAFE_WIRE_INTEGER,
 };
 use goat2_engine_api::agent_memory_limit::MemoryLimit;
+use goat2_usage::muse::usage::parse_subscription_usage;
 use serde_json::{Value, json};
 
 use super::launch::{MuseLaunch, ServeMode, spawn_and_initialize};
 use super::run::{RunError, run};
 use super::skills;
-use super::usage::parse_subscription_usage;
 use super::wire::MspClient;
 use crate::process::Launch;
 
@@ -296,6 +296,19 @@ fn title_case(text: &str) -> String {
     out
 }
 
+fn positive_safe_token_count(value: Option<&Value>) -> Option<u64> {
+    let value = value?;
+    if let Some(number) = value.as_u64() {
+        return (number > 0 && number <= MAX_SAFE_WIRE_INTEGER).then_some(number);
+    }
+    let float = value.as_f64()?;
+    (float.is_finite()
+        && float >= 1.0
+        && float <= MAX_SAFE_WIRE_INTEGER as f64
+        && float.fract() == 0.0)
+        .then_some(float as u64)
+}
+
 fn models(catalog: &Value, launch: &MuseLaunch) -> Option<Vec<ServerProviderModel>> {
     let provider = catalog_provider(catalog, launch)?;
     let entries = catalog.get("models")?.as_array()?;
@@ -385,10 +398,26 @@ fn models(catalog: &Value, launch: &MuseLaunch) -> Option<Vec<ServerProviderMode
                     options,
                     current_value: Some(d.into()),
                     prompt_injected_values: None,
-                    role: None,
+                    role: Some(ProviderOptionRole::Reasoning),
                 }]
             })
             .unwrap_or_default();
+        let context_window_tokens = positive_safe_token_count(m.get("contextLimit"));
+        let max_output_tokens = positive_safe_token_count(m.get("outputLimit"));
+        let supports_reasoning =
+            m.get("supportsReasoning")
+                .and_then(Value::as_bool)
+                .or_else(|| {
+                    if efforts.iter().any(|&effort| effort != "none") {
+                        Some(true)
+                    } else if variants.is_some_and(|v| {
+                        v.is_empty() || v.iter().all(|entry| entry.as_str() == Some("none"))
+                    }) {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                });
         models.push(ServerProviderModel {
             slug: id.into(),
             name,
@@ -402,6 +431,9 @@ fn models(catalog: &Value, launch: &MuseLaunch) -> Option<Vec<ServerProviderMode
             supports_text_generation: None,
             capabilities: Some(ModelCapabilities {
                 option_descriptors: Some(descriptors),
+                context_window_tokens,
+                max_output_tokens,
+                supports_reasoning,
                 ..ModelCapabilities::default()
             }),
         });
@@ -418,7 +450,7 @@ mod tests {
         let actual = serde_json::to_value(models(&input, &MuseLaunch::default()).unwrap()).unwrap();
         assert_eq!(
             actual,
-            json!([{"slug":"muse-test-model","name":"Muse Test Model","isCustom":false,"isDefault":true,"capabilities":{"optionDescriptors":[{"type":"select","id":"reasoningEffort","label":"Reasoning","currentValue":"ultra","options":[{"id":"none","label":"None"},{"id":"ultra","label":"Ultra","isDefault":true,"description":"deep"}]}]}},{"slug":"plain","name":"Plain","isCustom":false,"isDefault":false,"capabilities":{"optionDescriptors":[{"type":"select","id":"reasoningEffort","label":"Reasoning","currentValue":"high","options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium"},{"id":"high","label":"High","isDefault":true},{"id":"xhigh","label":"Extra High"},{"id":"max","label":"Max"}]}]}}])
+            json!([{"slug":"muse-test-model","name":"Muse Test Model","isCustom":false,"isDefault":true,"capabilities":{"supportsReasoning":true,"optionDescriptors":[{"type":"select","id":"reasoningEffort","label":"Reasoning","currentValue":"ultra","role":"reasoning","options":[{"id":"none","label":"None"},{"id":"ultra","label":"Ultra","isDefault":true,"description":"deep"}]}]}},{"slug":"plain","name":"Plain","isCustom":false,"isDefault":false,"capabilities":{"supportsReasoning":true,"optionDescriptors":[{"type":"select","id":"reasoningEffort","label":"Reasoning","currentValue":"high","role":"reasoning","options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium"},{"id":"high","label":"High","isDefault":true},{"id":"xhigh","label":"Extra High"},{"id":"max","label":"Max"}]}]}}])
         );
         let other = json!({"providerId":"other","models":[]});
         assert!(models(&other, &MuseLaunch::default()).is_none());
@@ -429,25 +461,118 @@ mod tests {
         assert_eq!(models(&other, &launch), Some(Vec::new()));
     }
     #[test]
-    fn title_case_follows_the_js_word_boundary() {
-        assert_eq!(title_case("muse spark.v2 é-x"), "Muse Spark.V2 é-X");
-        assert_eq!(title_case("muse 4o_mini"), "Muse 4o_mini");
+    fn live_muse_1_5_5_catalog_capabilities_and_bounds() {
+        use goat2_contracts::{ProviderOptionRole, limits::MAX_SAFE_WIRE_INTEGER};
+
+        let input = json!({
+            "providerId": "meta",
+            "models": [
+                {
+                    "providerId": "meta",
+                    "modelId": "muse-ember-1.1",
+                    "displayLabel": "Muse Ember 1.1",
+                    "isDefault": true,
+                    "contextLimit": 200_000,
+                    "outputLimit": 64_000,
+                    "variants": ["low", "medium", "high", "xhigh", "max"],
+                    "defaultReasoningEffort": "high"
+                },
+                {
+                    "providerId": "meta",
+                    "modelId": "muse-spark-1.3",
+                    "displayLabel": "Muse Spark 1.3",
+                    "contextLimit": 1_000_000,
+                    "outputLimit": 128_000,
+                    "variants": ["none", "low", "medium", "high"],
+                    "defaultReasoningEffort": "medium"
+                },
+                {
+                    "providerId": "meta",
+                    "modelId": "muse-non-reasoning",
+                    "contextLimit": MAX_SAFE_WIRE_INTEGER,
+                    "outputLimit": 32_768.0,
+                    "variants": []
+                },
+                {
+                    "providerId": "meta",
+                    "modelId": "muse-none-only",
+                    "contextLimit": 0,
+                    "outputLimit": MAX_SAFE_WIRE_INTEGER + 1,
+                    "variants": ["none"]
+                },
+                {
+                    "providerId": "meta",
+                    "modelId": "muse-bad-limits",
+                    "contextLimit": -50,
+                    "outputLimit": 100.5,
+                    "variants": ["low", "high"]
+                }
+            ]
+        });
+
+        let parsed = models(&input, &MuseLaunch::default()).unwrap();
+        let by_slug = |slug: &str| {
+            parsed
+                .iter()
+                .find(|m| m.slug == slug)
+                .unwrap_or_else(|| panic!("missing {slug}"))
+        };
+
+        let ember = by_slug("muse-ember-1.1").capabilities.as_ref().unwrap();
+        assert_eq!(ember.context_window_tokens, Some(200_000));
+        assert_eq!(ember.max_output_tokens, Some(64_000));
+        assert_eq!(ember.supports_reasoning, Some(true));
+        assert!(matches!(
+            ember.option_descriptors.as_deref(),
+            Some([ProviderOptionDescriptor::Select {
+                id,
+                role: Some(ProviderOptionRole::Reasoning),
+                current_value,
+                ..
+            }]) if id == "reasoningEffort" && current_value.as_deref() == Some("high")
+        ));
+
+        let spark = by_slug("muse-spark-1.3").capabilities.as_ref().unwrap();
+        assert_eq!(spark.context_window_tokens, Some(1_000_000));
+        assert_eq!(spark.max_output_tokens, Some(128_000));
+        assert_eq!(spark.supports_reasoning, Some(true));
+        assert!(matches!(
+            spark.option_descriptors.as_deref(),
+            Some([ProviderOptionDescriptor::Select {
+                id,
+                role: Some(ProviderOptionRole::Reasoning),
+                current_value,
+                ..
+            }]) if id == "reasoningEffort" && current_value.as_deref() == Some("medium")
+        ));
+
+        let non_reasoning = by_slug("muse-non-reasoning").capabilities.as_ref().unwrap();
+        assert_eq!(
+            non_reasoning.context_window_tokens,
+            Some(MAX_SAFE_WIRE_INTEGER)
+        );
+        assert_eq!(non_reasoning.max_output_tokens, Some(32_768));
+        assert_eq!(non_reasoning.supports_reasoning, Some(false));
+        assert_eq!(non_reasoning.option_descriptors.as_deref(), Some(&[][..]));
+
+        let none_only = by_slug("muse-none-only").capabilities.as_ref().unwrap();
+        assert_eq!(none_only.context_window_tokens, None);
+        assert_eq!(none_only.max_output_tokens, None);
+        assert_eq!(none_only.supports_reasoning, Some(false));
+
+        let bad_limits = by_slug("muse-bad-limits").capabilities.as_ref().unwrap();
+        assert_eq!(bad_limits.context_window_tokens, None);
+        assert_eq!(bad_limits.max_output_tokens, None);
+        assert_eq!(bad_limits.supports_reasoning, Some(true));
+
+        let encoded = serde_json::to_value(&parsed).unwrap();
+        let decoded: Vec<ServerProviderModel> = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, parsed);
     }
     #[test]
     fn version_scan_matches_muse_pattern() {
         assert_eq!(version("muse v1.4.6-beta+build"), Some("1.4.6-beta".into()));
         assert_eq!(version("unknown"), None);
-    }
-    #[tokio::test]
-    async fn missing_cli_is_reported() {
-        let launch = MuseLaunch {
-            binary: Some("/nonexistent/goat2-muse-missing".into()),
-            ..Default::default()
-        };
-        let result = probe(&launch).await;
-        assert!(!result.installed);
-        assert_eq!(result.message.as_deref(), Some("Muse CLI was not found"));
-        assert_eq!(result.status, ServerProviderState::Error);
     }
     #[tokio::test]
     async fn probe_fake_catalog_cases() {

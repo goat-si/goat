@@ -5,30 +5,50 @@
 //! 3. Opted-in Passive Slack & Discord Context Sweep (strictly read-only, oldest-first pagination,
 //!    `neutralize_channel_text`, zero writes to `<dataDir>/memory/`, zero auto-replies).
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use goat2_contracts::{
     CardCursor, LatestRunOutcome, ProactiveBotSettings, ProactiveBriefingItem, ProactiveDraft,
-    ProactiveSourceKind, ProactiveUrgencyTier, ThreadCard, ThreadKind, ThreadStatus,
+    ProactiveDraftPlatform, ProactiveDraftStatus, ProactiveSourceKind, ProactiveUrgencyTier,
+    ProactiveWatchRule, PullRequestRef, ThreadCard, ThreadKind, ThreadStatus,
 };
+use goat2_host_channels::discord_passive::compare_snowflakes;
+use goat2_host_channels::watch::PageMiss;
 use goat2_host_core::core::Host;
-use goat2_host_forge::host::{ForgeHostError, HarvestedRelease, HarvestedWorkflowRun};
-use goat2_host_kit::process_bg::truncate_chars;
-use goat2_host_ports::core::workspace_data::WorkspaceData as _;
+use goat2_host_forge::host::{
+    ForgeCredentialSweep, ForgeHostError, HarvestedRelease, HarvestedWorkflowRun,
+    RepoActivityHarvestInput,
+};
+use goat2_host_forge::protocol::WatchFingerprintRead;
+use goat2_host_ports::untrusted::neutralize_channel_text;
+use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
+use std::path::PathBuf;
 
-use super::memory_sync::{StructuredProjectActivity, StructuredThreadState, sanitize_slug};
+use super::channels::{self, can_draft, label};
+use super::memory_sync::{
+    StructuredCiState, StructuredPrState, StructuredProjectActivity, StructuredReviewState,
+    StructuredThreadState, sanitize_slug,
+};
 use super::store::{ProactiveStore, SourceWatermark, sha256_hex};
+use super::watches::{rules_for, signal};
 
 const MAX_THREADS_PER_SWEEP: usize = 40;
 const MAX_THREADS_PER_PROJECT: usize = 20;
+const MAX_REPOS_PER_SWEEP: usize = 15;
+const MAX_PRS_PER_REPO: usize = 20;
+const MAX_ISSUES_PER_REPO: usize = 20;
+const MAX_OPEN_PRS_TO_WATCH: usize = 15;
+const MAX_MESSAGES_PER_CHANNEL: usize = 30;
+const MAX_SLACK_BACKLOG_PAGES: usize = 5;
+/// How far behind a channel's reading may fall while a backlog is worked off.
+const MAX_BEHIND_MS: i64 = 3 * 24 * 60 * 60 * 1000;
+/// How long a channel is left alone after the platform refused it.
+const REFUSED_WAIT_MS: i64 = 60 * 60 * 1000;
 
-mod github;
 mod github_signals;
-mod passive;
-
-use github::{HOST_COOLDOWN_MS, HOST_KIND, harvest_github, host_cooldown_ms};
-pub use passive::classify_passive_channel_text;
-use passive::{harvest_discord_passive, harvest_slack_passive};
+use github_signals::{HostBreaker, push_failed_runs, push_releases};
 
 /// Aggregated output from one incremental harvest sweep across all enabled sources.
 #[derive(Debug, Default)]
@@ -42,6 +62,13 @@ pub struct HarvestBatch {
     pub token_cost_est: u32,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredOpenPrFingerprint {
+    status_fp: String,
+    remarks_fp: String,
+    head_sha: String,
+}
+
 /// What one check reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HarvestScope {
@@ -52,17 +79,16 @@ pub enum HarvestScope {
 
 /// The first check of a source looks back one day and no further.
 pub(super) const FIRST_RUN_MS: i64 = 24 * 60 * 60 * 1000;
+const MAX_FIRST_RUN_ITEMS_PER_REPO: usize = 5;
+/// A forge host without a usable login is asked again after 15 minutes, doubling up to 4 hours.
+const HOST_COOLDOWN_MS: i64 = 15 * 60 * 1000;
+const MAX_HOST_COOLDOWN_MS: i64 = 4 * 60 * 60 * 1000;
+const HOST_KIND: &str = "github_host";
 
-/// Exponential failure backoff shared by GitHub repo harvest and passive channel sweeps (5s..5m).
-pub(super) fn failure_backoff_ms(failures: u32) -> i64 {
-    (5_000i64 << failures.min(6)).min(300_000)
-}
-
-/// Parses an RFC 3339 timestamp into Unix epoch milliseconds.
-pub(crate) fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(raw)
-        .ok()
-        .map(|dt| dt.timestamp_millis())
+pub(super) fn host_cooldown_ms(failures: u32) -> i64 {
+    HOST_COOLDOWN_MS
+        .saturating_mul(1 << failures.saturating_sub(1).min(8))
+        .min(MAX_HOST_COOLDOWN_MS)
 }
 
 /// Marks the first run on this machine: the thread cursor goes to now, and only threads that need
@@ -294,32 +320,6 @@ fn classify_thread_card(
     let updated_ms = parse_rfc3339_ms(&card.updated_at).unwrap_or(0);
     let title_clean = truncate_chars(card.title.trim(), 96);
 
-    let make_item = |cause_key: String,
-                     urgency: ProactiveUrgencyTier,
-                     fallback_title: &str,
-                     summary_src: &str,
-                     why: &str| ProactiveBriefingItem {
-        cause_key,
-        source_kind: ProactiveSourceKind::Threads,
-        urgency,
-        title: if title_clean.is_empty() {
-            fallback_title.into()
-        } else {
-            title_clean.clone()
-        },
-        summary: truncate_chars(summary_src.trim(), 180),
-        source_label: format!("{project_label} · Thread"),
-        mute_source_id: project_id.to_owned(),
-        updated_at_ms: updated_ms,
-        thread_id: Some(card.id.as_str().to_owned()),
-        external_url: None,
-        repo: None,
-        project_id: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
-        draft_id: None,
-        why_surfaced: why.into(),
-        watch: None,
-    };
-
     // A question whose words ask nothing ("NEEDS INPUT: none", "없음") is no reason to call the
     // person: it falls through to the thread's other states.
     let asks_nothing = card.needs_you.as_ref().is_some_and(|needs| {
@@ -329,13 +329,27 @@ fn classify_thread_card(
     if let Some(needs) = card.needs_you.as_ref().filter(|_| !asks_nothing) {
         let state_hash =
             sha256_hex(format!("needs_you:{}:{}", card.updated_at, needs.summary).as_bytes());
-        let item = make_item(
-            format!("thread_needs_you:{}:{}", card.id, &state_hash[..12]),
-            ProactiveUrgencyTier::Interrupt,
-            "Thread waiting for your input",
-            &needs.summary,
-            "Thread is waiting for your decision or input",
-        );
+        let item = ProactiveBriefingItem {
+            cause_key: format!("thread_needs_you:{}:{}", card.id, &state_hash[..12]),
+            source_kind: ProactiveSourceKind::Threads,
+            urgency: ProactiveUrgencyTier::Interrupt,
+            title: if title_clean.is_empty() {
+                "Thread waiting for your input".into()
+            } else {
+                title_clean
+            },
+            summary: truncate_chars(needs.summary.trim(), 180),
+            source_label: format!("{project_label} · Thread"),
+            mute_source_id: project_id.to_owned(),
+            updated_at_ms: updated_ms,
+            thread_id: Some(card.id.as_str().to_owned()),
+            external_url: None,
+            repo: None,
+            project_id: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
+            draft_id: None,
+            why_surfaced: "Thread is waiting for your decision or input".into(),
+            watch: None,
+        };
         return Some((item, StructuredThreadState::NeedsYou));
     }
 
@@ -352,13 +366,27 @@ fn classify_thread_card(
         } else {
             card.latest_answer_excerpt.as_str()
         };
-        let item = make_item(
-            format!("thread_failed:{}:{}", card.id, &state_hash[..12]),
-            ProactiveUrgencyTier::Interrupt,
-            "Thread run failed",
-            excerpt,
-            "Recent thread run failed",
-        );
+        let item = ProactiveBriefingItem {
+            cause_key: format!("thread_failed:{}:{}", card.id, &state_hash[..12]),
+            source_kind: ProactiveSourceKind::Threads,
+            urgency: ProactiveUrgencyTier::Interrupt,
+            title: if title_clean.is_empty() {
+                "Thread run failed".into()
+            } else {
+                title_clean
+            },
+            summary: truncate_chars(excerpt.trim(), 180),
+            source_label: format!("{project_label} · Thread"),
+            mute_source_id: project_id.to_owned(),
+            updated_at_ms: updated_ms,
+            thread_id: Some(card.id.as_str().to_owned()),
+            external_url: None,
+            repo: None,
+            project_id: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
+            draft_id: None,
+            why_surfaced: "Recent thread run failed".into(),
+            watch: None,
+        };
         return Some((item, StructuredThreadState::Failed));
     }
 
@@ -375,17 +403,94 @@ fn classify_thread_card(
         } else {
             card.latest_answer_excerpt.as_str()
         };
-        let item = make_item(
-            format!("thread_completed:{}:{}", card.id, &state_hash[..12]),
-            ProactiveUrgencyTier::Digest,
-            "Thread completed",
-            excerpt,
-            "Thread finished work since last check",
-        );
+        let item = ProactiveBriefingItem {
+            cause_key: format!("thread_completed:{}:{}", card.id, &state_hash[..12]),
+            source_kind: ProactiveSourceKind::Threads,
+            urgency: ProactiveUrgencyTier::Digest,
+            title: if title_clean.is_empty() {
+                "Thread completed".into()
+            } else {
+                title_clean
+            },
+            summary: truncate_chars(excerpt.trim(), 180),
+            source_label: format!("{project_label} · Thread"),
+            mute_source_id: project_id.to_owned(),
+            updated_at_ms: updated_ms,
+            thread_id: Some(card.id.as_str().to_owned()),
+            external_url: None,
+            repo: None,
+            project_id: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
+            draft_id: None,
+            why_surfaced: "Thread finished work since last check".into(),
+            watch: None,
+        };
         return Some((item, StructuredThreadState::Completed));
     }
 
     None
+}
+
+mod github;
+use github::harvest_github;
+
+mod passive;
+use passive::*;
+
+/// Deterministic zero-token passive channel signal classifier (EN + KO).
+/// Returns `Some((urgency, reason, needs_draft_reply))` or `None` for low-signal chatter.
+pub fn classify_passive_channel_text(
+    text: &str,
+) -> Option<(ProactiveUrgencyTier, &'static str, bool)> {
+    let lower = text.to_lowercase();
+    let urgent_keywords = [
+        "blocked",
+        "blocker",
+        "urgent",
+        "broken",
+        "outage",
+        "incident",
+        "hotfix",
+        "can you review",
+        "please review",
+        "need your",
+        "블로커",
+        "긴급",
+        "장애",
+        "확인 부탁",
+        "리뷰 부탁",
+    ];
+    if urgent_keywords.iter().any(|kw| lower.contains(kw)) {
+        return Some((
+            ProactiveUrgencyTier::Nudge,
+            "High-signal blocker or action request in opted-in channel",
+            true,
+        ));
+    }
+    let has_question = text.contains('?');
+    let action_keywords = [
+        "review", "deploy", "release", "merge", "pr #", "decision", "approved", "배포", "머지",
+        "결정", "리뷰", "질문",
+    ];
+    if has_question && action_keywords.iter().any(|kw| lower.contains(kw)) {
+        return Some((
+            ProactiveUrgencyTier::Nudge,
+            "Question needing attention in opted-in channel",
+            true,
+        ));
+    }
+    if action_keywords.iter().any(|kw| lower.contains(kw)) && text.chars().count() >= 18 {
+        return Some((
+            ProactiveUrgencyTier::Digest,
+            "Team decision or project highlight in opted-in channel",
+            false,
+        ));
+    }
+    None
+}
+
+fn suggest_private_draft(source_excerpt: &str) -> String {
+    let snippet = truncate_chars(source_excerpt.trim(), 72);
+    format!("Thanks for flagging this (\"{snippet}\") - checking now and will follow up shortly.")
 }
 
 fn advance_iso_cursor(
@@ -409,6 +514,18 @@ fn advance_iso_cursor(
     }
 }
 
+fn rfc3339(at_ms: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(at_ms)
+        .unwrap_or_default()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
 fn iso_date_prefix(raw: &str) -> String {
     if raw.len() >= 10 {
         raw[..10].to_owned()
@@ -419,6 +536,18 @@ fn iso_date_prefix(raw: &str) -> String {
 
 fn short_id(raw: &str) -> String {
     raw.chars().take(12).collect()
+}
+
+fn truncate_chars(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (idx, ch) in raw.chars().enumerate() {
+        if idx >= max_chars {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// Optional fallback snapshot for manual `force_include_recent = true` runs when no new delta arrived.
@@ -463,12 +592,19 @@ pub fn snapshot_recent_open_threads(
     items
 }
 
+fn next_slack_drain_latest(
+    oldest_seen_in_window: Option<&str>,
+    current_drain_latest: Option<&str>,
+) -> Option<String> {
+    match (oldest_seen_in_window, current_drain_latest) {
+        (Some(seen), Some(cur)) if seen < cur => Some(seen.to_owned()),
+        (Some(seen), None) => Some(seen.to_owned()),
+        (_, cur) => cur.map(ToOwned::to_owned),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::passive::{
-        MAX_MESSAGES_PER_CHANNEL, MAX_SLACK_BACKLOG_PAGES, give_up_old_backlog,
-        next_slack_drain_latest,
-    };
     use super::*;
 
     #[test]
@@ -555,7 +691,6 @@ mod tests {
         assert_eq!(cursor.as_deref(), Some("2026-12-12T08:01:00Z"));
         assert_eq!(ties, vec!["pr:12"]);
     }
-
     fn needs_card(kind: &str, summary: &str) -> ThreadCard {
         serde_json::from_value(serde_json::json!({
             "appliedSeq": 1,

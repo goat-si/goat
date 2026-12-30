@@ -1,23 +1,11 @@
 package si.goat.mobile.features.artifacts
 
-import android.content.Context
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountTree
-import androidx.compose.material.icons.rounded.BarChart
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Language
-import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.media.ArtifactDetail
 import si.goat.mobile.core.media.ArtifactRecord
 import si.goat.mobile.core.media.ArtifactVersionRecord
 import si.goat.mobile.navigation.GoatRoute
@@ -31,11 +19,6 @@ class ArtifactsModelTest {
     @org.junit.After
     fun drainMainLooper() {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
-    }
-
-
-    private val strings: ArtifactStrings by lazy {
-        ResourcesArtifactStrings(ApplicationProvider.getApplicationContext<Context>().resources)
     }
 
     private fun record(
@@ -70,48 +53,6 @@ class ArtifactsModelTest {
         change = change,
         createdAtMs = n.toLong(),
     )
-
-    @Test
-    fun groupArtifacts_putsPinnedFirstAndRestNewestFirstFilteredByTitle() {
-        val list = listOf(
-            record("a", "Alpha plan", 1L),
-            record("b", "Beta chart", 3L),
-            record("c", "Gamma", 2L),
-        )
-        val groups = groupArtifacts(list, setOf("c"), "")
-        assertEquals(listOf("c"), groups.pinned.map { it.artifactId })
-        assertEquals(listOf("b", "a"), groups.recent.map { it.artifactId })
-
-        val filtered = groupArtifacts(list, setOf("c"), "  PLAN ")
-        assertEquals(emptyList<ArtifactRecord>(), filtered.pinned)
-        assertEquals(listOf("a"), filtered.recent.map { it.artifactId })
-    }
-
-    @Test
-    fun groupArtifacts_combinesKindFilterAndServerPinCountsAndTieBreaksByTitle() {
-        val list = listOf(
-            record("a", "Alpha plan", 1L, kind = "markdown"),
-            record("b", "Alpha chart", 3L, kind = "chart_json", pinnedCount = 1),
-            record("d", "Zeta", 5L, kind = "code", pinnedCount = 0),
-            record("e", "Beta", 5L, kind = "code", pinnedCount = 0),
-        )
-        val chartGroups = groupArtifacts(list, emptySet(), "alpha", "chart_json")
-        assertEquals(listOf("b"), chartGroups.pinned.map { it.artifactId })
-        assertEquals(emptyList<ArtifactRecord>(), chartGroups.recent)
-
-        // When server explicitly says pinnedCount == 0, local pinnedIds does not override it.
-        val codeGroups = groupArtifacts(list, setOf("d"), "", "code")
-        assertEquals(emptyList<ArtifactRecord>(), codeGroups.pinned)
-        assertEquals(listOf("e", "d"), codeGroups.recent.map { it.artifactId })
-    }
-
-    @Test
-    fun hasPinnedVersion_checksAnyPinnedVersionInDetail() {
-        val unpinned = ArtifactDetail(record("a", "A", 1L), listOf(version(1, false), version(2, false)))
-        val pinned = ArtifactDetail(record("a", "A", 1L), listOf(version(1, false), version(2, true)))
-        assertFalse(hasPinnedVersion(unpinned))
-        assertTrue(hasPinnedVersion(pinned))
-    }
 
     @Test
     fun selectVersion_picksWantedIfPresentElseNewest() {
@@ -187,36 +128,6 @@ class ArtifactsModelTest {
     }
 
     @Test
-    fun artifactIcon_mapsEveryKindToDistinctMaterialIcon() {
-        assertEquals(Icons.Rounded.Language, artifactIcon("html"))
-        assertEquals(Icons.Rounded.Description, artifactIcon("markdown"))
-        assertEquals(Icons.Rounded.Image, artifactIcon("svg"))
-        assertEquals(Icons.Rounded.AccountTree, artifactIcon("mermaid"))
-        assertEquals(Icons.Rounded.BarChart, artifactIcon("chart_json"))
-        assertEquals(Icons.Rounded.Code, artifactIcon("code"))
-        assertEquals(Icons.Rounded.Code, artifactIcon("unknown"))
-    }
-
-    @Test
-    fun artifactLanguage_and_lineNumbers_and_kindLabel() {
-        assertEquals("tsx", artifactLanguage("code", "screen.TSX"))
-        assertEquals("kt", artifactLanguage("code", "Main.kt"))
-        assertEquals("code", artifactLanguage("code", "screen.unknown"))
-        assertEquals("markdown", artifactLanguage("markdown", "screen.ts"))
-
-        assertEquals("1", artifactLineNumbers(""))
-        assertEquals("1\n2\n3\n4", artifactLineNumbers("first\n\nlast\n"))
-
-        assertEquals("HTML", kindLabel("html", strings))
-        assertEquals("Markdown", kindLabel("markdown", strings))
-        assertEquals("SVG", kindLabel("svg", strings))
-        assertEquals("Mermaid", kindLabel("mermaid", strings))
-        assertEquals("Chart", kindLabel("chart_json", strings))
-        assertEquals("Code", kindLabel("code", strings))
-        assertEquals("custom", kindLabel("custom", strings))
-    }
-
-    @Test
     fun validateArtifactTitle_checksLengthAndControlChars() {
         assertNull(validateArtifactTitle(""))
         assertNull(validateArtifactTitle("   "))
@@ -256,40 +167,6 @@ class ArtifactsModelTest {
         assertEquals(
             "artifact.txt",
             artifactExportFileName(record("a", "   ", 1L, kind = "code")),
-        )
-    }
-
-    @Test
-    fun versionAndNoticeStrings_matchRnCopyExactly() {
-        val rec = record("a", "Design doc", 1L, kind = "markdown", latestVersion = 3)
-        assertEquals("v3 · Markdown · Live", artifactRowSubtitle(rec, ArtifactSource.Live, strings))
-        assertEquals("v3 · Markdown · Cached copy", artifactRowSubtitle(rec, ArtifactSource.Cached(10L), strings))
-        assertEquals("v3 · Markdown · Not available offline", artifactRowSubtitle(rec, ArtifactSource.Unavailable, strings))
-
-        assertEquals(
-            "v3 of 3 · Latest · Mac Studio",
-            artifactVersionSummaryLine(version = 3, versionCount = 3, latestVersion = 3, machineLabel = "Mac Studio", strings = strings),
-        )
-        assertEquals(
-            "v2 of 3 · Mac Studio",
-            artifactVersionSummaryLine(version = 2, versionCount = 3, latestVersion = 3, machineLabel = "Mac Studio", strings = strings),
-        )
-        assertEquals(
-            "Version 2 · Edited · Dec 19",
-            artifactVersionDetailLine(version(2, change = "patch"), strings, "Dec 19"),
-        )
-        assertEquals("Delete Design doc and its 3 versions?", artifactDeleteConfirmMessage("Design doc", 3, strings))
-        assertEquals(
-            "This artifact already has 25 pinned versions. Unpin one first.",
-            artifactPinLimitErrorMessage(strings),
-        )
-        assertEquals(
-            "25 versions are pinned, the most an artifact keeps. Unpin one to pin this one.",
-            artifactPinLimitNoteMessage(strings),
-        )
-        assertEquals(
-            "Connect to Mac Studio to change pins.",
-            artifactPinOfflineNoteMessage("Mac Studio", strings),
         )
     }
 

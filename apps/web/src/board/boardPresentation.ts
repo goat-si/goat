@@ -3,7 +3,7 @@
 // stale repeated alerts never bury Outcomes and Members below the fold.
 import { threadKey } from "../host/threadIdentity.ts";
 import type { BoardChannel, BoardEvent, BoardMembership, BoardOutcome, BoardRosterEntry, MachineRef, ThreadCard } from "@goat2/contracts-rs";
-import type { AttentionItem, ShownAttention } from "../features/board/index.ts";
+import { resolveMemberCard, type AttentionItem, type ShownAttention } from "../features/board/index.ts";
 
 const eventAuthorKey = (event: BoardEvent): string =>
   event.author.kind === "member" ? `member:${event.author.memberId}` : event.author.kind;
@@ -12,23 +12,8 @@ const eventAuthorKey = (event: BoardEvent): string =>
 const RAW_THREAD_ID_RE = /^(thr|bmb)_[0-9a-f]{12,}$/i;
 const LEADING_OUTCOME_TAG_RE = /^\[([^\[\]]{1,28})\]\s+(.+)$/s;
 
-/** Maximum primary attention rows shown before the "Show N more" fold. */
 export const ATTENTION_VISIBLE_CAP = 3;
 
-/** Resolve a member's ThreadCard by direct key first, then by matching card.id (scoped remote keys). */
-export function resolveMemberCard(
-  cards: Readonly<Record<string, ThreadCard>>,
-  threadKey: string,
-): ThreadCard | undefined {
-  const direct = cards[threadKey];
-  if (direct) return direct;
-  for (const card of Object.values(cards)) {
-    if (!card.machine && card.id === threadKey) return card;
-  }
-  return undefined;
-}
-
-/** Compact a raw `thr_<hex>` or `bmb_<hex>` identifier into `thr_04b1…4a64`; leave readable ids intact. */
 export function formatMemberFallback(threadKey: string): string {
   if (!RAW_THREAD_ID_RE.test(threadKey)) return threadKey;
   return `${threadKey.slice(0, 8)}\u2026${threadKey.slice(-4)}`;
@@ -40,10 +25,6 @@ export interface ResolvedMemberLabel {
   readonly isFallbackId: boolean;
 }
 
-/**
- * Human-readable display label for a board member, a departed one included: the thread's title, then its board
- * alias, then the shortened id (full id as a tooltip).
- */
 export function resolveMemberLabel(
   cards: Readonly<Record<string, ThreadCard>>,
   member: Pick<BoardMembership, "threadKey"> & Partial<Pick<BoardMembership, "alias" | "origin">>,
@@ -78,11 +59,7 @@ export interface PartitionedAttention {
   readonly extraByRoot: ReadonlyMap<string, number>;
 }
 
-/**
- * Keeps the most pressing / newest unresolved item per author at the top (capped at `visibleCap`),
- * tucking older repeated alerts from the same author and excess items into `overflow` so the user
- * can expand them on demand without losing Outcomes and Members below the fold.
- */
+/** Collapse repeated alerts per author and cap the list so Outcomes and Members stay visible. */
 export function partitionAttentionItems(
   items: readonly ShownAttention[],
   visibleCap: number = ATTENTION_VISIBLE_CAP,

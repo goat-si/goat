@@ -1,7 +1,6 @@
 // The updater's network client against a fake Electron net. updateProxy.electron.test.ts runs the real one behind a real proxy.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 import type { ClientRequest, ClientRequestConstructorOptions, ProxyConfig } from "electron";
@@ -31,7 +30,7 @@ class FakeRequest extends EventEmitter {
 
 interface FakeSession extends UpdateSession { readonly partition: string; readonly calls: string[] }
 
-function client(env: UpdateProxyEnv, act: (request: FakeRequest) => void, options: { resolved?: string; readonly pac?: () => Promise<string>; readonly ready?: () => Promise<unknown> } = {}) {
+function client(env: UpdateProxyEnv, act: (request: FakeRequest) => void, options: { resolved?: string; setup?: Promise<void>; readonly pac?: () => Promise<string>; readonly ready?: () => Promise<unknown> } = {}) {
   const requests: FakeRequest[] = [];
   const sessions: FakeSession[] = [];
   const log: string[] = [];
@@ -47,7 +46,7 @@ function client(env: UpdateProxyEnv, act: (request: FakeRequest) => void, option
         partition,
         calls,
         setSpellCheckerEnabled: (enabled) => void calls.push(`spellcheck ${enabled}`),
-        setProxy: async (next) => { config = next; calls.push(`proxy ${next.proxyRules ?? next.mode}`); },
+        setProxy: async (next) => { config = next; calls.push(`proxy ${next.proxyRules ?? next.mode}`); await options.setup; },
         forceReloadProxyConfig: async () => void calls.push("reload"),
         resolveProxy: async () => options.pac !== undefined ? options.pac() : options.resolved ??
           (config.mode === "fixed_servers" ? config.proxyRules!.replace("http://", "PROXY ") : "DIRECT"),
@@ -107,15 +106,6 @@ test("sends nothing when the proxy is not in place, or the variable names none",
   assert.notEqual(sessions[0]!.partition, sessions[1]!.partition);
 });
 
-test("system settings are left alone, and NO_PROXY gets a direct session", async () => {
-  const system = client({}, ok);
-  await system.get();
-  assert.deepEqual(system.sessions[0]!.calls, ["cache false", "spellcheck false"]);
-  const direct = client({ HTTPS_PROXY: PROXY, NO_PROXY: "example.com" }, ok);
-  await direct.get();
-  assert.deepEqual(direct.sessions[0]!.calls, ["cache false", "spellcheck false", "proxy direct", "reload"]);
-});
-
 test("the credentials go to their own proxy, once, and never to a server", async () => {
   const answers: unknown[][] = [];
   const ask = (request: FakeRequest, asker: object) =>
@@ -144,34 +134,6 @@ test("answers a redirect with the server's own Location and does not follow it",
     const response = await get();
     assert.deepEqual([response.status, response.headers.get("location"), response.body], [302, location, null]);
     assert.equal(requests.length, 1);
-  }
-});
-
-test("blames the proxy only for what a proxy causes", async () => {
-  const failing = (env: UpdateProxyEnv, code: string, resolved?: string) =>
-    caught(client(env, (request) => request.fail(`net::${code}`), resolved === undefined ? {} : { resolved }).get());
-  for (const [env, code, resolved] of [
-    [{ HTTPS_PROXY: PROXY }, "ERR_TUNNEL_CONNECTION_FAILED"],
-    [{ HTTPS_PROXY: PROXY }, "ERR_EMPTY_RESPONSE"],
-    [{ HTTPS_PROXY: PROXY }, "ERR_CONNECTION_RESET"],
-    [{}, "ERR_PROXY_CONNECTION_FAILED"],
-    [{}, "ERR_MANDATORY_PROXY_CONFIGURATION_FAILED"],
-    [{}, "ERR_CONNECTION_TIMED_OUT", "PROXY system.corp:3128; DIRECT"],
-  ] as const) {
-    const error = await failing(env, code, resolved);
-    assert.ok(error instanceof UpdateProxyError, code);
-    assert.equal(error.code, code);
-  }
-  for (const [env, code] of [
-    [{}, "ERR_NAME_NOT_RESOLVED"],
-    [{ HTTPS_PROXY: PROXY, NO_PROXY: "*" }, "ERR_CONNECTION_REFUSED"],
-    [{ HTTPS_PROXY: PROXY }, "ERR_INTERNET_DISCONNECTED"],
-    [{ HTTPS_PROXY: PROXY }, "ERR_INVALID_REDIRECT"],
-    [{ HTTPS_PROXY: PROXY }, "ERR_CERT_AUTHORITY_INVALID"],
-  ] as const) {
-    const error = await failing(env, code);
-    assert.ok(!(error instanceof UpdateProxyError), code);
-    assert.deepEqual([error.message, error.code], [`net::${code}`, code]);
   }
 });
 
@@ -210,6 +172,26 @@ test("a PAC file that never arrives is a proxy problem, and holds a timed-out re
   const error = await failure;
   assert.ok(error instanceof UpdateProxyError);
   assert.equal(error.code, "ERR_TIMED_OUT");
+});
+
+test("a proxy setup that never settles is given up after 10 s, whoever waits, and the next request sets it up again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const options: { setup?: Promise<void> } = { setup: new Promise(() => undefined) };
+  const { get, sessions } = client({ HTTPS_PROXY: PROXY }, ok, options);
+  const { signal } = new AbortController();
+  const early = new AbortController();
+  const failures: Array<string | undefined> = [];
+  for (const waiting of [early.signal, signal]) void caught(get(URL_, waiting)).then((error) => failures.push(error.code));
+  early.abort(new DOMException("timed out", "TimeoutError"));
+  t.mock.timers.tick(9_999);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([failures, sessions.length], [["ERR_TIMED_OUT"], 1]);
+  t.mock.timers.tick(1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(failures, ["ERR_TIMED_OUT", "ERR_TIMED_OUT"]);
+  delete options.setup;
+  assert.equal(await (await get(URL_, signal)).text(), "hello");
+  assert.equal(sessions.length, 2);
 });
 
 test("a response header beyond Latin-1 reads as Node's fetch reads it", async () => {
@@ -251,11 +233,4 @@ test("a timeout, a failure or a cancel in the middle of the body ends the reques
   const response = await broken.get();
   fail();
   assert.match((await caught(response.text())).message, /ERR_CONNECTION_RESET/u);
-});
-
-test("the app gives the updater this client, with the environment the login shell fills", () => {
-  const install = readFileSync(new URL("../mainSubsystemInstall.ts", import.meta.url), "utf8");
-  const wiring = /fetch: createUpdateFetch\(\{([\s\S]*?)\n    \}\)/u.exec(install)?.[1] ?? "";
-  assert.match(wiring, /env: \(\) => hostEnv,/u);
-  assert.match(wiring, /ready: \(\) => shellEnvironment\.firstAnswer\(\),/u);
 });

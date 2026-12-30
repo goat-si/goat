@@ -221,7 +221,7 @@ fn decode_position(
         return Err(bad());
     }
     let value = if by_title {
-        let bytes = unhex(value).ok_or_else(bad)?;
+        let bytes = goat2_host_kit::primitives::hex_decode(value).ok_or_else(bad)?;
         Arg::Text(String::from_utf8(bytes).map_err(|_| bad())?)
     } else {
         if !value.bytes().all(|b| b.is_ascii_digit()) {
@@ -230,18 +230,6 @@ fn decode_position(
         Arg::Integer(value.parse().map_err(|_| bad())?)
     };
     Ok((value, id))
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
-    let bytes = text.as_bytes();
-    if !bytes.len().is_multiple_of(2) {
-        return None;
-    }
-    bytes
-        .chunks_exact(2)
-        .map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?))
-        .collect()
 }
 
 /// The SQL of one page (one row more than `limit` tells whether another page follows).

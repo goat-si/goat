@@ -1,16 +1,6 @@
-//! The HTTP client instant-acme talks to the CA through (instant_acme::HttpClient). instant-acme's own client
-//! (hyper-rustls with the platform verifier) is off in Cargo.toml, so the relay uses the stack it already has:
-//! hyper's http1 client over tokio-rustls, TLS 1.2 and 1.3 on ring, roots from webpki-roots (or the test's).
-//! Go's acme.Client uses net/http's default client; the differences are deliberate and safer:
-//!
-//! - https only: a directory, nonce, order or certificate URL with another scheme is refused, so a hostile or broken
-//!   directory cannot send JWS-signed requests or certificate downloads over plain HTTP;
-//! - redirects are returned to instant-acme as they are, never followed (instant-acme reads Location headers itself);
-//! - each response body is read up to a bound (MAX_RESPONSE_BODY, 1 MiB: directories, orders and PEM chains are
-//!   a few KiB), and each request has a deadline (REQUEST_TIMEOUT) covering connect, TLS, request and body;
-//! - one connection per request: ACME traffic is a handful of requests a day.
-//!
-//! Errors name the URL's authority and what failed, never a header or a body.
+//! Use one verified HTTPS connection per ACME request. Refuse plaintext directory URLs and return redirects to
+//! instant-acme to protect signed requests. Bound the entire exchange including TLS and body by one deadline and
+//! cap replies at 1 MiB. Errors expose authority and failure only.
 
 use std::future::Future;
 use std::pin::Pin;

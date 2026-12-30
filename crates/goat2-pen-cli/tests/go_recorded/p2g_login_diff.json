@@ -1,155 +1,7 @@
 {
   "account_running": {
     "code": 0,
-    "file_shapes": {
-      "account_state.json": [
-        384,
-        [
-          "accountId",
-          "loginUrl"
-        ]
-      ],
-      "channel": [
-        384,
-        []
-      ],
-      "config.json": [
-        384,
-        [
-          "relay",
-          "name"
-        ]
-      ],
-      "daemon.json": [
-        384,
-        [
-          "pid",
-          "started",
-          "uplink"
-        ]
-      ],
-      "daemon.log": [
-        384,
-        []
-      ],
-      "identity.json": [
-        384,
-        [
-          "signSeed",
-          "noisePriv"
-        ]
-      ],
-      "login.json": [
-        384,
-        [
-          "loginUrl",
-          "sub",
-          "email",
-          "meshId"
-        ]
-      ],
-      "mesh.json": [
-        384,
-        [
-          "meshId",
-          "records",
-          "pool",
-          "selfN",
-          "selfLast",
-          "shares"
-        ]
-      ]
-    },
-    "stable_files": {
-      "account_state.json": "{\n  \"accountId\": \"p2g-diff\",\n  \"loginUrl\": \"<URL>\"\n}",
-      "channel": "release",
-      "config.json": "{\n  \"relay\": \"\",\n  \"name\": \"node\"\n}",
-      "identity.json": "{\n  \"signSeed\": \"i-ah-wD_nkjmAkRDyC1nVObbda4Vo_U8IPYNm94g8U8\",\n  \"noisePriv\": \"XjD-4UkeEXLy1m4EWYobrDW48_7BzwRblibN1vyZXas\"\n}\n",
-      "login.json": "{\n  \"loginUrl\": \"<URL>\",\n  \"sub\": \"p2g-diff\",\n  \"email\": \"diff@example.test\",\n  \"meshId\": \"<MESH>\"\n}"
-    },
-    "stderr": "",
     "stdout": "account  Google sub p2g-diff via <URL>, login key <KID>\nlock     on: new machines wait for goat2-pen approve (0 pending here)"
-  },
-  "account_running_daemon": {
-    "pid": 0,
-    "started": "<TIME>",
-    "uplink": "stopped"
-  },
-  "account_running_daemon_log": "<ENTITLEMENT-REFRESH-DIAGNOSTICS>",
-  "account_running_mesh": {
-    "meshId": "<MESH>",
-    "pool": [],
-    "records": [
-      {
-        "body": {
-          "at": 0,
-          "by": "QIaFswTj7i7EHb0F0aC3MKhahF4LcPvSBhFfu3VhHYA",
-          "card": {
-            "body": {
-              "inviter": "-",
-              "mesh": "-",
-              "name": "node",
-              "nodeId": "<NODE>",
-              "noisePub": "he0zZVp587FqeDZgvYKaf5W3s--L-Zcqlx9E1ix2WC0",
-              "nonce": "<NONCE>",
-              "signPub": "QIaFswTj7i7EHb0F0aC3MKhahF4LcPvSBhFfu3VhHYA",
-              "v": 1
-            },
-            "sig": "<VERIFIED-SIGNATURE>"
-          },
-          "mesh": "-",
-          "n": 1,
-          "prev": [],
-          "type": "found",
-          "v": 2
-        },
-        "sig": "<VERIFIED-SIGNATURE>"
-      },
-      {
-        "body": {
-          "at": 0,
-          "by": "QIaFswTj7i7EHb0F0aC3MKhahF4LcPvSBhFfu3VhHYA",
-          "keys": [
-            "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBFjfpT7JSVbtTR/5XBzac/EnA+eGd3j1qxFRuA8wcLLkRMY6yh36zmlb6fqRdKNN9BSIHbvGzcC6JY2lsnG8ECg=",
-            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKbncZEuvW0zL2R+7tHPH59BZsVSr+MJxJj7x1/27upd",
-            "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDKw6x3I2pfI1W+V77ARzwEd6HwJEeUaG++lU2zCys60JJAp92biSatXqkdTIAc2iJ53Gz0f9NugnbGLZuGXd4xwYtTm8bXhrpp1nVIif5EBo15tXPRgg+x1YyC6Jn42TrbKyy2q1pzNwJaevi+trRNif41O4kCKKaiMEtLDfpnFGAsKS3iGSsQftjpudciOobGT05n7BkfTETezxWPARbRVCF0EKviHqo0aINpJuhw6K1D1a+AHR3scqngOkfTOVVHA0d0dCCqHl0mNZ+qJO2EoqYLePWXFKMoK+CTRamyJT47DTIcvYZZAZsy83A3aSzgrl4o8kYHY/k1tK0y+y/7eUqvkNQvhIDARXQd2V9hNIoj1+OYQCJCfRCO8PYbvq6sw9YrQrXfSMHD7wyH6otWxX4Xo46RnMonfSVlVLvEVhxJBAf33xDVDJZEoF3L6l8lp9Fl5LwCObw6E+QJ2XZsCjKm/dSnRhkR8i7rfN3BC63BbiqiI/t0dFBDzFjiMOU="
-          ],
-          "mesh": "<MESH>",
-          "n": 2,
-          "prev": [
-            "<HASH>"
-          ],
-          "type": "hostkeys",
-          "user": "ubuntu",
-          "v": 2
-        },
-        "sig": "<VERIFIED-SIGNATURE>"
-      },
-      {
-        "body": {
-          "at": 0,
-          "by": "QIaFswTj7i7EHb0F0aC3MKhahF4LcPvSBhFfu3VhHYA",
-          "loginKey": {
-            "kid": "<KID>",
-            "pub": "<LOGIN-KEY>"
-          },
-          "loginUrl": "<URL>",
-          "mesh": "<MESH>",
-          "n": 3,
-          "prev": [
-            "<HASH>",
-            "<HASH>"
-          ],
-          "sub": "p2g-diff",
-          "type": "account",
-          "v": 2
-        },
-        "sig": "<VERIFIED-SIGNATURE>"
-      }
-    ],
-    "selfLast": "<HASH>",
-    "selfN": 3,
-    "shares": true
   },
   "daemon_status": {
     "direct": "off",
@@ -209,11 +61,6 @@
     "stdout": "To sign in, open <URL>/device and type the code <CODE>\n  this machine: node, fingerprint <FP>\n  waiting for the sign-in..."
   },
   "found": {
-    "account": {
-      "login_url": "<URL>",
-      "members": 1,
-      "sub": "p2g-diff"
-    },
     "code": 0,
     "file_shapes": {
       "account_state.json": [
@@ -284,12 +131,6 @@
     "stderr": "",
     "stdout": "To sign in, open <URL>/device and type the code <CODE>\n  this machine: node, fingerprint <FP>\n  waiting for the sign-in...\nsigned in as diff@example.test\nNo mesh is registered for diff@example.test. Found a mesh with this machine and bind it to diff@example.test? [y/N] yes (--yes)\nmesh <MESH> is bound to diff@example.test; other machines join it with goat2-pen login"
   },
-  "found_daemon": {
-    "pid": 0,
-    "started": "<TIME>",
-    "uplink": "stopped"
-  },
-  "found_daemon_log": "<ENTITLEMENT-REFRESH-DIAGNOSTICS>",
   "found_mesh": {
     "meshId": "<MESH>",
     "pool": [],
@@ -374,26 +215,6 @@
   },
   "join_no_relay": {
     "code": 2,
-    "file_shapes": {
-      "channel": [
-        384,
-        []
-      ],
-      "config.json": [
-        384,
-        [
-          "relay",
-          "name"
-        ]
-      ],
-      "identity.json": [
-        384,
-        [
-          "signSeed",
-          "noisePriv"
-        ]
-      ]
-    },
     "stable_files": {
       "channel": "release",
       "config.json": "{\n  \"relay\": \"\",\n  \"name\": \"node\"\n}",
@@ -402,7 +223,6 @@
     "stderr": "panic: runtime error: invalid memory address or nil pointer dereference",
     "stdout": "To sign in, open <URL>/device and type the code <CODE>\n  this machine: node, fingerprint <FP>\n  waiting for the sign-in...\nsigned in as diff@example.test\ndiff@example.test is registered with mesh <GMESH>:\n  node                 <GFP>\nJoin it as node? Every machine in it gets full access to this one, and this one to them. [y/N] yes (--yes)"
   },
-  "join_no_relay_full_stderr": "panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x<ADDR>]\n\ngoroutine 1 [running]:\ngithub.com/goat-si/goat/apps/pen/internal/session.(*Secure).Close(...)\n\t<REPO>/pen/internal/session/session.go:270\npanic({0x<ADDR>?, 0x<ADDR>?})\n\t<GOROOT>/src/runtime/panic.go:860 +0x13a\ninternal/sync.(*Mutex).Lock(...)\n\t<GOROOT>/src/internal/sync/mutex.go:63\nsync.(*Mutex).Lock(...)\n\t<GOROOT>/src/sync/mutex.go:46\ngithub.com/goat-si/goat/apps/pen/internal/session.(*Secure).Send(0x0, {0x<ADDR>?, 0x1e6, 0x<ADDR>?})\n\t<REPO>/pen/internal/session/session.go:234 +0x52\ngithub.com/goat-si/goat/apps/pen/internal/mesh.(*Lines).Write(0x<ADDR>, {0x<ADDR>?, 0x<ADDR>?})\n\t<REPO>/pen/internal/mesh/lines.go:84 +0x108\ngithub.com/goat-si/goat/apps/pen/internal/mesh.AccountJoin({0x<ADDR>, 0x<ADDR>}, {0x<ADDR>, 0x0}, 0x<ADDR>, {0x<ADDR>, 0x4}, {0x<ADDR>, 0x1b4, 0x1c0})\n\t<REPO>/pen/internal/mesh/account.go:412 +0x174\ngithub.com/goat-si/goat/apps/pen/internal/daemon.accountJoinOnce({_, _}, {_, _, _}, _, {_, _}, _, {0x<ADDR>, ...})\n\t<REPO>/pen/internal/daemon/account.go:529 +0xac5\ngithub.com/goat-si/goat/apps/pen/internal/daemon.AccountJoin({_, _}, {_, _, _}, _, {_, _}, _, {0x<ADDR>, ...})\n\t<REPO>/pen/internal/daemon/account.go:451 +0x2cb\ngithub.com/goat-si/goat/apps/pen/internal/cli.(*loginRun).joinLoop(0x<ADDR>, {0x<ADDR>, 0x<ADDR>}, 0x<ADDR>)\n\t<REPO>/pen/internal/cli/login.go:415 +0x11a\ngithub.com/goat-si/goat/apps/pen/internal/cli.(*loginRun).join(0x<ADDR>, {0x<ADDR>, 0x<ADDR>})\n\t<REPO>/pen/internal/cli/login.go:370 +0x325\ngithub.com/goat-si/goat/apps/pen/internal/cli.(*loginRun).run(0x<ADDR>, {0x<ADDR>, 0x<ADDR>})\n\t<REPO>/pen/internal/cli/login.go:193 +0x666\ngithub.com/goat-si/goat/apps/pen/internal/cli.RunLogin({0x<ADDR>, 0x6, 0x6}, {0x<ADDR>, 0x<ADDR>}, {0x<ADDR>, 0x<ADDR>})\n\t<REPO>/pen/internal/cli/login.go:133 +0x8a9\nmain.main()\n\t<REPO>/pen/main.go:97 +0xbf3",
   "join_offline": {
     "code": 1,
     "file_shapes": {

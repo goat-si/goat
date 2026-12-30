@@ -1,56 +1,26 @@
-//! A thread log view kept for readers that decide from a few kinds of events (P1-03.7 (c), the
-//! upstream t3code perf invariant of `e1b810e48f` #48089 / `02fe7262e0` #47115 / `ab091dfedd`
-//! #47544: a command reads what it needs, never every completed run of the thread again).
+//! Incremental thread log views for approval gates, the computer use desk and run origins.
+//! Each reader group has its own [Selector] and [LogViews]. [GateLogs] selects user inputs, runs
+//! started entirely by those inputs and grant requests with their resolutions. Polling a long
+//! thread need not decode every completed run (t3code `e1b810e48f` #48089, `02fe7262e0` #47115,
+//! `ab091dfedd` #47544).
 //!
-//! Three groups of readers use it, each with its own [Selector] (the events it keeps) and its own
-//! [LogViews]: the person-only approvals of `grants.rs` (terminal.*), `control/gate.rs`
-//! (control-plane writes) and `scheduled_tasks/gate.rs` (schedule writes) through [GateLogs], the
-//! computer use desk (`cua/desk.rs`, `DeskEvents`), and the checks of who started a run
-//! (goat2-host-ports `core/run_origin.rs`). Each used to read and decode the whole
-//! `goat.jsonl` on every call: an agent polling `terminal.read` or driving an app in a long thread
-//! decoded megabytes per call. A view keeps, per thread, only the selected events and the last
-//! line read, so a call reads just that line and the lines written after it.
+//! Only approvals read intact from the current log can widen access (decision
+//! `dec_b88564e6e84b29f6acbd8b7dbf9e66c5`, 2026-12-04). Each call rereads the last line and all
+//! newer lines, so later denials, declines and revocations count. Damage before the first read or
+//! to the last or newer lines fails closed. Later damage to older lines in sealed segments or
+//! `goat.jsonl` goes undetected until a full read and does not withdraw cached approvals.
 //!
-//! The gates keep (everything the three `standing_in` / `person_runs` functions match on, nothing
-//! else): a person's `input.accepted` with only `inputId` and `from` meaningful (text,
-//! attachments and context records dropped), a `run.started` whose inputs all came from a person
-//! (the only runs `person_runs` counts; `engineRef` dropped), and the `request.opened` (`item`
-//! dropped) / `request.resolved` of grant requests (`grants::is_grant_request`; the gates skip
-//! every other request).
+//! Delete, create and restore change `ThreadStore::thread_incarnation` even for the same ID. A
+//! change between read and decision forces a full retry. A second change refuses the read. Stores
+//! without incarnation tracking require a full read per call.
 //!
-//! Invariant (coordinator decision dec_b88564e6e84b29f6acbd8b7dbf9e66c5, 2026-12-04): a view
-//! widens access only from approvals it read intact from the thread's current log, and every call
-//! reads the lines newer than the view, so a denial, decline or revoke written after the view's
-//! last read always counts. What it never does again is re-read older history: every call decodes the
-//! view's last line and the lines after it, and nothing before. So damage to an older line that
-//! happens after the view read it does not withdraw an approval, in a sealed segment or in
-//! `goat.jsonl` itself (a whole read fails closed there). Damage to the view's last line, to a later
-//! line or before the view's first read refuses.
+//! Compaction must preserve the whole log's decision. Keep inputs available for resend until a run
+//! completes with them, grants of Always allow from person-started runs and, per app, the desk's
+//! unrevoked Always allow and newest revoke request. Grant and desk request IDs name their run and
+//! can only open while it is live, so discarded requests cannot reopen.
 //!
-//! A view belongs to one incarnation of the thread (`ThreadStore::thread_incarnation`, which
-//! changes on delete, create and restore under the same id): a decision stands only when the
-//! incarnation is the same before the read and after the decision, otherwise the view is read
-//! again from the start, and a thread replaced twice during one call refuses the read. A store
-//! that cannot tell its incarnation gets one whole read per call, as before. Every call also
-//! reads the view's last line again, so a log that became unreadable fails closed.
-//!
-//! Memory (review P2): a view compacts as it grows. It drops the events of finished runs except
-//! the cross-run state the readers still read (the gates: each person run's Always allow; the
-//! desk: per app key its unrevoked Always allow and its newest revoke request), keeps every input
-//! no completed run started (a resend can start a run from it), and keeps of each event only
-//! the fields the readers match on. Compaction never changes an answer: the compacted events
-//! decide as the whole log does. A view still holding more than [MAX_HELD] entries after a
-//! compaction (thousands of Always allows, apps or unstarted inputs) is dropped after its
-//! decision, so that thread is decided from one whole read per call, as before this view
-//! existed: memory per thread stays bounded and the answer stays the whole log's. A selector can ask
-//! to keep the newest such view ([Selector::KEEP_NEWEST_LARGE]): one per [LogViews], besides those
-//! being read at that moment.
-//! Compaction assumes a request is opened only while its run is live (every grant and desk
-//! request id names its run, and the host opens them only for the caller's live run), so a
-//! finished run's request is never opened again after its events were dropped.
-//!
-//! Moved out of goat2-host-core (PART_HOT W4 lane B1b); host-core re-exports it at
-//! `crate::gate_log` and keeps the tests that open a whole `Host`.
+//! After deciding, drop views still over [MAX_HELD] and read the full log next time.
+//! [Selector::KEEP_NEWEST_LARGE] exempts the newest such view per [LogViews] plus views in use.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -60,8 +30,7 @@ use goat2_contracts::{InputId, InputSource, LogEvent, LogLine, RequestId, RunId,
 
 use crate::store::{StoreError, StoreResult, ThreadStore};
 
-/// The prefix of every grant request id (host-core `grants.rs` mints them; the gates keep only
-/// these requests).
+/// Prefix minted by host-core `grants.rs` for requests the gates track.
 pub const GRANT_REQUEST_PREFIX: &str = "grant_";
 
 /// Whether a request is a grant request (any attempt); the actor closes them with their run.
@@ -69,23 +38,19 @@ pub fn is_grant_request(id: &RequestId) -> bool {
     id.as_str().starts_with(GRANT_REQUEST_PREFIX)
 }
 
-/// Threads whose view is kept per [LogViews]; the least recently used goes first. Only threads
-/// whose readers were called have one.
+/// Per-[LogViews] thread limit, evicting the least recently used first.
 const KEPT_THREADS: usize = 256;
 
-/// What one group of readers keeps of a thread's log, in log order. A fresh selector (its
-/// `Default`) starts every view and every restart, so state it keeps (such as the inputs seen so
-/// far) always describes exactly the lines folded into the view.
+/// Selects events in log order. Each new or restarted view starts with `Default` so selector state
+/// reflects only the lines folded into that view.
 pub trait Selector: Default + Send + 'static {
     /// Whether the newest view past its bound stays until another one passes it, for readers that ask
     /// about one thread twice in a row and must not read its log whole the second time.
     const KEEP_NEWEST_LARGE: bool = false;
     /// The event as the readers need it, or `None` when no reader looks at it.
     fn keep(&mut self, event: &LogEvent) -> Option<LogEvent>;
-    /// Of the kept events a compaction may drop (`retirable`: events of finished runs, and of no
-    /// run, before the first event of any unfinished run), the ones a later decision can still
-    /// read: the readers decide only for a live run, so only effects that cross runs (an Always
-    /// allow, a revoke) survive. `true` keeps the event.
+    /// Mark cross-run effects (e.g. persistent grants and revocations) to keep. Only finished-run
+    /// and runless events before the first unfinished run are retirable.
     fn witnesses(&self, thread: &ThreadId, events: &[LogEvent], retirable: &[bool]) -> Vec<bool>;
     /// Rebuilds the selector's own state from the events a compaction kept.
     fn rebuild(&mut self, _kept: &[LogEvent]) {}
@@ -98,12 +63,10 @@ pub trait Selector: Default + Send + 'static {
     }
 }
 
-/// A view compacts once it holds this many events (or finished runs); after a compaction the
-/// next one waits until the view has doubled, so a thread whose live runs hold many events does
-/// not compact on every line.
+/// Initial compaction threshold. Waiting for the retained count to double avoids compacting large
+/// live runs on every line.
 pub const COMPACT_AT: usize = 512;
-/// The most entries (events and tracked finished runs) a view keeps between calls. A view that
-/// a compaction cannot bring under it is dropped after the call's decision (whole read per call).
+/// Retained events and finished runs per view, subject to [Selector::KEEP_NEWEST_LARGE].
 pub const MAX_HELD: usize = 4 * COMPACT_AT;
 
 /// The approval gates' selector (`grants.rs`, `control/gate.rs`, `scheduled_tasks/gate.rs`).
@@ -141,10 +104,8 @@ impl Selector for GateEvents {
         }
     }
 
-    /// The gates read a finished run only through Always allow: a grant request of a person-
-    /// started run resolved `AcceptForSession` (`standing_in`'s `always`, the same first-open /
-    /// first-resolve rules). Each such pair is kept with its run's start and inputs; every
-    /// other request of a finished run decides only for that run.
+    /// Keep only person-started Always allow grants (`AcceptForSession`) across runs, with the run
+    /// start and inputs. Match `standing_in`'s first open and first resolution.
     fn witnesses(&self, _thread: &ThreadId, events: &[LogEvent], retirable: &[bool]) -> Vec<bool> {
         let mut keep = vec![false; events.len()];
         let mut started: HashMap<&RunId, usize> = HashMap::new();
@@ -178,8 +139,7 @@ impl Selector for GateEvents {
             }
         }
         for (opened, resolved, run) in always {
-            // Only a person-started run's Always allow counts; this selector keeps only those
-            // runs' starts, so a run without one decides nothing across runs.
+            // Only person-started runs have a start in this view.
             let Some(&start) = started.get(run) else {
                 continue;
             };
@@ -214,8 +174,7 @@ impl Selector for GateEvents {
 /// The approval gates' views of this host's threads.
 pub type GateLogs = LogViews<GateEvents>;
 
-/// A person's input as the readers match on it: its id, source and how it was made (the desk's
-/// `person_started_in`); text, attachments, context records and the client request id dropped.
+/// Keep input ID, source and creation metadata for the desk's `person_started_in`.
 pub fn slim_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::InputAccepted {
     let mut input = input.clone();
     input.text = String::new();
@@ -226,8 +185,7 @@ pub fn slim_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::In
     input
 }
 
-/// A request as the readers match on it: id, run, kind, origin, the app it names and whether it
-/// is a code-cell approval; the person-facing text and payloads dropped.
+/// Keep request identity, run, kind, origin, app and code-cell approval status without payloads.
 pub fn slim_opened(opened: &goat2_contracts::RequestOpened) -> goat2_contracts::RequestOpened {
     let mut opened = opened.clone();
     opened.item = None;
@@ -254,18 +212,15 @@ pub fn slim_resolved(
 }
 
 struct View<S> {
-    /// The thread incarnation the view was read from.
     incarnation: Option<u64>,
     /// The highest seq folded into `events`, and a hash of that line.
     seq: u64,
     anchor: u64,
     events: Vec<LogEvent>,
     selector: S,
-    /// Runs whose `run.finished` the view has read, with whether they completed (only a completed
-    /// run's inputs can be dropped: a failed, interrupted or unknown run's inputs may start a
-    /// later run). Kept only for runs the events still name.
+    /// Track completion while events name the run. Failed, interrupted and unknown runs can reuse
+    /// their inputs, so only completed runs release them.
     finished: HashMap<RunId, bool>,
-    /// The events count at which the next compaction runs.
     compact_at: usize,
     used: u64,
 }
@@ -285,7 +240,6 @@ impl<S: Selector> Default for View<S> {
     }
 }
 
-/// Which run an event belongs to.
 enum Owner<'a> {
     Run(&'a RunId),
     /// A runless request (a desk revoke) or a resolution whose request the view no longer holds.
@@ -303,7 +257,6 @@ fn line_hash(line: &LogLine) -> u64 {
 }
 
 impl<S: Selector> View<S> {
-    /// The entries the view holds: its events and the finished runs it tracks.
     fn held(&self) -> usize {
         self.events.len() + self.finished.len()
     }
@@ -340,8 +293,6 @@ impl<S: Selector> View<S> {
         }
     }
 
-    /// Compacts once the view holds `compact_at` entries: [COMPACT_AT] at first, then twice what
-    /// the last compaction kept, never more than [MAX_HELD].
     fn maybe_compact(&mut self, thread: &ThreadId) {
         if self.held() < self.compact_at {
             return;
@@ -350,10 +301,8 @@ impl<S: Selector> View<S> {
         self.compact_at = self.held().saturating_mul(2).clamp(COMPACT_AT, MAX_HELD);
     }
 
-    /// Drops what no later decision reads: events of finished runs and earlier runless events,
-    /// except the selector's cross-run witnesses (and the request of every resolution kept).
-    /// Inputs no completed run started and everything from the first event of an unfinished run
-    /// on stay as read.
+    /// Before the first unfinished run, keep only pending inputs, cross-run witnesses and requests
+    /// for retained resolutions.
     fn compact(&mut self, thread: &ThreadId) {
         let events = std::mem::take(&mut self.events);
         let keep = {
@@ -412,8 +361,7 @@ impl<S: Selector> View<S> {
                 .map(|(i, o)| i < boundary && !matches!(o, Owner::Pending))
                 .collect();
             let mut keep = self.selector.witnesses(thread, &events, &retirable);
-            // A resolution kept keeps its request: the readers match a resolution only to a
-            // request they saw opened.
+            // Readers need the opening request for each retained resolution.
             let resolutions: HashSet<&RequestId> = events
                 .iter()
                 .zip(&keep)
@@ -455,8 +403,7 @@ impl<S: Selector> View<S> {
         self.selector.rebuild(&self.events);
     }
 
-    /// Reads the view's last line again and the lines after it; another line at that seq starts
-    /// the view over from the log's first line.
+    /// Reread the last line and tail. A changed line at the same sequence forces a full read.
     fn catch_up(&mut self, store: &dyn ThreadStore, thread: &ThreadId) -> StoreResult<()> {
         let mut lines = store.read_after(thread, self.seq.saturating_sub(1))?;
         if self.seq > 0 {
@@ -496,10 +443,9 @@ impl<S: Selector> Default for LogViews<S> {
 }
 
 impl<S: Selector> LogViews<S> {
-    /// Calls `decide` with the selected events of `thread`'s log, in log order, after reading the
-    /// view's last line and the lines written since. The answer is returned only when the thread
-    /// is the same incarnation before the read and after `decide`; a read error drops the view
-    /// and is returned.
+    /// Pass selected events in log order to `decide` after checking the last line and tail.
+    /// Require the same incarnation through the decision. Read errors invalidate the view and
+    /// propagate.
     pub fn with_events<R>(
         &self,
         store: &dyn ThreadStore,
@@ -530,8 +476,7 @@ impl<S: Selector> LogViews<S> {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         for _ in 0..2 {
             let Some(incarnation) = store.thread_incarnation(thread) else {
-                // No incarnation to bind a view to (a missing thread, or a store that cannot
-                // tell): one whole read, kept for nothing, as before this view existed.
+                // Without an incarnation we cannot safely cache the result.
                 view.restart(None);
                 return whole();
             };
@@ -558,7 +503,6 @@ impl<S: Selector> LogViews<S> {
             };
             if store.thread_incarnation(thread) == Some(incarnation) {
                 if view.held() > MAX_HELD || view.selector.outgrown() {
-                    // More than a view may keep even compacted: decide from whole reads.
                     if S::KEEP_NEWEST_LARGE {
                         drop(view);
                         self.keep_newest_large(&shared);
@@ -576,10 +520,8 @@ impl<S: Selector> LogViews<S> {
         )))
     }
 
-    /// Makes `view` the one kept past its bound and empties the others. It never waits for one that is
-    /// in use, because the caller may hold the capability fence: that one stays listed. Its reader
-    /// makes it the newest if it is still past its bound at the end, and the next call here tries
-    /// again otherwise.
+    /// Keep the newest oversized view. Never wait for a busy view while the caller may hold the
+    /// capability fence. Leave it listed for its reader to promote or a later call to clear.
     fn keep_newest_large(&self, view: &Arc<Mutex<View<S>>>) {
         let mut large = self.large.lock().unwrap_or_else(|p| p.into_inner());
         large.retain(|other| {

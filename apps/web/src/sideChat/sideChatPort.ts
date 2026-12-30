@@ -82,7 +82,6 @@ export function sideChatCards(cards: Cards, parentId: string): Cards {
   return scoped;
 }
 
-/** The main thread's ref: its right panel (P3-W) and the side chat store's keys. */
 const refOf = (threadId: string): ScopedThreadRef => rightPanelThreadRef(threadId);
 const sideKey = (threadId: string) => scopedThreadKey(refOf(threadId));
 
@@ -107,7 +106,6 @@ export function readPermanentSideChatLabels(allCards: Cards, parentId: string): 
   return permanentSideChatLabels(cards, parentId, merged);
 }
 
-/** Single shared permanent "Side N" label resolver for tabs, Undo toasts, and side-chat commands. */
 export function resolvePermanentSideChatLabels(cards: Cards, parentId: string): Map<string, string> {
   const labels = readPermanentSideChatLabels(cards, parentId);
   for (const [id, label] of labels) rememberedTabTitles.set(id, label);
@@ -245,7 +243,6 @@ interface SideChatArchiveEntry {
   readonly title: string;
 }
 
-/** Unarchives and reopens archived side chat(s) cleanly (used by the 5s Undo toast and the archived drawer). */
 export async function restoreSideChats(
   client: Client,
   parentId: string,
@@ -270,7 +267,6 @@ export async function restoreSideChats(
   return allOk;
 }
 
-/** Unarchives and reopens a single archived side chat by id. */
 export function restoreSideChat(
   client: Client,
   parentId: string,
@@ -334,11 +330,7 @@ function retire(client: Client, parentId: string, entries: readonly SideChatArch
   }
 }
 
-/**
- * Closes side chat tabs immediately (no confirmation modal):
- * - Empty tabs (never talked to, no messages or queued outbox input) delete the empty host thread quietly without archiving or popping a toast.
- * - Talked-to side chats archive immediately with a 5s Undo toast.
- */
+/** Silently delete only empty chats with no pending input. Archive the rest immediately with five seconds to undo. */
 export function closeSideChats(client: Client, parentId: string, threadIds: readonly string[]): void {
   const ids = threadIds.filter((id) => !closing.has(id));
   if (ids.length === 0) return;
@@ -411,11 +403,8 @@ export function takeComposerFocus(threadId: string): boolean {
 const asking = new Set<string>();
 const askingContextRecords = new Map<string, ReadonlyArray<ComposerContextRecord>>();
 
-/**
- * Asks each waiting "/side" question once its side chat's card is here, under the side thread's follow-up rule
- * (host/followUpMode.ts). Runs on any client or store change, so it does not wait for the side chat's tab to be on
- * screen (only the active tab of the shown thread is mounted).
- */
+/** Only the active tab mounts, so watch client and store changes to send queued /side
+ * prompts under the side thread's follow-up rule as soon as its card arrives. */
 export function askWaitingQuestions(
   client: Pick<HostClient, "getSnapshot" | "sendMessage"> & {
     readonly getRemoteThreadContextSupported?: () => boolean | null;
@@ -462,12 +451,8 @@ export function askWaitingQuestions(
   }
 }
 
-/**
- * The main thread's side chats for its view (ThreadMode): keeps one tab per live side chat (reload brings the live
- * ones back with the same names; archived ones lose their tab, archiving the main thread archives them all), and binds
- * the actions to the host client, and asks "/side" questions as their side chats arrive, for any main thread. A refused
- * start or close is the notice, until dismissed.
- */
+/** Restore live tabs with their names on reload and remove archived tabs.
+ * Keep start and close errors visible until dismissed. */
 export function useSideChats(parentId: string | null, cards: Cards) {
   const client = useClient();
   useEffect(() => {
@@ -516,7 +501,6 @@ export function useSideChats(parentId: string | null, cards: Cards) {
     showSideChat: () => { if (parentId !== null) showSideChat(client, parentId); },
     toggleSideChat: () => { if (parentId !== null) toggleSideChat(client, parentId); },
     closeSideChats: (threadIds: readonly string[]) => { if (parentId !== null) closeSideChats(client, parentId, threadIds); },
-    /** The side chat shown in the main thread's panel, if a side chat tab is the active one. */
     activeSideChat: () => {
       if (parentId === null) return null;
       const surface = selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refOf(parentId));

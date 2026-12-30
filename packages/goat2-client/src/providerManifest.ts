@@ -290,17 +290,54 @@ export interface ModelCapabilitySummary {
   readonly isRetiring: boolean;
 }
 
-export function summarizeModelCapabilities(model: Pick<ServerProviderModel, "capabilities">): ModelCapabilitySummary {
+const FAST_SERVICE_TIER_IDS: ReadonlySet<string> = new Set([
+  "fast",
+  "ultrafast",
+  "priority",
+]);
+
+const FAST_SPEED_TIER_IDS: ReadonlySet<string> = new Set([
+  "fast",
+  "ultrafast",
+]);
+
+function hasFastSpeedTier(tiers: ReadonlyArray<string> | null | undefined): boolean {
+  return (
+    Array.isArray(tiers) &&
+    tiers.some(
+      (tier) =>
+        typeof tier === "string" &&
+        FAST_SPEED_TIER_IDS.has(tier.trim().toLowerCase()),
+    )
+  );
+}
+
+export type ModelCapabilitySummaryInput = {
+  readonly capabilities:
+    | (NonNullable<ServerProviderModel["capabilities"]> & {
+        readonly additionalSpeedTiers?: ReadonlyArray<string> | null | undefined;
+      })
+    | null
+    | undefined;
+  readonly additionalSpeedTiers?: ReadonlyArray<string> | null | undefined;
+};
+
+export function summarizeModelCapabilities(model: ModelCapabilitySummaryInput): ModelCapabilitySummary {
   const caps = model.capabilities;
   const descriptors = caps?.optionDescriptors ?? [];
   const hasFast =
     caps?.supportsFastMode === true ||
+    hasFastSpeedTier(model.additionalSpeedTiers) ||
+    hasFastSpeedTier(caps?.additionalSpeedTiers) ||
     descriptors.some(
       (d) =>
         (d.type === "boolean" && d.id === "fastMode") ||
         (d.type === "select" &&
           d.id === "serviceTier" &&
-          d.options.some((o) => o.id === "fast" || o.id === "ultrafast")),
+          d.options.some((o) => FAST_SERVICE_TIER_IDS.has(o.id.trim().toLowerCase()))) ||
+        (d.type === "select" &&
+          d.id === "additionalSpeedTiers" &&
+          d.options.some((o) => FAST_SPEED_TIER_IDS.has(o.id.trim().toLowerCase()))),
     );
   const hasReasoning =
     caps?.supportsReasoning === true ||

@@ -502,4 +502,73 @@ describe("Pen fetch adapter (design 10.2 HTTP rules on the fetch side)", () => {
     await expect(pending).rejects.toMatchObject({ code: "http1/H27" });
     expect(written).toEqual(["hi"]);
   });
+
+  it("arms a write deadline for stalled request writes, closes 4408, and unblocks queued requests", async () => {
+    const t = setup();
+    const first = t.fetch(ORIGIN + "/first", { method: "POST", body: "payload" });
+    const server1 = await t.stream(1);
+    // Complete first request so stream 1 stays open and reusable, then block writes on it.
+    await request(server1, 7);
+    server1.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+    expect(await (await first).text()).toBe("ok");
+
+    server1.block();
+    const stalled = t.fetch(ORIGIN + "/stalled", { method: "POST", body: "blocked" });
+    const queued = t.fetch(ORIGIN + "/after");
+    // Flush microtasks so stalled enters stream.write(prepared.head).
+    await Promise.resolve();
+    await Promise.resolve();
+    t.clock.advance(29_999);
+    expect(server1.closeCode()).toBeUndefined();
+    t.clock.advance(1);
+    await expect(stalled).rejects.toMatchObject({ code: "http1/write-timeout", closeCode: 4408 });
+    expect(server1.closeCode()).toBe(4408);
+
+    // Queued request proceeds on a fresh stream once the stalled write releases the turn.
+    const server2 = await t.stream(2);
+    await request(server2);
+    server2.write("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone");
+    expect(await (await queued).text()).toBe("done");
+  });
+
+  it("re-arms the write deadline per body piece and closes 4408 when a body piece stalls", async () => {
+    const clock = new ManualClock();
+    const pair = memoryStreamPair();
+    let writes = 0;
+    let releasePiece1!: () => void;
+    const piece1Started = new Promise<void>((resolve) => {
+      const origWrite = pair.client.write.bind(pair.client);
+      pair.client.write = async (bytes) => {
+        writes += 1;
+        if (writes === 2) {
+          resolve();
+          await new Promise<void>((r) => (releasePiece1 = r));
+        } else if (writes === 3) {
+          await pair.client.closed;
+          throw new PenError("stream-closed", "closed", { closeCode: pair.server.closeCode() });
+        }
+        return origWrite(bytes);
+      };
+    });
+    const fetch = makePenFetch({
+      origin: ORIGIN,
+      clock,
+      openStream: async () => pair.client,
+    });
+    const bigBody = new Uint8Array(1024 * 1024 + 16);
+    const pending = fetch(ORIGIN + "/upload", { method: "POST", body: bigBody });
+    await piece1Started;
+    // Piece 1 takes 20 s (< 30 s) then completes; piece 2 gets a fresh 30 s write budget.
+    clock.advance(20_000);
+    expect(pair.server.closeCode()).toBeUndefined();
+    releasePiece1();
+    await Promise.resolve();
+    await Promise.resolve();
+    // 29_999 ms into piece 2 stall: still open; at 30_000 ms: times out with http1/write-timeout (4408).
+    clock.advance(29_999);
+    expect(pair.server.closeCode()).toBeUndefined();
+    clock.advance(1);
+    await expect(pending).rejects.toMatchObject({ code: "http1/write-timeout", closeCode: 4408 });
+    expect(pair.server.closeCode()).toBe(4408);
+  });
 });

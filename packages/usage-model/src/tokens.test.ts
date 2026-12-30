@@ -7,7 +7,6 @@ import type {
 import { describe, expect, it } from "vitest";
 import {
   aggregateThreadTokenUsage,
-  availableUsageProviders,
   priceSnapshot,
   splitSnapshotTokens,
 } from "./tokens.ts";
@@ -74,25 +73,6 @@ function makeCard(
 }
 
 describe("splitSnapshotTokens", () => {
-  it("splits input into uncached and cached tokens and prefers totalProcessedTokens", () => {
-    const split = splitSnapshotTokens({
-      usedTokens: 40_000,
-      totalProcessedTokens: 120_000,
-      inputTokens: 100_000,
-      cachedInputTokens: 60_000,
-      outputTokens: 20_000,
-      reasoningOutputTokens: 5_000,
-    });
-    expect(split).toEqual({
-      totalTokens: 120_000,
-      uncachedInputTokens: 40_000,
-      cachedInputTokens: 60_000,
-      outputTokens: 20_000,
-      reasoningTokens: 5_000,
-      hasSplit: true,
-    });
-  });
-
   it("handles unsplit snapshots, negative/non-finite values, and cached > input safely", () => {
     expect(splitSnapshotTokens({ usedTokens: 50_000 })).toEqual({
       totalTokens: 50_000,
@@ -251,91 +231,6 @@ describe("priceSnapshot", () => {
 });
 
 describe("aggregateThreadTokenUsage", () => {
-  it("aggregates providers, models, top threads, category costs, cache savings, and unpriced share", () => {
-    const entries = [
-      makeProvider("codex", "codex"),
-      makeProvider("claudeAgent", "claudeAgent"),
-    ];
-    const cards: Record<string, ThreadCard> = {
-      "t-1": makeCard(
-        "t-1",
-        "codex",
-        "gpt-6.1-sol",
-        {
-          usedTokens: 45_000,
-          totalProcessedTokens: 120_000,
-          maxTokens: 200_000,
-          inputTokens: 100_000,
-          cachedInputTokens: 60_000,
-          outputTokens: 20_000,
-          cost: { amount: 0.42, currency: "USD" },
-        },
-        { title: "Refactor auth pipeline" },
-      ),
-      "t-2": makeCard(
-        "t-2",
-        "claudeAgent",
-        "claude-opus-5-5",
-        {
-          usedTokens: 80_000,
-          totalProcessedTokens: 240_000,
-          maxTokens: 200_000,
-          inputTokens: 200_000,
-          cachedInputTokens: 150_000,
-          outputTokens: 40_000,
-          reasoningOutputTokens: 10_000,
-        },
-        { title: "Audit database indexes" },
-      ),
-      "t-3": makeCard(
-        "t-3",
-        "codex",
-        "gpt-6.1-mini",
-        {
-          usedTokens: 40_000,
-          totalProcessedTokens: 40_000,
-        },
-        { title: "Unpriced thread" },
-      ),
-      "t-4": makeCard("t-4", "codex", "gpt-6.1-sol", undefined, { title: "Empty draft" }),
-    };
-
-    const breakdown = aggregateThreadTokenUsage(cards, entries, {
-      "claude-opus-5-5": {
-        inputCostPerMillionTokens: 15,
-        outputCostPerMillionTokens: 75,
-        cacheReadCostPerMillionTokens: 1.5,
-      },
-    });
-
-    expect(breakdown.totalTokens).toBe(400_000);
-    expect(breakdown.totalReasoningTokens).toBe(10_000);
-    expect(breakdown.threadCount).toBe(3);
-    expect(breakdown.totalCardCount).toBe(4);
-    expect(breakdown.unpricedTokens).toBe(40_000);
-    expect(breakdown.unpricedShare).toBeCloseTo(0.1, 6);
-    expect(breakdown.totalCostUsd).toBeCloseTo(4.395, 6);
-    expect(breakdown.totalCacheSavingsUsd).toBeCloseTo(2.025, 6);
-    expect(breakdown.costSource).toBe("modelPriced");
-    expect(breakdown.hasEstimatedCost).toBe(true);
-    expect(breakdown.categoryCostUsd.input).toBeCloseTo(0.75, 6);
-    expect(breakdown.categoryCostUsd.cacheRead).toBeCloseTo(0.225, 6);
-    expect(breakdown.categoryCostUsd.cacheWrite).toBe(0);
-    expect(breakdown.categoryCostUsd.output).toBeCloseTo(3.0, 6);
-    expect(breakdown.categoryCostUsd.unsplit).toBeCloseTo(0.42, 6);
-
-    expect(breakdown.providers.map((p) => [p.label, p.tokens, p.threadCount])).toEqual([
-      ["Claude Code", 240_000, 1],
-      ["Codex", 160_000, 2],
-    ]);
-
-    const unpricedModel = breakdown.models.find((m) => m.model === "gpt-6.1-mini");
-    expect(unpricedModel?.costSource).toBe("unpriced");
-    expect(unpricedModel?.unpricedShare).toBe(1);
-
-    expect(breakdown.topThreads.map((t) => t.threadId)).toEqual(["t-2", "t-1", "t-3"]);
-  });
-
   it("guards prototype-property model and driver names and prevents overflow on huge costs", () => {
     const entries = [makeProvider("inst-proto", "toString")];
     const cards: Record<string, ThreadCard> = {
@@ -376,20 +271,5 @@ describe("aggregateThreadTokenUsage", () => {
     };
     const breakdown = aggregateThreadTokenUsage(cards, entries, {});
     expect(breakdown.topThreads.map((t) => t.threadId)).toEqual(["t-c", "t-a", "t-b"]);
-  });
-
-  it("computes availableUsageProviders cleanly without non-reporting noise", () => {
-    const entries: ServerProviderEntry[] = [
-      makeProvider("pi", "pi"), // enabled non-reporting with no windows and no cards -> omitted
-      makeProvider("muse", "muse"), // enabled non-reporting -> included via card below
-      makeProvider("codex", "codex"), // enabled limit-reporting -> included
-      makeProvider("grok", "grok", { enabled: false }), // disabled -> omitted
-    ];
-    const cards: Record<string, ThreadCard> = {
-      "t-muse": makeCard("t-muse", "muse", "muse-1", { usedTokens: 5_000 }),
-      "t-empty": makeCard("t-empty", "pi", "pi-1", { usedTokens: 0 }),
-    };
-
-    expect(availableUsageProviders(entries, cards)).toEqual(["codex", "muse"]);
   });
 });

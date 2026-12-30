@@ -2,7 +2,6 @@
 //! machine. Everything happens on that machine; a thread with the same id on the person's own host is never touched.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use goat2_contracts::{RunId, ThreadCard, ThreadCreated, ThreadStatus};
 
@@ -22,23 +21,10 @@ fn create_in(host: &TestHost, id: &str, cwd: &Path, workspace: Option<Value>) ->
         .create(
             &id,
             ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "Branches".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
                 workspace: workspace.map(|w| serde_json::from_value(w).unwrap()),
-                client_request_id: None,
-                request_hash: None,
                 engine: card.engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Followup,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
+                ..thread_created::thread_created("Branches")
             },
         )
         .unwrap();
@@ -112,12 +98,7 @@ fn frame(kind: &str, key: &str, id: &ThreadId, target: &RunId, extra: Value) -> 
 async fn answer(ws: &mut UiSocket, frame: Value) -> Value {
     let key = frame["reqId"].clone();
     send(ws, frame).await;
-    loop {
-        let reply = receive(ws).await;
-        if reply["reqId"] == key {
-            return reply;
-        }
-    }
+    receive_matching(ws, |reply| reply["reqId"] == key).await
 }
 
 #[tokio::test]
@@ -322,6 +303,22 @@ async fn file_thread(owner: &TestHost) -> FileThread {
 }
 
 impl FileThread {
+    async fn connect(mesh: &Mesh) -> (Self, UiSocket) {
+        let files = file_thread(&mesh.b).await;
+        (files, mesh.connect().await)
+    }
+
+    fn rewind(&self, key: &str, extra: Value) -> Value {
+        frame("rewind_branch", key, &self.id, &self.run, extra)
+    }
+
+    fn edit_and_restore(&self, key: &str, hash: Value) -> Value {
+        self.rewind(
+            key,
+            json!({"newText":"x","restoreCheckpointTurn":0,"expectedPlanHash":hash}),
+        )
+    }
+
     fn text(&self) -> String {
         std::fs::read_to_string(self.wt.join("a.txt")).unwrap()
     }
@@ -346,8 +343,7 @@ impl FileThread {
 #[tokio::test]
 async fn a_restore_is_previewed_applied_and_undone_on_the_owner() {
     let mesh = Mesh::new().await;
-    let files = file_thread(&mesh.b).await;
-    let mut ws = mesh.connect().await;
+    let (files, mut ws) = FileThread::connect(&mesh).await;
     let status = answer_sub(&mut ws).await;
     assert_eq!(status["remoteConversationBranching"], true, "{status}");
 
@@ -366,19 +362,13 @@ async fn a_restore_is_previewed_applied_and_undone_on_the_owner() {
 
 async fn answer_sub(ws: &mut UiSocket) -> Value {
     send(ws, json!({"type":"subscribe_host_status","subId":"hs"})).await;
-    loop {
-        let reply = receive(ws).await;
-        if reply["type"] == "host_status" {
-            return reply;
-        }
-    }
+    receive_matching(ws, |reply| reply["type"] == "host_status").await
 }
 
 #[tokio::test]
 async fn a_rewind_with_files_needs_the_previewed_plan_and_a_refusal_keeps_the_session() {
     let mesh = Mesh::new().await;
-    let files = file_thread(&mesh.b).await;
-    let mut ws = mesh.connect().await;
+    let (files, mut ws) = FileThread::connect(&mesh).await;
     let before = lines(&mesh.b, &files.id).len();
     let stops = |host: &TestHost| {
         host.fake
@@ -391,29 +381,13 @@ async fn a_rewind_with_files_needs_the_previewed_plan_and_a_refusal_keeps_the_se
 
     let bare = answer(
         &mut ws,
-        frame(
-            "rewind_branch",
-            "bare",
-            &files.id,
-            &files.run,
-            json!({"restoreCheckpointTurn":0}),
-        ),
+        files.rewind("bare", json!({"restoreCheckpointTurn":0})),
     )
     .await;
     assert_eq!(bare["error"]["reason"], "invalid_request", "{bare}");
     let hash = files.plan(&mut ws, "plan").await;
     std::fs::write(files.wt.join("a.txt"), "edited after the preview\n").unwrap();
-    let stale = answer(
-        &mut ws,
-        frame(
-            "rewind_branch",
-            "stale",
-            &files.id,
-            &files.run,
-            json!({"newText":"x","restoreCheckpointTurn":0,"expectedPlanHash":hash}),
-        ),
-    )
-    .await;
+    let stale = answer(&mut ws, files.edit_and_restore("stale", hash)).await;
     assert_eq!(
         stale["value"]["checkpointRestore"]["refusal"]["reason"], "stalePlan",
         "{stale}"
@@ -425,11 +399,8 @@ async fn a_rewind_with_files_needs_the_previewed_plan_and_a_refusal_keeps_the_se
     let hash = files.plan(&mut ws, "plan-2").await;
     let done = answer(
         &mut ws,
-        frame(
-            "rewind_branch",
+        files.rewind(
             "files",
-            &files.id,
-            &files.run,
             json!({"restoreCheckpointTurn":0,"expectedPlanHash":hash}),
         ),
     )
@@ -452,19 +423,12 @@ async fn a_rewind_with_files_needs_the_previewed_plan_and_a_refusal_keeps_the_se
 #[tokio::test]
 async fn a_peer_without_control_changes_nothing() {
     let mesh = Mesh::new().await;
-    let files = file_thread(&mesh.b).await;
-    let mut ws = mesh.connect().await;
+    let (files, mut ws) = FileThread::connect(&mesh).await;
     let hash = files.plan(&mut ws, "plan").await;
     let before = lines(&mesh.b, &files.id).len();
     mesh.access.set_member_role("node-a", PeerRole::Worker);
     for refused in [
-        frame(
-            "rewind_branch",
-            "w-rewind",
-            &files.id,
-            &files.run,
-            json!({"newText":"x"}),
-        ),
+        files.rewind("w-rewind", json!({"newText":"x"})),
         frame(
             "switch_branch",
             "w-switch",
@@ -495,19 +459,12 @@ async fn a_peer_without_control_changes_nothing() {
 async fn a_peer_that_loses_control_during_the_restore_writes_nothing() {
     for with_rewind in [false, true] {
         let mesh = Mesh::new().await;
-        let files = file_thread(&mesh.b).await;
-        let mut ws = mesh.connect().await;
+        let (files, mut ws) = FileThread::connect(&mesh).await;
         let hash = files.plan(&mut ws, "plan").await;
         let before = lines(&mesh.b, &files.id).len();
         let (entered, release) = mesh.b.host.checkpoints().unwrap().arm_restore_pause();
         let request = if with_rewind {
-            frame(
-                "rewind_branch",
-                "late",
-                &files.id,
-                &files.run,
-                json!({"newText":"x","restoreCheckpointTurn":0,"expectedPlanHash":hash}),
-            )
+            files.edit_and_restore("late", hash)
         } else {
             json!({"type":"checkpoint_restore","reqId":"late","threadId":files.id,"checkpointId":"turn:0","dryRun":false,"expectedPlanHash":hash,"machine":remote()})
         };
@@ -518,14 +475,9 @@ async fn a_peer_that_loses_control_during_the_restore_writes_nothing() {
             .unwrap();
         mesh.access.set_member_role("node-a", PeerRole::Worker);
         release.send(()).unwrap();
-        loop {
-            let reply = receive(&mut ws).await;
-            if reply["reqId"] == "late" {
-                assert_ne!(reply["answer"]["status"], "restored", "{reply}");
-                assert!(reply["value"]["branchSwitched"].is_null(), "{reply}");
-                break;
-            }
-        }
+        let reply = receive_matching(&mut ws, |reply| reply["reqId"] == "late").await;
+        assert_ne!(reply["answer"]["status"], "restored", "{reply}");
+        assert!(reply["value"]["branchSwitched"].is_null(), "{reply}");
         assert_eq!(files.text(), "turn one\n", "rewind {with_rewind}");
         assert_eq!(
             lines(&mesh.b, &files.id).len(),
@@ -540,61 +492,28 @@ async fn a_peer_that_loses_control_during_the_restore_writes_nothing() {
 /// An owner without the capability would refuse the frames; it is told apart before anything is sent.
 #[tokio::test]
 async fn an_older_owner_is_never_sent_a_branch_or_restore_frame() {
-    /// Text frames received, connections opened and connections read to their end.
-    #[derive(Clone, Default)]
-    struct OlderOwner {
-        frames: Arc<AtomicUsize>,
-        opened: Arc<AtomicUsize>,
-        ended: Arc<AtomicUsize>,
-    }
-    #[async_trait]
-    impl PeerDialer for OlderOwner {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            use goat2_host::ws::peer as p;
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let seen = self.clone();
-            seen.opened.fetch_add(1, Ordering::SeqCst);
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = goat2_contracts::HostFrame::MeshHello {
-                    hello: goat2_contracts::MeshHello {
-                        protocol_version: p::MESH_PROTOCOL,
-                        min_protocol_version: p::MESH_MIN_PROTOCOL,
-                        // Everything a current owner has except the new capability.
-                        capabilities: p::MESH_CAPABILITIES
-                            .iter()
-                            .filter(|c| **c != "ui_thread_control.branch/1")
-                            .map(|c| (*c).to_owned())
-                            .collect(),
-                        host_version: "older".into(),
-                    },
-                    machine: serde_json::from_value(json!({"nodeId":"device-b","name":"device-b"}))
-                        .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        seen.frames.fetch_add(1, Ordering::SeqCst);
-                    }
-                }
-                seen.ended.fetch_add(1, Ordering::SeqCst);
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "node-b".into(),
-                peer_name: "B".into(),
-                expect_device: Some("device-b".into()),
-            })
-        }
-    }
+    use goat2_host::ws::peer as p;
     let mesh = Mesh::new().await;
     let id = create_in(&mesh.a, SHARED, Path::new("/tmp"), None);
     let run = turn(&mesh.a, &id, "one", || ()).await;
     let before = lines(&mesh.a, &id).len();
-    let owner = OlderOwner::default();
-    mesh.a.host.set_peer_dialer(Arc::new(owner.clone()));
+    let owner = PeerCounts::default();
+    // Everything a current owner has except the new capability.
+    let caps = p::MESH_CAPABILITIES
+        .iter()
+        .filter(|c| **c != "ui_thread_control.branch/1")
+        .map(|c| (*c).to_owned())
+        .collect();
+    owner.install(
+        &mesh.a.host,
+        peer_hello(
+            "older",
+            (p::MESH_PROTOCOL, p::MESH_MIN_PROTOCOL),
+            "device-b",
+            "device-b",
+            caps,
+        ),
+    );
     let mut ws = mesh.connect().await;
     for request in [
         frame("rewind_branch", "rewind", &id, &run, json!({"newText":"x"})),
@@ -631,8 +550,7 @@ async fn an_older_owner_is_never_sent_a_branch_or_restore_frame() {
 #[tokio::test]
 async fn a_restore_is_undone_when_access_ends_before_the_branch_is_written() {
     let mesh = Mesh::new().await;
-    let files = file_thread(&mesh.b).await;
-    let mut ws = mesh.connect().await;
+    let (files, mut ws) = FileThread::connect(&mesh).await;
     let hash = files.plan(&mut ws, "plan").await;
     let before = lines(&mesh.b, &files.id).len();
     let probe = files.wt.join("a.txt");
@@ -640,13 +558,7 @@ async fn a_restore_is_undone_when_access_ends_before_the_branch_is_written() {
     let caller = goat2_host_mesh::caller_authority::CallerAuthority::new(move || {
         std::fs::read_to_string(&probe).is_ok_and(|text| text == "turn one\n")
     });
-    let mut rewind = frame(
-        "rewind_branch",
-        "late",
-        &files.id,
-        &files.run,
-        json!({"newText":"x","restoreCheckpointTurn":0,"expectedPlanHash":hash}),
-    );
+    let mut rewind = files.edit_and_restore("late", hash);
     rewind.as_object_mut().unwrap().remove("machine");
     let refused = caller
         .scope(mesh.b.host.command(serde_json::from_value(rewind).unwrap()))
@@ -667,8 +579,7 @@ async fn a_restore_is_undone_when_access_ends_before_the_branch_is_written() {
 async fn a_restore_that_outlives_its_callers_access_stays_undoable_on_the_owner() {
     use goat2_host_ports::checkpoint_restore as restore;
     let mesh = Mesh::new().await;
-    let files = file_thread(&mesh.b).await;
-    let mut ws = mesh.connect().await;
+    let (files, mut ws) = FileThread::connect(&mesh).await;
     let hash = files.plan(&mut ws, "plan").await;
     let (probe, svc) = (files.wt.join("a.txt"), mesh.b.host.checkpoints().unwrap());
     // Allowed exactly until the restore has replaced the file.
@@ -710,7 +621,6 @@ async fn a_restore_that_outlives_its_callers_access_stays_undoable_on_the_owner(
 /// line: access that ended at either point leaves the branch as it was.
 #[tokio::test]
 async fn a_switch_whose_caller_lost_access_writes_nothing() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     let mesh = Mesh::new().await;
     let id = create_in(&mesh.b, "switch-access", Path::new("/tmp"), None);
     let first = turn(&mesh.b, &id, "one", || ()).await;

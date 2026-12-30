@@ -2,12 +2,12 @@ use super::*;
 use crate::push::dismiss::ThreadRead;
 use crate::push::phone_alerts::{PhoneAlert, PhoneAlertHub};
 use crate::push::send::retry_after;
-use crate::push::sign::{
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use goat2_host_kit::presence::FixedProbe;
+use goat2_host_kit::push::sign::{
     NotifyOptions, NotifyRouting, PushSigner, SeedSigner, node_id, notify_message,
     notify_message_v2,
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use goat2_host_kit::presence::FixedProbe;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -951,15 +951,7 @@ async fn the_preview_reaches_the_phone_socket_and_never_the_push_relay() {
     let hub = PhoneAlertHub::default();
     let mut rx = hub.subscribe();
     let d = Doorbell::spawn_routes(
-        Some(Relay {
-            cfg: PushRelayConfig {
-                base_url: url,
-                account_override: None,
-                suppress_window: Duration::from_secs(60),
-                seal_v1_enabled: true,
-            },
-            creds: Arc::new(Credentials),
-        }),
+        Some(test_relay(url, Arc::new(Credentials))),
         Arc::new(Gate::allow(true)),
         Arc::new(FixedProbe(None)),
         Timeouts::default(),
@@ -1006,15 +998,7 @@ async fn hide_previews_redacts_sensitive_body_while_preserving_thread_routing_an
     let mut rx = hub.subscribe();
     let spawn_with_privacy = |hide: bool| {
         Doorbell::spawn_routes(
-            Some(Relay {
-                cfg: PushRelayConfig {
-                    base_url: url.clone(),
-                    account_override: None,
-                    suppress_window: Duration::from_secs(60),
-                    seal_v1_enabled: true,
-                },
-                creds: Arc::new(Credentials),
-            }),
+            Some(test_relay(url.clone(), Arc::new(Credentials))),
             Arc::new(PrivacyGate(hide)),
             Arc::new(FixedProbe(None)),
             Timeouts::default(),
@@ -1138,26 +1122,7 @@ async fn with_a_relay_the_phone_feed_gets_the_alert_when_the_host_admits_it_not_
     let mut rx = hub.subscribe();
     // The relay holds its answer until released: a slow or failing relay must not delay the phone.
     let (url, mut relay_rx, task) = relay(vec![format!("wait:{}", accepted(ALL_ACCEPTED))]).await;
-    let d = Doorbell::spawn_routes(
-        Some(Relay {
-            cfg: PushRelayConfig {
-                base_url: url,
-                account_override: None,
-                suppress_window: Duration::from_secs(60),
-                seal_v1_enabled: true,
-            },
-            creds: Arc::new(Credentials),
-        }),
-        Arc::new(Gate::allow(true)),
-        Arc::new(FixedProbe(None)),
-        Timeouts {
-            connect: Duration::from_millis(500),
-            total: Duration::from_secs(30),
-            backoff_base: Duration::from_millis(1),
-        },
-        Some(hub.clone()),
-    )
-    .expect("doorbell HTTP client");
+    let d = with_relay(url, Arc::new(Credentials), &hub);
     let mut ask = event(PushKind::NeedsYou);
     ask.request_id = Some("req_1".into());
     d.ring(ask);
@@ -1180,17 +1145,21 @@ impl CredentialSource for NoCredentials {
         Err(CredError::Read)
     }
 }
+fn test_relay(url: String, creds: Arc<dyn CredentialSource>) -> Relay {
+    Relay {
+        cfg: PushRelayConfig {
+            base_url: url,
+            account_override: None,
+            suppress_window: Duration::from_secs(60),
+            seal_v1_enabled: true,
+        },
+        creds,
+    }
+}
+
 fn with_relay(url: String, creds: Arc<dyn CredentialSource>, hub: &PhoneAlertHub) -> Doorbell {
     Doorbell::spawn_routes(
-        Some(Relay {
-            cfg: PushRelayConfig {
-                base_url: url,
-                account_override: None,
-                suppress_window: Duration::from_secs(60),
-                seal_v1_enabled: true,
-            },
-            creds,
-        }),
+        Some(test_relay(url, creds)),
         Arc::new(Gate::allow(true)),
         Arc::new(FixedProbe(None)),
         Timeouts {
@@ -1216,15 +1185,7 @@ async fn changed_scope_stops_retry_and_phone_fallback() {
     let mut alerts = hub.subscribe();
     let (url, mut requests, task) = relay(vec![response("503 Service Unavailable", "")]).await;
     let d = Doorbell::spawn_routes(
-        Some(Relay {
-            cfg: PushRelayConfig {
-                base_url: url,
-                account_override: None,
-                suppress_window: Duration::from_secs(60),
-                seal_v1_enabled: true,
-            },
-            creds: Arc::new(Credentials),
-        }),
+        Some(test_relay(url, Arc::new(Credentials))),
         Arc::new(ChangingGate(std::sync::atomic::AtomicUsize::new(0))),
         Arc::new(FixedProbe(None)),
         Timeouts {

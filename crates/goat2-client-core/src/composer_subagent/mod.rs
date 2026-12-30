@@ -8,13 +8,14 @@
 //!   CommonMark code detector, typed `/slash` catalog & send-intercept router.
 //! - [`skill_ranking`] & [`mention_usage`]: the two zones of the skill menus, and what was picked before.
 //! - [`context_serializer`] & [`context_envelope`]: Canonical `ComposerContextRecord` wire
-//!   validation/serialization (`context_links` reads and writes thread and app links) and `<goat_context version="1">` expander, extractor, and collapser.
+//!   validation/serialization (`context_links` reads and writes links, `context_codec` the text and JSON forms) and `<goat_context version="1">` expander, extractor, and collapser.
 
 pub mod bot_address;
 pub mod child_kind;
 mod composer_file_links;
 pub mod composer_scoring;
 pub mod composer_triggers;
+mod context_codec;
 pub mod context_envelope;
 mod context_links;
 pub mod context_serializer;
@@ -57,16 +58,24 @@ pub use composer_triggers::{
     is_cursor_in_markdown_code_context, parse_mention_query, replace_trigger_range_cleanly,
     should_fetch_computer_use_targets,
 };
+pub use context_codec::{
+    ComposerContextLink, closed_code_ranges_utf16, context_draft_links, context_mention_id,
+    context_plain_text, decode_context_records, encode_context_records, format_context_reference,
+    link_plain_mentions, serialize_composer_tab_link, validate_context_records,
+};
 pub use context_envelope::{
     collapse_goat_context_for_draft, expand_capability_chips_for_send,
     extract_goat_context_for_display, strip_goat_context_envelope,
 };
-pub use context_links::{serialize_composer_app_link, serialize_composer_thread_link};
+pub use context_links::{
+    app_context_id, app_id_of_context_id, serialize_composer_app_link,
+    serialize_composer_thread_link,
+};
 pub use context_serializer::{
     ComposerCapabilityKind, ComposerContextError, ComposerContextRecordInput,
     ComposerContextRecordKind, ComposerSendPath, ComposerSendSerializeOptions,
     ExtractedGoatContext, PreparedComposerMessage, canonical_capability_uri,
-    prepare_composer_message_for_send,
+    prepare_composer_message_for_send, remote_machine_ref,
 };
 pub use feed_thread_titles::{
     CrossThreadFeedEntry, FeedThreadName, FeedThreadTitleIndex, collect_cross_thread_targets,

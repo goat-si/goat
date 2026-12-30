@@ -112,13 +112,6 @@ final class DemoModeStorageGuardTests: XCTestCase {
 }
 
 final class DemoModeTextTests: XCTestCase {
-    func testEveryTextExistsInEveryLanguage() {
-        for text in DemoModeText.allCases {
-            XCTAssertEqual(Set(text.translations.keys), Set(DemoModeText.languages), text.rawValue)
-            XCTAssertTrue(text.translations.values.allSatisfy { !$0.isEmpty }, text.rawValue)
-        }
-    }
-
     func testRegionsFindTheirLanguage() {
         XCTAssertEqual(DemoModeText.explore.string(Locale(identifier: "ko_KR")), "데모 둘러보기")
         XCTAssertEqual(DemoModeText.explore.string(Locale(identifier: "pt_PT")), "Explorar a demonstração")

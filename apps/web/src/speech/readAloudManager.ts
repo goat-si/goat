@@ -69,13 +69,8 @@ function defaultCreateUtterance(text: string): ReadAloudUtterance {
   return new SpeechSynthesisUtterance(text) as unknown as ReadAloudUtterance;
 }
 
-/**
- * Single active Web Speech utterance manager (zero external API egress).
- * Integrates with GOAT 2's Tier 4 Escape stack (capture phase + `escapeOwnedAbove` + `consumeEscape`).
- * Tracks subscribers by thread `scopeKey` and defers unmount stop to a microtask so React 19
- * StrictMode double-mounts, row-meta swaps, and same-thread virtualizer scroll-off survive while
- * thread navigation or standalone unmount stops audio cleanly with zero `useEffect`.
- */
+/** Use Web Speech without external API calls and respect Tier 4 Escape handling. Wait one microtask after the
+ * last thread subscriber leaves so StrictMode remounts and virtualized row swaps keep playing. */
 export function createReadAloudManager(deps?: ReadAloudDeps): ReadAloudManager {
   const getSynth = deps?.getSpeechSynthesis ?? defaultGetSpeechSynthesis;
   const makeUtterance =

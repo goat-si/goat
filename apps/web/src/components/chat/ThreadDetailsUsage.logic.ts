@@ -58,17 +58,18 @@ function hubPool(
   const routes = hubRoutes(sources, driver, model);
   const routed = sources.map((source) => ({
     ...source,
-    accounts: source.accounts.filter(routes).map((account) =>
-      account.driver === "antigravity"
-        ? {
+    accounts: source.accounts.filter(routes).map((account) => {
+      const windows = quotaWindowsForModel(account.driver, account.usageLimits.windows, model);
+      return windows === account.usageLimits.windows
+        ? account
+        : {
             ...account,
             usageLimits: {
               ...account.usageLimits,
-              windows: quotaWindowsForModel(account.driver, account.usageLimits.windows, model),
+              windows,
             },
-          }
-        : account,
-    ),
+          };
+    }),
   }));
   const readable = routed
     .flatMap((source) => source.accounts)

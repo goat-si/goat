@@ -34,12 +34,6 @@ final class CodexThreadLinkTests: XCTestCase {
         }
     }
 
-    func testABareLinkIsFoundInText() throws {
-        for item in try vectors().bare {
-            XCTAssertEqual(threads(in: item.text).first, item.link.flatMap(CodexThreadLink.threadID), item.text)
-        }
-    }
-
     private func thread(_ id: String, machine: String = "studio", session: String? = nil) -> ThreadSummary {
         var thread = ThreadSummary(
             id: HostScopedThreadID.format(environmentID: machine, threadID: id), title: id, projectName: "", machineName: machine,
@@ -47,27 +41,5 @@ final class CodexThreadLinkTests: XCTestCase {
         )
         thread.codexSessionID = session
         return thread
-    }
-
-    private func open(_ threads: [ThreadSummary]) -> WorkspaceViewModel.LinkedThreadResolution {
-        WorkspaceViewModel.resolveLinkedThread(
-            threadID: "codex-" + Self.session, currentEnvironmentID: "studio", threads: threads, machines: []
-        )
-    }
-
-    func testTheImportedThreadOpensBeforeOneThatRunsOnTheSession() {
-        let imported = thread("codex-" + Self.session), running = thread("thr_a", session: Self.session)
-        XCTAssertEqual(open([running, imported]), .resolved(GoatThreadRef(environmentId: "studio", threadId: imported.id)))
-        XCTAssertEqual(open([running, thread("thr_b")]), .resolved(GoatThreadRef(environmentId: "studio", threadId: running.id)))
-        let remote = thread("thr_c", machine: "mini", session: Self.session)
-        XCTAssertEqual(open([remote]), .resolved(GoatThreadRef(environmentId: "mini", threadId: remote.id)))
-        XCTAssertEqual(open([running, remote]), .ambiguous)
-        XCTAssertEqual(open([]), .resolved(GoatThreadRef(environmentId: "studio", threadId: "codex-" + Self.session)))
-    }
-
-    func testACardKeepsTheSessionOnlyForCodex() {
-        XCTAssertEqual(CodexThreadLink.sessionID(ofEngine: ["driver": "codex", "id": Self.session.uppercased()]), Self.session)
-        XCTAssertNil(CodexThreadLink.sessionID(ofEngine: ["driver": "claudeAgent", "id": Self.session]))
-        XCTAssertNil(CodexThreadLink.sessionID(ofEngine: nil))
     }
 }

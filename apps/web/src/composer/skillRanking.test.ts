@@ -1,159 +1,102 @@
 import { describe, expect, it } from "vitest";
 import { type ComposerSkillEntry, parseComposerSkillCatalog } from "@goat2/client";
 import { resolveActiveHarness, skillAlternates, skillItemIdForCatalogEntry, skillPlace } from "./skillHarness.ts";
-import { mergeCatalogAndProviderSkills, prepareSkillsForActiveHarness, rankSkillsTwoZone } from "./skillRanking.ts";
+import {
+  mergeCatalogAndProviderSkills,
+  prepareSkillsForActiveHarness,
+  rankSkillsTwoZone,
+  type RankedSkillEntry,
+} from "./skillRanking.ts";
 
 const FIXED_NOW = Date.parse("2026-12-01T12:00:00Z");
 
-/** Realistic multi-harness skill inventory matching real user setups (Antigravity + Codex + Claude + Agents + Workspace + Built-in). */
-const REALISTIC_CATALOG: ReadonlyArray<ComposerSkillEntry> = [
-  // Global & Workspace (Zone 1 tier 0)
-  {
-    name: "workspace-lint",
-    displayName: "Workspace Lint",
-    description: "Run repository typecheck and static ratchets",
-    source: "workspace",
-    path: "/repo/.agents/skills/workspace-lint/SKILL.md",
-  },
-  {
-    name: "goat:review-pr",
-    displayName: "Review PR",
-    description: "Review pull request diffs with GOAT checklist",
-    source: "goat",
-    path: "/home/user/.goat2/skills/review-pr/SKILL.md",
-  },
-  {
-    name: "aside-browser",
-    displayName: "aside-browser",
-    description: "Control Aside browser automation workflows",
-    source: "agents",
-    path: "/home/user/.agents/skills/aside-browser/SKILL.md",
-  },
-  // Antigravity skills
-  {
-    name: "cxc-loop",
-    displayName: "cxc-loop",
-    description: "Antigravity port of codexclaw cxc-loop PABCD discipline",
-    source: "antigravity",
-    path: "/home/user/.antigravity/skills/cxc-loop/SKILL.md",
-    contentHash: "hash-cxc-loop-antigravity",
-    aliases: ["loop"],
-  },
-  {
-    name: "aside-jun",
-    displayName: "aside-jun",
-    description: "Use Aside signed-in browser from Antigravity",
-    source: "antigravity",
-    path: "/home/user/.antigravity/skills/aside-jun/SKILL.md",
-    contentHash: "hash-aside-jun-antigravity",
-  },
-  // Codex skills (including plugin-provided codexclaw:cxc-loop and distinct aside-jun)
-  {
-    name: "cxc-loop",
-    displayName: "cxc-loop",
-    description: "Codex codexclaw cxc-loop HOTL completion workflow",
-    source: "codex",
-    path: "/home/user/.codex/plugins/codexclaw/skills/cxc-loop/SKILL.md",
-    contentHash: "hash-cxc-loop-codex",
-    pluginName: "codexclaw",
-    aliases: ["loop", "codexclaw:cxc-loop"],
-  },
-  {
-    name: "aside-jun",
-    displayName: "aside-jun",
-    description: "Use Aside signed-in browser from Codex",
-    source: "codex",
-    path: "/home/user/.codex/skills/aside-jun/SKILL.md",
-    contentHash: "hash-aside-jun-codex",
-  },
-  {
-    name: "wrangler",
-    displayName: "wrangler",
-    description: "Deploy Cloudflare Workers with wrangler CLI and develop local loops",
-    source: "codex",
-    path: "/home/user/.codex/skills/wrangler/SKILL.md",
-  },
-  {
-    name: "cloudflare",
-    displayName: "cloudflare",
-    description: "Manage Cloudflare DNS, Pages, and Workers deployments",
-    source: "codex",
-    path: "/home/user/.codex/skills/cloudflare/SKILL.md",
-  },
-  // Noisy skills that previously matched `$lop` or `$aside` via path/description/scattered bugs
-  {
-    name: "ima2-front",
-    displayName: "ima2-front",
-    description: "Frontend development patterns for IMA2",
-    source: "antigravity",
-    path: "/home/user/.antigravity/skills/ima2-front/SKILL.md",
-  },
-  {
-    name: "dev-workflow",
-    displayName: "dev-workflow",
-    description: "Standard development workflow and deployment checklist for side tasks",
-    source: "antigravity",
-    path: "/home/user/develop/skills/aside-notes/dev-workflow/SKILL.md",
-  },
-  {
-    name: "ocx",
-    displayName: "ocx",
-    description: "Run OCX tasks and set aside logs automatically",
-    source: "antigravity",
-    path: "/home/user/workspace/aside/ocx/SKILL.md",
-  },
-  {
-    name: "goatv2",
-    displayName: "goatv2",
-    description: "GOAT v2 architecture and engineering notes",
-    source: "antigravity",
-    path: "/home/user/aside-dev/goatv2/SKILL.md",
-  },
-  {
-    name: "ima2-uiux",
-    displayName: "ima2-uiux",
-    description: "UI and UX design guidelines for IMA2 apps",
-    source: "antigravity",
-    path: "/home/user/aside/ima2-uiux/SKILL.md",
-  },
-  {
-    name: "runway-generate-video",
-    displayName: "runway-generate-video",
-    description: "Generate AI videos using Runway Gen-4 API",
-    source: "antigravity",
-    path: "/home/user/aside-media/runway-generate-video/SKILL.md",
-  },
-  {
-    name: "paxel-remote-setup",
-    displayName: "paxel-remote-setup",
-    description: "Configure remote Paxel machines and SSH tunnels",
-    source: "antigravity",
-    path: "/home/user/aside-ops/paxel-remote-setup/SKILL.md",
-  },
-  // Claude skills
-  {
-    name: "claude-review",
-    displayName: "Claude Review",
-    description: "Deep architecture and security review",
-    source: "claude",
-    path: "/home/user/.claude/skills/claude-review/SKILL.md",
-  },
-  // Built-in skills (Zone 1 tier 2)
-  {
-    name: "goat-discipline",
-    displayName: "Development discipline",
-    description: "GOAT development verification and safety discipline",
-    source: "builtIn",
-    path: "goat:builtin/goat-discipline",
-  },
-  {
-    name: "goat-docs",
-    displayName: "GOAT docs",
-    description: "Search and cite GOAT documentation",
-    source: "builtIn",
-    path: "goat:builtin/goat-docs",
-  },
-];
+function catalogSkill(
+  source: ComposerSkillEntry["source"],
+  name: string,
+  description: string,
+  details: Partial<Omit<ComposerSkillEntry, "source" | "name" | "description">> = {},
+): ComposerSkillEntry {
+  return {
+    source,
+    name,
+    displayName: name,
+    description,
+    path: `/home/user/.${source}/skills/${name}/SKILL.md`,
+    ...details,
+  };
+}
+
+function realisticCatalog(): ComposerSkillEntry[] {
+  return [
+    catalogSkill("workspace", "workspace-lint", "Run repository typecheck and static ratchets", {
+      displayName: "Workspace Lint",
+      path: "/repo/.agents/skills/workspace-lint/SKILL.md",
+    }),
+    catalogSkill("goat", "goat:review-pr", "Review pull request diffs with GOAT checklist", {
+      displayName: "Review PR",
+      path: "/home/user/.goat2/skills/review-pr/SKILL.md",
+    }),
+    catalogSkill("agents", "aside-browser", "Control Aside browser automation workflows"),
+    catalogSkill("antigravity", "cxc-loop", "Antigravity port of codexclaw cxc-loop PABCD discipline", {
+      contentHash: "hash-cxc-loop-antigravity",
+      aliases: ["loop"],
+    }),
+    catalogSkill("antigravity", "aside-jun", "Use Aside signed-in browser from Antigravity", {
+      contentHash: "hash-aside-jun-antigravity",
+    }),
+    catalogSkill("codex", "cxc-loop", "Codex codexclaw cxc-loop HOTL completion workflow", {
+      path: "/home/user/.codex/plugins/codexclaw/skills/cxc-loop/SKILL.md",
+      contentHash: "hash-cxc-loop-codex",
+      pluginName: "codexclaw",
+      aliases: ["loop", "codexclaw:cxc-loop"],
+    }),
+    catalogSkill("codex", "aside-jun", "Use Aside signed-in browser from Codex", {
+      contentHash: "hash-aside-jun-codex",
+    }),
+    catalogSkill("codex", "wrangler", "Deploy Cloudflare Workers with wrangler CLI and develop local loops"),
+    catalogSkill("codex", "cloudflare", "Manage Cloudflare DNS, Pages, and Workers deployments"),
+
+    // Previously matched `$lop` or `$aside` via path, description or scattered matches.
+    catalogSkill("antigravity", "ima2-front", "Frontend development patterns for IMA2"),
+    catalogSkill("antigravity", "dev-workflow", "Standard development workflow and deployment checklist for side tasks", {
+      path: "/home/user/develop/skills/aside-notes/dev-workflow/SKILL.md",
+    }),
+    catalogSkill("antigravity", "ocx", "Run OCX tasks and set aside logs automatically", {
+      path: "/home/user/workspace/aside/ocx/SKILL.md",
+    }),
+    catalogSkill("antigravity", "goatv2", "GOAT v2 architecture and engineering notes", {
+      path: "/home/user/aside-dev/goatv2/SKILL.md",
+    }),
+    catalogSkill("antigravity", "ima2-uiux", "UI and UX design guidelines for IMA2 apps", {
+      path: "/home/user/aside/ima2-uiux/SKILL.md",
+    }),
+    catalogSkill("antigravity", "runway-generate-video", "Generate AI videos using Runway Gen-4 API", {
+      path: "/home/user/aside-media/runway-generate-video/SKILL.md",
+    }),
+    catalogSkill("antigravity", "paxel-remote-setup", "Configure remote Paxel machines and SSH tunnels", {
+      path: "/home/user/aside-ops/paxel-remote-setup/SKILL.md",
+    }),
+    catalogSkill("claude", "claude-review", "Deep architecture and security review", {
+      displayName: "Claude Review",
+    }),
+    catalogSkill("builtIn", "goat-discipline", "GOAT development verification and safety discipline", {
+      displayName: "Development discipline",
+      path: "goat:builtin/goat-discipline",
+    }),
+    catalogSkill("builtIn", "goat-docs", "Search and cite GOAT documentation", {
+      displayName: "GOAT docs",
+      path: "goat:builtin/goat-docs",
+    }),
+  ];
+}
+
+function rank(providerDriver: string, query: string, skills: readonly ComposerSkillEntry[] = realisticCatalog()) {
+  return rankSkillsTwoZone({ skills, query, providerDriver, now: FIXED_NOW });
+}
+
+function sourceNames(entries: readonly RankedSkillEntry[]) {
+  return entries.map(({ skill }) => `${skill.source}:${skill.name}`);
+}
 
 describe("skillRanking — multi-harness two-zone ranking, noise pruning, and codec", () => {
   it("resolves provider drivers onto canonical harness skill sources", () => {
@@ -169,15 +112,10 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
   });
 
   it("Golden #1: $lop on Antigravity ranks cxc-loop (Antigravity) #1 above Development discipline, keeps Codex cxc-loop in Other harnesses, and eliminates noise", () => {
-    const result = rankSkillsTwoZone({
-      skills: REALISTIC_CATALOG,
-      query: "lop",
-      providerDriver: "antigravity",
-      now: FIXED_NOW,
-    });
+    const result = rank("antigravity", "lop");
 
-    const z1Names = result.available.map((e) => `${e.skill.source}:${e.skill.name}`);
-    const z2Names = result.other.map((e) => `${e.skill.source}:${e.skill.name}`);
+    const z1Names = sourceNames(result.available);
+    const z2Names = sourceNames(result.other);
 
     expect(z1Names[0]).toBe("antigravity:cxc-loop");
     expect(z1Names).toEqual(["antigravity:cxc-loop", "builtIn:goat-discipline"]);
@@ -188,54 +126,38 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
     expect(z2Names).toEqual(["codex:cxc-loop"]);
 
     // Noise skills NEVER appear in Zone 1 or Zone 2
-    const allMatchedNames = new Set([
-      ...result.available.map((e) => e.skill.name),
-      ...result.other.map((e) => e.skill.name),
-    ]);
+    const allMatchedNames = new Set([...result.available, ...result.other].map((e) => e.skill.name));
     for (const noise of ["wrangler", "cloudflare", "ima2-front", "dev-workflow", "ocx"]) {
       expect(allMatchedNames.has(noise)).toBe(false);
     }
   });
 
   it("Golden #2: $lop on Codex ranks Codex cxc-loop (codexclaw plugin) #1 in Zone 1 and moves Antigravity cxc-loop to Other harnesses", () => {
-    const result = rankSkillsTwoZone({
-      skills: REALISTIC_CATALOG,
-      query: "lop",
-      providerDriver: "codex",
-      now: FIXED_NOW,
-    });
+    const result = rank("codex", "lop");
 
-    expect(result.available.map((e) => `${e.skill.source}:${e.skill.name}`)).toEqual([
+    expect(sourceNames(result.available)).toEqual([
       "codex:cxc-loop",
       "builtIn:goat-discipline",
     ]);
     expect(result.available[0]?.skill.pluginName).toBe("codexclaw");
-    expect(result.other.map((e) => `${e.skill.source}:${e.skill.name}`)).toEqual([
+    expect(sourceNames(result.other)).toEqual([
       "antigravity:cxc-loop",
     ]);
   });
 
   it("Golden #3: $aside on Antigravity ranks aside-jun (Antigravity) then the shared aside-browser, keeps Codex aside-jun in Other harnesses, and excludes all noise", () => {
-    const result = rankSkillsTwoZone({
-      skills: REALISTIC_CATALOG,
-      query: "aside",
-      providerDriver: "antigravity",
-      now: FIXED_NOW,
-    });
+    const result = rank("antigravity", "aside");
 
     // The thread's harness ranks above the shared folder when both match equally well.
-    expect(result.available.map((e) => `${e.skill.source}:${e.skill.name}`)).toEqual([
+    expect(sourceNames(result.available)).toEqual([
       "antigravity:aside-jun",
       "agents:aside-browser",
     ]);
-    expect(result.other.map((e) => `${e.skill.source}:${e.skill.name}`)).toEqual([
+    expect(sourceNames(result.other)).toEqual([
       "codex:aside-jun",
     ]);
 
-    const allNames = new Set([
-      ...result.available.map((e) => e.skill.name),
-      ...result.other.map((e) => e.skill.name),
-    ]);
+    const allNames = new Set([...result.available, ...result.other].map((e) => e.skill.name));
     for (const noise of [
       "ocx",
       "goatv2",
@@ -249,29 +171,19 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
   });
 
   it("Golden #4: $aside on Codex ranks Codex aside-jun in Zone 1 and moves Antigravity aside-jun to Other harnesses", () => {
-    const result = rankSkillsTwoZone({
-      skills: REALISTIC_CATALOG,
-      query: "aside",
-      providerDriver: "codex",
-      now: FIXED_NOW,
-    });
+    const result = rank("codex", "aside");
 
-    expect(result.available.map((e) => `${e.skill.source}:${e.skill.name}`)).toEqual([
+    expect(sourceNames(result.available)).toEqual([
       "codex:aside-jun",
       "agents:aside-browser",
     ]);
-    expect(result.other.map((e) => `${e.skill.source}:${e.skill.name}`)).toEqual([
+    expect(sourceNames(result.other)).toEqual([
       "antigravity:aside-jun",
     ]);
   });
 
   it("Golden #5: Empty $ on Antigravity orders Global & Workspace -> Antigravity -> Agents -> Built-in, with Claude & Codex grouped separately in otherHarnessGroups", () => {
-    const result = rankSkillsTwoZone({
-      skills: REALISTIC_CATALOG,
-      query: "",
-      providerDriver: "antigravity",
-      now: FIXED_NOW,
-    });
+    const result = rank("antigravity", "");
 
     expect(result.isEmptyQuery).toBe(true);
     const sections: string[] = [];
@@ -298,12 +210,7 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
   });
 
   it("Golden #6: Zero Zone-1 matches ($wrangler on Antigravity) returns empty available and Codex wrangler first in other", () => {
-    const result = rankSkillsTwoZone({
-      skills: REALISTIC_CATALOG,
-      query: "wrangler",
-      providerDriver: "antigravity",
-      now: FIXED_NOW,
-    });
+    const result = rank("antigravity", "wrangler");
 
     expect(result.available).toEqual([]);
     expect(result.other.length).toBe(1);
@@ -355,12 +262,7 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
       "codex:codexclaw:runtime-sync",
     ]);
 
-    const ranked = rankSkillsTwoZone({
-      skills: merged,
-      query: "runtime",
-      providerDriver: "codex",
-      now: FIXED_NOW,
-    });
+    const ranked = rank("codex", "runtime", merged);
     expect(ranked.available.map((e) => e.skill.name)).toEqual(["codexclaw:runtime-sync"]);
     expect(ranked.other).toEqual([]);
   });
@@ -380,44 +282,21 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
   });
 
   it("Golden #8: Identical contentHash across harnesses is NOT duplicated in Zone 2 and promotes into Zone 1 with active harness badge when switching threads", () => {
-    const sharedSkills: ComposerSkillEntry[] = [
-      {
-        name: "shared-deploy",
-        displayName: "shared-deploy",
-        description: "Deploy services identically across harnesses",
-        source: "codex",
-        path: "/home/user/.codex/skills/shared-deploy/SKILL.md",
+    const sharedSkills = (["codex", "antigravity"] as const).map((source) =>
+      catalogSkill(source, "shared-deploy", "Deploy services identically across harnesses", {
         contentHash: "sha256:identical-content-123",
-      },
-      {
-        name: "shared-deploy",
-        displayName: "shared-deploy",
-        description: "Deploy services identically across harnesses",
-        source: "antigravity",
-        path: "/home/user/.antigravity/skills/shared-deploy/SKILL.md",
-        contentHash: "sha256:identical-content-123",
-      },
-    ];
+      }),
+    );
 
     // On Antigravity thread: promoted to Antigravity in Zone 1, NOT duplicated in Zone 2
-    const onAntigravity = rankSkillsTwoZone({
-      skills: sharedSkills,
-      query: "shared-deploy",
-      providerDriver: "antigravity",
-      now: FIXED_NOW,
-    });
+    const onAntigravity = rank("antigravity", "shared-deploy", sharedSkills);
     expect(onAntigravity.available.length).toBe(1);
     expect(onAntigravity.available[0]?.skill.source).toBe("antigravity");
     expect(onAntigravity.available[0]?.skill.shadowed).toEqual(["codex"]);
     expect(onAntigravity.other).toEqual([]);
 
     // On Codex thread: stays Codex in Zone 1, NOT duplicated in Zone 2
-    const onCodex = rankSkillsTwoZone({
-      skills: sharedSkills,
-      query: "shared-deploy",
-      providerDriver: "codex",
-      now: FIXED_NOW,
-    });
+    const onCodex = rank("codex", "shared-deploy", sharedSkills);
     expect(onCodex.available.length).toBe(1);
     expect(onCodex.available[0]?.skill.source).toBe("codex");
     expect(onCodex.available[0]?.skill.shadowed).toEqual(["antigravity"]);
@@ -425,45 +304,27 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
   });
 
   it("parseComposerSkillCatalog parses additive wire fields and preserves same-named skills across different harnesses", () => {
-    const parsed = parseComposerSkillCatalog(
+    const aside = (source: string, target = source) => ({
+      name: "aside-jun",
+      slug: "aside-jun",
+      source,
+      path: `/home/user/.${source}/skills/aside-jun/SKILL.md`,
+      realpath: `/real/${target}/aside-jun/SKILL.md`,
+      enabled: true,
+    });
+    const skills = [
+      { ...aside("antigravity"), contentHash: "hash-ag" },
       {
-        globalSkills: {
-          skills: [
-            {
-              name: "aside-jun",
-              slug: "aside-jun",
-              source: "antigravity",
-              path: "/home/user/.antigravity/skills/aside-jun/SKILL.md",
-              realpath: "/real/antigravity/aside-jun/SKILL.md",
-              contentHash: "hash-ag",
-              enabled: true,
-            },
-            {
-              name: "aside-jun",
-              slug: "aside-jun",
-              source: "codex",
-              path: "/home/user/.codex/skills/aside-jun/SKILL.md",
-              realpath: "/real/codex/aside-jun/SKILL.md",
-              contentHash: "hash-codex",
-              aliases: ["codexclaw:aside-jun"],
-              pluginName: "codexclaw",
-              alsoIn: ["builtin"],
-              enabled: true,
-            },
-            // Physical symlink duplicate of Antigravity aside-jun (same realpath) -> collapses!
-            {
-              name: "aside-jun",
-              slug: "aside-jun",
-              source: "claude",
-              path: "/home/user/.claude/skills/aside-jun/SKILL.md",
-              realpath: "/real/antigravity/aside-jun/SKILL.md",
-              enabled: true,
-            },
-          ],
-        },
+        ...aside("codex"),
+        contentHash: "hash-codex",
+        aliases: ["codexclaw:aside-jun"],
+        pluginName: "codexclaw",
+        alsoIn: ["builtin"],
       },
-      "/repo",
-    );
+      // Physical symlink duplicate of Antigravity aside-jun (same realpath) -> collapses!
+      aside("claude", "antigravity"),
+    ];
+    const parsed = parseComposerSkillCatalog({ globalSkills: { skills } }, "/repo");
 
     expect(parsed).not.toBeNull();
     expect(parsed?.skills.length).toBe(2);
@@ -496,14 +357,14 @@ const harnessSkill = (harnessId: string, name: string, extra: Partial<ComposerSk
   ...extra,
 });
 const available = (skills: ReadonlyArray<ComposerSkillEntry>, providerDriver: string, query = "") =>
-  rankSkillsTwoZone({ skills, query, providerDriver, now: FIXED_NOW }).available.map((e) => e.skill.name);
+  rank(providerDriver, query, skills).available.map((e) => e.skill.name);
 
 describe("skillRanking — every harness, by harnessId", () => {
   const HARNESSES = ["antigravity", "codex", "claude", "aside", "grok", "opencode", "opencode2", "pi", "omo", "mhc", "muse", "fx", "devin", "copilot", "omp", "kimi"];
   const catalog = HARNESSES.map((id) => harnessSkill(id, `${id}-only`));
 
   it.each(HARNESSES)("offers a %s thread its own skills first and groups every other harness", (id) => {
-    const result = rankSkillsTwoZone({ skills: catalog, query: "", providerDriver: id, now: FIXED_NOW });
+    const result = rank(id, "", catalog);
     expect(result.activeHarness).toBe(id);
     expect(result.available.map((e) => [e.skill.name, e.tierRank])).toEqual([[`${id}-only`, 1]]);
     expect(result.otherHarnessGroups.map((g) => g.harness).sort()).toEqual(HARNESSES.filter((h) => h !== id).sort());
@@ -518,7 +379,7 @@ describe("skillRanking — every harness, by harnessId", () => {
       { name: "goat:g", source: "goat", path: "/home/user/.goat2/skills/g/SKILL.md" },
       { name: "w", source: "workspace", path: "/repo/.agents/skills/w/SKILL.md" },
     ];
-    const result = rankSkillsTwoZone({ skills, query: "", providerDriver: "grok", now: FIXED_NOW });
+    const result = rank("grok", "", skills);
     expect(result.available.map((e) => [e.sectionTitle, e.skill.name])).toEqual([
       ["Global & Workspace", "w"],
       ["Global & Workspace", "goat:g"],
@@ -531,7 +392,7 @@ describe("skillRanking — every harness, by harnessId", () => {
 
   it("keeps same-named skills of two harnesses apart, with their own item ids", () => {
     const skills = [harnessSkill("grok", "review"), harnessSkill("aside", "review"), harnessSkill("aside", "REVIEW")];
-    const result = rankSkillsTwoZone({ skills, query: "review", providerDriver: "aside", now: FIXED_NOW });
+    const result = rank("aside", "review", skills);
     expect(result.available.map((e) => e.skill.harnessId)).toEqual(["aside"]);
     expect(result.other.map((e) => e.skill.harnessId)).toEqual(["grok"]);
     expect(new Set(skills.slice(0, 2).map(skillItemIdForCatalogEntry)).size).toBe(2);
@@ -552,7 +413,7 @@ describe("skillRanking — every harness, by harnessId", () => {
       harnessSkill("grok", "ship", { contentHash: "h" }),
       harnessSkill("pi", "ship", { contentHash: "h", pluginName: "pi-kit" }),
     ];
-    const on = (providerDriver: string) => rankSkillsTwoZone({ skills: copies, query: "ship", providerDriver, now: FIXED_NOW });
+    const on = (providerDriver: string) => rank(providerDriver, "ship", copies);
     const grok = on("grok");
     expect(grok.other).toEqual([]);
     expect(grok.available).toHaveLength(1);
@@ -564,7 +425,7 @@ describe("skillRanking — every harness, by harnessId", () => {
 
   it("promotes a row the host collapsed when the thread's harness is among its other harnesses", () => {
     const skill: ComposerSkillEntry = { name: "ship", source: "codex", harnessId: "codex", path: "/codex/ship", pluginName: "codex-kit", alsoIn: ["agents"], alsoInHarnesses: ["grok", "kimi"] };
-    const [entry] = rankSkillsTwoZone({ skills: [skill], query: "", providerDriver: "grok", now: FIXED_NOW }).available;
+    const [entry] = rank("grok", "", [skill]).available;
     expect(entry).toMatchObject({ tierRank: 1, sectionTitle: "Grok", skill: { harnessId: "grok" } });
     expect(entry?.skill.pluginName).toBeUndefined();
     expect(skillAlternates(entry!.skill)).toEqual(["kimi", "codex"]);
@@ -586,7 +447,7 @@ describe("skillRanking — every harness, by harnessId", () => {
   });
 
   it("groups a harness nobody has heard of under its own readable name", () => {
-    const { otherHarnessGroups } = rankSkillsTwoZone({ skills: [harnessSkill("new-agent", "n"), harnessSkill("mhc", "m")], query: "", providerDriver: "codex", now: FIXED_NOW });
+    const { otherHarnessGroups } = rank("codex", "", [harnessSkill("new-agent", "n"), harnessSkill("mhc", "m")]);
     expect(otherHarnessGroups.map((g) => [g.harness, g.label])).toEqual([["mhc", "mhc"], ["new-agent", "New Agent"]]);
   });
 

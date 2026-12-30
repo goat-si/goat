@@ -1,8 +1,5 @@
-//! End-to-end integration tests for Wave B-1 P0-1:
-//! Paired mobile `ServiceFrom::Client` delivery over real Pen 3-line proof handshake ->
-//! `pen_service::dispatch_delivery` -> `ws::phone::serve_phones` + `phone_router` ->
-//! real `tokio_tungstenite` WebSocket on `GET /ws` with `HostFrame::PhoneHello` first frame,
-//! phone lifecycle tracking, live revocation, and strict phone frame authorization.
+//! Paired phones over the Pen handshake and real WebSocket router.
+//! Verify the initial hello, presence, revocation and per-frame authorization.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -67,40 +64,52 @@ fn seed_phones(dir: &std::path::Path, phones: &[StoredPhone]) {
     .unwrap();
 }
 
-/// Send one command frame on a phone socket and wait for its command_result.
-macro_rules! phone_cmd {
-    ($ws:expr, $req:expr, $frame:expr) => {{
-        $ws.send(Message::text($frame.to_string())).await.unwrap();
-        let req: &str = $req;
-        let (res, _) = until(&mut $ws, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
-        .await;
-        res
-    }};
+impl PhoneHarness {
+    async fn connect(&self) -> WebSocketStream<TcpStream> {
+        dial_phone_ws(self.port, &self.key, PHONE_ID, PHONE_KEY)
+            .await
+            .unwrap()
+    }
+}
+
+async fn send_frame(ws: &mut WebSocketStream<TcpStream>, frame: Value) {
+    ws.send(Message::text(frame.to_string())).await.unwrap();
+}
+
+async fn phone_command(ws: &mut WebSocketStream<TcpStream>, req: &str, frame: Value) -> Value {
+    send_frame(ws, frame).await;
+    command_reply(ws, req).await
+}
+
+async fn command_reply(ws: &mut WebSocketStream<TcpStream>, req_id: &str) -> Value {
+    let (res, _) = until(ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == req_id
+    })
+    .await;
+    res
 }
 
 async fn setup_harness() -> PhoneHarness {
     setup_harness_with_script(FakeScript::default()).await
 }
 
+fn owner_phone(name: &str, scopes: Vec<String>) -> StoredPhone {
+    StoredPhone {
+        id: PHONE_ID.into(),
+        noise_pub: PHONE_KEY.into(),
+        sign_pub: None,
+        name: name.into(),
+        platform: "ios".into(),
+        paired_at: "2026-12-01T00:00:00Z".into(),
+        last_seen_at: None,
+        trust_level: goat2_contracts::PhoneTrustLevel::Owner.into(),
+        scopes,
+        newer_fields: Default::default(),
+    }
+}
+
 async fn setup_harness_with_script(script: FakeScript) -> PhoneHarness {
-    setup_harness_with_phones(
-        &[StoredPhone {
-            id: PHONE_ID.into(),
-            noise_pub: PHONE_KEY.into(),
-            sign_pub: None,
-            name: "Jun iPhone".into(),
-            platform: "ios".into(),
-            paired_at: "2026-12-01T00:00:00Z".into(),
-            last_seen_at: None,
-            trust_level: goat2_contracts::PhoneTrustLevel::Owner.into(),
-            scopes: default_owner_scopes(),
-            newer_fields: Default::default(),
-        }],
-        script,
-    )
-    .await
+    setup_harness_with_phones(&[owner_phone("Jun iPhone", default_owner_scopes())], script).await
 }
 
 async fn setup_harness_with_phones(
@@ -308,7 +317,7 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
     assert_eq!(first["phoneId"], PHONE_ID);
     assert_eq!(first["hello"]["protocolVersion"], PHONE_PROTOCOL);
     assert_eq!(first["hello"]["minProtocolVersion"], PHONE_MIN_PROTOCOL);
-    // push/1 is served by default (GOAT2_PUSH opts out; lane goat2_perf_host_push)
+    // GOAT2_PUSH can disable the default push capability.
     let mut caps = json!([
         "secret_requests",
         "computer_use_stop",
@@ -389,11 +398,11 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
     );
 
     // 3. SubscribeCards -> receive CardsCaughtUp.
-    ws.send(Message::text(
-        json!({"type": "subscribe_cards", "subId": "cards-1"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    send_frame(
+        &mut ws,
+        json!({"type": "subscribe_cards", "subId": "cards-1"}),
+    )
+    .await;
     let (caught_up, _) = until(&mut ws, |f| {
         f["type"] == "cards_caught_up" && f["subId"] == "cards-1"
     })
@@ -401,7 +410,9 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
     assert_eq!(caught_up["subId"], "cards-1");
 
     // 4. StartThread -> receive CommandResult { ok: true } with threadId.
-    ws.send(Message::text(
+    let start_res = phone_command(
+        &mut ws,
+        "req-start-1",
         json!({
             "type": "start_thread",
             "reqId": "req-start-1",
@@ -412,14 +423,8 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
             "runtimeMode": "full-access",
             "cwd": "/tmp",
             "text": "hello from phone"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (start_res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-start-1"
-    })
+        }),
+    )
     .await;
     assert_eq!(start_res["ok"], true, "{start_res}");
     let thread_id = start_res["value"]["threadId"]
@@ -428,16 +433,15 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
         .to_owned();
 
     // 5. SubscribeThread -> receive ThreadCaughtUp and thread_event(s).
-    ws.send(Message::text(
+    send_frame(
+        &mut ws,
         json!({
             "type": "subscribe_thread",
             "subId": "thread-1",
             "threadId": thread_id
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
+        }),
+    )
+    .await;
     let (_, thread_frames) = until(&mut ws, |f| {
         f["type"] == "thread_caught_up" && f["subId"] == "thread-1"
     })
@@ -504,9 +508,7 @@ async fn unlisted_client_is_rejected_before_upgrade_and_never_enters_peer_router
 #[tokio::test]
 async fn revoking_a_connected_phone_immediately_closes_its_websocket() {
     let h = setup_harness().await;
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = h.connect().await;
     let hello = next_json(&mut ws).await.unwrap();
     assert_eq!(hello["type"], "phone_hello");
     let cua_state = next_json(&mut ws).await.unwrap();
@@ -535,9 +537,7 @@ async fn revoking_a_connected_phone_immediately_closes_its_websocket() {
 #[tokio::test]
 async fn closing_pen_session_gate_immediately_closes_active_phone_streams() {
     let h = setup_harness().await;
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = h.connect().await;
     let hello = next_json(&mut ws).await.unwrap();
     assert_eq!(hello["type"], "phone_hello");
     let cua_state = next_json(&mut ws).await.unwrap();
@@ -557,9 +557,7 @@ async fn closing_pen_session_gate_immediately_closes_active_phone_streams() {
 #[tokio::test]
 async fn phone_slack_channel_reaches_safe_ops_and_refuses_configure_and_disconnect() {
     let h = setup_harness().await;
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = h.connect().await;
     let hello = next_json(&mut ws).await.unwrap();
     assert_eq!(hello["type"], "phone_hello");
     let caps = hello["hello"]["capabilities"].as_array().unwrap();
@@ -636,30 +634,28 @@ async fn phone_slack_channel_reaches_safe_ops_and_refuses_configure_and_disconne
 #[tokio::test]
 async fn phone_storage_capability_is_hidden_and_command_denied() {
     let h = setup_harness().await;
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
-    ws.send(Message::text(
-        json!({"type":"subscribe_host_status","subId":"storage"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    let mut ws = h.connect().await;
+    send_frame(
+        &mut ws,
+        json!({"type":"subscribe_host_status","subId":"storage"}),
+    )
+    .await;
     let (status, _) = until(&mut ws, |f| f["type"] == "host_status").await;
     assert_ne!(status["storageMeasure"], true, "{status}");
     assert_ne!(status["storageCompact"], true, "{status}");
-    ws.send(Message::text(
-        json!({"type":"measure_storage","reqId":"storage","clientRequestId":"storage"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    send_frame(
+        &mut ws,
+        json!({"type":"measure_storage","reqId":"storage","clientRequestId":"storage"}),
+    )
+    .await;
     let (denied, _) = until(&mut ws, |f| f["reqId"] == "storage").await;
     assert_eq!(denied["type"], "error", "{denied}");
     assert_eq!(denied["code"], "not_authorized", "{denied}");
-    ws.send(Message::text(
-        json!({"type":"compact_storage","reqId":"compact","clientRequestId":"compact"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    send_frame(
+        &mut ws,
+        json!({"type":"compact_storage","reqId":"compact","clientRequestId":"compact"}),
+    )
+    .await;
     let (denied, _) = until(&mut ws, |f| f["reqId"] == "compact").await;
     assert_eq!(denied["type"], "error", "{denied}");
     assert_eq!(denied["code"], "not_authorized", "{denied}");
@@ -672,21 +668,19 @@ async fn phone_storage_capability_is_hidden_and_command_denied() {
 #[tokio::test]
 async fn phone_reads_the_appearance_but_cannot_change_desktop_settings() {
     let h = setup_harness().await;
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
-    ws.send(Message::text(
-        json!({"type":"subscribe_host_status","subId":"appearance"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    let mut ws = h.connect().await;
+    send_frame(
+        &mut ws,
+        json!({"type":"subscribe_host_status","subId":"appearance"}),
+    )
+    .await;
     let (status, _) = until(&mut ws, |f| f["type"] == "host_status").await;
     assert_ne!(status["appearanceSync"], true, "{status}");
-    ws.send(Message::text(
-        json!({"type":"read_appearance","reqId":"read","clientRequestId":"read"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    send_frame(
+        &mut ws,
+        json!({"type":"read_appearance","reqId":"read","clientRequestId":"read"}),
+    )
+    .await;
     let (read, _) = until(&mut ws, |f| f["reqId"] == "read").await;
     assert_eq!(read["type"], "command_result", "{read}");
     assert_eq!(read["ok"], true, "{read}");
@@ -712,9 +706,7 @@ async fn phone_reads_the_appearance_but_cannot_change_desktop_settings() {
 #[tokio::test]
 async fn denied_local_only_frames_return_not_authorized_without_executing() {
     let h = setup_harness().await;
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = h.connect().await;
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
     assert_eq!(
         next_json(&mut ws).await.unwrap()["type"],
@@ -722,16 +714,15 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
     );
 
     // 1. CreatePhoneInvite (command) -> command_result error with reason "not_authorized".
-    ws.send(Message::text(
+    send_frame(
+        &mut ws,
         json!({
             "type": "create_phone_invite",
             "reqId": "req-invite",
             "clientRequestId": "cid-invite"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
+        }),
+    )
+    .await;
     let res = next_json(&mut ws).await.unwrap();
     assert_eq!(res["type"], "command_result", "{res}");
     assert_eq!(res["reqId"], "req-invite");
@@ -740,17 +731,16 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
     assert_eq!(res["error"]["reason"], "not_authorized");
 
     // 2. DeleteBot (destructive local-UI-only command) -> command_result error "not_authorized".
-    ws.send(Message::text(
+    send_frame(
+        &mut ws,
         json!({
             "type": "delete_bot",
             "reqId": "req-delete-bot",
             "clientRequestId": "cid-delete-bot",
             "botId": "bot-1"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
+        }),
+    )
+    .await;
     let res = next_json(&mut ws).await.unwrap();
     assert_eq!(res["type"], "command_result", "{res}");
     assert_eq!(res["reqId"], "req-delete-bot");
@@ -761,16 +751,15 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
     // 2a. Soft-delete recovery commands are allowed on owner-paired devices under
     //     AuthStandardClientScopes (AuthOrchestrationReadScope / AuthOrchestrationOperateScope,
     //     matching GOAT 1 RpcAuthorization.ts:69,95). Revoked/unpaired phones stay denied.
-    ws.send(Message::text(
+    send_frame(
+        &mut ws,
         json!({
             "type": "list_delete_receipts",
             "reqId": "req-list-del",
             "clientRequestId": "cid-list-del"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
+        }),
+    )
+    .await;
     let res = next_json(&mut ws).await.unwrap();
     assert_eq!(res["type"], "command_result", "{res}");
     assert_eq!(res["reqId"], "req-list-del");
@@ -781,7 +770,8 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
     let workspace_root = h.data_dir.join("ws-deny-test");
     std::fs::create_dir_all(&workspace_root).unwrap();
     let target_file = workspace_root.join("should-not-exist.txt");
-    ws.send(Message::text(
+    send_frame(
+        &mut ws,
         json!({
             "type": "workspace_write_file",
             "reqId": "req-write",
@@ -790,11 +780,9 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
             "threadId": "missing-thread",
             "relativePath": "should-not-exist.txt",
             "contents": "forbidden"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
+        }),
+    )
+    .await;
     let res = next_json(&mut ws).await.unwrap();
     assert_eq!(res["type"], "command_result", "{res}");
     assert_eq!(res["reqId"], "req-write");
@@ -807,33 +795,31 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
     );
 
     // 3. desktop_screen_attach (raw pre-decode frame) -> HostFrame::Error with code "not_authorized".
-    ws.send(Message::text(
+    send_frame(
+        &mut ws,
         json!({
             "type": "desktop_screen_attach",
             "reqId": "req-attach",
             "version": 2,
             "epoch": "e1",
             "relayCredential": "fake-secret"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
+        }),
+    )
+    .await;
     let res = next_json(&mut ws).await.unwrap();
     assert_eq!(res["type"], "error", "{res}");
     assert_eq!(res["reqId"], "req-attach");
     assert_eq!(res["code"], "not_authorized");
 
     // 4. SubscribePhones (subscription) -> HostFrame::Error with subId & code "not_authorized".
-    ws.send(Message::text(
+    send_frame(
+        &mut ws,
         json!({
             "type": "subscribe_phones",
             "subId": "sub-phones"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
+        }),
+    )
+    .await;
     let res = next_json(&mut ws).await.unwrap();
     assert_eq!(res["type"], "error", "{res}");
     assert_eq!(res["subId"], "sub-phones");
@@ -963,84 +949,68 @@ async fn paired_phone_succeeds_on_machine_memory_usage_and_compact_fleet_summary
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
 
     // 1. OpenMachine (local machine ref) -> ok: true.
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-om",
         json!({
             "type": "open_machine",
             "reqId": "req-om",
             "clientRequestId": "cid-om",
             "machine": { "nodeId": ENV_ID, "name": ENV_LABEL }
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-om"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
 
     // The saved machine switch is restricted to the local UI, even for paired phones.
-    ws.send(Message::text(
+    let denied = phone_command(
+        &mut ws,
+        "req-enable-denied",
         json!({
             "type": "set_machine_enabled", "reqId": "req-enable-denied",
             "clientRequestId": "cid-enable-denied",
             "machine": { "nodeId": ENV_ID, "name": ENV_LABEL }, "enabled": false
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (denied, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-enable-denied"
-    })
+        }),
+    )
     .await;
     assert_eq!(denied["ok"], false, "{denied}");
     assert_eq!(denied["error"]["code"], "permission_denied", "{denied}");
     assert_eq!(denied["error"]["reason"], "not_authorized", "{denied}");
 
-    ws.send(Message::text(
+    let denied = phone_command(
+        &mut ws,
+        "req-retry-denied",
         json!({
             "type": "retry_machine", "reqId": "req-retry-denied",
             "clientRequestId": "cid-retry-denied",
             "machine": { "nodeId": ENV_ID, "name": ENV_LABEL }
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (denied, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-retry-denied"
-    })
+        }),
+    )
     .await;
     assert_eq!(denied["ok"], false, "{denied}");
     assert_eq!(denied["error"]["reason"], "not_authorized", "{denied}");
 
     // 2. SetMachineInterest (local machine ref) -> ok: true.
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-smi",
         json!({
             "type": "set_machine_interest",
             "reqId": "req-smi",
             "clientRequestId": "cid-smi",
             "machine": { "nodeId": ENV_ID, "name": ENV_LABEL },
             "level": "visible"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-smi"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
 
     // 3. SubscribeMemory -> memory_status.
-    ws.send(Message::text(
-        json!({"type": "subscribe_memory", "subId": "sub-mem"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    send_frame(
+        &mut ws,
+        json!({"type": "subscribe_memory", "subId": "sub-mem"}),
+    )
+    .await;
     let (mem_status, _) = until(&mut ws, |f| {
         f["type"] == "memory_status" && f["subId"] == "sub-mem"
     })
@@ -1048,38 +1018,30 @@ async fn paired_phone_succeeds_on_machine_memory_usage_and_compact_fleet_summary
     assert_eq!(mem_status["status"]["enabled"], true, "{mem_status}");
 
     // 4. MemoryWriteFile -> ok: true.
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-mw",
         json!({
             "type": "memory_write_file",
             "reqId": "req-mw",
             "clientRequestId": "cid-mw",
             "path": "MEMORY.md",
             "content": "# Memory\n\n- Phone memory write entry.\n"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-mw"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
 
     // 5. MemoryListFiles -> ok: true, contains MEMORY.md.
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-ml",
         json!({
             "type": "memory_list_files",
             "reqId": "req-ml",
             "clientRequestId": "cid-ml"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-ml"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     assert!(
@@ -1092,20 +1054,16 @@ async fn paired_phone_succeeds_on_machine_memory_usage_and_compact_fleet_summary
     );
 
     // 6. MemoryReadFile -> ok: true, returns content.
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-mr",
         json!({
             "type": "memory_read_file",
             "reqId": "req-mr",
             "clientRequestId": "cid-mr",
             "path": "MEMORY.md"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-mr"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     assert!(
@@ -1117,20 +1075,16 @@ async fn paired_phone_succeeds_on_machine_memory_usage_and_compact_fleet_summary
     );
 
     // 7. MemorySearch -> ok: true, finds entry.
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-ms",
         json!({
             "type": "memory_search",
             "reqId": "req-ms",
             "clientRequestId": "cid-ms",
             "query": "Phone memory write"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-ms"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     assert!(
@@ -1142,29 +1096,25 @@ async fn paired_phone_succeeds_on_machine_memory_usage_and_compact_fleet_summary
     );
 
     // 8. MemoryForget -> ok: true.
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-mf",
         json!({
             "type": "memory_forget",
             "reqId": "req-mf",
             "clientRequestId": "cid-mf",
             "sentence": "Phone memory write entry"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-mf"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
 
     // 9. SubscribeUsage -> usage frame.
-    ws.send(Message::text(
-        json!({"type": "subscribe_usage", "subId": "sub-usage"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    send_frame(
+        &mut ws,
+        json!({"type": "subscribe_usage", "subId": "sub-usage"}),
+    )
+    .await;
     let (usage_frame, _) = until(&mut ws, |f| {
         f["type"] == "usage" && f["subId"] == "sub-usage"
     })
@@ -1172,24 +1122,21 @@ async fn paired_phone_succeeds_on_machine_memory_usage_and_compact_fleet_summary
     assert!(usage_frame["snapshot"].is_object(), "{usage_frame}");
 
     // 10. QueryUsage -> command_result with usageLedger.
-    ws.send(Message::text(
-        json!({"type": "query_usage", "reqId": "req-qu", "refresh": true}).to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-qu"
-    })
+    let res = phone_command(
+        &mut ws,
+        "req-qu",
+        json!({"type": "query_usage", "reqId": "req-qu", "refresh": true}),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     assert!(res["value"]["usageLedger"].is_object(), "{res}");
 
     // 11. SubscribeFleetSummary -> fleet_summary (seq == 1), then start a running thread -> fleet_delta!
-    ws.send(Message::text(
-        json!({"type": "subscribe_fleet_summary", "subId": "sub-fs"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    send_frame(
+        &mut ws,
+        json!({"type": "subscribe_fleet_summary", "subId": "sub-fs"}),
+    )
+    .await;
     let (summary, _) = until(&mut ws, |f| {
         f["type"] == "fleet_summary" && f["subId"] == "sub-fs"
     })
@@ -1207,7 +1154,8 @@ async fn paired_phone_succeeds_on_machine_memory_usage_and_compact_fleet_summary
     ));
 
     // Trigger a live running count change by starting a thread that stays running.
-    ws.send(Message::text(
+    send_frame(
+        &mut ws,
         json!({
             "type": "start_thread",
             "reqId": "req-st-delta",
@@ -1218,11 +1166,9 @@ async fn paired_phone_succeeds_on_machine_memory_usage_and_compact_fleet_summary
             "runtimeMode": "full-access",
             "cwd": "/tmp",
             "text": "keep running"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
+        }),
+    )
+    .await;
     let (delta, _) = until(&mut ws, |f| {
         f["type"] == "fleet_delta"
             && f["subId"] == "sub-fs"
@@ -1243,9 +1189,7 @@ async fn paired_phone_succeeds_on_machine_memory_usage_and_compact_fleet_summary
 #[tokio::test]
 async fn admin_memory_and_machine_trust_frames_stay_denied_and_revoked_phone_fails_closed() {
     let h = setup_harness().await;
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = h.connect().await;
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
     assert_eq!(
         next_json(&mut ws).await.unwrap()["type"],
@@ -1319,25 +1263,19 @@ async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_we
         .expect("seed scheduled task");
     let task_id = seeded.scheduled_task_id.clone();
 
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = h.connect().await;
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
 
     // 1. ListScheduledTasks is allowed on the phone socket.
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-sched-list",
         json!({
             "type": "list_scheduled_tasks",
             "reqId": "req-sched-list",
             "clientRequestId": "cid-sched-list"
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-sched-list"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     let tasks = res["value"]["scheduledTasks"]
@@ -1348,28 +1286,24 @@ async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_we
     assert_eq!(tasks[0]["enabled"], true);
 
     // 2. Enabled-only UpdateScheduledTask is allowed (pause then resume).
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-sched-pause",
         json!({
             "type": "update_scheduled_task",
             "reqId": "req-sched-pause",
             "clientRequestId": "cid-sched-pause",
             "scheduledTaskId": task_id,
             "enabled": false
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-sched-pause"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(res["value"]["scheduledTask"]["enabled"], false);
 
     // 3. An owner phone with orchestration:operate and settings:write edits a routine (W2-B09).
-    let res = phone_cmd!(
-        ws,
+    let res = phone_command(
+        &mut ws,
         "req-sched-edit-title",
         json!({
             "type": "update_scheduled_task",
@@ -1378,8 +1312,9 @@ async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_we
             "scheduledTaskId": task_id,
             "enabled": true,
             "title": "Edited from phone"
-        })
-    );
+        }),
+    )
+    .await;
     assert_eq!(res["ok"], true, "{res}");
     let current = h
         .host
@@ -1391,8 +1326,8 @@ async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_we
     assert!(current.enabled);
 
     // 4. Unbinding (present-nullable boundThreadId: null) moves where runs and gates execute: local-UI only.
-    let res = phone_cmd!(
-        ws,
+    let res = phone_command(
+        &mut ws,
         "req-sched-unbind",
         json!({
             "type": "update_scheduled_task",
@@ -1400,8 +1335,9 @@ async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_we
             "clientRequestId": "cid-sched-unbind",
             "scheduledTaskId": task_id,
             "boundThreadId": null
-        })
-    );
+        }),
+    )
+    .await;
     assert_eq!(res["ok"], false, "{res}");
     assert_eq!(res["error"]["code"], "permission_denied");
 
@@ -1410,8 +1346,8 @@ async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_we
         ("req-sched-gate-set", json!("echo hi")),
         ("req-sched-gate-clear", serde_json::Value::Null),
     ] {
-        let res = phone_cmd!(
-            ws,
+        let res = phone_command(
+            &mut ws,
             req,
             json!({
                 "type": "update_scheduled_task",
@@ -1419,14 +1355,15 @@ async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_we
                 "clientRequestId": format!("cid-{req}"),
                 "scheduledTaskId": task_id,
                 "gateScript": gate
-            })
-        );
+            }),
+        )
+        .await;
         assert_eq!(res["ok"], false, "{res}");
         assert_eq!(res["error"]["code"], "permission_denied");
         assert_eq!(res["error"]["reason"], "not_authorized");
     }
-    let res = phone_cmd!(
-        ws,
+    let res = phone_command(
+        &mut ws,
         "req-sched-create-gate",
         json!({
             "type": "create_scheduled_task",
@@ -1435,8 +1372,9 @@ async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_we
             "prompt": "Gate from phone",
             "schedule": { "type": "interval", "everyMs": 60_000 },
             "gateTimeoutMs": 1000
-        })
-    );
+        }),
+    )
+    .await;
     assert_eq!(res["ok"], false, "{res}");
     assert_eq!(res["error"]["code"], "permission_denied");
     assert!(
@@ -1452,8 +1390,8 @@ async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_we
     // 5. Create is allowed; a webhook schedule (and with it any signature, secret or secretRef) is
     //    refused at the phone boundary (webhook routines ship on the desktop, #6383), so a phone
     //    cannot name a host secret or set up a webhook trigger.
-    let res = phone_cmd!(
-        ws,
+    let res = phone_command(
+        &mut ws,
         "req-sched-create",
         json!({
             "type": "create_scheduled_task",
@@ -1462,15 +1400,16 @@ async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_we
             "title": "Phone routine",
             "prompt": "Made on the phone",
             "schedule": { "type": "interval", "everyMs": 60_000 }
-        })
-    );
+        }),
+    )
+    .await;
     assert_eq!(res["ok"], true, "{res}");
     let created_id = res["value"]["scheduledTask"]["scheduledTaskId"]
         .as_str()
         .expect("created id")
         .to_owned();
-    let res = phone_cmd!(
-        ws,
+    let res = phone_command(
+        &mut ws,
         "req-sched-create-webhook",
         json!({
             "type": "create_scheduled_task",
@@ -1481,8 +1420,9 @@ async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_we
                 "type": "webhook",
                 "signature": { "header": "x-sig", "secretRef": "host-secret" }
             }
-        })
-    );
+        }),
+    )
+    .await;
     assert_eq!(res["ok"], false, "{res}");
     assert_eq!(res["error"]["code"], "permission_denied", "{res}");
     assert_eq!(res["error"]["reason"], "not_authorized", "{res}");
@@ -1501,7 +1441,7 @@ async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_we
                                   "signature": { "header": "x-sig", "secret": "phone-secret" } } }),
         ),
     ] {
-        let res = phone_cmd!(ws, req, frame);
+        let res = phone_command(&mut ws, req, frame).await;
         assert_eq!(res["ok"], false, "{res}");
         assert_eq!(res["error"]["reason"], "not_authorized", "{res}");
     }
@@ -1517,30 +1457,32 @@ async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_we
     );
 
     // 5b. Rotating a routine that has no webhook trigger is refused, with nothing minted.
-    let res = phone_cmd!(
-        ws,
+    let res = phone_command(
+        &mut ws,
         "req-sched-rotate",
         json!({
             "type": "rotate_scheduled_task_webhook_token",
             "reqId": "req-sched-rotate",
             "clientRequestId": "cid-sched-rotate",
             "scheduledTaskId": task_id
-        })
-    );
+        }),
+    )
+    .await;
     assert_eq!(res["ok"], false, "{res}");
     assert_eq!(res["error"]["code"], "invalid_request", "{res}");
 
     // 5c. Delete is allowed for the owner phone.
-    let res = phone_cmd!(
-        ws,
+    let res = phone_command(
+        &mut ws,
         "req-sched-delete",
         json!({
             "type": "delete_scheduled_task",
             "reqId": "req-sched-delete",
             "clientRequestId": "cid-sched-delete",
             "scheduledTaskId": created_id
-        })
-    );
+        }),
+    )
+    .await;
     assert_eq!(res["ok"], true, "{res}");
     assert!(
         h.host
@@ -1551,20 +1493,16 @@ async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_we
     );
 
     // 6. RunScheduledTask is allowed on the phone socket.
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-sched-run",
         json!({
             "type": "run_scheduled_task",
             "reqId": "req-sched-run",
             "clientRequestId": "cid-sched-run",
             "scheduledTaskId": task_id
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-sched-run"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(res["value"]["scheduledTaskRun"]["scheduledTaskId"], task_id);
@@ -1577,18 +1515,7 @@ async fn phone_without_settings_write_only_lists_pauses_and_runs_scheduled_tasks
         .filter(|s| s != "settings:write")
         .collect();
     let h = setup_harness_with_phones(
-        &[StoredPhone {
-            id: PHONE_ID.into(),
-            noise_pub: PHONE_KEY.into(),
-            sign_pub: None,
-            name: "Operate-only phone".into(),
-            platform: "ios".into(),
-            paired_at: "2026-12-01T00:00:00Z".into(),
-            last_seen_at: None,
-            trust_level: goat2_contracts::PhoneTrustLevel::Owner.into(),
-            scopes,
-            newer_fields: Default::default(),
-        }],
+        &[owner_phone("Operate-only phone", scopes)],
         FakeScript::default(),
     )
     .await;
@@ -1606,13 +1533,11 @@ async fn phone_without_settings_write_only_lists_pauses_and_runs_scheduled_tasks
         })
         .expect("seed scheduled task")
         .scheduled_task_id;
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = h.connect().await;
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
 
-    let res = phone_cmd!(
-        ws,
+    let res = phone_command(
+        &mut ws,
         "req-pause",
         json!({
             "type": "update_scheduled_task",
@@ -1620,8 +1545,9 @@ async fn phone_without_settings_write_only_lists_pauses_and_runs_scheduled_tasks
             "clientRequestId": "cid-pause",
             "scheduledTaskId": task_id,
             "enabled": false
-        })
-    );
+        }),
+    )
+    .await;
     assert_eq!(res["ok"], true, "{res}");
 
     let denied = [
@@ -1636,7 +1562,7 @@ async fn phone_without_settings_write_only_lists_pauses_and_runs_scheduled_tasks
     ];
     for frame in denied {
         let req = frame["reqId"].as_str().unwrap().to_owned();
-        let res = phone_cmd!(ws, &req, frame);
+        let res = phone_command(&mut ws, &req, frame).await;
         assert_eq!(res["ok"], false, "{res}");
         assert_eq!(res["error"]["code"], "permission_denied", "{res}");
     }
@@ -1683,9 +1609,7 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
     git(&["add", "."]);
     git(&["commit", "-m", "init"]);
 
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = h.connect().await;
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
     assert_eq!(
         next_json(&mut ws).await.unwrap()["type"],
@@ -1693,20 +1617,16 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
     );
 
     // 2. Browse host folders (AddProjectScreen > Local folder).
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-browse",
         json!({
             "type": "browse_directory",
             "reqId": "req-browse",
             "clientRequestId": "cid-browse",
             "partialPath": format!("{browse_root_s}/")
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-browse"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     let browse_names: Vec<&str> = res["value"]["directoryBrowse"]["entries"]
@@ -1718,7 +1638,9 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
     assert_eq!(browse_names, vec!["project-a", "project-b"]);
 
     // 3. Start a normal local thread in `workspace` and verify list/read/search/asset URL.
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-start-local",
         json!({
             "type": "start_thread",
             "reqId": "req-start-local",
@@ -1727,14 +1649,8 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
             "title": "Local phone files",
             "modelSelection": { "instanceId": "codex", "model": "test-model" },
             "cwd": workspace_s
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-start-local"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     let local_thread_id = res["value"]["threadId"]
@@ -1742,7 +1658,9 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
         .expect("local thread id")
         .to_owned();
 
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-list",
         json!({
             "type": "workspace_list_entries",
             "reqId": "req-list",
@@ -1750,14 +1668,8 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
             "cwd": workspace_s,
             "directoryPath": "",
             "threadId": local_thread_id
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-list"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     let listed_paths: Vec<&str> = res["value"]["workspaceListing"]["entries"]
@@ -1769,7 +1681,9 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
     assert!(listed_paths.contains(&"src"), "{listed_paths:?}");
     assert!(listed_paths.contains(&"preview.png"), "{listed_paths:?}");
 
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-read",
         json!({
             "type": "workspace_read_file",
             "reqId": "req-read",
@@ -1777,14 +1691,8 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
             "cwd": workspace_s,
             "relativePath": "src/hello.txt",
             "threadId": local_thread_id
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-read"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(
@@ -1792,7 +1700,9 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
         "hello from phone read\n"
     );
 
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-asset",
         json!({
             "type": "workspace_asset_url",
             "reqId": "req-asset",
@@ -1800,14 +1710,8 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
             "cwd": workspace_s,
             "relativePath": "preview.png",
             "threadId": local_thread_id
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-asset"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     let relative_url = res["value"]["assetUrl"]["relativeUrl"]
@@ -1833,7 +1737,9 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
     assert_eq!(&raw_response[header_end + 4..], png_bytes);
 
     // An image another live thread keeps shows in this thread; that thread's other files do not.
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-start-neighbour",
         json!({
             "type": "start_thread",
             "reqId": "req-start-neighbour",
@@ -1842,14 +1748,8 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
             "title": "Neighbour",
             "modelSelection": { "instanceId": "codex", "model": "test-model" },
             "cwd": workspace_s
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-start-neighbour"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     let neighbour_dir = h
@@ -1887,7 +1787,9 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
         ("req-fake-video", "artifacts/fake.mp4", None),
         ("req-fake-audio", "blobs/fake.mp3", None),
     ] {
-        ws.send(Message::text(
+        let res = phone_command(
+            &mut ws,
+            req,
             json!({
                 "type": "workspace_asset_url",
                 "reqId": req,
@@ -1895,14 +1797,8 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
                 "cwd": workspace_s,
                 "relativePath": neighbour_dir.join(file).to_str().unwrap(),
                 "threadId": local_thread_id
-            })
-            .to_string(),
-        ))
-        .await
-        .unwrap();
-        let (res, _) = until(&mut ws, |f| {
-            f["type"] == "command_result" && f["reqId"] == req
-        })
+            }),
+        )
         .await;
         assert_eq!(res["ok"], shows.is_some(), "{res}");
         let Some(bytes) = shows else {
@@ -1938,7 +1834,9 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
 
     // 4. Preparing worktree thread (commit 6f7dd55): thread-bound workspace reads must fail closed
     //    and never fall back to reading or minting assets from the project's main checkout.
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-start-wt",
         json!({
             "type": "start_thread",
             "reqId": "req-start-wt",
@@ -1952,14 +1850,8 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
                 "baseRef": "main",
                 "startFromOrigin": false
             }
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-start-wt"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     let preparing_thread_id = res["value"]["threadId"]
@@ -2029,11 +1921,7 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
             }),
         ),
     ] {
-        ws.send(Message::text(frame.to_string())).await.unwrap();
-        let (res, _) = until(&mut ws, |f| {
-            f["type"] == "command_result" && f["reqId"] == req_id
-        })
-        .await;
+        let res = phone_command(&mut ws, req_id, frame).await;
         assert_eq!(
             res["ok"], false,
             "preparing worktree must fail closed for {req_id}: {res}"
@@ -2048,9 +1936,7 @@ async fn paired_phone_allows_catalog_cua_pr_reads_and_context_records_while_deny
     let project_temp = tempfile::tempdir().unwrap();
     let workspace_s = project_temp.path().to_str().unwrap().to_owned();
 
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = h.connect().await;
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
     assert_eq!(
         next_json(&mut ws).await.unwrap()["type"],
@@ -2058,7 +1944,9 @@ async fn paired_phone_allows_catalog_cua_pr_reads_and_context_records_while_deny
     );
 
     // 1. Start a thread and send_input with structured contextRecords.
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-start-ctx",
         json!({
             "type": "start_thread",
             "reqId": "req-start-ctx",
@@ -2067,19 +1955,15 @@ async fn paired_phone_allows_catalog_cua_pr_reads_and_context_records_while_deny
             "title": "Catalog thread",
             "modelSelection": { "instanceId": "codex", "model": "test-model" },
             "cwd": workspace_s
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-start-ctx"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
     let thread_id = res["value"]["threadId"].as_str().unwrap().to_owned();
 
-    ws.send(Message::text(
+    let res = phone_command(
+        &mut ws,
+        "req-send-ctx",
         json!({
             "type": "send_input",
             "reqId": "req-send-ctx",
@@ -2095,14 +1979,8 @@ async fn paired_phone_allows_catalog_cua_pr_reads_and_context_records_while_deny
                     "name": "Safari"
                 }
             ]
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-send-ctx"
-    })
+        }),
+    )
     .await;
     assert_eq!(res["ok"], true, "{res}");
 
@@ -2155,11 +2033,7 @@ async fn paired_phone_allows_catalog_cua_pr_reads_and_context_records_while_deny
             }),
         ),
     ] {
-        ws.send(Message::text(frame.to_string())).await.unwrap();
-        let (res, _) = until(&mut ws, |f| {
-            f["type"] == "command_result" && f["reqId"] == req_id
-        })
-        .await;
+        let res = phone_command(&mut ws, req_id, frame).await;
         assert_ne!(
             res["error"]["reason"], "not_authorized",
             "{req_id} must be authorized on a paired owner phone: {res}"
@@ -2197,11 +2071,7 @@ async fn paired_phone_allows_catalog_cua_pr_reads_and_context_records_while_deny
             }),
         ),
     ] {
-        ws.send(Message::text(frame.to_string())).await.unwrap();
-        let (res, _) = until(&mut ws, |f| {
-            f["type"] == "command_result" && f["reqId"] == req_id
-        })
-        .await;
+        let res = phone_command(&mut ws, req_id, frame).await;
         assert_eq!(res["ok"], false, "{req_id}: {res}");
         assert_eq!(res["error"]["reason"], "not_authorized", "{req_id}: {res}");
     }
@@ -2210,9 +2080,7 @@ async fn paired_phone_allows_catalog_cua_pr_reads_and_context_records_while_deny
 #[tokio::test]
 async fn paired_phone_hello_advertises_owner_trust_and_scopes() {
     let h = setup_harness().await;
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = h.connect().await;
     let hello = next_json(&mut ws).await.unwrap();
     assert_eq!(hello["type"], "phone_hello", "{hello}");
     assert_eq!(hello["trustLevel"], "owner", "{hello}");
@@ -2245,25 +2113,15 @@ async fn paired_phone_hello_advertises_owner_trust_and_scopes() {
 #[tokio::test]
 async fn narrowed_pairing_scopes_are_advertised_in_phone_hello_and_enforced_by_host() {
     let h = setup_harness_with_phones(
-        &[StoredPhone {
-            id: PHONE_ID.into(),
-            noise_pub: PHONE_KEY.into(),
-            sign_pub: None,
-            name: "Read-only Tablet".into(),
-            platform: "ios".into(),
-            paired_at: "2026-12-01T00:00:00Z".into(),
-            last_seen_at: None,
-            trust_level: goat2_contracts::PhoneTrustLevel::Owner.into(),
-            scopes: vec!["orchestration:read".into()],
-            newer_fields: Default::default(),
-        }],
+        &[owner_phone(
+            "Read-only Tablet",
+            vec!["orchestration:read".into()],
+        )],
         FakeScript::default(),
     )
     .await;
 
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = h.connect().await;
     let hello = next_json(&mut ws).await.unwrap();
     assert_eq!(hello["type"], "phone_hello", "{hello}");
     assert_eq!(hello["trustLevel"], "owner", "{hello}");
@@ -2274,11 +2132,11 @@ async fn narrowed_pairing_scopes_are_advertised_in_phone_hello_and_enforced_by_h
     );
 
     // Allowed under orchestration:read
-    ws.send(Message::text(
-        json!({"type": "subscribe_cards", "subId": "sub-ro"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    send_frame(
+        &mut ws,
+        json!({"type": "subscribe_cards", "subId": "sub-ro"}),
+    )
+    .await;
     let (cards_res, _) = until(&mut ws, |f| f["subId"] == "sub-ro").await;
     assert_ne!(cards_res["type"], "error", "{cards_res}");
 
@@ -2325,11 +2183,7 @@ async fn narrowed_pairing_scopes_are_advertised_in_phone_hello_and_enforced_by_h
             }),
         ),
     ] {
-        ws.send(Message::text(frame.to_string())).await.unwrap();
-        let (res, _) = until(&mut ws, |f| {
-            f["type"] == "command_result" && f["reqId"] == req_id
-        })
-        .await;
+        let res = phone_command(&mut ws, req_id, frame).await;
         assert_eq!(res["ok"], false, "{req_id}: {res}");
         assert_eq!(res["error"]["reason"], "not_authorized", "{req_id}: {res}");
     }
@@ -2365,18 +2219,10 @@ async fn phone_orchestration_read_allows_live_vcs_subscriptions_and_refresh_upst
     }
 
     let h = setup_harness_with_phones(
-        &[StoredPhone {
-            id: PHONE_ID.into(),
-            noise_pub: PHONE_KEY.into(),
-            sign_pub: None,
-            name: "Read-only Phone".into(),
-            platform: "ios".into(),
-            paired_at: "2026-12-01T00:00:00Z".into(),
-            last_seen_at: None,
-            trust_level: goat2_contracts::PhoneTrustLevel::Owner.into(),
-            scopes: vec!["orchestration:read".into()],
-            newer_fields: Default::default(),
-        }],
+        &[owner_phone(
+            "Read-only Phone",
+            vec!["orchestration:read".into()],
+        )],
         FakeScript::default(),
     )
     .await;
@@ -2399,9 +2245,7 @@ async fn phone_orchestration_read_allows_live_vcs_subscriptions_and_refresh_upst
     .await
     .expect("create project");
 
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = h.connect().await;
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
     assert_eq!(
         next_json(&mut ws).await.unwrap()["type"],
@@ -2409,11 +2253,11 @@ async fn phone_orchestration_read_allows_live_vcs_subscriptions_and_refresh_upst
     );
 
     // 1. host_status advertises vcsLiveStatus: true on paired phone socket.
-    ws.send(Message::text(
-        json!({"type": "subscribe_host_status", "subId": "sub-hs-phone"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    send_frame(
+        &mut ws,
+        json!({"type": "subscribe_host_status", "subId": "sub-hs-phone"}),
+    )
+    .await;
     let (hs, _) = until(&mut ws, |f| {
         f["type"] == "host_status" && f["subId"] == "sub-hs-phone"
     })
@@ -2421,17 +2265,16 @@ async fn phone_orchestration_read_allows_live_vcs_subscriptions_and_refresh_upst
     assert_eq!(hs["vcsLiveStatus"], true, "{hs}");
 
     // 2. subscribe_vcs_status allowed under orchestration:read and streams live edits.
-    ws.send(Message::text(
+    send_frame(
+        &mut ws,
         json!({
             "type": "subscribe_vcs_status",
             "subId": "sub-vcs-phone",
             "cwd": cwd,
             "includeBranchChanges": true
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
+        }),
+    )
+    .await;
     let (init_status, _) = until(&mut ws, |f| {
         f["type"] == "vcs_status_changed" && f["subId"] == "sub-vcs-phone"
     })
@@ -2497,16 +2340,15 @@ async fn phone_orchestration_read_allows_live_vcs_subscriptions_and_refresh_upst
     );
 
     // 3. subscribe_vcs_branch allowed under orchestration:read.
-    ws.send(Message::text(
+    send_frame(
+        &mut ws,
         json!({
             "type": "subscribe_vcs_branch",
             "subId": "sub-branch-phone",
             "cwd": cwd
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
+        }),
+    )
+    .await;
     let (branch_frame, _) = until(&mut ws, |f| {
         f["type"] == "vcs_branch_changed" && f["subId"] == "sub-branch-phone"
     })
@@ -2515,20 +2357,16 @@ async fn phone_orchestration_read_allows_live_vcs_subscriptions_and_refresh_upst
     assert_eq!(branch_frame["isRepo"], true, "{branch_frame}");
 
     // 4. vcs_refresh_upstream allowed under orchestration:read.
-    ws.send(Message::text(
+    let refresh_res = phone_command(
+        &mut ws,
+        "req-up-phone",
         json!({
             "type": "vcs_refresh_upstream",
             "reqId": "req-up-phone",
             "clientRequestId": "cid-up-phone",
             "cwd": cwd
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (refresh_res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-up-phone"
-    })
+        }),
+    )
     .await;
     assert_eq!(refresh_res["ok"], true, "{refresh_res}");
     assert_eq!(
@@ -2540,18 +2378,10 @@ async fn phone_orchestration_read_allows_live_vcs_subscriptions_and_refresh_upst
 #[tokio::test]
 async fn phone_workspace_rebind_requires_known_sibling() {
     let h = setup_harness_with_phones(
-        &[StoredPhone {
-            id: PHONE_ID.into(),
-            noise_pub: PHONE_KEY.into(),
-            sign_pub: None,
-            name: "Test phone".into(),
-            platform: "ios".into(),
-            paired_at: "2026-12-01T00:00:00Z".into(),
-            last_seen_at: None,
-            trust_level: goat2_contracts::PhoneTrustLevel::Owner.into(),
-            scopes: vec!["source-control:write".into()],
-            newer_fields: Default::default(),
-        }],
+        &[owner_phone(
+            "Test phone",
+            vec!["source-control:write".into()],
+        )],
         FakeScript::default(),
     )
     .await;
@@ -2601,24 +2431,17 @@ async fn phone_workspace_rebind_requires_known_sibling() {
         .unwrap()
         .thread_id
         .unwrap();
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
-    ws.send(Message::text(json!({"type":"change_thread_workspace", "reqId":"unlisted", "clientRequestId":"unlisted", "threadId":thread.as_str(), "workspaceStrategy":{"type":"existing_worktree", "worktreePath":subdir, "branch":"main"}}).to_string())).await.unwrap();
-    let (unlisted, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "unlisted"
-    })
-    .await;
+    let mut ws = h.connect().await;
+    let unlisted = phone_command(&mut ws, "unlisted", json!({
+            "type": "change_thread_workspace", "reqId": "unlisted",
+            "clientRequestId": "unlisted",
+            "threadId": thread.as_str(),
+            "workspaceStrategy": {"type": "existing_worktree", "worktreePath": subdir, "branch": "main"}
+        })).await;
     assert_eq!(unlisted["ok"], false, "{unlisted}");
     assert_eq!(unlisted["error"]["reason"], "invalid_request", "{unlisted}");
     let frame = |req: &str| json!({"type":"change_thread_workspace", "reqId":req, "clientRequestId":req, "threadId":thread.as_str(), "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"feature"}});
-    ws.send(Message::text(frame("unknown").to_string()))
-        .await
-        .unwrap();
-    let (unknown, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "unknown"
-    })
-    .await;
+    let unknown = phone_command(&mut ws, "unknown", frame("unknown")).await;
     assert_eq!(unknown["ok"], false, "{unknown}");
     assert_eq!(unknown["error"]["reason"], "not_allowed", "{unknown}");
     assert_eq!(
@@ -2655,13 +2478,7 @@ async fn phone_workspace_rebind_requires_known_sibling() {
         h.host.store().card(&local_thread).unwrap().resolved_cwd(),
         sibling.canonicalize().unwrap().to_str().unwrap()
     );
-    ws.send(Message::text(frame("known").to_string()))
-        .await
-        .unwrap();
-    let (known, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "known"
-    })
-    .await;
+    let known = phone_command(&mut ws, "known", frame("known")).await;
     assert_eq!(known["ok"], true, "{known}");
     assert_eq!(
         h.host.store().card(&thread).unwrap().resolved_cwd(),
@@ -2670,24 +2487,46 @@ async fn phone_workspace_rebind_requires_known_sibling() {
     server.abort();
 }
 
+async fn start_git_thread(
+    ws: &mut WebSocketStream<TcpStream>,
+    cwd: &std::path::Path,
+    req: &str,
+    title: &str,
+) -> Value {
+    phone_command(
+        ws,
+        req,
+        json!({
+            "type": "start_thread",
+            "reqId": req,
+            "clientRequestId": req,
+            "kind": "user",
+            "title": title,
+            "modelSelection": {"instanceId": "codex", "model": "test-model"},
+            "cwd": cwd.to_string_lossy()
+        }),
+    )
+    .await
+}
+
 #[tokio::test]
 async fn owner_phone_can_initialize_git_with_source_control_write_scope() {
     let h = setup_harness().await;
     let work = tempfile::tempdir().unwrap();
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
-    ws.send(Message::text(json!({"type":"start_thread", "reqId":"phone-start-init", "clientRequestId":"phone-start-init", "kind":"user", "title":"Git init", "modelSelection":{"instanceId":"codex","model":"test-model"}, "cwd":work.path().to_string_lossy()}).to_string())).await.unwrap();
-    let (started, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "phone-start-init"
-    })
-    .await;
+    let mut ws = h.connect().await;
+    let started = start_git_thread(&mut ws, work.path(), "phone-start-init", "Git init").await;
     assert_eq!(started["ok"], true, "{started}");
     let thread_id = started["value"]["threadId"].as_str().unwrap();
-    ws.send(Message::text(json!({"type":"git_init", "reqId":"init-phone", "clientRequestId":"init-phone", "cwd":work.path().to_string_lossy(), "threadId":thread_id}).to_string())).await.unwrap();
-    let (reply, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "init-phone"
-    })
+    let reply = phone_command(
+        &mut ws,
+        "init-phone",
+        json!({
+            "type": "git_init", "reqId": "init-phone",
+            "clientRequestId": "init-phone",
+            "cwd": work.path().to_string_lossy(),
+            "threadId": thread_id
+        }),
+    )
     .await;
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(work.path().join(".git").exists());
@@ -2720,14 +2559,8 @@ async fn phone_branch_operations_require_source_control_write() {
                 .success()
         );
     }
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
-    ws.send(Message::text(json!({"type":"start_thread", "reqId":"branch-start", "clientRequestId":"branch-start", "kind":"user", "title":"Branch operations", "modelSelection":{"instanceId":"codex","model":"test-model"}, "cwd":work.path().to_string_lossy()}).to_string())).await.unwrap();
-    let (started, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "branch-start"
-    })
-    .await;
+    let mut ws = h.connect().await;
+    let started = start_git_thread(&mut ws, work.path(), "branch-start", "Branch operations").await;
     assert_eq!(started["ok"], true, "{started}");
     let thread = started["value"]["threadId"].as_str().unwrap();
     let id = goat2_contracts::ThreadId::new(thread.to_owned());
@@ -2742,10 +2575,16 @@ async fn phone_branch_operations_require_source_control_write() {
         ("git_create_branch", "phone-feature"),
         ("git_checkout_branch", "main"),
     ] {
-        ws.send(Message::text(json!({"type":op, "reqId":op, "clientRequestId":op, "cwd":work.path(), "threadId":thread, "branch":branch}).to_string())).await.unwrap();
-        let (reply, _) = until(&mut ws, |f| {
-            f["type"] == "command_result" && f["reqId"] == op
-        })
+        let reply = phone_command(
+            &mut ws,
+            op,
+            json!({
+                "type": op, "reqId": op,
+                "clientRequestId": op,
+                "cwd": work.path(),
+                "threadId": thread, "branch": branch
+            }),
+        )
         .await;
         assert_eq!(reply["ok"], true, "{reply}");
         let head = std::process::Command::new("git")
@@ -2766,37 +2605,36 @@ async fn phone_branch_operations_require_source_control_write() {
             Some(branch)
         );
     }
-    ws.send(Message::text(json!({"type":"git_delete_branch", "reqId":"delete", "clientRequestId":"delete", "cwd":work.path(), "threadId":thread, "branch":"phone-feature"}).to_string())).await.unwrap();
-    let (reply, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "delete"
-    })
+    let reply = phone_command(
+        &mut ws,
+        "delete",
+        json!({
+            "type": "git_delete_branch", "reqId": "delete",
+            "clientRequestId": "delete",
+            "cwd": work.path(),
+            "threadId": thread, "branch": "phone-feature"
+        }),
+    )
     .await;
     assert_eq!(reply["error"]["reason"], "not_authorized", "{reply}");
 
     let ro = setup_harness_with_phones(
-        &[StoredPhone {
-            id: PHONE_ID.into(),
-            noise_pub: PHONE_KEY.into(),
-            sign_pub: None,
-            name: "Read only".into(),
-            platform: "ios".into(),
-            paired_at: "2026-12-01T00:00:00Z".into(),
-            last_seen_at: None,
-            trust_level: goat2_contracts::PhoneTrustLevel::Owner.into(),
-            scopes: vec!["orchestration:read".into()],
-            newer_fields: Default::default(),
-        }],
+        &[owner_phone("Read only", vec!["orchestration:read".into()])],
         FakeScript::default(),
     )
     .await;
-    let mut ws = dial_phone_ws(ro.port, &ro.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = ro.connect().await;
     for op in ["git_create_branch", "git_checkout_branch"] {
-        ws.send(Message::text(json!({"type":op, "reqId":op, "clientRequestId":op, "cwd":work.path(), "threadId":thread, "branch":"main"}).to_string())).await.unwrap();
-        let (reply, _) = until(&mut ws, |f| {
-            f["type"] == "command_result" && f["reqId"] == op
-        })
+        let reply = phone_command(
+            &mut ws,
+            op,
+            json!({
+                "type": op, "reqId": op,
+                "clientRequestId": op,
+                "cwd": work.path(),
+                "threadId": thread, "branch": "main"
+            }),
+        )
         .await;
         assert_eq!(reply["error"]["reason"], "not_authorized", "{reply}");
     }
@@ -2819,20 +2657,10 @@ fn hub_model_change(req_id: &str, extra: Value) -> String {
     frame.to_string()
 }
 
-async fn command_reply(ws: &mut WebSocketStream<TcpStream>, req_id: &str) -> Value {
-    let (res, _) = until(ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == req_id
-    })
-    .await;
-    res
-}
-
 #[tokio::test]
 async fn owner_phone_hub_bot_model_change_is_admitted_model_only_and_bound_to_the_live_pool() {
     let h = setup_harness().await;
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = h.connect().await;
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
     assert_eq!(
         next_json(&mut ws).await.unwrap()["type"],
@@ -2884,24 +2712,14 @@ async fn hub_bot_model_change_needs_settings_and_operate_scopes_and_fails_closed
         vec!["orchestration:read", "settings:write"],
     ] {
         let h = setup_harness_with_phones(
-            &[StoredPhone {
-                id: PHONE_ID.into(),
-                noise_pub: PHONE_KEY.into(),
-                sign_pub: None,
-                name: "Narrowed Phone".into(),
-                platform: "ios".into(),
-                paired_at: "2026-12-01T00:00:00Z".into(),
-                last_seen_at: None,
-                trust_level: goat2_contracts::PhoneTrustLevel::Owner.into(),
-                scopes: scopes.iter().map(|s| s.to_string()).collect(),
-                newer_fields: Default::default(),
-            }],
+            &[owner_phone(
+                "Narrowed Phone",
+                scopes.iter().map(|s| s.to_string()).collect(),
+            )],
             FakeScript::default(),
         )
         .await;
-        let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-            .await
-            .unwrap();
+        let mut ws = h.connect().await;
         assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
         ws.send(Message::text(hub_model_change("req-narrow", json!({}))))
             .await
@@ -2915,9 +2733,7 @@ async fn hub_bot_model_change_needs_settings_and_operate_scopes_and_fails_closed
 
     // A revoked phone's socket closes; nothing it sent afterwards runs.
     let h = setup_harness().await;
-    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
-        .await
-        .unwrap();
+    let mut ws = h.connect().await;
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
     h.phones.remove(&[PHONE_ID.into()]).await.unwrap();
     let _ = ws

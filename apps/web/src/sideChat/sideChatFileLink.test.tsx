@@ -86,47 +86,33 @@ const baseCard = demoWorld().threads["t-copy"]!.card;
 const makeCard = (id: string, patch: Partial<ThreadCard> = {}): ThreadCard =>
   ({ ...baseCard, id, title: id, archivedAt: null, sideChatOf: null, parent: null, machine: null, ...patch }) as ThreadCard;
 
-const assistantMessageLines = (threadId: string, text: string): LogLine[] => [
-  makeLine(1, "2026-12-16T08:30:00Z", {
-    type: "run.started",
-    runId: "run_side_1",
-    inputIds: [],
-    generation: 1,
-    engineRef: { driver: "codex", id: "sess-side-1" },
-  }),
-  makeLine(2, "2026-12-16T08:30:01Z", {
-    type: "item.completed",
-    runId: "run_side_1",
-    engineLocator: null,
-    item: makeItem(threadId, "run_side_1", "item_1", "2026-12-16T08:30:01Z", {
-      type: "assistant_message",
-      phase: "final_answer",
-      messageId: "msg_1",
-      text,
-      streaming: false,
-    }),
-  }),
-  makeLine(3, "2026-12-16T08:30:02Z", {
-    type: "run.finished",
-    runId: "run_side_1",
-    outcome: "completed",
-  }),
-];
-
-/** One finished run whose items are given by the caller. */
-const runLines = (threadId: string, items: ReadonlyArray<Record<string, unknown>>): LogLine[] => [
-  makeLine(1, "2026-12-16T08:30:00Z", { type: "input.accepted", inputId: "in_1", mode: "steer", text: "Write it up", attachments: [], from: { kind: "user" }, clientRequestId: "req_1" }),
-  makeLine(2, "2026-12-16T08:30:00Z", { type: "run.started", runId: "run_side_1", inputIds: ["in_1"], generation: 1, engineRef: { driver: "codex", id: "sess-side-1" } }),
-  ...items.map((body, index) =>
-    makeLine(index + 3, "2026-12-16T08:30:01Z", {
+/** A finished run, with no accepted input for standalone assistant messages. */
+function runLines(threadId: string, items: ReadonlyArray<Record<string, unknown>>, withInput = true): LogLine[] {
+  const start = withInput ? 2 : 1;
+  const lines: LogLine[] = [];
+  if (withInput) {
+    lines.push(makeLine(1, "2026-12-16T08:30:00Z", {
+      type: "input.accepted", inputId: "in_1", mode: "steer", text: "Write it up",
+      attachments: [], from: { kind: "user" }, clientRequestId: "req_1",
+    }));
+  }
+  lines.push(makeLine(start, "2026-12-16T08:30:00Z", {
+    type: "run.started", runId: "run_side_1", inputIds: withInput ? ["in_1"] : [],
+    generation: 1, engineRef: { driver: "codex", id: "sess-side-1" },
+  }));
+  items.forEach((body, index) => {
+    lines.push(makeLine(start + 1 + index, "2026-12-16T08:30:01Z", {
       type: "item.completed",
       runId: "run_side_1",
       engineLocator: null,
       item: makeItem(threadId, "run_side_1", "item_" + (index + 1), "2026-12-16T08:30:01Z", body as never),
-    }),
-  ),
-  makeLine(items.length + 3, "2026-12-16T08:30:02Z", { type: "run.finished", runId: "run_side_1", outcome: "completed" }),
-];
+    }));
+  });
+  lines.push(makeLine(start + 1 + items.length, "2026-12-16T08:30:02Z", {
+    type: "run.finished", runId: "run_side_1", outcome: "completed",
+  }));
+  return lines;
+}
 const answer = (text: string) => ({ type: "assistant_message", phase: "final_answer", messageId: "msg_1", text, streaming: false });
 
 let cleanup: (() => void) | null = null;
@@ -158,7 +144,7 @@ function mountSideTimeline(options: {
   document.body.appendChild(host);
   const root = createRoot(host);
   setGoat2FilesClient(client);
-  const lines = options.lines ?? assistantMessageLines(options.sideCard.id, options.text ?? "");
+  const lines = options.lines ?? runLines(options.sideCard.id, [answer(options.text ?? "")], false);
 
   act(() => {
     root.render(
@@ -198,29 +184,40 @@ function mountSideTimeline(options: {
   return { client, host, parentRef, sideRef, sideThreadKey };
 }
 
+const localPair = (id: string) => ({
+  parentCard: makeCard("main-" + id, { engine: { ...baseCard.engine, cwd: "/repo" } }),
+  sideCard: makeCard("side-" + id, { sideChatOf: "main-" + id, engine: { ...baseCard.engine, cwd: "/repo" } }),
+});
+const panelOf = (ref: Parameters<typeof selectThreadRightPanelState>[1]) =>
+  selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+const click = (element: HTMLElement | null) => act(async () => {
+  expect(element).not.toBeNull();
+  element!.click();
+  await Promise.resolve();
+});
+
+function mountLocalMessage(id: string, text: string) {
+  return mountSideTimeline({ ...localPair(id), text, passExplicitPanelThreadId: true });
+}
+
+function openFileLink(host: HTMLElement, selector = "button[data-markdown-file-link]") {
+  return click(host.querySelector<HTMLButtonElement>(selector));
+}
+
+function expectFileTab(parent: ScopedThreadRef, fileId: string) {
+  const panel = panelOf(parent);
+  expect(panel.isOpen).toBe(true);
+  expect(panel.activeSurfaceId).toBe(fileId);
+  expect(panel.surfaces.map((s) => s.kind)).toEqual(["side-chat", "file"]);
+  return panel.surfaces.find((s) => s.kind === "file");
+}
+
 it("clicking a file:// hyperlink in a Side Chat opens a new File tab in the parent thread's Right Panel", async () => {
-  const parentCard = makeCard("main-1", { engine: { ...baseCard.engine, cwd: "/repo" } });
-  const sideCard = makeCard("side-1", { sideChatOf: "main-1", engine: { ...baseCard.engine, cwd: "/repo" } });
-  const { host, parentRef, sideRef } = mountSideTimeline({
-    parentCard,
-    sideCard,
-    text: "Inspect [notes.md](file:///repo/docs/notes.md#L12) for details.",
-    passExplicitPanelThreadId: true,
-  });
+  const text = "Inspect [notes.md](file:///repo/docs/notes.md#L12) for details.";
+  const { host, parentRef, sideRef } = mountLocalMessage("1", text);
+  await openFileLink(host);
 
-  const linkButton = host.querySelector<HTMLButtonElement>("button[data-markdown-file-link]");
-  expect(linkButton).not.toBeNull();
-
-  await act(async () => {
-    linkButton!.click();
-    await Promise.resolve();
-  });
-
-  const parentPanel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, parentRef);
-  expect(parentPanel.isOpen).toBe(true);
-  expect(parentPanel.activeSurfaceId).toBe("file:docs/notes.md");
-  expect(parentPanel.surfaces.map((s) => s.kind)).toEqual(["side-chat", "file"]);
-  const fileSurface = parentPanel.surfaces.find((s) => s.kind === "file");
+  const fileSurface = expectFileTab(parentRef, "file:docs/notes.md");
   expect(fileSurface).toMatchObject({ kind: "file", relativePath: "docs/notes.md", revealLine: 12 });
 
   // Nothing was written to an orphaned side-chat panel entry.
@@ -242,44 +239,18 @@ it("falls back to card.sideChatOf automatically even when panelThreadId is omitt
     expect(client.getSnapshot().state.cards[sideThreadKey]).toBeDefined();
     expect(host.querySelector('button[data-markdown-file-link="src/app.ts"]')).not.toBeNull();
   });
-  const linkButton = host.querySelector<HTMLButtonElement>('button[data-markdown-file-link="src/app.ts"]');
-  expect(linkButton).not.toBeNull();
+  await openFileLink(host, 'button[data-markdown-file-link="src/app.ts"]');
 
-  await act(async () => {
-    linkButton!.click();
-    await Promise.resolve();
-  });
-
-  const parentPanel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, parentRef);
-  expect(parentPanel.isOpen).toBe(true);
-  expect(parentPanel.activeSurfaceId).toBe("file:src/app.ts");
-  expect(parentPanel.surfaces.map((s) => s.kind)).toEqual(["side-chat", "file"]);
+  expectFileTab(parentRef, "file:src/app.ts");
   expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(sideRef)]).toBeUndefined();
 });
 
 it("clicking an absolute file:// hyperlink outside the workspace in a Side Chat opens a new File tab in the parent Right Panel", async () => {
-  const parentCard = makeCard("main-2", { engine: { ...baseCard.engine, cwd: "/repo" } });
-  const sideCard = makeCard("side-2", { sideChatOf: "main-2", engine: { ...baseCard.engine, cwd: "/repo" } });
-  const { host, parentRef, sideRef } = mountSideTimeline({
-    parentCard,
-    sideCard,
-    text: "Open [summary.md](file:///tmp/notes/summary.md#L5).",
-    passExplicitPanelThreadId: true,
-  });
+  const { host, parentRef, sideRef } = mountLocalMessage("2", "Open [summary.md](file:///tmp/notes/summary.md#L5).");
+  await openFileLink(host);
 
-  const linkButton = host.querySelector<HTMLButtonElement>("button[data-markdown-file-link]");
-  expect(linkButton).not.toBeNull();
-
-  await act(async () => {
-    linkButton!.click();
-    await Promise.resolve();
-  });
-
-  const parentPanel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, parentRef);
-  expect(parentPanel.isOpen).toBe(true);
-  expect(parentPanel.activeSurfaceId).toBe("file:/tmp/notes/summary.md");
-  expect(parentPanel.surfaces.map((s) => s.kind)).toEqual(["side-chat", "file"]);
-  expect(parentPanel.surfaces.find((s) => s.kind === "file")).toMatchObject({
+  const fileSurface = expectFileTab(parentRef, "file:/tmp/notes/summary.md");
+  expect(fileSurface).toMatchObject({
     kind: "file",
     relativePath: "/tmp/notes/summary.md",
     revealLine: 5,
@@ -287,12 +258,6 @@ it("clicking an absolute file:// hyperlink outside the workspace in a Side Chat 
   expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(sideRef)]).toBeUndefined();
 });
 
-const localPair = (id: string) => ({
-  parentCard: makeCard("main-" + id, { engine: { ...baseCard.engine, cwd: "/repo" } }),
-  sideCard: makeCard("side-" + id, { sideChatOf: "main-" + id, engine: { ...baseCard.engine, cwd: "/repo" } }),
-});
-const panelOf = (ref: Parameters<typeof selectThreadRightPanelState>[1]) =>
-  selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
 /** A workspace search the test answers when it wants to. */
 function heldSearch(client: HostClient) {
   let answer!: (path: string) => void;
@@ -304,11 +269,6 @@ function heldSearch(client: HostClient) {
     await vi.advanceTimersByTimeAsync(10);
   });
 }
-const click = (element: HTMLElement | null) => act(async () => {
-  expect(element).not.toBeNull();
-  element!.click();
-  await Promise.resolve();
-});
 
 it.each([
   ["an absolute path with a line", "[codex-resume-argv.ts](/other/codex/src/codex-resume-argv.ts#L20)", "/other/codex/src/codex-resume-argv.ts", 20],
@@ -317,22 +277,27 @@ it.each([
   ["an inline code path", "`/other/codex/src/codex-resume-argv.ts:20`", "/other/codex/src/codex-resume-argv.ts", 20],
   ["a file:// range inside the workspace", "[notes.md](file:///repo/docs/notes.md#L97-L100)", "docs/notes.md", 97],
 ])("opens %s from a Side Chat beside it, at its line", async (_name, text, path, line) => {
-  const { host, parentRef, sideRef } = mountSideTimeline({ ...localPair("range"), text, passExplicitPanelThreadId: true });
-  await click(host.querySelector<HTMLElement>("button[data-markdown-file-link]"));
+  const { host, parentRef, sideRef } = mountLocalMessage("range", text);
+  await openFileLink(host);
   expect(panelOf(parentRef).activeSurfaceId).toBe("file:" + path);
   expect(panelOf(parentRef).surfaces.at(-1)).toMatchObject({ kind: "file", relativePath: path, revealLine: line });
   // The same link again keeps one tab and reveals its line again.
-  await click(host.querySelector<HTMLElement>("button[data-markdown-file-link]"));
+  await openFileLink(host);
   expect(panelOf(parentRef).surfaces.map((s) => s.kind)).toEqual(["side-chat", "file"]);
   expect(panelOf(parentRef).surfaces.at(-1)).toMatchObject({ revealRequestId: 2 });
   expect(panelOf(sideRef).surfaces).toEqual([]);
 });
 
-it("opens a relative link soon after the click while the workspace search has not answered, then shows the file it names", async () => {
-  const { host, parentRef, client } = mountSideTimeline({ ...localPair("slow"), text: "See `http.ts:20`.", passExplicitPanelThreadId: true });
+async function startPendingSearch(id: string) {
+  const { host, parentRef, client } = mountLocalMessage(id, "See `http.ts:20`.");
   const answerSearch = heldSearch(client);
   vi.useFakeTimers();
-  await click(host.querySelector<HTMLElement>("button[data-markdown-file-link]"));
+  await openFileLink(host);
+  return { parentRef, answerSearch };
+}
+
+it("opens a relative link soon after the click while the workspace search has not answered, then shows the file it names", async () => {
+  const { parentRef, answerSearch } = await startPendingSearch("slow");
   await act(() => vi.advanceTimersByTimeAsync(1000));
   expect(panelOf(parentRef).activeSurfaceId).toBe("file:http.ts");
 
@@ -342,10 +307,7 @@ it("opens a relative link soon after the click while the workspace search has no
 });
 
 it("leaves the person where they are when a late search answer arrives after they went back to the Side Chat", async () => {
-  const { host, parentRef, client } = mountSideTimeline({ ...localPair("back"), text: "See `http.ts:20`.", passExplicitPanelThreadId: true });
-  const answerSearch = heldSearch(client);
-  vi.useFakeTimers();
-  await click(host.querySelector<HTMLElement>("button[data-markdown-file-link]"));
+  const { parentRef, answerSearch } = await startPendingSearch("back");
   await act(() => vi.advanceTimersByTimeAsync(1000));
   act(() => useRightPanelStore.getState().activateSurface(parentRef, "side-chat:side-back"));
   await answerSearch("src/cloud/http.ts");
@@ -353,10 +315,7 @@ it("leaves the person where they are when a late search answer arrives after the
 });
 
 it("does not pull the person out of a tab they opened while the search was still running", async () => {
-  const { host, parentRef, client } = mountSideTimeline({ ...localPair("away"), text: "See `http.ts:20`.", passExplicitPanelThreadId: true });
-  const answerSearch = heldSearch(client);
-  vi.useFakeTimers();
-  await click(host.querySelector<HTMLElement>("button[data-markdown-file-link]"));
+  const { parentRef, answerSearch } = await startPendingSearch("away");
   act(() => useRightPanelStore.getState().open(parentRef, "diff"));
   await act(() => vi.advanceTimersByTimeAsync(1000));
   await answerSearch("src/cloud/http.ts");
@@ -365,8 +324,8 @@ it("does not pull the person out of a tab they opened while the search was still
 });
 
 it("opens a media file link from a Side Chat as a tab", async () => {
-  const { host, parentRef, sideRef } = mountSideTimeline({ ...localPair("media"), text: "Look at [shot.png](/other/shots/shot.png).", passExplicitPanelThreadId: true });
-  await click(host.querySelector<HTMLElement>("button[data-markdown-file-link]"));
+  const { host, parentRef, sideRef } = mountLocalMessage("media", "Look at [shot.png](/other/shots/shot.png).");
+  await openFileLink(host);
   expect(panelOf(parentRef).activeSurfaceId).toBe("file:/other/shots/shot.png");
   expect(panelOf(sideRef).surfaces).toEqual([]);
 });
@@ -428,9 +387,8 @@ it("keeps a main thread's artifact chip in its own panel", async () => {
 });
 
 it("opens a file attached to a Side Chat message, kept under the side thread that holds it", async () => {
-  const pair = localPair("att");
   const { host, parentRef, sideRef } = mountSideTimeline({
-    ...pair,
+    ...localPair("att"),
     lines: [
       makeLine(1, "2026-12-16T08:30:00Z", {
         type: "input.accepted", inputId: "in_1", mode: "steer", text: "Read this", from: { kind: "user" }, clientRequestId: "req_1",

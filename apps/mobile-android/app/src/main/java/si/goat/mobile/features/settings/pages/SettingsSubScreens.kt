@@ -93,6 +93,29 @@ fun SettingsSubScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
     val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        var countedVisible = false
+        fun setVisible(visible: Boolean) {
+            if (countedVisible == visible) return
+            countedVisible = visible
+            viewModel.setScreenVisible(visible)
+        }
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            setVisible(true)
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> setVisible(true)
+                Lifecycle.Event.ON_STOP -> setVisible(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            setVisible(false)
+        }
+    }
     // Both pages show something the person may just have changed outside the app: the permission or a browser sign-in.
     if (route == SettingsRoute.NOTIFICATIONS || route == SettingsRoute.CONNECTORS || route == SettingsRoute.AGENT_APPROVALS) {
         DisposableEffect(lifecycleOwner, viewModel) {
@@ -106,9 +129,14 @@ fun SettingsSubScreen(
         }
     }
     val local = if (route == SettingsRoute.NOTIFICATIONS && viewModel.useDeviceAlertPreferences) {
-        rememberLocalNotifications()
+        rememberLocalNotifications(onChanged = { viewModel.refreshIfLoaded(reloadRemote = false) })
     } else null
-    LaunchedEffect(viewModel) { if (viewModel.uiState.value.loadState is SettingsSuiteLoadState.Idle) viewModel.load() }
+    LaunchedEffect(viewModel, route) {
+        if (viewModel.uiState.value.loadState is SettingsSuiteLoadState.Idle) viewModel.load()
+        else viewModel.refreshIfLoaded(
+            reloadRemote = route == SettingsRoute.PAIRED_HOSTS || route == SettingsRoute.HUB_DEVICES,
+        )
+    }
     val notificationsCopy = if (route == SettingsRoute.NOTIFICATIONS) rememberSettingsNotificationsCopy() else SettingsNotificationsCopy.ENGLISH
     val page = if (route == SettingsRoute.ACCOUNT_DELETE) null else state.page(route, environmentId, notificationsCopy)
     val loadedSnapshot = state.snapshotFor(route)
@@ -264,7 +292,7 @@ internal data class LocalNotifications(
 )
 
 @Composable
-private fun rememberLocalNotifications(): LocalNotifications {
+private fun rememberLocalNotifications(onChanged: () -> Unit = {}): LocalNotifications {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val preferences = remember(context) { PhoneAlertPreferences(context) }
@@ -274,20 +302,25 @@ private fun rememberLocalNotifications(): LocalNotifications {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         granted = permissionGranted()
         if (granted) { preferences.enabled = true; localEnabled = true }
+        onChanged()
     }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                localEnabled = preferences.enabled
-                granted = permissionGranted()
+                val nextLocal = preferences.enabled
+                val nextGranted = permissionGranted()
+                val changed = nextLocal != localEnabled || nextGranted != granted
+                localEnabled = nextLocal
+                granted = nextGranted
+                if (changed) onChanged()
             }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
     val onLocalAlerts: (Boolean) -> Unit = { enabled ->
-        if (!enabled) { preferences.enabled = false; localEnabled = false }
-        else if (permissionGranted()) { preferences.enabled = true; localEnabled = true; granted = true }
+        if (!enabled) { preferences.enabled = false; localEnabled = false; onChanged() }
+        else if (permissionGranted()) { preferences.enabled = true; localEnabled = true; granted = true; onChanged() }
         else if (si.goat.mobile.core.push.prepareAlertPermission(context, automatic = false)) {
             launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }

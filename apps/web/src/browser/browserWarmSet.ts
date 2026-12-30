@@ -1,10 +1,6 @@
-/**
- * Warm guests kept in total: always-kept tabs (protected, unknown, new) take slots first, idle tabs fill the rest. An agent's
- * tab counts like any other: while its thread runs it is not known idle, and the desktop refuses to hibernate a tab an agent
- * is still driving (AutomationAgentTabSleep.ts); the agent's next step wakes a tab that slept.
- * Each warm guest holds a renderer process and its GPU surfaces; a hibernated tab keeps its URL, scroll, zoom, mute,
- * color scheme and a redacted poster (browserTabPosters.ts), so three warm idle tabs cost little continuity.
- */
+// Each warm guest holds a renderer and GPU surfaces. Protected, unknown and new tabs take
+// slots first. The desktop also blocks sleep during active automation. A later agent step
+// wakes a sleeping tab with its saved display state and redacted poster.
 export const DEFAULT_BROWSER_WARM_SOFT_CAP = 3;
 /** A known-idle, unprotected background tab hibernates this long after its last activity. */
 export const DEFAULT_BROWSER_IDLE_TTL_MS = 90_000;
@@ -18,12 +14,8 @@ export interface BrowserWarmLimits {
   readonly idleTtlMs: number;
 }
 
-/**
- * SB-09: warm idle guests give way first when memory runs short. Elevated keeps the most recent idle tab for half the
- * time; critical keeps none (a known-idle background tab hibernates as soon as its show request is older than the
- * request grace). Protected, unknown and new tabs stay warm at every level (selectWarmBrowserTabIds keeps them
- * outside the cap).
- */
+// Pressure reduces idle capacity only. Even at critical pressure, keep protected tabs,
+// tabs of unknown readiness and tabs within the request grace period.
 export function browserWarmLimits(memory: BrowserMemoryTone): BrowserWarmLimits {
   if (memory === "critical") return { softCap: 0, idleTtlMs: 20_000 };
   if (memory === "elevated") return { softCap: 1, idleTtlMs: 45_000 };

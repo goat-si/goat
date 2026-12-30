@@ -1,10 +1,5 @@
-// Seam wrapper that adds live Hover Preview (ThreadHoverPreviewCard) to a sidebar thread row
-// whenever that thread has an active browser tab or live agent cursor space.
-// Supports pure Fragment attachment via threadKey (preserving strict <ul> > <li> markup),
-// keyboard focus/blur support, mutual exclusion across nested launch-group rows, real per-thread
-// environmentId resolution, and coordinate-free cursor subscriptions. While its card is pending or open the row owns
-// the sidebar's one hover surface (components/sidebar/sidebarHoverSurface.ts): the row's details tooltip stays closed,
-// a control in the row with its own tooltip takes over (the card closes), and back on the row body the card returns.
+// A pending or open preview suppresses the row tooltip. A control's tooltip takes priority
+// until the pointer returns to the row body. Nested rows share one preview at a time.
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import {

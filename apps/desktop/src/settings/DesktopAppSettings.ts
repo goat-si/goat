@@ -1,6 +1,3 @@
-// Subset of GOAT v1 apps/desktop/src/settings/DesktopAppSettings.ts: the main window size constants
-// and the saved window state (v1 keeps mainWindowBounds / mainWindowMaximized in its desktop
-// settings file; GOAT 2 has no other desktop settings yet, so they get their own small file).
 import { readFileSync } from "node:fs";
 import { writeFileAtomicGraceful } from "../app/enospcFallback.ts";
 
@@ -26,7 +23,6 @@ export interface MainWindowState {
 
 const isInt = (value: unknown): value is number => Number.isInteger(value);
 
-/** v1 DesktopWindowBoundsSchema: integer bounds, at least the minimum size. */
 function decodeBounds(value: unknown): DesktopWindowBounds | null {
   if (typeof value !== "object" || value === null) return null;
   const { x, y, width, height } = value as Record<string, unknown>;

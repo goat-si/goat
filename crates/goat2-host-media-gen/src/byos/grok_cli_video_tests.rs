@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    MediaGenerateVideoArgs, MediaProviderChoice, MediaVideoKeyframe, RuntimeMode, ThreadId,
+    MediaGenerateVideoArgs, MediaProviderChoice, MediaRouteKind, MediaVideoKeyframe, RuntimeMode,
+    ThreadId,
 };
 use goat2_host_assets::assets::AssetService;
 use serde_json::json;
@@ -15,6 +16,7 @@ use crate::byos::{CliCommandOutput, CliCommandSpec};
 use crate::context::MediaExecutionContext;
 use crate::providers::ProviderEndpoints;
 use crate::service::MediaGenService;
+use crate::tests::video_args;
 
 const SAMPLE_MP4: &[u8] = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41";
 
@@ -368,20 +370,10 @@ async fn grok_cli_video_end_to_end_t2v_i2v_r2v_guards_and_auto_routing() {
         .generate_video(
             &thread_ctx(&workspace),
             &MediaGenerateVideoArgs {
-                prompt: "Calm ocean wave at sunrise".into(),
-                provider: Some(MediaProviderChoice::Auto),
-                model: None,
-                image_path: None,
-                last_frame_path: None,
-                keyframes: Vec::new(),
-                reference_images: Vec::new(),
-                duration_seconds: None,
                 aspect_ratio: Some("16:9".into()),
                 resolution: Some("1080p".into()),
-                audio: None,
-                source_video_path: None,
-                output_path: None,
                 client_request_id: Some("grok-vid-auto-t2v".into()),
+                ..video_args(MediaProviderChoice::Auto, "Calm ocean wave at sunrise")
             },
         )
         .await
@@ -433,8 +425,6 @@ async fn grok_cli_video_end_to_end_t2v_i2v_r2v_guards_and_auto_routing() {
         .generate_video(
             &thread_ctx(&workspace),
             &MediaGenerateVideoArgs {
-                prompt: "Camera glides forward toward <IMAGE_1>".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
                 model: Some(GROK_CLI_VIDEO_MODEL_ID.into()),
                 image_path: Some(frame_path.display().to_string()),
                 last_frame_path: Some(end_path.display().to_string()),
@@ -446,10 +436,11 @@ async fn grok_cli_video_end_to_end_t2v_i2v_r2v_guards_and_auto_routing() {
                 duration_seconds: Some(5),
                 aspect_ratio: Some("16:9".into()),
                 resolution: Some("720p".into()),
-                audio: None,
-                source_video_path: None,
-                output_path: None,
                 client_request_id: Some("grok-vid-i2v-r2v".into()),
+                ..video_args(
+                    MediaProviderChoice::GrokCli,
+                    "Camera glides forward toward <IMAGE_1>",
+                )
             },
         )
         .await
@@ -476,20 +467,13 @@ async fn grok_cli_video_end_to_end_t2v_i2v_r2v_guards_and_auto_routing() {
         .generate_video(
             &thread_ctx(&workspace),
             &MediaGenerateVideoArgs {
-                prompt: "loop".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
-                model: None,
                 image_path: Some(frame_path.display().to_string()),
                 last_frame_path: Some(end_path.display().to_string()),
-                keyframes: Vec::new(),
-                reference_images: Vec::new(),
                 duration_seconds: Some(6),
                 aspect_ratio: Some("16:9".into()),
                 resolution: Some("1080p".into()),
-                audio: None,
-                source_video_path: None,
-                output_path: None,
                 client_request_id: Some("grok-vid-1080-cap".into()),
+                ..video_args(MediaProviderChoice::GrokCli, "loop")
             },
         )
         .await
@@ -521,20 +505,9 @@ async fn grok_cli_video_end_to_end_t2v_i2v_r2v_guards_and_auto_routing() {
         .generate_video(
             &thread_ctx(&workspace),
             &MediaGenerateVideoArgs {
-                prompt: "ssrf test".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
-                model: None,
-                image_path: None,
-                last_frame_path: None,
-                keyframes: Vec::new(),
-                reference_images: Vec::new(),
                 duration_seconds: Some(4),
-                aspect_ratio: None,
-                resolution: None,
-                audio: None,
-                source_video_path: None,
-                output_path: None,
                 client_request_id: Some("grok-vid-ssrf".into()),
+                ..video_args(MediaProviderChoice::GrokCli, "ssrf test")
             },
         )
         .await
@@ -556,20 +529,9 @@ async fn grok_cli_video_end_to_end_t2v_i2v_r2v_guards_and_auto_routing() {
         .generate_video(
             &thread_ctx(&workspace),
             &MediaGenerateVideoArgs {
-                prompt: "disabled grok".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
-                model: None,
-                image_path: None,
-                last_frame_path: None,
-                keyframes: Vec::new(),
-                reference_images: Vec::new(),
                 duration_seconds: Some(4),
-                aspect_ratio: None,
-                resolution: None,
-                audio: None,
-                source_video_path: None,
-                output_path: None,
                 client_request_id: Some("grok-vid-disabled".into()),
+                ..video_args(MediaProviderChoice::GrokCli, "disabled grok")
             },
         )
         .await
@@ -628,20 +590,11 @@ async fn grok_cli_video_downloads_signed_remote_url_fallback_and_verifies_mp4_ma
         .generate_video(
             &thread_ctx(&workspace),
             &MediaGenerateVideoArgs {
-                prompt: "Sunrise over mountains".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
-                model: None,
-                image_path: None,
-                last_frame_path: None,
-                keyframes: Vec::new(),
-                reference_images: Vec::new(),
                 duration_seconds: Some(4),
                 aspect_ratio: Some("16:9".into()),
                 resolution: Some("480p".into()),
-                audio: None,
-                source_video_path: None,
-                output_path: None,
                 client_request_id: Some("grok-vid-url-fallback".into()),
+                ..video_args(MediaProviderChoice::GrokCli, "Sunrise over mountains")
             },
         )
         .await
@@ -684,20 +637,12 @@ async fn grok_cli_video_picks_model_from_grok_models_and_omits_m_when_absent() {
     svc.generate_video(
         &thread_ctx(&workspace),
         &MediaGenerateVideoArgs {
-            prompt: "Sunset wave".into(),
-            provider: Some(MediaProviderChoice::GrokCli),
             model: Some(GROK_CLI_VIDEO_MODEL_ID.into()),
-            image_path: None,
-            last_frame_path: None,
-            keyframes: Vec::new(),
-            reference_images: Vec::new(),
             duration_seconds: Some(6),
             aspect_ratio: Some("1:1".into()),
             resolution: Some("720p".into()),
-            audio: None,
-            source_video_path: None,
-            output_path: None,
             client_request_id: Some("grok-vid-model-select-1".into()),
+            ..video_args(MediaProviderChoice::GrokCli, "Sunset wave")
         },
     )
     .await
@@ -721,20 +666,12 @@ async fn grok_cli_video_picks_model_from_grok_models_and_omits_m_when_absent() {
     svc.generate_video(
         &thread_ctx(&workspace),
         &MediaGenerateVideoArgs {
-            prompt: "Morning fog".into(),
-            provider: Some(MediaProviderChoice::GrokCli),
             model: Some(GROK_CLI_VIDEO_MODEL_ID.into()),
-            image_path: None,
-            last_frame_path: None,
-            keyframes: Vec::new(),
-            reference_images: Vec::new(),
             duration_seconds: Some(6),
             aspect_ratio: Some("1:1".into()),
             resolution: Some("720p".into()),
-            audio: None,
-            source_video_path: None,
-            output_path: None,
             client_request_id: Some("grok-vid-model-select-2".into()),
+            ..video_args(MediaProviderChoice::GrokCli, "Morning fog")
         },
     )
     .await
@@ -816,20 +753,12 @@ async fn grok_cli_video_collects_output_from_grok_session_folder_and_refuses_esc
         .generate_video(
             &thread_ctx(&workspace),
             &MediaGenerateVideoArgs {
-                prompt: "Session folder output test".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
                 model: Some(GROK_CLI_VIDEO_MODEL_ID.into()),
-                image_path: None,
-                last_frame_path: None,
-                keyframes: Vec::new(),
-                reference_images: Vec::new(),
                 duration_seconds: Some(13),
                 aspect_ratio: Some("1:1".into()),
                 resolution: Some("720p".into()),
-                audio: None,
-                source_video_path: None,
-                output_path: None,
                 client_request_id: Some("grok-vid-session-reported".into()),
+                ..video_args(MediaProviderChoice::GrokCli, "Session folder output test")
             },
         )
         .await
@@ -859,20 +788,12 @@ async fn grok_cli_video_collects_output_from_grok_session_folder_and_refuses_esc
         .generate_video(
             &thread_ctx(&workspace),
             &MediaGenerateVideoArgs {
-                prompt: "Session folder scan test".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
                 model: Some(GROK_CLI_VIDEO_MODEL_ID.into()),
-                image_path: None,
-                last_frame_path: None,
-                keyframes: Vec::new(),
-                reference_images: Vec::new(),
                 duration_seconds: Some(6),
                 aspect_ratio: Some("1:1".into()),
                 resolution: Some("720p".into()),
-                audio: None,
-                source_video_path: None,
-                output_path: None,
                 client_request_id: Some("grok-vid-session-scan".into()),
+                ..video_args(MediaProviderChoice::GrokCli, "Session folder scan test")
             },
         )
         .await
@@ -905,20 +826,12 @@ async fn grok_cli_video_collects_output_from_grok_session_folder_and_refuses_esc
         .generate_video(
             &thread_ctx(&workspace),
             &MediaGenerateVideoArgs {
-                prompt: "Escape test".into(),
-                provider: Some(MediaProviderChoice::GrokCli),
                 model: Some(GROK_CLI_VIDEO_MODEL_ID.into()),
-                image_path: None,
-                last_frame_path: None,
-                keyframes: Vec::new(),
-                reference_images: Vec::new(),
                 duration_seconds: Some(6),
                 aspect_ratio: Some("1:1".into()),
                 resolution: Some("720p".into()),
-                audio: None,
-                source_video_path: None,
-                output_path: None,
                 client_request_id: Some("grok-vid-session-escape".into()),
+                ..video_args(MediaProviderChoice::GrokCli, "Escape test")
             },
         )
         .await
@@ -956,20 +869,12 @@ async fn grok_cli_video_collects_output_from_grok_session_folder_and_refuses_esc
             .generate_video(
                 &thread_ctx(&workspace),
                 &MediaGenerateVideoArgs {
-                    prompt: "Symlinked sessions root test".into(),
-                    provider: Some(MediaProviderChoice::GrokCli),
                     model: Some(GROK_CLI_VIDEO_MODEL_ID.into()),
-                    image_path: None,
-                    last_frame_path: None,
-                    keyframes: Vec::new(),
-                    reference_images: Vec::new(),
                     duration_seconds: Some(6),
                     aspect_ratio: Some("1:1".into()),
                     resolution: Some("720p".into()),
-                    audio: None,
-                    source_video_path: None,
-                    output_path: None,
                     client_request_id: Some("grok-vid-symlink-sessions-root".into()),
+                    ..video_args(MediaProviderChoice::GrokCli, "Symlinked sessions root test")
                 },
             )
             .await

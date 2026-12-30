@@ -1,17 +1,11 @@
-// Main-process controller that guarantees a live renderer with an active Goat2BrowserHost agent-tab
-// listener before openAgentTab dispatches IPC (#7090). When zero desktop windows are open, it single-flight
-// creates a hidden, non-focus-stealing background BrowserWindow (show: false) and waits bounded by
-// deadlineAt / readyTimeoutMs. If a window cannot be created or exits before becoming ready, it fails fast
-// with a definite refusal (nothingSent: true) instead of hanging openWaitMs -> unknown_outcome.
+// Wait for the renderer's agent-tab listener before dispatch. If the hidden window
+// fails to start, we can still tell the caller that nothing was sent.
 import { deadlineClock, onRelayRequestCancelled, relayDeadlinePassed } from "../preview/automation/AutomationPort.ts";
 import type { AgentTabRendererReadyResult } from "../preview/automation/AutomationPortsContract.ts";
 
 /** Bounded wait for a hidden/loading renderer window to mount Goat2BrowserHost (strictly below openWaitMs=30s). */
 export const DEFAULT_AGENT_TAB_RENDERER_READY_TIMEOUT_MS = 15_000;
-/**
- * Reply headroom reserved before a relayed request's deadlineAt so a refusal always reaches the host's
- * TabRelay before its own timeout converts an already-written request into NoAnswer -> unknown_outcome (#7090).
- */
+// Leave time for TabRelay to receive the refusal before it reports unknown_outcome.
 export const AGENT_TAB_READY_DEADLINE_HEADROOM_MS = 500;
 
 export interface AgentTabHostWebContentsLike {

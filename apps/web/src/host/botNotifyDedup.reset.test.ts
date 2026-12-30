@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Fold } from "@goat2/contracts-rs";
 import { botAnswers } from "../bot-home/botChatText.ts";
 import { botDeliveredResultAt } from "../bot-home/BotLiveStatusFooter.tsx";
-import { BOT_RESULT_SEED_RANGES_KEPT, botResultWatermarkSeed, createBotResultWatermarks } from "./botNotifyDedup.ts";
+import { BOT_RESULT_SEED_RANGES_KEPT, botResultWatermarkSeed, createBotResultWatermarks } from "@goat2/client/bot-notify-dedup";
 import { blankCard, item, line } from "./fakeHost.ts";
 import { MAX_LIVE_THREAD_LINES } from "@goat2/client";
 import { apply, emptyState, emptyThread, type HostState } from "./store.ts";

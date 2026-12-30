@@ -111,9 +111,9 @@ pub(super) fn user_version(conn: &Connection) -> Result<u32, ArtifactStoreError>
 
 /// Connection settings for every connection (after the version check).
 pub(super) fn configure(conn: &Connection) -> Result<(), ArtifactStoreError> {
-    Journal::prepare(conn, "artifacts")
-        .and_then(|journal| journal.apply(conn, "FULL"))
-        .map_err(sql)?;
+    let journal = Journal::prepare(conn, "artifacts").map_err(sql)?;
+    configure_auto_vacuum(conn)?;
+    journal.apply(conn, "FULL").map_err(sql)?;
     conn.pragma_update(None, "journal_size_limit", WAL_TARGET_BYTES)
         .map_err(sql)?;
     conn.pragma_update(None, "secure_delete", "ON")
@@ -280,7 +280,7 @@ pub(super) fn migrate(
 }
 
 /// New databases use incremental auto-vacuum (must be set before the first table).
-pub(super) fn configure_auto_vacuum(conn: &Connection) -> Result<(), ArtifactStoreError> {
+fn configure_auto_vacuum(conn: &Connection) -> Result<(), ArtifactStoreError> {
     let pages: i64 = conn
         .pragma_query_value(None, "page_count", |r| r.get(0))
         .map_err(sql)?;

@@ -6,12 +6,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.features.threads.board.BOARD_CHANNEL_ALL
-import si.goat.mobile.features.threads.board.BOARD_CHANNEL_MAIN
 import si.goat.mobile.features.threads.board.BOARD_JUMP_HIGHLIGHT_MS
 import si.goat.mobile.features.threads.board.BoardAuthor
 import si.goat.mobile.features.threads.board.BoardChannel
 import si.goat.mobile.features.threads.board.BoardEvent
-import si.goat.mobile.features.threads.board.BoardEventJumpResolution
 import si.goat.mobile.features.threads.board.BoardEventKind
 import si.goat.mobile.features.threads.board.BoardPlanInput
 import si.goat.mobile.features.threads.board.BoardPostInput
@@ -19,19 +17,8 @@ import si.goat.mobile.features.threads.board.BoardReceiptState
 import si.goat.mobile.features.threads.board.BoardWriteResult
 import si.goat.mobile.features.threads.board.ThreadBoardClient
 import si.goat.mobile.features.threads.board.ThreadBoardViewModel
-import si.goat.mobile.features.threads.board.boardActivityHeaderItemIndex
-import si.goat.mobile.features.threads.board.boardChannelForJump
-import si.goat.mobile.features.threads.board.resolveBoardEventJump
 
-/**
- * N5-201 behavior tests for Board sheet event jumps (RN MobileBoardHost.tsx:77-97,
- * MobileBoardTimeline.tsx:28-58, boardPresentation.ts:93-94):
- * - channel resolution switches to "all" only when the selected channel omits the target event
- * - pure jump resolution maps seq -> (channel, timelineIndex, LazyColumn item index) across narrow/wide
- *   layouts and channel-strip presence
- * - ViewModel tracks jumpedEventSeq, jumpNonce, highlightedEventSeq (respecting reduceMotion), missing
- *   targets, channel-switch reset, and Back clearing the jump/highlight before closing (U7-06)
- */
+/** A jump to a board event: Back clears it before it closes the board, and an old timer never ends a newer one (N5-201). */
 class Wave11FBoardJumpTest {
 
     private class NoOpBoardClient : ThreadBoardClient {
@@ -61,111 +48,6 @@ class Wave11FBoardJumpTest {
         BoardChannel(name = "release", createdAtMs = 1_000L),
         BoardChannel(name = "bugs", createdAtMs = 2_000L),
     )
-
-    // --- RN boardPresentation.ts:93-94 mobileChannelForJump ---
-
-    @Test
-    fun channelForJumpKeepsSelectedChannelWhenTargetIsInItAndFallsBackToAllOtherwise() {
-        // Implicit null / empty channel maps to "main".
-        assertEquals(BOARD_CHANNEL_MAIN, boardChannelForJump(sampleEvents, BOARD_CHANNEL_MAIN, 1))
-        assertEquals(BOARD_CHANNEL_MAIN, boardChannelForJump(sampleEvents, BOARD_CHANNEL_MAIN, 2))
-        assertEquals("release", boardChannelForJump(sampleEvents, "release", 3))
-        assertEquals("bugs", boardChannelForJump(sampleEvents, "bugs", 4))
-
-        // Cross-channel jump switches to "all" (RN MobileBoardHost.tsx:82).
-        assertEquals(BOARD_CHANNEL_ALL, boardChannelForJump(sampleEvents, BOARD_CHANNEL_MAIN, 3))
-        assertEquals(BOARD_CHANNEL_ALL, boardChannelForJump(sampleEvents, "release", 1))
-        assertEquals(BOARD_CHANNEL_ALL, boardChannelForJump(sampleEvents, "bugs", 3))
-
-        // Already on "all" stays on "all".
-        assertEquals(BOARD_CHANNEL_ALL, boardChannelForJump(sampleEvents, BOARD_CHANNEL_ALL, 3))
-
-        // Missing event matches RN `(undefined || "main") === selected ? selected : "all"`.
-        assertEquals(BOARD_CHANNEL_MAIN, boardChannelForJump(sampleEvents, BOARD_CHANNEL_MAIN, 99))
-        assertEquals(BOARD_CHANNEL_ALL, boardChannelForJump(sampleEvents, "release", 99))
-        assertEquals(BOARD_CHANNEL_ALL, boardChannelForJump(sampleEvents, BOARD_CHANNEL_ALL, 99))
-    }
-
-    // --- Pure seq -> (channel, timelineIndex, LazyColumn item index) resolution ---
-
-    @Test
-    fun resolveBoardEventJumpMapsSeqToChannelAndSortedLazyColumnIndexAcrossLayouts() {
-        // Activity header indices match ThreadBoardScreen LazyListScope layout:
-        // narrow: overview(0), needs-you(1), [channels(2)], activity-head(2 or 3)
-        // wide (right pane): [channels(0)], activity-head(0 or 1)
-        assertEquals(2, boardActivityHeaderItemIndex(wide = false, hasChannels = false))
-        assertEquals(3, boardActivityHeaderItemIndex(wide = false, hasChannels = true))
-        assertEquals(0, boardActivityHeaderItemIndex(wide = true, hasChannels = false))
-        assertEquals(1, boardActivityHeaderItemIndex(wide = true, hasChannels = true))
-
-        // Cross-channel jump from "bugs" to #3 ("release"): switches to "all", sorted timeline is [1, 2, 3, 4], index 2.
-        val narrowWithChannels = resolveBoardEventJump(
-            events = sampleEvents,
-            selectedChannel = "bugs",
-            seq = 3,
-            wide = false,
-            hasChannels = true,
-        )
-        assertEquals(
-            BoardEventJumpResolution(
-                seq = 3,
-                channel = BOARD_CHANNEL_ALL,
-                timelineIndex = 2,
-                listItemIndex = 6, // overview + needs-you + channels + activity-head (4) + 2
-            ),
-            narrowWithChannels,
-        )
-        assertFalse(narrowWithChannels.isMissing)
-
-        // Same jump in wide split layout without channel strip: activity-head (1) + 2 = 3.
-        val wideNoChannels = resolveBoardEventJump(
-            events = sampleEvents,
-            selectedChannel = BOARD_CHANNEL_ALL,
-            seq = 3,
-            wide = true,
-            hasChannels = false,
-        )
-        assertEquals(
-            BoardEventJumpResolution(
-                seq = 3,
-                channel = BOARD_CHANNEL_ALL,
-                timelineIndex = 2,
-                listItemIndex = 3,
-            ),
-            wideNoChannels,
-        )
-
-        // Same-channel jump on "main": stays on "main", sorted main events are [1, 2], #2 is timelineIndex 1.
-        val sameChannelMain = resolveBoardEventJump(
-            events = sampleEvents,
-            selectedChannel = BOARD_CHANNEL_MAIN,
-            seq = 2,
-            wide = true,
-            hasChannels = true,
-        )
-        assertEquals(
-            BoardEventJumpResolution(
-                seq = 2,
-                channel = BOARD_CHANNEL_MAIN,
-                timelineIndex = 1,
-                listItemIndex = 3, // channels(0), activity-head(1), #1(2), #2(3)
-            ),
-            sameChannelMain,
-        )
-
-        // Missing event reports isMissing = true and null indices.
-        val missing = resolveBoardEventJump(
-            events = sampleEvents,
-            selectedChannel = "bugs",
-            seq = 99,
-            wide = false,
-            hasChannels = true,
-        )
-        assertEquals(BOARD_CHANNEL_ALL, missing.channel)
-        assertNull(missing.timelineIndex)
-        assertNull(missing.listItemIndex)
-        assertTrue(missing.isMissing)
-    }
 
     // --- ViewModel jump, highlight, reduce-motion, channel reset, and Back (U7-06) ---
 

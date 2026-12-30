@@ -78,8 +78,7 @@ pub enum LiveDecision {
     Approve(Option<LiveV2Id>),
 }
 
-/// Producers must stop on receiver drop. On revocation invalidate the binding,
-/// close the sender and discard queued data before forwarding any more events.
+/// Stop on receiver drop. On revocation invalidate the binding, close and discard queued events.
 pub struct LiveSubscription {
     updates: mpsc::Receiver<LiveUpdate>,
     context: Option<futures_util::future::BoxFuture<'static, LiveResult<Vec<LiveContextItem>>>>,
@@ -103,8 +102,7 @@ impl LiveSubscription {
         )
     }
 
-    /// Keep the read attached to the authorized subscription, including through
-    /// transport wrappers. No history is read for STT or on a scope change.
+    /// Keep reads on the authorized subscription. Skip history on scope changes and for STT.
     pub fn with_initial_context(
         mut self,
         read: impl Future<Output = LiveResult<Vec<LiveContextItem>>> + Send + 'static,
@@ -122,8 +120,7 @@ impl LiveSubscription {
 
     pub async fn recv(&mut self) -> Option<LiveUpdate> {
         let update = self.updates.recv().await?;
-        // A closed mpsc receiver otherwise drains pending observations even
-        // after its owner has revoked the connection and dropped the sender.
+        // Closing mpsc alone still drains queued observations after revocation.
         if self.updates.is_closed() {
             return None;
         }
@@ -131,10 +128,8 @@ impl LiveSubscription {
     }
 }
 
-/// Implementors own the current binding and revalidate it on every operation.
-/// Resolving a new scope invalidates pending approvals. Never transfer accepted jobs
-/// to a new target. A decision consumes one subject-, scope- and argument-bound
-/// request. Event IDs are idempotency keys, never authority.
+/// Recheck the binding on each operation. Scope changes invalidate approvals and never retarget jobs.
+/// Decisions consume one subject-, scope- and argument-bound request. Event IDs only deduplicate.
 #[async_trait]
 pub trait LiveActionPort: Send + Sync {
     async fn resolve(
@@ -168,25 +163,20 @@ pub trait LiveActionPort: Send + Sync {
     async fn subscribe(&self, scope: &LiveScope) -> LiveResult<LiveSubscription>;
     /// Release observations, pending approvals and subscriptions, preserving accepted jobs.
     async fn disconnect(&self, principal: &LivePrincipal);
-    /// Whether what a chat holds may go to a voice vendor (a provider instance or a reserved
-    /// `live-voice:` id). `target` is `thread:<id>` or `bot:<id>`. A port that does not answer
-    /// refuses.
+    /// May this vendor receive `thread:<id>` or `bot:<id>` content? Default deny.
+    /// Vendors are provider instances or reserved `live-voice:` IDs.
     fn may_send_to_vendor(&self, _target: &str, _receiver: &str) -> bool {
         false
     }
-    /// Whether text a page writes may go to the vendor. It can quote any chat of this host, and of
-    /// other machines when `linked`. A port that does not answer refuses.
+    /// Page text can quote any local chat and, when `linked`, remote chats. Default deny.
     fn may_send_page_text(&self, _receiver: &str, _linked: bool) -> bool {
         false
     }
-    /// Whether a person allowed every Google Workspace app for the vendor, so that chats this host
-    /// cannot check may go there too, also those of a machine linked later. A port that does not
-    /// answer refuses.
+    /// Deny even future linked chats unless the vendor has approval for all Google Workspace apps.
     fn may_quote_linked_chats(&self, _receiver: &str) -> bool {
         false
     }
-    /// Differs once the answer of [Self::may_send_page_text] or [Self::may_quote_linked_chats] can
-    /// have changed during a call.
+    /// Changes when [Self::may_send_page_text] or [Self::may_quote_linked_chats] may change.
     fn transfer_changes(&self) -> (u64, usize) {
         (0, 0)
     }
@@ -208,8 +198,7 @@ impl SpeechService {
         self.live_action.set(port)
     }
 
-    /// [LiveActionPort::may_send_to_vendor] for a session's chat. A service without a host behind
-    /// it knows no chats.
+    /// [LiveActionPort::may_send_to_vendor] for this chat. A hostless service knows no chats.
     pub(crate) fn may_voice(
         &self,
         thread: Option<&str>,

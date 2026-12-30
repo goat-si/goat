@@ -1,12 +1,7 @@
-//! Rate-limit accounting for native forge requests: a 10% reserve and a fail-closed canary.
-//!
-//! Each credential scope starts unknown. The first request is the canary: it alone may go out
-//! until its answer shows the provider's quota headers. A canary (or any later answer) without
-//! well-formed quota headers marks the scope unverified for a cooldown, and every request in it is
-//! refused until then. Only a canary moves a scope out of the unknown or unverified state, and an
-//! answer to a request admitted before the scope's last canary or failed verification counts only
-//! if it is itself a failed verification. A known quota admits background requests only while more
-//! than 10% of the limit remains, so pollers never spend the share an interactive action needs.
+//! Each credential starts with one exclusive canary. Only a canary can establish quota. Missing
+//! or malformed headers on any response block the scope through cooldown. Responses predating
+//! the latest canary or verification failure count only if verification fails again. Background
+//! requests must leave 10% of the limit for interactive use.
 
 use std::{
     collections::HashMap,
@@ -142,8 +137,7 @@ enum ScopeState {
     Unverified { until_ms: u64 },
 }
 
-/// A scope's state and its generation: bumped by every canary and every failed verification, so
-/// answers to requests admitted earlier cannot overwrite what came after them.
+/// Each canary or failed verification invalidates older quota observations.
 #[derive(Clone, Copy, Debug)]
 struct Scope {
     state: ScopeState,
@@ -276,9 +270,8 @@ impl QuotaPermit {
         self.canary
     }
 
-    /// Record the quota an answer carried. Missing or malformed quota headers always fail closed;
-    /// a good answer counts only within the generation it was admitted in, and only a canary moves
-    /// the scope from unknown to known.
+    /// Malformed or missing headers always fail closed. Accept valid headers only from the
+    /// current generation. Only a canary can establish an unknown quota.
     pub fn observe(mut self, headers: &HeaderMap, now_ms: u64) {
         self.resolved = true;
         let parsed = self.guard.headers.parse(headers, now_ms);

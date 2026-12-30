@@ -20,14 +20,14 @@ use goat2_contracts::{
     AssistantMessagePhase, AutoReviewDecision, EngineDriver, ItemId, MessageId, NativeItemRef,
     NativeRefStrength, PlanId, PlanStep, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
-use goat2_engine_api::{EngineEvent, tool_media};
+use goat2_engine_api::{EngineEvent, tool_media, tool_redaction::scrub_unified_patch_with};
 use serde_json::{Value, json};
 
 use super::body::{
     append_tool_images, inline_result_images, started_tool_body, tool_body, tool_status,
     workspace_read_image,
 };
-use super::diff::{FILE_CHANGE_PATCH_MAX_BYTES, scrub_unified_patch};
+use super::diff::FILE_CHANGE_PATCH_MAX_BYTES;
 use super::segments::{HOLD_MAX_BYTES, MarkdownScan, Segment};
 use super::tool_text::{TOOL_OUTPUT_READ_MAX_BYTES, value_text_within};
 use super::{ToolState, now_ms, rfc3339_ms};
@@ -278,7 +278,9 @@ impl TurnProjector {
                         // partial credential tail.
                         *patch_omitted = Some(true);
                     } else {
-                        let text = scrub_unified_patch(&self.redaction, &text);
+                        let text = scrub_unified_patch_with(&text, |s| {
+                            self.redaction.scrub_output_text(s)
+                        });
                         if text.len() <= FILE_CHANGE_PATCH_MAX_BYTES {
                             *patch = Some(text);
                         } else {

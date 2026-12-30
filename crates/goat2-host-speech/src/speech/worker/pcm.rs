@@ -1,5 +1,4 @@
-//! PCM decoding, size bounds and the long-audio split of the speech worker, as the retired TypeScript helper did
-//! them (lifted from GOAT 1 apps/server/src/speech/native.ts:9-122 @ 916b5ccc1b2).
+//! PCM limits and splitting from GOAT 1 `apps/server/src/speech/native.ts:9-122` at `916b5ccc1b2`.
 use super::{EngineErrorKind, Native};
 use base64::Engine as _;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
@@ -84,9 +83,8 @@ pub fn decode_pcm16(base64: &str, rate: u32) -> Result<Vec<f32>, &'static str> {
         .collect())
 }
 
-/// One-shot transcription (GOAT 1 native.ts:71-110): a model with an audio limit gets windows of half that
-/// limit, each cut at the quietest 20 ms of its last quarter; a window the model refuses as too long or too
-/// wordy is halved until it is 4,000 samples.
+/// GOAT 1 native.ts:71-110 cuts half-limit windows at the quietest 20 ms of the last quarter.
+/// Halve windows rejected for duration or output length down to 4,000 samples.
 pub fn transcribe<N: Native>(
     native: &mut N,
     max_audio_ms: i64,

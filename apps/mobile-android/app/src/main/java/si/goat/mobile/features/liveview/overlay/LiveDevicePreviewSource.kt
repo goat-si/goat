@@ -11,7 +11,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -33,6 +36,7 @@ import si.goat.mobile.features.liveview.devicepreview.*
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 internal fun parsePreviewImageDimensions(bytes: ByteArray): Pair<Int, Int>? =
     DevicePreviewLiveInput.parsePreviewImageDimensions(bytes)
@@ -43,6 +47,8 @@ private const val DEVICE_STREAM_SOCKET_PURPOSE = "device-stream"
 private val PERMANENT_STREAM_CLOSE_CODES = setOf(404, 1002, 1003, 4401)
 /** As often as iOS reads it (DevicePreviewViewModel.swift). */
 internal const val DEVICE_LIST_INTERVAL_MS = 5_000L
+/** The same while the thread has no device, which is nearly always. The next step of its agent asks at once ([refreshDevices]). */
+internal const val DEVICE_LIST_IDLE_INTERVAL_MS = 60_000L
 /** For a computer whose version has no device previews. */
 private const val DEVICE_LIST_RETRY_MS = 30_000L
 private const val DEVICE_LIST_MIN_GAP_MS = 1_000L
@@ -127,7 +133,8 @@ internal class LiveDevicePreviewSource(
         val devices = MutableStateFlow<List<DevicePreview>?>(null)
         val loadError = MutableStateFlow<Wave11FText?>(null)
         val hostState = MutableStateFlow(DevicePreviewHostState())
-        @Volatile var watchers = 0
+        /** The threads on screen, one entry for each watcher. */
+        val watched = CopyOnWriteArrayList<String>()
         @Volatile var watchJob: Job? = null
         val refreshNow: Channel<Unit> = Channel(Channel.CONFLATED)
     }
@@ -563,6 +570,7 @@ internal class LiveDevicePreviewSource(
             activeViewModels.add(viewModel)
         }
         restartPollJob(conn)
+        envId?.let { machine(it).refreshNow.trySend(Unit) } // The watcher may be in its long pause.
         return AutoCloseable {
             synchronized(connectionLock) {
                 conn.closed = true
@@ -584,18 +592,27 @@ internal class LiveDevicePreviewSource(
         val envId = environmentOf(threadId) ?: return AutoCloseable {}
         val machine = machine(envId)
         synchronized(machine) {
-            machine.watchers += 1
-            if (machine.watchJob == null) {
+            machine.watched += threadId
+            if (machine.watchJob != null) {
+                machine.refreshNow.trySend(Unit)
+            } else {
                 val scope = CoroutineScope(SupervisorJob() + (liveRpc?.liveViewDispatcher ?: Dispatchers.IO))
                 machine.watchJob = scope.launch {
+                    // A computer that is back is asked at once, whatever the pause after its failures was.
+                    coreClient.unwrapLiveCoreClient()?.runtime?.let { runtime ->
+                        val back = runtime.fastRecovery.connections.map { it[runtime.resolveRouteTarget(envId)?.transportEnvironmentId ?: envId] }
+                        launch { back.distinctUntilChanged().drop(1).collect { machine.refreshNow.trySend(Unit) } }
+                    }
                     var first = true
+                    var failures = 0
                     while (isActive) {
                         // A device screen that just opened loads the first list itself.
                         val screenLoads = first && machine.devices.value == null && machine.loadError.value == null &&
                             synchronized(connectionLock) { activeConnections.values.any { it.environmentId == envId } }
-                        val hasRoute = screenLoads || refreshQuietly(envId)
+                        val answer = if (screenLoads) DeviceListAnswer.LISTED else refreshQuietly(envId)
                         first = false
-                        withTimeoutOrNull(if (hasRoute) DEVICE_LIST_INTERVAL_MS else DEVICE_LIST_RETRY_MS) { machine.refreshNow.receive() }
+                        failures = if (answer == DeviceListAnswer.FAILED) failures + 1 else 0
+                        withTimeoutOrNull(devicePauseMs(machine, envId, answer, failures)) { machine.refreshNow.receive() }
                         // Each failed picture asks for the list. Once a second is enough.
                         delay(DEVICE_LIST_MIN_GAP_MS)
                     }
@@ -607,20 +624,39 @@ internal class LiveDevicePreviewSource(
             synchronized(machine) {
                 if (!open) return@AutoCloseable
                 open = false
-                machine.watchers -= 1
-                if (machine.watchers == 0) { machine.watchJob?.cancel(); machine.watchJob = null }
+                machine.watched.remove(threadId)
+                if (machine.watched.isEmpty()) { machine.watchJob?.cancel(); machine.watchJob = null }
             }
         }
     }
 
-    /** A refresh nobody asked for: a failure leaves what is shown, and shows no error. False when the computer cannot answer it at all. */
-    private suspend fun refreshQuietly(envId: String?): Boolean {
+    override fun refreshDevices(threadId: String) {
+        environmentOf(threadId)?.let { machine(it).refreshNow.trySend(Unit) }
+    }
+
+    private enum class DeviceListAnswer { LISTED, FAILED, NO_ROUTE }
+
+    /** Often only while there is something to follow: a device in a thread on screen, or an open device screen. */
+    private fun devicePauseMs(machine: MachineDevices, envId: String, answer: DeviceListAnswer, failures: Int): Long {
+        val screenIsOpen = synchronized(connectionLock) { activeConnections.values.any { it.environmentId == envId } }
+        val hasDevice = machine.devices.value?.let { all -> machine.watched.any { threadDevicePreviews(all, HostScopedThreadId.parse(it).threadId).isNotEmpty() } } == true
+        return when {
+            answer == DeviceListAnswer.NO_ROUTE -> DEVICE_LIST_RETRY_MS
+            screenIsOpen || hasDevice -> DEVICE_LIST_INTERVAL_MS
+            // A failure says nothing about devices. It is tried again soon, and less often while it goes on.
+            answer == DeviceListAnswer.FAILED -> (DEVICE_LIST_INTERVAL_MS shl (failures - 1).coerceIn(0, 4)).coerceAtMost(DEVICE_LIST_IDLE_INTERVAL_MS)
+            else -> DEVICE_LIST_IDLE_INTERVAL_MS
+        }
+    }
+
+    /** A refresh nobody asked for: a failure leaves what is shown, and shows no error. */
+    private suspend fun refreshQuietly(envId: String?): DeviceListAnswer {
         when (val res = liveRpc?.performDeviceHttpGet(envId, "/api/device/state")) {
             is CoreValueResult.Success -> applyStateResponse(res.value, activeThreadFallback(envId), envId)
-            is CoreValueResult.Failure -> return res.errorCode != DEVICE_ROUTE_MISSING
-            null -> return false
+            is CoreValueResult.Failure -> return if (res.errorCode == DEVICE_ROUTE_MISSING) DeviceListAnswer.NO_ROUTE else DeviceListAnswer.FAILED
+            null -> return DeviceListAnswer.NO_ROUTE
         }
-        return true
+        return DeviceListAnswer.LISTED
     }
 
     private fun normalizeTouchToPictureSpace(key: DevicePreviewKey, selected: DevicePreview?, touch: DeviceInput.Touch): NormalizedDevicePoint {

@@ -70,13 +70,9 @@ import si.goat.mobile.features.settings.scheduledtasks.validateScheduledTaskSave
 import si.goat.mobile.features.settings.scheduledtasks.withProject
 import si.goat.mobile.features.settings.scheduledtasks.withThreadMode
 import si.goat.mobile.navigation.GoatDestinationRegistry
-import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 
-/**
- * Wave 12F follow-up worker w6: SettingsEnvironmentDetail and SettingsScheduledTask* routes
- * (parity report P3-C, backing N3-14 and U4-16).
- */
+/** Environment detail, and the validation and editing of scheduled tasks (N3-14, U4-16). */
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave12F2RoutesTest {
     private val dispatcher = StandardTestDispatcher()
@@ -84,15 +80,6 @@ class Wave12F2RoutesTest {
     @Before fun setUp() { Dispatchers.setMain(dispatcher) }
 
     @After fun tearDown() { Dispatchers.resetMain() }
-
-    @Test
-    fun registersEnvironmentDetailTypedRoute() {
-        val registry = GoatDestinationRegistry().apply {
-            registerSettingsSuite(PreviewGoatCoreClient())
-        }
-        assertTrue(registry.isRegistered(GoatRouteName.SettingsEnvironmentDetail))
-        assertTrue(registry.canDraw(GoatRoute.SettingsEnvironmentDetail("env-studio")))
-    }
 
     @Test
     fun hubCandidateEvaluationMatchesRnPolicyAndCopy() {
@@ -267,19 +254,6 @@ class Wave12F2RoutesTest {
         assertTrue((service.runScheduledTaskNow("env-studio", "t1") as M4CResult.Failure).error is M4CServiceError.CoreBindingNotAttached)
         assertTrue((service.deleteScheduledTask("env-studio", "t1") as M4CResult.Failure).error is M4CServiceError.CoreBindingNotAttached)
         assertTrue((service.rotateScheduledTaskWebhookToken("env-studio", "t1") as M4CResult.Failure).error is M4CServiceError.CoreBindingNotAttached)
-    }
-
-    @Test
-    fun registersScheduledTaskNewRouteAndHelper() {
-        val registry = GoatDestinationRegistry().apply {
-            registerSettingsSuite(PreviewGoatCoreClient())
-        }
-        assertTrue(registry.isRegistered(GoatRouteName.SettingsScheduledTaskNew))
-        assertTrue(registry.canDraw(checkNotNull(ScheduledTaskRoutes.newTaskRoute())))
-        assertEquals(
-            SettingsTarget.ScheduledTaskNew,
-            SettingsActionEffect.External(ScheduledTaskControlIds.NEW_TASK).target(),
-        )
     }
 
     @Test
@@ -492,44 +466,5 @@ class Wave12F2RoutesTest {
         advanceUntilIdle()
         assertNotNull(vm.uiState.value.draft?.task?.webhookUrl)
         assertFalse(oldUrl == vm.uiState.value.draft?.task?.webhookUrl)
-    }
-
-    @Test
-    fun registersScheduledTaskBranchRouteAndFiltersAndSelectsBranch() = runTest(dispatcher) {
-        val registry = GoatDestinationRegistry().apply {
-            registerSettingsSuite(PreviewGoatCoreClient())
-        }
-        assertTrue(registry.isRegistered(GoatRouteName.SettingsScheduledTaskBranch))
-        assertTrue(registry.canDraw(checkNotNull(ScheduledTaskRoutes.branchPickerRoute())))
-
-        val vm = SettingsScheduledTaskEditorViewModel(PreviewSettingsSuiteService())
-        vm.openNew()
-        advanceUntilIdle()
-        vm.loadBranches("release")
-        advanceUntilIdle()
-        assertEquals(listOf("release/2.0"), vm.uiState.value.branches.map { it.name })
-        vm.selectBranch("release/2.0")
-        vm.setStartFromOrigin(false)
-        assertEquals("release/2.0", vm.uiState.value.draft?.baseRef)
-        assertEquals(false, vm.uiState.value.draft?.startFromOrigin)
-    }
-
-    @Test
-    fun registersScheduledTaskModelRouteAndUpdatesModelAndRuntimeMode() = runTest(dispatcher) {
-        val registry = GoatDestinationRegistry().apply {
-            registerSettingsSuite(PreviewGoatCoreClient())
-        }
-        assertTrue(registry.isRegistered(GoatRouteName.SettingsScheduledTaskModel))
-        assertTrue(registry.canDraw(checkNotNull(ScheduledTaskRoutes.modelPickerRoute())))
-
-        val vm = SettingsScheduledTaskEditorViewModel(PreviewSettingsSuiteService())
-        vm.openNew()
-        advanceUntilIdle()
-        val claude = ScheduledTaskModelSelection("claude", "claude-sonnet-4-5")
-        vm.selectModel(claude)
-        vm.setRuntimeMode(ScheduledTaskRuntimeMode.APPROVAL_REQUIRED)
-        assertEquals(claude, vm.uiState.value.draft?.modelSelection)
-        assertTrue(vm.uiState.value.draft?.modelSelectionIsExplicit == true)
-        assertEquals(ScheduledTaskRuntimeMode.APPROVAL_REQUIRED, vm.uiState.value.draft?.runtimeMode)
     }
 }

@@ -13,12 +13,10 @@ pub const AUTOMATION_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation";
 pub const AUTOMATION_SETTINGS_PANE: &str = "Automation";
 
-/// The Privacy & Security pane that holds the grant computer use needs to control other apps
-/// (Part 90 G-08). macOS 27.0 renamed Accessibility to "Device Control and Data Access"; macOS 27.3
-/// split it, and apps that control other apps through `AXUIElement` now need "System & App
-/// Protection Override" while Accessibility is for assistive technology. On 27.3 the old
-/// `Privacy_Accessibility` link opens the wrong list and the app is added by hand with +, so the
-/// pane opens at Privacy & Security and the name tells the person where to go.
+/// macOS 27.0 renamed Accessibility to "Device Control and Data Access". From 27.3, `AXUIElement`
+/// control needs "System & App Protection Override". The old Accessibility link now targets
+/// assistive technology, so open Privacy & Security and direct users to add the app manually with
+/// +.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MacosTccPaneKind {
     /// macOS 26 and earlier, or an unknown version: "Accessibility".

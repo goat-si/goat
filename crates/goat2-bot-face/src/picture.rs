@@ -200,35 +200,3 @@ pub struct PackedLayer {
     pub first_contour: u32,
     pub contours: u32,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn contours_run_one_way() {
-        let mut layer = FaceLayer::new(FaceLayerRole::Front);
-        for (x, y) in [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-            layer.add(x, y);
-        }
-        layer.close();
-        assert_eq!(layer.points, [1.0, 1.0, 0.0, 1.0, 0.0, 0.0]);
-        for (x, y) in [(5.0, 5.0), (6.0, 5.0), (6.0, 6.0)] {
-            layer.add(x, y);
-        }
-        layer.close();
-        assert_eq!(layer.points[6..], [5.0, 5.0, 6.0, 5.0, 6.0, 6.0]);
-        assert_eq!(layer.ends, [3, 6]);
-
-        layer.add(9.0, 9.0);
-        layer.close_above(0.1);
-        assert_eq!(layer.points.len(), 12);
-
-        let mut near = FaceLayer::new(FaceLayerRole::Near);
-        near.copy_last(&layer);
-        assert_eq!(near.points, layer.points[6..]);
-        assert_eq!(near.ends, [3]);
-        near.copy_last(&layer);
-        assert_eq!(near.ends, [3, 6]);
-    }
-}

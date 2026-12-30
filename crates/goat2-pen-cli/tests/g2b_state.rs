@@ -175,7 +175,11 @@ fn home_snapshot(n: &Node) -> BTreeMap<String, Vec<u8>> {
 }
 
 fn saved_files(v: &Value) -> BTreeMap<String, Vec<u8>> {
-    serde_json::from_value(v.clone()).unwrap()
+    serde_json::from_value::<BTreeMap<String, String>>(v.clone())
+        .unwrap()
+        .into_iter()
+        .map(|(name, text)| (name, text.into_bytes()))
+        .collect()
 }
 
 fn write_home(node: &Node, files: &BTreeMap<String, Vec<u8>>) {
@@ -192,7 +196,8 @@ fn restored_case(name: &str) {
     let recorded = recording();
     let case = &recorded[name];
     let original = saved_files(&case["home"]);
-    let mut after_go = saved_files(&case["go_files"]);
+    let expected = saved_files(&case["go_files"]);
+    let mut after_go = expected.clone();
     // Restore the original values for the narrowly masked expiry fields. Everything else stays byte-for-byte Go.
     for file in ["pending.json", "offers.json", "temp-web-revocations.json"] {
         if let (Some(input), Some(recorded)) = (original.get(file), after_go.get(file)) {
@@ -265,15 +270,13 @@ fn restored_case(name: &str) {
         node.down();
         t.push(format!("files {:?}", home_files(&node)));
         assert_eq!(told(t), case["go_report"], "joined report");
-        assert_eq!(json!(left(&node)), case["go_files"], "joined files");
+        assert_eq!(left(&node), expected, "joined files");
         return;
     }
     let mint = case["mint"].as_str();
     let rewrites = case["rewrites"].as_array().unwrap();
-    for (input, report_key, files_key) in [
-        (seed, "go_report", "go_files"),
-        (after_go, "go_after_rust_report", "go_after_rust_files"),
-    ] {
+    // Go recorded identical reports and masked files on both sides of the Rust restart.
+    for (pass, input) in [("original", seed), ("reopened", after_go)] {
         let started = now_ms();
         let mut node = Node::new("nodea");
         write_home(&node, &input);
@@ -285,21 +288,9 @@ fn restored_case(name: &str) {
         }
         node.down();
         t.push(format!("files {:?}", account_files(&node)));
-        assert_eq!(told(t), case[report_key], "{name}: {report_key}");
+        assert_eq!(told(t), case["go_report"], "{name}: {pass}");
         let left = left(&node);
-        assert_eq!(
-            json!(masked_files(left.clone())),
-            case[files_key],
-            "{name}: {files_key}"
-        );
-        if files_key == "go_files" {
-            // Go then opened these files of Rust's, and gave the "go_after_rust" answers from them.
-            assert_eq!(
-                json!(masked_files(left.clone())),
-                case["rust_files"],
-                "{name}"
-            );
-        }
+        assert_eq!(masked_files(left.clone()), expected, "{name}: {pass}");
         // The recorded files have no times in them. Rust keeps the times of requests and invites, and a grant
         // revoked again stays refused for four hours from then.
         let given = moved(&input, &relay.url, &recorded_url);

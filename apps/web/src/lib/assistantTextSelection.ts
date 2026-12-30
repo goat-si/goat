@@ -102,13 +102,8 @@ type TextChunk = { node: Text | Element; start: number; end: number };
 
 const isText = (node: Node): node is Text => node.nodeType === 3;
 
-/**
- * Uses DOM text order, with a line break between HTML blocks and at <br>.
- * Inline markup, including code and links, contributes its displayed text.
- * Controls, hidden/aria-hidden subtrees and user-select:none text do not contribute.
- * No geometry reads, CSS-generated content, or soft-wrap line breaks enter the stream, so
- * reflow cannot move it.
- */
+/** DOM order and hard breaks keep offsets stable across reflow.
+ * Count displayed inline text but omit controls, hidden or unselectable text, generated content and soft wraps. */
 function readAssistantText(root: HTMLElement) {
   const parts: string[] = [];
   const chunks: TextChunk[] = [];

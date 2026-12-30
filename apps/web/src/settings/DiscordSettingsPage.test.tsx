@@ -1,26 +1,48 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChannelConnectionConfig } from "@goat2/client/bot-channels";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { resolveWebOAuthCallbackOrigin, type BotChannelHostPort } from "./botChannelHostAdapter.ts";
-import { DiscordSettingsPage, buildDiscordInviteUrl } from "./DiscordSettingsPage.tsx";
+import { DiscordSettingsPage, buildDiscordInviteUrl, type DiscordSettingsPageProps } from "./DiscordSettingsPage.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 let cleanup: (() => void) | null = null;
 
-async function mount(node: React.ReactElement) {
+async function mountDiscord({
+  port = makePort(),
+  connections = [discordConn()],
+  ...options
+}: Partial<Pick<DiscordSettingsPageProps, "port" | "connections" | "availableBots">> = {}) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  await act(async () => root.render(node));
   cleanup = () => {
     act(() => root.unmount());
     host.remove();
   };
-  return host;
+  const show = async (next: DiscordSettingsPageProps["connections"]) => {
+    const onUpsert = vi.fn();
+    const onRemove = vi.fn();
+    await act(async () => root.render(
+      <DiscordSettingsPage
+        port={port}
+        connections={next}
+        onUpsertConnection={onUpsert}
+        onRemoveConnection={onRemove}
+        {...options}
+      />,
+    ));
+    return { onUpsert, onRemove };
+  };
+  const click = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
+  const enter = async (selector: string, value: string) => {
+    const input = host.querySelector<HTMLInputElement>(selector);
+    if (input) await act(async () => setInputValue(input, value));
+  };
+  return { host, port, click, enter, show, ...await show(connections) };
 }
 
 function setInputValue(input: HTMLInputElement, value: string): void {
@@ -111,16 +133,13 @@ function makePort(overrides: Partial<BotChannelHostPort> = {}): BotChannelHostPo
 describe("DiscordSettingsPage", () => {
   it("shows server identity, saved owner scope and upload limits before opening routing", async () => {
     setWebLocaleForTest("en");
-    const host = await mount(createElement(DiscordSettingsPage, {
-      port: makePort(),
+    const { host } = await mountDiscord({
       connections: [
         discordConn({ channelScope: "listed", allowedScopeIds: ["123", "456"] }),
         discordConn({ connectionId: "custom-bot", externalScopeId: "", mode: "byob",
           attachmentCapability: { inboundDirect: true, outboundDirect: true } }),
       ],
-      onUpsertConnection: vi.fn(),
-      onRemoveConnection: vi.fn(),
-    }));
+    });
     const card = host.querySelector('[data-channel-connection="discord-srv-1"]');
     for (const value of ["GOAT Labs Server", "Server ID", "118293847561029384", "GOAT#0001", "Connection ID", "discord-srv-1", "1-Click OAuth"]) {
       expect(card?.textContent).toContain(value);
@@ -150,21 +169,12 @@ describe("DiscordSettingsPage", () => {
 
   it("runs 1-Click OAuth2 start, shows zero-egress capability note, and completes manual handoff", async () => {
     setWebLocaleForTest("en");
-    const port = makePort();
-    const onUpsert = vi.fn();
-    const host = await mount(
-      createElement(DiscordSettingsPage, {
-        port,
-        connections: [],
-        onUpsertConnection: onUpsert,
-        onRemoveConnection: vi.fn(),
-      }),
-    );
+    const { host, port, click, onUpsert } = await mountDiscord({ connections: [] });
 
     expect(host.querySelector('[data-channel-capability="discord"]')?.textContent).toContain("BYOB Bot Token");
     expect(host.querySelector('[data-discord-servers-empty]')).not.toBeNull();
 
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-discord-connect-oauth]')?.click());
+    await click('[data-discord-connect-oauth]');
     expect(port.startOAuth).toHaveBeenCalledWith({
       platform: "discord",
       callbackOrigin: "http://localhost:3000",
@@ -175,7 +185,7 @@ describe("DiscordSettingsPage", () => {
     const input = host.querySelector<HTMLInputElement>('[data-oauth-handoff-input]');
     expect(input).not.toBeNull();
     if (input) await act(async () => setInputValue(input, "handoff_abc_123"));
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-oauth-handoff-submit]')?.click());
+    await click('[data-oauth-handoff-submit]');
 
     expect(port.completeOAuth).toHaveBeenCalledWith({ platform: "discord", state: "st_disc_1", handoffCode: "handoff_abc_123" });
     expect(onUpsert).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "discord-srv-2" }));
@@ -183,46 +193,34 @@ describe("DiscordSettingsPage", () => {
 
   it("supports BYOB Bot Token verification, Application ID invite URL, ping, routing, link code, and 2-step remove", async () => {
     setWebLocaleForTest("en");
-    const port = makePort();
-    const onUpsert = vi.fn();
-    const onRemove = vi.fn();
-    const host = await mount(
-      createElement(DiscordSettingsPage, {
-        port,
-        connections: [discordConn()],
-        availableBots: [{ id: "main", name: "GOAT" }],
-        onUpsertConnection: onUpsert,
-        onRemoveConnection: onRemove,
-      }),
-    );
+    const { host, port, click, enter, onRemove } = await mountDiscord({
+      availableBots: [{ id: "main", name: "GOAT" }],
+    });
 
     // Ping & routing expansion + link code
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-action="ping"]')?.click());
+    await click('[data-channel-action="ping"]');
     expect(host.querySelector('[data-channel-action-feedback]')?.textContent).toContain("21 ms");
 
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-action="routing"]')?.click());
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-generate-link-code]')?.click());
+    await click('[data-channel-action="routing"]');
+    await click('[data-channel-generate-link-code]');
     expect(host.querySelector('[data-channel-link-command]')?.textContent).toBe("/link DISC-4422");
     expect(host.querySelector('[data-discord-link-hint]')?.textContent).toContain("/link");
     expect(host.querySelector('[data-discord-link-hint]')?.textContent).toContain("BYOB");
 
     // 2-step remove confirmation
-    const removeButtons = host.querySelectorAll<HTMLButtonElement>('button[aria-label="Remove"]');
-    await act(async () => removeButtons[0]?.click());
+    await click('button[aria-label="Remove"]');
     expect(host.querySelector('[data-channel-remove-confirm="discord-srv-1"]')).not.toBeNull();
-    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Remove connection"]')?.click());
+    await click('button[aria-label="Remove connection"]');
     expect(port.removeConnection).toHaveBeenCalledWith("discord", "discord-srv-1");
     expect(onRemove).toHaveBeenCalledWith("discord-srv-1");
 
     // Expand BYOB disclosure, enter App ID & Bot Token, Save & Verify
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-disclosure-toggle="discord-byob"]')?.click());
-    const appIdInput = host.querySelector<HTMLInputElement>('[data-discord-app-id]');
-    if (appIdInput) await act(async () => setInputValue(appIdInput, "123456789012345678"));
+    await click('[data-channel-disclosure-toggle="discord-byob"]');
+    await enter('[data-discord-app-id]', "123456789012345678");
     expect(host.querySelector('[data-discord-invite-box]')?.textContent).toContain("client_id=123456789012345678");
 
-    const tokenInput = host.querySelector<HTMLInputElement>('[data-discord-byob-token]');
-    if (tokenInput) await act(async () => setInputValue(tokenInput, "MTIzNDU2.fake.token"));
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-discord-byob-save]')?.click());
+    await enter('[data-discord-byob-token]', "MTIzNDU2.fake.token");
+    await click('[data-discord-byob-save]');
     expect(port.configureByob).toHaveBeenCalledWith(
       expect.objectContaining({
         platform: "discord",
@@ -234,18 +232,8 @@ describe("DiscordSettingsPage", () => {
 
   it("asks before it disconnects, one question at a time, and drops the question once the connection is off", async () => {
     setWebLocaleForTest("en");
-    const port = makePort();
-    const view = (connection: ChannelConnectionConfig) => createElement(DiscordSettingsPage, {
-      port, connections: [connection], onUpsertConnection: vi.fn(), onRemoveConnection: vi.fn(),
-    });
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    cleanup = () => { act(() => root.unmount()); host.remove(); };
-    const show = (connection: ChannelConnectionConfig) => act(async () => root.render(view(connection)));
-    const click = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
+    const { host, port, click, show } = await mountDiscord();
     const bar = () => host.querySelector('[data-channel-disconnect-confirm="discord-srv-1"]');
-    await show(discordConn());
 
     await click('[data-channel-action="disconnect"]');
     expect(bar()?.getAttribute("role")).toBe("alert");
@@ -262,9 +250,9 @@ describe("DiscordSettingsPage", () => {
 
     // Turned off on another device while the question is open: it does not come back with the connection.
     await click('[data-channel-action="disconnect"]');
-    await show(discordConn({ enabled: false, status: "disabled" }));
+    await show([discordConn({ enabled: false, status: "disabled" })]);
     expect(bar()).toBeNull();
-    await show(discordConn());
+    await show([discordConn()]);
     expect(bar()).toBeNull();
 
     vi.mocked(port.disconnect).mockRejectedValueOnce(new Error("host busy"));
@@ -280,11 +268,7 @@ describe("DiscordSettingsPage", () => {
 
   it("asks before it unlinks a person; cancel and closing routing drop the question", async () => {
     setWebLocaleForTest("en");
-    const port = makePort();
-    const host = await mount(createElement(DiscordSettingsPage, {
-      port, connections: [discordConn()], onUpsertConnection: vi.fn(), onRemoveConnection: vi.fn(),
-    }));
-    const click = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
+    const { host, port, click } = await mountDiscord();
     const bar = () => host.querySelector('[data-channel-unlink-confirm="998877"]');
     await click('[data-channel-action="routing"]');
     await click('[data-linked-channel-user="998877"] button');
@@ -345,16 +329,8 @@ describe("DiscordSettingsPage", () => {
           configurable: true,
           value: { origin },
         });
-        const port = makePort();
-        const host = await mount(
-          createElement(DiscordSettingsPage, {
-            port,
-            connections: [],
-            onUpsertConnection: vi.fn(),
-            onRemoveConnection: vi.fn(),
-          }),
-        );
-        await act(async () => host.querySelector<HTMLButtonElement>('[data-discord-connect-oauth]')?.click());
+        const { port, click } = await mountDiscord({ connections: [] });
+        await click('[data-discord-connect-oauth]');
         expect(port.startOAuth).toHaveBeenCalledWith({
           platform: "discord",
           ...(expected ? { callbackOrigin: expected } : {}),
@@ -381,26 +357,20 @@ describe("DiscordSettingsPage", () => {
         linkedUsers: [],
       })),
     });
-    const onUpsert = vi.fn();
-    const host = await mount(
-      createElement(DiscordSettingsPage, {
-        port,
-        connections: [
-          discordConn({ connectionId: "discord-byob-1", mode: "byob", displayName: "First Discord Bot" }),
-        ],
-        onUpsertConnection: onUpsert,
-        onRemoveConnection: vi.fn(),
-      }),
-    );
+    const { host, click, enter, onUpsert } = await mountDiscord({
+      port,
+      connections: [
+        discordConn({ connectionId: "discord-byob-1", mode: "byob", displayName: "First Discord Bot" }),
+      ],
+    });
 
     // Existing BYOB bot is listed; click "Add another bot" to omit connectionId
     expect(host.querySelector('[data-byob-connection-row="discord-byob-1"]')).not.toBeNull();
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-byob-add-another="discord"]')?.click());
+    await click('[data-byob-add-another="discord"]');
     expect(host.querySelector('[data-discord-byob-mode]')?.getAttribute("data-discord-byob-mode")).toBe("add");
 
-    const tokenInput = host.querySelector<HTMLInputElement>('[data-discord-byob-token]');
-    if (tokenInput) await act(async () => setInputValue(tokenInput, "second_discord_bot_token_123456"));
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-discord-byob-save]')?.click());
+    await enter('[data-discord-byob-token]', "second_discord_bot_token_123456");
+    await click('[data-discord-byob-save]');
 
     const callArg = (port.configureByob as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
     expect(callArg.platform).toBe("discord");

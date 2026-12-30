@@ -188,6 +188,7 @@ internal fun OverviewTabContent(
     onTaskToggle: (Int, Boolean) -> Unit,
     onToggleReaction: (PullRequestReactionContent, Boolean) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenCheckLog: ((si.goat.mobile.features.prs.data.PullRequestCheck) -> Unit)? = null,
     onForgeAction: (PullRequestForgeActionKind) -> Unit = {},
 ) {
     val forgeActions = remember(state.detail, state.permissions) { state.forgeActions }
@@ -241,6 +242,7 @@ internal fun OverviewTabContent(
                     onSelectAgentEvent = onSelectAgentEvent,
                     onApproveWorkflows = onApproveWorkflows,
                     onOpenUrl = onOpenUrl,
+                    onOpenCheckLog = onOpenCheckLog,
                     forgeActions = forgeActions,
                     onForgeAction = onForgeAction,
                 )

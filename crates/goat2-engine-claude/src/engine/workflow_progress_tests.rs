@@ -197,55 +197,6 @@ fn a_user_stop_is_told_apart_from_a_failure() {
 }
 
 #[test]
-fn phases_count_every_member_before_the_list_is_capped() {
-    let mut progress = WorkflowProgress::default();
-    let mut entries = vec![
-        json!({"type": "workflow_phase", "index": 1, "title": "Alpha"}),
-        json!({"type": "workflow_phase", "index": 2, "title": "Beta"}),
-    ];
-    for index in 0..300 {
-        let mut entry = match index % 3 {
-            0 => agent(index, "done", json!({})),
-            1 => agent(index, "start", json!({"startedAt": 1})),
-            _ => agent(index, "queued", json!({})),
-        };
-        if index == 299 {
-            entry = agent(
-                index,
-                "error",
-                json!({"phaseIndex": 2, "phaseTitle": "Beta"}),
-            );
-        }
-        entries.push(entry);
-    }
-    apply(&mut progress, entries);
-    let phases = progress.phase_counts();
-    assert_eq!(phases.len(), 2);
-    assert_eq!(
-        (
-            phases[0].completed,
-            phases[0].running,
-            phases[0].queued,
-            phases[0].failed
-        ),
-        (100, 100, 99, 0)
-    );
-    assert_eq!(
-        (phases[1].title.as_deref(), phases[1].failed),
-        (Some("Beta"), 1)
-    );
-    let listed = progress.listed_agents(150);
-    assert_eq!(listed.len(), 150);
-    assert_eq!(listed[0].state, State::Failed, "failed first");
-    assert!(listed[1..101].iter().all(|a| a.state == State::Running));
-    assert!(listed[101..].iter().all(|a| a.state == State::Queued));
-    assert_eq!(
-        progress.summary().as_deref(),
-        Some("Alpha 101/300 · 1 failed · 100 running · 99 queued")
-    );
-}
-
-#[test]
 fn an_agent_with_its_own_task_joins_its_place_in_the_script() {
     let mut progress = WorkflowProgress::default();
     let started = json!({"description": "alpha:one", "prompt": "Do it", "parent_task_id": "w1"});

@@ -10,31 +10,10 @@ use super::*;
 
 /// A thread on `host` working in `cwd` (no turn started).
 async fn idle_thread_in(host: &Host, key: &str, cwd: &std::path::Path) -> ThreadId {
-    host.command(ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        req_id: format!("req-{key}"),
-        client_request_id: key.to_owned(),
-        kind: ThreadKind::User,
-        title: Some(key.to_owned()),
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-6.1-terra".into(),
-            options: None,
-        }),
-        runtime_mode: Some(RuntimeMode::AutoAcceptEdits),
-        cwd: Some(cwd.display().to_string()),
-        text: None,
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-    })
+    host.command(start_thread::start_thread(key, serde_json::json!({
+        "reqId": format!("req-{key}"), "cwd": cwd.display().to_string(), "runtimeMode": RuntimeMode::AutoAcceptEdits,
+        "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-terra"}
+    })))
     .await
     .unwrap()
     .thread_id
@@ -43,22 +22,10 @@ async fn idle_thread_in(host: &Host, key: &str, cwd: &std::path::Path) -> Thread
 
 #[tokio::test]
 async fn agent_reads_another_machines_files_and_schedules_with_host() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "surface-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (a, b) = linked_pair().await;
+    let (_, coord) = a
+        .active_thread("surface-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("note.txt"), "hello\n").unwrap();
     let other = idle_thread_in(&b.host, "surface-other", folder.path()).await;

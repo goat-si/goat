@@ -29,7 +29,6 @@ export interface Goat2RecordingInputEvent {
   readonly input: RecordingCompositorInput;
 }
 
-/** Encoded capture failure whose reason may include desktop-specific rejection codes. */
 interface Goat2CaptureFailureEncoded {
   readonly _tag: "PreviewCaptureFailure";
   readonly reason: string;
@@ -54,7 +53,6 @@ type ScreenshotArtifact = Exclude<
   PreviewCaptureFailureEncoded
 >;
 
-/** Optional in-page find methods and desktop preview APIs exposed by GOAT 2's preload. */
 export type Goat2PreviewBridge = Pick<
   DesktopPreviewBridge,
   | "setForwardedShortcuts"
@@ -95,10 +93,7 @@ export type Goat2PreviewBridge = Pick<
       tabId: string,
     ) => Promise<ScreenshotArtifact | PreviewCaptureFailureEncoded | Goat2CaptureFailureEncoded>;
     readonly recording: Goat2PreviewRecordingBridge;
-    /**
-     * Desktop automation port (main -> renderer): open or close a thread's agent browser tab.
-     * threadKey is the scoped thread key; tabId is the registry tab id.
-     */
+    /** The desktop sends a scoped thread key and a registry tab ID. */
     readonly onAgentTab?: (listener: (request: Goat2AgentTabRequest) => void) => () => void;
     /** Mint an isolated goat2-local-preview:// URL for a local file. */
     readonly createLocalFilePreviewUrl?: (input: {
@@ -109,9 +104,7 @@ export type Goat2PreviewBridge = Pick<
     readonly permissions?: Goat2PreviewPermissionsBridge;
     /** Non-modal person-owned `window.prompt()` dialog bridge. */
     readonly prompts?: Goat2PreviewPromptsBridge;
-    /** Element picker & page annotation capture bridge (S2-15). */
     readonly annotation?: Goat2PreviewAnnotationBridge;
-    /** Active & recent browser downloads bridge. */
     readonly downloads?: Goat2PreviewDownloadsBridge;
     /** Clear cookies for the active browser partition/profile. */
     readonly clearCookies?: (input?: Goat2PreviewClearDataInput) => Promise<void>;
@@ -119,7 +112,6 @@ export type Goat2PreviewBridge = Pick<
     readonly clearCache?: (input?: Goat2PreviewClearDataInput) => Promise<void>;
     /** Latch or release explicit human takeover of an agent browser tab in desktop main. */
     readonly setExplicitHumanTakeover?: (tabId: string, active: boolean) => Promise<void>;
-    /** Optional color scheme override for hosted preview tabs. */
     readonly setColorScheme?: (
       tabId: string,
       colorScheme: DesktopPreviewColorScheme,
@@ -278,7 +270,6 @@ export type Goat2AgentTabRequest =
   | { readonly action: "close"; readonly threadKey: string; readonly tabId: string }
   | { readonly action: "wake"; readonly threadKey: string; readonly tabId: string };
 
-/** Unified preview bridge consumed by browser views and webview hosts. */
 export type PreviewBridge = Omit<Goat2PreviewBridge, "captureScreenshot" | "recording"> &
   Pick<DesktopPreviewBridge, "setShown" | "setCaptureDrawn"> & {
     readonly captureScreenshot: (tabId: string) => Promise<ScreenshotArtifact>;
@@ -297,7 +288,6 @@ export function readGoat2PreviewBridge(): Goat2PreviewBridge | null {
 
 const decodeCaptureFailure = Schema.decodeUnknownOption(PreviewCaptureFailure);
 
-/** Human-readable messages for desktop-specific capture failure reasons by stage. */
 const goat2CaptureFailureMessage = (reason: string, stage: string): string | undefined =>
   reason === "redaction-refused"
     ? stage === "recording-start"

@@ -1,11 +1,4 @@
-// Seam (lane F, wp7 / Wave 2C / goat2_chat_media_parity S1): replaces v1
-// apps/web/src/components/chat/ExpandedImageDialog.tsx @98ff572b9c2.
-// Accessible lightbox dialog for inspecting workspace/tool-output/markdown/screen-cell images and
-// videos with 1x-8x ZoomableImage pan/pinch/wheel/keyboard zoom, turn gallery navigation & touch
-// swipe, thumbnail filmstrip, Copy image / Save / Share / Open file actions, MediaActions context
-// menu, MediaVideoPlayer playback, backdrop drag safety, IME-guarded keyboard handling, focus
-// return, and strict URL scheme sanitization.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// Sanitize URL schemes for display and actions, including refreshed URLs and thumbnails.
 import { memo, useEffect, useInsertionEffect, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useWebT } from "../../i18n/index.ts";
@@ -281,8 +274,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
 
   const handleCopyImage = () => {
     if (!safeSrc || mediaKind !== "image" || !canCopyImageToClipboard()) return;
-    // Start the clipboard write synchronously inside the user gesture so async fetch/PNG conversion
-    // never trips browser gesture-expiry checks.
+    // Start writing before async PNG conversion outlasts the browser's user gesture.
     const pngPromise = resolveFreshActionUrl().then(readMediaPng);
     void navigator.clipboard
       .write([new ClipboardItem({ "image/png": pngPromise })])

@@ -56,8 +56,9 @@ internal object DirectThreadListUniFfi : ThreadListFfi {
         from.nodeId, from.isStale, from.hasEveryGroup, from.hasAllTopLevel,
         from.groups.map {
             val counts = RustGroupCounts(it.counts.total.toLong(), it.counts.running.toLong(), it.counts.needsYou.toLong(), it.counts.unread.toLong())
-            RustMainGroup(it.groupKey, RustMainGroupKind.valueOf(it.kind.name), it.projectId, it.botId, counts, it.latestActivityMs)
+            RustMainGroup(it.groupKey, RustMainGroupKind.valueOf(it.kind.name), it.projectId, it.botId, counts, it.latestActivityMs, it.latestSeq.toLong())
         },
+        from.epoch,
     )
 }
 

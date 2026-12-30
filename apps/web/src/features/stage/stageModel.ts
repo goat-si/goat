@@ -4,9 +4,7 @@ import type { DeviceServiceState, DeviceSummary } from "@goat2/contracts";
 import { isKnownTurnItem, type LogLine, type ScreenRunMeta, type TurnItem } from "@goat2/contracts-rs";
 import type { StageActionRow, StageDeviceOwnership, StageKeystroke, StageSurface } from "./stageTypes.ts";
 
-/** The live surface's share of the main well; the transcript column takes the rest (38%). */
 export const STAGE_SURFACE_SHARE = 0.62;
-/** Newest action rows the rail keeps. */
 export const STAGE_ACTION_LIMIT = 20;
 
 const SCREEN_TOOL = /(?:^|__)goat_screen_run$/i;
@@ -110,11 +108,7 @@ const EDIT_KEYS = new Set([
   "Enter", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "Process",
 ]);
 
-/**
- * AppLock's key rule: typing into the stage yields. Printable keys, editing and arrow keys and IME input count; a
- * Cmd/Ctrl/Alt chord (an app shortcut such as the command palette), Tab (focus moves on), Escape (the stage's stop) and
- * a lone modifier do not.
- */
+/** Typing, editing, navigation and IME input yield control. Leave shortcuts, Tab and Escape to the shell. */
 export function stageKeyYields(event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "isComposing">): boolean {
   if (event.metaKey || event.ctrlKey || event.altKey) return false;
   // An IME composition is typing too (its keys report "Process" or carry isComposing).
@@ -122,10 +116,7 @@ export function stageKeyYields(event: Pick<KeyboardEvent, "key" | "metaKey" | "c
   return event.key.length === 1 || EDIT_KEYS.has(event.key);
 }
 
-/**
- * Whether the person's press or key on `surface` should send cua.yield now: the agent drives it, nobody holds it yet,
- * and the stage takes it on a press (a co-driven physical phone yields on the host when the press reaches it).
- */
+/** Co-driven phones yield on the host when the touch reaches the device. */
 export function stageSurfaceYields(surface: StageSurface | null, appLock: boolean, pending: boolean): boolean {
   if (!appLock || pending || !surface || surface.yielded || surface.yieldMode !== "hold") return false;
   return surface.status === "working" || surface.status === "waiting";
@@ -133,12 +124,8 @@ export function stageSurfaceYields(surface: StageSurface | null, appLock: boolea
 
 const isActiveSurface = (surface: StageSurface) => surface.status === "working" || surface.status === "waiting";
 
-/**
- * The surface the stage shows: the chosen one while it lasts, else the first one the agent is working on, else the
- * first. A surface the person picked (`chosenByPerson`, the default) stays, stopped or not. A preference the person
- * did not pick (the right panel's tab as the stage opened) that stopped on its own (not one the person holds) hands
- * off to the surface the agent moved on to, so the stage follows the agent's new tab instead of a dead one.
- */
+/** Keep explicit selections and held surfaces even when stopped.
+ * Only a stopped, unheld default follows the agent to another active surface. */
 export function pickStageSurface(
   surfaces: ReadonlyArray<StageSurface>,
   selectedId: string | null,

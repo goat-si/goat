@@ -245,12 +245,10 @@ pub fn grok_tool_result_images(
     else {
         return Vec::new();
     };
-    let Some(expected_mime) = mime_for_extension(&path_str) else {
+    let name = path_str.rsplit(['/', '\\']).next().unwrap_or(&path_str);
+    let Some(expected_mime) = tool_media::image_mime_for_name(name) else {
         return Vec::new();
     };
-    if !expected_mime.starts_with("image/") {
-        return Vec::new();
-    }
     let Some((block, _)) = tool_media::image_block_below(
         written_root,
         pinned_root,
@@ -297,17 +295,19 @@ fn extract_output_path(output: Option<&Map<String, Value>>) -> Option<String> {
 }
 
 fn mime_for_extension(path: &str) -> Option<&'static str> {
-    let (_, ext) = path.rsplit_once('.')?;
-    match ext.to_ascii_lowercase().as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        "mp4" | "m4v" => Some("video/mp4"),
-        "webm" => Some("video/webm"),
-        "mov" => Some("video/quicktime"),
-        _ => None,
-    }
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    tool_media::image_mime_for_name(name).or_else(|| {
+        let (stem, ext) = name.rsplit_once('.')?;
+        if stem.is_empty() {
+            return None;
+        }
+        match ext.to_ascii_lowercase().as_str() {
+            "mp4" | "m4v" => Some("video/mp4"),
+            "webm" => Some("video/webm"),
+            "mov" => Some("video/quicktime"),
+            _ => None,
+        }
+    })
 }
 
 #[cfg(test)]
@@ -458,5 +458,20 @@ mod tests {
         normalize_grok_media_tool(&mut mcp_tool);
         assert_eq!(mcp_tool.title.as_deref(), Some("generate_image"));
         assert!(grok_tool_result_images(&mcp_tool, ws_ref).is_empty());
+    }
+
+    #[test]
+    fn mime_for_extension_delegates_raster_and_preserves_video_types() {
+        assert_eq!(mime_for_extension("/tmp/out/a.PNG"), Some("image/png"));
+        assert_eq!(mime_for_extension(r"C:\out\b.jpeg"), Some("image/jpeg"));
+        assert_eq!(mime_for_extension("c.gif"), Some("image/gif"));
+        assert_eq!(mime_for_extension("d.webp"), Some("image/webp"));
+        assert_eq!(mime_for_extension("/tmp/out/e.mp4"), Some("video/mp4"));
+        assert_eq!(mime_for_extension("f.m4v"), Some("video/mp4"));
+        assert_eq!(mime_for_extension("g.webm"), Some("video/webm"));
+        assert_eq!(mime_for_extension("h.MOV"), Some("video/quicktime"));
+        assert_eq!(mime_for_extension("/tmp/out/.png"), None);
+        assert_eq!(mime_for_extension("/tmp/out/.mp4"), None);
+        assert_eq!(mime_for_extension("notes.txt"), None);
     }
 }

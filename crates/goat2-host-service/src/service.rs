@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+use goat2_host_kit::primitives::sha256_hex;
 
 pub mod activate;
 pub mod auto_update;
@@ -333,8 +333,7 @@ pub fn suffix(data_dir: &Path) -> Option<String> {
 }
 
 fn path_hash(data_dir: &Path) -> String {
-    let digest = Sha256::digest(data_dir.to_string_lossy().as_bytes());
-    digest[..4].iter().map(|b| format!("{b:02x}")).collect()
+    sha256_hex(data_dir.to_string_lossy().as_bytes())[..8].to_owned()
 }
 
 /// Launchd label, with a data-directory hash for non-default directories.
@@ -687,8 +686,7 @@ pub(crate) fn account_suffix(account: &str) -> String {
             dash = true;
         }
     }
-    let digest = Sha256::digest(account.to_lowercase().as_bytes());
-    let hash: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    let hash = &sha256_hex(account.to_lowercase().as_bytes())[..8];
     format!("{name}-{hash}")
 }
 

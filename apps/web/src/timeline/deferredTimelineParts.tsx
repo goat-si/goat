@@ -1,7 +1,5 @@
-// Timeline parts a first frame rarely draws, each a chunk of its own (#7115): the body of an expanded tool row, a saved
-// HTML visual, a generated media card and a handoff card. They keep the names of what they stand for, so a row only imports them from
-// here. markdownPrewarm.ts loads them when the page is idle; app/startContent.ts loads them before the first render when
-// the thread it opens already holds one.
+// Keep rarely used rows in separate chunks. markdownPrewarm.ts loads them at idle, while
+// app/startContent.ts preloads the ones needed for a cached thread's first render.
 import type { ComponentProps } from "react";
 import { htmlRenderFrameHeight } from "@goat2/client/runtime/shared/htmlRender";
 import { HTML_RENDER_COLUMN_WIDTH } from "@goat2/contracts/agentSurface/html";

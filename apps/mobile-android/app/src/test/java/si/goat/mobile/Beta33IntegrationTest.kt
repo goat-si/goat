@@ -250,28 +250,6 @@ class Beta33IntegrationTest {
     }
 
     @Test
-    fun rendersTheReportInLightAndDark() {
-        assumeTrue("set AND_B31_RENDER_DIR to write the renders", !System.getenv("AND_B31_RENDER_DIR").isNullOrBlank())
-        for (look in listOf("notnight", "night")) {
-            RuntimeEnvironment.setQualifiers("+$look")
-            sheet(Inbox(works = false), {}) {
-                click("False or misleading")
-                type("It names a file that does not exist.")
-                click("I agree to share this report with the GOAT team.")
-                save("report-form-$look")
-                click("Send report")
-                save("report-failed-$look")
-            }
-            sheet(Inbox(works = true), {}) {
-                click("False or misleading")
-                click("I agree to share this report with the GOAT team.")
-                click("Send report")
-                save("report-sent-$look")
-            }
-        }
-    }
-
-    @Test
     fun everyReasonHasItsOwnWordsInEveryLanguage() {
         val language = Locale.getDefault()
         try {

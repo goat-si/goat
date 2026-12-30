@@ -1,11 +1,11 @@
 //! Security regression tests for `/mesh/rpc` capability enforcement in `ws/peer/rpc.rs` (P0-1).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{MachineRef, ModelSelection, RuntimeMode, ThreadId, TurnItem};
+use goat2_contracts::{MachineRef, ModelSelection, RuntimeMode, ThreadId};
 use goat2_host_peer::rpc::{
     PeerRpcBody, PeerRpcRequest, PeerRpcResponse, UiListRefsRequest, UiStartRequest,
 };
@@ -61,28 +61,10 @@ impl RecordingPeerRpcHost {
 
 #[async_trait::async_trait]
 impl WsHost for RecordingPeerRpcHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
-
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
+    crate::empty_status_feeds!();
 
     fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
         tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
-    }
-
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        tokio::sync::watch::channel(Vec::new()).1
-    }
-
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        Ok(tokio::sync::watch::channel(Vec::new()).1)
     }
 
     fn ui_token(&self) -> String {
@@ -108,17 +90,7 @@ impl WsHost for RecordingPeerRpcHost {
         (self.thread_tx.subscribe(), Vec::new())
     }
 
-    fn live_streams(&self, _id: &ThreadId, _streams: &[u64]) -> HashSet<u64> {
-        HashSet::new()
-    }
-
-    fn running_items(&self, _id: &ThreadId) -> Vec<Arc<TurnItem>> {
-        Vec::new()
-    }
-
-    fn item_is_running(&self, _id: &ThreadId, _item: &Arc<TurnItem>) -> bool {
-        false
-    }
+    crate::no_running_items!();
 
     async fn command(&self, _command: Command) -> CommandReply {
         Err(command_error(

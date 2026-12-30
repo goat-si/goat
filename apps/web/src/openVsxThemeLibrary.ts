@@ -19,16 +19,12 @@ function collectionPrefix(collectionId: string): string {
   return `custom-ovx-${hash}-`;
 }
 
-/** The themes this machine has installed from one Open VSX extension. */
 export function installedOpenVsxThemes(collectionId: string): ReadonlyArray<ImportedThemePalette> {
   const prefix = collectionPrefix(collectionId);
   return getAppearancePaletteState().customThemes.filter((theme) => theme.id.startsWith(prefix));
 }
 
-/**
- * Saves an extension's converted themes in place of the ones it installed before and selects the first. Throws with
- * the theme's name when one of them is not readable enough to keep (the host would drop it on the next start).
- */
+/** Reject unreadable themes by name before replacing the collection because the host would drop them on restart. */
 export function replaceOpenVsxCollection(
   collectionId: string,
   themes: ReadonlyArray<ThemeDefinition>,

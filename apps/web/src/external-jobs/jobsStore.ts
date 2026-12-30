@@ -179,7 +179,6 @@ export function useJobs(client: Partial<JobsHost> | null | undefined): JobsState
   return useSyncExternalStore((listener) => subscribeJobs(client, listener), () => jobs.read(client ?? null), () => NO_JOBS);
 }
 
-/** Whether the host serves jobs; null while that is not known. */
 export function useJobsServed(client: Partial<JobsHost> | null | undefined): boolean | null {
   return useSyncExternalStore((listener) => subscribeJobs(client, listener), () => served.read(client ?? null), () => null);
 }

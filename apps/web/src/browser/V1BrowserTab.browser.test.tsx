@@ -2,13 +2,14 @@
 // (the shared contract with apps/desktop): a Browser tab shows Back / Forward / Refresh and the address field with Ask as
 // the row's last control, the first submit turns "browser:new" into a real tab whose <webview> appears only once the
 // tab is shown, a later submit calls navigate, desktop state feeds the row, and closing the tab releases its guest.
+import type { Goat2AgentTabRequest } from "../components/preview/previewBridge";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 
 type Listener = (tabId: string, state: unknown) => void;
 const listeners = new Set<Listener>();
-type AgentTabListener = (request: { action: "open"; threadKey: string; tabId: string; url: string } | { action: "close"; threadKey: string; tabId: string }) => void;
+type AgentTabListener = (request: Goat2AgentTabRequest) => void;
 const agentTabListeners = new Set<AgentTabListener>();
 const calls: Array<[string, ...unknown[]]> = [];
 const record =
@@ -16,23 +17,12 @@ const record =
   async (...args: unknown[]) => {
     calls.push([name, ...args]);
   };
+const recordedMethods = [
+  "setForwardedShortcuts", "createTab", "closeTab", "registerWebview", "navigate", "goBack", "goForward",
+  "refresh", "stopLoading", "zoomIn", "zoomOut", "resetZoom", "setZoomFactor", "hardReload", "setAudioMuted", "openDevTools",
+];
 const fakePreview = Object.freeze({
-  setForwardedShortcuts: record("setForwardedShortcuts"),
-  createTab: record("createTab"),
-  closeTab: record("closeTab"),
-  registerWebview: record("registerWebview"),
-  navigate: record("navigate"),
-  goBack: record("goBack"),
-  goForward: record("goForward"),
-  refresh: record("refresh"),
-  stopLoading: record("stopLoading"),
-  zoomIn: record("zoomIn"),
-  zoomOut: record("zoomOut"),
-  resetZoom: record("resetZoom"),
-  setZoomFactor: record("setZoomFactor"),
-  hardReload: record("hardReload"),
-  setAudioMuted: record("setAudioMuted"),
-  openDevTools: record("openDevTools"),
+  ...Object.fromEntries(recordedMethods.map((name) => [name, record(name)])),
   getPreviewConfig: async () => ({ partition: "persist:goat2-browser", webPreferences: "sandbox=yes" }),
   onStateChange: (listener: Listener) => {
     listeners.add(listener);
@@ -103,8 +93,45 @@ async function mount(onAsk?: (page: { url: string; title: string }) => void, opt
 
 const addressInput = () => document.querySelector<HTMLInputElement>("[data-preview-url-input]");
 const webviews = () => [...document.querySelectorAll<HTMLElement>("webview")];
+const reloadCalls = () => calls.filter(([name]) => name === "hardReload" || name === "refresh");
+const threadKey = `${ref.environmentId}:${ref.threadId}`;
+
+function openAgentTab(tabId: string, url: string, key = threadKey) {
+  for (const listener of agentTabListeners) listener({ action: "open", threadKey: key, tabId, url });
+}
+
+async function submitExample() {
+  await userEvent.fill(addressInput()!, "example.com");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(activeBrowserTabId).not.toBeNull();
+}
+
+function reportExample(runtimeTabId: string, canGoBack: boolean) {
+  for (const listener of listeners)
+    listener(runtimeTabId, {
+      tabId: runtimeTabId,
+      webContentsId: 7,
+      navStatus: { kind: "Success", url: "https://example.com/", title: "Example Domain" },
+      canGoBack,
+      canGoForward: false,
+      zoomFactor: 1,
+      pictureInPicture: false,
+      colorScheme: "system",
+      audioMuted: false,
+      audible: false,
+      controller: "none",
+      capturing: false,
+      updatedAt: "now",
+    });
+}
+
+function viewedPanel() {
+  const { byThreadKey } = useRightPanelStore.getState();
+  return byThreadKey[Object.keys(byThreadKey).find((key) => key.includes(THREAD))!];
+}
+
 const activeBrowserTabId = () => {
-  const id = useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.includes(THREAD))!]?.activeSurfaceId;
+  const id = viewedPanel()?.activeSurfaceId;
   return id?.startsWith("browser:") ? id.slice("browser:".length) : null;
 };
 
@@ -175,9 +202,7 @@ it("shows the v1 address row with Ask last, turns a new tab into a real one on s
   await expect.poll(() => document.activeElement).toBe(addressInput());
   expect(webviews()).toHaveLength(0);
 
-  await userEvent.fill(addressInput()!, "example.com");
-  await userEvent.keyboard("{Enter}");
-  await expect.poll(activeBrowserTabId).not.toBeNull();
+  await submitExample();
   const tabId = activeBrowserTabId()!;
   const runtimeTabId = goat2RuntimeTabId(ref, tabId);
   expect(readGoat2ThreadBrowser(ref).tabs[tabId]?.url).toBe("https://example.com/");
@@ -189,22 +214,7 @@ it("shows the v1 address row with Ask last, turns a new tab into a real one on s
   await expect.poll(() => calls.some(([name, id]) => name === "createTab" && id === runtimeTabId)).toBe(true);
 
   // The desktop reports the page; the row follows it (Back enabled) and Ask hands it to the composer.
-  for (const listener of listeners)
-    listener(runtimeTabId, {
-      tabId: runtimeTabId,
-      webContentsId: 7,
-      navStatus: { kind: "Success", url: "https://example.com/", title: "Example Domain" },
-      canGoBack: true,
-      canGoForward: false,
-      zoomFactor: 1,
-      pictureInPicture: false,
-      colorScheme: "system",
-      audioMuted: false,
-      audible: false,
-      controller: "none",
-      capturing: false,
-      updatedAt: "now",
-    });
+  reportExample(runtimeTabId, true);
   await expect.poll(() => document.querySelector<HTMLButtonElement>('[aria-label="Back"]')?.disabled).toBe(false);
   await expect.poll(() => document.querySelector('[role="tab"]')?.textContent).toContain("Example Domain");
   await userEvent.click(document.querySelector<HTMLElement>('[aria-label="Back"]')!);
@@ -257,26 +267,9 @@ it("reloads the page, never the app, on the browser reload keys pressed in the p
   useRightPanelStore.getState().openBrowser(ref, null);
   await mount();
   await expect.poll(addressInput).not.toBeNull();
-  await userEvent.fill(addressInput()!, "example.com");
-  await userEvent.keyboard("{Enter}");
-  await expect.poll(activeBrowserTabId).not.toBeNull();
+  await submitExample();
   const runtimeTabId = goat2RuntimeTabId(ref, activeBrowserTabId()!);
-  for (const listener of listeners)
-    listener(runtimeTabId, {
-      tabId: runtimeTabId,
-      webContentsId: 7,
-      navStatus: { kind: "Success", url: "https://example.com/", title: "Example Domain" },
-      canGoBack: false,
-      canGoForward: false,
-      zoomFactor: 1,
-      pictureInPicture: false,
-      colorScheme: "system",
-      audioMuted: false,
-      audible: false,
-      controller: "none",
-      capturing: false,
-      updatedAt: "now",
-    });
+  reportExample(runtimeTabId, false);
   await expect.poll(() => document.querySelector('[role="tab"]')?.textContent).toContain("Example Domain");
 
   // Real key events in Chromium: the app-root listener consumes them (so the desktop's View > Reload / Force Reload
@@ -290,9 +283,9 @@ it("reloads the page, never the app, on the browser reload keys pressed in the p
   addressInput()!.focus();
   calls.length = 0;
   await userEvent.keyboard(`{${MOD}>}{Shift>}R{/Shift}{/${MOD}}`);
-  await expect.poll(() => calls.filter(([name]) => name === "hardReload" || name === "refresh")).toEqual([["hardReload", runtimeTabId]]);
+  await expect.poll(reloadCalls).toEqual([["hardReload", runtimeTabId]]);
   await userEvent.keyboard(`{${MOD}>}r{/${MOD}}`);
-  await expect.poll(() => calls.filter(([name]) => name === "hardReload" || name === "refresh")).toEqual([
+  await expect.poll(reloadCalls).toEqual([
     ["hardReload", runtimeTabId],
     ["refresh", runtimeTabId],
   ]);
@@ -303,7 +296,7 @@ it("reloads the page, never the app, on the browser reload keys pressed in the p
   const refresh = document.querySelector<HTMLElement>('[data-surface-subheader] [aria-label="Refresh"]')!;
   await userEvent.click(refresh, { modifiers: ["Shift"] });
   await userEvent.click(refresh);
-  await expect.poll(() => calls.filter(([name]) => name === "hardReload" || name === "refresh")).toEqual([
+  await expect.poll(reloadCalls).toEqual([
     ["hardReload", runtimeTabId],
     ["refresh", runtimeTabId],
   ]);
@@ -326,7 +319,7 @@ it("starts no guest for a kept tab until its Browser tab is shown, and hides Ask
   expect(addressInput()?.value).toBe("https://kept.test/");
 
   // Another tab shown keeps the first guest hosted (offscreen), in the same fixed order.
-  useRightPanelStore.getState().activateSurface(ref, useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.includes(THREAD))!]!.surfaces.find((surface) => surface.kind === "device")!.id);
+  useRightPanelStore.getState().activateSurface(ref, viewedPanel()!.surfaces.find((surface) => surface.kind === "device")!.id);
   await expect.poll(() => document.querySelector('[data-right-panel="device"]')).not.toBeNull();
   expect(webviews()).toHaveLength(1);
   expect(webviews()[0]!.getAttribute("aria-hidden")).toBe("true");
@@ -336,15 +329,14 @@ it("opens an agent tab from the desktop in the background, hosts its guest at on
   const store = useRightPanelStore.getState();
   store.open(ref, "device");
   await mount();
-  const threadKey = `${ref.environmentId}:${ref.threadId}`;
-  const activeBefore = useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.includes(THREAD))!]!.activeSurfaceId;
-  for (const listener of agentTabListeners) listener({ action: "open", threadKey, tabId: "agent-1", url: "https://agent.test/" });
+  const activeBefore = viewedPanel()!.activeSurfaceId;
+  openAgentTab("agent-1", "https://agent.test/");
   // Hosted without being shown (its guest must attach for the open to settle), the person's tab stays active.
   await expect.poll(() => webviews().length).toBe(1);
   expect(webviews()[0]!.getAttribute("src")).toBe("https://agent.test/");
   expect(webviews()[0]!.getAttribute("data-preview-tab")).toBe(goat2RuntimeTabId(ref, "agent-1"));
   expect(readGoat2ThreadBrowser(ref).tabs["agent-1"]?.url).toBe("https://agent.test/");
-  expect(useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.includes(THREAD))!]!.activeSurfaceId).toBe(activeBefore);
+  expect(viewedPanel()!.activeSurfaceId).toBe(activeBefore);
 
   for (const listener of agentTabListeners) listener({ action: "close", threadKey, tabId: "agent-1" });
   await expect.poll(() => webviews().length).toBe(0);
@@ -355,8 +347,7 @@ it("opens an agent tab from the desktop in the background, hosts its guest at on
 it("keeps a placeholder selected when an agent tab opens", async () => {
   useRightPanelStore.getState().openBrowser(ref, null);
   await mount();
-  const threadKey = `${ref.environmentId}:${ref.threadId}`;
-  for (const listener of agentTabListeners) listener({ action: "open", threadKey, tabId: "agent-2", url: "https://agent.test/" });
+  openAgentTab("agent-2", "https://agent.test/");
   await expect.poll(() => webviews().length).toBe(1);
   const panel = useRightPanelStore.getState().byThreadKey[threadKey]!;
   expect(panel.isOpen).toBe(true);
@@ -366,8 +357,7 @@ it("keeps a placeholder selected when an agent tab opens", async () => {
 
 it("keeps the panel closed and the guest fixed when the first agent tab opens", async () => {
   await mount(undefined, { waitForTabbar: false });
-  const threadKey = `${ref.environmentId}:${ref.threadId}`;
-  for (const listener of agentTabListeners) listener({ action: "open", threadKey, tabId: "agent-first", url: "https://first.test/" });
+  openAgentTab("agent-first", "https://first.test/");
   await expect.poll(() => webviews().length).toBe(1);
   expect(useRightPanelStore.getState().byThreadKey[threadKey]!.isOpen).toBe(false);
   expect(webviews()[0]!.dataset.previewCssWidth).toBe("1280");
@@ -405,14 +395,11 @@ it("lands an agent tab with a non-goat2-local environmentId in the viewed thread
   const uuidNodeEnv = "node-550e8400-e29b-41d4-a716-446655440000";
   const remoteThreadKey = `${uuidNodeEnv}:${THREAD}`;
   const expectedRuntimeTabId = JSON.stringify([uuidNodeEnv, THREAD, null, "agent-uuid"]);
-  const panelKey = `${ref.environmentId}:${ref.threadId}`;
 
-  for (const listener of agentTabListeners) {
-    listener({ action: "open", threadKey: remoteThreadKey, tabId: "agent-uuid", url: "https://remote-env.test/" });
-  }
+  openAgentTab("agent-uuid", "https://remote-env.test/", remoteThreadKey);
   await expect.poll(() => webviews().length).toBe(1);
   // Registered in the local panel room without taking the placeholder focus.
-  const panelState = useRightPanelStore.getState().byThreadKey[panelKey]!;
+  const panelState = useRightPanelStore.getState().byThreadKey[threadKey]!;
   expect(panelState.isOpen).toBe(true);
   expect(panelState.activeSurfaceId).toBe("browser:new");
   expect(panelState.surfaces.map((surface) => surface.id)).toEqual(["browser:new", "browser:agent-uuid"]);
@@ -439,9 +426,7 @@ it("does not open or hijack a background (non-viewed) thread when an agent opens
   const bgKey = `${bgRef.environmentId}:${bgRef.threadId}`;
   cleanups.push(() => useRightPanelStore.getState().removeThread(bgRef));
 
-  for (const listener of agentTabListeners) {
-    listener({ action: "open", threadKey: bgKey, tabId: "bg-agent-1", url: "https://bg.test/" });
-  }
+  openAgentTab("bg-agent-1", "https://bg.test/", bgKey);
   await expect.poll(() => webviews().length).toBe(1);
   const bgPanel = useRightPanelStore.getState().byThreadKey[bgKey]!;
   expect(bgPanel.isOpen).toBe(false);

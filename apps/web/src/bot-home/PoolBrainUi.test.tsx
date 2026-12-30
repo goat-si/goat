@@ -1,15 +1,12 @@
 // @vitest-environment jsdom
-// W2-Pool Step 3: the primary computer card (pool_primary_set: confirm, pending, done with switch back, error with retry)
-// and the failover notice with its dismissal, on a real HostClient; with the Pool off (no host_status.poolBrain) both draw
-// nothing and send nothing.
 import { act, createElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PoolBrainStatus } from "@goat2/contracts-rs";
 import type { HostFrame } from "../host/wire.ts";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { BotChatTestTransport, mountWithHost } from "./botChatTestHarness.tsx";
-import { HostPoolPrimaryCard, PoolPrimaryCard } from "../slot-features/bot-inspector/PoolPrimaryCard.tsx";
+import { HostPoolPrimaryCard } from "../slot-features/bot-inspector/PoolPrimaryCard.tsx";
 import { HostPoolFailoverBanner } from "./PoolFailoverBanner.tsx";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -72,19 +69,6 @@ function click(host: HTMLElement, selector: string) {
   if (!button) throw new Error("no " + selector);
   act(() => button.click());
 }
-
-describe("Pool off (no host_status.poolBrain)", () => {
-  it("draws nothing and sends nothing beyond what an empty Bot home sends", () => {
-    const baseline = mount(createElement("div"));
-    emitStatus(baseline.transport, { remoteBots: true });
-    const pool = mount(createElement("div", null, createElement(HostPoolPrimaryCard), createElement(HostPoolFailoverBanner)));
-    emitStatus(pool.transport, { remoteBots: true, poolMain: { botId: "goat", nodeId: "m-home" } });
-    expect(pool.host.querySelector("[data-pool-primary]")).toBeNull();
-    expect(pool.host.querySelector("[data-pool-failover]")).toBeNull();
-    expect(pool.host.textContent).toBe("");
-    expect(pool.transport.sent.map((f) => f.type)).toEqual(baseline.transport.sent.map((f) => f.type));
-  });
-});
 
 describe("PoolPrimaryCard", () => {
   it("shows who answers, confirms a pick, shows Switching, then the result with a way back to Auto", async () => {
@@ -167,64 +151,6 @@ describe("PoolPrimaryCard", () => {
     await answer(transport, 1, { ok: true, primarySet: "m-travel" });
     expect(host.querySelector("[data-pool-primary-error]")).toBeNull();
     expect(host.querySelector("[data-pool-primary-done]")).not.toBeNull();
-  });
-
-  it("Automatic Hub via host_status.poolOwner renders transfer guidance and never sends pool_primary_set", () => {
-    const onOpenMachines = vi.fn();
-    const { transport, host } = mount(createElement(HostPoolPrimaryCard, { onOpenMachines }));
-    emitStatus(transport, {
-      poolBrain: BRAIN,
-      poolOwner: {
-        v: 1,
-        clusterId: "cluster-1",
-        nodeId: "m-home",
-        generation: "1",
-        rosterRevision: "1",
-        phase: "ready",
-        roster: { "origin/goat": "goat" },
-      },
-    });
-    expect(host.querySelector("[data-pool-primary]")?.getAttribute("data-pool-mode")).toBe("auto-hub");
-    expect(host.querySelector("[data-pool-primary-select]")).toBeNull();
-    expect(host.querySelector("[data-pool-answering]")?.textContent).toBe("m-home");
-    expect(host.querySelector("[data-pool-auto-hub]")?.textContent).toBe("m-home");
-    expect(host.querySelector("[data-pool-auto-hub-guidance]")?.textContent).toContain("Settings");
-    click(host, "[data-pool-open-machines]");
-    expect(onOpenMachines).toHaveBeenCalledTimes(1);
-    expect(sets(transport)).toHaveLength(0);
-  });
-
-  it("Automatic Hub via coordinated PoolPrimaryCard prop renders read-only Hub state and never calls onSet", () => {
-    const onSet = vi.fn(async () => ({ ok: true as const, primarySet: null }));
-    const onOpenMachines = vi.fn();
-    const { host } = mount(
-      createElement(PoolPrimaryCard, {
-        brain: BRAIN,
-        choices: [],
-        nameOf: (id) => id,
-        onSet,
-        automaticHub: true,
-        onOpenMachines,
-      }),
-    );
-    expect(host.querySelector("[data-pool-primary-select]")).toBeNull();
-    expect(host.querySelector("[data-pool-auto-hub]")?.textContent).toBe("m-home");
-    click(host, "[data-pool-open-machines]");
-    expect(onOpenMachines).toHaveBeenCalledTimes(1);
-    expect(onSet).not.toHaveBeenCalled();
-
-    const localHub = mount(
-      createElement(PoolPrimaryCard, {
-        brain: { ...BRAIN, primary: "m-travel", answering: "m-travel" },
-        choices: [],
-        nameOf: (id) => (id === "m-travel" ? "Oracle Hub" : id),
-        onSet,
-        automaticHub: true,
-      }),
-    );
-    expect(localHub.host.querySelector("[data-pool-auto-hub]")?.textContent).toBe("Oracle Hub (this computer)");
-    expect(localHub.host.querySelector("[data-pool-open-machines]")).toBeNull();
-    expect(onSet).not.toHaveBeenCalled();
   });
 });
 

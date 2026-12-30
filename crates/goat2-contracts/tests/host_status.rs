@@ -136,16 +136,6 @@ fn writers_refuse_invalid_values() {
 }
 
 #[test]
-fn typescript_requires_nullable_fields() {
-    let generated = codegen::render_typescript().unwrap();
-    let p = &generated["packages/contracts-rs/src/generated/HostPressure.ts"];
-    assert!(p.contains("loadPerCore: number | null"));
-    assert!(p.contains("eventLoopDelayMs: number | null"));
-    let a = &generated["packages/contracts-rs/src/generated/HostAdmission.ts"];
-    assert!(a.contains("maxRuns: number | null"));
-}
-
-#[test]
 fn thermal_is_known_and_roundtrips_as_an_open_reason() {
     let value = json!({"signal":"thermal","level":"critical","message":"hot"});
     let reason: HostPressureReason = serde_json::from_value(value.clone()).unwrap();

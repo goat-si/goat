@@ -1,11 +1,5 @@
-// Back / forward over GOAT 2's own navigation (lane F). Every change of where the person is (mode, bot, thread, settings
-// page and its search) becomes a browser history entry, and going back restores that place exactly, so v1's
-// navigationHistory (window.history and the Navigation API; lifted unchanged) drives the title bar's back / forward.
-// Starting a thread from the empty "New thread" composer replaces that draft entry (the composer calls
-// replaceNextPlace just before it opens the new thread): Back goes to where the person was before, not to an empty
-// draft. Any other move, picking an existing thread from the draft included, adds an entry. The worker panel a bot
-// shows (panelThreadId) and whether the right panel is open are part of the place; opening or closing the panel only
-// updates the current entry (it is not a step of its own).
+// Replace the empty draft only when creating a thread so Back skips it.
+// Selecting an existing thread adds a step, while panel changes update the current entry.
 import type { UiState, UiStore } from "./uiState.ts";
 
 interface Place {
@@ -35,7 +29,6 @@ let redirectNext = false;
 let currentHistoryIndex = 0;
 let maxHistoryIndex = 0;
 
-/** The next change of place replaces the current history entry (a thread just started from the New thread draft). */
 export function replaceNextPlace(): void {
   replaceNext = true;
 }

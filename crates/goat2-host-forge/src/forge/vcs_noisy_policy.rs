@@ -1,15 +1,9 @@
-//! Git-aware noisy-directory filtering and bounded rotating dirty-file fingerprinting for
-//! [`super::vcs_broadcaster`].
+//! Filter build and cache directories only when Git confirms they are ignored. Tracked files
+//! inside stay live across platforms.
 //!
-//! Common build/cache directory names (`target`, `node_modules`, `dist`, `build`, `.next`, etc.)
-//! are only excluded after Git confirms the directory is ignored, so tracked files inside those
-//! directories remain live-watched on macOS, Linux, and Windows while ignored build outputs emit
-//! zero churn.
-//!
-//! In degraded fallback-resync mode (Linux >512 dirs or OS watcher failure), every dirty tracked
-//! file and every file inside collapsed untracked directories (with zero permanent truncation at
-//! 64/128/32) is covered via a bounded 64-file-per-tick rotating bucket digest so edits — even
-//! same-line-count edits — never go stale indefinitely while idle polls emit zero churn.
+//! When OS watches fail or Linux exceeds its directory budget, rotate through 64 files per tick.
+//! Cover all dirty tracked files and collapsed untracked trees so equal-line-count edits
+//! eventually register and idle polls stay quiet.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
@@ -29,6 +23,8 @@ use super::vcs_broadcaster::StatusEntry;
 use super::vcs_watcher::{watch_linux_tracked_ancestors, watch_linux_worktree_dirs};
 
 const QUICK_GIT_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CHECK_IGNORE_BATCH: usize = 256;
+const MAX_LS_FILES_BATCH: usize = 64;
 const MAX_FINGERPRINT_BATCH: usize = 64;
 pub(super) const DEFAULT_MAX_STAT_BASELINE_BUCKETS: usize = 64; // 4,096 files fast stat-only baseline
 const MAX_COLLAPSED_PATHSPEC_ARGS: usize = 64;
@@ -211,85 +207,182 @@ fn git_rel_to_pathbuf(raw: &str) -> PathBuf {
     raw.split('/').filter(|s| !s.is_empty()).collect()
 }
 
-/// Evaluate whether a candidate noisy directory (`dist`, `target`, `build`, `node_modules`, etc.)
-/// is git-ignored, unignored, or git-ignored with specific force-tracked files.
+/// Evaluate whether a single candidate noisy directory (`dist`, `target`, `build`,
+/// `node_modules`, etc.) is git-ignored, unignored, or git-ignored with specific force-tracked
+/// files.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(super) async fn resolve_noisy_dir_policy(
     git: &Git,
     worktree_root: &Path,
     prefix: &Path,
 ) -> NoisyDirPolicy {
-    let git_arg = path_to_git_arg(prefix);
-    if git_arg.is_empty() {
-        return NoisyDirPolicy::WatchAll;
+    let mut policies =
+        resolve_noisy_dir_policies_batch(git, worktree_root, &[prefix.to_path_buf()]).await;
+    policies.remove(prefix).unwrap_or(NoisyDirPolicy::WatchAll)
+}
+
+/// Batch-evaluate candidate noisy directories in `worktree_root` with at most one
+/// `git check-ignore -z --no-index --stdin` and one `git ls-files -z -- ...` per chunk instead of
+/// spawning two git subprocesses per directory. Any git failure or truncated output fails open to
+/// [`NoisyDirPolicy::WatchAll`] so tracked/new files stay visible.
+pub(super) async fn resolve_noisy_dir_policies_batch(
+    git: &Git,
+    worktree_root: &Path,
+    prefixes: &[PathBuf],
+) -> NoisyDirMap {
+    let mut policies = NoisyDirMap::with_capacity(prefixes.len());
+    let mut unique: Vec<(PathBuf, String)> = Vec::with_capacity(prefixes.len());
+    let mut seen_args: HashSet<String> = HashSet::with_capacity(prefixes.len());
+
+    for prefix in prefixes {
+        let git_arg = path_to_git_arg(prefix);
+        if git_arg.is_empty() {
+            policies.insert(prefix.clone(), NoisyDirPolicy::WatchAll);
+            continue;
+        }
+        if seen_args.insert(git_arg.clone()) {
+            unique.push((prefix.clone(), git_arg));
+        }
     }
 
-    // Use `--no-index` so a `.gitignore`d directory that happens to contain a force-tracked file
-    // (`git add -f build/keep.txt`) still tests as ignored; `git ls-files` below then narrows it
-    // to `TrackedOnly` instead of falling back to `WatchAll` and waking on ignored build outputs.
-    let check = git
-        .run(
-            "vcs_broadcaster.check_ignore",
-            worktree_root,
-            &["check-ignore", "-q", "--no-index", "--", &git_arg],
-            GitOptions {
-                allow_non_zero_exit: true,
-                timeout: Some(QUICK_GIT_TIMEOUT),
-                ..Default::default()
-            },
-        )
-        .await;
-
-    let Ok(check_out) = check else {
-        return NoisyDirPolicy::WatchAll;
-    };
-    if !check_out.success() {
-        // Exit 1 means not ignored; any other error fails open so tracked/new files stay visible.
-        return NoisyDirPolicy::WatchAll;
+    if unique.is_empty() {
+        return policies;
     }
 
-    let ls = git
-        .run(
-            "vcs_broadcaster.ls_files_noisy",
-            worktree_root,
-            &["ls-files", "-z", "--", &git_arg],
-            GitOptions {
-                allow_non_zero_exit: true,
-                timeout: Some(QUICK_GIT_TIMEOUT),
-                ..Default::default()
-            },
-        )
-        .await;
+    let mut ignored_entries: Vec<(PathBuf, String)> = Vec::new();
+    for chunk in unique.chunks(MAX_CHECK_IGNORE_BATCH) {
+        let mut stdin = String::new();
+        for (_, arg) in chunk {
+            stdin.push_str(arg);
+            stdin.push('\0');
+        }
+        // Use `--no-index` so a `.gitignore`d directory that happens to contain a force-tracked
+        // file (`git add -f build/keep.txt`) still tests as ignored; the batched `git ls-files`
+        // below then narrows it to `TrackedOnly` instead of falling back to `WatchAll` and waking
+        // on ignored build outputs.
+        let check = git
+            .run(
+                "vcs_broadcaster.check_ignore",
+                worktree_root,
+                &["check-ignore", "-z", "--no-index", "--stdin"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    timeout: Some(QUICK_GIT_TIMEOUT),
+                    stdin: Some(stdin),
+                    ..Default::default()
+                },
+            )
+            .await;
 
-    let Ok(ls_out) = ls else {
-        return NoisyDirPolicy::WatchAll;
-    };
-    if !ls_out.success() {
-        return NoisyDirPolicy::WatchAll;
-    }
-
-    let mut tracked_files = HashSet::new();
-    let mut tracked_ancestors = HashSet::new();
-    for entry in ls_out.stdout.split('\0').filter(|s| !s.is_empty()) {
-        let rel_path = git_rel_to_pathbuf(entry);
-        let mut cur = rel_path.parent();
-        while let Some(parent) = cur {
-            if parent.as_os_str().is_empty() {
-                break;
+        let Ok(check_out) = check else {
+            for (prefix, _) in chunk {
+                policies.insert(prefix.clone(), NoisyDirPolicy::WatchAll);
             }
-            tracked_ancestors.insert(parent.to_path_buf());
-            cur = parent.parent();
+            continue;
+        };
+        let exit_ok = check_out.exit_code == Some(0) || check_out.exit_code == Some(1);
+        if !exit_ok || check_out.stdout_truncated {
+            // Any error or truncated output fails open so tracked/new files stay visible.
+            for (prefix, _) in chunk {
+                policies.insert(prefix.clone(), NoisyDirPolicy::WatchAll);
+            }
+            continue;
         }
-        tracked_files.insert(rel_path);
+
+        let ignored_set: HashSet<&str> = if check_out.exit_code == Some(0) {
+            check_out
+                .stdout
+                .split('\0')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.trim_end_matches('/'))
+                .collect()
+        } else {
+            HashSet::new()
+        };
+
+        for (prefix, arg) in chunk {
+            if ignored_set.contains(arg.as_str()) {
+                ignored_entries.push((prefix.clone(), arg.clone()));
+            } else {
+                policies.insert(prefix.clone(), NoisyDirPolicy::WatchAll);
+            }
+        }
     }
 
-    if tracked_files.is_empty() {
-        NoisyDirPolicy::IgnoreAll
-    } else {
-        NoisyDirPolicy::TrackedOnly {
-            tracked_files,
-            tracked_ancestors,
+    for chunk in ignored_entries.chunks(MAX_LS_FILES_BATCH) {
+        let mut args: Vec<&str> = Vec::with_capacity(chunk.len() + 3);
+        args.push("ls-files");
+        args.push("-z");
+        args.push("--");
+        for (_, arg) in chunk {
+            args.push(arg.as_str());
+        }
+
+        let ls = git
+            .run(
+                "vcs_broadcaster.ls_files_noisy",
+                worktree_root,
+                &args,
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    timeout: Some(QUICK_GIT_TIMEOUT),
+                    ..Default::default()
+                },
+            )
+            .await;
+
+        let Ok(ls_out) = ls else {
+            for (prefix, _) in chunk {
+                policies.insert(prefix.clone(), NoisyDirPolicy::WatchAll);
+            }
+            continue;
+        };
+        if !ls_out.success() || ls_out.stdout_truncated {
+            for (prefix, _) in chunk {
+                policies.insert(prefix.clone(), NoisyDirPolicy::WatchAll);
+            }
+            continue;
+        }
+
+        let mut tracked_by_prefix: Vec<(HashSet<PathBuf>, HashSet<PathBuf>)> =
+            vec![(HashSet::new(), HashSet::new()); chunk.len()];
+        for entry in ls_out.stdout.split('\0').filter(|s| !s.is_empty()) {
+            let rel_path = git_rel_to_pathbuf(entry);
+            for (idx, (_, arg)) in chunk.iter().enumerate() {
+                if entry == arg.as_str()
+                    || entry
+                        .strip_prefix(arg.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+                {
+                    let (files, ancestors) = &mut tracked_by_prefix[idx];
+                    let mut cur = rel_path.parent();
+                    while let Some(parent) = cur {
+                        if parent.as_os_str().is_empty() {
+                            break;
+                        }
+                        ancestors.insert(parent.to_path_buf());
+                        cur = parent.parent();
+                    }
+                    files.insert(rel_path.clone());
+                }
+            }
+        }
+
+        for ((prefix, _), (tracked_files, tracked_ancestors)) in chunk.iter().zip(tracked_by_prefix)
+        {
+            let policy = if tracked_files.is_empty() {
+                NoisyDirPolicy::IgnoreAll
+            } else {
+                NoisyDirPolicy::TrackedOnly {
+                    tracked_files,
+                    tracked_ancestors,
+                }
+            };
+            policies.insert(prefix.clone(), policy);
         }
     }
+
+    policies
 }
 
 fn collect_existing_noisy_prefixes_sync(
@@ -351,12 +444,7 @@ pub(super) async fn resolve_initial_noisy_policies(
     .await
     .unwrap_or_default();
 
-    let mut policies = NoisyDirMap::new();
-    for prefix in prefixes {
-        let policy = resolve_noisy_dir_policy(git, worktree_root, &prefix).await;
-        policies.insert(prefix, policy);
-    }
-    policies
+    resolve_noisy_dir_policies_batch(git, worktree_root, &prefixes).await
 }
 
 pub(super) fn policy_allows_worktree_path(
@@ -585,11 +673,8 @@ pub(super) async fn refresh_cached_noisy_policies(entry: &StatusEntry, git: &Git
         .cloned()
         .collect();
 
-    let mut refreshed = HashMap::with_capacity(existing_prefixes.len());
-    for prefix in existing_prefixes {
-        let policy = resolve_noisy_dir_policy(git, &repo.worktree_root, &prefix).await;
-        refreshed.insert(prefix, policy);
-    }
+    let refreshed =
+        resolve_noisy_dir_policies_batch(git, &repo.worktree_root, &existing_prefixes).await;
     #[cfg(target_os = "linux")]
     let refreshed_for_linux = refreshed.clone();
     *entry
@@ -634,8 +719,11 @@ pub(super) async fn resolve_pending_noisy_checks(entry: &StatusEntry, git: &Git)
     #[cfg(target_os = "linux")]
     let mut linux_watch_updates: Vec<(PathBuf, NoisyDirPolicy)> = Vec::new();
 
+    let prefixes: Vec<PathBuf> = pending.keys().cloned().collect();
+    let mut resolved = resolve_noisy_dir_policies_batch(git, &repo.worktree_root, &prefixes).await;
+
     for (prefix, rels) in pending {
-        let policy = resolve_noisy_dir_policy(git, &repo.worktree_root, &prefix).await;
+        let policy = resolved.remove(&prefix).unwrap_or(NoisyDirPolicy::WatchAll);
         if rels.iter().any(|rel| {
             policy_allows_worktree_path(
                 &policy,

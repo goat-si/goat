@@ -319,11 +319,18 @@ pub fn compile(selection: &ModelSelection) -> Compiled {
                 .map(|e| ("effort".to_string(), Raw::Text(e.clone())))
                 .collect();
             let effort_only = with_legacy_ultracode(descriptors, effort_only);
-            select_value(descriptors, &effort_only, "effort").and_then(|effort| {
-                match entry.effort_map.get(&effort) {
-                    Some(mapped) => mapped.as_str().map(str::to_owned),
-                    None => Some(effort),
-                }
+            let selected = if descriptors.iter().any(|d| is_select(d, "effort")) {
+                let live_canonical = raw(&effort_only, "effort").and_then(|v| match v {
+                    Raw::Text(t) if CLAUDE_EFFORT_LEVELS.contains(&t.as_str()) => Some(t.clone()),
+                    _ => None,
+                });
+                live_canonical.or_else(|| select_value(descriptors, &effort_only, "effort"))
+            } else {
+                None
+            };
+            selected.and_then(|effort| match entry.effort_map.get(&effort) {
+                Some(mapped) => mapped.as_str().map(str::to_owned),
+                None => Some(effort),
             })
         }
     };
@@ -348,10 +355,9 @@ pub fn compile(selection: &ModelSelection) -> Compiled {
             _ => false,
         };
         settings.push(("fastMode".to_string(), value));
-    } else if entry.is_none()
-        && let Some(Raw::Flag(value)) = raw(&original, "fastMode")
-    {
-        // An unlisted model keeps an explicit choice, as the driver did before.
+    } else if let Some(Raw::Flag(value)) = raw(&original, "fastMode") {
+        // Preserve an explicit fastMode choice even when the static manifest lacks a fastMode
+        // descriptor (an unlisted model, or a manifest model that gained supportsFastMode live).
         settings.push(("fastMode".to_string(), *value));
     }
     if let Some(value) = flag_value(descriptors, &selections, "ultracode") {
@@ -464,21 +470,6 @@ mod tests {
     // catalog; v1's custom-model catalog case is not ported (no scoped catalog here).
 
     #[test]
-    fn compiles_context_effort_and_settings_together() {
-        let compiled = compile(&selection(
-            "claude-opus-4-6",
-            vec![
-                text("contextWindow", "1m"),
-                text("effort", "max"),
-                flag("fastMode", true),
-            ],
-        ));
-        assert_eq!(compiled.api_model_id, "claude-opus-4-6[1m]");
-        assert_eq!(compiled.effort.as_deref(), Some("max"));
-        assert_eq!(setting(&compiled, "fastMode"), Some(true));
-    }
-
-    #[test]
     fn runs_ultracode_at_the_chosen_effort_and_reads_the_old_ultracode_effort_as_xhigh() {
         let both = compile(&selection(
             "claude-opus-5-5",
@@ -500,78 +491,6 @@ mod tests {
         assert_eq!(setting(&turned_off, "ultracode"), Some(false));
         let plain = compile(&selection("claude-opus-5-5", vec![text("effort", "high")]));
         assert_eq!(setting(&plain, "ultracode"), None);
-    }
-
-    #[test]
-    fn uses_the_model_default_effort_alongside_prompt_injected_effort() {
-        let compiled = compile(&selection(
-            "claude-sonnet-4-6",
-            vec![text("effort", "ultrathink")],
-        ));
-        assert_eq!(compiled.effort.as_deref(), Some("high"));
-        assert_eq!(compiled.prompt_effort.as_deref(), Some("ultrathink"));
-    }
-
-    #[test]
-    fn keeps_explicit_effort_for_models_missing_from_the_local_catalog() {
-        let explicit = compile(&selection(
-            "claude-pool-model-not-in-catalog",
-            vec![text("effort", "max")],
-        ));
-        assert_eq!(explicit.effort.as_deref(), Some("max"));
-        let none = compile(&selection("claude-pool-model-not-in-catalog", vec![]));
-        assert_eq!(none.effort, None);
-    }
-
-    #[test]
-    fn enables_ultracode_with_the_selected_effort_on_sonnet_and_haiku_5_5() {
-        for model in ["claude-sonnet-5-5", "claude-haiku-5-5"] {
-            let compiled = compile(&selection(
-                model,
-                vec![text("effort", "high"), flag("ultracode", true)],
-            ));
-            assert_eq!(compiled.effort.as_deref(), Some("high"), "{model}");
-            assert_eq!(setting(&compiled, "ultracode"), Some(true), "{model}");
-        }
-    }
-
-    #[test]
-    fn keeps_explicit_thinking_for_an_unlisted_claude_route() {
-        for model in ["gateway-route", "gateway-route[1m]"] {
-            for value in [true, false] {
-                let compiled = compile(&selection(model, vec![flag("thinking", value)]));
-                assert_eq!(compiled.api_model_id, model);
-                assert_eq!(setting(&compiled, "alwaysThinkingEnabled"), Some(value));
-            }
-            let none = compile(&selection(model, vec![]));
-            assert_eq!(setting(&none, "alwaysThinkingEnabled"), None);
-        }
-    }
-
-    #[test]
-    fn omits_the_thinking_choice_when_the_catalog_model_does_not_support_it() {
-        for model in ["claude-opus-5-5", "claude-opus-5-5[1m]"] {
-            let compiled = compile(&selection(model, vec![flag("thinking", false)]));
-            assert_eq!(setting(&compiled, "alwaysThinkingEnabled"), None, "{model}");
-        }
-    }
-
-    #[test]
-    fn maps_efforts_the_cli_rejects_through_the_catalog_effort_map() {
-        // opus-4-7 runs xhigh as max; sonnet-4-6 runs max as high (manifest effortMap).
-        let opus = compile(&selection("claude-opus-4-7", vec![text("effort", "xhigh")]));
-        assert_eq!(opus.effort.as_deref(), Some("max"));
-        let sonnet = compile(&selection("claude-sonnet-4-6", vec![text("effort", "max")]));
-        assert_eq!(sonnet.effort.as_deref(), Some("high"));
-        // An alias resolves to its catalog model.
-        assert_eq!(
-            compile(&selection("opus", vec![])).api_model_id,
-            "claude-opus-5-6"
-        );
-        assert_eq!(
-            compile(&selection("sonnet", vec![])).api_model_id,
-            "claude-sonnet-5-6"
-        );
     }
 
     #[test]

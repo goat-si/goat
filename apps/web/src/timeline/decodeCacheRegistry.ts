@@ -25,10 +25,6 @@ registerIdleReclaimer(({ reason }) => {
   registries = new WeakMap();
 });
 
-/**
- * The decode cache of a thread, created on first use and marked most recently used. The least recently used thread
- * beyond MAX_CACHED_TIMELINES is evicted.
- */
 export function timelineDecodeCache(client: object | null, threadId: string): DecodeCache {
   const scope = client ?? NO_CLIENT;
   let byThread = registries.get(scope);

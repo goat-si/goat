@@ -83,6 +83,7 @@ pub mod thread_control_ffi;
 pub use thread_control_ffi::*;
 mod thread_groups_ffi;
 mod thread_list_ffi;
+mod thread_reads_ffi;
 pub mod thread_session_ffi;
 pub mod thread_window_ffi;
 pub use thread_window_ffi::*;
@@ -164,6 +165,7 @@ pub use shell_store_ffi::{
 };
 pub use thread_groups_ffi::*;
 pub use thread_list_ffi::*;
+pub use thread_reads_ffi::*;
 
 /// The default limits (see [EngineConfig]).
 #[uniffi::export]

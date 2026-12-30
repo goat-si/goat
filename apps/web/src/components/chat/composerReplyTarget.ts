@@ -3,14 +3,9 @@ import type { QuotedMessage } from "@goat2/contracts-rs";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import { useStableCallback } from "../../hooks/useStableCallback";
 
-/**
- * Each mounted composer's handle, keyed by its form element. A chat column holds one timeline and
- * one composer, so Reply finds the composer beside the clicked message even when the same thread
- * is open twice. Holds handles only; a composer that unmounts takes its entry with it.
- */
+/** Key handles by form so Reply targets the adjacent composer even when two columns show the same thread. */
 const handles = new WeakMap<Element, ComposerHandleRef>();
 
-/** The composer form's ref callback: fills `formRef` and lets Reply in its column find it. */
 export function useComposerReplyTarget(
   formRef: { current: HTMLFormElement | null },
   handleRef: ComposerHandleRef,

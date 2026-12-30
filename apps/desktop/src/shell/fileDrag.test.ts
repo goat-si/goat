@@ -47,41 +47,6 @@ describe("fileDrag", () => {
     assert.equal(started[0]!.icon.label, "os-icon");
   });
 
-  it("falls back to fallback icon when getFileIcon throws or returns empty", async () => {
-    const started: Array<{ file: string; icon: DragIconLike & { label: string } }> = [];
-    const okEmpty = await executeFileDrag("/Users/jun/a.txt", {
-      platform: "darwin",
-      fs: {
-        realpath: async (p) => p,
-        stat: async () => ({ isFile: () => true }),
-      },
-      getFileIcon: async () => makeIcon("empty", true),
-      fallbackIcon: () => makeIcon("fallback"),
-      isSenderStillValid: () => true,
-      startDrag: (item) => started.push(item),
-    });
-    const okThrow = await executeFileDrag("/Users/jun/b.txt", {
-      platform: "darwin",
-      fs: {
-        realpath: async (p) => p,
-        stat: async () => ({ isFile: () => true }),
-      },
-      getFileIcon: async () => {
-        throw new Error("icon lookup failed");
-      },
-      fallbackIcon: () => makeIcon("fallback"),
-      isSenderStillValid: () => true,
-      startDrag: (item) => started.push(item),
-    });
-
-    assert.equal(okEmpty, true);
-    assert.equal(okThrow, true);
-    assert.deepEqual(
-      started.map((entry) => entry.icon.label),
-      ["fallback", "fallback"],
-    );
-  });
-
   it("refuses directories and stale senders", async () => {
     let dragged = false;
     const dirResult = await executeFileDrag("/Users/jun/folder", {

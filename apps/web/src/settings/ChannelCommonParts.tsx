@@ -370,7 +370,6 @@ function formatLinkCodeExpiry(expiresAt: string, locale: WebLocale): string {
   return uiDateTimeFormat({ dateStyle: "medium", timeStyle: "short" }, locale).format(date);
 }
 
-/** The question asked before a disruptive action, with the way back first. */
 function InlineConfirm({ question, busy, confirmLabel, busyLabel, dataAttr, opener, onCancel, onConfirm }: {
   readonly question: string;
   readonly busy: boolean;

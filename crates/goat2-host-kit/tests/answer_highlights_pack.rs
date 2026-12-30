@@ -3,10 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
-use goat2_contracts::inline_marks::{InlineMarkColor, InlineMarkShape, InlineMarksThemeConfig};
+use goat2_contracts::inline_marks::{
+    InlineMarkColor, InlineMarkShape, InlineMarksThemeConfig, parse_inline_marks,
+};
 use goat2_contracts::{AppearanceThemeSetInput, EnvironmentThemeRecord};
 use goat2_host_kit::appearance_theme_set::plan_theme_set;
-use goat2_host_kit::inline_marks::parse_inline_marks;
 use serde_json::{Value, json};
 
 fn pack() -> PathBuf {

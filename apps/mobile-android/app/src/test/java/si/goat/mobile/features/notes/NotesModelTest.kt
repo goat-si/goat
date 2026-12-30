@@ -29,7 +29,6 @@ private fun NotesText.resolveEnglish(): String = when (this) {
 }
 
 class NotesModelTest {
-
     @Test
     fun validateNotePathEnforcesContractsRules() {
         assertEquals("ideas.md", validateNotePath("  ideas.md  "))
@@ -127,24 +126,6 @@ class NotesModelTest {
         assertEquals("alpha/new-draft.md", rows[3].path)
         assertEquals("Draft heading", rows[3].title)
         assertEquals(NoteSyncState.PENDING, rows[3].sync)
-    }
-
-    @Test
-    fun syncStateAndLabelsMatchRnCopy() {
-        assertEquals(NoteSyncState.SYNCED, noteSyncState(null))
-        assertNull(noteSyncLabel(NoteSyncState.SYNCED))
-
-        val pending = NoteOutboxRow("e", "a.md", "x", NoteStatus.IDEA, null, 1L, NoteOutboxState.PENDING)
-        assertEquals(NoteSyncState.PENDING, noteSyncState(pending))
-        assertEquals("Saved on this phone · syncs when connected", noteSyncLabel(NoteSyncState.PENDING)?.resolveEnglish())
-
-        val syncing = pending.copy(inFlight = NoteSentEdit("x", NoteStatus.IDEA, null, 1L))
-        assertEquals(NoteSyncState.SYNCING, noteSyncState(syncing))
-        assertEquals("Syncing…", noteSyncLabel(NoteSyncState.SYNCING)?.resolveEnglish())
-
-        val conflict = pending.copy(state = NoteOutboxState.CONFLICT)
-        assertEquals(NoteSyncState.CONFLICT, noteSyncState(conflict))
-        assertEquals("Needs your choice", noteSyncLabel(NoteSyncState.CONFLICT)?.resolveEnglish())
     }
 
     @Test

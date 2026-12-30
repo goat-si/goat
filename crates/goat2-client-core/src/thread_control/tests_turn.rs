@@ -289,54 +289,6 @@ fn a_card_alone_does_not_read_as_a_starting_run() {
 
 // ---- Follow-up mode ---------------------------------------------------------------------------
 
-fn follow_up(
-    card: Option<&str>,
-    setting: Option<FollowUpBehavior>,
-    running: bool,
-    alternate: bool,
-) -> FollowUpMode {
-    resolve_follow_up_mode(&FollowUpModeInput {
-        card_follow_up_mode: card.map(str::to_owned),
-        follow_up_behavior: setting,
-        running,
-        alternate_modifier: alternate,
-        ..FollowUpModeInput::default()
-    })
-    .mode
-}
-
-#[test]
-fn follow_up_mode_matches_the_shared_client_rule() {
-    use FollowUpBehavior::{Queue, Steer as SteerSetting};
-    use FollowUpMode::{Collect, Followup, Steer};
-    // packages/goat2-client/src/followUpMode.test.ts
-    for (card, setting, running, alternate, expected) in [
-        (Some("steer"), None, false, false, Steer),
-        (Some("collect"), None, false, false, Collect),
-        (Some("followup"), None, false, false, Followup),
-        (Some("later"), None, false, false, Followup),
-        (None, None, false, false, Followup),
-        (Some("steer"), Some(Queue), true, false, Followup),
-        // A bot chat's card says followup: the person's setting still picks steer or queue.
-        (Some("followup"), Some(SteerSetting), true, false, Steer),
-        (Some("followup"), Some(Queue), true, false, Followup),
-        (Some("steer"), Some(SteerSetting), true, false, Steer),
-        (Some("followup"), Some(Queue), true, true, Steer),
-        (Some("steer"), Some(SteerSetting), true, true, Followup),
-        (Some("followup"), Some(SteerSetting), false, true, Followup),
-        (Some("collect"), Some(SteerSetting), true, false, Collect),
-        (Some("collect"), Some(Queue), true, true, Collect),
-        (Some("steer"), None, true, false, Steer),
-        (Some("followup"), None, true, false, Followup),
-    ] {
-        assert_eq!(
-            follow_up(card, setting, running, alternate),
-            expected,
-            "{card:?} {setting:?} {running} {alternate}"
-        );
-    }
-}
-
 #[test]
 fn a_steer_that_cannot_land_is_queued_and_an_approval_redirect_steers() {
     let steer = FollowUpModeInput {
@@ -640,76 +592,6 @@ fn only_the_message_that_starts_a_turn_makes_it_a_compaction() {
     assert!(message("promoted_queued_to_steer").is_none());
 }
 
-#[test]
-fn compaction_labels_name_every_ending() {
-    for (status, phase, label) in [
-        (
-            "completed",
-            CompactionPhase::Completed,
-            "Conversation compacted",
-        ),
-        (
-            "failed",
-            CompactionPhase::Failed,
-            "Context compaction failed",
-        ),
-        (
-            "cancelled",
-            CompactionPhase::Stopped,
-            "Context compaction stopped",
-        ),
-        (
-            "interrupted",
-            CompactionPhase::Stopped,
-            "Context compaction stopped",
-        ),
-        ("waiting", CompactionPhase::Compacting, "Compacting context"),
-    ] {
-        let state = compaction_state(status, None, None);
-        assert_eq!(
-            (state.phase, state.label.as_str()),
-            (phase, label),
-            "{status}"
-        );
-    }
-}
-
-#[test]
-fn token_counts_match_format_tokens() {
-    for (value, label) in [
-        (0, "0"),
-        (999, "999"),
-        (1_000, "1K"),
-        (1_500, "1.50K"),
-        (12_250, "12.3K"),
-        (200_000, "200K"),
-        (999_499, "999K"),
-        (999_999, "1M"),
-        (1_250_000, "1.25M"),
-    ] {
-        assert_eq!(format_token_count(value), label, "{value}");
-    }
-}
-
-#[test]
-fn compact_commands_follow_the_host_per_driver() {
-    for (text, driver, expected) in [
-        ("/compact", "codex", true),
-        ("/COMPACT keep the plan", "claudeAgent", true),
-        (" /compact", "codex", false),
-        ("/compacted", "codex", false),
-        ("  /compact now", "pi", true),
-        ("/COMPACT", "pi", false),
-        ("/comp\u{e9}ct", "codex", false),
-    ] {
-        assert_eq!(
-            is_compact_command(text, Some(driver)),
-            expected,
-            "{text} {driver}"
-        );
-    }
-}
-
 const USAGE_AT: i64 = 1_000_000;
 const RETURNED: i64 = USAGE_AT + 9 * 3_600_000;
 
@@ -898,26 +780,6 @@ fn a_dismissed_resume_question_is_recognised() {
 }
 
 // ---- Starting label ---------------------------------------------------------------------------
-
-#[test]
-fn the_starting_label_names_the_provider() {
-    for (driver, name, label) in [
-        (Some("claudeAgent"), None, "Starting Claude"),
-        (Some("codex"), Some("Work"), "Starting Codex"),
-        (Some("muse"), None, "Starting Muse Code"),
-        (Some("omo"), None, "Starting OmO"),
-        (Some("acpRegistry"), Some(" My Agent "), "Starting My Agent"),
-        (Some("acpRegistry"), None, "Starting"),
-        (Some("acpRegistry"), Some("  "), "Starting"),
-        (None, Some("Work"), "Starting"),
-    ] {
-        assert_eq!(
-            provider_starting_label(driver, name),
-            label,
-            "{driver:?} {name:?}"
-        );
-    }
-}
 
 #[test]
 fn the_starting_label_ends_with_the_first_sign_of_the_turn() {

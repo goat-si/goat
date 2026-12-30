@@ -1,7 +1,4 @@
-// Thread keys a link opened (#5910): a goat2:// deep link or a /threads/<id> address whose card this app did not hold
-// when it arrived. Thread mode reads an id with no card as a new-thread draft once the cards caught up, so a link to a
-// thread that does not exist showed the new-thread composer as if the person had started one. A key recorded here
-// shows ThreadNotFound instead (thread-mode/threadNotFound.tsx), which asks the host where the thread is.
+// Remember links that arrived without a card so a missing thread cannot become a new draft after sync.
 
 const MAX_KEYS = 64;
 const linked = new Set<string>();

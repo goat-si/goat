@@ -1,8 +1,5 @@
-//! Other names of what the fence closes that come from mounts: one disk can be mounted at several places, and a bind
-//! mount shows a folder a second time. The covers lie over one name only, so each other name gets a cover too.
-//!
-//! The kernel lists the mounts of this namespace in /proc/self/mountinfo. A mount belongs to the same disk when its
-//! device number is the same, and its root says which folder of that disk it shows.
+//! Cover each mount alias separately. In `/proc/self/mountinfo`, device numbers identify the disk
+//! and mount roots identify the exposed subtrees.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -225,8 +222,7 @@ fn look_up(path: &Path) -> io::Result<Option<Entry>> {
     }
 }
 
-/// Whether the folder that stops the lookup belongs to someone else, for example to root around the mounts of a
-/// container service. The agent cannot get past it either. It could open a folder of its own user again.
+/// Other users' inaccessible parents also block the agent. It can reopen its own.
 fn closed_by_another_user(path: &Path) -> bool {
     (path.ancestors().skip(1))
         .find_map(|dir| dir.symlink_metadata().ok())

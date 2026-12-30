@@ -15,10 +15,8 @@ async fn catalog(t: &T) {
         ]
     })).unwrap());
     t.fake.set_probe(Ok(probe));
-    t.host
-        .command(refresh("catalog", Some(selection().instance_id.as_str())))
-        .await
-        .unwrap();
+    t.command_ok(refresh("catalog", Some(selection().instance_id.as_str())))
+        .await;
     eventually_provider(t, |e| e.probe.models.iter().any(|m| m.slug == "test-model")).await;
 }
 
@@ -38,19 +36,17 @@ async fn enable(t: &T, id: &ThreadId) {
         "options":[{"id":"reasoningEffort","value":"high"},{"id":"persistenceMode","value":true}]
     }))
     .unwrap();
-    t.host
-        .command(ClientFrame::ChangeThread {
-            machine: None,
-            req_id: "select".into(),
-            client_request_id: "select".into(),
-            thread_id: id.clone(),
-            model_selection: Some(selected),
-            runtime_mode: None,
-            interaction_mode: None,
-            follow_up_mode: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(ClientFrame::ChangeThread {
+        machine: None,
+        req_id: "select".into(),
+        client_request_id: "select".into(),
+        thread_id: id.clone(),
+        model_selection: Some(selected),
+        runtime_mode: None,
+        interaction_mode: None,
+        follow_up_mode: None,
+    })
+    .await;
 }
 
 fn control(id: &ThreadId, run: &RunId, action: PersistenceControlAction, key: &str) -> ClientFrame {
@@ -69,10 +65,7 @@ fn paused(t: &T, id: &ThreadId) -> Option<RunId> {
 }
 
 async fn pause(t: &T, id: &ThreadId, run: &RunId) {
-    t.host
-        .command(control(id, run, Pause, "pause"))
-        .await
-        .unwrap();
+    t.command_ok(control(id, run, Pause, "pause")).await;
     eventually("engine confirmed pause", || {
         paused(t, id).as_ref() == Some(run)
     })
@@ -100,8 +93,8 @@ async fn resumes_once_on_the_original_session_after_reconnect() {
             .is_err()
     );
     let frame = control(&id, &run, Resume, "resume");
-    let ack = t.host.command(frame.clone()).await.unwrap();
-    assert_eq!(t.host.command(frame).await.unwrap().input_id, ack.input_id);
+    let ack = t.command_ok(frame.clone()).await;
+    assert_eq!(t.command_ok(frame).await.input_id, ack.input_id);
     assert!(
         t.host
             .command(control(&id, &run, Resume, "again"))
@@ -178,8 +171,7 @@ async fn pause_needs_the_observed_persistent_run_and_no_active_goal() {
             .iter()
             .any(|c| matches!(c, FakeCall::GoalControl { .. } | FakeCall::Interrupt { .. }))
     );
-    let plain = start_user_thread(&t, "plain", Some("simple")).await;
-    eventually("plain turn", || running(&t, &plain)).await;
+    let plain = t.start_running("plain", "simple", "plain turn").await;
     let other = t.host.store().card(&plain).unwrap().active_run_id.unwrap();
     assert!(
         t.host
@@ -196,10 +188,7 @@ async fn only_the_matching_real_interruption_can_confirm_pause() {
         let t = setup(manual()).await;
         let (id, run) = start(&t).await;
         t.fake.hold_interrupts(true);
-        t.host
-            .command(control(&id, &run, Pause, "request"))
-            .await
-            .unwrap();
+        t.command_ok(control(&id, &run, Pause, "request")).await;
         assert_eq!(paused(&t, &id), None);
         assert!(
             t.host
@@ -281,11 +270,7 @@ async fn a_rejected_engine_pause_keeps_the_turn_live_and_stop_ordinary() {
             }
         }
     ));
-    let denied = t
-        .host
-        .command(control(&id, &run, Pause, "rejected"))
-        .await
-        .unwrap_err();
+    let denied = t.command_err(control(&id, &run, Pause, "rejected")).await;
     assert!(denied.message.contains("could not pause"));
     assert!(running(&t, &id));
     assert!(!t.host.is_queue_held(&id));
@@ -341,10 +326,7 @@ async fn a_replacement_session_never_receives_the_continuation() {
     pause(&t, &id, &run).await;
     t.host.stop_idle_session_for_workspace(&id).await.unwrap();
     t.fake.set_driver(goat2_contracts::EngineDriver::Pi);
-    t.host
-        .command(control(&id, &run, Resume, "mismatch"))
-        .await
-        .unwrap();
+    t.command_ok(control(&id, &run, Resume, "mismatch")).await;
     eventually("rejected replacement", || {
         count(&t, &id, "run.finished") == 2
     })
@@ -381,10 +363,8 @@ async fn an_active_goal_and_catalog_loss_refuse_resume_without_consuming_pause()
     })
     .await;
     t.fake.set_probe(Ok(ready_probe("2")));
-    t.host
-        .command(refresh("lost", Some(selection().instance_id.as_str())))
-        .await
-        .unwrap();
+    t.command_ok(refresh("lost", Some(selection().instance_id.as_str())))
+        .await;
     eventually_provider(&t, |e| e.probe.version.as_deref() == Some("2")).await;
     assert!(
         t.host
@@ -442,10 +422,7 @@ async fn checked_admission_rejects_past_heads_without_fencing_or_consuming_the_p
         .unwrap();
     assert!(checked && decision.is_none());
     assert_eq!(paused(&t, &id), Some(run.clone()));
-    t.host
-        .command(control(&id, &run, Resume, "fresh"))
-        .await
-        .unwrap();
+    t.command_ok(control(&id, &run, Resume, "fresh")).await;
     eventually("valid request still works", || turns(&t, &id).len() == 2).await;
     assert_eq!(count(&t, &id, "input.accepted"), 2);
 }
@@ -497,10 +474,7 @@ async fn a_paused_child_can_register_its_next_round_on_resume() {
             .contains(&id)
     };
     eventually("parent informed", || !registered()).await;
-    t.host
-        .command(control(&id, &run, Resume, "resume"))
-        .await
-        .unwrap();
+    t.command_ok(control(&id, &run, Resume, "resume")).await;
     eventually("registered new child turn", || {
         registered() && turns(&t, &id).len() == 2
     })
@@ -535,15 +509,12 @@ async fn changing_the_card_cannot_retroactively_enable_or_disable_the_running_tu
             .is_err()
     );
     assert!(running(&t, &id));
-    let plain = start_user_thread(&t, "plain", Some("plain")).await;
-    eventually("ordinary run", || running(&t, &plain)).await;
+    let plain = t.start_running("plain", "plain", "ordinary run").await;
     let ordinary = t.host.store().card(&plain).unwrap().active_run_id.unwrap();
     change(&plain, saved);
     let denied = t
-        .host
-        .command(control(&plain, &ordinary, Pause, "late"))
-        .await
-        .unwrap_err();
+        .command_err(control(&plain, &ordinary, Pause, "late"))
+        .await;
     assert!(denied.message.contains("changed"));
     assert!(running(&t, &plain));
     assert!(!t.host.is_queue_held(&plain));
@@ -554,10 +525,7 @@ async fn a_person_stop_supersedes_pending_pause_without_a_second_interrupt() {
     let t = setup(manual()).await;
     let (id, run) = start(&t).await;
     t.fake.hold_interrupts(true);
-    t.host
-        .command(control(&id, &run, Pause, "pause"))
-        .await
-        .unwrap();
+    t.command_ok(control(&id, &run, Pause, "pause")).await;
     let pgen = t.host.runtime_of(&id).unwrap().process_generation;
     assert!(t.host.send(
         &id,
@@ -585,10 +553,7 @@ async fn a_model_change_while_interrupting_cannot_transfer_the_pause() {
     let t = setup(manual()).await;
     let (id, run) = start(&t).await;
     t.fake.hold_interrupts(true);
-    t.host
-        .command(control(&id, &run, Pause, "pause"))
-        .await
-        .unwrap();
+    t.command_ok(control(&id, &run, Pause, "pause")).await;
     let mut other = t.host.store().card(&id).unwrap().engine.model_selection;
     other.model = "different".into();
     t.host
@@ -619,10 +584,7 @@ async fn transport_retry_cannot_replay_a_continuation_as_plain_input() {
     let t = setup(manual()).await;
     let (id, run) = start(&t).await;
     pause(&t, &id, &run).await;
-    t.host
-        .command(control(&id, &run, Resume, "resume"))
-        .await
-        .unwrap();
+    t.command_ok(control(&id, &run, Resume, "resume")).await;
     eventually("continuation", || running(&t, &id)).await;
     let resumed = t.host.store().card(&id).unwrap().active_run_id.unwrap();
     assert!(t.fake.finish_turn(&id, "settled"));
@@ -639,17 +601,8 @@ async fn transport_retry_cannot_replay_a_continuation_as_plain_input() {
         });
     });
     let refusal = t
-        .host
-        .command(ClientFrame::RetryThread {
-            req_id: "retry".into(),
-            client_request_id: "retry".into(),
-            thread_id: id.clone(),
-            expected_run_id: Some(resumed),
-            machine: None,
-            skip_setup: None,
-        })
-        .await
-        .unwrap_err();
+        .command_err(retry_command(id.clone(), "retry", "retry", Some(resumed)))
+        .await;
     assert_eq!(refusal.reason, "not_allowed");
     assert_eq!(count(&t, &id, "input.accepted"), 2);
 }

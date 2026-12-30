@@ -15,6 +15,7 @@ import {
   resolveWindowsInstallIdentity,
   type WindowsInstallPathProbes,
 } from "./windowsUpdateInstaller.ts";
+import { getErrnoCode } from "./errnoCode.ts";
 
 export interface DesktopUpdateRuntimeInfo {
   readonly hostArch: string;
@@ -63,12 +64,6 @@ export function resolveMacAppBundlePath(filePath: string | undefined): string | 
     return filePath;
   }
   return null;
-}
-
-function getErrnoCode(error: unknown): string | undefined {
-  if (typeof error !== "object" || error === null) return undefined;
-  const code = (error as NodeJS.ErrnoException).code;
-  return typeof code === "string" ? code : undefined;
 }
 
 function probeWritableAndReadOnly(

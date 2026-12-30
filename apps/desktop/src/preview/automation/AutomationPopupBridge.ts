@@ -1,6 +1,4 @@
-// Bridges TabLife's ManagedPopupRegistry into AutomationPorts & ScreenRelay (B-P1-2).
-// Keeps OAuth/login popups strictly thread-isolated, secret-redacted via DeliverySession,
-// discoverable as `<openerTabId>:popup:<n>` tabs in listTabs(), and adopted on selectTab().
+// Keep login popups private to the opener's thread and mask their URLs before delivery.
 import { REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import type { ManagedPopupTabRecord } from "../PopupLifecycle.ts";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
@@ -170,7 +168,6 @@ export function scrubPopupObservationDraft(
   };
 }
 
-/** Synthesizes a minimal live PreviewTabState for an adopted managed popup WebContents. */
 export function syntheticPopupTabState(
   popup: ManagedPopupTabRecord,
   controller: "agent" | "human" | "none" = "agent",
@@ -372,7 +369,6 @@ export function createAutomationPopupActions(
   };
 }
 
-/** Attaches navigation listeners on an adopted popup WebContents so surfaceGeneration, loopback auth, and secret-fence stay current. */
 export function attachAdoptedPopupLifecycle(input: {
   readonly popup: ManagedPopupTabRecord;
   readonly tab: PopupBridgeTabRecord;

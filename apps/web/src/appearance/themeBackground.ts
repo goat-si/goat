@@ -32,14 +32,12 @@ function withStore<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) =>
   });
 }
 
-/** Keeps an image on this device for a theme and returns the URL its record carries. */
 export async function storeDeviceBackground(themeId: string, image: Blob): Promise<string> {
   await withStore("readwrite", (store) => store.put(image, themeId));
   // A new address each time, so a replaced image is drawn again.
   return `${DEVICE_SCHEME}${themeId}#${Date.now()}`;
 }
 
-/** The image kept on this device for a theme, or null. */
 export async function readDeviceBackground(themeId: string): Promise<Blob | null> {
   const image = await withStore<unknown>("readonly", (store) => store.get(themeId));
   return image instanceof Blob ? image : null;

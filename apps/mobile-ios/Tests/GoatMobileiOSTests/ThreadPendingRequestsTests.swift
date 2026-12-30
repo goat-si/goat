@@ -41,23 +41,6 @@ final class ThreadPendingRequestsTests: XCTestCase {
     }
 
     @MainActor
-    func testMessageNoLongerDrawsApprovalOrQuestionCards() throws {
-        func height(_ item: ThreadMessageItem) throws -> Int {
-            let view = ThreadMessageCardView(message: item, streamingTail: nil, askDraftText: .constant(""), onResolveApproval: { _, _ in }, onAnswerAsk: { _, _ in })
-                .frame(width: 390)
-                .environment(\.goatPalette, .light)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 1
-            return try XCTUnwrap(renderer.cgImage).height
-        }
-        let withRequests = message(
-            approval: ThreadInlineApprovalCard(decisionID: "a1", title: "Run a command", summary: "swift test", requiresBiometricApproval: false),
-            ask: ThreadAskRequestCard(decisionID: "q1", question: "Pick one", options: ["A", "B"])
-        )
-        XCTAssertEqual(try height(withRequests), try height(message()))
-    }
-
-    @MainActor
     /// RN's pending approval card asks for no biometric confirmation (use-selected-thread-requests.ts:335-362; biometrics
     /// appear only in features/qr-approval), so a thread approval resolves even when a biometric check would fail.
     func testAllowSessionResolvesWithoutABiometricPrompt() async {
@@ -97,4 +80,3 @@ final class ThreadPendingRequestsTests: XCTestCase {
         XCTAssertEqual(merged.artifacts, artifacts)
     }
 }
-

@@ -1,10 +1,6 @@
-// GOAT 2 seam (lane F, face engine): a GOAT 2 bot's activity as v1's face input (client-runtime goatBot/face.ts
-// GoatBotFaceInput). The shell is the bot's session thread card as v1's thread shell (seam sidebar/cardShell.ts, its
-// decoded source); the tasks are its worker threads' cards, read as v1 goatBotFaceTasks reads task chips (face.ts:276-299):
-// needs_you = waiting on the person, queued / running = going (since = its card time), else the newest that ended.
-// Only a run that completed (latestRunOutcome) makes a face happy. A thread with answer text counts as completed in the
-// sidebar, also when a person stopped it, so the face reads the outcome itself: a stopped or unknown end is an end, and
-// the face stays at rest.
+// Map session and worker cards to v1 face inputs (goatBotFaceTasks, face.ts:276-299).
+// The sidebar treats answer text as completion even after a stop. Only a completed
+// latestRunOutcome should trigger a celebration.
 import type { GoatBotFaceInput, GoatBotFaceShell, GoatBotFaceTasks } from "@goat2/client/runtime/goatBot/face";
 import { cardShell, type Goat2SidebarCard } from "../sidebar/cardShell.ts";
 

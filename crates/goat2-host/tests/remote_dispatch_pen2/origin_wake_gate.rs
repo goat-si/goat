@@ -3,7 +3,7 @@
 //! terminal origin.report sends nothing more, and failures and questions still wake at once. The
 //! same on this machine (thread.launch) and from another one (Pen 2).
 
-use super::delegation_delivery::{connect, remote_task};
+use super::delegation_delivery::remote_task;
 use super::*;
 
 use goat2_host::engine::TurnOutcome;
@@ -58,30 +58,11 @@ async fn finish_and_settle(host: &Host, fake: &FakeEngine, tid: &ThreadId, answe
 
 fn launch_args(host: Option<&str>, key: &str) -> ThreadLaunchArgs {
     ThreadLaunchArgs {
-        capabilities: None,
-        interaction_mode: None,
-        title: "Loop lane".into(),
         host: host.map(str::to_owned),
-        project_id: None,
-        cwd: Some("/tmp".into()),
-        scratch: Some(true),
-        generate_title: None,
-        model_selection: None,
-        runtime_mode: None,
-        workspace_strategy: None,
         message: Some("Run the loop".into()),
         notify_on_completion: Some(true),
-        linked: None,
-        report_delivery: None,
         client_request_id: Some(key.into()),
-        bot_work_kind: None,
-        attachments: None,
-        parent_thread_id: None,
-        job_id: None,
-        job_key: None,
-        session_key: None,
-        job_title: None,
-        agent: None,
+        ..scratch_launch("Loop lane", host)
     }
 }
 
@@ -114,7 +95,7 @@ impl Setup {
         let (peer_a, peer_b, coord_id, coord_caller, lane_id) =
             launch_lane(remote, key, adjust).await;
         let lane_peer = if remote { &peer_b } else { &peer_a };
-        let lane_caller = wait_for_active_caller(&lane_peer.host, &lane_peer.fake, &lane_id).await;
+        let lane_caller = lane_peer.active_caller(&lane_id).await;
         Self {
             peer_a,
             peer_b,
@@ -146,17 +127,14 @@ async fn launch_lane(
     key: &str,
     adjust: impl FnOnce(&mut ThreadLaunchArgs),
 ) -> (PeerNodeHarness, PeerNodeHarness, ThreadId, Caller, ThreadId) {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    connect(&peer_a, &peer_b);
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        &format!("coord-{key}"),
-        "Coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (peer_a, peer_b) = linked_pair().await;
+    let (coord_id, coord_caller) = peer_a
+        .active_thread(
+            &format!("coord-{key}"),
+            "Coordinator",
+            RuntimeMode::FullAccess,
+        )
+        .await;
     let mut args = launch_args(remote.then_some("peer-b"), &format!("launch-{key}"));
     adjust(&mut args);
     let launched = unwrap_ok(peer_a.host.mcp().thread_launch(&coord_caller, args).await);
@@ -241,15 +219,12 @@ async fn report_case(remote: bool) {
             .thread_send(
                 &s.coord_caller,
                 ThreadSendArgs {
-                    thread_id: s.lane_id.clone(),
-                    host: s.remote.then(|| "peer-b".to_owned()),
-                    text: "One more question".into(),
-                    mode: None,
                     client_request_id: Some("follow-up".into()),
-                    wait_for_reply: None,
-                    wait_timeout_ms: None,
-                    reply_to: None,
-                    attachments: None,
+                    ..send_request(
+                        s.lane_id.clone(),
+                        s.remote.then_some("peer-b"),
+                        "One more question",
+                    )
                 },
             )
             .await,
@@ -404,15 +379,12 @@ async fn opted_out_failure_case(remote: bool, opt: OptOut, key: &str) {
             .thread_send(
                 &s.coord_caller,
                 ThreadSendArgs {
-                    thread_id: s.lane_id.clone(),
-                    host: s.remote.then(|| "peer-b".to_owned()),
-                    text: "Try the risky part".into(),
-                    mode: None,
                     client_request_id: Some(format!("{key}-follow-up")),
-                    wait_for_reply: None,
-                    wait_timeout_ms: None,
-                    reply_to: None,
-                    attachments: None,
+                    ..send_request(
+                        s.lane_id.clone(),
+                        s.remote.then_some("peer-b"),
+                        "Try the risky part",
+                    )
                 },
             )
             .await,

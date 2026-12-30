@@ -14,8 +14,10 @@ use goat2_contracts::{
     CredentialOwner, ProviderAuthMethod, ProviderAuthMethodType, ProviderAuthPhase,
     ProviderAuthResponse, ProviderAuthState, ProviderCredentialField, ProviderSetup,
 };
+use goat2_engine_api::process::{
+    CappedLine, discard_until_newline, drain_to_eof, read_capped_line,
+};
 use goat2_engine_api::{EngineError, ProviderTarget};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use tokio::sync::mpsc;
 
 use super::grok_auth::{GROK_API_KEY_ENV, GrokAuth, resolve_key};
@@ -287,18 +289,7 @@ fn active_slot_for(factory: &AcpEngineFactory, target: &ProviderTarget) -> GrokA
     let Ok(cmd) = crate::probe::effective_command(&scoped, scoped.probe_config(), &cwd) else {
         return GrokAuthSlot::Unified;
     };
-    cmd.env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == super::grok_slots::GROK_SLOT_NAMESPACE_ENV)
-        .map(|(_, v)| {
-            if v == super::grok_slots::GROK_LEGACY_SUB_KEYCHAIN_NAMESPACE {
-                GrokAuthSlot::LegacySub
-            } else {
-                GrokAuthSlot::Unified
-            }
-        })
-        .unwrap_or(GrokAuthSlot::Unified)
+    crate::probe::support::exec::active_slot_from_env(&cmd.env)
 }
 
 fn resolve_grok_login_program(
@@ -431,62 +422,6 @@ async fn run_official_grok_login(
     .await
 }
 
-fn truncate_utf8_bytes(s: &mut String, max_bytes: usize) {
-    if s.len() > max_bytes {
-        let mut cut = max_bytes;
-        while cut > 0 && !s.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        s.truncate(cut);
-    }
-}
-
-/// Read one line keeping at most `max_bytes` in memory, discarding any remaining bytes until `\n`
-/// (or EOF) without allocating past `max_bytes`. Returns `Ok(None)` at EOF.
-async fn read_capped_line<R: tokio::io::AsyncBufRead + Unpin>(
-    reader: &mut R,
-    max_bytes: usize,
-) -> std::io::Result<Option<String>> {
-    let mut buf = Vec::new();
-    let mut saw_any = false;
-    let mut truncated = false;
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            if !saw_any {
-                return Ok(None);
-            }
-            break;
-        }
-        saw_any = true;
-        let newline = available.iter().position(|&b| b == b'\n');
-        let content = match newline {
-            Some(nl) => &available[..nl],
-            None => available,
-        };
-        if !truncated {
-            let remaining = max_bytes.saturating_sub(buf.len());
-            if content.len() <= remaining {
-                buf.extend_from_slice(content);
-            } else {
-                buf.extend_from_slice(&content[..remaining]);
-                truncated = true;
-            }
-        }
-        let consume_len = newline.map_or(available.len(), |nl| nl + 1);
-        reader.consume(consume_len);
-        if newline.is_some() {
-            break;
-        }
-    }
-    if !truncated && buf.last() == Some(&b'\r') {
-        buf.pop();
-    }
-    let mut line = String::from_utf8_lossy(&buf).into_owned();
-    truncate_utf8_bytes(&mut line, max_bytes);
-    Ok(Some(line))
-}
-
 async fn drain_login_stream<R: tokio::io::AsyncRead + Unpin>(
     stream: R,
     tx: mpsc::UnboundedSender<String>,
@@ -497,19 +432,23 @@ async fn drain_login_stream<R: tokio::io::AsyncRead + Unpin>(
     let mut forwarded = 0usize;
     while forwarded < max_lines {
         match read_capped_line(&mut reader, max_line_bytes).await {
-            Ok(Some(line)) => {
+            Ok(CappedLine::Line(line)) => {
                 forwarded += 1;
                 if tx.send(line).is_err() {
                     return;
                 }
             }
-            Ok(None) | Err(_) => return,
+            Ok(CappedLine::TooLong) => {
+                if tx.is_closed() || discard_until_newline(&mut reader).await.is_err() {
+                    return;
+                }
+            }
+            Ok(CappedLine::Eof) | Err(_) => return,
         }
     }
     // Always drain to EOF with a fixed 4 KiB buffer so a verbose `grok login` child never receives
     // SIGPIPE and unbounded no-newline output cannot grow memory.
-    let mut discard = [0u8; 4096];
-    while matches!(reader.read(&mut discard).await, Ok(n) if n > 0) {}
+    drain_to_eof(reader).await;
 }
 
 async fn run_official_grok_login_with_timeout(
@@ -518,57 +457,45 @@ async fn run_official_grok_login_with_timeout(
     flow: &crate::sign_in::FlowHandle,
     timeout: Duration,
 ) -> Result<(), String> {
+    run_official_grok_login_command(program, &["login".to_owned()], env, flow, timeout).await
+}
+
+async fn run_official_grok_login_command(
+    program: &Path,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+    flow: &crate::sign_in::FlowHandle,
+    timeout: Duration,
+) -> Result<(), String> {
     goat2_engine_api::vault_fence::refuse_unasked().map_err(|error| error.to_string())?;
-    let (resolved, lead_args) = crate::process::resolve_launch(
-        program,
-        &|name| crate::probe::support::env_get(env, name).map(std::ffi::OsString::from),
-        None,
-    )
-    .map_err(|_| "Grok CLI (`grok`) was not found on PATH.".to_owned())?;
-    let mut cmd = tokio::process::Command::new(resolved);
-    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
-    cmd.args(lead_args)
-        .arg("login")
-        .env_clear()
-        .envs(env)
-        .env("NO_OPEN_BROWSER", "1")
+    let mut cmd = crate::probe::support::exec::prepare_child_command(program, args, env, None)
+        .map_err(|_| "Grok CLI (`grok`) was not found on PATH.".to_owned())?;
+    cmd.env("NO_OPEN_BROWSER", "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(std::process::Stdio::piped());
     // Also for variables a caller put into `env`: the host's runtime variables never reach the child.
     goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
-    #[cfg(unix)]
-    cmd.process_group(0);
-    // No Node inspector in the child: a followed npm shim starts node.exe itself
-    // (goat2_engine_api::node_inspector; Terra r1 of R-FP-6).
-    goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), false);
-    let (mut child, tree) = goat2_engine_api::spawn_guard::ProcessTree::spawn(
-        &mut cmd,
-        crate::process::spawn_retrying_text_busy,
-    )
-    .map_err(|_| "Could not start `grok login`.".to_owned())?;
-    let child_pid = child.id().unwrap_or(0);
-    let mut group = crate::probe::support::GroupGuard::new(child.id());
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let mut guarded = crate::probe::support::exec::spawn_guarded_child(&mut cmd)
+        .map_err(|_| "Could not start `grok login`.".to_owned())?;
+    let child_pid = guarded.id().unwrap_or(0);
+    let stdout = guarded.child.stdout.take();
+    let stderr = guarded.child.stderr.take();
     let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
     const MAX_LOGIN_OUTPUT_LINES: usize = 512;
     const MAX_LOGIN_LINE_BYTES: usize = 4096;
     if let Some(out) = stdout {
-        let tx = line_tx.clone();
         tokio::spawn(drain_login_stream(
             out,
-            tx,
+            line_tx.clone(),
             MAX_LOGIN_OUTPUT_LINES,
             MAX_LOGIN_LINE_BYTES,
         ));
     }
     if let Some(err) = stderr {
-        let tx = line_tx.clone();
         tokio::spawn(drain_login_stream(
             err,
-            tx,
+            line_tx.clone(),
             MAX_LOGIN_OUTPUT_LINES,
             MAX_LOGIN_LINE_BYTES,
         ));
@@ -587,10 +514,7 @@ async fn run_official_grok_login_with_timeout(
     loop {
         tokio::select! {
             _ = tokio::time::sleep_until(deadline) => {
-                group.kill();
-                tree.kill(&mut child);
-                let _ = child.wait().await;
-                group.disarm();
+                guarded.kill_and_reap(false).await;
                 return Err("Grok login timed out. Start sign-in again.".to_owned());
             }
             maybe_line = line_rx.recv() => {
@@ -614,24 +538,17 @@ async fn run_official_grok_login_with_timeout(
             }
         }
     }
-    let status = match tokio::time::timeout_at(deadline, child.wait()).await {
+    let status = match tokio::time::timeout_at(deadline, guarded.child.wait()).await {
         Ok(Ok(status)) => {
-            tree.close();
-            group.disarm();
+            guarded.finish_reaped();
             status
         }
         Ok(Err(_)) => {
-            group.kill();
-            tree.kill(&mut child);
-            let _ = child.wait().await;
-            group.disarm();
+            guarded.kill_and_reap(false).await;
             return Err("Grok login process failed.".to_owned());
         }
         Err(_) => {
-            group.kill();
-            tree.kill(&mut child);
-            let _ = child.wait().await;
-            group.disarm();
+            guarded.kill_and_reap(false).await;
             return Err("Grok login timed out. Start sign-in again.".to_owned());
         }
     };
@@ -687,6 +604,46 @@ mod tests {
         path
     }
 
+    async fn run_login_flow(
+        program: PathBuf,
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
+        timeout: Duration,
+    ) -> (ProviderAuthState, bool) {
+        let flows = std::sync::Arc::new(crate::sign_in::SignInFlows::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let _ = flows.start_with_owner(
+            &goat2_contracts::ProviderInstanceId::from("grok"),
+            methods(),
+            Some(CredentialOwner::Goat2),
+            tx,
+            move |flow| async move {
+                run_official_grok_login_command(&program, &args, &env, &flow, timeout).await
+            },
+        );
+        let mut saw_url = false;
+        while let Some(state) = rx.recv().await {
+            if state
+                .authorization_url
+                .as_deref()
+                .is_some_and(|u| u.contains("accounts.x.ai/device"))
+            {
+                saw_url = true;
+            }
+            if matches!(
+                state.phase,
+                ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed
+            ) {
+                return (state, saw_url);
+            }
+        }
+        panic!("sign-in flow closed without reaching a terminal phase")
+    }
+
+    fn default_env() -> BTreeMap<String, String> {
+        BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())])
+    }
+
     #[tokio::test]
     async fn verbose_login_child_is_drained_without_sigpipe() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -695,38 +652,15 @@ mod tests {
             "grok-verbose",
             "#!/bin/sh\ni=0\nwhile [ \"$i\" -lt 700 ]; do\n  echo \"stdout-line-$i\"\n  echo \"stderr-line-$i\" >&2\n  i=$((i + 1))\ndone\nexit 0\n",
         );
-        let flows = std::sync::Arc::new(crate::sign_in::SignInFlows::default());
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let script_clone = script.clone();
-        let _ = flows.start_with_owner(
-            &goat2_contracts::ProviderInstanceId::from("grok"),
-            methods(),
-            Some(CredentialOwner::Goat2),
-            tx,
-            move |flow| async move {
-                let mut env = BTreeMap::new();
-                env.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
-                run_official_grok_login_with_timeout(
-                    &script_clone,
-                    &env,
-                    &flow,
-                    Duration::from_secs(10),
-                )
-                .await
-            },
-        );
-        let mut final_phase = ProviderAuthPhase::Idle;
-        while let Some(state) = rx.recv().await {
-            final_phase = state.phase;
-            if matches!(
-                final_phase,
-                ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed
-            ) {
-                break;
-            }
-        }
+        let (state, _) = run_login_flow(
+            script,
+            vec!["login".to_owned()],
+            default_env(),
+            Duration::from_secs(10),
+        )
+        .await;
         assert_eq!(
-            final_phase,
+            state.phase,
             ProviderAuthPhase::Succeeded,
             "verbose login child (>512 lines) must be drained without SIGPIPE"
         );
@@ -740,39 +674,15 @@ mod tests {
             "grok-hang",
             "#!/bin/sh\nexec 1>&- 2>&-\nsleep 15\nexit 0\n",
         );
-        let flows = std::sync::Arc::new(crate::sign_in::SignInFlows::default());
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let script_clone = script.clone();
         let started = std::time::Instant::now();
-        let _ = flows.start_with_owner(
-            &goat2_contracts::ProviderInstanceId::from("grok"),
-            methods(),
-            Some(CredentialOwner::Goat2),
-            tx,
-            move |flow| async move {
-                let mut env = BTreeMap::new();
-                env.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
-                run_official_grok_login_with_timeout(
-                    &script_clone,
-                    &env,
-                    &flow,
-                    Duration::from_millis(250),
-                )
-                .await
-            },
-        );
-        let mut final_state = None;
-        while let Some(state) = rx.recv().await {
-            if matches!(
-                state.phase,
-                ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed
-            ) {
-                final_state = Some(state);
-                break;
-            }
-        }
+        let (state, _) = run_login_flow(
+            script,
+            vec!["login".to_owned()],
+            default_env(),
+            Duration::from_millis(250),
+        )
+        .await;
         let elapsed = started.elapsed();
-        let state = final_state.expect("timeout must terminate sign-in flow");
         assert_eq!(state.phase, ProviderAuthPhase::Failed);
         assert!(
             state
@@ -887,38 +797,6 @@ mod tests {
         }
     }
 
-    /// Wave 10 P2-2: huge lines (with or without newlines) are bounded before allocation, excess
-    /// bytes are discarded until `\n`, and subsequent lines are still parsed normally.
-    #[tokio::test]
-    async fn read_capped_line_bounds_huge_no_newline_and_resumes_next_line() {
-        let mut input = vec![b'x'; 256 * 1024];
-        input.push(b'\n');
-        input.extend_from_slice(b"https://accounts.x.ai/device?user_code=ABCD-1234\r\n");
-        let mut reader = tokio::io::BufReader::with_capacity(4096, input.as_slice());
-        let first = read_capped_line(&mut reader, 4096)
-            .await
-            .unwrap()
-            .expect("first line");
-        assert_eq!(first.len(), 4096);
-        assert!(first.bytes().all(|b| b == b'x'));
-        let second = read_capped_line(&mut reader, 4096)
-            .await
-            .unwrap()
-            .expect("second line");
-        assert_eq!(second, "https://accounts.x.ai/device?user_code=ABCD-1234");
-        assert!(read_capped_line(&mut reader, 4096).await.unwrap().is_none());
-
-        // Huge line with NO trailing newline at all (EOF terminated).
-        let huge_no_nl = vec![b'z'; 256 * 1024];
-        let mut reader = tokio::io::BufReader::with_capacity(4096, huge_no_nl.as_slice());
-        let line = read_capped_line(&mut reader, 4096)
-            .await
-            .unwrap()
-            .expect("eof line");
-        assert_eq!(line.len(), 4096);
-        assert!(read_capped_line(&mut reader, 4096).await.unwrap().is_none());
-    }
-
     /// Wave 10 P2-2 end-to-end: a `grok login` child emitting a huge no-newline prefix line, a
     /// sign-in link, and >512 trailing lines (exercising the fixed 4 KiB drain) succeeds cleanly.
     #[tokio::test]
@@ -929,46 +807,15 @@ mod tests {
             "grok-huge-line",
             "#!/bin/sh\nhead -c 262144 /dev/zero | tr '\\0' x\nprintf '\\n'\necho 'Open https://accounts.x.ai/device?user_code=WXYZ-9876'\ni=0\nwhile [ \"$i\" -lt 600 ]; do\n  echo \"tail-$i\"\n  i=$((i + 1))\ndone\nhead -c 65536 /dev/zero | tr '\\0' y\nexit 0\n",
         );
-        let flows = std::sync::Arc::new(crate::sign_in::SignInFlows::default());
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let script_clone = script.clone();
-        let _ = flows.start_with_owner(
-            &goat2_contracts::ProviderInstanceId::from("grok"),
-            methods(),
-            Some(CredentialOwner::Goat2),
-            tx,
-            move |flow| async move {
-                let mut env = BTreeMap::new();
-                env.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
-                run_official_grok_login_with_timeout(
-                    &script_clone,
-                    &env,
-                    &flow,
-                    Duration::from_secs(10),
-                )
-                .await
-            },
-        );
-        let mut saw_url = false;
-        let mut final_phase = ProviderAuthPhase::Idle;
-        while let Some(state) = rx.recv().await {
-            if state
-                .authorization_url
-                .as_deref()
-                .is_some_and(|u| u.contains("accounts.x.ai/device"))
-            {
-                saw_url = true;
-            }
-            final_phase = state.phase;
-            if matches!(
-                final_phase,
-                ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed
-            ) {
-                break;
-            }
-        }
+        let (state, saw_url) = run_login_flow(
+            script,
+            vec!["login".to_owned()],
+            default_env(),
+            Duration::from_secs(10),
+        )
+        .await;
         assert!(saw_url, "login URL after huge line must still be captured");
-        assert_eq!(final_phase, ProviderAuthPhase::Succeeded);
+        assert_eq!(state.phase, ProviderAuthPhase::Succeeded);
     }
 
     /// The host's runtime variables (its token, data dir, port, Electron's node switch) never
@@ -985,5 +832,35 @@ mod tests {
         ]);
         let names: Vec<&str> = env.keys().map(String::as_str).collect();
         assert_eq!(names, ["HOME", "PATH"]);
+    }
+
+    #[tokio::test]
+    async fn grok_login_spawn_drops_inspector_argv_for_node() {
+        let out = std::process::Command::new("node")
+            .args(["-p", "process.execPath"])
+            .env_remove("NODE_OPTIONS")
+            .env_remove("ELECTRON_RUN_AS_NODE")
+            .output()
+            .expect("node on PATH");
+        assert!(out.status.success());
+        let node = PathBuf::from(String::from_utf8(out.stdout).unwrap().trim());
+        let mut env = default_env();
+        env.insert(
+            "NODE_OPTIONS".to_owned(),
+            "--inspect-brk=127.0.0.1:0".to_owned(),
+        );
+        let args = vec![
+            "--inspect-brk=127.0.0.1:0".to_owned(),
+            "-e".to_owned(),
+            "if (require('node:inspector').url() !== undefined) process.exit(42); process.exit(0);"
+                .to_owned(),
+        ];
+        let (state, _) = run_login_flow(node, args, env, Duration::from_secs(30)).await;
+        assert_eq!(
+            state.phase,
+            ProviderAuthPhase::Succeeded,
+            "grok login spawn must strip Node inspector argv & NODE_OPTIONS: {:?}",
+            state.message
+        );
     }
 }

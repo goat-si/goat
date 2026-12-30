@@ -528,7 +528,13 @@ impl ConnectionGovernor {
         entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
         if entry.consecutive_failures >= threshold {
             self.circuit_opens = self.circuit_opens.saturating_add(1);
-            let until = now_ms.saturating_add(circuit_cooldown);
+            let escalated_cooldown = compute_circuit_cooldown_ms(
+                circuit_cooldown,
+                entry.consecutive_failures,
+                threshold,
+                sample,
+            );
+            let until = now_ms.saturating_add(escalated_cooldown);
             let until = entry
                 .backoff
                 .over_cap_until_ms(now_ms)
@@ -599,6 +605,25 @@ impl ConnectionGovernor {
             });
         }
     }
+}
+
+/// Bounded exponential escalation (1x -> 2x -> 4x) with deterministic 0..25% jitter
+/// for repeated `CircuitOpen` trips on persistently unreachable hosts.
+fn compute_circuit_cooldown_ms(
+    base_ms: u64,
+    consecutive_failures: u32,
+    threshold: u32,
+    unit_sample: f64,
+) -> u64 {
+    let extra_trips = consecutive_failures.saturating_sub(threshold).min(2);
+    let scaled = base_ms.saturating_mul(1u64 << extra_trips);
+    let clamped = if unit_sample.is_finite() {
+        unit_sample.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let jitter = ((scaled as f64) * 0.25 * clamped).floor() as u64;
+    scaled.saturating_add(jitter)
 }
 
 fn sanitize_diagnostic_reason(raw: &str, close_code: Option<u16>) -> String {

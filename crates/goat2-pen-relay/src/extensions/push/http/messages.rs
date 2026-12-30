@@ -1,5 +1,4 @@
-//! The byte strings phones and hosts sign (domain-separated, NUL-joined, `push_http.go:34-101`), and the notify
-//! request body (`PushNotifyRequest`) with Go's encoder and strict decoder.
+//! NUL-separated signed fields and strict notify JSON (`push_http.go:34-101`).
 
 use goat2_pen_proto::strictjson::{self, Fields, Value};
 
@@ -22,8 +21,7 @@ fn opt(v: Option<i64>) -> String {
     v.map(|n| n.to_string()).unwrap_or_default()
 }
 
-/// `PushRegisterMessage`: what a phone signs for `PUT /v1/push/devices/{deviceId}` (identical to
-/// `pen/mobile.PushRegisterMessage`).
+/// Phone signature input for device PUT, identical to `pen/mobile.PushRegisterMessage`.
 pub fn push_register_message(
     device_id: &str,
     account_id: &str,
@@ -78,9 +76,8 @@ pub fn push_notify_message(
     )
 }
 
-/// `PushNotifyMessageV2`: what a host signs when any opaque routing identifier (threadId, botId, environmentId) is
-/// present: the domain "pen-push/2 notify", the v1 fields, then threadId, botId and environmentId (empty when
-/// absent), each preceded by a NUL byte.
+/// With routing IDs, use `pen-push/2 notify`, then v1 fields and NUL-prefixed threadId, botId and environmentId
+/// in order (empty if absent).
 #[allow(clippy::too_many_arguments)] // reason: Go's signature, field for field
 pub fn push_notify_message_v2(
     account_id: &str,
@@ -159,8 +156,7 @@ const NOTIFY_FIELDS: [&str; 14] = [
 ];
 
 impl PushNotifyRequest {
-    /// The bytes the host signs: [`push_notify_message_v2`] when any routing identifier is set, else
-    /// [`push_notify_message`] (`push_http.go:453-458`).
+    /// Any routing ID selects [`push_notify_message_v2`] over [`push_notify_message`] (`push_http.go:453-458`).
     pub fn signed_message(&self) -> Vec<u8> {
         if let Some(envelopes) = &self.sealed_envelopes {
             return push_notify_message_v3(
@@ -238,8 +234,7 @@ impl PushNotifyRequest {
         strictjson::encode(&Value::Object(m))
     }
 
-    /// `strictjson.Unmarshal` into the struct: exact, case-sensitive member names, no unknown or duplicate member,
-    /// no trailing data, every member of its Go type.
+    /// Require exact typed fields without duplicates, unknown names or trailing data.
     pub fn from_json(b: &[u8]) -> Result<Self, strictjson::Error> {
         let v = strictjson::unmarshal_exact(b, &NOTIFY_FIELDS)?;
         let f = Fields::of(&v, &NOTIFY_FIELDS)?;

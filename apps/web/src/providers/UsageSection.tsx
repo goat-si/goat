@@ -1,4 +1,3 @@
-// The limits a provider account reports: each window's room left, when it resets and when the host last saw it.
 import { useState } from "react";
 import { ProviderInstanceId } from "@goat2/contracts";
 import type { ProviderUsageWindow } from "@goat2/contracts-rs";
@@ -32,7 +31,6 @@ function formatResetCountdown(tr: Translate, deltaMs: number): string {
   return hours > 0 ? tr("providers.usage.resetsDaysHours", { days, hours }) : tr("providers.usage.resetsDays", { days });
 }
 
-/** "Resets in 3h", for a limit that ends later. */
 export const resetNote = (tr: Translate, resetMs: number, now: number): string => formatResetCountdown(tr, resetMs - now);
 
 function formatUsageResetNote(tr: Translate, resetMs: number | null, now: number, stale: boolean): string | null {
@@ -41,7 +39,6 @@ function formatUsageResetNote(tr: Translate, resetMs: number | null, now: number
   return stale ? tr("providers.usage.staleWith", { reset: resetText }) : resetText;
 }
 
-/** One limit: what is left as text and as a bar. "named" adds the limit's name, for a bar outside a labelled row. */
 export function UsageWindowBar({ window: w, now, stale, named = false }: { window: ProviderUsageWindow; now: number; stale: boolean; named?: boolean }) {
   const tr = useWebT();
   const label = localizeUsageWindowLabel(w.label, useWebLocale());

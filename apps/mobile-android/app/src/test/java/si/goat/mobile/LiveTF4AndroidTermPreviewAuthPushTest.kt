@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
@@ -79,7 +80,6 @@ import java.net.URI
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.app.CutoverMigrationState
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -89,16 +89,6 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
-    private class InMemorySecretStore : SecureSecretStore {
-        val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private fun seedPairedHost(store: InMemorySecretStore, envId: String = "env-1", nodeId: String = "node-1") {
         val hosts = JSONArray().put(
@@ -731,18 +721,18 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         assertEquals(2, openedUrls.size)
         assertEquals(openedUrls[0], openedUrls[1])
 
-        // 3) Mismatched OAuth state must fail closed
+        // 3) Mismatched OAuth state must fail closed AND reset SIGNING_IN so retry/cancel remain available (P0-1)
         val badCb = (gated as OAuthCallbackClient).handleOAuthCallback("$redirectUri?state=wrong-state-value-12345&handoff=h-1")
         assertTrue("Mismatched OAuth state must fail closed", badCb is CoreValueResult.Failure)
+        assertNotEquals("InvalidCallback must not leave status wedged at SIGNING_IN", AccountSessionStatus.SIGNING_IN, live.pairingHost.accountSession.value.status)
+        assertEquals(AccountSessionStatus.SIGNED_OUT, live.pairingHost.accountSession.value.status)
+        assertEquals(AccountBrowserFlow.NONE, live.pairingHost.accountSession.value.browserFlow)
+        assertFalse(live.pairingHost.accountSession.value.error.isNullOrBlank())
 
-        // 4) First poll returns RFC 8628 pending -> stays paused without signing in
-        val pendingCb = (gated as OAuthCallbackClient).handleOAuthCallback("$redirectUri?state=$state&handoff=handoff-xyz")
-        assertTrue("Pending poll must NOT sign in prematurely", pendingCb is CoreValueResult.Failure)
-        assertEquals(AccountSessionStatus.SIGNING_IN, live.pairingHost.accountSession.value.status)
-
-        // 5) Second poll returns cryptographically verified assertion -> signs in & persists
+        // 4) Bounded token poll retries RFC 8628 pending -> signs in & persists on second poll (P1-3)
         val goodCb = (gated as OAuthCallbackClient).handleOAuthCallback("$redirectUri?state=$state&handoff=handoff-xyz")
-        assertTrue("Verified poll must complete sign-in", goodCb is CoreValueResult.Success)
+        assertTrue("Bounded poll must retry pending and complete sign-in: $goodCb", goodCb is CoreValueResult.Success)
+        assertEquals(2, pollCalls)
         val signedIn = (goodCb as CoreValueResult.Success).value
         assertEquals(CloudAccountStatus.SIGNED_IN, signedIn.status)
         assertEquals("acct-99", signedIn.account?.accountId)

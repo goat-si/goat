@@ -19,11 +19,11 @@ import { fallbackTextGenerationModelSelection } from "@goat2/client/runtime/shar
 
 export type ProjectSettingSource = "environment" | "project" | "t3.json";
 
-export type ProjectSettingSources = Readonly<
+type ProjectSettingSources = Readonly<
   Record<ProjectScopedServerSettingKey, ProjectSettingSource>
 >;
 
-export interface ResolvedProjectSettings<Settings extends ServerSettings = ServerSettings> {
+interface ResolvedProjectSettings<Settings extends ServerSettings = ServerSettings> {
   readonly settings: Settings;
   readonly sources: ProjectSettingSources;
   readonly overrides: ProjectSettingsOverrides;
@@ -35,18 +35,8 @@ const ENVIRONMENT_SOURCES: ProjectSettingSources = Object.fromEntries(
   PROJECT_SCOPED_SERVER_SETTING_KEYS.map((key) => [key, "environment"]),
 ) as Record<ProjectScopedServerSettingKey, ProjectSettingSource>;
 
-export function hasProjectSettingsOverrides(
-  settings: Pick<ServerSettings, "projectSettingsOverrides">,
-): boolean {
-  for (const entry of Object.values(settings.projectSettingsOverrides)) {
-    // Forward-compatible decoding can leave a present undefined, which is not an override.
-    if (Object.values(entry).some((value) => value !== undefined)) return true;
-  }
-  return false;
-}
-
 /** Legacy aggregate fields apply only until folded into overrides, so stale values cannot undo later resets. */
-export interface LegacyProjectSettingsFields {
+interface LegacyProjectSettingsFields {
   readonly defaultModelSelection?: ModelSelection | null | undefined;
   readonly defaultThreadEnvMode?: ThreadEnvMode | null | undefined;
 }
@@ -91,7 +81,7 @@ function applyProjectFile(
     : { ...resolved, settings: effective as ServerSettings, sources };
 }
 
-export function resolveProjectFileBackedSetting<K extends ProjectFileBackedSettingKey>(
+function resolveProjectFileBackedSetting<K extends ProjectFileBackedSettingKey>(
   key: K,
   setting: ServerSettings[K],
   projectFile: GoatProjectFile | null,

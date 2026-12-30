@@ -1,4 +1,3 @@
-// "Move to project…" in a thread's details panel, opened from its header (#7315). The dialog has its own chunk.
 import { useState } from "react";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { ThreadDetailsControl } from "../components/chat/ThreadDetailsControl";

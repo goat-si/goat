@@ -27,7 +27,6 @@ export interface TurnDetail {
   readonly activity: string | null;
   /** The agent's messages in the latest turn, oldest first. */
   readonly messages: ReadonlyArray<TurnMessage>;
-  /** The thread's newest entry. */
   readonly tailId: string | null;
 }
 
@@ -44,7 +43,6 @@ function cutText(text: string, maxLength: number): string | null {
   return characters.length > maxLength ? characters.slice(0, maxLength).join("") : null;
 }
 
-// On screen these labels are a path or a query beside an icon.
 function withVerb(work: WorkLogEntry, label: string) {
   const text = localizeWorkLabel(label);
   if (work.itemType === "file_change") return webT("threadView.announceEditing", { label: text });
@@ -84,18 +82,13 @@ function stepLabel(work: WorkLogEntry, workspaceRoot: string | undefined): strin
   return cut === null ? spoken : `${cut}…`;
 }
 
-/**
- * What a screen reader can be told about the latest turn beyond its status.
- * It reads the thread's entries directly, so what is spoken follows the
- * announcement setting alone.
- */
+/** Read entries directly so only the announcement setting controls which details are spoken. */
 export function turnDetail(
   entries: ReadonlyArray<TimelineEntry>,
   workspaceRoot: string | undefined,
   knownTailId: string | null,
 ): TurnDetail {
   const messages: TurnMessage[] = [];
-  // Runs and attempts the agent kept working in after the entry being looked at.
   const continuedRunIds = new Set<RunId | null>();
   const continuedAttemptIds = new Set<string>();
   const markContinued = (entry: TimelineEntry, runId: RunId | null) => {
@@ -171,13 +164,9 @@ export interface TurnDetailMemory {
   readonly tailId: string | null;
 }
 
-/** The heading every agent message has in the timeline. */
 const MESSAGE_AUTHOR = "GOAT";
 
-/**
- * Decides which of the turn's messages and steps a screen reader hears next.
- * The first snapshot of a thread is a silent baseline, like its status.
- */
+/** Seed the first snapshot silently so opening a thread does not announce its history. */
 export function nextTurnDetailAnnouncement(
   previous: TurnDetailMemory | null,
   next: TurnDetailSnapshot,

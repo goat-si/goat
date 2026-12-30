@@ -322,7 +322,6 @@ export interface ChannelsSettingsMainProps {
   readonly channel?: ChannelPlatform | string | null | undefined;
   readonly onOpenChannel?: ((channel: ChannelPlatform | null) => void) | undefined;
   readonly availableBots?: ReadonlyArray<SlackBotOption> | undefined;
-  /** Channels for the Slack picker once the host lists them. */
   readonly availableChannels?: ReadonlyArray<SlackChannelOption> | undefined;
   /** Test seam: a legacy Slack port in place of the host client's. */
   readonly slackPort?: SlackHostPort | null | undefined;
@@ -396,7 +395,6 @@ export function ChannelsSettingsMain({
           const isSlack = platform.id === "slack";
           const unifiedStatus = aggregateStatus(conns);
 
-          // Live status pill
           let pill: ReactNode;
           if (botReady && unifiedStatus !== null) {
             pill = <ChannelStatusPill status={unifiedStatus} />;
@@ -407,7 +405,6 @@ export function ChannelsSettingsMain({
             pill = <StatusPill label={webT("settings.channels.statusNotConnected")} tone="muted" dot />;
           }
 
-          // Active connection summary or host status note
           let summary: ReactNode = null;
           let action: ReactNode = null;
 

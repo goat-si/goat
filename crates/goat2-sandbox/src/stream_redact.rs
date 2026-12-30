@@ -1,9 +1,6 @@
-//! Redaction of a child's output while it is read, one pipe at a time.
-//!
-//! A secret can be split over two reads, so a chunk cannot be redacted alone. The redactor keeps what
-//! it has not released and cuts only where that cannot matter: at a line end, at least one window
-//! before the end of what was read, and only when redacting both sides apart gives the same text as
-//! redacting them together. Nothing it returns has skipped the literal secrets or the caller's rules.
+//! Secrets can span reads. Before EOF, release only at line boundaries at least one window back,
+//! and only if applying both literal and caller rules separately to each side gives the same result
+//! as redacting them together.
 
 /// What replaces a literal secret.
 const REPLACEMENT: &[u8] = b"[REDACTED]";
@@ -151,8 +148,7 @@ impl Drop for StreamingPipeRedactor {
     }
 }
 
-/// The start of the line with a `-----BEGIN` that has no `-----END` yet. Its body can be longer than any
-/// window and looks like plain text without the header.
+/// An unmatched `-----BEGIN` may introduce a secret longer than the retained window.
 fn open_key_block(bytes: &[u8]) -> Option<usize> {
     let last = |needle: &[u8]| bytes.windows(needle.len()).rposition(|w| w == needle);
     let begin = last(b"-----BEGIN")?;

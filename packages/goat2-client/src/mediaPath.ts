@@ -2,17 +2,18 @@
 // Imports only @goat2/contracts-rs and relative ./shared/* modules (ratchet goat2-client-impure-imports).
 import { WORKSPACE_FILE_PATH_MAX_UTF16 } from "@goat2/contracts-rs";
 import { parseFileUrlHref } from "./shared/fileLinks.ts";
+import { hostFileSource, type MarkdownImageSource } from "./shared/markdownImages.ts";
 import {
   normalizeMarkdownLinkDestination,
   safeDecodeURIComponent,
   splitMarkdownLinkSearchAndHash,
 } from "./shared/markdownLinks.ts";
 import {
-  isNetworkPath,
   isWindowsAbsolutePath,
   stripSlashPrefixedWindowsDrive,
-  workspaceRelativeFilePath,
 } from "./shared/path.ts";
+
+export { markdownImageSourceFragment, type MarkdownImageSource } from "./shared/markdownImages.ts";
 
 export const MAX_MEDIA_PATH_LENGTH = WORKSPACE_FILE_PATH_MAX_UTF16;
 
@@ -21,11 +22,6 @@ const HAS_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const WINDOWS_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
 const ENCODED_UNSAFE_PATH_RE = /%(?:00|2f|5c)/i;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-
-export type MarkdownImageSource =
-  | { readonly _tag: "Direct"; readonly uri: string }
-  | { readonly _tag: "WorkspaceFile"; readonly path: string; readonly relative?: true }
-  | { readonly _tag: "Blocked" };
 
 export function isHomeRelativePath(value: string): boolean {
   return value === "~" || value.startsWith("~/") || value.startsWith("~\\");
@@ -188,10 +184,6 @@ export function resolveSafeWorkspaceRelativePath(
   return joined.length <= MAX_MEDIA_PATH_LENGTH ? joined : null;
 }
 
-export function markdownImageSourceFragment(source: string): string {
-  return splitMarkdownLinkSearchAndHash(normalizeMarkdownLinkDestination(source)).hash;
-}
-
 function joinBaseAndRelative(baseDir: string, relativePath: string): string {
   const isWin = isWindowsAbsolutePath(baseDir);
   const separator = isWin ? "\\" : "/";
@@ -232,15 +224,6 @@ function joinBaseAndRelative(baseDir: string, relativePath: string): string {
   }
   const joined = `${prefix}${stack.join("/")}`;
   return isWin ? joined.replaceAll("/", separator) : joined;
-}
-
-function hostFileSource(
-  path: string,
-  workspaceRoot: string | null | undefined,
-): MarkdownImageSource {
-  return isNetworkPath(path) && workspaceRelativeFilePath(path, workspaceRoot) === null
-    ? { _tag: "Blocked" }
-    : { _tag: "WorkspaceFile", path };
 }
 
 /**

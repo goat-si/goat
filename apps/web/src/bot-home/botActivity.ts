@@ -14,9 +14,7 @@ export function isSlackConversation(card: Pick<ThreadCard, "id" | "kind">): bool
 }
 
 export interface BotActivitySplit {
-  /** Workers and other threads the bot started, for the Tasks list. */
   readonly tasks: readonly ThreadCard[];
-  /** Slack conversations, for the Slack & channels list. */
   readonly channels: readonly ThreadCard[];
 }
 
@@ -37,12 +35,7 @@ export interface BotActivityCounts {
   readonly done: number;
 }
 
-/**
- * The ledger rows of work still in play: a row whose worker card here is archived is left out, so a worker the bot or
- * the person archived leaves the Tasks list even while a host still holds its row (#5893). Unarchived, its card lists it.
- * A row belongs to a card as the Tasks list matches them (same thread id; a remote card only on its machine): the store
- * keys a remote card by its machine-scoped key, never its bare id.
- */
+/** An archived card hides its ledger row even if the host retains it. Match remote cards by machine and thread ID. */
 export function liveBotWorkRows(
   rows: ReadonlyArray<BotWorkRow> | undefined,
   cards: Readonly<Record<string, Pick<ThreadCard, "id" | "machine" | "archivedAt">>>,
@@ -97,10 +90,7 @@ function rowBucket(row: BotWorkRow): BotActivityBucket | null {
   return row.state === "done" ? null : row.state === "waiting_for_you" ? "needs_you" : "running";
 }
 
-/**
- * The four Activity buckets, each piece of work in exactly one. The ledger rows come only from a host that keeps the
- * ledger.
- */
+/** Count each task once, including work from hosts without a ledger. */
 export function botActivityCounts(workers: readonly ThreadCard[], work?: ReadonlyArray<BotWorkRow>): BotActivityCounts {
   const rows = work ?? [];
   const counts = { needs_you: 0, running: 0, slack: 0, done: 0 };
@@ -118,15 +108,10 @@ export function botActivityCounts(workers: readonly ThreadCard[], work?: Readonl
 }
 
 export interface BotActivityView extends BotActivitySplit {
-  /** The ledger rows for the Tasks list. */
   readonly work: ReadonlyArray<BotWorkRow> | undefined;
 }
 
-/**
- * What the Activity lists show: everything, or exactly what one count counted (#7221). The Tasks list draws a ledger row
- * that matches none of its cards as work of its own, so the row of a card that is filtered out, or listed under Slack,
- * leaves with that card.
- */
+/** Filter ledger rows with their cards or Tasks will count excluded and Slack work again as unmatched rows. */
 export function filterBotActivity(workers: readonly ThreadCard[], work: ReadonlyArray<BotWorkRow> | undefined, bucket: BotActivityBucket | null): BotActivityView {
   const rows = work ?? [];
   const matched = new Set<BotWorkRow>();

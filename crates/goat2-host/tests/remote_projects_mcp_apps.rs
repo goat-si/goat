@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{ClientFrame, MachineRef, ModelSelection, RuntimeMode, ThreadKind};
+use goat2_contracts::{ClientFrame, MachineRef, RuntimeMode};
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
@@ -26,6 +26,10 @@ use goat2_host::ws::peer::{Peer, PeerAccess, PeerIo, peer_io, peer_router, serve
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use start_thread::start_thread;
 
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -338,31 +342,14 @@ async fn a_remote_projects_feed_on_an_older_machine_is_refused_before_anything_i
 }
 
 fn start_local() -> ClientFrame {
-    ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        interaction_mode: None,
-        attachments: None,
-        context_records: None,
-        machine: None,
-        req_id: "r".into(),
-        client_request_id: "start".into(),
-        kind: ThreadKind::User,
-        title: None,
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-6.1-terra".into(),
-            options: None,
+    start_thread(
+        "start",
+        json!({
+            "title": null, "cwd": null,
+            "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-terra"},
+            "runtimeMode": RuntimeMode::FullAccess, "text": "hello"
         }),
-        runtime_mode: Some(RuntimeMode::FullAccess),
-        cwd: None,
-        text: Some("hello".into()),
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-    }
+    )
 }
 
 fn app_request(thread_id: &str, key: &str, machine: Option<MachineRef>) -> ClientFrame {

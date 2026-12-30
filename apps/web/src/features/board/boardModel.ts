@@ -1,7 +1,5 @@
-// Thread board model (Cycle 06): pure helpers over the board_ws/1 contract types. Nothing here talks to a host or React;
-// boardState.ts feeds host answers and pushed updates through these functions and useBoard.ts reads the result.
 import type {
-  BoardChannel, BoardRosterEntry,
+  BoardChannel, BoardRosterEntry, ThreadCard,
   BoardDeliveryReceipt,
   BoardDeliveryState,
   BoardEpoch,
@@ -13,6 +11,22 @@ import type {
   BoardSummary,
   BoardUpdate,
 } from "@goat2/contracts-rs";
+
+const localAliases = new WeakMap<object, Map<string, ThreadCard>>();
+
+export function resolveMemberCard(cards: Readonly<Record<string, ThreadCard>>, key: string): ThreadCard | undefined {
+  const direct = cards[key];
+  if (direct) return direct;
+  let aliases = localAliases.get(cards);
+  if (!aliases) {
+    aliases = new Map();
+    for (const card of Object.values(cards)) {
+      if (!card.machine && !cards[card.id] && !aliases.has(card.id)) aliases.set(card.id, card);
+    }
+    localAliases.set(cards, aliases);
+  }
+  return aliases.get(key);
+}
 
 /** A board is anchored to its owner thread's id (crates/goat2-contracts board.rs BOARD_ID_PREFIX). */
 export const BOARD_ID_PREFIX = "brd_";
@@ -34,7 +48,6 @@ export interface BoardView {
   readonly status: BoardStatus;
   readonly summary: BoardSummary | null;
   readonly plan: BoardPlan | null;
-  /** Active members, by member id order of arrival. */
   readonly channels: readonly BoardChannel[];
   readonly channelsRevision: number;
   readonly roster: readonly BoardRosterEntry[];
@@ -74,7 +87,6 @@ export function mergeEvents(current: readonly BoardEvent[], incoming: readonly B
 
 const lastSeqOf = (events: readonly BoardEvent[], floor: number): number => Math.max(floor, events.at(-1)?.seq ?? 0);
 
-/** A read page applied to the view (first window or a catch-up page), with the resolutions it carries. */
 export function applyRead(view: BoardView, read: BoardReadResult): BoardView {
   const epoch = view.epoch ?? read.epoch;
   if (read.epoch !== epoch) return view;
@@ -160,7 +172,6 @@ export function applyUpdate(view: BoardView, update: BoardUpdate): UpdateOutcome
 /** Board error codes after which a cursor cannot continue: the view starts over (full resync). */
 export const RESYNC_CODES: ReadonlySet<string> = new Set(["cursor_expired", "epoch_mismatch", "cursor_ahead"]);
 
-// ---- Attention ----------------------------------------------------------------------------------------------------
 
 /** What makes an event ask for the person, most pressing first. */
 export type AttentionReason = "emergency" | "blocked" | "urgent" | "ask";
@@ -174,10 +185,8 @@ export function attentionReason(event: BoardEvent): AttentionReason | null {
   return null;
 }
 
-/** Replies that settle what they answer: an answer, a done report or a decision reference (linked by replyTo). */
 const SETTLING_KINDS: ReadonlySet<BoardEventKind> = new Set(["answer", "done", "decision_ref"]);
 
-/** One conversation (rootEventId) that still needs the person. */
 export interface AttentionItem {
   readonly rootEventId: string;
   readonly reason: AttentionReason;
@@ -245,7 +254,6 @@ export function attentionItems(view: AttentionView): readonly AttentionItem[] {
 /** The items the person can still act on: what the Needs-you count, badge, tabs and outcomes count. */
 export const actionableAttention = <T extends AttentionItem>(items: readonly T[]): readonly T[] => items.filter((item) => !item.stale);
 
-// ---- Timeline -----------------------------------------------------------------------------------------------------
 
 /** Consecutive events of one author within this window read as one group. */
 export const GROUP_WINDOW_MS = 7 * 60_000;
@@ -282,7 +290,6 @@ export function deliveryOf(view: Pick<BoardView, "receipts">, event: BoardEvent)
   return DELIVERY_STEPS[best] ?? "posted";
 }
 
-/** Seq of the first event after the frozen read position, or null when nothing newer is shown. */
 export function firstNewSeq(events: readonly BoardEvent[], frozenSeq: number | null): number | null {
   if (frozenSeq === null) return null;
   return events.find((event) => event.seq > frozenSeq)?.seq ?? null;

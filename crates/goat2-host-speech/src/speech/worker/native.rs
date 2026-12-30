@@ -1,7 +1,4 @@
-//! The native speech engine: the transcribe.cpp C library (0.4.1) from the bundled `speech-engine` folder,
-//! called through its C interface. The calls, structs and checks are the ones the retired Node binding made
-//! (contract hash and version check, struct layout check, backend init with the folder as artifact directory,
-//! then model, session and stream calls), without a JavaScript runtime in between.
+//! Bindings for bundled transcribe.cpp 0.4.1 with contract and ABI layout checks.
 use super::{EngineError, EngineErrorKind, FeedUpdate, LoadedModel, Native, StreamText};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::mem::{align_of, size_of};
@@ -131,7 +128,6 @@ const _: () = {
     assert!(size_of::<RawStreamText>() == 64);
 };
 
-/// The engine's ABI struct ids with this build's size and alignment for each.
 const LAYOUTS: [(c_int, usize, usize); 7] = [
     (
         0,
@@ -207,9 +203,7 @@ pub fn check_contract(dir: &Path) -> Result<(), EngineError> {
     }
 }
 
-/// The engine folder as an absolute path. Windows loads the library with LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, which needs a
-/// fully qualified path, and the backend init gets the same folder; a relative folder (a release probe, a relative
-/// GOAT2_SPEECH_ENGINE_DIR) is resolved against the working folder once, before anything loads.
+/// Use one absolute path for backend init and Windows `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`.
 pub fn absolute_engine_dir(dir: &Path) -> Result<PathBuf, EngineError> {
     std::path::absolute(dir)
         .map_err(|_| EngineError::other("The native speech engine is unavailable.".into()))
@@ -361,8 +355,7 @@ impl NativeEngine {
         })
     }
 
-    /// Backend init as the Node binding did it: the engine folder first, the built-in default next, and at
-    /// least one compute device after either.
+    /// Try the engine directory then built-ins. Require at least one compute device.
     fn init_backends(&mut self, api: &Api) -> Result<(), EngineError> {
         if self.backends_ready {
             return Ok(());
@@ -400,7 +393,6 @@ impl NativeEngine {
         Ok(session)
     }
 
-    /// Run parameters: transcription with no timestamps and default modes, in the given language.
     fn run_params(api: &Api, language: Option<&CString>) -> RunParams {
         // SAFETY: the init fills every field of a struct this build sized to the engine's layout (checked).
         let mut params: RunParams = unsafe { std::mem::zeroed() };

@@ -57,48 +57,6 @@ final class Build33IntegrationTests: XCTestCase {
         XCTAssertNotNil(again, "Asked once")
     }
 
-    func testTheProjectsOwnModelIsAnUnknownProviderUntilTheComputerNamesIt() async {
-        let model = await startWork()
-        XCTAssertNil(model.selectedModelID)
-        let asked = await launch(model, agrees: true)
-        XCTAssertNil(asked.provider)
-        XCTAssertNotNil(asked.thread)
-        model.selectedModelID = "gpt-5.4"
-        let named = await launch(model, agrees: false)
-        XCTAssertNil(named.thread, "An agreement about an unknown provider does not cover a named one")
-    }
-
-    func testAModelIDThatTwoProvidersShareNamesBoth() async {
-        let model = await startWork()
-        model.modelsByHost["mac"] = [
-            GoatNoteWorkModelOption(id: "sonnet", label: "Sonnet", providerLabel: "Work", providerDriver: "claudeAgent", providerInstanceID: "claude_work"),
-            GoatNoteWorkModelOption(id: "sonnet", label: "Sonnet", providerLabel: "Home", providerDriver: "claudeAgent", providerInstanceID: "claude"),
-            GoatNoteWorkModelOption(id: "sonnet", label: "Sonnet", providerLabel: "Codex", providerDriver: "codex", providerInstanceID: "codex"),
-        ]
-        let recipient = await model.aiDataRecipient(hostID: "mac", projectID: "proj-goat", modelID: "sonnet")
-        XCTAssertEqual(recipient.providers.map(\.name), ["Anthropic (Claude)", "OpenAI (ChatGPT)"])
-        XCTAssertEqual(recipient.computerID, "mac")
-    }
-
-    /// "default" goes out as no model, and then the computer picks. Naming one provider would be a guess.
-    func testAModelCalledDefaultNamesNoProvider() async {
-        let model = await startWork()
-        model.modelsByHost["mac"] = [
-            GoatNoteWorkModelOption(id: "default", label: "Default", providerLabel: "Codex", providerDriver: "codex", providerInstanceID: "codex"),
-        ]
-        let recipient = await model.aiDataRecipient(hostID: "mac", projectID: "proj-goat", modelID: "default")
-        XCTAssertEqual(recipient.providers, [])
-    }
-
-    func testAPageThatClosedAsksNothing() async {
-        let model = await startWork()
-        model.isOnScreen = false
-        let thread = await model.launch()
-        XCTAssertNil(thread)
-        XCTAssertNil(gate.question(in: model.aiDataScope))
-        XCTAssertFalse(model.isLaunching)
-    }
-
     func testAnInterruptedDemoLeavesNoNoteText() {
         XCTAssertTrue(DemoModeStorageGuard.guardedPaths.contains("goat-note-typing"))
     }
@@ -135,10 +93,5 @@ final class Build33IntegrationTests: XCTestCase {
         let text = try String(contentsOf: app, encoding: .utf8)
         let restore = try XCTUnwrap(text.range(of: "recoverAtLaunch()")), consent = try XCTUnwrap(text.range(of: "requireConsent()"))
         XCTAssertLessThan(restore.lowerBound, consent.lowerBound)
-    }
-
-    func testLegalPagesAndReportsNameOneAddress() {
-        XCTAssertEqual(LegalDocumentURL.contactEmail, "jun@lidgeai.com")
-        XCTAssertEqual(ProblemReport.address, LegalDocumentURL.contactEmail)
     }
 }

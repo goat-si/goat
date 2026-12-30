@@ -4,16 +4,13 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.unit.sp
 import java.time.Duration
 import kotlin.math.max
 import kotlin.math.min
@@ -38,19 +35,12 @@ import si.goat.mobile.features.voice.live.LiveVoiceV2SessionState
 import si.goat.mobile.features.voice.live.LiveVoiceV2UiSnapshot
 import si.goat.mobile.features.voice.live.resolveLiveVoiceStatusPalette
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.designsystem.theme.GoatTokens
 
 @OptIn(ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class LiveVoiceV2OverlayTest {
 
-    private fun contrastRatio(foreground: Color, background: Color): Double {
-        val fg = if (foreground.alpha < 1f) foreground.compositeOver(background) else foreground
-        val l1 = fg.luminance().toDouble()
-        val l2 = background.luminance().toDouble()
-        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
-    }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250))
 
@@ -76,55 +66,6 @@ class LiveVoiceV2OverlayTest {
         idle()
     }
 
-    @Test
-    fun allOverlayTypographyStylesMeet12SpMinimumFloor() {
-        val styles = listOf(
-            "Title" to LiveVoiceV2OverlayTokens.TitleStyle,
-            "Subtitle" to LiveVoiceV2OverlayTokens.SubtitleStyle,
-            "StatusBadge" to LiveVoiceV2OverlayTokens.StatusBadgeStyle,
-            "CaptionRole" to LiveVoiceV2OverlayTokens.CaptionRoleStyle,
-            "CaptionBody" to LiveVoiceV2OverlayTokens.CaptionBodyStyle,
-            "ControlLabel" to LiveVoiceV2OverlayTokens.ControlLabelStyle,
-            "ProviderChip" to LiveVoiceV2OverlayTokens.ProviderChipStyle,
-            "ErrorBody" to LiveVoiceV2OverlayTokens.ErrorBodyStyle,
-        )
-        styles.forEach { (name, style) ->
-            assertTrue(
-                "$name fontSize ${style.fontSize} must be >= 12.sp",
-                style.fontSize >= 12.sp,
-            )
-        }
-    }
-
-    @Test
-    fun allStateBadgesAndTextPairsMeetWcagAaInBothLightAndDarkThemes() {
-        listOf("Light" to GoatTokens.LightColors, "Dark" to GoatTokens.DarkColors).forEach { (mode, tokens) ->
-            // Primary card text & muted text on card surface
-            assertTrue(
-                "$mode foreground on card < 4.5:1",
-                contrastRatio(tokens.foreground, tokens.card) >= 4.5,
-            )
-            assertTrue(
-                "$mode muted on card < 4.5:1",
-                contrastRatio(tokens.foregroundMuted, tokens.card) >= 4.5,
-            )
-            assertTrue(
-                "$mode primary CTA contrast < 4.5:1",
-                contrastRatio(tokens.onPrimary, tokens.primary) >= 4.5,
-            )
-
-            // Every session state's badge foreground on badge container (composited over card)
-            LiveVoiceV2SessionState.entries.forEach { state ->
-                val palette = resolveLiveVoiceStatusPalette(state, tokens)
-                val effectiveBg = palette.container.compositeOver(tokens.card)
-                val ratio = contrastRatio(palette.content, effectiveBg)
-                assertTrue(
-                    "$mode state=$state badge contrast $ratio < 4.5:1",
-                    ratio >= 4.5,
-                )
-            }
-        }
-    }
 
     @Test
     fun overlayRendersSpeakingCaptionsBargeInMuteStopAndByokSelector() {

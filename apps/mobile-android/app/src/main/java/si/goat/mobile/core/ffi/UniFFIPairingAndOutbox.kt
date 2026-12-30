@@ -44,6 +44,12 @@ internal class UniFFIPairingAndOutboxAdapter(
         platform: String,
     ): String = session.requestAccountPhoneAdmit(dial, assertionJson, deviceName, platform)
 
+    fun fetchAccountRoomKey(dial: PenPairingDialRequest): String =
+        session.fetchAccountRoomKey(dial)
+
+    fun pairReadFirstFrame(dial: PenPairingDialRequest, wsPath: String, timeoutMs: Long): String =
+        session.pairReadFirstFrame(dial, wsPath, timeoutMs)
+
     fun registerPushDevice(
         noiseKeyB64: String,
         baseUrl: String,

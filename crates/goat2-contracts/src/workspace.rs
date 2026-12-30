@@ -126,6 +126,10 @@ impl HttpsRepoUrl {
         &self.0
     }
 
+    pub fn into_string(self) -> String {
+        self.0
+    }
+
     /// Parsed host (lowercase), optional non-default port, parent path segments (e.g. `[owner]`),
     /// and bare repository stem (without `.git`).
     pub fn components(&self) -> Option<(String, Option<u16>, Vec<String>, String)> {
@@ -198,6 +202,10 @@ impl GithubRepoSlug {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
     }
 
     pub fn to_https_repo_url(&self) -> Option<HttpsRepoUrl> {

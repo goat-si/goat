@@ -107,22 +107,13 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
 
 /// Extract the first `MAJOR.MINOR.PATCH` semver tuple from a CLI `--version` string.
 pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
-    for token in raw.split(|c: char| !c.is_ascii_alphanumeric() && c != '.') {
-        let candidate = token.trim_start_matches(['v', 'V']);
-        let mut parts = candidate.split('.');
-        let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) else {
-            continue;
-        };
-        if parts.next().is_some() {
-            continue;
-        }
-        if let (Ok(major), Ok(minor), Ok(patch)) =
-            (a.parse::<u64>(), b.parse::<u64>(), c.parse::<u64>())
-        {
-            return Some((major, minor, patch));
-        }
-    }
-    None
+    let version = crate::probe::support::parse_generic_cli_version(raw)?;
+    let core = version.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    Some((major, minor, patch))
 }
 
 fn clean_version_line(raw: Option<&str>) -> Option<String> {
@@ -475,6 +466,12 @@ mod tests {
         assert_eq!(parse_semver_tuple("grok 2.0.6 [unified]"), Some((2, 0, 6)));
         assert_eq!(parse_semver_tuple("grok 1.0.92 [stable]"), Some((1, 0, 92)));
         assert_eq!(parse_semver_tuple("v2.0.1"), Some((2, 0, 1)));
+        assert_eq!(
+            parse_semver_tuple("grok 2.0.6-rc.1+build.4"),
+            Some((2, 0, 6))
+        );
+        assert_eq!(parse_semver_tuple("1.2.3.4"), None);
+        assert_eq!(parse_semver_tuple("node_1.2.3"), None);
         assert_eq!(parse_semver_tuple("no version here"), None);
     }
 }

@@ -1,6 +1,7 @@
 // Multiplexer layout persistence (Part 7 P1-26, MUX-1): versioned JSON with full schema validation. Anything stored
 // is untrusted: a corrupted, truncated or hand-edited value falls back to a clean layout instead of throwing.
 import { createMuxLayout } from "./muxLayout.ts";
+import { isRecord } from "./shared/records.ts";
 import {
   clampMaxPanes,
   collectPanes,
@@ -51,20 +52,16 @@ export function deserializeMuxLayout(raw: string | null | undefined, options?: M
   return parseMuxLayout(value.layout, options) ?? fallback();
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function nonEmptyString(value: unknown): value is string {
+function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
 
 function parseBinding(value: unknown): MuxTerminalBinding | null {
   if (!isRecord(value)) return null;
   if (value.mode === "linked") return { mode: "linked" };
-  if (value.mode !== "pinned" || !nonEmptyString(value.machineId) || !nonEmptyString(value.cwd)) return null;
+  if (value.mode !== "pinned" || !isNonEmptyString(value.machineId) || !isNonEmptyString(value.cwd)) return null;
   const base = { mode: "pinned" as const, machineId: value.machineId, cwd: value.cwd };
-  if (value.threadKey !== undefined && !nonEmptyString(value.threadKey)) return null;
+  if (value.threadKey !== undefined && !isNonEmptyString(value.threadKey)) return null;
   const binding: MuxTerminalBinding = value.threadKey === undefined ? base : { ...base, threadKey: value.threadKey };
   return isValidTerminalBinding(binding) ? binding : null;
 }
@@ -75,17 +72,17 @@ function parseContent(value: unknown): MuxPaneContent | null {
     case "launcher":
       return { kind: "launcher" };
     case "chat": {
-      const threadKey = value.threadKey === null ? null : nonEmptyString(value.threadKey) ? value.threadKey : undefined;
+      const threadKey = value.threadKey === null ? null : isNonEmptyString(value.threadKey) ? value.threadKey : undefined;
       if (threadKey === undefined || typeof value.dockedTerminalOpen !== "boolean") return null;
       return { kind: "chat", threadKey, dockedTerminalOpen: value.dockedTerminalOpen };
     }
     case "terminal": {
       const binding = parseBinding(value.binding);
       if (!binding || !Array.isArray(value.terminalIds) || value.terminalIds.length > MAX_TERMINAL_TABS) return null;
-      const terminalIds = value.terminalIds.filter(nonEmptyString).filter((id, index, all) => all.indexOf(id) === index);
+      const terminalIds = value.terminalIds.filter(isNonEmptyString).filter((id, index, all) => all.indexOf(id) === index);
       if (terminalIds.length !== value.terminalIds.length) return null;
       const active = value.activeTerminalId;
-      if (active !== null && !nonEmptyString(active)) return null;
+      if (active !== null && !isNonEmptyString(active)) return null;
       const activeTerminalId = active !== null && terminalIds.includes(active) ? active : (terminalIds[0] ?? null);
       return { kind: "terminal", binding, terminalIds, activeTerminalId };
     }
@@ -95,7 +92,7 @@ function parseContent(value: unknown): MuxPaneContent | null {
 }
 
 function parsePane(value: unknown, ids: Set<string>): MuxPaneNode | null {
-  if (!isRecord(value) || value.type !== "pane" || !nonEmptyString(value.id) || ids.has(value.id)) return null;
+  if (!isRecord(value) || value.type !== "pane" || !isNonEmptyString(value.id) || ids.has(value.id)) return null;
   const content = parseContent(value.content);
   if (!content) return null;
   ids.add(value.id);
@@ -105,7 +102,7 @@ function parsePane(value: unknown, ids: Set<string>): MuxPaneNode | null {
 function parseNode(value: unknown, depth: number, ids: Set<string>): MuxNode | null {
   if (depth > MAX_TREE_DEPTH || !isRecord(value)) return null;
   if (value.type === "pane") return parsePane(value, ids);
-  if (value.type !== "split" || !nonEmptyString(value.id) || ids.has(value.id)) return null;
+  if (value.type !== "split" || !isNonEmptyString(value.id) || ids.has(value.id)) return null;
   if (value.direction !== "horizontal" && value.direction !== "vertical") return null;
   if (!Array.isArray(value.children) || value.children.length !== 2) return null;
   if (!Array.isArray(value.weights) || value.weights.length !== 2) return null;
@@ -126,7 +123,7 @@ function parseClosed(value: unknown, ids: Set<string>): MuxClosedPane | null {
   const pane = parsePane(value.pane, scratch);
   if (!pane || pane.content.kind === "launcher") return null;
   const zone = EDGE_ZONES.find((edge) => edge === value.zone) ?? "right";
-  const anchorPaneId = nonEmptyString(value.anchorPaneId) ? value.anchorPaneId : null;
+  const anchorPaneId = isNonEmptyString(value.anchorPaneId) ? value.anchorPaneId : null;
   const weight = typeof value.weight === "number" && Number.isFinite(value.weight) && value.weight > 0 && value.weight < 100 ? value.weight : 50;
   ids.add(pane.id);
   return { pane, anchorPaneId, zone, weight };

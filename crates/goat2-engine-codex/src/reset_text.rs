@@ -1,10 +1,5 @@
-//! The reset and retry times Codex writes into its error text. GOAT 1 @ 916b5ccc1b2:
-//! apps/server/src/provider/codexUsageLimits.ts:247-307 (codexMessageResetAt) and its tests in
-//! codexMessageResetAt.test.ts.
-//!
-//! A usage limit's reset is printed in Codex's own local time: "Try again at 3:37 PM." for today,
-//! else "try again at Nov 11th, 2026 3:37 PM.". It is the only reset left when a proxy strips the
-//! rate-limit snapshot. A rate limit names its wait instead ("Please try again in 6.5s.").
+//! When a proxy strips the snapshot, recover usage resets from Codex's local time, optionally dated.
+//! Rate limits instead specify a duration (codexUsageLimits.ts:247-307).
 
 use jiff::civil::DateTime;
 use jiff::tz::{AmbiguousOffset, TimeZone};
@@ -106,11 +101,8 @@ fn reset_parts(text: &str) -> Option<(Option<ResetDate>, ResetClock)> {
     Some((day, time))
 }
 
-/// The reset named in `message`, as RFC 3339 UTC with milliseconds, when it is valid in `zone` and
-/// later than `failed_at_ms` (when Codex reported the failure; it fixes the date of today's form).
-/// The repeated hour at a DST fall-back takes its later instant so a resume never fires early; a
-/// local time that does not exist (DST spring gap) is no reset. Codex drops the seconds, so the
-/// next minute is the first one past the reset.
+/// Return a future UTC reset relative to `failed_at_ms`. Use the later DST occurrence and reject
+/// nonexistent times. Codex omits seconds, so wait through the named minute.
 pub(crate) fn message_reset_at_in(
     message: &str,
     failed_at_ms: i64,

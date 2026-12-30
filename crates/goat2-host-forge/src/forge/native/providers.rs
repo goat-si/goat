@@ -1,6 +1,4 @@
-//! Native provider registration. Each provider lane owns exactly one file below and returns its
-//! backend from `build`; this table and the router stay untouched. A provider whose `build`
-//! returns `None` has no native backend yet: selecting it in `GOAT2_FORGE_NATIVE` refuses its calls.
+//! Register each native backend here. The router refuses calls when `build` returns `None`.
 
 use std::sync::Arc;
 
@@ -13,8 +11,8 @@ mod forgejo;
 mod gitcafe;
 mod github;
 mod gitlab;
+mod shared;
 mod v1_bridge;
-// Shared by the Azure DevOps and Bitbucket backends (Track B Step 4 lane).
 mod v1_wire;
 
 pub(super) fn build(
@@ -32,7 +30,7 @@ pub(super) fn build(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn github_test_backend(origin: &str) -> Arc<dyn NativeForgeBackend> {
     Arc::new(github::testkit::backend(origin, None))
 }

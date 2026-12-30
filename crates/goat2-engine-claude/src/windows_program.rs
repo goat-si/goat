@@ -7,50 +7,13 @@
 //! that folder to PATH. std's own search finds neither, so an installed Claude Code read as "not
 //! installed". GOAT starts no shell, so a shim is followed only to the package binary it names.
 
-use goat2_engine_api::windows_shim::{self, ShimLaunch};
+use goat2_engine_api::windows_shim::{
+    self, ShimLaunch, join_windows_path, names_absolute_path, path_extensions, read_head,
+};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 const PACKAGE_BINARY: &str = r"node_modules\@anthropic-ai\claude-code\bin\claude.exe";
-
-fn is_separator(c: char) -> bool {
-    c == '\\' || c == '/'
-}
-
-fn is_absolute(text: &str) -> bool {
-    let b = text.as_bytes();
-    let sep = |c: u8| c == b'\\' || c == b'/';
-    (b.len() >= 2 && sep(b[0]) && sep(b[1]))
-        || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && sep(b[2]))
-}
-
-fn join(dir: &str, name: &str) -> String {
-    if dir.ends_with(is_separator) {
-        format!("{dir}{name}")
-    } else {
-        format!("{dir}\\{name}")
-    }
-}
-
-fn extensions(pathext: Option<&OsStr>) -> Vec<String> {
-    let raw = pathext.map(OsStr::to_string_lossy).unwrap_or_default();
-    let mut out: Vec<String> = Vec::new();
-    for entry in raw.split(';') {
-        let entry = entry.trim();
-        let ok = entry.strip_prefix('.').is_some_and(|rest| {
-            (1..=8).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric())
-        });
-        let ext = entry.to_ascii_lowercase();
-        if ok && !out.contains(&ext) {
-            out.push(ext);
-        }
-    }
-    if out.is_empty() {
-        [".com", ".exe", ".bat", ".cmd"].map(String::from).to_vec()
-    } else {
-        out
-    }
-}
 
 /// The Claude Code binary for the bare name `claude`: prefer a native `.exe`/`.com`,
 /// then npm's `claude.cmd` shim followed to the package binary it names (the shim
@@ -63,23 +26,23 @@ pub fn resolve_claude(
     read: &dyn Fn(&Path) -> Option<String>,
     is_file: &dyn Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
-    let exts = extensions(pathext);
+    let exts = path_extensions(pathext.map(OsStr::to_string_lossy).as_deref());
     let path = path.map(OsStr::to_string_lossy).unwrap_or_default();
     let mut npm = None;
     for entry in goat2_engine_api::path_env::split_windows(&path) {
         let entry = entry.trim().trim_matches('"');
-        if !is_absolute(entry) {
+        if !names_absolute_path(entry) {
             continue;
         }
         for ext in &exts {
-            for spelled in [ext.clone(), ext.to_ascii_uppercase()] {
-                let hit = PathBuf::from(join(entry, &format!("claude{spelled}")));
+            for spelled in [ext.to_ascii_lowercase(), ext.clone()] {
+                let hit = PathBuf::from(join_windows_path(entry, &format!("claude{spelled}")));
                 if !is_file(&hit) {
                     continue;
                 }
                 match ext.as_str() {
-                    ".exe" | ".com" => return Some(hit),
-                    ".cmd" | ".bat" if npm.is_none() => {
+                    ".EXE" | ".COM" => return Some(hit),
+                    ".CMD" | ".BAT" if npm.is_none() => {
                         let files = windows_shim::Files { read, is_file };
                         if let Some(launch @ ShimLaunch::Program(_)) =
                             windows_shim::resolve(hit.to_str()?, Some(&path), None, &[], &files)
@@ -96,7 +59,7 @@ pub fn resolve_claude(
     if npm.is_some() {
         return npm;
     }
-    let native = PathBuf::from(join(home?, r".local\bin\claude.exe"));
+    let native = PathBuf::from(join_windows_path(home?, r".local\bin\claude.exe"));
     is_file(&native).then_some(native)
 }
 
@@ -110,8 +73,8 @@ fn vendor_target(dir: &str, launch: &ShimLaunch, read: &dyn Fn(&Path) -> Option<
     };
     target
         .as_os_str()
-        .eq_ignore_ascii_case(OsStr::new(&join(dir, expected)))
-        && read(Path::new(&join(
+        .eq_ignore_ascii_case(OsStr::new(&join_windows_path(dir, expected)))
+        && read(Path::new(&join_windows_path(
             dir,
             r"node_modules\@anthropic-ai\claude-code\package.json",
         )))
@@ -192,17 +155,6 @@ pub fn resolve_on_host(child_path: Option<&OsStr>) -> Option<PathBuf> {
     )
 }
 
-fn read_head(path: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut head = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(64 * 1024)
-        .read_to_end(&mut head)
-        .ok()?;
-    Some(String::from_utf8_lossy(&head).into_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
@@ -227,17 +179,17 @@ mod tests {
 
     fn npm_install() -> BTreeMap<String, String> {
         [
-            (join(PREFIX, "claude"), String::new()),
-            (join(PREFIX, "claude.cmd"), SHIM.to_owned()),
-            (join(PREFIX, "claude.ps1"), String::new()),
+            (join_windows_path(PREFIX, "claude"), String::new()),
+            (join_windows_path(PREFIX, "claude.cmd"), SHIM.to_owned()),
+            (join_windows_path(PREFIX, "claude.ps1"), String::new()),
             (
-                join(
+                join_windows_path(
                     PREFIX,
                     r"node_modules\@anthropic-ai\claude-code\package.json",
                 ),
                 MANIFEST.to_owned(),
             ),
-            (join(PREFIX, PACKAGE_BINARY), String::new()),
+            (join_windows_path(PREFIX, PACKAGE_BINARY), String::new()),
         ]
         .into_iter()
         .collect()
@@ -246,8 +198,8 @@ mod tests {
     #[test]
     fn cli_path_node_launch_keeps_the_entry_point_and_checks_the_package() {
         let mut files = npm_install();
-        let script = join(PREFIX, r"node_modules\@anthropic-ai\claude-code\cli.js");
-        let shim = join(PREFIX, "claude.cmd");
+        let script = join_windows_path(PREFIX, r"node_modules\@anthropic-ai\claude-code\cli.js");
+        let shim = join_windows_path(PREFIX, "claude.cmd");
         files.insert(shim.clone(), "SET \"_prog=node\"\r\n\"%_prog%\" \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*".into());
         files.insert(script.clone(), String::new());
         files.insert(r"C:\tools\node.exe".into(), String::new());
@@ -281,7 +233,7 @@ mod tests {
     fn an_npm_install_is_found_through_its_shim() {
         assert_eq!(
             run(&npm_install(), PREFIX),
-            Some(PathBuf::from(join(PREFIX, PACKAGE_BINARY)))
+            Some(PathBuf::from(join_windows_path(PREFIX, PACKAGE_BINARY)))
         );
     }
 
@@ -295,13 +247,13 @@ mod tests {
         );
         let mut foreign = npm_install();
         foreign.insert(
-            join(PREFIX, "claude.cmd"),
+            join_windows_path(PREFIX, "claude.cmd"),
             "@echo off\r\nC:\\x\\claude.exe %*".into(),
         );
         assert_eq!(run(&foreign, PREFIX), None);
         let mut renamed = npm_install();
         renamed.insert(
-            join(
+            join_windows_path(
                 PREFIX,
                 r"node_modules\@anthropic-ai\claude-code\package.json",
             ),
@@ -318,11 +270,20 @@ mod tests {
             run(&files, &format!(r"{PREFIX};C:\next")),
             Some(PathBuf::from(r"C:\next\claude.exe"))
         );
-        files.insert(join(PREFIX, "claude.cmd"), "echo foreign".into());
-        files.insert(join(HOME, r".local\bin\claude.exe"), String::new());
+        files.insert(
+            join_windows_path(PREFIX, "claude.cmd"),
+            "echo foreign".into(),
+        );
+        files.insert(
+            join_windows_path(HOME, r".local\bin\claude.exe"),
+            String::new(),
+        );
         assert_eq!(
             run(&files, PREFIX),
-            Some(PathBuf::from(join(HOME, r".local\bin\claude.exe")))
+            Some(PathBuf::from(join_windows_path(
+                HOME,
+                r".local\bin\claude.exe"
+            )))
         );
     }
 
@@ -330,10 +291,16 @@ mod tests {
     #[test]
     fn the_native_install_off_path_is_found_in_the_profile() {
         let mut files = BTreeMap::new();
-        files.insert(join(HOME, r".local\bin\claude.exe"), String::new());
+        files.insert(
+            join_windows_path(HOME, r".local\bin\claude.exe"),
+            String::new(),
+        );
         assert_eq!(
             run(&files, r"C:\Windows\system32"),
-            Some(PathBuf::from(join(HOME, r".local\bin\claude.exe")))
+            Some(PathBuf::from(join_windows_path(
+                HOME,
+                r".local\bin\claude.exe"
+            )))
         );
         assert_eq!(run(&BTreeMap::new(), r"C:\Windows\system32"), None);
     }

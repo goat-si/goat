@@ -1,11 +1,6 @@
-//! A socket's outbound queue (Go's `outq`, `outq.go:192-711`): one writer task sends the socket's messages in order,
-//! so a room never waits on a slow peer. The contract windows bound what it holds; past them plus slack the socket is
-//! aborted. Session data is charged to the socket's [`Budget`] before it is copied in and until it is written; control
-//! messages (the challenge, pongs, OPEN and CLOSE frames, the close) are bounded per socket by the windows,
-//! [`MAX_QUEUED_PONGS`] and the queue cap.
-//!
-//! The traffic tallies (`track`, `end_session`, `delivered`, item marks) connect delivered bytes
-//! directly to [`crate::accounting::SessionTally`].
+//! One ordered writer per socket keeps slow peers off the room lock (`outq.go:192-711`). Charge [`Budget`]
+//! before copying session data through write completion. Windows, pong limits and the queue cap bound control
+//! traffic. Exceeding the window plus slack aborts the socket.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -23,17 +18,13 @@ use super::pool::{Budget, alloc_size, go_cap};
 use crate::accounting::SessionTally;
 use crate::contract::{MAX_QUEUED_PONGS, QUEUE_SLACK, RELAY_HEADROOM, SOCKET_WINDOW};
 
-/// What each queued item costs beyond its buffer: its ring slot, at a quarter of the ring full at worst
-/// (`itemOverhead`).
+/// `itemOverhead` covers ring storage at worst-case quarter occupancy.
 pub const ITEM_OVERHEAD: usize = 128;
-/// Room for the session frames (OPEN, CLOSE) one uplink queue holds, about 960 sessions' worth, so clients that open
-/// and close faster than the node reads take at most this much of its window from other sessions' data
-/// (`sessionFrameRoom`).
+/// Limit OPEN and CLOSE frames to about 960 sessions so churn cannot consume the entire uplink window.
 pub const SESSION_FRAME_ROOM: usize = 256 << 10;
 /// What one OPEN or CLOSE frame costs in a queue (`sessionFrameCost`).
 pub const SESSION_FRAME_COST: usize = ITEM_OVERHEAD + alloc_size(wire::HEADER_LEN + 2);
-/// How long a close handshake waits for the peer's close frame before the connection is dropped (coder/websocket's
-/// five seconds).
+/// Wait up to coder/websocket's five seconds for the peer's close.
 pub const CLOSE_HANDSHAKE_WAIT: Duration = Duration::from_secs(5);
 
 /// A socket's abort (Go's `CloseNow`): drops the connection at once; every task serving the socket stops.
@@ -92,8 +83,7 @@ const ITEM_TUNNEL: u8 = 1 << 4;
 const ITEM_MARK: u8 = 1 << 5;
 const ITEM_WEBHOOK: u8 = 1 << 6;
 
-/// One queued message. Kept small: Go's `itemOverhead` pays for four ring slots, which is what a ring at a quarter
-/// full holds per item.
+/// Keep four ring slots within `itemOverhead` for quarter-full rings.
 #[derive(Debug)]
 struct OutItem {
     data: Box<[u8]>,
@@ -153,12 +143,10 @@ struct State {
     charged: usize,
     writing: usize,
     writing_charged: usize,
-    /// What of bytes and writing webhook frames hold. They stay out of the sessions' share and of the hard cap: the
-    /// room lets at most one delivery wait here.
+    /// One pending webhook per room is exempt from session shares and the hard cap.
     webhook: usize,
     writing_webhook: usize,
-    /// Charged room for session frames not queued yet; `session_bytes` is what session frames hold here, reserved or
-    /// queued, at most [`SESSION_FRAME_ROOM`].
+    /// Reserved and queued session frames together cannot exceed [`SESSION_FRAME_ROOM`].
     reserved: usize,
     session_bytes: usize,
     by_sid: HashMap<u32, usize>,
@@ -189,8 +177,7 @@ impl std::fmt::Debug for OutQueue {
 }
 
 impl OutQueue {
-    /// A queue writing to `ws` and its writer task (`newOutq`). `budget` is what session data charges (none in unit
-    /// tests); `on_write_fail` runs once a write fails or times out.
+    /// Charge session data to `budget`. Write failures and timeouts trigger `on_write_fail`.
     pub fn start(
         ws: Box<dyn WsWriter>,
         abort: Arc<Abort>,
@@ -226,8 +213,7 @@ impl OutQueue {
         }
     }
 
-    /// Queues a DATA frame for `sid` carrying `payload` (`offerFrameWith`): the frame is built only once its cost is
-    /// charged. `before_push` runs once the charge succeeded, before the frame reaches the writer.
+    /// Charge before building DATA and run `before_push` after charging but before the writer sees it.
     pub fn offer_frame_with(&self, sid: u32, payload: &[u8], before_push: impl FnOnce()) -> bool {
         let n = wire::HEADER_LEN + payload.len();
         self.offer_built(
@@ -243,8 +229,7 @@ impl OutQueue {
         )
     }
 
-    /// Queues a DATA frame carrying `client_sid` on the wire toward a `/v2/tunnel` client while keying queue
-    /// accounting and traffic tallies by the room-unique `room_sid` (`offerTunnelFrameWith`).
+    /// Tunnel DATA uses `client_sid` on the wire and `room_sid` for accounting and tallies.
     pub fn offer_tunnel_frame_with(
         &self,
         client_sid: u32,
@@ -381,8 +366,7 @@ impl OutQueue {
         self.lock().own = Some(tally);
     }
 
-    /// Has this uplink or tunnel queue count `sid`'s DATA toward `tally` and hold it until the session's end mark is
-    /// passed (`track`). Returns false without retaining when the queue has ended or already holds `sid`.
+    /// Retain `tally` through the session end mark. Return false for a closed queue or duplicate `sid`.
     pub fn track(&self, sid: u32, tally: Arc<SessionTally>) -> bool {
         let mut st = self.lock();
         if st.done || st.tallies.contains_key(&sid) {
@@ -404,8 +388,7 @@ impl OutQueue {
         self.wake.notify_one();
     }
 
-    /// Ends the queue: gives back what its items cost and what it reserved (`dropLocked`), returning the held
-    /// session tallies to be released after the queue lock is dropped.
+    /// Refund charges and reservations. Release the returned tallies outside the queue lock.
     fn drop_locked(&self, st: &mut State) -> Vec<Arc<SessionTally>> {
         st.done = true;
         self.release(st.charged + st.reserved);
@@ -428,8 +411,7 @@ impl OutQueue {
         )
     }
 
-    /// Charges `n` bytes of room for session frames queued later, within the window and the budget, or nothing and
-    /// false (`reserve`).
+    /// Reserve session frame bytes against both window and budget or return false without charging.
     pub fn reserve(&self, n: usize) -> bool {
         let mut st = self.lock();
         if st.done
@@ -586,8 +568,7 @@ impl OutQueue {
     async fn run(self: Arc<Self>, mut ws: Box<dyn WsWriter>) {
         self.write_all(&mut *ws).await;
         drop(ws);
-        // Whatever way the writer ends, what the queue still has charged or reserved goes back: an admitted
-        // session's unused CLOSE reservation on an uplink that closed or was replaced included.
+        // Refund all charges, including unused CLOSE reservations on replaced uplinks.
         let (timer, released) = {
             let mut st = self.lock();
             let released = self.drop_locked(&mut st);
@@ -626,8 +607,7 @@ impl OutQueue {
                 if let Some(t) = self.written() {
                     t.release();
                 }
-                // An aborted connection is gone (Go's `CloseNow` closed it): nothing more is sent on it, and the abort
-                // wins over a close that is ready at the same moment.
+                // Abort wins even if close is ready simultaneously.
                 if self.abort.is_aborted() {
                     return;
                 }

@@ -1,18 +1,15 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { resolveThreadPriorityRank } from "@goat2/client/runtime/state/threadListPriority";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { projectAgents } from "../agents/project.ts";
 import { emptyState, type HostState } from "../host/store.ts";
-import { HostClient } from "../host/client.ts";
-import { HostProvider } from "../host/HostProvider.tsx";
-import { memoryStorage } from "../host/outbox.ts";
-import { OfflineTransport } from "../host/transport.ts";
+import {
+  cardsById, indexedCards, installSidebarDom, offlineSidebarClient, sidebarListProps, sidebarRoot, sidebarTree,
+} from "./__tests__/sidebarFixtures.tsx";
 import { buildSidebarSubagentIndex } from "../components/Sidebar.logic.ts";
-import { V1I18n } from "../i18n.tsx";
 import { clearThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
 import { ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
@@ -21,127 +18,40 @@ import { setSidebarRowLayout } from "./sidebarRowLayout.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-function makeCard(
-  id: string,
-  title: string,
-  index: number,
-  overrides: Partial<Goat2SidebarCard> = {},
-): Goat2SidebarCard {
-  const updatedAt = new Date(Date.UTC(2026, 11, 1, 12, 0, 0) - index * 1000).toISOString();
-  return {
-    id,
-    kind: "user",
-    botId: null,
-    title,
-    projectId: null,
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6" },
-      runtimeMode: "full-access",
-      cwd: "/Users/dev/goat2",
-    },
-    engineRef: null,
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "",
-    children: { running: 0, waiting: 0, total: 0 },
-    followUpMode: "followup",
-    archivedAt: null,
-    updatedAt,
-    epoch: "e1",
-    appliedSeq: 1,
-    cardSeq: 1,
-    ...overrides,
-  } as Goat2SidebarCard;
-}
-
+const makeCard = indexedCards(Date.UTC(2026, 11, 1, 12));
 let cleanup: (() => void) | null = null;
 
-function installJsdomMocks() {
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: () => ({
-      matches: false,
-      media: "",
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }),
-  });
-  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  };
-  Element.prototype.getAnimations = () => [];
-  Element.prototype.scrollIntoView = () => {};
-}
-
 function renderSidebar(props: Partial<ThreadSidebarListProps> & { readonly cards: Record<string, Goat2SidebarCard> }) {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  const noop = () => {};
-  const hostClient = new HostClient(new OfflineTransport(), {
-    outbox: memoryStorage(),
-    cache: null,
-    demo: null,
-  });
-  const mergedProps: ThreadSidebarListProps = {
-    activeThreadId: null,
-    foldOpen: true,
-    onFoldOpenChange: noop,
-    snoozedOpen: false,
-    onSnoozedOpenChange: noop,
-    onOpenThread: noop,
-    onPin: noop,
-    onUnpin: noop,
-    onReorderPinned: async () => true,
-    onRename: noop,
-    onSettle: noop,
-    onUnsettle: noop,
-    onSnooze: noop,
-    onUnsnooze: noop,
-    onSetAutoSettle: noop,
-    onArchive: noop,
-    onRegenerateTitle: noop,
-    onDelete: noop,
-    onError: noop,
-    onMarkThreadsRead: async () => new Set<string>(),
-    providers: null,
-    ...props,
-  };
-  act(() => {
-    root.render(
-      createElement(
-        V1I18n,
-        null,
-        createElement(
-          HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>,
-          { value: { client: hostClient, now: () => new Date(), desktop: false, build: null } },
-          createElement(ThreadSidebarList, mergedProps),
-        ),
-      ),
-    );
-  });
+  const { container, render, unmount } = sidebarRoot();
+  const client = offlineSidebarClient();
+  render(sidebarTree(client, <ThreadSidebarList {...sidebarListProps(props)} />, () => new Date()));
   cleanup = () => {
-    act(() => root.unmount());
-    hostClient.close();
-    container.remove();
+    unmount(() => client.close());
     cleanup = null;
   };
   return { container };
 }
 
+function rowKeys(container: HTMLElement) {
+  return [...container.querySelectorAll('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')]
+    .map((el) => el.getAttribute("data-sidebar-row"));
+}
+
+function launchedBy(
+  launcher: Goat2SidebarCard,
+  origin: Pick<NonNullable<Goat2SidebarCard["launchedBy"]>, "environmentId" | "environmentLabel" | "via">,
+) {
+  return { kind: "launch", threadId: launcher.id, threadTitle: launcher.title, via: "thread_launch", ...origin };
+}
+
+function unseen(thread: EnvironmentThreadShell) {
+  return resolveThreadPriorityRank({ thread, wokeAt: null, hasChildAttention: false }) === 2;
+}
+
 beforeEach(() => {
   localStorage.clear();
   setSidebarRowLayout("auto");
-  installJsdomMocks();
+  installSidebarDom("replace");
   clearThreadSidebarSearch();
 });
 
@@ -239,7 +149,7 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
       all: allShells,
       now: "2026-12-01T12:05:00.000Z",
       delegatedAttentionByKey: attentionByOwnerKey,
-      unseen: (t: EnvironmentThreadShell) => resolveThreadPriorityRank({ thread: t, wokeAt: null, hasChildAttention: false }) === 2,
+      unseen,
     });
     expect(fold.roots.map((t) => t.id)).toEqual([owner.id]);
     expect(fold.folded).toHaveLength(0);
@@ -247,8 +157,7 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
 
     // 2. Verify ThreadSidebarList DOM: zero subagent rows, zero "5 threads" launch-group toggle.
     const { container } = renderSidebar({ cards, activeThreadId: owner.id });
-    const rows = [...container.querySelectorAll<HTMLElement>('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')];
-    expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([ownerKey]);
+    expect(rowKeys(container)).toEqual([ownerKey]);
     expect(container.textContent).toContain("Assistant Identity");
     expect(container.textContent).not.toContain("Worker subagent");
     expect(container.textContent).not.toContain("5 threads");
@@ -298,34 +207,16 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
       parent: null,
       status: "idle",
       latestAnswerExcerpt: "Probe A passed.",
-      launchedBy: {
-        kind: "launch",
-        threadId: launcher.id,
-        environmentId: null,
-        environmentLabel: null,
-        threadTitle: launcher.title,
-        via: "thread_launch",
-      },
+      launchedBy: launchedBy(launcher, { environmentId: null, environmentLabel: null }),
     });
     const probeB = makeCard("t-probe-b", "Probe B: follow-up launch check", 2, {
       kind: "user",
       parent: null,
       status: "running",
       latestAnswerExcerpt: "",
-      launchedBy: {
-        kind: "launch",
-        threadId: launcher.id,
-        environmentId: null,
-        environmentLabel: null,
-        threadTitle: launcher.title,
-        via: "thread_launch",
-      },
+      launchedBy: launchedBy(launcher, { environmentId: null, environmentLabel: null }),
     });
-    const cards: Record<string, Goat2SidebarCard> = {
-      [launcher.id]: launcher,
-      [probeA.id]: probeA,
-      [probeB.id]: probeB,
-    };
+    const cards = cardsById(launcher, probeA, probeB);
 
     // 1. Verify foldLaunchedThreadsByFamily folds both probes under launcher.
     const shells = [launcher, probeA, probeB].map((c) => cardShell(c, cards)!);
@@ -333,7 +224,7 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
       visible: shells,
       all: shells,
       now: "2026-12-01T12:05:00.000Z",
-      unseen: (t: EnvironmentThreadShell) => resolveThreadPriorityRank({ thread: t, wokeAt: null, hasChildAttention: false }) === 2,
+      unseen,
     });
     const launcherKey = `${shells[0]!.environmentId}:${launcher.id}`;
     expect(fold.roots.map((t) => t.id)).toEqual([launcher.id]);
@@ -342,8 +233,7 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
 
     // 2. Verify ThreadSidebarList renders only the launcher top-level row plus a collapsed "2 threads" launch fold.
     const { container } = renderSidebar({ cards, activeThreadId: launcher.id });
-    const rows = [...container.querySelectorAll<HTMLElement>('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')];
-    expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([launcherKey]);
+    expect(rowKeys(container)).toEqual([launcherKey]);
     expect(container.textContent).toContain("Assistant Identity");
     expect(container.textContent).toContain("2 threads");
     expect(container.textContent).not.toContain("Probe A: inherited launch check");
@@ -373,20 +263,9 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
       kind: "user",
       parent: null,
       status: "running",
-      launchedBy: {
-        kind: "launch",
-        threadId: subagent.id,
-        environmentId: null,
-        environmentLabel: null,
-        threadTitle: subagent.title,
-        via: "thread_launch",
-      },
+      launchedBy: launchedBy(subagent, { environmentId: null, environmentLabel: null }),
     });
-    const cards: Record<string, Goat2SidebarCard> = {
-      [owner.id]: owner,
-      [subagent.id]: subagent,
-      [launchedBySub.id]: launchedBySub,
-    };
+    const cards = cardsById(owner, subagent, launchedBySub);
 
     const ownerShell = cardShell(owner, cards)!;
     const subagentShell = cardShell(subagent, cards)!;
@@ -398,7 +277,7 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
       visible: [ownerShell, launchedShell],
       all: [ownerShell, launchedShell, subagentShell],
       now: "2026-12-01T12:05:00.000Z",
-      unseen: (t: EnvironmentThreadShell) => resolveThreadPriorityRank({ thread: t, wokeAt: null, hasChildAttention: false }) === 2,
+      unseen,
     });
     expect(fold.roots.map((t) => t.id)).toEqual([owner.id]);
     expect(fold.folded.map((t) => t.id)).toEqual([launchedBySub.id]);
@@ -406,8 +285,7 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
 
     // Verify rendered ThreadSidebarList folds it under Top-level Coordinator as "1 thread".
     const { container } = renderSidebar({ cards, activeThreadId: owner.id });
-    const rows = [...container.querySelectorAll<HTMLElement>('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')];
-    expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([ownerKey]);
+    expect(rowKeys(container)).toEqual([ownerKey]);
     expect(container.textContent).toContain("Top-level Coordinator");
     expect(container.textContent).toContain("1 thread");
     expect(container.textContent).not.toContain("Delegated Worker");
@@ -425,33 +303,15 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
       machine: { nodeId: "peer-b", name: "Mac Studio" },
       status: "running",
       latestAnswerExcerpt: "",
-      launchedBy: {
-        kind: "launch",
-        threadId: localLauncher.id,
-        environmentId: "node-a",
-        environmentLabel: "Laptop",
-        threadTitle: localLauncher.title,
-        via: "thread_launch",
-      },
+      launchedBy: launchedBy(localLauncher, { environmentId: "node-a", environmentLabel: "Laptop" }),
     });
     const localSubagent = makeCard("t-local-sub", "Local Task Subagent", 2, {
       kind: "worker",
       parent: { threadId: localLauncher.id },
       status: "running",
-      launchedBy: {
-        kind: "launch",
-        threadId: localLauncher.id,
-        environmentId: null,
-        environmentLabel: null,
-        threadTitle: localLauncher.title,
-        via: "delegate_task",
-      },
+      launchedBy: launchedBy(localLauncher, { environmentId: null, environmentLabel: null, via: "delegate_task" }),
     });
-    const cards: Record<string, Goat2SidebarCard> = {
-      [localLauncher.id]: localLauncher,
-      [remoteLaunched.id]: remoteLaunched,
-      [localSubagent.id]: localSubagent,
-    };
+    const cards = cardsById(localLauncher, remoteLaunched, localSubagent);
 
     const localShell = cardShell(localLauncher, cards)!;
     const remoteShell = cardShell(remoteLaunched, cards)!;
@@ -468,8 +328,7 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
       visible: [localShell, remoteShell],
       all: [localShell, remoteShell, subagentShell],
       now: "2026-12-01T12:05:00.000Z",
-      unseen: (t: EnvironmentThreadShell) =>
-        resolveThreadPriorityRank({ thread: t, wokeAt: null, hasChildAttention: false }) === 2,
+      unseen,
     });
     expect(fold.roots.map((t) => t.id)).toEqual([localLauncher.id]);
     expect(fold.folded.map((t) => t.id)).toEqual([remoteLaunched.id]);
@@ -477,8 +336,7 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
 
     // Selecting the remote child auto-reveals its SidebarLaunchGroup and marks the remote row active.
     const { container } = renderSidebar({ cards, activeThreadId: remoteLaunched.id });
-    const rows = [...container.querySelectorAll<HTMLElement>('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')];
-    expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([localKey, remoteKey]);
+    expect(rowKeys(container)).toEqual([localKey, remoteKey]);
     expect(container.textContent).toContain("Local Coordinator");
     expect(container.textContent).toContain("Remote Studio Probe");
     expect(container.querySelector('[title="Mac Studio"]')).not.toBeNull();
@@ -498,23 +356,12 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
     const remoteC = makeCard("t-peer-c", "Mini Worker Thread", 1, {
       machine: { nodeId: "peer-c", name: "Mac Mini" },
       status: "running",
-      launchedBy: {
-        kind: "launch",
-        threadId: remoteB.id,
-        environmentId: "peer-b",
-        environmentLabel: "Mac Studio",
-        threadTitle: remoteB.title,
-        via: "thread_launch",
-      },
+      launchedBy: launchedBy(remoteB, { environmentId: "peer-b", environmentLabel: "Mac Studio" }),
     });
-    const cards: Record<string, Goat2SidebarCard> = {
-      [remoteB.id]: remoteB,
-      [remoteC.id]: remoteC,
-    };
+    const cards = cardsById(remoteB, remoteC);
 
     const { container } = renderSidebar({ cards, activeThreadId: remoteB.id });
-    const rows = [...container.querySelectorAll<HTMLElement>('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')];
-    expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([`peer-b:${remoteB.id}`]);
+    expect(rowKeys(container)).toEqual([`peer-b:${remoteB.id}`]);
     expect(container.textContent).toContain("Studio Orchestrator");
     expect(container.querySelector('[title="Mac Studio"]')).not.toBeNull();
     expect(container.textContent).toContain("1 thread");
@@ -541,58 +388,25 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
         branch: "goat2_hot_w0a",
         preparation: null,
       },
-      launchedBy: {
-        kind: "launch",
-        threadId: launcher.id,
-        environmentId: null,
-        threadTitle: launcher.title,
-        via: "thread_launch",
-      },
+      launchedBy: launchedBy(launcher, { environmentId: null }),
     });
-    const remoteChildA = makeCard("t-cc-01", "Lane on cc-01", 2, {
-      machine: { nodeId: "peer-cc-01", name: "cc-01" },
-      status: "running",
-      workspace: {
-        mode: "local",
-        managed: false,
-        root: "/home/ubuntu/Developer/goat2",
-        worktreePath: null,
-        branch: "goat2_hot_1a_skills",
-        preparation: null,
-      },
-      launchedBy: {
-        kind: "launch",
-        threadId: launcher.id,
-        environmentId: "origin-mac",
-        threadTitle: launcher.title,
-        via: "thread_launch",
-      },
-    });
-    const remoteChildB = makeCard("t-cc-02", "Lane on cc-02", 3, {
-      machine: { nodeId: "peer-cc-02", name: "cc-02" },
-      status: "running",
-      workspace: {
-        mode: "local",
-        managed: false,
-        root: "/home/ubuntu/Developer/goat2",
-        worktreePath: null,
-        branch: "goat2_hot_1a_speech",
-        preparation: null,
-      },
-      launchedBy: {
-        kind: "launch",
-        threadId: launcher.id,
-        environmentId: "origin-mac",
-        threadTitle: launcher.title,
-        via: "thread_launch",
-      },
-    });
-    const cards: Record<string, Goat2SidebarCard> = {
-      [launcher.id]: launcher,
-      [localWorktreeChild.id]: localWorktreeChild,
-      [remoteChildA.id]: remoteChildA,
-      [remoteChildB.id]: remoteChildB,
-    };
+    const remoteChild = (peer: string, index: number, branch: string) =>
+      makeCard(`t-${peer}`, `Lane on ${peer}`, index, {
+        machine: { nodeId: `peer-${peer}`, name: peer },
+        status: "running",
+        workspace: {
+          mode: "local",
+          managed: false,
+          root: "/home/ubuntu/Developer/goat2",
+          worktreePath: null,
+          branch,
+          preparation: null,
+        },
+        launchedBy: launchedBy(launcher, { environmentId: "origin-mac" }),
+      });
+    const remoteChildA = remoteChild("cc-01", 2, "goat2_hot_1a_skills");
+    const remoteChildB = remoteChild("cc-02", 3, "goat2_hot_1a_speech");
+    const cards = cardsById(launcher, localWorktreeChild, remoteChildA, remoteChildB);
 
     const { container } = renderSidebar({ cards, activeThreadId: launcher.id });
     const summary = container.querySelector<HTMLButtonElement>("[data-launch-group] > button")!;

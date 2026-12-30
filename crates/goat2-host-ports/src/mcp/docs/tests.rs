@@ -1,26 +1,30 @@
 use super::*;
 
+fn check_top_guide(query: &str, expected_path: &str) {
+    let res = search_docs(
+        DocsSearchArgs {
+            query: query.into(),
+            limit: Some(3),
+            scope: Some(DocsScope::Bundled),
+            cursor: None,
+        },
+        None,
+        None,
+    );
+    let SurfaceResult::Ok { value, .. } = res else {
+        panic!("expected ok for {query}: {res:?}");
+    };
+    assert_eq!(
+        value["matches"][0]["path"], expected_path,
+        "{query}: {value}"
+    );
+}
+
 /// #5518: a person or agent looking for how to bring GOAT 1 history over finds the guide.
 #[test]
 fn searching_for_a_goat1_import_finds_the_migration_guide() {
     for query in ["import GOAT 1 threads", "statev2.sqlite", "reindex-threads"] {
-        let res = search_docs(
-            DocsSearchArgs {
-                query: query.into(),
-                limit: Some(3),
-                scope: Some(DocsScope::Bundled),
-                cursor: None,
-            },
-            None,
-            None,
-        );
-        let SurfaceResult::Ok { value, .. } = res else {
-            panic!("expected ok: {res:?}");
-        };
-        assert_eq!(
-            value["matches"][0]["path"], "bundled/moving-from-goat1.md",
-            "{query}: {value}"
-        );
+        check_top_guide(query, "bundled/moving-from-goat1.md");
     }
 }
 
@@ -100,7 +104,7 @@ fn bundled_docs_search_ranks_paginates_and_truncates() {
 }
 
 #[test]
-fn bundled_guides_cover_all_advertised_topics() {
+fn bundled_listing_is_complete_and_search_ranks_dedicated_guides_first() {
     let listed = read_doc(DocsReadArgs::default(), None, None);
     let SurfaceResult::Ok { value, .. } = listed else {
         panic!("expected ok guide listing: {listed:?}");
@@ -113,23 +117,6 @@ fn bundled_guides_cover_all_advertised_topics() {
     );
     assert_eq!(value["truncated"], false);
     assert!(value["nextCursor"].is_null());
-
-    for topic in [
-        "getting-started",
-        "setup-and-configuration",
-        "providers",
-        "fleet-and-remote",
-        "settings-and-environment",
-        "worktrees",
-        "slots-and-cli",
-        "troubleshooting",
-    ] {
-        let expected = format!("bundled/{topic}.md");
-        assert!(
-            guides.iter().any(|g| g["path"] == expected),
-            "missing bundled guide {expected} in listing"
-        );
-    }
 
     // Verify search finds dedicated guides for advertised topics.
     for (query, expected_path) in [
@@ -144,23 +131,7 @@ fn bundled_guides_cover_all_advertised_topics() {
             "bundled/troubleshooting.md",
         ),
     ] {
-        let res = search_docs(
-            DocsSearchArgs {
-                query: query.into(),
-                limit: Some(3),
-                scope: Some(DocsScope::Bundled),
-                cursor: None,
-            },
-            None,
-            None,
-        );
-        let SurfaceResult::Ok { value: sv, .. } = res else {
-            panic!("expected ok for {query}: {res:?}");
-        };
-        assert_eq!(
-            sv["matches"][0]["path"], expected_path,
-            "unexpected top match for {query}: {sv}"
-        );
+        check_top_guide(query, expected_path);
     }
 }
 

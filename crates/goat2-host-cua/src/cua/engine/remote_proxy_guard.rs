@@ -1,8 +1,5 @@
-//! Remote shared-computer CUA proxy guards (`G2-DSK-5` 3b):
-//! - Admin tool & system app blocking for remote callers (`is_remote_blocked_app`, `is_remote_blocked_tool`)
-//! - Explicit remote proxy approval gate (`RemoteApprovalGate`)
-//! - Immediate per-thread remote teardown on Stop (`CuaAppEngine::stop_remote_thread`)
-//! - 1568px JPEG screenshot cap (applied in shot_ingest.rs)
+//! Remote desktop approval, admin tool and system app exclusions, and per-thread stop. See
+//! shot_ingest.rs for the JPEG size cap.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
@@ -12,7 +9,7 @@ use goat2_contracts::ThreadId;
 
 use super::*;
 
-/// Maximum longest edge (in pixels) for screenshots returned to remote callers (`G2-DSK-5` 3b).
+/// Longest permitted remote screenshot edge in pixels.
 pub const REMOTE_SCREENSHOT_MAX_EDGE: u32 = 1568;
 
 /// Comma-separated lowercase names/bundle IDs of terminal, shell, admin, and system-config apps

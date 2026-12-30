@@ -1,8 +1,5 @@
-//! GOAT's instructions to Codex as `turn/start.additionalContext` (GOAT v1
-//! `apps/server/src/provider/CodexDeveloperInstructions.ts` and `CodexTurnStartParams.ts:142-181`
-//! @ 916b5ccc1b2). v1 never used `developerInstructions`: model-catalog mode text overrides it
-//! (CodexDeveloperInstructions.ts:61), so GOAT's text goes with every turn as `application`
-//! context entries instead.
+//! Send instructions as `turn/start.additionalContext` on every turn. Catalog mode text overrides
+//! `developerInstructions` (CodexDeveloperInstructions.ts:61).
 
 use serde_json::{Map, Value, json};
 
@@ -10,10 +7,8 @@ use serde_json::{Map, Value, json};
 /// (v1 `CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES`).
 pub const VALUE_MAX_BYTES: usize = 4_000;
 
-/// The entries for GOAT's instruction text: split into values of at most [VALUE_MAX_BYTES] at its
-/// authored boundaries (a `## ` section, then a paragraph, then a line, then a character), in
-/// order, keyed `goat_instructions_01`, `_02`, ... (number keys, because Codex emits entries in
-/// key order, as v1's `goat_code_orchestration_01..`). None when there is no text.
+/// Split at section, paragraph, line or character boundaries within [VALUE_MAX_BYTES]. Number keys
+/// to preserve order when Codex sorts them. Empty input produces no entries.
 pub fn additional_context(text: &str) -> Option<Map<String, Value>> {
     let text = text.trim();
     if text.is_empty() {

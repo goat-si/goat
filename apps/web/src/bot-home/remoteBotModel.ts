@@ -1,9 +1,5 @@
-// Whether the bot chat's model picker can change the model of a bot whose session runs on another machine (a synced
-// Hub bot, bot.card.machine). The bot's default model is changed with update_bot naming that machine, which this host
-// forwards only when its host_status says remoteBots (the Hub refuses with remote_outdated when it is older); a chat tab
-// keeps its own model through change_thread, forwarded when remoteThreadCommands. A machine whose model list cannot be
-// read now (offline, unreachable, older) keeps the picker locked with that reason: nothing is ever sent without the
-// machine, so this host never changes a same-id bot of its own.
+// Always target the remote machine to avoid changing a local bot with the same ID. Require remoteBots for update_bot or
+// remoteThreadCommands for change_thread, and lock the picker if the remote model list is unavailable.
 import type { MachineRef } from "@goat2/contracts-rs";
 
 export interface RemoteBotModelInput {

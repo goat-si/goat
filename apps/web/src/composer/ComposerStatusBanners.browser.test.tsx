@@ -4,7 +4,7 @@ import { page, userEvent } from "vitest/browser";
 import "../app.css";
 import "../index.css";
 import "../lift-entry.css";
-import type { LogLine, ThreadCard } from "@goat2/contracts-rs";
+import type { LogLine, PlanStep, ThreadCard } from "@goat2/contracts-rs";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
@@ -34,6 +34,38 @@ interface MountOptions {
   readonly currentGitBranch?: string | null;
 }
 
+function threadCreated(card: ThreadCard, parent: ThreadCard["parent"]) {
+  return line(1, AT, {
+    type: "thread.created",
+    kind: card.kind,
+    title: card.title,
+    projectId: null,
+    botId: null,
+    parent,
+    engine: card.engine,
+    followUpMode: card.followUpMode,
+  });
+}
+
+function taskLine(id: string, planId: string, steps: PlanStep[]) {
+  const todo = item("t-banner-test", "run-parent-1", id, AT, { type: "todo_list", planId, steps });
+  return line(3, AT, { type: "item.completed", runId: "run-parent-1", engineLocator: null, item: todo });
+}
+
+function waitForElement<T extends HTMLElement = HTMLElement>(host: HTMLElement, selector: string) {
+  return vi.waitFor(() => {
+    const element = host.querySelector<T>(selector);
+    expect(element).not.toBeNull();
+    return element!;
+  });
+}
+
+function bannerButton(scope: Element, name: string) {
+  const button = [...scope.querySelectorAll("button")].find((b) => b.textContent?.trim() === name);
+  expect(button).toBeDefined();
+  return button!;
+}
+
 async function mountThreadColumn(opts: MountOptions = {}) {
   const world = demoWorld();
   const threadId = "t-banner-test";
@@ -56,16 +88,7 @@ async function mountThreadColumn(opts: MountOptions = {}) {
   } as unknown as ThreadCard;
 
   const parentLines: LogLine[] = [
-    line(1, AT, {
-      type: "thread.created",
-      kind: card.kind,
-      title: card.title,
-      projectId: null,
-      botId: null,
-      parent: null,
-      engine: card.engine,
-      followUpMode: card.followUpMode,
-    }),
+    threadCreated(card, null),
     line(2, AT, {
       type: "run.started",
       runId: "run-parent-1",
@@ -92,8 +115,7 @@ async function mountThreadColumn(opts: MountOptions = {}) {
     lines: renumberedParentLines,
   };
 
-  for (let i = 0; i < (opts.children ?? []).length; i++) {
-    const child = opts.children![i]!;
+  for (const [i, child] of (opts.children ?? []).entries()) {
     const childCard = blankCard(child.id, "worker", child.title, AT, {
       botId: null,
       parent: { threadId, byItemId: `spawn-${i}` },
@@ -108,18 +130,7 @@ async function mountThreadColumn(opts: MountOptions = {}) {
         ...(activeRunId ? { activeRunId, activeRunStartedAt: AT } : {}),
         ...(child.needsYou ? { needsYou: child.needsYou, openAsks: 1 } : {}),
       },
-      lines: [
-        line(1, AT, {
-          type: "thread.created",
-          kind: childCard.kind,
-          title: childCard.title,
-          projectId: null,
-          botId: null,
-          parent: childCard.parent,
-          engine: childCard.engine,
-          followUpMode: childCard.followUpMode,
-        }),
-      ],
+      lines: [threadCreated(childCard, childCard.parent)],
     };
   }
 
@@ -193,20 +204,15 @@ async function mountThreadColumn(opts: MountOptions = {}) {
   const root = createRoot(host);
   const onStarted = vi.fn();
 
-  const renderCard = (nextCard: ThreadCard) => {
-    root.render(
-      <HostProvider value={{ client, now: () => new Date(AT), desktop: false, build: null }}>
-        <ThreadColumn card={nextCard} onStarted={onStarted} />
-      </HostProvider>,
-    );
-  };
-  renderCard(world.threads[threadId]!.card);
+  root.render(
+    <HostProvider value={{ client, now: () => new Date(AT), desktop: false, build: null }}>
+      <ThreadColumn card={world.threads[threadId]!.card} onStarted={onStarted} />
+    </HostProvider>,
+  );
   await vi.waitFor(() => expect(client.getSnapshot().state.threads[threadId]?.caughtUp).toBe(true));
 
   return {
     host,
-    root,
-    client,
     onStarted,
     sentFrames,
     disconnect: () => fake.close(),
@@ -219,27 +225,15 @@ async function mountThreadColumn(opts: MountOptions = {}) {
 }
 
 it("gives the disconnected banner the width of a banner attached to the composer and the corner of a card", async () => {
-  const todoItem = item("t-banner-test", "run-parent-1", "todo-1", AT, {
-    type: "todo_list",
-    planId: "plan-1",
-    steps: [{ id: "s1", text: "Audit GOAT 1 banners", status: "running" }],
-  });
+  const tasks = taskLine("todo-1", "plan-1", [{ id: "s1", text: "Audit GOAT 1 banners", status: "running" }]);
   const ctx = await mountThreadColumn({
     parentRunning: true,
-    parentExtraLines: [line(3, AT, { type: "item.completed", runId: "run-parent-1", engineLocator: null, item: todoItem })],
+    parentExtraLines: [tasks],
   });
   try {
     ctx.disconnect();
-    const banner = await vi.waitFor(() => {
-      const el = ctx.host.querySelector<HTMLElement>('[data-status-banner="host-crash"]');
-      expect(el).not.toBeNull();
-      return el!;
-    });
-    const attached = await vi.waitFor(() => {
-      const el = ctx.host.querySelector<HTMLElement>('[data-composer-banner-surface="attached"]');
-      expect(el).not.toBeNull();
-      return el!;
-    });
+    const banner = await waitForElement(ctx.host, '[data-status-banner="host-crash"]');
+    const attached = await waitForElement(ctx.host, '[data-composer-banner-surface="attached"]');
     for (const [viewport, width] of [[900, 760], [1300, 1200], [480, 380]] as const) {
       await page.viewport(viewport, 620);
       ctx.host.style.width = width + "px";
@@ -260,28 +254,18 @@ it("gives the disconnected banner the width of a banner attached to the composer
 });
 
 it("renders GOAT 1 attached ComposerTasksBadge with progress segments and expandable list instead of rounded pill", async () => {
-  const todoItem = item("t-banner-test", "run-parent-1", "todo-1", AT, {
-    type: "todo_list",
-    planId: "plan-1",
-    steps: [
-      { id: "s1", text: "Audit GOAT 1 banners", status: "completed", durationMs: 12_000 },
-      { id: "s2", text: "Lift ComposerTasksBadge", status: "completed", durationMs: 8_000 },
-      { id: "s3", text: "Wire ComposerBannerStack", status: "running" },
-      { id: "s4", text: "Verify browser tests", status: "pending" },
-    ],
-  });
+  const tasks = taskLine("todo-1", "plan-1", [
+    { id: "s1", text: "Audit GOAT 1 banners", status: "completed", durationMs: 12_000 },
+    { id: "s2", text: "Lift ComposerTasksBadge", status: "completed", durationMs: 8_000 },
+    { id: "s3", text: "Wire ComposerBannerStack", status: "running" },
+    { id: "s4", text: "Verify browser tests", status: "pending" },
+  ]);
   const ctx = await mountThreadColumn({
     parentRunning: true,
-    parentExtraLines: [
-      line(3, AT, { type: "item.completed", runId: "run-parent-1", engineLocator: null, item: todoItem }),
-    ],
+    parentExtraLines: [tasks],
   });
   try {
-    const badge = await vi.waitFor(() => {
-      const el = ctx.host.querySelector<HTMLButtonElement>('[data-composer-tasks-badge="true"]');
-      expect(el).not.toBeNull();
-      return el!;
-    });
+    const badge = await waitForElement<HTMLButtonElement>(ctx.host, '[data-composer-tasks-badge="true"]');
     // Must be rendered inside an attached ComposerBanner surface (shoulder tab), not a standalone rounded-full pill.
     expect(badge.closest('[data-composer-banner-surface="attached"]')).not.toBeNull();
     expect(badge.textContent).toContain("Tasks");
@@ -296,11 +280,7 @@ it("renders GOAT 1 attached ComposerTasksBadge with progress segments and expand
 
     // Clicking toggles GOAT 1 ComposerTasksDrawer with status list & duration.
     badge.click();
-    const list = await vi.waitFor(() => {
-      const el = ctx.host.querySelector('[data-composer-tasks-list="true"]');
-      expect(el).not.toBeNull();
-      return el!;
-    });
+    const list = await waitForElement(ctx.host, '[data-composer-tasks-list="true"]');
     expect(list.querySelectorAll("li").length).toBe(4);
     expect(list.textContent).toContain("12s");
     expect(list.textContent).toContain("now");
@@ -329,9 +309,7 @@ it("replaces AgentRunningChip with GOAT 1 backgroundWorkBannerItem (Details + St
   });
   try {
     // Old "1 running ↑" chip and custom ChildThreadApprovals box must NOT render.
-    await vi.waitFor(() => {
-      expect(ctx.host.querySelector('[data-composer-banner-drawer="true"]')).not.toBeNull();
-    });
+    await waitForElement(ctx.host, '[data-composer-banner-drawer="true"]');
     expect(ctx.host.querySelector('[data-testid="agent-running-chip"]')).toBeNull();
     expect(ctx.host.querySelector("[data-child-thread-approvals]")).toBeNull();
 
@@ -354,19 +332,11 @@ it("replaces AgentRunningChip with GOAT 1 backgroundWorkBannerItem (Details + St
     }
 
     // Clicking "Open approval" opens child-0.
-    const openApprovalBtn = [...ctx.host.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Open approval",
-    );
-    expect(openApprovalBtn).toBeDefined();
-    openApprovalBtn?.click();
+    bannerButton(ctx.host, "Open approval").click();
     expect(ctx.onStarted).toHaveBeenCalledWith("child-0");
 
     // Clicking "Details" opens GOAT 1 BackgroundWorkDetails dialog.
-    const detailsBtn = [...ctx.host.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Details",
-    );
-    expect(detailsBtn).toBeDefined();
-    detailsBtn?.click();
+    bannerButton(ctx.host, "Details").click();
     await expect.element(page.getByRole("dialog")).toBeVisible();
     await expect.element(page.getByText("Background work", { exact: true })).toBeVisible();
     await expect
@@ -377,11 +347,7 @@ it("replaces AgentRunningChip with GOAT 1 backgroundWorkBannerItem (Details + St
     await vi.waitFor(() => {
       expect(document.querySelector('[role="dialog"]')).toBeNull();
     });
-    const stopBtn = [...ctx.host.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Stop",
-    );
-    expect(stopBtn).toBeDefined();
-    stopBtn?.click();
+    bannerButton(ctx.host, "Stop").click();
     await vi.waitFor(() => {
       expect(ctx.sentFrames.some((f) => f.type === "stop_agents")).toBe(true);
     });
@@ -405,9 +371,7 @@ it("renders GOAT 1 goalBannerItem with presentProviderGoal usage, objective, Res
     },
   });
   try {
-    await vi.waitFor(() => {
-      expect(ctx.host.querySelector('[data-composer-banner-drawer="true"]')).not.toBeNull();
-    });
+    await waitForElement(ctx.host, '[data-composer-banner-drawer="true"]');
     expect(ctx.host.textContent).toContain("Goal paused · 12k / 50k tokens · 5m 0s · 3 checks");
     expect(ctx.host.textContent).toContain("Ship GOAT 1 composer banners cleanly");
 
@@ -416,16 +380,9 @@ it("renders GOAT 1 goalBannerItem with presentProviderGoal usage, objective, Res
       await page.screenshot({ element: composerArea, path: "../../.vitest/composer-banners-goal.png" });
     }
 
-    const resumeBtn = [...ctx.host.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Resume",
-    );
-    const clearBtn = [...ctx.host.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Clear",
-    );
-    expect(resumeBtn).toBeDefined();
-    expect(clearBtn).toBeDefined();
-
-    resumeBtn?.click();
+    const resumeBtn = bannerButton(ctx.host, "Resume");
+    bannerButton(ctx.host, "Clear");
+    resumeBtn.click();
     await vi.waitFor(() => {
       expect(
         ctx.sentFrames.some(
@@ -456,11 +413,7 @@ it("renders GOAT 1 branchMismatchBannerItem when local checkout branch differs f
   });
   try {
     // Type into composer to show draft intent (matching GOAT 1 shouldShowBranchMismatchBanner).
-    const editor = await vi.waitFor(() => {
-      const el = ctx.host.querySelector<HTMLElement>('[data-testid="composer-editor"]');
-      expect(el).not.toBeNull();
-      return el!;
-    });
+    const editor = await waitForElement(ctx.host, '[data-testid="composer-editor"]');
     await userEvent.click(editor);
     await userEvent.keyboard("Continue work");
 
@@ -469,11 +422,7 @@ it("renders GOAT 1 branchMismatchBannerItem when local checkout branch differs f
       expect(ctx.host.textContent).toContain("feature/banners");
     });
 
-    const restoreBtn = [...ctx.host.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Restore branch",
-    );
-    expect(restoreBtn).toBeDefined();
-    restoreBtn?.click();
+    bannerButton(ctx.host, "Restore branch").click();
     await vi.waitFor(() => {
       expect(
         ctx.sentFrames.some(
@@ -487,14 +436,10 @@ it("renders GOAT 1 branchMismatchBannerItem when local checkout branch differs f
 });
 
 it("stacks active goal and tasks together inside ComposerBannerStack and shows Stopping banner on Stop click", async () => {
-  const todoItem = item("t-banner-test", "run-parent-1", "todo-2", AT, {
-    type: "todo_list",
-    planId: "plan-2",
-    steps: [
-      { id: "s1", text: "Port banners", status: "completed", durationMs: 5_000 },
-      { id: "s2", text: "Run verification", status: "running" },
-    ],
-  });
+  const tasks = taskLine("todo-2", "plan-2", [
+    { id: "s1", text: "Port banners", status: "completed", durationMs: 5_000 },
+    { id: "s2", text: "Run verification", status: "running" },
+  ]);
   const ctx = await mountThreadColumn({
     parentRunning: true,
     parentCardPatch: {
@@ -504,14 +449,10 @@ it("stacks active goal and tasks together inside ComposerBannerStack and shows S
         checks: 1,
       },
     },
-    parentExtraLines: [
-      line(3, AT, { type: "item.completed", runId: "run-parent-1", engineLocator: null, item: todoItem }),
-    ],
+    parentExtraLines: [tasks],
   });
   try {
-    await vi.waitFor(() => {
-      expect(ctx.host.querySelector('[data-composer-banner-stack="true"]')).not.toBeNull();
-    });
+    await waitForElement(ctx.host, '[data-composer-banner-stack="true"]');
     const peek = ctx.host.querySelector<HTMLButtonElement>('[data-slot="composer-banner-peek"]');
     expect(peek).not.toBeNull();
     peek?.click();
@@ -580,9 +521,7 @@ it("shows the run's wait on its model (cause, attempt) and, once the host gave u
     const retry = await vi.waitFor(() => {
       expect(exhausted.host.textContent).toContain("Lost the connection to the model");
       expect([...exhausted.host.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Change model")).toBe(true);
-      const button = [...exhausted.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Retry");
-      expect(button).toBeDefined();
-      return button!;
+      return bannerButton(exhausted.host, "Retry");
     });
     retry.click();
     await vi.waitFor(() => {
@@ -609,18 +548,12 @@ it("renders host-backed card.startHold and card.runStop banners across reload/re
       expect(held.host.textContent).toContain("Waiting for another Codex turn");
       expect(held.host.textContent).toContain("turn-foreign-9");
     });
-    const stopHeldBtn = await vi.waitFor(() => {
-      const btn = [...held.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Stop that turn");
-      expect(btn).toBeDefined();
-      return btn!;
-    });
+    const stopHeldBtn = await vi.waitFor(() => bannerButton(held.host, "Stop that turn"));
     await userEvent.click(stopHeldBtn);
     const confirmBtn = await vi.waitFor(() => {
       const dialog = document.querySelector('[data-slot="alert-dialog-popup"]');
       expect(dialog).not.toBeNull();
-      const btn = [...dialog!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Stop turn");
-      expect(btn).toBeDefined();
-      return btn!;
+      return bannerButton(dialog!, "Stop turn");
     });
     confirmBtn.click();
     await vi.waitFor(() => {
@@ -638,41 +571,23 @@ it("renders host-backed card.startHold and card.runStop banners across reload/re
     held.cleanup();
   }
 
-  const stopping = await mountThreadColumn({
-    parentRunning: true,
-    parentCardPatch: {
-      runStop: {
-        runId: "run-parent-1",
-        requestedAt: AT,
-        background: false,
+  for (const { timing, message } of [
+    { timing: {}, message: "Stopping" },
+    { timing: { unresponsiveAt: AT }, message: "Agent not responding to Stop" },
+  ]) {
+    const ctx = await mountThreadColumn({
+      parentRunning: true,
+      parentCardPatch: {
+        runStop: { runId: "run-parent-1", requestedAt: AT, ...timing, background: false },
       },
-    },
-  });
-  try {
-    await vi.waitFor(() => {
-      expect(stopping.host.textContent).toContain("Stopping");
     });
-  } finally {
-    stopping.cleanup();
-  }
-
-  const unresponsive = await mountThreadColumn({
-    parentRunning: true,
-    parentCardPatch: {
-      runStop: {
-        runId: "run-parent-1",
-        requestedAt: AT,
-        unresponsiveAt: AT,
-        background: false,
-      },
-    },
-  });
-  try {
-    await vi.waitFor(() => {
-      expect(unresponsive.host.textContent).toContain("Agent not responding to Stop");
-    });
-  } finally {
-    unresponsive.cleanup();
+    try {
+      await vi.waitFor(() => {
+        expect(ctx.host.textContent).toContain(message);
+      });
+    } finally {
+      ctx.cleanup();
+    }
   }
 });
 

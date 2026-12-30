@@ -1,5 +1,7 @@
 //! Webhook signature computation and credential scrubbing for headers and query strings.
 
+use goat2_host_kit::primitives::hex_encode;
+
 use super::*;
 
 /// Pure helper to compute an HMAC-SHA256 webhook signature header value for the `Standard` scheme.
@@ -20,7 +22,7 @@ pub fn compute_webhook_signature(
     mac.update(body);
     let tag = mac.finalize().into_bytes();
     let encoded = match encoding {
-        WebhookSignatureEncoding::Hex => encode_hex_lower(&tag),
+        WebhookSignatureEncoding::Hex => hex_encode(&tag),
         WebhookSignatureEncoding::Base64 => BASE64_STANDARD.encode(tag),
     };
     match prefix {
@@ -48,7 +50,7 @@ pub fn compute_slack_signature(secret: &WebhookSecret, timestamp: &str, body: &[
     mac.update(b":");
     mac.update(body);
     let tag = mac.finalize().into_bytes();
-    format!("v0={}", encode_hex_lower(&tag))
+    format!("v0={}", hex_encode(&tag))
 }
 
 /// Placeholder written for redacted webhook credential headers and query parameters.
@@ -125,14 +127,4 @@ pub fn scrub_webhook_query(query: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("&")
-}
-
-pub(super) fn encode_hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
 }

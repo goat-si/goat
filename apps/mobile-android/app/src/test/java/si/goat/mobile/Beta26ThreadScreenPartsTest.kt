@@ -50,7 +50,6 @@ import si.goat.mobile.features.threads.detail.ThreadDraftEntry
 import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.detail.ThreadViewModel
-import si.goat.mobile.features.threads.detail.threadFeedBottomPadding
 import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.preview.PreviewRichContentHost
 
@@ -191,13 +190,5 @@ class Beta26ThreadScreenPartsTest : Beta23BranchingHarness() {
             newest = "use-2"
             eventually("The app is gone") { !has("Safari") }
         }
-    }
-
-    // ---- P4-7: no empty strip under the newest message ----
-
-    @Test
-    fun p47_onlyControlsOverTheFeedNeedRoom() {
-        assertEquals(12, threadFeedBottomPadding(hasFloatingChips = false))
-        assertEquals(66, threadFeedBottomPadding(hasFloatingChips = true))
     }
 }

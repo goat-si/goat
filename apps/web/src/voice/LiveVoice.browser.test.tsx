@@ -8,10 +8,11 @@
 import "../app.css";
 import "../index.css";
 import "../lift-entry.css";
-import { act, createElement, useState } from "react";
+import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import type { LiveV2Capabilities } from "@goat2/contracts-rs";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index";
 import { V1I18n } from "../i18n.tsx";
 import { HostClient } from "../host/client.ts";
@@ -83,8 +84,13 @@ async function settleAnimations(): Promise<void> {
   await waitFrames();
 }
 
+async function capture(filename: string) {
+  await settleAnimations();
+  await page.screenshot({ path: SHOT_DIR + "/" + filename });
+}
+
 let root: Root | null = null;
-let host: HTMLElement | null = null;
+let container: HTMLElement | null = null;
 let activeClient: HostClient | null = null;
 let activeFakeHost: FakeHost | null = null;
 
@@ -92,13 +98,13 @@ afterEach(async () => {
   await stopLiveVoiceSession();
   updateLiveVoiceAudioLevels(0, 0);
   if (root) act(() => root?.unmount());
-  host?.remove();
+  container?.remove();
   activeClient?.close();
   activeFakeHost?.close();
   activeClient = null;
   activeFakeHost = null;
   root = null;
-  host = null;
+  container = null;
   resetLiveVoiceCapabilitiesForTest();
   vi.unstubAllGlobals();
   delete (window as { goat2Host?: unknown }).goat2Host;
@@ -109,36 +115,113 @@ afterEach(async () => {
   localStorage.clear();
 });
 
+function installHost() {
+  (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
+}
+
+function mount(node: ReactNode, width?: number) {
+  const host = document.createElement("div");
+  container = host;
+  if (width !== undefined) {
+    host.style.width = width + "px";
+    host.style.minHeight = "100vh";
+  }
+  document.body.appendChild(host);
+  root = createRoot(host);
+  act(() => root?.render(node));
+  return host;
+}
+
+function mountSettings(liveV2?: LiveV2Capabilities) {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (liveV2 && url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+    if (url.endsWith("/api/speech/live/capabilities")) return json(liveVoice);
+    if (url.endsWith("/api/speech/status")) {
+      return json({
+        backendAttached: true,
+        state: "ready",
+        accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 },
+        activeSessions: 0,
+        models: [],
+        liveVoice,
+      });
+    }
+    return json({});
+  }));
+  return mount(<VoiceSettingsMain />);
+}
+
+function installSocket(liveTransport: "composable_pipeline" | "byok_realtime") {
+  writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport });
+  installHost();
+  FakeSocket.instances = [];
+  vi.stubGlobal("WebSocket", FakeSocket);
+}
+
+function openClient() {
+  activeFakeHost = new FakeHost(demoWorld());
+  activeClient = new HostClient(activeFakeHost, { outbox: { load: () => [], save: () => {} }, cache: null, demo: null });
+  return activeClient;
+}
+
+function localCallClient(sessionId: string, ticket: string) {
+  installSocket("composable_pipeline");
+  installFakeMicrophone();
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/api/speech/live/capabilities")) return json(liveVoice);
+    if (url.endsWith("/api/speech/live/sessions")) {
+      return json({
+        sessionId,
+        mode: "thread_live",
+        transport: "composable_pipeline",
+        state: "listening",
+        turnId: 1,
+        voices: ["marin"],
+        authPolicy: "local_only",
+        consumerOauthProxyingAllowed: false,
+      }, 201);
+    }
+    if (url.endsWith("/auth/ws-ticket")) return json({ ticket });
+    return json({ ok: true });
+  }));
+  return openClient();
+}
+
+function mountWithClient(client: HostClient, children: ReactNode, width?: number) {
+  return mount(
+    <V1I18n>
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        {children}
+      </HostProvider>
+    </V1I18n>,
+    width,
+  );
+}
+
+function mountComposer(sessionId: string, ticket: string, width?: number) {
+  const client = localCallClient(sessionId, ticket);
+  const composer = (
+    <ProvidersProvider port={makeProvidersPort()}>
+      <DemoThreadHarness initialDraft="" />
+    </ProvidersProvider>
+  );
+  return mountWithClient(client, composer, width);
+}
+
 for (const theme of ["light", "dark"] as const) {
   it(theme + ": Settings > Voice shows the live transports and the macOS clipboard switch", async () => {
     await page.viewport(900, 1400);
     document.documentElement.classList.toggle("dark", theme === "dark");
     document.documentElement.style.colorScheme = theme;
     setWebLocaleForTest("en");
-    (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
+    installHost();
     (window as { goat2Desktop?: unknown }).goat2Desktop = { platform: "darwin", voiceStealthClipboardWrite: vi.fn() };
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith("/api/speech/live/capabilities")) return json(liveVoice);
-      if (url.endsWith("/api/speech/status")) {
-        return json({
-          backendAttached: true,
-          state: "ready",
-          accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 },
-          activeSessions: 0,
-          models: [],
-          liveVoice,
-        });
-      }
-      return json({});
-    }));
-    host = document.createElement("div");
-    document.body.appendChild(host);
-    root = createRoot(host);
-    act(() => root?.render(createElement(VoiceSettingsMain)));
+    const host = mountSettings();
 
     const card = host.querySelector<HTMLElement>("[data-voice-live-card]");
-    await expect.poll(() => host?.querySelector("[data-voice-live-transport-select]") !== null).toBe(true);
+    await expect.poll(() => host.querySelector("[data-voice-live-transport-select]") !== null).toBe(true);
     const options = [...(host.querySelectorAll<HTMLOptionElement>("[data-voice-live-transport-select] option"))];
     expect(options.map((o) => [o.value, o.disabled])).toEqual([
       ["auto", false],
@@ -155,47 +238,14 @@ for (const theme of ["light", "dark"] as const) {
 
 it("the unified composer Live action starts Thread Live and streams captions in the Live panel", async () => {
   setWebLocaleForTest("en");
-  writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
-  (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
-  FakeSocket.instances = [];
-  vi.stubGlobal("WebSocket", FakeSocket);
-  installFakeMicrophone();
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url.endsWith("/api/speech/live/capabilities")) return json(liveVoice);
-    if (url.endsWith("/api/speech/live/sessions")) {
-      return json({ sessionId: "live-shot-1", mode: "thread_live", transport: "composable_pipeline", state: "listening", turnId: 1, voices: ["marin"], authPolicy: "local_only", consumerOauthProxyingAllowed: false }, 201);
-    }
-    if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
-    return json({ ok: true });
-  }));
-  const world = demoWorld();
-  const fakeHost = new FakeHost(world);
-  activeFakeHost = fakeHost;
-  activeClient = new HostClient(fakeHost, { outbox: { load: () => [], save: () => {} }, cache: null, demo: null });
-  const port = makeProvidersPort();
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-  const client = activeClient;
-  act(() =>
-    root?.render(
-      <V1I18n>
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <ProvidersProvider port={port}>
-            <DemoThreadHarness initialDraft="" />
-          </ProvidersProvider>
-        </HostProvider>
-      </V1I18n>,
-    ),
-  );
+  const host = mountComposer("live-shot-1", "t");
   const button = host.querySelector<HTMLButtonElement>("[data-composer-primary-action]");
   expect(button?.getAttribute("data-action-state")).toBe("live");
   expect(button?.getAttribute("aria-label")).toBe("Start Thread Live voice session");
   expect(button?.disabled).toBe(false);
 
   act(() => button?.click());
-  await expect.poll(() => host?.querySelector("[data-live-voice-context]")?.textContent ?? "").toContain("Live Voice Orb Redesign");
+  await expect.poll(() => host.querySelector("[data-live-voice-context]")?.textContent ?? "").toContain("Live Voice Orb Redesign");
   // The panel is on screen while the call still connects; the session reads host events only from "listening" on
   // (its event socket is open), so a caption sent before that is dropped.
   await expect.poll(() => getLiveVoiceSnapshot().state).toBe("listening");
@@ -203,7 +253,7 @@ it("the unified composer Live action starts Thread Live and streams captions in 
   act(() => {
     socket.emit({ type: "transcript_delta", sessionId: "live-shot-1", turnId: 1, role: "user", delta: "Rename the helper and update its tests" });
   });
-  await expect.poll(() => host?.querySelector("[data-live-voice-captions]")?.textContent ?? "").toContain("Rename the helper");
+  await expect.poll(() => host.querySelector("[data-live-voice-captions]")?.textContent ?? "").toContain("Rename the helper");
 });
 
 function DemoThreadHarness({
@@ -334,47 +384,15 @@ function DemoThreadHarness({
 it("the production composer keeps its morph, its place and its draft while a call runs in the pill", async () => {
   await page.viewport(1080, 700);
   setWebLocaleForTest("en");
-  writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
-  (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
-  FakeSocket.instances = [];
-  vi.stubGlobal("WebSocket", FakeSocket);
-  installFakeMicrophone();
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url.endsWith("/api/speech/live/capabilities")) return json(liveVoice);
-    if (url.endsWith("/api/speech/live/sessions")) return json({ sessionId: "live-morph-1", mode: "thread_live", transport: "composable_pipeline", state: "listening", turnId: 1, voices: ["marin"], authPolicy: "local_only", consumerOauthProxyingAllowed: false }, 201);
-    if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t-morph" });
-    return json({ ok: true });
-  }));
-  const fakeHost = new FakeHost(demoWorld());
-  activeFakeHost = fakeHost;
-  const client = new HostClient(fakeHost, { outbox: { load: () => [], save: () => {} }, cache: null, demo: null });
-  activeClient = client;
-  const port = makeProvidersPort();
-  host = document.createElement("div");
-  host.style.width = "1080px";
-  host.style.minHeight = "100vh";
-  document.body.appendChild(host);
-  root = createRoot(host);
-  act(() =>
-    root?.render(
-      <V1I18n>
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <ProvidersProvider port={port}>
-            <DemoThreadHarness initialDraft="" />
-          </ProvidersProvider>
-        </HostProvider>
-      </V1I18n>,
-    ),
-  );
+  const host = mountComposer("live-morph-1", "t-morph", 1080);
   await waitFrames();
   const setDraft = (value: string) =>
     act(() => {
-      const field = host!.querySelector<HTMLTextAreaElement>('[data-testid="visual-composer-input"]')!;
+      const field = host.querySelector<HTMLTextAreaElement>('[data-testid="visual-composer-input"]')!;
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(field, value);
       field.dispatchEvent(new Event("input", { bubbles: true }));
     });
-  const primary = () => host!.querySelector<HTMLButtonElement>("[data-composer-primary-action]")!;
+  const primary = () => host.querySelector<HTMLButtonElement>("[data-composer-primary-action]")!;
 
   // Empty composer: two controls on the right ([Dictate] and [Live]), never three.
   expect([...(host.querySelector('[data-chat-composer-actions="right"]')?.querySelectorAll("button") ?? [])].length).toBe(2);
@@ -394,13 +412,13 @@ it("the production composer keeps its morph, its place and its draft while a cal
     await startLiveVoiceSession({ scopeKey: "thr-visual", mode: "thread_live", threadId: "thr-visual", contextLabel: "Live Voice Orb Redesign" });
   });
   act(() => setLiveVoicePresentation("docked"));
-  await expect.poll(() => host?.querySelector("[data-live-voice-orb-dock]") !== null).toBe(true);
+  await expect.poll(() => host.querySelector("[data-live-voice-orb-dock]") !== null).toBe(true);
   // The person types a draft, and only then speech arrives: spoken words go to the pill, never into the draft.
   setDraft("Great, send a quick note to the release checklist once CI turns green.");
   act(() => {
     FakeSocket.instances[0]?.emit({ type: "transcript_done", sessionId: "live-morph-1", turnId: 1, role: "user", text: "What is happening in the other thread right now?" });
   });
-  await expect.poll(() => host?.querySelector("[data-live-voice-preview]")?.textContent ?? "").toContain("thread right now?");
+  await expect.poll(() => host.querySelector("[data-live-voice-preview]")?.textContent ?? "").toContain("thread right now?");
   expect(host.querySelector<HTMLTextAreaElement>('[data-testid="visual-composer-input"]')?.value).toBe("Great, send a quick note to the release checklist once CI turns green.");
   expect(primary().getAttribute("data-action-state")).toBe("send-ready");
   expect(Math.abs(primary().getBoundingClientRect().left - emptyRect.left)).toBeLessThanOrEqual(0.5);
@@ -409,23 +427,20 @@ it("the production composer keeps its morph, its place and its draft while a cal
 it("Settings lists Gemini Live only on a host whose v2 descriptor offers it", async () => {
   await page.viewport(900, 1400);
   setWebLocaleForTest("en");
-  (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
-  const liveV2 = { transports: ["gemini_pcm", "local_stt"], providers: ["gemini", "local"], canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: true, observations: [] };
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
-    if (url.endsWith("/api/speech/live/capabilities")) return json(liveVoice);
-    if (url.endsWith("/api/speech/status")) return json({ backendAttached: true, state: "ready", accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 }, activeSessions: 0, models: [], liveVoice });
-    return json({});
-  }));
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-  act(() => root?.render(createElement(VoiceSettingsMain)));
+  installHost();
+  const host = mountSettings({
+    transports: ["gemini_pcm", "local_stt"],
+    providers: ["gemini", "local"],
+    canType: true,
+    canSaveSummary: false,
+    workScopes: ["thread"],
+    playbackFeedback: true,
+    observations: [],
+  });
   // Ask the host again: the descriptor comes from the host's v2 capabilities route.
-  await expect.poll(() => host?.querySelector("[data-voice-live-refresh]") !== null).toBe(true);
-  act(() => host?.querySelector<HTMLButtonElement>("[data-voice-live-refresh]")?.click());
-  await expect.poll(() => host?.querySelector("[data-voice-live-gemini]")?.textContent ?? "").toContain("Gemini Live (Google API key, billed)");
+  await expect.poll(() => host.querySelector("[data-voice-live-refresh]") !== null).toBe(true);
+  act(() => host.querySelector<HTMLButtonElement>("[data-voice-live-refresh]")?.click());
+  await expect.poll(() => host.querySelector("[data-voice-live-gemini]")?.textContent ?? "").toContain("Gemini Live (Google API key, billed)");
   // "Auto" stays the default: a paid provider is the person's explicit choice.
   expect(host.querySelector<HTMLSelectElement>("[data-voice-live-transport-select]")?.value).toBe("auto");
 });
@@ -563,6 +578,18 @@ function WorkspaceHarness({ client, threads, onOpened }: { readonly client: Host
   );
 }
 
+function startWorkspaceCall(
+  client: HostClient,
+  threads: ReadonlyArray<{ id: string; title: string }>,
+  onOpened: (id: string) => void,
+) {
+  mountWithClient(client, <WorkspaceHarness client={client} threads={threads} onOpened={onOpened} />);
+  const first = threads[0]!;
+  return act(async () => {
+    await startLiveVoiceSession({ scopeKey: first.id, mode: "thread_live", threadId: first.id, contextLabel: first.title });
+  });
+}
+
 const blocks = () => [...document.querySelectorAll<HTMLElement>("[data-live-utterance]")];
 const scroller = () => document.querySelector<HTMLElement>("[data-live-voice-captions]")!;
 
@@ -572,10 +599,7 @@ for (const theme of ["light", "dark"] as const) {
     document.documentElement.classList.toggle("dark", theme === "dark");
     document.documentElement.style.colorScheme = theme;
     setWebLocaleForTest("en");
-    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "byok_realtime" });
-    (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
-    FakeSocket.instances = [];
-    vi.stubGlobal("WebSocket", FakeSocket);
+    installSocket("byok_realtime");
     const peer = installFakeOpenAiPeer();
     let holdNextStart: Promise<void> | null = null;
     let starts = 0;
@@ -591,35 +615,18 @@ for (const theme of ["light", "dark"] as const) {
       return json({ ok: true });
     }));
 
-    const fakeHost = new FakeHost(demoWorld());
-    activeFakeHost = fakeHost;
-    const client = new HostClient(fakeHost, { outbox: { load: () => [], save: () => {} }, cache: null, demo: null });
-    activeClient = client;
+    const client = openClient();
     await expect.poll(() => Object.keys(client.getSnapshot().state.cards).length).toBeGreaterThan(2);
     const threads = Object.values(client.getSnapshot().state.cards)
       .filter((card) => !card.archivedAt)
       .slice(0, 6)
       .map((card) => ({ id: card.id, title: card.title || card.id }));
-    const [first, second, third] = threads as [typeof threads[number], typeof threads[number], typeof threads[number]];
+    const second = threads[1]!;
+    const third = threads[2]!;
     const commandSpy = vi.spyOn(client, "command").mockResolvedValue({ ok: true } as never);
     const opened: string[] = [];
 
-    host = document.createElement("div");
-    document.body.appendChild(host);
-    root = createRoot(host);
-    act(() =>
-      root?.render(
-        <V1I18n>
-          <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-            <WorkspaceHarness client={client} threads={threads} onOpened={(id) => opened.push(id)} />
-          </HostProvider>
-        </V1I18n>,
-      ),
-    );
-
-    await act(async () => {
-      await startLiveVoiceSession({ scopeKey: first.id, mode: "thread_live", threadId: first.id, contextLabel: first.title });
-    });
+    await startWorkspaceCall(client, threads, (id) => opened.push(id));
     await expect.poll(() => document.querySelector("[data-live-voice-panel]") !== null).toBe(true);
     const panel = document.querySelector<HTMLElement>("[data-live-voice-panel]")!;
 
@@ -635,16 +642,14 @@ for (const theme of ["light", "dark"] as const) {
     expect(well.getBoundingClientRect().right).toBeLessThanOrEqual(panelRect.left);
     // Empty state: invites speech and offers typed examples on a route that can take typed input.
     expect(panel.querySelector("[data-live-voice-empty]")?.textContent).toContain("Say something");
-    await settleAnimations();
-    await page.screenshot({ path: SHOT_DIR + "/10-panel-empty-" + theme + ".png" });
+    await capture("10-panel-empty-" + theme + ".png");
 
     // The quick menu: voice, speaker, settings and the connection as one read-only line (no transport badge in chrome).
     await userEvent.click(panel.querySelector<HTMLElement>("[data-live-voice-menu]")!);
     await expect.poll(() => document.querySelector("[data-live-voice-connection]")?.textContent ?? "").toContain("Connection: API key");
     expect(document.querySelector("[data-live-voice-speaker]")?.textContent).toBe("Mute speaker");
     expect(panel.textContent).not.toMatch(/BYOK|WebRTC|Composable/);
-    await settleAnimations();
-    await page.screenshot({ path: SHOT_DIR + "/10a-panel-quick-menu-" + theme + ".png" });
+    await capture("10a-panel-quick-menu-" + theme + ".png");
     // Escape closes the menu first; the panel stays open and the call keeps running.
     await userEvent.keyboard("{Escape}");
     await expect.poll(() => document.querySelector("[data-live-voice-connection]")).toBeNull();
@@ -753,15 +758,13 @@ for (const theme of ["light", "dark"] as const) {
     await expect.poll(() => document.querySelector("[data-live-voice-jump]") !== null).toBe(true);
     expect(log.scrollTop).toBe(0);
     expect(document.querySelector("[data-live-voice-jump]")?.textContent).toContain("Needs your OK");
-    await settleAnimations();
-    await page.screenshot({ path: SHOT_DIR + "/11a-panel-scrolled-up-jump-" + theme + ".png" });
+    await capture("11a-panel-scrolled-up-jump-" + theme + ".png");
     act(() => document.querySelector<HTMLElement>("[data-live-voice-jump]")?.click());
     await expect.poll(() => log.scrollHeight - log.clientHeight - log.scrollTop).toBeLessThanOrEqual(24);
     await expect.poll(() => document.querySelector("[data-live-voice-jump]")).toBeNull();
 
     updateLiveVoiceAudioLevels(0.1, 0.6);
-    await settleAnimations();
-    await page.screenshot({ path: SHOT_DIR + "/11-panel-transcript-cards-approval-" + theme + ".png" });
+    await capture("11-panel-transcript-cards-approval-" + theme + ".png");
 
     // Approving sends exactly the shown text to the thread the card names, once, and the same card records it.
     act(() => document.querySelector<HTMLElement>("[data-live-voice-confirm-approve]")?.click());
@@ -776,8 +779,7 @@ for (const theme of ["light", "dark"] as const) {
     act(() => threadRow.click());
     const preview = document.querySelector<HTMLElement>("[data-live-thread-preview]")!;
     expect(preview.getBoundingClientRect().right).toBeLessThanOrEqual(panel.getBoundingClientRect().left);
-    await settleAnimations();
-    await page.screenshot({ path: SHOT_DIR + "/12-panel-thread-preview-" + theme + ".png" });
+    await capture("12-panel-thread-preview-" + theme + ".png");
     act(() => preview.querySelector<HTMLElement>("[data-live-preview-open]")?.click());
     expect(opened.length).toBe(2);
     expect(getLiveVoiceSnapshot().sessionId).not.toBeNull();
@@ -808,8 +810,7 @@ for (const theme of ["light", "dark"] as const) {
     });
     // Spoken words never enter a text composer.
     expect(composer.value).toBe("Send the checklist once CI is green.");
-    await settleAnimations();
-    await page.screenshot({ path: SHOT_DIR + "/13-pill-docked-with-thread-" + theme + ".png" });
+    await capture("13-pill-docked-with-thread-" + theme + ".png");
 
     // The pill drags, and a click (no drag) opens the panel again.
     const handle = pill.querySelector<HTMLElement>("[data-live-voice-drag-handle]")!;
@@ -830,8 +831,7 @@ for (const theme of ["light", "dark"] as const) {
     act(() => FakeSocket.instances.at(-1)?.onclose?.());
     await expect.poll(() => document.querySelector("[data-live-voice-reconnecting]")?.textContent ?? "").toContain("Reconnecting");
     expect(blocks().length).toBeGreaterThanOrEqual(4);
-    await settleAnimations();
-    await page.screenshot({ path: SHOT_DIR + "/14-panel-reconnecting-" + theme + ".png" });
+    await capture("14-panel-reconnecting-" + theme + ".png");
     holdNextStart = null;
     act(() => release());
     await expect.poll(() => document.querySelector("[data-live-marker='reconnected']") !== null).toBe(true);
@@ -842,8 +842,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect.poll(() => document.querySelector("[data-live-voice-terminal='ended']")?.textContent ?? "").toContain("Call ended");
     expect(blocks().length).toBeGreaterThanOrEqual(4);
     expect(getLiveVoiceSnapshot().sessionId).toBeNull();
-    await settleAnimations();
-    await page.screenshot({ path: SHOT_DIR + "/15-panel-ended-" + theme + ".png" });
+    await capture("15-panel-ended-" + theme + ".png");
     act(() => document.querySelector<HTMLElement>('[data-live-voice-recovery="close"]')?.click());
     await expect.poll(() => document.querySelector("[data-live-voice-panel]")).toBeNull();
     expect(document.documentElement.hasAttribute("data-live-panel")).toBe(false);
@@ -857,39 +856,10 @@ it("a failed call says why and what to do, in Korean, and a narrow window overla
   // Korean loads on first use and the panel shows English until it arrives (src/i18n/index.ts): wait for the catalog.
   await loadWebLocale("ko");
   setWebLocaleForTest("ko");
-  writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
-  (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
-  FakeSocket.instances = [];
-  vi.stubGlobal("WebSocket", FakeSocket);
-  installFakeMicrophone();
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url.endsWith("/api/speech/live/capabilities")) return json(liveVoice);
-    if (url.endsWith("/api/speech/live/sessions")) return json({ sessionId: "live-ko-1", mode: "thread_live", transport: "composable_pipeline", state: "listening", turnId: 1, voices: ["marin"], authPolicy: "local_only", consumerOauthProxyingAllowed: false }, 201);
-    if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t-ko" });
-    return json({ ok: true });
-  }));
-  const fakeHost = new FakeHost(demoWorld());
-  activeFakeHost = fakeHost;
-  const client = new HostClient(fakeHost, { outbox: { load: () => [], save: () => {} }, cache: null, demo: null });
-  activeClient = client;
+  const client = localCallClient("live-ko-1", "t-ko");
   await expect.poll(() => Object.keys(client.getSnapshot().state.cards).length).toBeGreaterThan(1);
   const threads = Object.values(client.getSnapshot().state.cards).slice(0, 4).map((card) => ({ id: card.id, title: card.title || card.id }));
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
-  act(() =>
-    root?.render(
-      <V1I18n>
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <WorkspaceHarness client={client} threads={threads} onOpened={() => {}} />
-        </HostProvider>
-      </V1I18n>,
-    ),
-  );
-  await act(async () => {
-    await startLiveVoiceSession({ scopeKey: threads[0]!.id, mode: "thread_live", threadId: threads[0]!.id, contextLabel: threads[0]!.title });
-  });
+  await startWorkspaceCall(client, threads, () => {});
   await expect.poll(() => document.querySelector("[data-live-voice-panel]") !== null).toBe(true);
   // Below 1280px the panel overlays: the well keeps its width, and the on-device route offers "write in thread".
   expect(getComputedStyle(document.querySelector<HTMLElement>("[data-main-well]")!).marginRight).toBe("0px");
@@ -910,8 +880,7 @@ it("a failed call says why and what to do, in Korean, and a narrow window overla
   await expect.poll(() => document.querySelector("[data-live-cut]")?.textContent ?? "").toBe("여기서 끊김");
   expect(blocks()[1]?.getAttribute("data-state")).toBe("interrupted");
   expect(document.querySelector("[data-live-voice-status]")?.textContent).toContain("멈췄어요. 말해보세요.");
-  await settleAnimations();
-  await page.screenshot({ path: SHOT_DIR + "/16a-panel-interrupted-ko-narrow.png" });
+  await capture("16a-panel-interrupted-ko-narrow.png");
   act(() => socket.emit({ type: "error", sessionId: "live-ko-1", code: "transcription_failed", message: "whisper worker exited (signal 9)" }));
   await expect.poll(() => document.querySelector("[data-live-voice-error]")?.textContent ?? "").toContain("음성 서비스에 문제가 생겼어요.");
   // The raw host message is detail, never the headline; the conversation is still on screen.
@@ -919,6 +888,5 @@ it("a failed call says why and what to do, in Korean, and a narrow window overla
   expect(document.querySelector("[data-live-voice-error-detail]")?.textContent).toBe("whisper worker exited (signal 9)");
   expect(blocks().length).toBe(2);
   expect(document.querySelector('[data-live-voice-recovery="retry"]')?.textContent).toBe("다시 시도");
-  await settleAnimations();
-  await page.screenshot({ path: SHOT_DIR + "/16-panel-error-ko-narrow.png" });
+  await capture("16-panel-error-ko-narrow.png");
 });

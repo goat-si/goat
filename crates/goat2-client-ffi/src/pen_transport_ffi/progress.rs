@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use goat2_mobile_transport::liveness::{LinkSnapshot, LinkStats};
+use goat2_mobile_transport::liveness::{LinkSnapshot, LinkStats, LinkWork};
 use goat2_mobile_transport::pen::client::{MAX_WS_FRAME_BYTES, PenClientError, ZstdGrantMode};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -79,6 +79,10 @@ impl InboundProgress {
             let _ = self.link.set(link);
         }
         self.host().opened(self.now_ms());
+    }
+
+    pub(super) fn work(&self) -> Option<&LinkWork> {
+        self.link.get().map(|l| l.work())
     }
 
     pub(super) fn link(&self) -> Option<LinkSnapshot> {

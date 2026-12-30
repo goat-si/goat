@@ -59,7 +59,7 @@
   "providers.aside.host": "Host",
   "providers.aside.profile": "Perfil",
   "providers.aside.shareThread": "Compartir el hilo activo de GOAT",
-  "providers.aside.shareThreadHint": "Mientras se ejecuta un turno de Aside, su servidor MCP goat2 actúa como ese hilo de GOAT. También puede hacerlo todo lo que use el mismo navegador o un token de GOAT con acceso completo.",
+  "providers.aside.shareThreadHint": "Mientras se ejecuta un turno de Aside, su servidor MCP goat2 actúa como ese hilo de GOAT. Cada turno tiene su propio ID, así que otras conversaciones y programas no pueden actuar como ese hilo.",
   "providers.aside.summaryToken": "Token de API",
   "providers.aside.usesCliOrToken": "Usa tu inicio de sesión de Aside CLI (aside login) o un token de API de Remote Control en Detalles abajo.",
   "providers.badge.added": "Añadido",

@@ -82,17 +82,11 @@ fn receipt(
     .unwrap()
 }
 
-/// Fake sidecar: `observe` returns the #4777 tree, every ref `tap` is refused with
-/// `target_covered` (what the pinned sidecar answers on that screen), and `live_input` events
-/// are recorded and acknowledged.
-fn spawn_fake_sidecar(
-    sock: &std::path::Path,
-    reason: Option<&'static str>,
-) -> (tokio::task::JoinHandle<()>, Arc<Mutex<Vec<Value>>>) {
-    let listener = UnixListener::bind(sock).unwrap();
-    let live = Arc::new(Mutex::new(Vec::new()));
-    let live_in_task = Arc::clone(&live);
-    let task = tokio::spawn(async move {
+fn serve_sidecar(
+    listener: UnixListener,
+    respond: impl Fn(&Value) -> Value + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let (read_half, mut write_half) = stream.into_split();
             let mut line = String::new();
@@ -106,45 +100,62 @@ fn spawn_fake_sidecar(
             }
             let req: Value = serde_json::from_str(line.trim()).unwrap();
             let id = req["id"].clone();
-            let result = match req["method"].as_str().unwrap_or("") {
-                "observe" => receipt(
-                    CommandVerdict::Confirmed,
-                    ActionEffect::Done,
-                    None,
-                    json!({
-                        "method": "phone.observe",
-                        "deviceId": DEVICE,
-                        "snapshotId": SNAPSHOT,
-                        "platform": "ios_simulator",
-                        "orientation": "portrait",
-                        "foregroundBundle": "si.goat.goat2.mobile",
-                        "locked": false,
-                        "secureScreenDetected": false,
-                        "privacyCurtainActive": false,
-                        "elements": issue_4777_elements(),
-                    }),
-                ),
-                "act" if req["params"]["command"]["type"] == "tap" => receipt(
-                    CommandVerdict::Refused,
-                    ActionEffect::NotSent,
-                    Some("target_covered"),
-                    match reason {
-                        Some(reason) => json!({ "method": "phone.tap", "reason": reason }),
-                        None => json!({ "method": "phone.tap" }),
-                    },
-                ),
-                "live_input" => {
-                    live_in_task
-                        .lock()
-                        .unwrap()
-                        .push(req["params"]["event"].clone());
-                    json!({ "effect": "done" })
-                }
-                _ => json!({}),
-            };
+            let result = respond(&req);
             let mut out = json!({ "id": id, "ok": true, "result": result }).to_string();
             out.push('\n');
             let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    })
+}
+
+/// Fake sidecar: `observe` returns the supplied tree, every ref `tap` is refused with
+/// `target_covered` (what the pinned sidecar answers on that screen), and `live_input` events
+/// are recorded and acknowledged.
+fn spawn_fake_sidecar(
+    sock: &std::path::Path,
+    foreground: &'static str,
+    elements: fn() -> Value,
+    reason: Option<&'static str>,
+) -> (tokio::task::JoinHandle<()>, Arc<Mutex<Vec<Value>>>) {
+    let listener = UnixListener::bind(sock).unwrap();
+    let live = Arc::new(Mutex::new(Vec::new()));
+    let live_in_task = Arc::clone(&live);
+    let task = serve_sidecar(listener, move |req| {
+        match req["method"].as_str().unwrap_or("") {
+            "observe" => receipt(
+                CommandVerdict::Confirmed,
+                ActionEffect::Done,
+                None,
+                json!({
+                    "method": "phone.observe",
+                    "deviceId": DEVICE,
+                    "snapshotId": SNAPSHOT,
+                    "platform": "ios_simulator",
+                    "orientation": "portrait",
+                    "foregroundBundle": foreground,
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "elements": elements(),
+                }),
+            ),
+            "act" if req["params"]["command"]["type"] == "tap" => receipt(
+                CommandVerdict::Refused,
+                ActionEffect::NotSent,
+                Some("target_covered"),
+                match reason {
+                    Some(reason) => json!({ "method": "phone.tap", "reason": reason }),
+                    None => json!({ "method": "phone.tap" }),
+                },
+            ),
+            "live_input" => {
+                live_in_task
+                    .lock()
+                    .unwrap()
+                    .push(req["params"]["event"].clone());
+                json!({ "effect": "done" })
+            }
+            _ => json!({}),
         }
     });
     (task, live)
@@ -188,7 +199,12 @@ async fn engine_after_observe(
 async fn ref_tap_on_header_button_above_keyboard_lands_despite_full_screen_tab_container() {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("cover-4777.sock");
-    let (server, live) = spawn_fake_sidecar(&sock, SAME_WINDOW);
+    let (server, live) = spawn_fake_sidecar(
+        &sock,
+        "si.goat.goat2.mobile",
+        issue_4777_elements,
+        SAME_WINDOW,
+    );
     let (engine, adapter) = engine_after_observe(&sock).await;
 
     let reply = engine
@@ -224,7 +240,12 @@ async fn ref_tap_on_button_overlapping_non_secure_keyboard_lands_while_secure_ov
  {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("cover-kbd.sock");
-    let (server, live) = spawn_fake_sidecar(&sock, SAME_WINDOW);
+    let (server, live) = spawn_fake_sidecar(
+        &sock,
+        "si.goat.goat2.mobile",
+        issue_4777_elements,
+        SAME_WINDOW,
+    );
     let (engine, adapter) = engine_after_observe(&sock).await;
 
     // Non-secure keyboard overlay no longer blocks taps at host cover recheck.
@@ -244,72 +265,25 @@ async fn ref_tap_on_button_overlapping_non_secure_keyboard_lands_while_secure_ov
 
     // A secure/password element covering the target center MUST still fail closed with nothing sent.
     let sec_sock = dir.path().join("cover-secure.sock");
-    let listener = UnixListener::bind(&sec_sock).unwrap();
-    let sec_live = Arc::new(Mutex::new(Vec::new()));
-    let sec_live_in_task = Arc::clone(&sec_live);
-    let sec_server = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let (read_half, mut write_half) = stream.into_split();
-            let mut line = String::new();
-            if BufReader::new(read_half)
-                .read_line(&mut line)
-                .await
-                .unwrap_or(0)
-                == 0
-            {
-                continue;
-            }
-            let req: Value = serde_json::from_str(line.trim()).unwrap();
-            let id = req["id"].clone();
-            let result = match req["method"].as_str().unwrap_or("") {
-                "observe" => receipt(
-                    CommandVerdict::Confirmed,
-                    ActionEffect::Done,
-                    None,
-                    json!({
-                        "method": "phone.observe",
-                        "deviceId": DEVICE,
-                        "snapshotId": SNAPSHOT,
-                        "platform": "ios_simulator",
-                        "orientation": "portrait",
-                        "foregroundBundle": "si.goat.goat2.mobile",
-                        "locked": false,
-                        "secureScreenDetected": false,
-                        "privacyCurtainActive": false,
-                        "elements": [
-                            element("@e1", "button", "Submit", [100.0, 200.0, 120.0, 44.0]),
-                            {
-                                "elementRef": { "snapshotId": SNAPSHOT, "refId": "@e2" },
-                                "role": "secure_text_field",
-                                "label": "Password",
-                                "value": null,
-                                "bounds": { "x": 80.0, "y": 190.0, "width": 200.0, "height": 64.0 },
-                                "enabled": true,
-                                "isSecure": true
-                            }
-                        ],
-                    }),
-                ),
-                "act" if req["params"]["command"]["type"] == "tap" => receipt(
-                    CommandVerdict::Refused,
-                    ActionEffect::NotSent,
-                    Some("target_covered"),
-                    json!({ "method": "phone.tap", "reason": SAME_WINDOW }),
-                ),
-                "live_input" => {
-                    sec_live_in_task
-                        .lock()
-                        .unwrap()
-                        .push(req["params"]["event"].clone());
-                    json!({ "effect": "done" })
+    let (sec_server, sec_live) = spawn_fake_sidecar(
+        &sec_sock,
+        "si.goat.goat2.mobile",
+        || {
+            json!([
+                element("@e1", "button", "Submit", [100.0, 200.0, 120.0, 44.0]),
+                {
+                    "elementRef": { "snapshotId": SNAPSHOT, "refId": "@e2" },
+                    "role": "secure_text_field",
+                    "label": "Password",
+                    "value": null,
+                    "bounds": { "x": 80.0, "y": 190.0, "width": 200.0, "height": 64.0 },
+                    "enabled": true,
+                    "isSecure": true
                 }
-                _ => json!({}),
-            };
-            let mut out = json!({ "id": id, "ok": true, "result": result }).to_string();
-            out.push('\n');
-            let _ = write_half.write_all(out.as_bytes()).await;
-        }
-    });
+            ])
+        },
+        SAME_WINDOW,
+    );
     let (sec_engine, _sec_adapter) = engine_after_observe(&sec_sock).await;
     let err = sec_engine
         .call(ctx(3), PhoneMethod::PhoneTap, json!({ "ref": "@e1" }))
@@ -331,7 +305,12 @@ async fn ref_tap_on_button_overlapping_non_secure_keyboard_lands_while_secure_ov
 async fn ref_tap_against_an_older_snapshot_keeps_the_sidecar_refusal() {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("cover-stale.sock");
-    let (server, live) = spawn_fake_sidecar(&sock, SAME_WINDOW);
+    let (server, live) = spawn_fake_sidecar(
+        &sock,
+        "si.goat.goat2.mobile",
+        issue_4777_elements,
+        SAME_WINDOW,
+    );
     let (engine, _adapter) = engine_after_observe(&sock).await;
 
     let err = engine
@@ -359,7 +338,8 @@ async fn higher_layer_and_unexplained_non_secure_cover_refusals_fall_back_to_poi
     for (name, reason) in [("layer", HIGHER_LAYER), ("none", None)] {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join(format!("cover-{name}.sock"));
-        let (server, live) = spawn_fake_sidecar(&sock, reason);
+        let (server, live) =
+            spawn_fake_sidecar(&sock, "si.goat.goat2.mobile", issue_4777_elements, reason);
         let (engine, _adapter) = engine_after_observe(&sock).await;
 
         let reply = engine
@@ -380,73 +360,43 @@ async fn higher_layer_and_unexplained_non_secure_cover_refusals_fall_back_to_poi
 async fn ref_tap_on_ios_system_alert_button_recovers_from_5point_scrollbar_occlusion() {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("cover-6586.sock");
-    let listener = UnixListener::bind(&sock).unwrap();
-    let live = Arc::new(Mutex::new(Vec::new()));
-    let live_in_task = Arc::clone(&live);
-    let server = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let (read_half, mut write_half) = stream.into_split();
-            let mut line = String::new();
-            if BufReader::new(read_half)
-                .read_line(&mut line)
-                .await
-                .unwrap_or(0)
-                == 0
-            {
-                continue;
-            }
-            let req: Value = serde_json::from_str(line.trim()).unwrap();
-            let id = req["id"].clone();
-            let result = match req["method"].as_str().unwrap_or("") {
-                "observe" => receipt(
-                    CommandVerdict::Confirmed,
-                    ActionEffect::Done,
-                    None,
-                    json!({
-                        "method": "phone.observe",
-                        "deviceId": DEVICE,
-                        "snapshotId": SNAPSHOT,
-                        "platform": "ios_simulator",
-                        "orientation": "portrait",
-                        "foregroundBundle": "com.apple.springboard",
-                        "locked": false,
-                        "secureScreenDetected": false,
-                        "privacyCurtainActive": false,
-                        "elements": [
-                            element("@e1", "tab", "", [0.0, 0.0, 402.0, 874.0]),
-                            element("@e2", "table", "Allow “Maps” to use your location?", [41.0, 278.0, 320.0, 346.0]),
-                            element("@e8", "tab", "", [41.0, 432.0, 320.0, 192.0]),
-                            element("@e9", "button", "Allow Once", [57.0, 448.0, 288.0, 48.0]),
-                            element("@e10", "button", "Allow While Using App", [57.0, 504.0, 288.0, 48.0]),
-                            element("@e11", "button", "Don’t Allow", [57.0, 560.0, 288.0, 48.0]),
-                            element("@e12", "slider", "Vertical scroll bar, 1 page", [328.0, 432.0, 30.0, 192.0]),
-                            element("@e13", "slider", "Horizontal scroll bar, 1 page", [41.0, 591.0, 320.0, 30.0]),
-                        ],
-                    }),
+    let (server, live) = spawn_fake_sidecar(
+        &sock,
+        "com.apple.springboard",
+        || {
+            json!([
+                element("@e1", "tab", "", [0.0, 0.0, 402.0, 874.0]),
+                element(
+                    "@e2",
+                    "table",
+                    "Allow “Maps” to use your location?",
+                    [41.0, 278.0, 320.0, 346.0]
                 ),
-                "act" if req["params"]["command"]["type"] == "tap" => receipt(
-                    CommandVerdict::Refused,
-                    ActionEffect::NotSent,
-                    Some("target_covered"),
-                    json!({
-                        "method": "phone.tap",
-                        "reason": "target is majority-occluded across 5-point sampling",
-                    }),
+                element("@e8", "tab", "", [41.0, 432.0, 320.0, 192.0]),
+                element("@e9", "button", "Allow Once", [57.0, 448.0, 288.0, 48.0]),
+                element(
+                    "@e10",
+                    "button",
+                    "Allow While Using App",
+                    [57.0, 504.0, 288.0, 48.0]
                 ),
-                "live_input" => {
-                    live_in_task
-                        .lock()
-                        .unwrap()
-                        .push(req["params"]["event"].clone());
-                    json!({ "effect": "done" })
-                }
-                _ => json!({}),
-            };
-            let mut out = json!({ "id": id, "ok": true, "result": result }).to_string();
-            out.push('\n');
-            let _ = write_half.write_all(out.as_bytes()).await;
-        }
-    });
+                element("@e11", "button", "Don’t Allow", [57.0, 560.0, 288.0, 48.0]),
+                element(
+                    "@e12",
+                    "slider",
+                    "Vertical scroll bar, 1 page",
+                    [328.0, 432.0, 30.0, 192.0]
+                ),
+                element(
+                    "@e13",
+                    "slider",
+                    "Horizontal scroll bar, 1 page",
+                    [41.0, 591.0, 320.0, 30.0]
+                ),
+            ])
+        },
+        Some("target is majority-occluded across 5-point sampling"),
+    );
 
     let (engine, adapter) = engine_after_observe(&sock).await;
     let reply = engine
@@ -479,94 +429,77 @@ async fn cover_recheck_tap_point_fallback_skips_redundant_foreground_probes() {
     let bg_ref = Arc::clone(&bg_observe_calls);
     let tap_ref = Arc::clone(&tap_point_calls);
 
-    let server = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let (read_half, mut write_half) = stream.into_split();
-            let mut line = String::new();
-            if BufReader::new(read_half)
-                .read_line(&mut line)
-                .await
-                .unwrap_or(0)
-                == 0
-            {
-                continue;
+    let server = serve_sidecar(listener, move |req| {
+        let method = req["method"].as_str().unwrap_or("");
+        match method {
+            "status" => json!({
+                "capabilities": {
+                    "foregroundBinding": true,
+                    "probeForeground": true,
+                    "tapPoint": true
+                }
+            }),
+            "probe_foreground" => {
+                probe_ref.fetch_add(1, Ordering::SeqCst);
+                json!({
+                    "foregroundBundle": "si.goat.goat2.native",
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "surfaceAttested": true
+                })
             }
-            let req: Value = serde_json::from_str(line.trim()).unwrap();
-            let id = req["id"].clone();
-            let method = req["method"].as_str().unwrap_or("");
-            let result = match method {
-                "status" => json!({
-                    "capabilities": {
-                        "foregroundBinding": true,
-                        "probeForeground": true,
-                        "tapPoint": true
-                    }
-                }),
-                "probe_foreground" => {
-                    probe_ref.fetch_add(1, Ordering::SeqCst);
-                    json!({
+            "observe" => {
+                if req["params"]["background"] == true {
+                    bg_ref.fetch_add(1, Ordering::SeqCst);
+                }
+                json!({
+                    "verdict": "confirmed",
+                    "effect": "done",
+                    "snapshotId": "snap_backdrop_1",
+                    "errorCode": null,
+                    "nothingSent": false,
+                    "detail": {
+                        "method": "phone.observe",
+                        "deviceId": DEVICE,
+                        "platform": "physical_ios",
                         "foregroundBundle": "si.goat.goat2.native",
                         "locked": false,
                         "secureScreenDetected": false,
                         "privacyCurtainActive": false,
-                        "surfaceAttested": true
-                    })
-                }
-                "observe" => {
-                    if req["params"]["background"] == true {
-                        bg_ref.fetch_add(1, Ordering::SeqCst);
+                        "surfaceAttested": true,
+                        "elements": [
+                            { "elementRef": { "snapshotId": "snap_backdrop_1", "refId": "@e1" }, "role": "window", "label": "", "bounds": { "x": 0.0, "y": 0.0, "width": 430.0, "height": 932.0 }, "enabled": true, "isSecure": false },
+                            { "elementRef": { "snapshotId": "snap_backdrop_1", "refId": "@e2" }, "role": "button", "label": "닫기", "bounds": { "x": 0.0, "y": 59.0, "width": 430.0, "height": 839.0 }, "enabled": true, "isSecure": false },
+                            { "elementRef": { "snapshotId": "snap_backdrop_1", "refId": "@e3" }, "role": "button", "label": "Continue", "bounds": { "x": 40.0, "y": 200.0, "width": 160.0, "height": 44.0 }, "enabled": true, "isSecure": false }
+                        ]
                     }
-                    json!({
-                        "verdict": "confirmed",
-                        "effect": "done",
-                        "snapshotId": "snap_backdrop_1",
-                        "errorCode": null,
-                        "nothingSent": false,
-                        "detail": {
-                            "method": "phone.observe",
-                            "deviceId": DEVICE,
-                            "platform": "physical_ios",
-                            "foregroundBundle": "si.goat.goat2.native",
-                            "locked": false,
-                            "secureScreenDetected": false,
-                            "privacyCurtainActive": false,
-                            "surfaceAttested": true,
-                            "elements": [
-                                { "elementRef": { "snapshotId": "snap_backdrop_1", "refId": "@e1" }, "role": "window", "label": "", "bounds": { "x": 0.0, "y": 0.0, "width": 430.0, "height": 932.0 }, "enabled": true, "isSecure": false },
-                                { "elementRef": { "snapshotId": "snap_backdrop_1", "refId": "@e2" }, "role": "button", "label": "닫기", "bounds": { "x": 0.0, "y": 59.0, "width": 430.0, "height": 839.0 }, "enabled": true, "isSecure": false },
-                                { "elementRef": { "snapshotId": "snap_backdrop_1", "refId": "@e3" }, "role": "button", "label": "Continue", "bounds": { "x": 40.0, "y": 200.0, "width": 160.0, "height": 44.0 }, "enabled": true, "isSecure": false }
-                            ]
-                        }
-                    })
-                }
-                "act" => json!({
-                    "verdict": "refused",
-                    "effect": "not_sent",
+                })
+            }
+            "act" => json!({
+                "verdict": "refused",
+                "effect": "not_sent",
+                "snapshotId": null,
+                "errorCode": "target_covered",
+                "nothingSent": true,
+                "detail": { "reason": SAME_WINDOW }
+            }),
+            "tap_point" => {
+                tap_ref.fetch_add(1, Ordering::SeqCst);
+                json!({
+                    "verdict": "confirmed",
+                    "effect": "done",
                     "snapshotId": null,
-                    "errorCode": "target_covered",
-                    "nothingSent": true,
-                    "detail": { "reason": SAME_WINDOW }
-                }),
-                "tap_point" => {
-                    tap_ref.fetch_add(1, Ordering::SeqCst);
-                    json!({
-                        "verdict": "confirmed",
-                        "effect": "done",
-                        "snapshotId": null,
-                        "errorCode": null,
-                        "nothingSent": false,
-                        "detail": {
-                            "method": "phone.tapPoint",
-                            "x": req["params"]["x"],
-                            "y": req["params"]["y"]
-                        }
-                    })
-                }
-                _ => json!({}),
-            };
-            let mut out = json!({ "id": id, "ok": true, "result": result }).to_string();
-            out.push('\n');
-            let _ = write_half.write_all(out.as_bytes()).await;
+                    "errorCode": null,
+                    "nothingSent": false,
+                    "detail": {
+                        "method": "phone.tapPoint",
+                        "x": req["params"]["x"],
+                        "y": req["params"]["y"]
+                    }
+                })
+            }
+            _ => json!({}),
         }
     });
 

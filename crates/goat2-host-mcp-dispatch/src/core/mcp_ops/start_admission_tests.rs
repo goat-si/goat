@@ -43,6 +43,68 @@ fn finished_in_log(fx: &Fixture, thread: &ThreadId, run: &RunId) -> bool {
         .any(|line| matches!(line.event, LogEvent::RunFinished(done) if done.run_id == *run))
 }
 
+async fn receive_run(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<RunId>,
+    message: &str,
+) -> RunId {
+    tokio::time::timeout(HANG_GUARD, events.recv())
+        .await
+        .expect(message)
+        .expect("hook sender alive")
+}
+
+async fn newer_start(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<RunId>,
+    first: &RunId,
+    message: &str,
+) -> RunId {
+    loop {
+        let run = receive_run(events, message).await;
+        if run != *first {
+            return run;
+        }
+    }
+}
+
+#[track_caller]
+fn assert_no_engine_start(fx: &Fixture) {
+    assert_eq!(
+        fx.fake.turn_starts_held_by_all(),
+        0,
+        "the engine never got the start"
+    );
+    assert!(
+        fx.fake
+            .turn_attempts()
+            .iter()
+            .all(|(thread, _)| thread != &fx.child)
+    );
+}
+
+async fn cancel_until_interrupt(
+    fx: &Fixture,
+    late: &mut tokio::sync::mpsc::UnboundedReceiver<RunId>,
+    first: &RunId,
+) {
+    let cancelled = tokio::time::timeout(
+        HANG_GUARD,
+        fx.host
+            .mcp()
+            .task_cancel(&fx.caller, cancel_args(&fx.child, None)),
+    )
+    .await
+    .expect("task.cancel answers");
+    assert!(cancelled.is_ok(), "{cancelled:?}");
+    let paused = receive_run(late, "the detached interrupt passed its in-flight check").await;
+    assert_eq!(paused, *first);
+}
+
+async fn assert_shutdown_abandoned(fx: &Fixture) {
+    tokio::time::timeout(HANG_GUARD, fx.fake.shutdown_abandoned(&fx.child))
+        .await
+        .expect("the old session's shutdown is given up within the engine shutdown budget");
+}
+
 /// A fixture whose child pauses right before its start is registered as pending.
 async fn entering_fixture() -> (
     Fixture,
@@ -65,10 +127,7 @@ async fn task_cancel_while_a_start_enters_begin_run_stops_it_before_the_engine()
     // A start that reaches the engine waits here for good: the cancel must keep it away.
     let engine_hold = fx.fake.hold_all_turn_starts();
     send_input(&fx.host, &fx.child).await;
-    let run = tokio::time::timeout(HANG_GUARD, entered.recv())
-        .await
-        .expect("the child enters begin_run")
-        .expect("hook sender alive");
+    let run = receive_run(&mut entered, "the child enters begin_run").await;
 
     let mut cancel = Box::pin(fx.host.cancel_task(&fx.child, Some(REASON.into()), None));
     assert_waits(&mut cancel).await;
@@ -89,17 +148,7 @@ async fn task_cancel_while_a_start_enters_begin_run_stops_it_before_the_engine()
     assert_eq!(done.outcome, RunOutcome::Interrupted, "{done:?}");
     assert_eq!(done.reason.as_deref(), Some(REASON), "{done:?}");
     assert_eq!(done.stopped_by, None, "{done:?}");
-    assert_eq!(
-        fx.fake.turn_starts_held_by_all(),
-        0,
-        "the engine never got the start"
-    );
-    assert!(
-        fx.fake
-            .turn_attempts()
-            .iter()
-            .all(|(thread, _)| thread != &fx.child)
-    );
+    assert_no_engine_start(&fx);
     assert_nothing_left(&fx.host, &fx.child).await;
     assert!(
         fx.host.is_queue_held(&fx.child),
@@ -115,10 +164,7 @@ async fn stop_thread_while_a_start_enters_begin_run_stops_it_before_the_engine()
     let mut cards = fx.host.subscribe_card_updates();
     let engine_hold = fx.fake.hold_all_turn_starts();
     send_input(&fx.host, &fx.child).await;
-    let run = tokio::time::timeout(HANG_GUARD, entered.recv())
-        .await
-        .expect("the child enters begin_run")
-        .expect("hook sender alive");
+    let run = receive_run(&mut entered, "the child enters begin_run").await;
 
     let mut stop = Box::pin(fx.host.stop_thread(&fx.child, true));
     assert_waits(&mut stop).await;
@@ -132,17 +178,7 @@ async fn stop_thread_while_a_start_enters_begin_run_stops_it_before_the_engine()
     assert_eq!(done.outcome, RunOutcome::Interrupted, "{done:?}");
     assert_eq!(done.reason.as_deref(), Some("stopped"), "{done:?}");
     assert_eq!(done.stopped_by, Some(StoppedBy::Person), "{done:?}");
-    assert_eq!(
-        fx.fake.turn_starts_held_by_all(),
-        0,
-        "the engine never got the start"
-    );
-    assert!(
-        fx.fake
-            .turn_attempts()
-            .iter()
-            .all(|(thread, _)| thread != &fx.child)
-    );
+    assert_no_engine_start(&fx);
     assert!(
         fx.host.is_queue_held(&fx.child),
         "the input waits under a hold"
@@ -169,28 +205,12 @@ async fn a_late_out_of_band_interrupt_never_lands_on_a_newer_start() {
     let first_hold = fx.fake.hold_all_turn_starts();
     let interrupt_hold = fx.fake.hold_interrupt_calls();
     send_input(&fx.host, &fx.child).await;
-    let first = tokio::time::timeout(HANG_GUARD, armed.recv())
-        .await
-        .expect("the first start dispatches")
-        .expect("hook sender alive");
+    let first = receive_run(&mut armed, "the first start dispatches").await;
     assert_eq!(fx.fake.turn_starts_held_by_all(), 1);
 
     // The cancel answers; its detached interrupt finds the first start still in flight (the
     // actor waits on its own interrupt) and is paused right after that check.
-    let cancelled = tokio::time::timeout(
-        HANG_GUARD,
-        fx.host
-            .mcp()
-            .task_cancel(&fx.caller, cancel_args(&fx.child, None)),
-    )
-    .await
-    .expect("task.cancel answers");
-    assert!(cancelled.is_ok(), "{cancelled:?}");
-    let paused = tokio::time::timeout(HANG_GUARD, late.recv())
-        .await
-        .expect("the detached interrupt passed its in-flight check")
-        .expect("hook sender alive");
-    assert_eq!(paused, first);
+    cancel_until_interrupt(&fx, &mut late, &first).await;
 
     // The first start settles through the actor's own interrupt.
     interrupt_hold.release();
@@ -201,27 +221,11 @@ async fn a_late_out_of_band_interrupt_never_lands_on_a_newer_start() {
     let second_hold = fx.fake.hold_all_turn_starts();
     let (reply, _unawaited) = tokio::sync::oneshot::channel();
     assert!(fx.host.send(&fx.child, Msg::ResumeQueue(reply)));
-    let second = loop {
-        let run = tokio::time::timeout(HANG_GUARD, before.recv())
-            .await
-            .expect("the newer start reaches its dispatch")
-            .expect("hook sender alive");
-        if run != first {
-            break run;
-        }
-    };
+    let second = newer_start(&mut before, &first, "the newer start reaches its dispatch").await;
 
     // Only now is the late interrupt for the first start delivered.
     deliver_tx.send_replace(true);
-    let armed_second = loop {
-        let run = tokio::time::timeout(HANG_GUARD, armed.recv())
-            .await
-            .expect("the newer start dispatches")
-            .expect("hook sender alive");
-        if run != first {
-            break run;
-        }
-    };
+    let armed_second = newer_start(&mut armed, &first, "the newer start dispatches").await;
     assert_eq!(armed_second, second);
     second_hold.release();
     run_accepted(&fx, &mut cards, &fx.child, &second).await;
@@ -298,24 +302,8 @@ async fn stale_interrupt_fixture_with(
     let first_hold = fx.fake.hold_all_turn_starts();
     let interrupt_hold = fx.fake.hold_interrupt_calls();
     send_input(&fx.host, &fx.child).await;
-    let first = tokio::time::timeout(HANG_GUARD, armed.recv())
-        .await
-        .expect("the first start dispatches")
-        .expect("hook sender alive");
-    let cancelled = tokio::time::timeout(
-        HANG_GUARD,
-        fx.host
-            .mcp()
-            .task_cancel(&fx.caller, cancel_args(&fx.child, None)),
-    )
-    .await
-    .expect("task.cancel answers");
-    assert!(cancelled.is_ok(), "{cancelled:?}");
-    let stuck = tokio::time::timeout(HANG_GUARD, late.recv())
-        .await
-        .expect("the detached interrupt passed its in-flight check")
-        .expect("hook sender alive");
-    assert_eq!(stuck, first);
+    let first = receive_run(&mut armed, "the first start dispatches").await;
+    cancel_until_interrupt(&fx, &mut late, &first).await;
     interrupt_hold.release();
     let done = run_finished(&fx.host, &mut cards, &fx.child, &first).await;
     assert_eq!(done.outcome, RunOutcome::Interrupted, "{done:?}");
@@ -333,15 +321,12 @@ async fn an_interrupt_the_engine_never_answers_delays_the_next_start_at_most_the
 
     // The stale interrupt never completes: past the stop grace the next start goes on, on a
     // fresh engine session that interrupt (bound to the old one) can never reach.
-    let second = loop {
-        let run = tokio::time::timeout(HANG_GUARD, armed.recv())
-            .await
-            .expect("the next start must dispatch within the stop grace")
-            .expect("hook sender alive");
-        if run != first {
-            break run;
-        }
-    };
+    let second = newer_start(
+        &mut armed,
+        &first,
+        "the next start must dispatch within the stop grace",
+    )
+    .await;
     assert!(
         session_shut_down(&fx, &fx.child),
         "the session the stale interrupt is bound to was retired"
@@ -402,10 +387,7 @@ async fn a_late_stop_never_waits_for_the_engine_of_a_newer_start() {
     let (fx, mut entered, release) = entering_fixture().await;
     let engine_hold = fx.fake.hold_all_turn_starts();
     send_input(&fx.host, &fx.child).await;
-    let run = tokio::time::timeout(HANG_GUARD, entered.recv())
-        .await
-        .expect("the child enters begin_run")
-        .expect("hook sender alive");
+    let run = receive_run(&mut entered, "the child enters begin_run").await;
 
     let older = RunId::new("run-before");
     let mut late = Box::pin(fx.host.stop_run(&fx.child, true, Some(&older)));
@@ -464,10 +446,7 @@ async fn another_callers_stop_does_not_retire_my_stop_request() {
     ));
     // ... and an input starts a run, which registers before my message is even sent.
     send_input(&fx.host, &fx.child).await;
-    let run = tokio::time::timeout(HANG_GUARD, registered.recv())
-        .await
-        .expect("the new start registers")
-        .expect("hook sender alive");
+    let run = receive_run(&mut registered, "the new start registers").await;
 
     go_tx.send_replace(true);
     let answer = tokio::time::timeout(HANG_GUARD, mine)
@@ -495,20 +474,15 @@ async fn retiring_a_session_whose_engine_ignores_shutdown_never_holds_the_next_s
     let (reply, _unawaited) = tokio::sync::oneshot::channel();
     assert!(fx.host.send(&fx.child, Msg::ResumeQueue(reply)));
 
-    let second = loop {
-        let run = tokio::time::timeout(HANG_GUARD, armed.recv())
-            .await
-            .expect("the next start must run on a fresh session within the bound")
-            .expect("hook sender alive");
-        if run != first {
-            break run;
-        }
-    };
+    let second = newer_start(
+        &mut armed,
+        &first,
+        "the next start must run on a fresh session within the bound",
+    )
+    .await;
     second_hold.release();
     run_accepted(&fx, &mut cards, &fx.child, &second).await;
-    tokio::time::timeout(HANG_GUARD, fx.fake.shutdown_abandoned(&fx.child))
-        .await
-        .expect("the old session's shutdown is given up within the engine shutdown budget");
+    assert_shutdown_abandoned(&fx).await;
     assert_eq!(fx.fake.starts_cancelled_by_empty_interrupts(), 1);
     drop(never);
     fx.host.shutdown().await;
@@ -612,15 +586,12 @@ async fn a_stale_interrupt_never_retires_a_session_that_holds_an_open_runless_re
     tokio::time::advance(fx.host.options().stop_unresponsive_after * 2).await;
     // Then the engine answers it at last: the turn goes on, on the same session.
     drop(never);
-    let second = loop {
-        let run = tokio::time::timeout(HANG_GUARD, armed.recv())
-            .await
-            .expect("the next start runs once the interrupt is answered")
-            .expect("hook sender alive");
-        if run != first {
-            break run;
-        }
-    };
+    let second = newer_start(
+        &mut armed,
+        &first,
+        "the next start runs once the interrupt is answered",
+    )
+    .await;
     second_hold.release();
     run_accepted(&fx, &mut cards, &fx.child, &second).await;
     assert!(
@@ -649,15 +620,12 @@ async fn next_start(
 ) -> RunId {
     let (reply, _unawaited) = tokio::sync::oneshot::channel();
     assert!(fx.host.send(&fx.child, Msg::ResumeQueue(reply)));
-    loop {
-        let run = tokio::time::timeout(HANG_GUARD, armed.recv())
-            .await
-            .expect("the next start must run on a fresh session within the bound")
-            .expect("hook sender alive");
-        if run != *first {
-            return run;
-        }
-    }
+    newer_start(
+        armed,
+        first,
+        "the next start must run on a fresh session within the bound",
+    )
+    .await
 }
 
 /// The child's memory is turned off in the memory service, which sends its actor nothing: the
@@ -710,9 +678,7 @@ async fn retiring_a_session_with_withdrawn_memory_withdraws_it_before_the_shutdo
     fx.fake.hang_shutdown(&fx.child);
     let _second_hold = fx.fake.hold_all_turn_starts();
     next_start(&fx, &mut armed, &first).await;
-    tokio::time::timeout(HANG_GUARD, fx.fake.shutdown_abandoned(&fx.child))
-        .await
-        .expect("the old session's shutdown is given up within the engine shutdown budget");
+    assert_shutdown_abandoned(&fx).await;
 
     let marks = withdrawal_marks_of(&fx);
     assert_eq!(
@@ -748,9 +714,7 @@ async fn a_retirement_gives_up_a_withdrawal_the_engine_never_answers_before_the_
     let _withdrawal_hold = fx.fake.hold_withdrawals(&fx.child);
     let _second_hold = fx.fake.hold_all_turn_starts();
     next_start(&fx, &mut armed, &first).await;
-    tokio::time::timeout(HANG_GUARD, fx.fake.shutdown_abandoned(&fx.child))
-        .await
-        .expect("the old session's shutdown is given up within the engine shutdown budget");
+    assert_shutdown_abandoned(&fx).await;
 
     let marks = withdrawal_marks_of(&fx);
     assert_eq!(

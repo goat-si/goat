@@ -1,4 +1,3 @@
-// GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { resolvePastedPath } from "@goat2/client/path";
 import {
   addProjectRemoteSourceLabel,
@@ -32,7 +31,7 @@ import {
   remoteAddProjectTarget,
   resolveRemoteAddProjectTarget,
 } from "../../state/environments";
-import { getBrowseDirectoryPath } from "../../lib/projectPaths";
+import { getBrowseDirectoryPath } from "@goat2/client/project-paths";
 import {
   ADDON_ICON_CLASS,
   type CommandPaletteActionItem,
@@ -52,7 +51,6 @@ import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteBrowseBag } from "./usePaletteBrowse";
 import "../../i18n/groups/palette.ts";
 
-/** View stack navigation and the add-project / new-project flow entry points. */
 type PaletteViewNavigationInput = Pick<
   PaletteSessionBag & PaletteAddProjectStateBag & PaletteBrowseBag,
   | "addProjectEnvironmentOptions"
@@ -320,7 +318,6 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
     return [
       {
         value: `sources:${environmentId}`,
-        // GOAT 2 (lane RP): another machine's sources name it ("Add project on cc-07").
         label: addProjectSourcesLabel(environmentId) ?? gt("Sources"),
         items: sourceItems,
       },

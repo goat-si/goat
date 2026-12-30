@@ -11,13 +11,8 @@ const WINDOWS_RESERVED_STEMS: ReadonlySet<string> = new Set([
 /** Byte cap for a new page slug; the host's own label slugs use the same cap (`LABEL_SLUG_MAX_BYTES`). */
 const PAGE_SLUG_MAX_BYTES = 120;
 
-/**
- * Turns a page name typed by a person into a file-name slug the host accepts
- * (`goat2_memory::paths::validate_slug`): NFC, Unicode letters and digits (Rust
- * `char::is_alphanumeric` = `\\p{Alphabetic}` or `\\p{N}`) plus `-`, `_`, `.`; every other run of
- * characters becomes one `-`; no leading/trailing `-` or `.`; at most 120 bytes; never a Windows
- * device name. Returns null when nothing usable is left.
- */
+/** Match Rust’s alphanumeric check with Unicode Alphabetic and Number.
+ * The 120-byte limit counts UTF-8 bytes, and Windows reserves device names even with extensions. */
 export function buildMemoryPageSlug(rawName: string): string | null {
   const nfc = rawName.trim().replace(/\.md$/i, "").normalize("NFC");
   const parts: string[] = [];

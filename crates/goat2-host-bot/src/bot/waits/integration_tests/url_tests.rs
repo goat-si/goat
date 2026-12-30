@@ -74,31 +74,7 @@ async fn latched_match_survives_restart_and_expiry_then_delivers() {
     }
     host.shutdown().await;
     drop(host);
-    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-    let fake = Arc::new(crate::engine::fake::FakeEngine::new(
-        crate::engine::fake::FakeScript {
-            auto_finish: false,
-            ..Default::default()
-        },
-    ));
-    let host = Host::open(
-        {
-            let mut opts = crate::core::HostOptions::new(
-                dir.path().to_path_buf(),
-                1,
-                "t".into(),
-                "/tmp".into(),
-            );
-            opts.bot_runtime = Some(crate::BotService::FACTORY);
-            opts
-        },
-        Arc::new(store),
-        fake,
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+    let (host, _) = open_wait_host(dir.path()).await;
     assert_eq!(
         serde_json::to_value(&host.bot_services().waits.lock().unwrap().entries[0]).unwrap()["firedReason"],
         "matched"

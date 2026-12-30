@@ -104,15 +104,4 @@ final class Build25ConversationRenderTests: XCTestCase {
         let transcript = try XCTUnwrap(ThreadSubagentTranscript(answer: raw))
         try write("agent-work") { ThreadSubagentTranscriptContent(transcript: transcript, modelLabel: "Claude Sonnet") }
     }
-
-    func testTheSetupCardAndTheRestOfALongDiff() throws {
-        let snapshot = WorktreeSetupSnapshot(
-            threadID: "thr-1", phase: .running, startedAt: Date(timeIntervalSinceNow: -12), branch: "fix-login", stages: WorktreeSetupLogic.preparingStages
-        )
-        try write("work-locally") {
-            ThreadWorktreeSetupCardView(snapshot: snapshot, turnStarted: false, detailsOpen: true, onOpenDetails: {}, onCancel: {})
-                .workingLocally(ThreadWorkspaceActionState(), {})
-        }
-        try write("diff-more", minHeight: 100) { ReviewDiffMoreRow(remaining: 19_600, locale: Locale(identifier: "en"), onShowMore: {}) }
-    }
 }

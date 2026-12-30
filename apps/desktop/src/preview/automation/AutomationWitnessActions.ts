@@ -1,6 +1,4 @@
-// Page witness port actions (split out of AutomationActions.ts): actionProbe, the non-admitting pre/post state probe
-// for S2-19 / BD-213 verification, now with the single-hop in-page action witness, and waitInPage, the in-page DOM wait.
-// Both return booleans, counters and hashes only; text waits and focused-field hashes stay fenced after a secret fill.
+// Text waits and focused-field hashes stay fenced after a secret fill.
 import { createHash } from "node:crypto";
 import {
   MAX_PAGE_WAIT_MS,
@@ -22,11 +20,8 @@ import { rawNavUrlAndTitle, type ActionContext } from "./AutomationActions.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
 import { expandRedactedCookies } from "./cookieEligibility.ts";
 
-/** A witness read waits at most this long on top of its settle window (a blocked page must not stall an action). */
 const WITNESS_READ_MS = 250;
-/** Host-side slack over the in-page wait's own timeout. */
 const IN_PAGE_SLACK_MS = 250;
-/** Kept free before a settle step's deadline, so its answer still arrives in time. */
 const SETTLE_REPLY_RESERVE_MS = 50;
 /** Tries in a row a page may leave unanswered while one document replaces another. */
 const MAX_FAILED_SETTLE_RUNS = 20;
@@ -40,9 +35,7 @@ export interface ActionProbeOptions {
   readonly backendNodeId?: number;
   readonly frameId?: string;
   readonly readDialog?: boolean;
-  /** Read the focused element's hashes (skipped while the page is behind a secret fence). */
   readonly readActiveElement?: boolean;
-  /** Read (and on first use install) the in-page action witness; settleMs waits for the first change. */
   readonly witness?: PageWitnessArgs;
 }
 
@@ -58,12 +51,8 @@ export interface ActionProbeResult {
 }
 
 export interface AutomationWitnessPort {
-  /**
-   * DOM wait checked inside the page (isolated world, MutationObserver + animation frame): a CSS selector of any
-   * element and/or normalized rendered text. null when the document went away mid-wait (a navigation): wait again.
-   */
+  // Retry a null result because navigation can interrupt an in-page wait.
   waitInPage?(ref: AgentTabRef, args: PageWaitArgs, options?: { readonly deadlineAt?: number }): Promise<PageWaitResult | null | AutomationRefusal>;
-  /** Waits in the page until its DOM stops changing: read only, counts only, over before the deadline. */
   domSettle?(ref: AgentTabRef, args: DomSettleArgs, options?: { readonly deadlineAt?: number }): Promise<DomSettleResult | AutomationRefusal>;
   /** Installs the action witness early (after a read), so the next action can tell a quiet page from a busy one. */
   primeWitness?(ref: AgentTabRef): void;
@@ -107,7 +96,6 @@ export function createWitnessActions(ctx: ActionContext): {
           if (readActive && active !== undefined) activeElement = active;
         }
       }
-      // URL, nav phase and target are read after the witness's settle window.
       const checked = ctx.live(ref);
       if ("kind" in checked) return checked;
       const raw = rawNavUrlAndTitle(checked.state, checked.tab.url);
@@ -202,7 +190,6 @@ export function createWitnessActions(ctx: ActionContext): {
           const reply = parseDomSettleReply(ran.value);
           return reply ? answer(reply.status, reply.mutations) : refusal("unavailable", "The page did not answer the settle check.");
         }
-        // Another document took the page's place: watch that one for the time left.
         await new Promise((resolve) => setTimeout(resolve, FAILED_SETTLE_RUN_PAUSE_MS));
       }
       return refusal("unavailable", "The page kept replacing its document.");

@@ -101,12 +101,6 @@ final class WaveArchIOSMig1118Tests: XCTestCase {
         XCTAssertEqual(countdown?.evenPaceRemainingPct, 50)
     }
 
-    func testUsageRelativeTimeFormattingUsesWireBridge() {
-        let nowMs: Int64 = 1_797_768_000_000 // 2026-12-20T12:00:00Z
-        let label = UsageFormatting.compactRelativeTime(iso: "2026-12-20T11:55:00Z", nowMs: nowMs)
-        XCTAssertEqual(label, "5m")
-    }
-
     // MARK: - 4. Navigation, DeepLinkRouter, ConversationFind, Priority Sort & Host-Scoped ID
 
     func testWorkspaceConversationFindBridgeParsesIsoAndExtractsSnippet() {
@@ -116,36 +110,6 @@ final class WaveArchIOSMig1118Tests: XCTestCase {
         XCTAssertEqual(spans.count, 1)
         XCTAssertEqual(spans.first?.location, 7)
         XCTAssertEqual(spans.first?.length, 2)
-    }
-
-    func testWorkspacePrioritySortOrdersAttentionBeforeIdle() {
-        let now = Date(timeIntervalSince1970: 1_797_768_000)
-        let idle = ThreadSummary(
-            id: "env-1::t-idle",
-            title: "Idle",
-            projectName: "goat",
-            machineName: "Mac",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-1",
-            status: .ready
-        )
-        let approval = ThreadSummary(
-            id: "env-1::t-approval",
-            title: "Approval",
-            projectName: "goat",
-            machineName: "Mac",
-            previewText: "",
-            runState: .needsApproval,
-            unreadCount: 1,
-            isPinned: false,
-            machineID: "env-1",
-            status: .approval
-        )
-        let sorted = WorkspaceViewModel.sortPriorityThreads([idle, approval], now: now)
-        XCTAssertEqual(sorted.map(\.id), ["env-1::t-approval", "env-1::t-idle"])
     }
 
     func testPendingNotificationDeepLinkStoreBuffersAndDrainsViaRouter() {

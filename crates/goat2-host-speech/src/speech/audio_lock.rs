@@ -1,10 +1,5 @@
-//! Cross-platform file-backed cooperative audio capture lock (`flock(2)` on Unix, `LockFileEx` on
-//! Windows).
-//!
-//! Prevents concurrent local microphone capture sessions (dictation, live voice, multiple tabs, or
-//! separate processes on the same host) from colliding on audio input. Acquires are strictly
-//! non-blocking, return a structured busy error on contention, never unlink the lock file (avoiding
-//! inode-swap races), and release automatically on [`Drop`] or process crash.
+//! Nonblocking microphone lock across tasks and processes (flock on Unix, LockFileEx on Windows).
+//! Never unlink the file. A replacement inode would allow simultaneous owners.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -20,12 +15,10 @@ pub const AUDIO_CAPTURE_LOCK_RELATIVE_PATH: &str = "speech/audio-capture.lock";
 /// Upper bound on owner metadata bytes read from a contended lock file.
 const MAX_OWNER_METADATA_BYTES: u64 = 1024;
 
-/// Global in-process registry keyed by normalized lock path, paired with OS file locking so
-/// same-process contention and cross-process contention both fail fast and deterministically.
+/// Normalized paths catch contention within the process before the OS lock.
 static IN_PROCESS_LOCKS: LazyLock<Mutex<HashMap<PathBuf, AudioLockOwner>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Kind of local audio capture holding the cooperative host lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioCaptureKind {
@@ -42,7 +35,6 @@ impl fmt::Display for AudioCaptureKind {
     }
 }
 
-/// Metadata identifying the current holder of an [`AudioCaptureLock`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioLockOwner {
@@ -63,7 +55,6 @@ impl AudioLockOwner {
     }
 }
 
-/// Errors returned when acquiring [`AudioCaptureLock`].
 #[derive(Debug, thiserror::Error)]
 pub enum AudioLockError {
     #[error("{}", format_busy_message(.holder.as_ref()))]
@@ -90,16 +81,12 @@ fn format_busy_message(holder: Option<&AudioLockOwner>) -> String {
     }
 }
 
-/// Returns the default cooperative audio capture lock path under `data_dir`.
 #[must_use]
 pub fn default_lock_path(data_dir: &Path) -> PathBuf {
     data_dir.join(AUDIO_CAPTURE_LOCK_RELATIVE_PATH)
 }
 
-/// RAII guard for the host's cooperative audio capture lock.
-///
-/// The lock file stays on disk when dropped; releasing the OS handle (or crashing the process)
-/// immediately releases the kernel advisory lock without any stale-lock cleanup race.
+/// Dropping the handle or exiting releases the lock without deleting the file.
 #[derive(Debug)]
 pub struct AudioCaptureLock {
     file: Option<File>,
@@ -109,7 +96,6 @@ pub struct AudioCaptureLock {
 }
 
 impl AudioCaptureLock {
-    /// Attempts a non-blocking acquire on the default lock file inside `data_dir`.
     pub fn try_acquire_in_data_dir(
         data_dir: &Path,
         owner: AudioLockOwner,
@@ -117,14 +103,10 @@ impl AudioCaptureLock {
         Self::try_acquire(&default_lock_path(data_dir), owner)
     }
 
-    /// Attempts a non-blocking exclusive acquire on `path`.
-    ///
-    /// Returns [`AudioLockError::Busy`] immediately if another task in this process or another
-    /// process on the same host currently holds the lock.
+    /// Returns [`AudioLockError::Busy`] immediately on local or cross-process contention.
     pub fn try_acquire(path: &Path, owner: AudioLockOwner) -> Result<Self, AudioLockError> {
         let canonical_key = prepare_and_normalize_lock_path(path)?;
 
-        // Layer 1: deterministic in-process non-blocking exclusion.
         {
             let mut active = IN_PROCESS_LOCKS.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(existing) = active.get(&canonical_key) {
@@ -140,7 +122,6 @@ impl AudioCaptureLock {
             key: Some(canonical_key.clone()),
         };
 
-        // Layer 2: OS kernel cooperative lock (`flock` on Unix, `LockFileEx` on Windows).
         let mut file = open_lock_file(&canonical_key, path)?;
         match file.try_lock() {
             Ok(()) => {
@@ -171,13 +152,11 @@ impl AudioCaptureLock {
         }
     }
 
-    /// Returns the original lock file path.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Returns the owner metadata associated with this held lock.
     #[must_use]
     pub fn owner(&self) -> &AudioLockOwner {
         &self.owner
@@ -186,8 +165,7 @@ impl AudioCaptureLock {
 
 impl Drop for AudioCaptureLock {
     fn drop(&mut self) {
-        // Release the OS kernel lock BEFORE removing the in-process entry so a subsequent
-        // same-process acquirer immediately sees the OS file unlocked.
+        // Unlock the file first so a local successor can acquire it immediately.
         if let Some(file) = self.file.take() {
             let _ = file.unlock();
             drop(file);

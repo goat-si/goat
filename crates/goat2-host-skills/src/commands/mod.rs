@@ -1,7 +1,4 @@
-//! Slash commands that people and projects write as Markdown files for their harness.
-//!
-//! Only the name and the frontmatter are read. The file's text stays with the harness, which runs the
-//! command itself: nothing here expands arguments, runs a shell line or loads an extension.
+//! List Markdown slash commands by name and frontmatter. The harness alone executes them.
 
 use std::collections::{HashSet, VecDeque};
 use std::fs;
@@ -21,7 +18,6 @@ mod tests;
 
 /// Folders below a command folder, the command's own included.
 const MAX_DEPTH: usize = 4;
-/// Commands listed for one harness.
 const MAX_COMMANDS: usize = 200;
 
 /// A command one harness reads from a Markdown file.
@@ -64,10 +60,8 @@ struct Folder {
     workspace: Option<PathBuf>,
 }
 
-/// The commands the harness of driver reads: the workspace's, nearest folder first, then the
-/// person's. The first of a name wins. A harness without Markdown commands has none, and an untrusted
-/// workspace gives none. Codex has none either: its app-server, which GOAT runs, sends /prompts:name to
-/// the model as it is typed.
+/// Search trusted project folders nearest first, then personal commands. The first name wins.
+/// Codex passes `/prompts:name` through unchanged.
 pub fn list_static_commands(
     driver: &str,
     cwd: Option<&Path>,
@@ -80,7 +74,6 @@ pub fn list_static_commands(
     list_in(harness_id, cwd, places.as_ref())
 }
 
-/// The command folders of a harness in a project, and how it names what is in them.
 fn in_projects(harness_id: &str) -> Option<(&'static [&'static str], Names)> {
     Some(match harness_id {
         "claude" => (&[".claude/commands"], Names::Joined(':')),
@@ -95,7 +88,6 @@ fn in_projects(harness_id: &str) -> Option<(&'static [&'static str], Names)> {
     })
 }
 
-/// The command folders of a harness for all projects.
 fn of_person(harness_id: &str, places: &Places) -> Vec<PathBuf> {
     match harness_id {
         "claude" => vec![places.claude().join("commands")],
@@ -111,9 +103,7 @@ fn of_person(harness_id: &str, places: &Places) -> Vec<PathBuf> {
     }
 }
 
-/// Tells of a name whether one of the project's own files gives it to the harness of driver, as a command
-/// or as a skill it lists like one. No file is read and no folder listed, so it also serves a workspace
-/// the person does not trust.
+/// Match project commands or skills without reading even an untrusted workspace.
 pub fn project_commands(driver: &str, cwd: &Path) -> impl Fn(&str) -> bool + use<> {
     let harness_id = harness_id_for_driver(driver);
     let (below, names) = harness_id

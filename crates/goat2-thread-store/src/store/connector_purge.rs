@@ -202,7 +202,9 @@ impl Store {
             return Err(self.identity_refusal(id, &slot.dir));
         };
         // From here a start must read the log again instead of trusting the cached card.
-        lock(&self.shared).index.mark(id.as_str(), true, false)?;
+        lock(&self.shared)
+            .index
+            .mark_durable(id.as_str(), true, false)?;
         slot.durable_dirty = true;
 
         let mut rewrite = Rewrite {

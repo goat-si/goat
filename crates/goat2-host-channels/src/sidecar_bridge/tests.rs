@@ -53,6 +53,25 @@ struct FakeSink {
 }
 
 impl FakeSink {
+    fn with_updates() -> (Arc<Self>, mpsc::UnboundedSender<ThreadId>) {
+        let sink = Arc::new(Self::default());
+        let (tx, rx) = mpsc::unbounded_channel();
+        *sink.updates.lock().unwrap() = Some(rx);
+        (sink, tx)
+    }
+
+    fn set_reply(&self, tid: &str, seq: u64, run_id: Option<String>, text: &str) {
+        self.replies.lock().unwrap().insert(
+            tid.to_owned(),
+            vec![ChannelReplyItem {
+                seq,
+                run_id,
+                text: text.into(),
+                is_result: true,
+            }],
+        );
+    }
+
     fn delivered(&self) -> Vec<UnifiedInboundMessage> {
         self.delivered.lock().unwrap().clone()
     }
@@ -155,6 +174,30 @@ fn manifest(slot_id: &str, base_url: &str) -> SidecarSlotManifest {
     }
 }
 
+fn relay_input(
+    base_url: &str,
+    enabled: bool,
+    bearer_token: Option<SecretPlaintext>,
+) -> SidecarSlotInput {
+    SidecarSlotInput {
+        slot_id: "relay".into(),
+        display_name: "Relay".into(),
+        base_url: base_url.into(),
+        enabled,
+        target_bot_id: None,
+        effective_runtime_mode: None,
+        allowed_sender_ids: None,
+        open_dm: None,
+        allow_attachments: None,
+        backpressure_policy: None,
+        events_path: None,
+        health_path: None,
+        outbound_path: None,
+        shutdown_path: None,
+        bearer_token,
+    }
+}
+
 /// A bridge on `dir` with one saved slot and its token, its inbound sink installed (not started).
 fn bridge_with(dir: &Path, m: &SidecarSlotManifest, sink: &Arc<FakeSink>) -> Arc<SidecarBridge> {
     bridge_tuned(dir, m, sink, tune)
@@ -214,6 +257,43 @@ fn msg(sender: &str, text: &str) -> Value {
     json!({ "senderId": sender, "text": text })
 }
 
+async fn live_event(
+    bridge: &SidecarBridge,
+    id: Option<&str>,
+    kind: &str,
+    payload: Value,
+    at: i64,
+) -> Result<(), pump::Halt> {
+    bridge
+        .process_event(
+            envelope("relay", id, kind, payload, at),
+            EventOrigin::Live,
+            EP,
+        )
+        .await
+}
+
+async fn live_message(
+    bridge: &SidecarBridge,
+    id: Option<&str>,
+    payload: Value,
+    at: i64,
+) -> Result<(), pump::Halt> {
+    live_event(bridge, id, "message.inbound", payload, at).await
+}
+
+fn seed_pending(bridge: &SidecarBridge, id: &str, payload: Value, key: &str, endpoint: &str) {
+    bridge
+        .db
+        .begin_inbound(
+            &envelope("relay", Some(id), "message.inbound", payload, 1),
+            key,
+            endpoint,
+            1,
+        )
+        .unwrap();
+}
+
 async fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + WAIT;
     while !cond() {
@@ -223,6 +303,17 @@ async fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+async fn wait_for_acceptance(bridge: &SidecarBridge, request_id: &str) {
+    wait_until("accepted", || {
+        bridge
+            .db
+            .outbound(request_id)
+            .unwrap()
+            .is_some_and(|r| r.state == SidecarDeliveryReceiptState::SidecarAccepted)
+    })
+    .await;
 }
 
 // ---------------------------------------------------------------- gate (no HTTP)
@@ -237,40 +328,19 @@ async fn empty_allowlist_rejects_every_sender_for_message_and_app_events_unless_
     let app = Arc::new(FakeAppSink::default());
     bridge.set_app_event_sink(app.clone());
 
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("e1"),
-                "message.inbound",
-                msg("alice", "hi"),
-                1,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("e1"), msg("alice", "hi"), 1)
         .await
         .unwrap();
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("e2"),
-                "reaction.added",
-                json!({"senderId": "alice"}),
-                2,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
-        .await
-        .unwrap();
-    bridge
-        .process_event(
-            envelope("relay", Some("e3"), "presence.changed", json!({}), 3),
-            EventOrigin::Live,
-            EP,
-        )
+    live_event(
+        &bridge,
+        Some("e2"),
+        "reaction.added",
+        json!({"senderId": "alice"}),
+        2,
+    )
+    .await
+    .unwrap();
+    live_event(&bridge, Some("e3"), "presence.changed", json!({}), 3)
         .await
         .unwrap();
     assert!(
@@ -291,76 +361,39 @@ async fn empty_allowlist_rejects_every_sender_for_message_and_app_events_unless_
     // A non-empty allowlist admits only listed senders (also for non-message events).
     m.allowed_sender_ids = vec!["alice".into()];
     bridge.manifests.save(&m).unwrap();
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("e4"),
-                "message.inbound",
-                msg("mallory", "hi"),
-                4,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("e4"), msg("mallory", "hi"), 4)
         .await
         .unwrap();
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("e5"),
-                "reaction.added",
-                json!({"senderId": "mallory"}),
-                5,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
-        .await
-        .unwrap();
-    bridge
-        .process_event(
-            envelope("relay", Some("e6"), "reaction.added", json!({}), 6),
-            EventOrigin::Live,
-            EP,
-        )
+    live_event(
+        &bridge,
+        Some("e5"),
+        "reaction.added",
+        json!({"senderId": "mallory"}),
+        5,
+    )
+    .await
+    .unwrap();
+    live_event(&bridge, Some("e6"), "reaction.added", json!({}), 6)
         .await
         .unwrap();
     assert!(sink.delivered().is_empty());
     assert!(app.events.lock().unwrap().is_empty());
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("e7"),
-                "reaction.added",
-                json!({"senderId": "alice"}),
-                7,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
-        .await
-        .unwrap();
+    live_event(
+        &bridge,
+        Some("e7"),
+        "reaction.added",
+        json!({"senderId": "alice"}),
+        7,
+    )
+    .await
+    .unwrap();
     assert_eq!(app.events.lock().unwrap().len(), 1);
 
     // open_dm with an empty allowlist admits any sender.
     m.allowed_sender_ids.clear();
     m.open_dm = true;
     bridge.manifests.save(&m).unwrap();
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("e8"),
-                "message.inbound",
-                msg("mallory", "hello"),
-                8,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("e8"), msg("mallory", "hello"), 8)
         .await
         .unwrap();
     assert_eq!(sink.delivered().len(), 1);
@@ -376,14 +409,7 @@ async fn admitted_message_uses_host_routing_and_never_the_event_s() {
         "targetBotId": "owner-bot", "runtimeMode": "full-access", "linked": true, "owner": true,
         "attachments": [{"name": "a.png", "mimeType": "image/png", "url": "http://10.0.0.1/a.png"}]
     });
-    bridge
-        .process_event(
-            envelope("relay", Some("m1"), "message.inbound", payload, 1),
-            EventOrigin::Live,
-            EP,
-        )
-        .await
-        .unwrap();
+    live_message(&bridge, Some("m1"), payload, 1).await.unwrap();
     let got = sink.delivered();
     assert_eq!(got.len(), 1);
     let m = &got[0];
@@ -419,12 +445,7 @@ async fn direct_chat_external_app_payload_is_wrapped_in_non_spoofable_frame() {
         "senderId": "alice",
         "text": spoofed
     });
-    bridge
-        .process_event(
-            envelope("relay", Some("m-spoof"), "message.inbound", payload, 1),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("m-spoof"), payload, 1)
         .await
         .unwrap();
     let got = sink.delivered();
@@ -472,64 +493,30 @@ async fn dedup_survives_restart_and_ignores_received_at_ms() {
     {
         let bridge = bridge_with(dir.path(), &m, &sink);
         // No SSE id: the key hashes slot, type and canonical payload.
-        bridge
-            .process_event(
-                envelope(
-                    "relay",
-                    None,
-                    "message.inbound",
-                    json!({"text": "hi", "senderId": "alice"}),
-                    1_000,
-                ),
-                EventOrigin::Live,
-                EP,
-            )
-            .await
-            .unwrap();
-        bridge
-            .process_event(
-                envelope(
-                    "relay",
-                    Some("x1"),
-                    "message.inbound",
-                    msg("alice", "two"),
-                    1_001,
-                ),
-                EventOrigin::Live,
-                EP,
-            )
+        live_message(
+            &bridge,
+            None,
+            json!({"text": "hi", "senderId": "alice"}),
+            1_000,
+        )
+        .await
+        .unwrap();
+        live_message(&bridge, Some("x1"), msg("alice", "two"), 1_001)
             .await
             .unwrap();
         assert_eq!(sink.delivered().len(), 2);
     }
     // A new bridge on the same data dir (a host restart); same events, other arrival times and key order.
     let bridge = bridge_with(dir.path(), &m, &sink);
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                None,
-                "message.inbound",
-                json!({"senderId": "alice", "text": "hi"}),
-                9_999_999,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
-        .await
-        .unwrap();
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("x1"),
-                "message.inbound",
-                msg("alice", "two"),
-                8_888_888,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(
+        &bridge,
+        None,
+        json!({"senderId": "alice", "text": "hi"}),
+        9_999_999,
+    )
+    .await
+    .unwrap();
+    live_message(&bridge, Some("x1"), msg("alice", "two"), 8_888_888)
         .await
         .unwrap();
     assert_eq!(
@@ -563,18 +550,7 @@ async fn pending_rows_recover_to_delivered_and_a_failed_admission_keeps_the_curs
     let m = manifest("relay", "http://127.0.0.1:9");
     {
         let bridge = bridge_with(dir.path(), &m, &sink);
-        bridge
-            .process_event(
-                envelope(
-                    "relay",
-                    Some("c1"),
-                    "message.inbound",
-                    msg("alice", "one"),
-                    1,
-                ),
-                EventOrigin::Live,
-                EP,
-            )
+        live_message(&bridge, Some("c1"), msg("alice", "one"), 1)
             .await
             .unwrap();
         assert_eq!(
@@ -583,18 +559,7 @@ async fn pending_rows_recover_to_delivered_and_a_failed_admission_keeps_the_curs
         );
         // Admission fails: the row stays Pending and the cursor does not move.
         sink.fail_deliver.store(true, Ordering::SeqCst);
-        bridge
-            .process_event(
-                envelope(
-                    "relay",
-                    Some("c2"),
-                    "message.inbound",
-                    msg("alice", "two"),
-                    2,
-                ),
-                EventOrigin::Live,
-                EP,
-            )
+        live_message(&bridge, Some("c2"), msg("alice", "two"), 2)
             .await
             .unwrap_err();
         assert_eq!(
@@ -661,12 +626,7 @@ async fn admission_gives_up_after_the_attempt_limit() {
     let sink = Arc::new(FakeSink::default());
     sink.fail_deliver.store(true, Ordering::SeqCst);
     let bridge = bridge_with(dir.path(), &manifest("relay", "http://127.0.0.1:9"), &sink);
-    bridge
-        .process_event(
-            envelope("relay", Some("f1"), "message.inbound", msg("alice", "x"), 1),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("f1"), msg("alice", "x"), 1)
         .await
         .unwrap_err();
     for _ in 1..MAX_INBOUND_ATTEMPTS {
@@ -689,21 +649,12 @@ async fn manifest_is_owner_only_refuses_unknown_fields_and_never_holds_the_token
     let dir = tempfile::tempdir().unwrap();
     let bridge = SidecarBridge::open_with(dir.path(), Some(tune)).unwrap();
     let input = SidecarSlotInput {
-        slot_id: "relay".into(),
-        display_name: "Relay".into(),
-        base_url: "http://127.0.0.1:9".into(),
-        enabled: false,
-        target_bot_id: None,
-        effective_runtime_mode: None,
         allowed_sender_ids: Some(vec![" alice ".into(), "alice".into(), String::new()]),
-        open_dm: None,
-        allow_attachments: None,
-        backpressure_policy: None,
-        events_path: None,
-        health_path: None,
-        outbound_path: None,
-        shutdown_path: None,
-        bearer_token: Some(SecretPlaintext::new(TOKEN)),
+        ..relay_input(
+            "http://127.0.0.1:9",
+            false,
+            Some(SecretPlaintext::new(TOKEN)),
+        )
     };
     let BotChannelResult::SidecarSlot { slot } = bridge.upsert_slot(input.clone()).await.unwrap()
     else {
@@ -796,6 +747,19 @@ struct Mock {
     /// When set, a 200 answer carries this plain-text body instead of JSON.
     plain_ack: Mutex<Option<String>>,
     ack_external_id: Mutex<String>,
+}
+
+impl Mock {
+    async fn wait_for_stream(&self) {
+        wait_until("SSE connect", || {
+            !self.last_event_ids.lock().unwrap().is_empty()
+        })
+        .await;
+    }
+
+    async fn wait_for_connect_count(&self, what: &str, count: usize) {
+        wait_until(what, || self.last_event_ids.lock().unwrap().len() == count).await;
+    }
 }
 
 async fn start_mock(
@@ -924,10 +888,7 @@ async fn every_reconnect_resumes_from_the_committed_cursor_not_the_last_id_read(
     let m = manifest("relay", &base);
     let bridge = bridge_with(dir.path(), &m, &sink);
     bridge.start(sink.clone());
-    wait_until("first SSE connect", || {
-        mock.last_event_ids.lock().unwrap().len() == 1
-    })
-    .await;
+    mock.wait_for_connect_count("first SSE connect", 1).await;
     assert_eq!(mock.last_event_ids.lock().unwrap()[0], None);
     let committed = |id: &str| {
         bridge
@@ -954,10 +915,7 @@ async fn every_reconnect_resumes_from_the_committed_cursor_not_the_last_id_read(
 
     // The generation that read k2 ended; the next one admits k2 from the ledger, then resumes
     // the stream from the committed k1 (never from the k2 the old stream had read).
-    wait_until("second SSE connect", || {
-        mock.last_event_ids.lock().unwrap().len() == 2
-    })
-    .await;
+    mock.wait_for_connect_count("second SSE connect", 2).await;
     assert_eq!(
         mock.last_event_ids.lock().unwrap()[1].as_deref(),
         Some("k1")
@@ -970,10 +928,7 @@ async fn every_reconnect_resumes_from_the_committed_cursor_not_the_last_id_read(
 
     // Mid-run reconnect from Settings: resumes from the committed k2, no POST /shutdown.
     bridge.reconnect_slot("relay").await.unwrap();
-    wait_until("third SSE connect", || {
-        mock.last_event_ids.lock().unwrap().len() == 3
-    })
-    .await;
+    mock.wait_for_connect_count("third SSE connect", 3).await;
     assert_eq!(
         mock.last_event_ids.lock().unwrap()[2].as_deref(),
         Some("k2")
@@ -993,10 +948,7 @@ async fn every_reconnect_resumes_from_the_committed_cursor_not_the_last_id_read(
     // Boot: a new bridge resumes from the committed cursor in SQLite.
     let bridge = bridge_with(dir.path(), &m, &sink);
     bridge.start(sink.clone());
-    wait_until("boot SSE connect", || {
-        mock.last_event_ids.lock().unwrap().len() == 4
-    })
-    .await;
+    mock.wait_for_connect_count("boot SSE connect", 4).await;
     assert_eq!(
         mock.last_event_ids.lock().unwrap()[3].as_deref(),
         Some("k2")
@@ -1012,30 +964,13 @@ async fn pending_rows_replay_before_the_stream_opens_on_start() {
     let m = manifest("relay", &base);
     {
         let bridge = bridge_with(dir.path(), &m, &sink);
-        bridge
-            .db
-            .begin_inbound(
-                &envelope(
-                    "relay",
-                    Some("p1"),
-                    "message.inbound",
-                    msg("alice", "held"),
-                    1,
-                ),
-                "evt:p1",
-                &m.base_url,
-                1,
-            )
-            .unwrap();
+        seed_pending(&bridge, "p1", msg("alice", "held"), "evt:p1", &m.base_url);
     }
     let bridge = bridge_with(dir.path(), &m, &sink);
     *sink.connect_probe.lock().unwrap() = Some(mock.clone());
     bridge.start(sink.clone());
     wait_until("replayed delivery", || !sink.delivered().is_empty()).await;
-    wait_until("SSE connect", || {
-        !mock.last_event_ids.lock().unwrap().is_empty()
-    })
-    .await;
+    mock.wait_for_stream().await;
     assert_eq!(
         sink.delivered()[0].text,
         gate::frame_untrusted_external_app_payload("sidecar:relay", "held")
@@ -1053,15 +988,10 @@ async fn replies_persist_before_send_keep_only_allowlisted_ack_fields_and_confir
     let dir = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
     let (base, mock) = start_mock(vec![rx]).await;
-    let sink = Arc::new(FakeSink::default());
-    let (updates_tx, updates_rx) = mpsc::unbounded_channel();
-    *sink.updates.lock().unwrap() = Some(updates_rx);
+    let (sink, updates_tx) = FakeSink::with_updates();
     let bridge = bridge_with(dir.path(), &manifest("relay", &base), &sink);
     bridge.start(sink.clone());
-    wait_until("SSE connect", || {
-        !mock.last_event_ids.lock().unwrap().is_empty()
-    })
-    .await;
+    mock.wait_for_stream().await;
     tx.send((
         "in1".into(),
         "message.inbound".into(),
@@ -1070,15 +1000,7 @@ async fn replies_persist_before_send_keep_only_allowlisted_ack_fields_and_confir
     .unwrap();
     wait_until("delivery", || sink.delivered().len() == 1).await;
     let tid = sink.delivered()[0].suggested_thread_id.clone();
-    sink.replies.lock().unwrap().insert(
-        tid.clone(),
-        vec![ChannelReplyItem {
-            seq: 7,
-            run_id: Some("run-1".into()),
-            text: "pong".into(),
-            is_result: true,
-        }],
-    );
+    sink.set_reply(&tid, 7, Some("run-1".into()), "pong");
 
     // Hold the sidecar's answer: the row must already be PendingSend while the POST is in flight.
     let (release, gate_rx) = oneshot::channel();
@@ -1156,17 +1078,12 @@ async fn unauthorized_send_fails_the_receipt_without_a_retry_loop_and_alerts_the
     let dir = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
     let (base, mock) = start_mock(vec![rx]).await;
-    let sink = Arc::new(FakeSink::default());
-    let (updates_tx, updates_rx) = mpsc::unbounded_channel();
-    *sink.updates.lock().unwrap() = Some(updates_rx);
+    let (sink, updates_tx) = FakeSink::with_updates();
     let bridge = bridge_with(dir.path(), &manifest("relay", &base), &sink);
     let app = Arc::new(FakeAppSink::default());
     bridge.set_app_event_sink(app.clone());
     bridge.start(sink.clone());
-    wait_until("SSE connect", || {
-        !mock.last_event_ids.lock().unwrap().is_empty()
-    })
-    .await;
+    mock.wait_for_stream().await;
     tx.send(("in1".into(), "message.inbound".into(), msg("alice", "hi")))
         .unwrap();
     wait_until("delivery", || sink.delivered().len() == 1).await;
@@ -1243,16 +1160,10 @@ async fn stop_and_restart_and_remove_send_shutdown_and_remove_forgets_the_slot()
     let sink = Arc::new(FakeSink::default());
     let bridge = bridge_with(dir.path(), &manifest("relay", &base), &sink);
     bridge.start(sink.clone());
-    wait_until("SSE connect", || {
-        mock.last_event_ids.lock().unwrap().len() == 1
-    })
-    .await;
+    mock.wait_for_connect_count("SSE connect", 1).await;
     bridge.stop_and_restart_slot("relay").await.unwrap();
     assert_eq!(mock.shutdown_calls.load(Ordering::SeqCst), 1);
-    wait_until("SSE reconnect", || {
-        mock.last_event_ids.lock().unwrap().len() == 2
-    })
-    .await;
+    mock.wait_for_connect_count("SSE reconnect", 2).await;
     let removed = bridge.remove_slot("relay").await.unwrap();
     assert!(
         matches!(removed, BotChannelResult::Removed { connection_id, .. } if connection_id == "relay")
@@ -1278,10 +1189,7 @@ async fn a_second_bridge_on_the_same_data_dir_replaces_the_first_without_double_
     let m = manifest("relay", &base);
     let first = bridge_with(dir.path(), &m, &sink);
     first.start(sink.clone());
-    wait_until("first connect", || {
-        mock.last_event_ids.lock().unwrap().len() == 1
-    })
-    .await;
+    mock.wait_for_connect_count("first connect", 1).await;
     let second = bridge_with(dir.path(), &m, &sink);
     second.start(sink.clone());
     wait_until("second bridge streams", || {
@@ -1311,10 +1219,7 @@ async fn events_without_their_own_sse_id_are_not_taken_for_the_previous_event() 
     let sink = Arc::new(FakeSink::default());
     let bridge = bridge_with(dir.path(), &manifest("relay", &base), &sink);
     bridge.start(sink.clone());
-    wait_until("SSE connect", || {
-        !mock.last_event_ids.lock().unwrap().is_empty()
-    })
-    .await;
+    mock.wait_for_stream().await;
     tx.send(("k1".into(), "message.inbound".into(), msg("alice", "one")))
         .unwrap();
     tx.send((String::new(), "message.inbound".into(), msg("alice", "two")))
@@ -1360,10 +1265,7 @@ async fn a_queue_drop_starts_a_fresh_generation_from_the_committed_cursor() {
         tune_tiny_queue,
     );
     bridge.start(sink.clone());
-    wait_until("first connect", || {
-        mock.last_event_ids.lock().unwrap().len() == 1
-    })
-    .await;
+    mock.wait_for_connect_count("first connect", 1).await;
     let held = sink.hold.lock().await;
     tx1.send(("d1".into(), "message.inbound".into(), msg("alice", "one")))
         .unwrap();
@@ -1379,10 +1281,7 @@ async fn a_queue_drop_starts_a_fresh_generation_from_the_committed_cursor() {
     wait_until("a drop", || slot.summary().events_dropped > 0).await;
     drop(held);
     // The pump ends the generation; the next one resumes after the last committed event.
-    wait_until("second connect", || {
-        mock.last_event_ids.lock().unwrap().len() == 2
-    })
-    .await;
+    mock.wait_for_connect_count("second connect", 2).await;
     // The queued prefix (d2) was admitted before the generation ended.
     assert_eq!(
         mock.last_event_ids.lock().unwrap()[1].as_deref(),
@@ -1410,33 +1309,11 @@ async fn a_redelivered_pending_event_is_admitted_as_first_recorded() {
     let sink = Arc::new(FakeSink::default());
     let bridge = bridge_with(dir.path(), &manifest("relay", "http://127.0.0.1:9"), &sink);
     sink.fail_deliver.store(true, Ordering::SeqCst);
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("p1"),
-                "message.inbound",
-                msg("alice", "original"),
-                1,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("p1"), msg("alice", "original"), 1)
         .await
         .unwrap_err();
     sink.fail_deliver.store(false, Ordering::SeqCst);
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("p1"),
-                "message.inbound",
-                msg("alice", "substituted"),
-                2,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("p1"), msg("alice", "substituted"), 2)
         .await
         .unwrap();
     let texts: Vec<String> = sink.delivered().iter().map(|d| d.text.clone()).collect();
@@ -1457,26 +1334,10 @@ async fn conversations_bind_the_slot_bot_and_replies_go_to_the_latest_sender() {
     m.allowed_sender_ids = vec!["alice".into(), "bob".into()];
     let bridge = bridge_with(dir.path(), &m, &sink);
     let room = |sender: &str, text: &str| json!({"senderId": sender, "text": text, "conversationId": "room"});
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("b1"),
-                "message.inbound",
-                room("alice", "a"),
-                1,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("b1"), room("alice", "a"), 1)
         .await
         .unwrap();
-    bridge
-        .process_event(
-            envelope("relay", Some("b2"), "message.inbound", room("bob", "b"), 2),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("b2"), room("bob", "b"), 2)
         .await
         .unwrap();
     let first = sink.delivered()[0].suggested_thread_id.clone();
@@ -1492,18 +1353,7 @@ async fn conversations_bind_the_slot_bot_and_replies_go_to_the_latest_sender() {
 
     m.target_bot_id = Some(BotId::new("other-bot"));
     bridge.manifests.save(&m).unwrap();
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("b3"),
-                "message.inbound",
-                room("alice", "c"),
-                3,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("b3"), room("alice", "c"), 3)
         .await
         .unwrap();
     let third = &sink.delivered()[2];
@@ -1521,15 +1371,10 @@ async fn bearer_echoes_never_reach_sqlite_or_views() {
     let (tx, rx) = mpsc::unbounded_channel();
     let (base, mock) = start_mock(vec![rx]).await;
     *mock.ack_external_id.lock().unwrap() = TOKEN.into();
-    let sink = Arc::new(FakeSink::default());
-    let (updates_tx, updates_rx) = mpsc::unbounded_channel();
-    *sink.updates.lock().unwrap() = Some(updates_rx);
+    let (sink, updates_tx) = FakeSink::with_updates();
     let bridge = bridge_with(dir.path(), &manifest("relay", &base), &sink);
     bridge.start(sink.clone());
-    wait_until("SSE connect", || {
-        !mock.last_event_ids.lock().unwrap().is_empty()
-    })
-    .await;
+    mock.wait_for_stream().await;
     tx.send((
         format!("id-{TOKEN}"),
         "message.inbound".into(),
@@ -1539,25 +1384,10 @@ async fn bearer_echoes_never_reach_sqlite_or_views() {
     wait_until("delivery", || sink.delivered().len() == 1).await;
     assert!(!sink.delivered()[0].text.contains(TOKEN));
     let tid = sink.delivered()[0].suggested_thread_id.clone();
-    sink.replies.lock().unwrap().insert(
-        tid.clone(),
-        vec![ChannelReplyItem {
-            seq: 2,
-            run_id: None,
-            text: "pong".into(),
-            is_result: true,
-        }],
-    );
+    sink.set_reply(&tid, 2, None, "pong");
     updates_tx.send(ThreadId::new(tid.clone())).unwrap();
     let request_id = gate::outbound_request_id(&tid, "", 2);
-    wait_until("accepted", || {
-        bridge
-            .db
-            .outbound(&request_id)
-            .unwrap()
-            .is_some_and(|r| r.state == SidecarDeliveryReceiptState::SidecarAccepted)
-    })
-    .await;
+    wait_for_acceptance(&bridge, &request_id).await;
     let views = serde_json::to_string(&bridge.list_slots()).unwrap();
     assert!(!views.contains(TOKEN), "views carry no echoed token");
     bridge.shutdown().await;
@@ -1578,38 +1408,18 @@ async fn a_plain_text_2xx_is_accepted_once() {
     let (tx, rx) = mpsc::unbounded_channel();
     let (base, mock) = start_mock(vec![rx]).await;
     *mock.plain_ack.lock().unwrap() = Some("OK".into());
-    let sink = Arc::new(FakeSink::default());
-    let (updates_tx, updates_rx) = mpsc::unbounded_channel();
-    *sink.updates.lock().unwrap() = Some(updates_rx);
+    let (sink, updates_tx) = FakeSink::with_updates();
     let bridge = bridge_with(dir.path(), &manifest("relay", &base), &sink);
     bridge.start(sink.clone());
-    wait_until("SSE connect", || {
-        !mock.last_event_ids.lock().unwrap().is_empty()
-    })
-    .await;
+    mock.wait_for_stream().await;
     tx.send(("t1".into(), "message.inbound".into(), msg("alice", "hi")))
         .unwrap();
     wait_until("delivery", || sink.delivered().len() == 1).await;
     let tid = sink.delivered()[0].suggested_thread_id.clone();
-    sink.replies.lock().unwrap().insert(
-        tid.clone(),
-        vec![ChannelReplyItem {
-            seq: 5,
-            run_id: None,
-            text: "pong".into(),
-            is_result: true,
-        }],
-    );
+    sink.set_reply(&tid, 5, None, "pong");
     updates_tx.send(ThreadId::new(tid.clone())).unwrap();
     let request_id = gate::outbound_request_id(&tid, "", 5);
-    wait_until("accepted", || {
-        bridge
-            .db
-            .outbound(&request_id)
-            .unwrap()
-            .is_some_and(|r| r.state == SidecarDeliveryReceiptState::SidecarAccepted)
-    })
-    .await;
+    wait_for_acceptance(&bridge, &request_id).await;
     bridge.flush_all().await;
     assert_eq!(mock.message_calls.load(Ordering::SeqCst), 1);
     bridge.shutdown().await;
@@ -1620,30 +1430,11 @@ async fn a_failed_reply_read_is_collected_again() {
     let dir = tempfile::tempdir().unwrap();
     let sink = Arc::new(FakeSink::default());
     let bridge = bridge_with(dir.path(), &manifest("relay", "http://127.0.0.1:9"), &sink);
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("r1"),
-                "message.inbound",
-                msg("alice", "hi"),
-                1,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("r1"), msg("alice", "hi"), 1)
         .await
         .unwrap();
     let tid = sink.delivered()[0].suggested_thread_id.clone();
-    sink.replies.lock().unwrap().insert(
-        tid.clone(),
-        vec![ChannelReplyItem {
-            seq: 3,
-            run_id: None,
-            text: "pong".into(),
-            is_result: true,
-        }],
-    );
+    sink.set_reply(&tid, 3, None, "pong");
     sink.fail_reads.store(true, Ordering::SeqCst);
     bridge
         .collect_replies(sink.as_ref(), &ThreadId::new(tid.clone()))
@@ -1676,23 +1467,7 @@ async fn a_new_base_url_needs_the_token_again_and_drops_the_old_endpoint_state()
         .ensure_endpoint("relay", "http://127.0.0.1:9", 1)
         .unwrap();
     bridge.db.commit_cursor("relay", "old-1", EP, 1).unwrap();
-    let input = SidecarSlotInput {
-        slot_id: "relay".into(),
-        display_name: "Relay".into(),
-        base_url: "http://127.0.0.1:10".into(),
-        enabled: false,
-        target_bot_id: None,
-        effective_runtime_mode: None,
-        allowed_sender_ids: None,
-        open_dm: None,
-        allow_attachments: None,
-        backpressure_policy: None,
-        events_path: None,
-        health_path: None,
-        outbound_path: None,
-        shutdown_path: None,
-        bearer_token: None,
-    };
+    let input = relay_input("http://127.0.0.1:10", false, None);
     assert!(matches!(
         bridge.upsert_slot(input.clone()).await,
         Err(UnifiedChannelError::InvalidRequest(_))
@@ -1715,21 +1490,8 @@ async fn a_new_base_url_needs_the_token_again_and_drops_the_old_endpoint_state()
     // Senders with commas or spaces are refused: the list round-trips through Settings unchanged.
     for bad in ["a,b", "a b"] {
         let bad_input = SidecarSlotInput {
-            slot_id: "relay".into(),
-            display_name: "Relay".into(),
-            base_url: "http://127.0.0.1:10".into(),
-            enabled: false,
-            target_bot_id: None,
-            effective_runtime_mode: None,
             allowed_sender_ids: Some(vec![bad.into()]),
-            open_dm: None,
-            allow_attachments: None,
-            backpressure_policy: None,
-            events_path: None,
-            health_path: None,
-            outbound_path: None,
-            shutdown_path: None,
-            bearer_token: None,
+            ..relay_input("http://127.0.0.1:10", false, None)
         };
         assert!(
             matches!(
@@ -1759,10 +1521,7 @@ async fn admission_is_strictly_in_order_and_the_cursor_never_passes_an_unadmitte
     let sink = Arc::new(FakeSink::default());
     let bridge = bridge_with(dir.path(), &manifest("relay", &base), &sink);
     bridge.start(sink.clone());
-    wait_until("first connect", || {
-        mock.last_event_ids.lock().unwrap().len() == 1
-    })
-    .await;
+    mock.wait_for_connect_count("first connect", 1).await;
     tx1.send(("a".into(), "message.inbound".into(), msg("alice", "A")))
         .unwrap();
     wait_until("A", || sink.delivered().len() == 1).await;
@@ -1828,10 +1587,7 @@ async fn an_id_only_frame_and_long_ids_never_merge_events() {
     m.allowed_sender_ids.clear();
     let bridge = bridge_with(dir.path(), &m, &sink);
     bridge.start(sink.clone());
-    wait_until("SSE connect", || {
-        !mock.last_event_ids.lock().unwrap().is_empty()
-    })
-    .await;
+    mock.wait_for_stream().await;
     tx.send(("x1".into(), "message.inbound".into(), msg("alice", "first")))
         .unwrap();
     tx.send(("x2".into(), "id-only".into(), json!(null)))
@@ -1866,10 +1622,7 @@ async fn a_json_escaped_bearer_echo_is_redacted_after_decoding() {
     let sink = Arc::new(FakeSink::default());
     let bridge = bridge_with(dir.path(), &manifest("relay", &base), &sink);
     bridge.start(sink.clone());
-    wait_until("SSE connect", || {
-        !mock.last_event_ids.lock().unwrap().is_empty()
-    })
-    .await;
+    mock.wait_for_stream().await;
     // The first character of the token as a JSON unicode escape, in a value and in a key.
     let escaped = format!("\\u{:04x}{}", u32::from(TOKEN.as_bytes()[0]), &TOKEN[1..]);
     let raw = format!(r#"{{"senderId":"alice","text":"echo {escaped}","{escaped}":"k"}}"#);
@@ -1896,19 +1649,7 @@ async fn a_replay_after_a_bot_change_goes_to_the_thread_of_the_first_dispatch() 
     let mut m = manifest("relay", "http://127.0.0.1:9");
     let bridge = bridge_with(dir.path(), &m, &sink);
     sink.fail_deliver.store(true, Ordering::SeqCst);
-    let first = bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("q1"),
-                "message.inbound",
-                msg("alice", "hi"),
-                1,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
-        .await;
+    let first = live_message(&bridge, Some("q1"), msg("alice", "hi"), 1).await;
     assert!(matches!(
         first,
         Err(super::pump::Halt::NotAdmitted { attempts: 1 })
@@ -1954,18 +1695,7 @@ async fn a_reply_read_that_spans_an_endpoint_change_queues_nothing() {
     let sink = Arc::new(FakeSink::default());
     let bridge = bridge_with(dir.path(), &manifest("relay", EP), &sink);
     bridge.db.ensure_endpoint("relay", EP, 1).unwrap();
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("s1"),
-                "message.inbound",
-                msg("alice", "hi"),
-                1,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("s1"), msg("alice", "hi"), 1)
         .await
         .unwrap();
     let tid = sink.delivered()[0].suggested_thread_id.clone();
@@ -2027,19 +1757,7 @@ async fn a_pinned_route_keeps_its_bot_on_replay() {
     let mut m = manifest("relay", EP);
     let bridge = bridge_with(dir.path(), &m, &sink);
     sink.fail_deliver.store(true, Ordering::SeqCst);
-    let _ = bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("w1"),
-                "message.inbound",
-                msg("alice", "hi"),
-                1,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
-        .await;
+    let _ = live_message(&bridge, Some("w1"), msg("alice", "hi"), 1).await;
     m.target_bot_id = Some(BotId::new("other-bot"));
     bridge.manifests.save(&m).unwrap();
     sink.fail_deliver.store(false, Ordering::SeqCst);
@@ -2050,18 +1768,7 @@ async fn a_pinned_route_keeps_its_bot_on_replay() {
     let conv = bridge.db.conversation(&tid).unwrap().unwrap();
     assert_eq!(conv.conversation_key, "bot:helper|dm:alice");
     // A later message for the new bot opens its own thread without a route collision.
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("w2"),
-                "message.inbound",
-                msg("alice", "again"),
-                2,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("w2"), msg("alice", "again"), 2)
         .await
         .unwrap();
     assert_eq!(
@@ -2079,20 +1786,14 @@ async fn a_group_confirmation_must_name_its_sender_even_with_open_dm() {
     m.allowed_sender_ids.clear();
     m.open_dm = true;
     let bridge = bridge_with(dir.path(), &m, &sink);
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("g1"),
-                "message.inbound",
-                json!({"senderId": "alice", "text": "hi", "conversationId": "room"}),
-                1,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
-        .await
-        .unwrap();
+    live_message(
+        &bridge,
+        Some("g1"),
+        json!({"senderId": "alice", "text": "hi", "conversationId": "room"}),
+        1,
+    )
+    .await
+    .unwrap();
     let tid = sink.delivered()[0].suggested_thread_id.clone();
     let conv = bridge.db.conversation(&tid).unwrap().unwrap();
     let replies = [super::ledger::NewOutbound {
@@ -2106,20 +1807,15 @@ async fn a_group_confirmation_must_name_its_sender_even_with_open_dm() {
             .persist_pending_replies(&conv, &replies, 2, 2)
             .unwrap()
     );
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("g2"),
-                "delivery.confirmed",
-                json!({"requestId": "g-r"}),
-                3,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
-        .await
-        .unwrap();
+    live_event(
+        &bridge,
+        Some("g2"),
+        "delivery.confirmed",
+        json!({"requestId": "g-r"}),
+        3,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         bridge
             .db
@@ -2132,20 +1828,15 @@ async fn a_group_confirmation_must_name_its_sender_even_with_open_dm() {
         bridge.db.outbound("g-r").unwrap().unwrap().state,
         SidecarDeliveryReceiptState::PendingSend
     );
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("g3"),
-                "delivery.confirmed",
-                json!({"requestId": "g-r", "senderId": "alice"}),
-                4,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
-        .await
-        .unwrap();
+    live_event(
+        &bridge,
+        Some("g3"),
+        "delivery.confirmed",
+        json!({"requestId": "g-r", "senderId": "alice"}),
+        4,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         bridge.db.outbound("g-r").unwrap().unwrap().state,
         SidecarDeliveryReceiptState::UpstreamConfirmed
@@ -2157,47 +1848,14 @@ async fn only_a_resumable_id_becomes_the_cursor() {
     let dir = tempfile::tempdir().unwrap();
     let sink = Arc::new(FakeSink::default());
     let bridge = bridge_with(dir.path(), &manifest("relay", EP), &sink);
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("ok-1"),
-                "message.inbound",
-                msg("alice", "a"),
-                1,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("ok-1"), msg("alice", "a"), 1)
         .await
         .unwrap();
     let long = "y".repeat(1100);
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some(&long),
-                "message.inbound",
-                msg("alice", "b"),
-                2,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some(&long), msg("alice", "b"), 2)
         .await
         .unwrap();
-    bridge
-        .process_event(
-            envelope(
-                "relay",
-                Some("tête"),
-                "message.inbound",
-                msg("alice", "c"),
-                3,
-            ),
-            EventOrigin::Live,
-            EP,
-        )
+    live_message(&bridge, Some("tête"), msg("alice", "c"), 3)
         .await
         .unwrap();
     assert_eq!(sink.delivered().len(), 3);
@@ -2218,9 +1876,7 @@ async fn an_oversized_2xx_is_accepted_once_and_a_failing_endpoint_is_retried_on_
     let (tx, rx) = mpsc::unbounded_channel();
     let (base, mock) = start_mock(vec![rx]).await;
     *mock.plain_ack.lock().unwrap() = Some("z".repeat(4096));
-    let sink = Arc::new(FakeSink::default());
-    let (updates_tx, updates_rx) = mpsc::unbounded_channel();
-    *sink.updates.lock().unwrap() = Some(updates_rx);
+    let (sink, updates_tx) = FakeSink::with_updates();
     let bridge = bridge_tuned(
         dir.path(),
         &manifest("relay", &base),
@@ -2228,46 +1884,20 @@ async fn an_oversized_2xx_is_accepted_once_and_a_failing_endpoint_is_retried_on_
         tune_small_bodies,
     );
     bridge.start(sink.clone());
-    wait_until("SSE connect", || {
-        !mock.last_event_ids.lock().unwrap().is_empty()
-    })
-    .await;
+    mock.wait_for_stream().await;
     tx.send(("o1".into(), "message.inbound".into(), msg("alice", "hi")))
         .unwrap();
     wait_until("delivery", || sink.delivered().len() == 1).await;
     let tid = sink.delivered()[0].suggested_thread_id.clone();
-    sink.replies.lock().unwrap().insert(
-        tid.clone(),
-        vec![ChannelReplyItem {
-            seq: 3,
-            run_id: None,
-            text: "pong".into(),
-            is_result: true,
-        }],
-    );
+    sink.set_reply(&tid, 3, None, "pong");
     updates_tx.send(ThreadId::new(tid.clone())).unwrap();
     let first = gate::outbound_request_id(&tid, "", 3);
-    wait_until("accepted", || {
-        bridge
-            .db
-            .outbound(&first)
-            .unwrap()
-            .is_some_and(|r| r.state == SidecarDeliveryReceiptState::SidecarAccepted)
-    })
-    .await;
+    wait_for_acceptance(&bridge, &first).await;
     assert_eq!(mock.message_calls.load(Ordering::SeqCst), 1);
 
     // The endpoint fails transiently: card updates in a burst do not burn through the attempts.
     mock.messages_status.store(503, Ordering::SeqCst);
-    sink.replies.lock().unwrap().insert(
-        tid.clone(),
-        vec![ChannelReplyItem {
-            seq: 5,
-            run_id: None,
-            text: "again".into(),
-            is_result: true,
-        }],
-    );
+    sink.set_reply(&tid, 5, None, "again");
     for _ in 0..10 {
         updates_tx.send(ThreadId::new(tid.clone())).unwrap();
     }
@@ -2299,21 +1929,7 @@ async fn a_replay_blocked_across_an_endpoint_change_never_reaches_the_new_endpoi
     let sink = Arc::new(FakeSink::default());
     let m = manifest("relay", &base);
     let bridge = bridge_with(dir.path(), &m, &sink);
-    bridge
-        .db
-        .begin_inbound(
-            &envelope(
-                "relay",
-                Some("old-1"),
-                "message.inbound",
-                msg("alice", "old"),
-                1,
-            ),
-            "evt:old-1",
-            &base,
-            1,
-        )
-        .unwrap();
+    seed_pending(&bridge, "old-1", msg("alice", "old"), "evt:old-1", &base);
     let held = sink.hold.lock().await;
     bridge.start(sink.clone());
     // The launch is replaying old-1 and waits inside the host admission.
@@ -2321,23 +1937,11 @@ async fn a_replay_blocked_across_an_endpoint_change_never_reaches_the_new_endpoi
         sink.entered.load(Ordering::SeqCst) == 1
     })
     .await;
-    let input = SidecarSlotInput {
-        slot_id: "relay".into(),
-        display_name: "Relay".into(),
-        base_url: "http://127.0.0.1:10".into(),
-        enabled: true,
-        target_bot_id: None,
-        effective_runtime_mode: None,
-        allowed_sender_ids: None,
-        open_dm: None,
-        allow_attachments: None,
-        backpressure_policy: None,
-        events_path: None,
-        health_path: None,
-        outbound_path: None,
-        shutdown_path: None,
-        bearer_token: Some(SecretPlaintext::new("sc_tok_second_endpoint_7")),
-    };
+    let input = relay_input(
+        "http://127.0.0.1:10",
+        true,
+        Some(SecretPlaintext::new("sc_tok_second_endpoint_7")),
+    );
     let saved = bridge.upsert_slot(input).await;
     drop(held);
     let BotChannelResult::SidecarSlot { slot } = saved.unwrap() else {
@@ -2373,21 +1977,7 @@ async fn a_manifest_without_its_token_never_retires_the_endpoint_state() {
     let sink = Arc::new(FakeSink::default());
     let m = manifest("relay", EP);
     let bridge = bridge_with(dir.path(), &m, &sink);
-    bridge
-        .db
-        .begin_inbound(
-            &envelope(
-                "relay",
-                Some("keep-1"),
-                "message.inbound",
-                msg("alice", "keep"),
-                1,
-            ),
-            "evt:keep-1",
-            EP,
-            1,
-        )
-        .unwrap();
+    seed_pending(&bridge, "keep-1", msg("alice", "keep"), "evt:keep-1", EP);
     bridge.db.commit_cursor("relay", "keep-0", EP, 1).unwrap();
     // A manifest naming another endpoint without a token bound to it (a hand edit, a crash).
     let moved = SidecarSlotManifest {
@@ -2423,23 +2013,7 @@ async fn a_failed_token_write_is_reported_and_keeps_the_previous_token() {
     let writable = std::fs::write(&probe, b"x").is_ok();
     let _ = std::fs::remove_file(&probe);
     if !writable {
-        let input = SidecarSlotInput {
-            slot_id: "relay".into(),
-            display_name: m.display_name.clone(),
-            base_url: EP.into(),
-            enabled: false,
-            target_bot_id: m.target_bot_id.clone(),
-            effective_runtime_mode: None,
-            allowed_sender_ids: None,
-            open_dm: None,
-            allow_attachments: None,
-            backpressure_policy: None,
-            events_path: None,
-            health_path: None,
-            outbound_path: None,
-            shutdown_path: None,
-            bearer_token: Some(SecretPlaintext::new("sc_tok_rotated_but_unwritable")),
-        };
+        let input = rotate_input(&m, &m.display_name, "sc_tok_rotated_but_unwritable");
         assert!(matches!(
             bridge.upsert_slot(input).await,
             Err(UnifiedChannelError::Internal(_))

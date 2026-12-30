@@ -185,9 +185,11 @@ async fn an_effort_is_sent_as_the_program_takes_it_for_the_model() {
         let args = lab.kit.log("args");
         args.lines().skip(2).map(str::to_owned).collect::<Vec<_>>()
     };
-    // The bundled catalog knows that Opus 4.7 runs Extra High as max.
-    let mapped = sent(json!({ "model": "claude-opus-4-7", "effort": "xhigh" })).await;
-    assert_eq!(mapped, ["--model=claude-opus-4-7", "--effort=max"]);
+    // The bundled catalog knows that Sonnet 4.6 runs Max as high, while Opus 4.7 takes Extra High natively.
+    let mapped = sent(json!({ "model": "claude-sonnet-4-6", "effort": "max" })).await;
+    assert_eq!(mapped, ["--model=claude-sonnet-4-6", "--effort=high"]);
+    let native = sent(json!({ "model": "claude-opus-4-7", "effort": "xhigh" })).await;
+    assert_eq!(native, ["--model=claude-opus-4-7", "--effort=xhigh"]);
     let alone = sent(json!({ "effort": " high " })).await;
     assert_eq!(alone, ["--effort=high"]);
 

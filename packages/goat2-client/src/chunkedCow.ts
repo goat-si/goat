@@ -215,10 +215,6 @@ export function createChunkedCowMap<V>(options?: {
   return new ChunkedCowMapImpl(chunks, size);
 }
 
-// ---------------------------------------------------------------------------
-// Chunked CoW Streaming Delta Draft (`text_append` coalescer)
-// ---------------------------------------------------------------------------
-
 export type TextAppendHostFrame = Extract<HostFrame, { type: "text_append" }>;
 export type StageTextAppendResult = "noop" | "resync" | "streaming" | "tool_output";
 

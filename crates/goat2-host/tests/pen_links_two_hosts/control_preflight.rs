@@ -27,32 +27,26 @@ async fn working_thread(host: &Host) -> Caller {
         }),
         runtime_mode: Some(RuntimeMode::FullAccess),
         cwd: Some("/tmp".into()),
-        text: Some("hello".into()),
+        text: None,
         mode: None,
         workspace_strategy: None,
         project_id: None,
     };
     let thread_id = host.command(start).await.unwrap().thread_id.unwrap();
-    let live = async {
-        loop {
-            let now = host.runtime_of(&thread_id);
-            if let Some((run_id, process_generation)) =
-                now.and_then(|rt| Some((rt.active_run?, rt.process_generation)))
-            {
-                return Caller {
-                    thread_id: thread_id.clone(),
-                    run_id,
-                    process_generation,
-                    kind: ThreadKind::User,
-                };
-            }
-            tokio::task::yield_now().await;
-        }
+    // Hold the caller through both link states without racing the fake engine's turn timer.
+    let caller = Caller {
+        thread_id,
+        run_id: "control-preflight".into(),
+        process_generation: 1,
+        kind: ThreadKind::User,
     };
-    let limit = Duration::from_secs(10);
-    tokio::time::timeout(limit, live)
-        .await
-        .expect("the run starts")
+    host.runtime_update(&caller.thread_id, |rt| {
+        rt.kind = Some(caller.kind.clone());
+        rt.process_generation = caller.process_generation;
+        rt.session_alive = true;
+        rt.active_run = Some(caller.run_id.clone());
+    });
+    caller
 }
 
 fn plan(steps: &[(&str, Option<&str>, &str, Value)]) -> Value {
@@ -84,8 +78,7 @@ async fn refused(host: &Host, caller: &Caller, plan: &Value) -> (String, Value) 
 #[tokio::test]
 async fn a_plan_reaches_a_linked_machine_only_while_that_machine_is_ready() {
     let fx = setup_two_hosts().await;
-    let dialer = PenPeerDialer::new(fx.local.pen_links_slot().clone());
-    fx.local.set_peer_dialer(Arc::new(dialer));
+    fx.use_pen_dialer();
     let caller = working_thread(&fx.local).await;
     let routine = plan(&[(
         "there",
@@ -157,16 +150,17 @@ async fn a_plan_reaches_a_linked_machine_only_while_that_machine_is_ready() {
     );
     assert_eq!(fx.local.settings_store().get(), before);
     assert!(fx._remote.settings_store().get().prompt_suggestions);
+    fx.local.runtime_update(&caller.thread_id, |rt| {
+        rt.active_run = None;
+        rt.session_alive = false;
+    });
 }
 
 /// Another machine cannot prove that a person clicked there.
 #[tokio::test]
 async fn another_machine_cannot_answer_a_control_plan() {
     let fx = setup_two_hosts().await;
-    let peer = Peer {
-        node_id: LOCAL_PEN_NODE.to_owned(),
-        name: "Local Mac".to_owned(),
-    };
+    let peer = local_peer();
     let answer = |id: &str| goat2_host_peer::rpc::PeerRpcRequest {
         brain_fence: None,
         req_id: "answer".into(),

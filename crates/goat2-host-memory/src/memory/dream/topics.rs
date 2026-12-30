@@ -22,13 +22,8 @@ pub(super) fn fact_key_for_subject(subject: &str, text: &str) -> String {
     }
 }
 
-/// Whether an existing `## Current` claim carries fact key `key`.
-///
-/// Keys written before Unicode-safe slugs were derived with [sanitize_slug] (every Hangul syllable
-/// became `-`, so `fact:------` named many unrelated facts). Such an auto-derived legacy key is
-/// re-derived from the claim's own text, so a new claim supersedes exactly the old claim with the
-/// same subject and never every claim that shares the degenerate key. Hand-written keys only
-/// match exactly.
+/// Recompute legacy automatic keys from claim text because [sanitize_slug] replaced Hangul
+/// syllables with dashes, conflating unrelated facts. Match handwritten keys exactly.
 pub(super) fn claim_has_key(existing: &TopicClaim, key: &str) -> bool {
     if existing.key == key {
         return true;
@@ -110,14 +105,9 @@ pub(super) fn site_page_for_host(host: &str) -> String {
     format!("sites/{slug}.md")
 }
 
-/// Topic page an episodic entry consolidates into.
-///
-/// A project entry goes to its project page. Otherwise an entry with a real `http(s)` URL goes to
-/// `sites/<hostname>.md`. Anything else goes to the concept page that already holds one of its
-/// facts, else `concepts/<domain>.md` by keyword domain, else `concepts/inbox.md` (it no longer
-/// piles into `concepts/general.md`). Back-compat: before hostname routing, URL/`portal` entries went to
-/// `sites/<subject slug>.md`; when that legacy page already exists (`page_exists`), it keeps
-/// receiving the subject's updates so its facts and history are never split across two pages.
+/// Prefer project pages, then sites by hostname. Keep an existing subject-based site for URL or
+/// portal updates to avoid splitting history. Otherwise reuse an existing fact page before
+/// taxonomy, domain and inbox routing.
 pub(super) fn topic_path_for_episodic(
     entry: &CollectedEpisodicEntry,
     page_exists: &dyn Fn(&str) -> bool,
@@ -146,10 +136,7 @@ pub(super) fn topic_path_for_episodic(
     if let Some(page) = entry.bullets.iter().find_map(|b| facts.page_for_bullet(b)) {
         return page.to_owned();
     }
-    // Memory v3: people, organizations, non-coding work, procedures and commitments go to
-    // `entities/`, `work/`, `playbooks/` and `tasks/` instead of a concept page.
-    // Use majority/consensus routing across bullets so a single passing entity mention (e.g.
-    // bullet 3 mentioning `aside exec`) cannot hijack an unrelated multi-bullet entry.
+    // Require consensus so one incidental mention cannot redirect a multi-bullet entry.
     if let Some(path) = consensus_taxonomy_path(&entry.bullets, &facts.taxonomy) {
         return path;
     }

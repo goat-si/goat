@@ -2,15 +2,20 @@
 //! up anywhere.
 #![cfg(unix)]
 
+use goat2_engine_api::vault_fence::HostFence;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use goat2_engine_api::vault_fence::{HostFence, VaultFenceSupport, compile_profile};
+use goat2_engine_api::vault_fence::{VaultFenceSupport, compile_profile};
 use goat2_host::config::{EngineChoice, HostConfig, HostOwner};
 use goat2_host_projects::vault_fence::{FenceConfig, HostEnv, Running, SessionInput, VaultFence};
 use goat2_host_testkit as _;
 use serde_json::json;
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+use fake_config::fake_config;
 
 const MARK: &str = "VAULT_FENCE_ACCOUNTS_TEST_HOME";
 
@@ -50,18 +55,11 @@ fn file(path: &Path, text: &str) {
 
 fn config(data: &Path, grok: PathBuf) -> HostConfig {
     HostConfig {
-        data_dir: data.to_path_buf(),
-        port: 0,
-        ui_token: None,
         engine: EngineChoice::Codex,
-        codex_bin: None,
-        claude_bin: None,
         grok_bin: Some(grok),
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
         owner: HostOwner::App,
-        owner_id: None,
+        ui_token: None,
+        ..fake_config(data)
     }
 }
 

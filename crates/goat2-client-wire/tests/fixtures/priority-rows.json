@@ -1,0 +1,392 @@
+{
+  "description": "Which rows Priority shows and in which order. Each case is a list drawn step by step: a row that a step shows is held for the next one, with the settled state it had. `released` names rows that Mark all as read or Clear read let go before the step. Run by Rust, web, iOS and Android.",
+  "cases": [
+    {
+      "name": "rank first, then the last message of the person, then the key",
+      "steps": [
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 9000,
+              "isUnread": true
+            },
+            {
+              "key": "b",
+              "promptedAtMs": 1000,
+              "isRunning": true
+            },
+            {
+              "key": "c",
+              "promptedAtMs": 10,
+              "needsPerson": true
+            },
+            {
+              "key": "d",
+              "promptedAtMs": 5000,
+              "isRunning": true
+            },
+            {
+              "key": "f",
+              "promptedAtMs": 9000,
+              "isUnread": true
+            },
+            {
+              "key": "e",
+              "promptedAtMs": 99999
+            }
+          ],
+          "shown": [
+            "c",
+            "d",
+            "b",
+            "a",
+            "f"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a read thread keeps its place until it is let go",
+      "steps": [
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000,
+              "isUnread": true
+            }
+          ],
+          "shown": [
+            "a"
+          ]
+        },
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000
+            }
+          ],
+          "shown": [
+            "a"
+          ]
+        },
+        {
+          "released": [
+            "a"
+          ],
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000
+            }
+          ],
+          "shown": []
+        },
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000
+            }
+          ],
+          "shown": []
+        }
+      ]
+    },
+    {
+      "name": "a hold takes the settled state its row had last",
+      "steps": [
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000,
+              "isUnread": true
+            }
+          ],
+          "shown": [
+            "a"
+          ]
+        },
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000,
+              "isUnread": true,
+              "isSettled": true
+            }
+          ],
+          "shown": [
+            "a"
+          ]
+        },
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000,
+              "isSettled": true
+            }
+          ],
+          "shown": [
+            "a"
+          ]
+        },
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000
+            }
+          ],
+          "shown": []
+        }
+      ]
+    },
+    {
+      "name": "a hold ends when its row leaves, also when the thread is unsettled later",
+      "steps": [
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000,
+              "isUnread": true
+            }
+          ],
+          "shown": [
+            "a"
+          ]
+        },
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000,
+              "isSettled": true
+            }
+          ],
+          "shown": []
+        },
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000
+            }
+          ],
+          "shown": []
+        }
+      ]
+    },
+    {
+      "name": "a hold ends when the thread is not listed for a while",
+      "steps": [
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000,
+              "isUnread": true
+            }
+          ],
+          "shown": [
+            "a"
+          ]
+        },
+        {
+          "rows": [],
+          "shown": []
+        },
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000
+            }
+          ],
+          "shown": []
+        }
+      ]
+    },
+    {
+      "name": "syncing an old read thread again gives it no place",
+      "steps": [
+        {
+          "rows": [
+            {
+              "key": "old",
+              "promptedAtMs": 1
+            },
+            {
+              "key": "new",
+              "promptedAtMs": 1000,
+              "isRunning": true
+            }
+          ],
+          "shown": [
+            "new"
+          ]
+        },
+        {
+          "rows": [
+            {
+              "key": "old",
+              "promptedAtMs": 1
+            },
+            {
+              "key": "new",
+              "promptedAtMs": 1000,
+              "isRunning": true
+            }
+          ],
+          "shown": [
+            "new"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a reply after everything was read comes back",
+      "steps": [
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000,
+              "isUnread": true
+            },
+            {
+              "key": "b",
+              "promptedAtMs": 1000,
+              "isUnread": true
+            }
+          ],
+          "shown": [
+            "a",
+            "b"
+          ]
+        },
+        {
+          "released": [
+            "a",
+            "b"
+          ],
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000
+            },
+            {
+              "key": "b",
+              "promptedAtMs": 1000,
+              "isUnread": true
+            }
+          ],
+          "shown": [
+            "b"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a failed thread that was read has no place",
+      "steps": [
+        {
+          "rows": [
+            {
+              "key": "failed",
+              "promptedAtMs": 1000,
+              "isFailed": true
+            },
+            {
+              "key": "news",
+              "promptedAtMs": 1000,
+              "isFailed": true,
+              "isUnread": true
+            }
+          ],
+          "shown": [
+            "news"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a task for a thread on another machine shows only when it asks",
+      "steps": [
+        {
+          "rows": [
+            {
+              "key": "runs",
+              "promptedAtMs": 1000,
+              "isRemoteTask": true,
+              "isRunning": true
+            },
+            {
+              "key": "news",
+              "promptedAtMs": 1000,
+              "isRemoteTask": true,
+              "isUnread": true
+            },
+            {
+              "key": "asks",
+              "promptedAtMs": 1000,
+              "isRemoteTask": true,
+              "needsPerson": true
+            }
+          ],
+          "shown": [
+            "asks"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "started threads lift the thread that started them",
+      "steps": [
+        {
+          "rows": [
+            {
+              "key": "a",
+              "promptedAtMs": 1000,
+              "launchLift": "unseen"
+            },
+            {
+              "key": "b",
+              "promptedAtMs": 1000,
+              "launchLift": "working"
+            },
+            {
+              "key": "c",
+              "promptedAtMs": 1000,
+              "launchLift": "approval"
+            },
+            {
+              "key": "d",
+              "promptedAtMs": 2000,
+              "launchLift": "input",
+              "isRunning": true
+            },
+            {
+              "key": "e",
+              "promptedAtMs": 1000,
+              "launchLift": "unseen",
+              "isRunning": true
+            }
+          ],
+          "shown": [
+            "d",
+            "c",
+            "b",
+            "e",
+            "a"
+          ]
+        }
+      ]
+    }
+  ]
+}

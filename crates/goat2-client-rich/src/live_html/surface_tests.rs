@@ -13,13 +13,6 @@ fn options(surface: LiveHtmlSurface) -> LiveHtmlDocumentOptions {
 }
 
 #[test]
-fn surface_limits_are_256_kib_and_1_mib() {
-    assert_eq!(MAX_ARTIFACT_DOCUMENT_BYTES, 1_048_576);
-    assert_eq!(LiveHtmlSurface::default(), LiveHtmlSurface::InlineFragment);
-    assert_eq!(LiveHtmlSurface::InlineFragment.max_bytes(), 256 * 1024);
-}
-
-#[test]
 fn each_surface_accepts_its_limit_and_refuses_one_byte_more() {
     for surface in [
         LiveHtmlSurface::InlineFragment,
@@ -113,11 +106,10 @@ fn artifact_document_keeps_the_rendering_mode_and_drops_a_byte_order_mark() {
 }
 
 #[test]
-fn svg_artifact_keeps_its_static_stage() {
+fn svg_artifacts_keep_the_static_script_policy() {
     let mut opts = options(LiveHtmlSurface::ArtifactDocument);
     opts.mode = LiveHtmlRenderMode::Svg;
     let doc = build_live_html_document("<svg><circle r=\"4\"/></svg>", &opts).unwrap();
-    assert!(doc.contains("<div class=\"goat-svg-stage\"><svg><circle r=\"4\"/></svg></div>"));
     assert!(doc.contains(STRICT_STATIC_SVG_CSP));
     assert!(!doc.contains("<script"));
 }

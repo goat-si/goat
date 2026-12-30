@@ -53,12 +53,37 @@ async function frames(count: number): Promise<void> {
   for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame);
 }
 const moves = (...bots: string[]) => vi.waitFor(() => expect(moving()).toEqual(bots), { timeout: 5000 });
+function drawAndExpectMoving(bot: string, ...faces: Drawing[]) {
+  draw(...faces);
+  return moves(bot);
+}
 const pointer = (target: EventTarget, type: string, at: { x: number; y: number }, extra: PointerEventInit = {}) =>
   target.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX: at.x, clientY: at.y, ...extra }));
 const middle = (element: Element) => {
   const box = element.getBoundingClientRect();
   return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
 };
+async function hoverableHero() {
+  await drawAndExpectMoving("row", HERO, { ...ROW, state: "working" });
+  await vi.waitFor(() => expect(faceOf("hero").dataset.faceTouch).toBe(""), { timeout: 5000 });
+}
+
+async function touchableHero(movingBot: "hero" | "row") {
+  if (movingBot === "row") await drawAndExpectMoving("row", HERO, { ...ROW, state: "working" });
+  else await drawAndExpectMoving("hero", HERO);
+  const hero = faceOf("hero");
+  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
+  return hero;
+}
+
+function holdHead(hero: HTMLElement) {
+  vi.spyOn(hero, "setPointerCapture").mockImplementation(() => {});
+  const at = middle(hero);
+  pointer(hero, "pointerdown", at, { buttons: 1 });
+  pointer(document, "pointermove", { x: at.x + 30, y: at.y }, { buttons: 1 });
+  return at;
+}
+
 /** What the page tells the face worker. faceMotor.browser.test.ts counts the frames themselves. */
 function toWorker(): { readonly types: () => string[]; readonly forget: () => void } {
   const sent = vi.spyOn(Worker.prototype, "postMessage");
@@ -71,34 +96,32 @@ function toWorker(): { readonly types: () => string[]; readonly forget: () => vo
   };
 }
 
+function workingRows(length: number, size: Drawing["size"]) {
+  return Array.from({ length }, (_, i): Drawing => ({ ...ROW, size, seed: "bot-" + i, state: "working", since: i }));
+}
+
 it("moves one face of a hundred, with one canvas", async () => {
-  draw(...Array.from({ length: 100 }, (_, i): Drawing => ({ ...ROW, size: 24, seed: "bot-" + i, state: "working", since: i })));
-  await moves("bot-99");
+  await drawAndExpectMoving("bot-99", ...workingRows(100, 24));
   expect(host.querySelectorAll("canvas")).toHaveLength(1);
   // Every other face is a plain SVG that asks for nothing.
   expect(host.querySelectorAll("[data-face] > svg")).toHaveLength(100);
 });
 
 it("makes one engine when a whole list comes on screen", async () => {
-  draw(HERO);
-  await moves("hero");
+  await drawAndExpectMoving("hero", HERO);
   const sent = toWorker();
-  draw(...Array.from({ length: 40 }, (_, i): Drawing => ({ ...ROW, seed: "bot-" + i, state: "working", since: i })));
-  await moves("bot-39");
+  await drawAndExpectMoving("bot-39", ...workingRows(40, ROW.size));
   expect(sent.types().filter((type) => type === "start")).toHaveLength(1);
 });
 
 it("prefers work in a list to an idle header, and hands over when the work ends", async () => {
-  draw(HERO, { ...ROW, state: "working" });
-  await moves("row");
-  draw(HERO, ROW);
-  await moves("hero");
+  await drawAndExpectMoving("row", HERO, { ...ROW, state: "working" });
+  await drawAndExpectMoving("hero", HERO, ROW);
 });
 
 it("keeps the guide of a dialog moving while bots behind it work or wait", async () => {
   const behind: Drawing[] = [{ ...HERO, seed: "behind", state: "waiting", since: Date.now() }, { ...ROW, state: "working", since: Date.now() }];
-  draw({ ...HERO, place: "guide" }, ...behind);
-  await moves("hero");
+  await drawAndExpectMoving("hero", { ...HERO, place: "guide" }, ...behind);
   draw({ ...HERO, place: "guide", state: "connecting" }, ...behind);
   await frames(3);
   expect(moving()).toEqual(["hero"]);
@@ -127,33 +150,27 @@ it("keeps the same canvas and bot while a running card logs new lines", async ()
 it("lets a face that fails shake its head once, then gives the slot to an idle face", async () => {
   draw(ROW, { ...ROW, seed: "other" });
   await vi.waitFor(() => expect(moving()).toHaveLength(1), { timeout: 5000 });
-  draw({ ...ROW, state: "failed" }, { ...ROW, seed: "other" });
-  await moves("row");
+  await drawAndExpectMoving("row", { ...ROW, state: "failed" }, { ...ROW, seed: "other" });
   await moves("other");
 });
 
 it("gives the slot back after the shake of a bot that failed while it was moving", async () => {
-  draw({ ...ROW, state: "working" }, { ...ROW, seed: "other" });
-  await moves("row");
+  await drawAndExpectMoving("row", { ...ROW, state: "working" }, { ...ROW, seed: "other" });
   const failed = performance.now();
-  draw({ ...ROW, state: "failed" }, { ...ROW, seed: "other" });
-  await moves("other");
+  await drawAndExpectMoving("other", { ...ROW, state: "failed" }, { ...ROW, seed: "other" });
   expect(performance.now() - failed, "the shake was over").toBeGreaterThan(2000);
 });
 
 it("lets a waiting bot in a list go before a header that failed a while ago", async () => {
-  draw({ ...HERO, state: "working" }, ROW);
-  await moves("hero");
+  await drawAndExpectMoving("hero", { ...HERO, state: "working" }, ROW);
   const failed = performance.now();
-  draw({ ...HERO, state: "failed" }, { ...ROW, state: "waiting" });
-  await moves("row");
+  await drawAndExpectMoving("row", { ...HERO, state: "failed" }, { ...ROW, state: "waiting" });
   expect(performance.now() - failed, "the shake was over").toBeGreaterThan(2000);
 });
 
 it("does not replay failures that were there before the list appeared", async () => {
   // With the engine loaded, a face that wants to move starts in the frame that first sees it.
-  draw(HERO);
-  await moves("hero");
+  await drawAndExpectMoving("hero", HERO);
   const sent = toWorker();
   draw({ ...ROW, state: "failed" }, { ...ROW, seed: "other", state: "failed" });
   await frames(10);
@@ -162,9 +179,7 @@ it("does not replay failures that were there before the list appeared", async ()
 });
 
 it("gives the slot to a hero face under the pointer until 3 s after the last input", async () => {
-  draw(HERO, { ...ROW, state: "working" });
-  await moves("row");
-  await vi.waitFor(() => expect(faceOf("hero").dataset.faceTouch).toBe(""), { timeout: 5000 });
+  await hoverableHero();
   const touched = performance.now();
   pointer(document, "pointermove", middle(faceOf("hero")));
   await moves("hero");
@@ -173,9 +188,7 @@ it("gives the slot to a hero face under the pointer until 3 s after the last inp
 });
 
 it("leaves the slot alone when something lies over the hero face", async () => {
-  draw(HERO, { ...ROW, state: "working" });
-  await moves("row");
-  await vi.waitFor(() => expect(faceOf("hero").dataset.faceTouch).toBe(""), { timeout: 5000 });
+  await hoverableHero();
   const cover = document.createElement("div");
   cover.style.cssText = "position:fixed;inset:0";
   document.body.append(cover);
@@ -189,24 +202,15 @@ it("leaves the slot alone when something lies over the hero face", async () => {
 });
 
 it("lets go of the head when the release never arrives", async () => {
-  draw(HERO, { ...ROW, state: "working" });
-  await moves("row");
-  const hero = faceOf("hero");
-  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
-  vi.spyOn(hero, "setPointerCapture").mockImplementation(() => {});
-  const at = middle(hero);
-  pointer(hero, "pointerdown", at, { buttons: 1 });
-  pointer(document, "pointermove", { x: at.x + 30, y: at.y }, { buttons: 1 });
+  const hero = await touchableHero("row");
+  const at = holdHead(hero);
   await moves("hero");
   pointer(document, "pointermove", { x: at.x + 400, y: at.y });
   await moves("row");
 });
 
 it("keeps the slot while the head is held and turns it with a drag", async () => {
-  draw(HERO, { ...ROW, state: "working" });
-  await moves("row");
-  const hero = faceOf("hero");
-  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
+  const hero = await touchableHero("row");
   const capture = vi.spyOn(hero, "setPointerCapture").mockImplementation(() => {});
   const at = middle(hero);
   const holds = vi.spyOn(window, "setTimeout");
@@ -222,24 +226,14 @@ it("keeps the slot while the head is held and turns it with a drag", async () =>
 });
 
 it("gives the slot back when a held hero face shrinks to a size without touch", async () => {
-  draw(HERO, { ...ROW, state: "working" });
-  await moves("row");
-  const hero = faceOf("hero");
-  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
-  vi.spyOn(hero, "setPointerCapture").mockImplementation(() => {});
-  const at = middle(hero);
-  pointer(hero, "pointerdown", at, { buttons: 1 });
-  pointer(document, "pointermove", { x: at.x + 30, y: at.y }, { buttons: 1 });
+  const hero = await touchableHero("row");
+  holdHead(hero);
   await moves("hero");
-  draw({ ...HERO, size: 40 }, { ...ROW, state: "working" });
-  await moves("row");
+  await drawAndExpectMoving("row", { ...HERO, size: 40 }, { ...ROW, state: "working" });
 });
 
 it("goes on with a drag when the part under the finger loses the pointer to the face", async () => {
-  draw(HERO, { ...ROW, state: "working" });
-  await moves("row");
-  const hero = faceOf("hero");
-  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
+  const hero = await touchableHero("row");
   const part = hero.querySelector("path")!;
   vi.spyOn(hero, "setPointerCapture").mockImplementation(() => void pointer(part, "lostpointercapture", at));
   const at = middle(hero);
@@ -254,8 +248,7 @@ it("goes on with a drag when the part under the finger loses the pointer to the 
 });
 
 it("leaves an upward swipe on a touch screen to the page", async () => {
-  draw(HERO);
-  await moves("hero");
+  await drawAndExpectMoving("hero", HERO);
   const hero = faceOf("hero");
   const capture = vi.spyOn(hero, "setPointerCapture").mockImplementation(() => {});
   const at = middle(hero);
@@ -283,15 +276,13 @@ it("answers typing and sending with the hero face, and with none when only small
   const field = document.createElement("textarea");
   host.after(field);
   try {
-    draw(HERO, { ...ROW, state: "working" });
-    await moves("row");
+    await drawAndExpectMoving("row", HERO, { ...ROW, state: "working" });
     signalFace("typing");
     expect(moving(), "nothing is focused").toEqual(["row"]);
     field.focus();
     signalFace("typing");
     await moves("hero");
-    draw({ ...ROW, state: "working" });
-    await moves("row");
+    await drawAndExpectMoving("row", { ...ROW, state: "working" });
     signalFace("send");
     expect(moving()).toEqual(["row"]);
   } finally {
@@ -300,8 +291,7 @@ it("answers typing and sending with the hero face, and with none when only small
 });
 
 it("pauses in a hidden tab, and stops off screen and with reduced motion", async () => {
-  draw({ ...HERO, state: "working" });
-  await moves("hero");
+  await drawAndExpectMoving("hero", { ...HERO, state: "working" });
   const sent = toWorker();
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
   document.dispatchEvent(new Event("visibilitychange"));
@@ -327,6 +317,13 @@ it("pauses in a hidden tab, and stops off screen and with reduced motion", async
 });
 
 const stillOf = (bot: string) => getComputedStyle(faceOf(bot).querySelector("[data-face]")!).visibility;
+
+async function expectStillHero() {
+  expect(moving()).toEqual([]);
+  expect(stillOf("hero")).toBe("visible");
+  await vi.waitFor(() => expect(host.querySelector("canvas")).toBeNull(), { timeout: 5000 });
+}
+
 /** Pixels of the eyes that the moving face shows. */
 function eyesShown(): number {
   const canvas = host.querySelector("canvas")!;
@@ -343,14 +340,11 @@ function eyesShown(): number {
 
 it.each(["idle", "sleeping"] as const)("goes back to its still picture while the page rests, and starts again after it: %s", async (state) => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  draw({ ...HERO, state });
-  await moves("hero");
+  await drawAndExpectMoving("hero", { ...HERO, state });
   const sent = toWorker();
   await pageRests(true);
   expect(sent.types()).toEqual(["stop"]);
-  expect(moving()).toEqual([]);
-  expect(stillOf("hero")).toBe("visible");
-  await vi.waitFor(() => expect(host.querySelector("canvas")).toBeNull(), { timeout: 5000 });
+  await expectStillHero();
   await pageRests(false);
   await moves("hero");
   expect(sent.types()).toEqual(["stop", "start"]);
@@ -358,8 +352,7 @@ it.each(["idle", "sleeping"] as const)("goes back to its still picture while the
 
 it("shows its face, not its back, when the page begins to rest in the middle of a spin", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  draw(HERO);
-  await moves("hero");
+  await drawAndExpectMoving("hero", HERO);
   expect(eyesShown()).toBeGreaterThan(50);
   playFace(host, "spin");
   for (let i = 0; i < 300 && eyesShown() > 0; i++) await frames(1);
@@ -367,9 +360,7 @@ it("shows its face, not its back, when the page begins to rest in the middle of 
   const sent = toWorker();
   const timers = vi.spyOn(window, "setTimeout");
   await pageRests(true);
-  expect(moving()).toEqual([]);
-  expect(stillOf("hero")).toBe("visible");
-  await vi.waitFor(() => expect(host.querySelector("canvas")).toBeNull(), { timeout: 5000 });
+  await expectStillHero();
   await frames(10);
   // The touch that asked for the spin ends its drag and hold too. All that is planned is the end of the idle worker
   // (liveFace.ts IDLE_WORKER_MS).
@@ -382,8 +373,7 @@ it("shows its face, not its back, when the page begins to rest in the middle of 
 
 it("stops a working face while the page rests even with focus, and resumes when rest clears (Audit #4 P0-6)", async () => {
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  draw({ ...ROW, state: "working" });
-  await moves("row");
+  await drawAndExpectMoving("row", { ...ROW, state: "working" });
   const sent = toWorker();
   await pageRests(true);
   expect(sent.types()).toEqual(["stop"]);
@@ -400,16 +390,13 @@ it("starts with another order of moves each time: on waking, with the slot won b
   vi.spyOn(document, "hasFocus").mockReturnValue(false);
   const sent = vi.spyOn(Worker.prototype, "postMessage");
   const mine: Drawing = { ...ROW, state: "working", since: 1 };
-  draw(mine);
-  await moves("row");
+  await drawAndExpectMoving("row", mine);
   await pageRests(true);
   expect(moving()).toEqual([]);
   await pageRests(false);
   await moves("row");
-  draw(mine, { ...mine, seed: "newer", since: 2 });
-  await moves("newer");
-  draw(mine);
-  await moves("row");
+  await drawAndExpectMoving("newer", mine, { ...mine, seed: "newer", since: 2 });
+  await drawAndExpectMoving("row", mine);
   host.style.position = "absolute";
   host.style.top = "-2000px";
   await moves();
@@ -427,8 +414,7 @@ it("starts with another order of moves each time: on waking, with the slot won b
 it("starts no engine on a resting page before it wakes", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   // The engine is loaded, so only the rest holds the next face back.
-  draw({ ...HERO, seed: "first" });
-  await moves("first");
+  await drawAndExpectMoving("first", { ...HERO, seed: "first" });
   await pageRests(true);
   const sent = toWorker();
   draw(HERO);
@@ -440,8 +426,7 @@ it("starts no engine on a resting page before it wakes", async () => {
 
 it("shows the new state when it changes on a page that rests", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(false);
-  draw({ ...ROW, state: "working" });
-  await moves("row");
+  await drawAndExpectMoving("row", { ...ROW, state: "working" });
   await pageRests(true);
   draw({ ...ROW, state: "waiting" });
   expect(moving()).toEqual([]);
@@ -454,8 +439,7 @@ it("shows the new state when it changes on a page that rests", async () => {
 
 it("rests a working face on a resting page and stays still when work ends", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  draw({ ...ROW, state: "working" });
-  await moves("row");
+  await drawAndExpectMoving("row", { ...ROW, state: "working" });
   await pageRests(true);
   expect(moving()).toEqual([]);
   expect(stillOf("row")).toBe("visible");
@@ -467,9 +451,7 @@ it("rests a working face on a resting page and stays still when work ends", asyn
 
 it("does not give the slot to a resting hero face under the pointer", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  draw(HERO, { ...ROW, state: "working" });
-  await moves("row");
-  await vi.waitFor(() => expect(faceOf("hero").dataset.faceTouch).toBe(""), { timeout: 5000 });
+  await hoverableHero();
   await pageRests(true);
   pointer(faceOf("hero"), "pointermove", middle(faceOf("hero")));
   await frames(3);
@@ -481,10 +463,7 @@ it("does not give the slot to a resting hero face under the pointer", async () =
 
 it("wakes for a press on a resting face, and the press counts", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  draw(HERO);
-  await moves("hero");
-  const hero = faceOf("hero");
-  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
+  const hero = await touchableHero("hero");
   const sent = vi.spyOn(Worker.prototype, "postMessage");
   const said = () => sent.mock.calls.map(([message]: readonly unknown[]) => {
     const { type, paused, input } = message as { type: string; paused?: boolean; input?: readonly unknown[] };
@@ -504,14 +483,8 @@ it("wakes for a press on a resting face, and the press counts", async () => {
 
 it("lets go of a held head when the page begins to rest", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  draw(HERO);
-  await moves("hero");
-  const hero = faceOf("hero");
-  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
-  vi.spyOn(hero, "setPointerCapture").mockImplementation(() => {});
-  const at = middle(hero);
-  pointer(hero, "pointerdown", at, { buttons: 1 });
-  pointer(document, "pointermove", { x: at.x + 30, y: at.y }, { buttons: 1 });
+  const hero = await touchableHero("hero");
+  holdHead(hero);
   const sent = vi.spyOn(Worker.prototype, "postMessage");
   await pageRests(true);
   expect(sent.mock.calls.map(([message]: readonly unknown[]) => (message as { input?: readonly unknown[] }).input?.[0])).toContain("dragEnd");
@@ -528,8 +501,7 @@ it("hides the still face only once the canvas has its first picture", async () =
 
 it("shows the still face while the browser has taken the canvas away", async () => {
   const sent = vi.spyOn(Worker.prototype, "postMessage");
-  draw({ ...HERO, state: "sleeping" });
-  await moves("hero");
+  await drawAndExpectMoving("hero", { ...HERO, state: "sleeping" });
   const worker = sent.mock.contexts[0] as Worker;
   const { id } = sent.mock.calls[0]![0] as { id: number };
   const still = () => getComputedStyle(host.querySelector("[data-face]")!).visibility;
@@ -540,8 +512,11 @@ it("shows the still face while the browser has taken the canvas away", async () 
 });
 
 it("shows a sleeping face without z marks, and no circle, spinner or filter", async () => {
-  draw({ ...HERO, state: "sleeping" }, { ...ROW, state: "sleeping" }, { ...ROW, seed: "tiny", size: 18, state: "sleeping" });
-  await moves("hero");
+  await drawAndExpectMoving("hero",
+    { ...HERO, state: "sleeping" },
+    { ...ROW, state: "sleeping" },
+    { ...ROW, seed: "tiny", size: 18, state: "sleeping" },
+  );
   for (const face of host.querySelectorAll("[data-bot-face]")) {
     expect(face.querySelectorAll("circle, .animate-spin, [role=status]")).toHaveLength(0);
     // Two lids, and nothing else that is only a line.

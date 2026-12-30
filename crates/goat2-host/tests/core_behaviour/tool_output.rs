@@ -112,8 +112,7 @@ async fn kept_tool_output_is_read_after_the_session_ended() {
     let t = setup_with(manual(), |o| o.idle_stop = Duration::from_millis(150)).await;
     // A live MCP secret, as a session's resolved server headers register it.
     let _live = t.host.register_approval_value(KNOWN).unwrap();
-    let id = start_user_thread(&t, "tool-out", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("tool-out", "go", "running").await;
     emit_tools(&t, &id).await;
     t.fake.finish_turn(&id, "done");
     eventually("idle stop", || shut_down(&t, &id)).await;
@@ -128,8 +127,7 @@ fn kept_tool_output_is_read_after_a_host_restart() {
     let id = first_generation(path.clone(), move |t| {
         Box::pin(async move {
             let live = t.host.register_approval_value(KNOWN).unwrap();
-            let id = start_user_thread(&t, "tool-restart", Some("go")).await;
-            eventually("running", || running(&t, &id)).await;
+            let id = t.start_running("tool-restart", "go", "running").await;
             emit_tools(&t, &id).await;
             drop(live);
             id
@@ -182,8 +180,7 @@ fn kept_tool_image_outputs_survive_256kib_cap_and_host_restart() {
     let id = first_generation(path.clone(), move |t| {
         let png_b64 = png_b64.clone();
         Box::pin(async move {
-            let id = start_user_thread(&t, "tool-img-restart", Some("go")).await;
-            eventually("running", || running(&t, &id)).await;
+            let id = t.start_running("tool-img-restart", "go", "running").await;
             let turn = t.fake.active_turn(&id).unwrap();
             let mut img_tool = assistant_item(&id, &ItemId::new("img-1"), &turn, "x");
             img_tool.body = serde_json::from_value(serde_json::json!({
@@ -330,8 +327,7 @@ fn kept_file_change_patch_reads_mid_turn_and_after_restart_without_secrets() {
         let patch = patch.clone();
         Box::pin(async move {
             let live = t.host.register_approval_value(KNOWN).unwrap();
-            let id = start_user_thread(&t, "fc-live-blob", Some("go")).await;
-            eventually("running", || running(&t, &id)).await;
+            let id = t.start_running("fc-live-blob", "go", "running").await;
             let turn = t.fake.active_turn(&id).unwrap();
             let mut fc = assistant_item(&id, &ItemId::new("fc-1"), &turn, "x");
             fc.body = TurnItemBody::FileChange {
@@ -344,14 +340,7 @@ fn kept_file_change_patch_reads_mid_turn_and_after_restart_without_secrets() {
                 changes: None,
             };
             // Note: locator: None (exact ACP/Antigravity/Claude/SDK emission) and turn stays RUNNING!
-            assert!(t.fake.emit(
-                &id,
-                EngineEvent::ItemCompleted {
-                    turn_id: turn.clone(),
-                    item: Box::new(fc),
-                    locator: None,
-                },
-            ));
+            assert!(t.emit_item(&id, &turn, fc));
             eventually("file_change stored", || {
                 count(&t, &id, "item.completed") >= 1
             })

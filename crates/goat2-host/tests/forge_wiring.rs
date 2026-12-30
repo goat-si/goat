@@ -4,6 +4,9 @@
 //! Zero network calls, deterministic synchronization (no fixed sleeps), real temporary Git
 //! repositories with local bare remotes, and real local WebSocket server.
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -11,12 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
-use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{
-    ClientFrame, ModelSelection, PullRequestChecksState, PullRequestState, PullRequestSummary,
-    ThreadKind,
-};
+use goat2_contracts::{ClientFrame, PullRequestChecksState, PullRequestState, PullRequestSummary};
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
@@ -25,12 +25,12 @@ use goat2_host::forge::credentials::{
 };
 use goat2_host::forge::git_actions::PublishRepositoryLookup;
 use goat2_host::forge::git_actions::{CreatePrInput, ForgePrDriver, GitActionError};
+use goat2_host::forge::host::ForgeHostConfig;
 #[cfg(unix)]
 use goat2_host::forge::host::GhCliPrDriver;
-use goat2_host::forge::host::{ForgeHostConfig, ForgePollCadence};
 use goat2_host::forge::protocol::{
     ForgeProviderStatus as ProtoProviderStatus, ProviderAuth as ProtoProviderAuth,
-    PullRequestCheck as ProtoCheck, PullRequestDetail as ProtoDetail,
+    PullRequestDetail as ProtoDetail,
 };
 use goat2_host::forge::{
     DispatchFence, ExecutionContext, ForgeBackend, ForgeBackendError, ForgeOperation, ForgeRead,
@@ -39,10 +39,8 @@ use goat2_host::forge::{
 use goat2_host::secrets::SecretValue;
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
-use goat2_host::ws;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
 // The isolated trace child enables Git tracing before the test harness starts any threads.
@@ -66,16 +64,15 @@ extern "C" fn r2_trace_before_main() {
 #[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
 static R2_TRACE_BEFORE_MAIN: extern "C" fn() = r2_trace_before_main;
 
-type Ws =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+#[path = "support/vcs_ready.rs"]
+pub mod vcs_ready;
+use vcs_ready::{Socket as Ws, send_json, slow_poll};
 
 #[tokio::test]
 async fn cwd_only_git_writes_require_explicit_intent() {
     let (_repo, _bare, work) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let _thread_id = start_thread(&host, &work).await;
     let cwd = work.to_string_lossy();
     for (kind, extra) in [
@@ -90,13 +87,11 @@ async fn cwd_only_git_writes_require_explicit_intent() {
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        send_json(&mut ws, frame).await;
-        let response = recv_until(&mut ws, |v| v["reqId"] == kind).await;
+        let response = reply_to(&mut ws, frame).await;
         assert_eq!(response["ok"], false, "{response}");
         assert_eq!(response["error"]["reason"], "not_allowed", "{response}");
     }
-    send_json(&mut ws, json!({"type": "git_create_branch", "reqId": "local", "clientRequestId": "local", "cwd": cwd, "branch": "local-draft", "cwdOnlyIntent": "local_draft"})).await;
-    let response = recv_until(&mut ws, |v| v["reqId"] == "local").await;
+    let response = reply_to(&mut ws, json!({"type": "git_create_branch", "reqId": "local", "clientRequestId": "local", "cwd": cwd, "branch": "local-draft", "cwdOnlyIntent": "local_draft"})).await;
     assert_eq!(response["ok"], true, "{response}");
     server.abort();
 }
@@ -113,13 +108,12 @@ struct MockForgeBackend {
 }
 
 impl MockForgeBackend {
+    fn passing() -> Arc<Self> {
+        Self::with_detail(sample_detail(PullRequestChecksState::Passing, "success"))
+    }
+
     fn with_detail(detail: ProtoDetail) -> Arc<Self> {
         Arc::new(Self {
-            checkout_calls: AtomicUsize::new(0),
-            summary_calls: AtomicUsize::new(0),
-            detail_calls: AtomicUsize::new(0),
-            provider_calls: AtomicUsize::new(0),
-            parent_host_swap_marker: Mutex::new(None),
             detail: Mutex::new(Some(detail)),
             providers: Mutex::new(vec![ProtoProviderStatus {
                 kind: "github".into(),
@@ -141,6 +135,7 @@ impl MockForgeBackend {
                     accounts: None,
                 },
             }]),
+            ..Default::default()
         })
     }
 
@@ -269,15 +264,7 @@ async fn pr_checkout_is_idempotent_and_confines_cwd() {
     );
     run_git(&work, &["checkout", "main"]);
     run_git(&work, &["branch", "-D", "feature"]);
-    run_git(
-        &work,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "https://github.com/owner/repo.git",
-        ],
-    );
+    set_origin(&work, "https://github.com/owner/repo.git");
     run_git(
         &work,
         &[
@@ -291,21 +278,18 @@ async fn pr_checkout_is_idempotent_and_confines_cwd() {
     let backend = MockForgeBackend::with_detail(detail);
     let (host, mut ws, server) = start_ws_host(&data, backend.clone(), MockPrDriver::new()).await;
     let tid = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"git_prepare_pull_request_thread", "reqId":"missing", "clientRequestId":"missing", "cwd":work, "threadId":tid, "reference":{"host":"github.com", "repository":"owner/repo", "number":404}, "mode":"local"})).await;
-    let missing = recv_until(&mut ws, |v| v["reqId"] == "missing").await;
+    let missing = reply_to(&mut ws, json!({"type":"git_prepare_pull_request_thread", "reqId":"missing", "clientRequestId":"missing", "cwd":work, "threadId":tid, "reference": pr_ref(404), "mode":"local"})).await;
     assert_eq!(missing["error"]["reason"], "not_found", "{missing}");
     let mut frame = json!({"type":"git_prepare_pull_request_thread", "reqId":"one", "clientRequestId":"checkout-once", "cwd":work, "threadId":tid, "reference":"#42", "mode":"local"});
     let original = frame.clone();
-    send_json(&mut ws, frame.clone()).await;
-    let first = recv_until(&mut ws, |v| v["reqId"] == "one").await;
+    let first = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(first["ok"], true, "{first}");
     assert_eq!(
         first["value"]["gitPreparePullRequestThread"]["branch"],
         "feature"
     );
     frame["reqId"] = "two".into();
-    send_json(&mut ws, frame.clone()).await;
-    let second = recv_until(&mut ws, |v| v["reqId"] == "two").await;
+    let second = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(
         second["value"]["gitPreparePullRequestThread"],
         first["value"]["gitPreparePullRequestThread"]
@@ -314,8 +298,7 @@ async fn pr_checkout_is_idempotent_and_confines_cwd() {
     assert_eq!(backend.checkout_calls.load(Ordering::SeqCst), 1);
     run_git(&work, &["checkout", "main"]);
     let mut create = json!({"type":"git_prepare_pull_request_thread", "reqId":"worktree-one", "clientRequestId":"worktree-one", "cwd":work, "threadId":tid, "reference":"#42", "mode":"worktree"});
-    send_json(&mut ws, create.clone()).await;
-    let created = recv_until(&mut ws, |v| v["reqId"] == "worktree-one").await;
+    let created = reply_to(&mut ws, create.clone()).await;
     assert_eq!(created["ok"], true, "{created}");
     let target = PathBuf::from(
         created["value"]["gitPreparePullRequestThread"]["worktreePath"]
@@ -332,8 +315,7 @@ async fn pr_checkout_is_idempotent_and_confines_cwd() {
     let before = run_git(&target, &["rev-parse", "HEAD"]);
     create["reqId"] = "worktree-two".into();
     create["clientRequestId"] = "worktree-two".into();
-    send_json(&mut ws, create).await;
-    let refused = recv_until(&mut ws, |v| v["reqId"] == "worktree-two").await;
+    let refused = reply_to(&mut ws, create).await;
     assert_eq!(
         refused["error"]["reason"], "failed_precondition",
         "{refused}"
@@ -343,12 +325,10 @@ async fn pr_checkout_is_idempotent_and_confines_cwd() {
     frame["reqId"] = "outside".into();
     frame["clientRequestId"] = "outside".into();
     frame["cwd"] = json!(outside);
-    send_json(&mut ws, frame.clone()).await;
-    let denied = recv_until(&mut ws, |v| v["reqId"] == "outside").await;
+    let denied = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(denied["ok"], false, "{denied}");
     frame["reqId"] = "outside-again".into();
-    send_json(&mut ws, frame).await;
-    let denied_again = recv_until(&mut ws, |v| v["reqId"] == "outside-again").await;
+    let denied_again = reply_to(&mut ws, frame).await;
     assert_eq!(denied_again["error"], denied["error"]);
     assert_eq!(
         backend.checkout_calls.load(Ordering::SeqCst),
@@ -396,13 +376,11 @@ async fn pr_checkout_is_idempotent_and_confines_cwd() {
     drop(keys);
     let (restarted, mut ws, server) =
         start_ws_host(&data, backend.clone(), MockPrDriver::new()).await;
-    send_json(&mut ws, crash.clone()).await;
-    let unknown = recv_until(&mut ws, |v| v["reqId"] == "crash-replay").await;
+    let unknown = reply_to(&mut ws, crash.clone()).await;
     assert_eq!(unknown["error"]["reason"], "unknown_outcome", "{unknown}");
     assert_eq!(unknown["error"]["retryable"], false);
     crash["reqId"] = "crash-replay-again".into();
-    send_json(&mut ws, crash).await;
-    let unknown_again = recv_until(&mut ws, |v| v["reqId"] == "crash-replay-again").await;
+    let unknown_again = reply_to(&mut ws, crash).await;
     assert_eq!(unknown_again["error"], unknown["error"]);
     assert_eq!(run_git(&work, &["rev-parse", "HEAD"]), crash_head);
     assert_eq!(
@@ -411,8 +389,7 @@ async fn pr_checkout_is_idempotent_and_confines_cwd() {
     );
     let mut replay = original;
     replay["reqId"] = "after-restart".into();
-    send_json(&mut ws, replay.clone()).await;
-    let after = recv_until(&mut ws, |v| v["reqId"] == "after-restart").await;
+    let after = reply_to(&mut ws, replay.clone()).await;
     assert_eq!(after["ok"], true, "{after}");
     assert_eq!(
         after["value"]["gitPreparePullRequestThread"],
@@ -424,8 +401,7 @@ async fn pr_checkout_is_idempotent_and_confines_cwd() {
     );
     replay["reqId"] = "conflict-after-restart".into();
     replay["reference"] = "#43".into();
-    send_json(&mut ws, replay).await;
-    let conflict = recv_until(&mut ws, |v| v["reqId"] == "conflict-after-restart").await;
+    let conflict = reply_to(&mut ws, replay).await;
     assert_eq!(
         conflict["error"]["reason"], "idempotency_conflict",
         "{conflict}"
@@ -587,28 +563,12 @@ impl ForgePrDriver for MockPrDriver {
         let summary = PullRequestSummary {
             host: host.into(),
             repository: repository.into(),
-            number: NonZeroU32::new(42).unwrap(),
             url: format!("https://{target}/pull/42"),
             state: PullRequestState::Open,
-            title: input.title,
-            head_branch: input.head_branch,
             base_branch: input.base_branch,
             is_draft: input.draft,
-            updated_at: Some("2026-12-01T08:00:00Z".into()),
-            synced_at: "2026-12-01T08:00:00Z".into(),
-            author: None,
-            additions: None,
-            deletions: None,
-            changed_files: None,
-            review_decision: None,
             checks_state: Some(PullRequestChecksState::Pending),
-            mergeability: None,
-            rebase_required: None,
-            labels: None,
-            viewer_review_requested: None,
-            merged_at: None,
-            closed_at: None,
-            watching: None,
+            ..vcs_ready::open_pr(42, &input.title, &input.head_branch, "2026-12-01T08:00:00Z")
         };
         *self.existing.lock().unwrap() = Some(summary.clone());
         Ok(summary)
@@ -616,53 +576,14 @@ impl ForgePrDriver for MockPrDriver {
 }
 
 fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> ProtoDetail {
-    ProtoDetail {
-        merge_queue: None,
-        merge_queue_removal: None,
-        closing_issues: None,
-        maintainer_can_modify: None,
-        can_edit_maintainer_edits: None,
-        summary: PullRequestSummary {
-            host: "github.com".into(),
-            repository: "owner/repo".into(),
-            number: NonZeroU32::new(42).unwrap(),
-            url: "https://github.com/owner/repo/pull/42".into(),
-            state: PullRequestState::Open,
-            title: "Wire forge host".into(),
-            head_branch: "feat/s12".into(),
-            base_branch: "main".into(),
-            is_draft: false,
-            updated_at: Some("2026-12-01T08:00:00Z".into()),
-            synced_at: "2026-12-01T08:00:00Z".into(),
-            author: None,
-            additions: Some(12),
-            deletions: Some(2),
-            changed_files: Some(1),
-            review_decision: None,
-            checks_state: Some(checks_state),
-            mergeability: None,
-            rebase_required: None,
-            labels: None,
-            viewer_review_requested: None,
-            merged_at: None,
-            closed_at: None,
-            watching: None,
-        },
-        body: Some("PR description".into()),
-        head_sha: Some("deadbeef".into()),
-        reviewers: None,
-        checks: Some(vec![ProtoCheck {
-            name: "ci/rust".into(),
-            status: check_status.into(),
-            description: Some("tests".into()),
-            url: Some("https://github.com/owner/repo/runs/1".into()),
-            required: Some(true),
-            placeholder: None,
-        }]),
-        merge_state_status: None,
-        behind_by: None,
-        merge_capabilities: None,
-    }
+    vcs_ready::checked_pr(
+        vcs_ready::open_pr(42, "Wire forge host", "feat/s12", "2026-12-01T08:00:00Z"),
+        checks_state,
+        check_status,
+        "tests",
+        "PR description",
+        (12, 2),
+    )
 }
 
 fn run_git(cwd: &Path, args: &[&str]) -> String {
@@ -683,6 +604,10 @@ fn run_git(cwd: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn set_origin(work: &Path, url: &str) {
+    run_git(work, &["remote", "set-url", "origin", url]);
 }
 
 /// Create a bare `origin` remote and a cloned working repository on `main`, with `origin/HEAD`
@@ -713,13 +638,26 @@ fn init_repo_with_origin() -> (TempDir, PathBuf, PathBuf) {
 }
 
 #[cfg(unix)]
+fn fork_input(title: &str, draft: bool, base: Option<&str>, head: Option<&str>) -> CreatePrInput {
+    CreatePrInput {
+        head_branch: "topic".into(),
+        head_remote: "fork".into(),
+        base_branch: "main".into(),
+        base_remote: "origin".into(),
+        expected_head_sha: None,
+        expected_base_repository: base.map(str::to_owned),
+        expected_head_repository: head.map(str::to_owned),
+        title: title.into(),
+        body: "Body".into(),
+        draft,
+    }
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn gh_create_uses_primary_base_repository_in_fork_layout() {
     let (_repo, _bare, work) = init_repo_with_origin();
-    run_git(
-        &work,
-        &["remote", "set-url", "origin", "gh:base-owner/project.git"],
-    );
+    set_origin(&work, "gh:base-owner/project.git");
     run_git(
         &work,
         &["config", "url.https://github.com/.insteadOf", "gh:"],
@@ -782,55 +720,24 @@ esac
         .unwrap();
     assert_eq!(found.number.get(), 77);
     let result = driver
-        .create_pr(
-            &work,
-            CreatePrInput {
-                head_branch: "topic".into(),
-                head_remote: "fork".into(),
-                base_branch: "main".into(),
-                base_remote: "origin".into(),
-                expected_head_sha: None,
-                expected_base_repository: None,
-                expected_head_repository: None,
-                title: "Title".into(),
-                body: "Body".into(),
-                draft: false,
-            },
-        )
+        .create_pr(&work, fork_input("Title", false, None, None))
         .await;
     assert!(result.is_ok(), "{result:?}");
     // A remote changed after admission must be refused before the create command is sent.
-    run_git(
-        &work,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "https://github.com/other-owner/project.git",
-        ],
-    );
+    set_origin(&work, "https://github.com/other-owner/project.git");
     let changed = driver
         .create_pr(
             &work,
-            CreatePrInput {
-                head_branch: "topic".into(),
-                head_remote: "fork".into(),
-                base_branch: "main".into(),
-                base_remote: "origin".into(),
-                expected_head_sha: None,
-                expected_base_repository: Some("github.com/base-owner/project".into()),
-                expected_head_repository: Some("github.com/contributor/project".into()),
-                title: "Title".into(),
-                body: "Body".into(),
-                draft: false,
-            },
+            fork_input(
+                "Title",
+                false,
+                Some("github.com/base-owner/project"),
+                Some("github.com/contributor/project"),
+            ),
         )
         .await;
     assert!(matches!(changed, Err(GitActionError::Precondition(_))));
-    run_git(
-        &work,
-        &["remote", "set-url", "origin", "gh:base-owner/project.git"],
-    );
+    set_origin(&work, "gh:base-owner/project.git");
     run_git(
         &work,
         &[
@@ -878,21 +785,11 @@ async fn git_status_reads_pr_templates_only_on_request() {
     run_git(&work, &["checkout", "-b", "feature/templates"]);
     run_git(&work, &["push", "-u", "origin", "feature/templates"]);
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
     let thread = start_thread(&host, &work).await;
     let cwd = work.to_string_lossy();
-    send_json(
-        &mut ws,
-        json!({"type":"subscribe_host_status", "subId":"templates-capability"}),
-    )
-    .await;
-    let capabilities = recv_until(&mut ws, |v| {
-        v["type"] == "host_status" && v["subId"] == "templates-capability"
-    })
-    .await;
+    let capabilities = host_status(&mut ws, "templates-capability").await;
     assert!(
         capabilities["pullRequestMethods"]
             .as_array()
@@ -901,21 +798,15 @@ async fn git_status_reads_pr_templates_only_on_request() {
                 .any(|method| method == "git_create_pr_templates")),
         "{capabilities}"
     );
-    send_json(&mut ws, json!({"type":"git_status", "reqId":"plain", "clientRequestId":"plain", "cwd":cwd, "threadId":thread})).await;
-    let plain = recv_until(&mut ws, |v| v["reqId"] == "plain").await;
+    let plain = reply_to(&mut ws, json!({"type":"git_status", "reqId":"plain", "clientRequestId":"plain", "cwd":cwd, "threadId":thread})).await;
     assert!(plain["value"]["gitStatus"].get("prTemplates").is_none());
-    send_json(&mut ws, json!({"type":"git_status", "reqId":"templates", "clientRequestId":"templates", "cwd":cwd, "threadId":thread, "prTemplatesBase":"main"})).await;
-    let templates = recv_until(&mut ws, |v| v["reqId"] == "templates").await;
+    let templates = reply_to(&mut ws, json!({"type":"git_status", "reqId":"templates", "clientRequestId":"templates", "cwd":cwd, "threadId":thread, "prTemplatesBase":"main"})).await;
     assert_eq!(
         templates["value"]["gitStatus"]["prTemplates"],
         json!([[".github/PULL_REQUEST_TEMPLATE/bug.md", "## Bug"]]),
         "{templates}"
     );
-    send_json(&mut ws, json!({"type":"git_run_action", "reqId":"create-template", "clientRequestId":"create-template", "cwd":cwd, "threadId":thread, "action":"create_pr", "prTitle":"Template PR", "prBaseBranch":"main", "prTemplatePath":".github/PULL_REQUEST_TEMPLATE/bug.md"})).await;
-    let created = recv_until(&mut ws, |v| {
-        v["reqId"] == "create-template" && v["type"] == "command_result"
-    })
-    .await;
+    let created = command_result(&mut ws, json!({"type":"git_run_action", "reqId":"create-template", "clientRequestId":"create-template", "cwd":cwd, "threadId":thread, "action":"create_pr", "prTitle":"Template PR", "prBaseBranch":"main", "prTemplatePath":".github/PULL_REQUEST_TEMPLATE/bug.md"})).await;
     assert_eq!(created["ok"], true, "{created}");
     assert_eq!(
         driver.last_create.lock().unwrap().as_ref().unwrap().body,
@@ -938,12 +829,9 @@ async fn git_pull_over_ws_moves_head_to_upstream() {
     run_git(&other, &["push", "origin", "main"]);
     let expected = run_git(&other, &["rev-parse", "HEAD"]);
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"git_pull", "reqId":"pull", "clientRequestId":"pull", "cwd":work.to_string_lossy(), "threadId":thread_id})).await;
-    let response = recv_until(&mut ws, |v| v["reqId"] == "pull").await;
+    let response = reply_to(&mut ws, json!({"type":"git_pull", "reqId":"pull", "clientRequestId":"pull", "cwd":work.to_string_lossy(), "threadId":thread_id})).await;
     assert_eq!(
         response["value"]["gitPull"]["status"], "pulled",
         "{response}"
@@ -953,10 +841,7 @@ async fn git_pull_over_ws_moves_head_to_upstream() {
     server.abort();
 }
 
-async fn start_ws_host_with_config(
-    data_dir: &Path,
-    forge_cfg: Option<ForgeHostConfig>,
-) -> (Host, Ws, tokio::task::JoinHandle<()>) {
+async fn open_host(data_dir: &Path, forge_cfg: Option<ForgeHostConfig>) -> Host {
     let (store, _) = LaneAStore::open(data_dir).unwrap();
     let mut opts = HostOptions::new(
         data_dir.to_path_buf(),
@@ -974,57 +859,106 @@ async fn start_ws_host_with_config(
     .unwrap();
     host.start(&[]).await.unwrap();
 
-    let app = ws::router(Arc::new(host.clone()));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-secret"))
-        .await
-        .unwrap();
-    (host, ws, server)
+    host
+}
+
+type WsHostParts = (Host, Ws, tokio::task::JoinHandle<()>);
+
+async fn start_ws_host_with_config(
+    data_dir: &Path,
+    forge_cfg: Option<ForgeHostConfig>,
+) -> WsHostParts {
+    let host = open_host(data_dir, forge_cfg).await;
+    vcs_ready::serve(host).await
 }
 
 async fn start_ws_host(
     data_dir: &Path,
     backend: Arc<MockForgeBackend>,
     pr_driver: Arc<MockPrDriver>,
-) -> (Host, Ws, tokio::task::JoinHandle<()>) {
+) -> WsHostParts {
     start_ws_host_with_config(
         data_dir,
         Some(ForgeHostConfig {
             service: Some(ForgeService::new(backend)),
             pr_driver: Some(pr_driver),
-            credential_source: None,
-            gitea_credentials: None,
-            cli_credentials: None,
-            github_app: None,
-            gh_program: None,
-            azure_credentials: None,
-            text_generator: None,
-            poll: ForgePollCadence {
-                open_interval: Duration::from_secs(600),
-                checks_pending_interval: Duration::from_secs(600),
-                merged_interval: Duration::from_secs(600),
-            },
-            git: Default::default(),
+            poll: slow_poll(),
+            ..Default::default()
         }),
     )
     .await
 }
 
-async fn send_json(ws: &mut Ws, value: Value) {
-    ws.send(Message::Text(value.to_string().into()))
-        .await
-        .unwrap();
+async fn passing_host(data: &TempDir, driver: Arc<MockPrDriver>) -> WsHostParts {
+    start_ws_host(data.path(), MockForgeBackend::passing(), driver).await
 }
 
-async fn recv_command_result(ws: &mut Ws, req_id: &str) -> Value {
+// A request may emit progress before its final result. Only skip it when the test
+// explicitly waits for a command_result.
+async fn reply_to(ws: &mut Ws, frame: Value) -> Value {
+    let req_id = frame["reqId"].as_str().unwrap().to_owned();
+    send_json(ws, frame).await;
+    recv_until(ws, |v| v["reqId"] == req_id).await
+}
+
+async fn command_result(ws: &mut Ws, frame: Value) -> Value {
+    let req_id = frame["reqId"].as_str().unwrap().to_owned();
+    send_json(ws, frame).await;
     recv_until(ws, |v| {
         v["type"] == "command_result" && v["reqId"] == req_id
     })
     .await
+}
+
+async fn host_status(ws: &mut Ws, id: &str) -> Value {
+    send_json(ws, json!({"type":"subscribe_host_status", "subId":id})).await;
+    recv_until(ws, |v| v["type"] == "host_status" && v["subId"] == id).await
+}
+
+async fn subscribe_pr(ws: &mut Ws, id: &str, cwd: &str, thread: &str) -> Value {
+    send_json(
+        ws,
+        json!({
+            "type": "subscribe_pull_request",
+            "subId": id,
+            "cwd": cwd,
+            "pullRequest": pr_ref(42),
+            "threadId": thread,
+        }),
+    )
+    .await;
+    recv_until(ws, |v| {
+        v["type"] == "pull_request_changed" && v["subId"] == id
+    })
+    .await
+}
+
+async fn unsubscribe(ws: &mut Ws, id: &str) {
+    send_json(ws, json!({"type":"unsubscribe", "subId":id})).await;
+}
+
+async fn set_fetch_interval(ws: &mut Ws, id: &str, key: &str, interval: u64) -> Value {
+    command_result(
+        ws,
+        json!({
+            "type": "update_settings",
+            "reqId": id,
+            "clientRequestId": key,
+            "automaticGitFetchInterval": interval,
+        }),
+    )
+    .await
+}
+
+fn pr_ref(number: u32) -> Value {
+    json!({"host":"github.com", "repository":"owner/repo", "number":number})
+}
+
+fn pr_get(id: &str, cwd: &str) -> Value {
+    json!({
+        "type": "pull_request_get", "reqId": id, "clientRequestId": id, "cwd": cwd,
+        "pullRequest": pr_ref(42), "includeDetail": true, "refresh": true,
+    })
 }
 
 async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
@@ -1047,148 +981,70 @@ async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
 }
 
 async fn start_thread_keyed(host: &Host, key: &str, cwd: &Path) -> String {
+    start_named_thread(host, key, cwd, format!("S12 thread {key}"), None)
+        .await
+        .as_str()
+        .to_owned()
+}
+
+async fn start_named_thread(
+    host: &Host,
+    key: &str,
+    cwd: &Path,
+    title: String,
+    project_id: Option<goat2_contracts::ProjectId>,
+) -> goat2_contracts::ThreadId {
     let val = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: key.into(),
-            client_request_id: key.into(),
-            kind: ThreadKind::User,
-            title: Some(format!("S12 thread {key}")),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
+        .command(start_thread::start_thread(
+            key,
+            serde_json::json!({
+                "reqId": key, "title": title, "cwd": cwd.to_string_lossy(), "projectId": project_id
             }),
-            runtime_mode: None,
-            cwd: Some(cwd.to_string_lossy().into_owned()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        ))
         .await
         .unwrap();
-    val.thread_id.unwrap().as_str().to_owned()
+    val.thread_id.unwrap()
 }
 
 async fn start_thread(host: &Host, cwd: &Path) -> String {
     start_thread_keyed(host, "start-t", cwd).await
 }
 
-#[tokio::test]
-async fn local_ui_may_move_to_unknown_listed_sibling_but_not_an_unlisted_folder() {
-    let (repo, _bare, work) = init_repo_with_origin();
+fn add_sibling(repo: &TempDir, work: &Path, branch: &str) -> PathBuf {
     let sibling = repo.path().join("sibling");
     run_git(
-        &work,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            "feature",
-            sibling.to_str().unwrap(),
-        ],
+        work,
+        &["worktree", "add", "-b", branch, sibling.to_str().unwrap()],
     );
-    let subdir = work.join("subdir");
-    std::fs::create_dir(&subdir).unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
-    let thread = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"unlisted", "clientRequestId":"unlisted", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":subdir, "branch":"main"}})).await;
-    let invalid = recv_until(&mut ws, |v| v["reqId"] == "unlisted").await;
-    assert_eq!(invalid["ok"], false, "{invalid}");
-    assert_eq!(invalid["error"]["reason"], "invalid_request", "{invalid}");
-    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"sibling", "clientRequestId":"sibling", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"feature"}})).await;
-    let moved = recv_until(&mut ws, |v| v["reqId"] == "sibling").await;
-    assert_eq!(moved["ok"], true, "{moved}");
-    let id = goat2_contracts::ThreadId::new(thread);
-    assert_eq!(
-        host.store().card(&id).unwrap().resolved_cwd(),
-        sibling.canonicalize().unwrap().to_str().unwrap()
-    );
-    server.abort();
+    sibling
 }
 
-#[tokio::test]
-async fn change_thread_workspace_reuses_sibling_worktree() {
-    let (repo, _bare, work) = init_repo_with_origin();
-    let sibling = repo.path().join("sibling");
-    run_git(
-        &work,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            "sibling-branch",
-            sibling.to_str().unwrap(),
-        ],
-    );
-    let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
-    let thread = start_thread(&host, &work).await;
-    start_thread_keyed(&host, "known-source", &work).await;
-    start_thread_keyed(&host, "known-sibling", &sibling).await;
-    let id = goat2_contracts::ThreadId::new(thread.clone());
+fn set_local_workspace(host: &Host, root: &Path, targets: &[&goat2_contracts::ThreadId]) {
     let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({
-        "mode": "local", "root": work, "worktreePath": null, "branch": "main",
+        "mode": "local", "root": root, "worktreePath": null, "branch": "main",
         "baseRef": null, "managed": false, "preparation": null
     }))
     .unwrap();
-    host.append(
-        &id,
-        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
-    )
-    .unwrap();
-    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"move", "clientRequestId":"move", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"sibling-branch"}})).await;
-    let response = recv_until(&mut ws, |v| v["reqId"] == "move").await;
-    assert_eq!(response["ok"], true, "{response}");
-    let workspace = host.store().card(&id).unwrap().workspace.unwrap();
-    assert_eq!(
-        workspace.worktree_path.as_deref(),
-        Some(sibling.canonicalize().unwrap().to_str().unwrap())
-    );
-    assert_eq!(workspace.branch.as_deref(), Some("sibling-branch"));
-    let seq = host.store().last_seq(&id).unwrap();
-    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"replay", "clientRequestId":"move", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"sibling-branch"}})).await;
-    let replay = recv_until(&mut ws, |v| v["reqId"] == "replay").await;
-    assert_eq!(replay["ok"], true, "{replay}");
-    assert_eq!(host.store().last_seq(&id).unwrap(), seq);
-    let (_other_repo, _other_bare, other) = init_repo_with_origin();
-    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"foreign", "clientRequestId":"foreign", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":other, "branch":"main"}})).await;
-    let foreign = recv_until(&mut ws, |v| v["reqId"] == "foreign").await;
-    assert_eq!(foreign["ok"], false, "{foreign}");
-    assert_eq!(host.store().last_seq(&id).unwrap(), seq);
-    let started: goat2_contracts::RunStarted = serde_json::from_value(
-        json!({"runId":"run-active", "inputIds":[], "generation":1, "engineRef":null}),
-    )
-    .unwrap();
-    host.append(&id, vec![goat2_contracts::LogEvent::RunStarted(started)])
+    for target in targets {
+        host.append(
+            target,
+            vec![goat2_host::worktree::wiring::workspace_changed(
+                workspace.clone(),
+            )],
+        )
         .unwrap();
-    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"busy-move", "clientRequestId":"busy-move", "threadId":thread, "workspaceStrategy":{"type":"root", "branch":"main"}})).await;
-    let busy = recv_until(&mut ws, |v| v["reqId"] == "busy-move").await;
-    assert_eq!(busy["ok"], false, "{busy}");
-    assert_eq!(busy["error"]["reason"], "thread_running", "{busy}");
-    let finished: goat2_contracts::RunFinished =
-        serde_json::from_value(json!({"runId":"run-active", "outcome":"completed"})).unwrap();
-    host.append(&id, vec![goat2_contracts::LogEvent::RunFinished(finished)])
-        .unwrap();
-    send_json(&mut ws, json!({"type":"archive_thread", "reqId":"archive", "clientRequestId":"archive", "threadId":thread, "archived":true})).await;
-    let archived = recv_until(&mut ws, |v| v["reqId"] == "archive").await;
-    assert_eq!(archived["ok"], true, "{archived}");
-    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"archived-move", "clientRequestId":"archived-move", "threadId":thread, "workspaceStrategy":{"type":"root", "branch":"main"}})).await;
-    let refused = recv_until(&mut ws, |v| v["reqId"] == "archived-move").await;
-    assert_eq!(refused["ok"], false, "{refused}");
+    }
+}
+
+fn workspace_branch(host: &Host, id: &goat2_contracts::ThreadId) -> Option<String> {
+    host.store().card(id).unwrap().workspace.unwrap().branch
+}
+
+async fn discard_cards(
+    (host, ws, server): WsHostParts,
+    data: &TempDir,
+    id: &goat2_contracts::ThreadId,
+) {
     server.abort();
     drop(ws);
     host.shutdown().await;
@@ -1202,6 +1058,75 @@ async fn change_thread_workspace_reuses_sibling_worktree() {
             .join("card.json"),
     )
     .unwrap();
+}
+
+#[tokio::test]
+async fn local_ui_may_move_to_unknown_listed_sibling_but_not_an_unlisted_folder() {
+    let (repo, _bare, work) = init_repo_with_origin();
+    let sibling = add_sibling(&repo, &work, "feature");
+    let subdir = work.join("subdir");
+    std::fs::create_dir(&subdir).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    let invalid = reply_to(&mut ws, json!({"type":"change_thread_workspace", "reqId":"unlisted", "clientRequestId":"unlisted", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":subdir, "branch":"main"}})).await;
+    assert_eq!(invalid["ok"], false, "{invalid}");
+    assert_eq!(invalid["error"]["reason"], "invalid_request", "{invalid}");
+    let moved = reply_to(&mut ws, json!({"type":"change_thread_workspace", "reqId":"sibling", "clientRequestId":"sibling", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"feature"}})).await;
+    assert_eq!(moved["ok"], true, "{moved}");
+    let id = goat2_contracts::ThreadId::new(thread);
+    assert_eq!(
+        host.store().card(&id).unwrap().resolved_cwd(),
+        sibling.canonicalize().unwrap().to_str().unwrap()
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn change_thread_workspace_reuses_sibling_worktree() {
+    let (repo, _bare, work) = init_repo_with_origin();
+    let sibling = add_sibling(&repo, &work, "sibling-branch");
+    let data = tempfile::tempdir().unwrap();
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    start_thread_keyed(&host, "known-source", &work).await;
+    start_thread_keyed(&host, "known-sibling", &sibling).await;
+    let id = goat2_contracts::ThreadId::new(thread.clone());
+    set_local_workspace(&host, &work, &[&id]);
+    let response = reply_to(&mut ws, json!({"type":"change_thread_workspace", "reqId":"move", "clientRequestId":"move", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"sibling-branch"}})).await;
+    assert_eq!(response["ok"], true, "{response}");
+    let workspace = host.store().card(&id).unwrap().workspace.unwrap();
+    assert_eq!(
+        workspace.worktree_path.as_deref(),
+        Some(sibling.canonicalize().unwrap().to_str().unwrap())
+    );
+    assert_eq!(workspace.branch.as_deref(), Some("sibling-branch"));
+    let seq = host.store().last_seq(&id).unwrap();
+    let replay = reply_to(&mut ws, json!({"type":"change_thread_workspace", "reqId":"replay", "clientRequestId":"move", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"sibling-branch"}})).await;
+    assert_eq!(replay["ok"], true, "{replay}");
+    assert_eq!(host.store().last_seq(&id).unwrap(), seq);
+    let (_other_repo, _other_bare, other) = init_repo_with_origin();
+    let foreign = reply_to(&mut ws, json!({"type":"change_thread_workspace", "reqId":"foreign", "clientRequestId":"foreign", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":other, "branch":"main"}})).await;
+    assert_eq!(foreign["ok"], false, "{foreign}");
+    assert_eq!(host.store().last_seq(&id).unwrap(), seq);
+    let started: goat2_contracts::RunStarted = serde_json::from_value(
+        json!({"runId":"run-active", "inputIds":[], "generation":1, "engineRef":null}),
+    )
+    .unwrap();
+    host.append(&id, vec![goat2_contracts::LogEvent::RunStarted(started)])
+        .unwrap();
+    let busy = reply_to(&mut ws, json!({"type":"change_thread_workspace", "reqId":"busy-move", "clientRequestId":"busy-move", "threadId":thread, "workspaceStrategy":{"type":"root", "branch":"main"}})).await;
+    assert_eq!(busy["ok"], false, "{busy}");
+    assert_eq!(busy["error"]["reason"], "thread_running", "{busy}");
+    let finished: goat2_contracts::RunFinished =
+        serde_json::from_value(json!({"runId":"run-active", "outcome":"completed"})).unwrap();
+    host.append(&id, vec![goat2_contracts::LogEvent::RunFinished(finished)])
+        .unwrap();
+    let archived = reply_to(&mut ws, json!({"type":"archive_thread", "reqId":"archive", "clientRequestId":"archive", "threadId":thread, "archived":true})).await;
+    assert_eq!(archived["ok"], true, "{archived}");
+    let refused = reply_to(&mut ws, json!({"type":"change_thread_workspace", "reqId":"archived-move", "clientRequestId":"archived-move", "threadId":thread, "workspaceStrategy":{"type":"root", "branch":"main"}})).await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    discard_cards((host, ws, server), &data, &id).await;
     let (rebuilt, _) = LaneAStore::open(data.path()).unwrap();
     let workspace = rebuilt.card(&id).unwrap().workspace.unwrap();
     assert_eq!(
@@ -1216,30 +1141,13 @@ async fn concurrent_checkout_and_workspace_move_never_record_the_old_checkout_on
 {
     let (repo, _bare, work) = init_repo_with_origin();
     run_git(&work, &["branch", "other"]);
-    let sibling = repo.path().join("sibling");
-    run_git(
-        &work,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            "sibling-branch",
-            sibling.to_str().unwrap(),
-        ],
-    );
+    let sibling = add_sibling(&repo, &work, "sibling-branch");
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, _ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, _ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread = start_thread(&host, &work).await;
     start_thread_keyed(&host, "known-sibling", &sibling).await;
     let id = goat2_contracts::ThreadId::new(thread.clone());
-    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":work, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
-    host.append(
-        &id,
-        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
-    )
-    .unwrap();
+    set_local_workspace(&host, &work, &[&id]);
     let checkout: ClientFrame = serde_json::from_value(json!({"type":"git_checkout_branch", "reqId":"checkout", "clientRequestId":"checkout", "threadId":thread, "cwd":work, "branch":"other"})).unwrap();
     let rebind: ClientFrame = serde_json::from_value(json!({"type":"change_thread_workspace", "reqId":"rebind", "clientRequestId":"rebind", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"sibling-branch"}})).unwrap();
     let (checkout, rebind) = tokio::join!(host.command(checkout), host.command(rebind));
@@ -1261,27 +1169,14 @@ async fn concurrent_checkout_and_workspace_move_never_record_the_old_checkout_on
 #[tokio::test]
 async fn workspace_move_rejects_registered_path_replaced_by_another_repository() {
     let (repo, _bare, work) = init_repo_with_origin();
-    let sibling = repo.path().join("sibling");
-    run_git(
-        &work,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            "sibling-branch",
-            sibling.to_str().unwrap(),
-        ],
-    );
+    let sibling = add_sibling(&repo, &work, "sibling-branch");
     std::fs::remove_file(sibling.join(".git")).unwrap();
     run_git(&sibling, &["init", "--initial-branch=foreign"]);
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread = start_thread(&host, &work).await;
     start_thread_keyed(&host, "known-sibling", &sibling).await;
-    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"replaced", "clientRequestId":"replaced", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling}})).await;
-    let response = recv_until(&mut ws, |v| v["reqId"] == "replaced").await;
+    let response = reply_to(&mut ws, json!({"type":"change_thread_workspace", "reqId":"replaced", "clientRequestId":"replaced", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling}})).await;
     assert_eq!(response["ok"], false, "{response}");
     assert_eq!(response["error"]["reason"], "invalid_request", "{response}");
     server.abort();
@@ -1292,27 +1187,12 @@ async fn checkout_updates_only_the_requested_thread_workspace_once() {
     let (_repo, _bare, work) = init_repo_with_origin();
     run_git(&work, &["branch", "feature"]);
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread = start_thread(&host, &work).await;
     let other = start_thread_keyed(&host, "other", &work).await;
     let id = goat2_contracts::ThreadId::new(thread.clone());
     let other_id = goat2_contracts::ThreadId::new(other);
-    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({
-        "mode": "local", "root": work, "worktreePath": null, "branch": "main",
-        "baseRef": null, "managed": false, "preparation": null
-    }))
-    .unwrap();
-    for target in [&id, &other_id] {
-        host.append(
-            target,
-            vec![goat2_host::worktree::wiring::workspace_changed(
-                workspace.clone(),
-            )],
-        )
-        .unwrap();
-    }
+    set_local_workspace(&host, &work, &[&id, &other_id]);
     let before = host.store().last_seq(&id).unwrap();
     let cwd = work.to_string_lossy();
     for (req, branch, with_thread, expected) in [
@@ -1327,29 +1207,10 @@ async fn checkout_updates_only_the_requested_thread_workspace_once() {
         } else {
             frame["cwdOnlyIntent"] = json!("project");
         }
-        send_json(&mut ws, frame).await;
-        let response = recv_until(&mut ws, |v| v["reqId"] == req).await;
+        let response = reply_to(&mut ws, frame).await;
         assert_eq!(response["ok"], expected, "{response}");
-        assert_eq!(
-            host.store()
-                .card(&id)
-                .unwrap()
-                .workspace
-                .unwrap()
-                .branch
-                .as_deref(),
-            Some("feature")
-        );
-        assert_eq!(
-            host.store()
-                .card(&other_id)
-                .unwrap()
-                .workspace
-                .unwrap()
-                .branch
-                .as_deref(),
-            Some("main")
-        );
+        assert_eq!(workspace_branch(&host, &id).as_deref(), Some("feature"));
+        assert_eq!(workspace_branch(&host, &other_id).as_deref(), Some("main"));
         let lines = host.store().read_after(&id, before).unwrap();
         assert_eq!(lines.len(), 1);
         let goat2_contracts::LogEvent::ThreadChanged(change) = &lines[0].event else {
@@ -1392,49 +1253,18 @@ async fn checkout_updates_only_the_requested_thread_workspace_once() {
         recv_until(&mut ws, |v| v["reqId"] == "create").await["ok"],
         true
     );
-    assert_eq!(
-        host.store()
-            .card(&id)
-            .unwrap()
-            .workspace
-            .unwrap()
-            .branch
-            .as_deref(),
-        Some("created")
-    );
+    assert_eq!(workspace_branch(&host, &id).as_deref(), Some("created"));
     assert_eq!(host.store().read_after(&id, before).unwrap().len(), 2);
     std::fs::write(work.join("change.txt"), "change\n").unwrap();
-    send_json(&mut ws, json!({"type":"git_run_action", "reqId":"commit-feature", "clientRequestId":"commit-feature", "cwd":cwd, "threadId":thread, "action":"commit", "commitMessage":"feature work", "featureBranch":true, "branchName":"commit-feature"})).await;
-    let result = recv_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "commit-feature"
-    })
-    .await;
+    let result = command_result(&mut ws, json!({"type":"git_run_action", "reqId":"commit-feature", "clientRequestId":"commit-feature", "cwd":cwd, "threadId":thread, "action":"commit", "commitMessage":"feature work", "featureBranch":true, "branchName":"commit-feature"})).await;
     assert_eq!(result["ok"], true, "{result}");
     assert_eq!(result["value"]["gitAction"]["branch"]["status"], "created");
     assert_eq!(
-        host.store()
-            .card(&id)
-            .unwrap()
-            .workspace
-            .unwrap()
-            .branch
-            .as_deref(),
+        workspace_branch(&host, &id).as_deref(),
         Some("commit-feature")
     );
     assert_eq!(host.store().read_after(&id, before).unwrap().len(), 3);
-    server.abort();
-    drop(ws);
-    host.shutdown().await;
-    drop(host);
-    let _ = server.await;
-    std::fs::remove_file(data.path().join("cards.sqlite")).unwrap();
-    std::fs::remove_file(
-        data.path()
-            .join("threads")
-            .join(id.as_str())
-            .join("card.json"),
-    )
-    .unwrap();
+    discard_cards((host, ws, server), &data, &id).await;
     let (rebuilt, report) = LaneAStore::open(data.path()).unwrap();
     assert!(report.refolded.iter().any(|entry| entry == id.as_str()));
     assert_eq!(
@@ -1459,31 +1289,14 @@ async fn checkout_records_branch_when_thread_directory_is_removed() {
     run_git(&work, &["add", "sub/tracked.txt"]);
     run_git(&work, &["commit", "-m", "add subdirectory"]);
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread = start_thread(&host, &sub).await;
     let id = goat2_contracts::ThreadId::new(thread.clone());
-    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":sub, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
-    host.append(
-        &id,
-        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
-    )
-    .unwrap();
-    send_json(&mut ws, json!({"type":"git_checkout_branch", "reqId":"remove-sub", "clientRequestId":"remove-sub", "cwd":sub, "threadId":thread, "branch":"without-sub"})).await;
-    let result = recv_until(&mut ws, |v| v["reqId"] == "remove-sub").await;
+    set_local_workspace(&host, &sub, &[&id]);
+    let result = reply_to(&mut ws, json!({"type":"git_checkout_branch", "reqId":"remove-sub", "clientRequestId":"remove-sub", "cwd":sub, "threadId":thread, "branch":"without-sub"})).await;
     assert_eq!(result["ok"], true, "{result}");
     assert!(!sub.exists());
-    assert_eq!(
-        host.store()
-            .card(&id)
-            .unwrap()
-            .workspace
-            .unwrap()
-            .branch
-            .as_deref(),
-        Some("without-sub")
-    );
+    assert_eq!(workspace_branch(&host, &id).as_deref(), Some("without-sub"));
     server.abort();
 }
 
@@ -1494,30 +1307,13 @@ async fn checkout_updates_thread_rooted_below_repository_root() {
     let sub = work.join("sub");
     std::fs::create_dir(&sub).unwrap();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread = start_thread(&host, &sub).await;
     let id = goat2_contracts::ThreadId::new(thread.clone());
-    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":sub, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
-    host.append(
-        &id,
-        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
-    )
-    .unwrap();
-    send_json(&mut ws, json!({"type":"git_checkout_branch", "reqId":"subroot", "clientRequestId":"subroot", "cwd":sub, "threadId":thread, "branch":"feature"})).await;
-    let res = recv_until(&mut ws, |v| v["reqId"] == "subroot").await;
+    set_local_workspace(&host, &sub, &[&id]);
+    let res = reply_to(&mut ws, json!({"type":"git_checkout_branch", "reqId":"subroot", "clientRequestId":"subroot", "cwd":sub, "threadId":thread, "branch":"feature"})).await;
     assert_eq!(res["ok"], true, "{res}");
-    assert_eq!(
-        host.store()
-            .card(&id)
-            .unwrap()
-            .workspace
-            .unwrap()
-            .branch
-            .as_deref(),
-        Some("feature")
-    );
+    assert_eq!(workspace_branch(&host, &id).as_deref(), Some("feature"));
     server.abort();
 }
 
@@ -1545,34 +1341,17 @@ async fn checkout_resolves_descendant_and_rejects_nested_repository_for_card() {
     );
     run_git(&nested, &["branch", "nested-feature"]);
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread = start_thread(&host, &work).await;
     let id = goat2_contracts::ThreadId::new(thread.clone());
-    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":work, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
-    host.append(
-        &id,
-        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
-    )
-    .unwrap();
+    set_local_workspace(&host, &work, &[&id]);
     for (req, cwd, branch) in [
         ("descendant", &sub, "feature"),
         ("nested", &nested, "nested-feature"),
     ] {
-        send_json(&mut ws, json!({"type":"git_checkout_branch", "reqId":req, "clientRequestId":req, "cwd":cwd, "threadId":thread, "branch":branch})).await;
-        let res = recv_until(&mut ws, |v| v["reqId"] == req).await;
+        let res = reply_to(&mut ws, json!({"type":"git_checkout_branch", "reqId":req, "clientRequestId":req, "cwd":cwd, "threadId":thread, "branch":branch})).await;
         assert_eq!(res["ok"], true, "{res}");
-        assert_eq!(
-            host.store()
-                .card(&id)
-                .unwrap()
-                .workspace
-                .unwrap()
-                .branch
-                .as_deref(),
-            Some("feature")
-        );
+        assert_eq!(workspace_branch(&host, &id).as_deref(), Some("feature"));
     }
     server.abort();
 }
@@ -1587,70 +1366,102 @@ async fn failed_feature_commit_records_branch_and_preserves_error_replay() {
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(work.join("change.txt"), "changed\n").unwrap();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread = start_thread(&host, &work).await;
     let id = goat2_contracts::ThreadId::new(thread.clone());
-    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":work, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
-    host.append(
-        &id,
-        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
-    )
-    .unwrap();
+    set_local_workspace(&host, &work, &[&id]);
     let before = host.store().last_seq(&id).unwrap();
     let mut frame = json!({"type":"git_run_action", "reqId":"partial", "clientRequestId":"partial-key", "cwd":work, "threadId":thread, "action":"commit", "commitMessage":"feature", "featureBranch":true, "branchName":"failed-feature"});
-    send_json(&mut ws, frame.clone()).await;
-    let result = recv_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "partial"
-    })
-    .await;
+    let result = command_result(&mut ws, frame.clone()).await;
     assert_eq!(result["ok"], false, "{result}");
     assert_eq!(
         result["error"]["details"]["completed"]["branch"]["status"], "created",
         "{result}"
     );
     assert_eq!(
-        host.store()
-            .card(&id)
-            .unwrap()
-            .workspace
-            .unwrap()
-            .branch
-            .as_deref(),
+        workspace_branch(&host, &id).as_deref(),
         Some("failed-feature")
     );
     assert_eq!(host.store().read_after(&id, before).unwrap().len(), 1);
     frame["reqId"] = json!("replay-partial");
-    send_json(&mut ws, frame).await;
-    let replay = recv_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "replay-partial"
-    })
-    .await;
+    let replay = command_result(&mut ws, frame).await;
     assert_eq!(replay["ok"], false, "{replay}");
     assert_eq!(replay["error"], result["error"]);
     assert_eq!(host.store().read_after(&id, before).unwrap().len(), 1);
     server.abort();
 }
 
-#[tokio::test]
-async fn publish_rejects_corrupt_recovery_url_before_provider_call() {
-    let (_root, _bare, work) = init_repo_with_origin();
+fn publish_repo(name: &str, url: &str) -> (TempDir, PathBuf, PathBuf) {
+    let (root, _, work) = init_repo_with_origin();
+    let bare = root.path().join(name);
+    std::fs::create_dir(&bare).unwrap();
+    run_git(&bare, &["init", "--bare", "--initial-branch=main"]);
     run_git(&work, &["remote", "remove", "origin"]);
-    let journal = json!({"version":1,"repository":"owner/example","expectedAccount":"owner","visibility":"private","remoteName":"origin","protocol":"https","remoteUrl":"https://user:CANARY_SECRET@github.com/owner/example","branch":"main","stage":"prepared"});
+    let key = format!("url.{}.insteadOf", bare.to_str().unwrap());
+    run_git(&work, &["config", &key, url]);
+    (root, bare, work)
+}
+
+fn write_publish_intent(work: &Path, repository: &str, url: &str, stage: &str) {
+    let journal = json!({
+        "version": 1,
+        "repository": repository,
+        "expectedAccount": "owner",
+        "visibility": "private",
+        "remoteName": "origin",
+        "protocol": "https",
+        "remoteUrl": url,
+        "branch": "main",
+        "stage": stage,
+    });
     std::fs::write(
         work.join(".git/goat2-publish-intent.json"),
         journal.to_string(),
     )
     .unwrap();
+}
+
+fn publish_frame(id: &str, cwd: Value, thread: &str, repository: &str, account: &str) -> Value {
+    json!({
+        "type": "publish_repository",
+        "expectedAccount": account,
+        "reqId": id,
+        "clientRequestId": id,
+        "cwd": cwd,
+        "threadId": thread,
+        "provider": "github",
+        "repository": repository,
+        "visibility": "private",
+        "remoteName": "origin",
+        "protocol": "https",
+    })
+}
+
+#[tokio::test]
+async fn publish_rejects_corrupt_recovery_url_before_provider_call() {
+    let (_root, _bare, work) = init_repo_with_origin();
+    run_git(&work, &["remote", "remove", "origin"]);
+    write_publish_intent(
+        &work,
+        "owner/example",
+        "https://user:CANARY_SECRET@github.com/owner/example",
+        "prepared",
+    );
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"bad-record", "clientRequestId":"bad-record", "cwd":work, "threadId":thread_id, "provider":"github", "repository":"owner/example", "visibility":"private", "remoteName":"origin", "protocol":"https"})).await;
-    let denied = recv_until(&mut ws, |v| v["reqId"] == "bad-record").await;
+    let denied = reply_to(
+        &mut ws,
+        publish_frame(
+            "bad-record",
+            json!(work),
+            &thread_id,
+            "owner/example",
+            "owner",
+        ),
+    )
+    .await;
     assert_eq!(denied["ok"], false, "{denied}");
     assert!(!denied.to_string().contains("CANARY_SECRET"));
     assert_eq!(
@@ -1678,33 +1489,29 @@ async fn publish_rejects_corrupt_recovery_url_before_provider_call() {
 
 #[tokio::test]
 async fn publish_preserves_fence_if_remote_appears_during_create() {
-    let (root, _bare, work) = init_repo_with_origin();
-    let bare = root.path().join("race-published.git");
-    std::fs::create_dir(&bare).unwrap();
-    run_git(&bare, &["init", "--bare", "--initial-branch=main"]);
-    run_git(&work, &["remote", "remove", "origin"]);
-    let key = format!("url.{}.insteadOf", bare.to_str().unwrap());
-    run_git(&work, &["config", &key, "https://github.com/owner/race"]);
+    let (_root, _bare, work) = publish_repo("race-published.git", "https://github.com/owner/race");
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
     driver
         .add_remote_during_create
         .store(true, Ordering::SeqCst);
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
-    let mut frame = json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"race-create", "clientRequestId":"race-create", "cwd":work, "threadId":thread_id, "provider":"github", "repository":"owner/race", "visibility":"private", "remoteName":"origin", "protocol":"https"});
-    send_json(&mut ws, frame.clone()).await;
-    let denied = recv_until(&mut ws, |v| v["reqId"] == "race-create").await;
+    let mut frame = publish_frame(
+        "race-create",
+        json!(work),
+        &thread_id,
+        "owner/race",
+        "owner",
+    );
+    let denied = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(denied["ok"], false, "{denied}");
     assert_eq!(run_git(&work, &["remote"]), "other");
     assert_eq!(driver.publish_calls.load(Ordering::SeqCst), 1);
     run_git(&work, &["remote", "remove", "other"]);
     frame["reqId"] = json!("race-resume");
     frame["clientRequestId"] = json!("race-resume");
-    send_json(&mut ws, frame).await;
-    let resumed = recv_until(&mut ws, |v| v["reqId"] == "race-resume").await;
+    let resumed = reply_to(&mut ws, frame).await;
     assert_eq!(resumed["ok"], true, "{resumed}");
     assert_eq!(driver.publish_calls.load(Ordering::SeqCst), 1);
     server.abort();
@@ -1716,13 +1523,14 @@ async fn publish_does_not_create_when_git_remote_listing_fails() {
     run_git(&work, &["remote", "remove", "origin"]);
     std::fs::write(work.join(".git/config"), "[invalid\n").unwrap();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"bad-git", "clientRequestId":"bad-git", "cwd":work, "threadId":thread_id, "provider":"github", "repository":"owner/example", "visibility":"private", "remoteName":"origin", "protocol":"https"})).await;
-    let denied = recv_until(&mut ws, |v| v["reqId"] == "bad-git").await;
+    let denied = reply_to(
+        &mut ws,
+        publish_frame("bad-git", json!(work), &thread_id, "owner/example", "owner"),
+    )
+    .await;
     assert_eq!(denied["ok"], false, "{denied}");
     assert_eq!(driver.publish_calls.load(Ordering::SeqCst), 0);
     server.abort();
@@ -1732,13 +1540,20 @@ async fn publish_does_not_create_when_git_remote_listing_fails() {
 async fn publish_refuses_unrelated_preexisting_remote() {
     let (_root, _bare, work) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"has-remote", "clientRequestId":"has-remote", "cwd":work, "threadId":thread_id, "provider":"github", "repository":"owner/example", "visibility":"private", "remoteName":"origin", "protocol":"https"})).await;
-    let denied = recv_until(&mut ws, |v| v["reqId"] == "has-remote").await;
+    let denied = reply_to(
+        &mut ws,
+        publish_frame(
+            "has-remote",
+            json!(work),
+            &thread_id,
+            "owner/example",
+            "owner",
+        ),
+    )
+    .await;
     assert_eq!(denied["ok"], false, "{denied}");
     assert_eq!(driver.publish_calls.load(Ordering::SeqCst), 0);
     server.abort();
@@ -1748,15 +1563,13 @@ async fn publish_refuses_unrelated_preexisting_remote() {
 async fn publish_unknown_absent_wrong_account_refuses_before_lookup() {
     let (_root, _old_bare, work) = init_repo_with_origin();
     run_git(&work, &["remote", "remove", "origin"]);
-    let journal = json!({"version":1,"repository":"owner/absent","expectedAccount":"owner","visibility":"private","remoteName":"origin","protocol":"https","remoteUrl":"https://github.com/owner/absent","branch":"main","stage":"creating"});
-    std::fs::write(
-        work.join(".git/goat2-publish-intent.json"),
-        journal.to_string(),
-    )
-    .unwrap();
+    write_publish_intent(
+        &work,
+        "owner/absent",
+        "https://github.com/owner/absent",
+        "creating",
+    );
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
     driver.lookup_absent.store(true, Ordering::SeqCst);
     driver
@@ -1765,10 +1578,19 @@ async fn publish_unknown_absent_wrong_account_refuses_before_lookup() {
     driver
         .lock_config_after_create
         .store(true, Ordering::SeqCst);
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"publish_repository","expectedAccount":"owner","reqId":"wrong-account","clientRequestId":"wrong-account","cwd":work,"threadId":thread_id,"provider":"github","repository":"owner/absent","visibility":"private","remoteName":"origin","protocol":"https"})).await;
-    let reply = recv_until(&mut ws, |v| v["reqId"] == "wrong-account").await;
+    let reply = reply_to(
+        &mut ws,
+        publish_frame(
+            "wrong-account",
+            json!(work),
+            &thread_id,
+            "owner/absent",
+            "owner",
+        ),
+    )
+    .await;
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(
         reply["error"]["message"]
@@ -1794,28 +1616,30 @@ async fn publish_unknown_absent_wrong_account_refuses_before_lookup() {
 
 #[tokio::test]
 async fn publish_unknown_confirmed_absent_creates_once() {
-    let (root, _old_bare, work) = init_repo_with_origin();
-    let bare = root.path().join("absent-published.git");
-    std::fs::create_dir(&bare).unwrap();
-    run_git(&bare, &["init", "--bare", "--initial-branch=main"]);
-    run_git(&work, &["remote", "remove", "origin"]);
-    let key = format!("url.{}.insteadOf", bare.to_str().unwrap());
-    run_git(&work, &["config", &key, "https://github.com/owner/absent"]);
-    let journal = json!({"version":1,"repository":"owner/absent","expectedAccount":"owner","visibility":"private","remoteName":"origin","protocol":"https","remoteUrl":"https://github.com/owner/absent","branch":"main","stage":"creating"});
-    std::fs::write(
-        work.join(".git/goat2-publish-intent.json"),
-        journal.to_string(),
-    )
-    .unwrap();
+    let (_root, bare, work) =
+        publish_repo("absent-published.git", "https://github.com/owner/absent");
+    write_publish_intent(
+        &work,
+        "owner/absent",
+        "https://github.com/owner/absent",
+        "creating",
+    );
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
     driver.lookup_absent.store(true, Ordering::SeqCst);
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"publish_repository","expectedAccount":"owner","reqId":"r2-absent","clientRequestId":"r2-absent","cwd":work,"threadId":thread_id,"provider":"github","repository":"owner/absent","visibility":"private","remoteName":"origin","protocol":"https"})).await;
-    let reply = recv_until(&mut ws, |v| v["reqId"] == "r2-absent").await;
+    let reply = reply_to(
+        &mut ws,
+        publish_frame(
+            "r2-absent",
+            json!(work),
+            &thread_id,
+            "owner/absent",
+            "owner",
+        ),
+    )
+    .await;
     assert_eq!(
         reply["ok"], true,
         "confirmed absence must allow one create: {reply}"
@@ -1839,35 +1663,34 @@ async fn publish_unknown_public_existing_refuses_every_git_write() {
     const CHILD: &str = "GOAT_R2_PUBLISH_TRACE";
     if let Some(trace_path) = std::env::var_os(CHILD) {
         let trace = PathBuf::from(trace_path);
-        let (root, _old_bare, work) = init_repo_with_origin();
-        let bare = root.path().join("public-existing.git");
-        std::fs::create_dir(&bare).unwrap();
-        run_git(&bare, &["init", "--bare", "--initial-branch=main"]);
-        run_git(&work, &["remote", "remove", "origin"]);
-        let key = format!("url.{}.insteadOf", bare.to_str().unwrap());
-        run_git(
-            &work,
-            &["config", &key, "https://github.com/owner/public-repo"],
+        let (_root, _bare, work) = publish_repo(
+            "public-existing.git",
+            "https://github.com/owner/public-repo",
         );
-        let journal = json!({"version":1,"repository":"owner/public-repo","expectedAccount":"owner","visibility":"private","remoteName":"origin","protocol":"https","remoteUrl":"https://github.com/owner/public-repo","branch":"main","stage":"creating"});
-        std::fs::write(
-            work.join(".git/goat2-publish-intent.json"),
-            journal.to_string(),
-        )
-        .unwrap();
+        write_publish_intent(
+            &work,
+            "owner/public-repo",
+            "https://github.com/owner/public-repo",
+            "creating",
+        );
         let data = tempfile::tempdir().unwrap();
-        let backend = MockForgeBackend::with_detail(sample_detail(
-            PullRequestChecksState::Passing,
-            "success",
-        ));
         let driver = MockPrDriver::new();
         driver.lookup_found.store(true, Ordering::SeqCst);
         driver.lookup_public.store(true, Ordering::SeqCst);
-        let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+        let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
         let thread_id = start_thread(&host, &work).await;
         std::fs::write(&trace, "").unwrap();
-        send_json(&mut ws, json!({"type":"publish_repository","expectedAccount":"owner","reqId":"r2-public","clientRequestId":"r2-public","cwd":work,"threadId":thread_id,"provider":"github","repository":"owner/public-repo","visibility":"private","remoteName":"origin","protocol":"https"})).await;
-        let reply = recv_until(&mut ws, |v| v["reqId"] == "r2-public").await;
+        let reply = reply_to(
+            &mut ws,
+            publish_frame(
+                "r2-public",
+                json!(work),
+                &thread_id,
+                "owner/public-repo",
+                "owner",
+            ),
+        )
+        .await;
         std::fs::write(
             trace.with_extension("public"),
             std::fs::read(&trace).unwrap(),
@@ -1875,8 +1698,17 @@ async fn publish_unknown_public_existing_refuses_every_git_write() {
         .unwrap();
         std::fs::write(&trace, "").unwrap();
         driver.lookup_found.store(false, Ordering::SeqCst);
-        send_json(&mut ws, json!({"type":"publish_repository","expectedAccount":"owner","reqId":"r2-error","clientRequestId":"r2-error","cwd":work,"threadId":thread_id,"provider":"github","repository":"owner/public-repo","visibility":"private","remoteName":"origin","protocol":"https"})).await;
-        let error_reply = recv_until(&mut ws, |v| v["reqId"] == "r2-error").await;
+        let error_reply = reply_to(
+            &mut ws,
+            publish_frame(
+                "r2-error",
+                json!(work),
+                &thread_id,
+                "owner/public-repo",
+                "owner",
+            ),
+        )
+        .await;
         let fence: serde_json::Value = serde_json::from_slice(
             &std::fs::read(work.join(".git/goat2-publish-intent.json")).unwrap(),
         )
@@ -1990,37 +1822,27 @@ async fn publish_unknown_public_existing_refuses_every_git_write() {
 
 #[tokio::test]
 async fn publish_unknown_create_is_reconciled_without_creating_again() {
-    let (root, _old_bare, work) = init_repo_with_origin();
-    let bare = root.path().join("unknown-published.git");
-    std::fs::create_dir(&bare).unwrap();
-    run_git(&bare, &["init", "--bare", "--initial-branch=main"]);
-    run_git(&work, &["remote", "remove", "origin"]);
-    let key = format!("url.{}.insteadOf", bare.to_str().unwrap());
-    run_git(&work, &["config", &key, "https://github.com/owner/unknown"]);
+    let (_root, _bare, work) =
+        publish_repo("unknown-published.git", "https://github.com/owner/unknown");
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
     driver.publish_unknown.store(true, Ordering::SeqCst);
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
-    let mut frame = json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"unknown", "clientRequestId":"unknown", "cwd":work, "threadId":thread_id, "provider":"github", "repository":"owner/unknown", "visibility":"private", "remoteName":"origin", "protocol":"https"});
-    send_json(&mut ws, frame.clone()).await;
-    let unknown = recv_until(&mut ws, |v| v["reqId"] == "unknown").await;
+    let mut frame = publish_frame("unknown", json!(work), &thread_id, "owner/unknown", "owner");
+    let unknown = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(unknown["ok"], false, "{unknown}");
     let mut conflicting = frame.clone();
     conflicting["reqId"] = json!("same-key-changed-target");
     conflicting["repository"] = json!("owner/different");
-    send_json(&mut ws, conflicting).await;
-    let conflict = recv_until(&mut ws, |v| v["reqId"] == "same-key-changed-target").await;
+    let conflict = reply_to(&mut ws, conflicting).await;
     assert_eq!(
         conflict["error"]["reason"], "idempotency_conflict",
         "changed arguments require a new request ID: {conflict}"
     );
     frame["reqId"] = json!("check");
     frame["clientRequestId"] = json!("check");
-    send_json(&mut ws, frame.clone()).await;
-    let unconfirmed = recv_until(&mut ws, |v| v["reqId"] == "check").await;
+    let unconfirmed = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(unconfirmed["ok"], false, "{unconfirmed}");
     assert_eq!(driver.publish_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -2030,16 +1852,14 @@ async fn publish_unknown_create_is_reconciled_without_creating_again() {
     );
     frame["reqId"] = json!("confirm");
     frame["clientRequestId"] = json!("confirm");
-    send_json(&mut ws, frame.clone()).await;
-    let not_found = recv_until(&mut ws, |v| v["reqId"] == "confirm").await;
+    let not_found = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(not_found["ok"], false, "{not_found}");
     assert_eq!(driver.publish_calls.load(Ordering::SeqCst), 1);
     assert_eq!(driver.lookup_calls.load(Ordering::SeqCst), 2);
     driver.lookup_found.store(true, Ordering::SeqCst);
     frame["reqId"] = json!("check-again");
     frame["clientRequestId"] = json!("check-again");
-    send_json(&mut ws, frame).await;
-    let resumed = recv_until(&mut ws, |v| v["reqId"] == "check-again").await;
+    let resumed = reply_to(&mut ws, frame).await;
     assert_eq!(
         resumed["ok"], false,
         "existing repositories must not be attached: {resumed}"
@@ -2052,25 +1872,17 @@ async fn publish_unknown_create_is_reconciled_without_creating_again() {
 
 #[tokio::test]
 async fn publish_caller_drop_cannot_start_a_second_create() {
-    let (root, _old_bare, work) = init_repo_with_origin();
-    let bare = root.path().join("drop-published.git");
-    std::fs::create_dir(&bare).unwrap();
-    run_git(&bare, &["init", "--bare", "--initial-branch=main"]);
-    run_git(&work, &["remote", "remove", "origin"]);
-    let key = format!("url.{}.insteadOf", bare.to_str().unwrap());
-    run_git(&work, &["config", &key, "https://github.com/owner/drop"]);
+    let (_root, _bare, work) = publish_repo("drop-published.git", "https://github.com/owner/drop");
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
     let started = Arc::new(tokio::sync::Semaphore::new(0));
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     driver.publish_unknown.store(true, Ordering::SeqCst);
     driver.lookup_found.store(true, Ordering::SeqCst);
     *driver.publish_gate.lock().unwrap() = Some((started.clone(), release.clone()));
-    let (host, _ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, _ws, server) = passing_host(&data, driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
-    let mut json = json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"drop-first", "clientRequestId":"drop-first", "cwd":work, "threadId":thread_id, "provider":"github", "repository":"owner/drop", "visibility":"private", "remoteName":"origin", "protocol":"https"});
+    let mut json = publish_frame("drop-first", json!(work), &thread_id, "owner/drop", "owner");
     let first: ClientFrame = serde_json::from_value(json.clone()).unwrap();
     let first_host = host.clone();
     let first_task = tokio::spawn(async move { first_host.command(first).await });
@@ -2097,8 +1909,6 @@ async fn publish_refuses_account_switch_immediately_before_create() {
     let (_root, _bare, work) = init_repo_with_origin();
     run_git(&work, &["remote", "remove", "origin"]);
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
     driver
         .switch_account_on_second_check
@@ -2106,11 +1916,16 @@ async fn publish_refuses_account_switch_immediately_before_create() {
     driver
         .lock_config_after_create
         .store(true, Ordering::SeqCst);
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
-    let mut frame = json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"switched", "clientRequestId":"switched", "cwd":work, "threadId":thread_id, "provider":"github", "repository":"organization/example", "visibility":"private", "remoteName":"origin", "protocol":"https"});
-    send_json(&mut ws, frame.clone()).await;
-    let denied = recv_until(&mut ws, |v| v["reqId"] == "switched").await;
+    let mut frame = publish_frame(
+        "switched",
+        json!(work),
+        &thread_id,
+        "organization/example",
+        "owner",
+    );
+    let denied = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(denied["ok"], false, "{denied}");
     assert_eq!(driver.publish_calls.load(Ordering::SeqCst), 0);
     driver
@@ -2121,8 +1936,7 @@ async fn publish_refuses_account_switch_immediately_before_create() {
         .store(true, Ordering::SeqCst);
     frame["reqId"] = json!("recovered");
     frame["clientRequestId"] = json!("recovered");
-    send_json(&mut ws, frame).await;
-    let partial = recv_until(&mut ws, |v| v["reqId"] == "recovered").await;
+    let partial = reply_to(&mut ws, frame).await;
     assert_eq!(partial["ok"], false, "{partial}");
     assert_eq!(
         driver.publish_calls.load(Ordering::SeqCst),
@@ -2137,16 +1951,23 @@ async fn publish_refuses_when_gh_account_changed() {
     let (_root, _bare, work) = init_repo_with_origin();
     run_git(&work, &["remote", "remove", "origin"]);
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
     driver
         .lock_config_after_create
         .store(true, Ordering::SeqCst);
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"publish_repository", "expectedAccount":"other-user", "reqId":"account", "clientRequestId":"account", "cwd":work, "threadId":thread_id, "provider":"github", "repository":"organization/example", "visibility":"private", "remoteName":"origin", "protocol":"https"})).await;
-    let denied = recv_until(&mut ws, |v| v["reqId"] == "account").await;
+    let denied = reply_to(
+        &mut ws,
+        publish_frame(
+            "account",
+            json!(work),
+            &thread_id,
+            "organization/example",
+            "other-user",
+        ),
+    )
+    .await;
     assert_eq!(denied["ok"], false, "{denied}");
     assert_eq!(
         driver.publish_calls.load(Ordering::SeqCst),
@@ -2161,14 +1982,15 @@ async fn publish_rechecks_remote_after_slow_preflight() {
     let (_root, _bare, work) = init_repo_with_origin();
     run_git(&work, &["remote", "remove", "origin"]);
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
     driver.add_remote_during_ready.store(true, Ordering::SeqCst);
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"race", "clientRequestId":"race", "cwd":work, "threadId":thread_id, "provider":"github", "repository":"owner/example", "visibility":"private", "remoteName":"origin", "protocol":"https"})).await;
-    let denied = recv_until(&mut ws, |v| v["reqId"] == "race").await;
+    let denied = reply_to(
+        &mut ws,
+        publish_frame("race", json!(work), &thread_id, "owner/example", "owner"),
+    )
+    .await;
     assert_eq!(denied["ok"], false, "{denied}");
     assert_eq!(
         driver.publish_calls.load(Ordering::SeqCst),
@@ -2180,30 +2002,20 @@ async fn publish_rechecks_remote_after_slow_preflight() {
 
 #[tokio::test]
 async fn publish_resumes_after_remote_add_failure_and_refuses_changed_target() {
-    let (root, _old_bare, work) = init_repo_with_origin();
-    let bare = root.path().join("published.git");
-    std::fs::create_dir(&bare).unwrap();
-    run_git(&bare, &["init", "--bare", "--initial-branch=main"]);
-    run_git(&work, &["remote", "remove", "origin"]);
-    let key = format!("url.{}.insteadOf", bare.to_str().unwrap());
-    run_git(&work, &["config", &key, "https://github.com/owner/example"]);
+    let (_root, bare, work) = publish_repo("published.git", "https://github.com/owner/example");
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
     driver
         .lock_config_after_create
         .store(true, Ordering::SeqCst);
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
-    let mut frame = json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"first", "clientRequestId":"first", "cwd":work, "threadId":thread_id, "provider":"github", "repository":"owner/example", "visibility":"private", "remoteName":"origin", "protocol":"https"});
-    send_json(&mut ws, frame.clone()).await;
-    let failed = recv_until(&mut ws, |v| v["reqId"] == "first").await;
+    let mut frame = publish_frame("first", json!(work), &thread_id, "owner/example", "owner");
+    let failed = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(failed["ok"], false, "{failed}");
     assert_eq!(driver.publish_calls.load(Ordering::SeqCst), 1);
     std::fs::remove_file(work.join(".git/config.lock")).unwrap();
-    send_json(&mut ws, json!({"type":"git_status", "reqId":"pending-status", "clientRequestId":"pending-status", "cwd":work, "threadId":thread_id})).await;
-    let pending = recv_until(&mut ws, |v| v["reqId"] == "pending-status").await;
+    let pending = reply_to(&mut ws, json!({"type":"git_status", "reqId":"pending-status", "clientRequestId":"pending-status", "cwd":work, "threadId":thread_id})).await;
     assert_eq!(
         pending["value"]["gitStatus"]["publishPending"]["repository"], "owner/example",
         "{pending}"
@@ -2213,15 +2025,11 @@ async fn publish_resumes_after_remote_add_failure_and_refuses_changed_target() {
     server.abort();
     let _ = server.await;
     drop(host);
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (_reopened_host, mut ws, server) =
-        start_ws_host(data.path(), backend, driver.clone()).await;
+    let (_reopened_host, mut ws, server) = passing_host(&data, driver.clone()).await;
     frame["reqId"] = json!("changed");
     frame["clientRequestId"] = json!("changed");
     frame["repository"] = json!("owner/other");
-    send_json(&mut ws, frame.clone()).await;
-    let denied = recv_until(&mut ws, |v| v["reqId"] == "changed").await;
+    let denied = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(denied["ok"], false, "{denied}");
     assert!(
         denied["error"]["message"]
@@ -2238,14 +2046,12 @@ async fn publish_resumes_after_remote_add_failure_and_refuses_changed_target() {
     frame["reqId"] = json!("resume");
     frame["clientRequestId"] = json!("resume");
     frame["repository"] = json!("owner/example");
-    send_json(&mut ws, frame.clone()).await;
-    let resumed = recv_until(&mut ws, |v| v["reqId"] == "resume").await;
+    let resumed = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(resumed["ok"], true, "{resumed}");
     assert_eq!(driver.publish_calls.load(Ordering::SeqCst), 1);
     frame["reqId"] = json!("resume-same-id");
     frame["clientRequestId"] = json!("first");
-    send_json(&mut ws, frame).await;
-    let replay = recv_until(&mut ws, |v| v["reqId"] == "resume-same-id").await;
+    let replay = reply_to(&mut ws, frame).await;
     assert_eq!(replay["ok"], true, "{replay}");
     assert_eq!(driver.publish_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -2260,15 +2066,22 @@ async fn publish_repository_refuses_credentialed_provider_url_without_echoing_it
     let (_root, _bare, work) = init_repo_with_origin();
     run_git(&work, &["remote", "remove", "origin"]);
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
     *driver.publish_url_override.lock().unwrap() =
         Some("https://user:CANARY_SECRET@github.com/owner/example".into());
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver).await;
+    let (host, mut ws, server) = passing_host(&data, driver).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"redact", "clientRequestId":"redact", "cwd":work.to_string_lossy(), "threadId":thread_id, "provider":"github", "repository":"owner/example", "visibility":"private", "remoteName":"origin", "protocol":"https"})).await;
-    let reply = recv_until(&mut ws, |v| v["reqId"] == "redact").await;
+    let reply = reply_to(
+        &mut ws,
+        publish_frame(
+            "redact",
+            json!(work.to_string_lossy()),
+            &thread_id,
+            "owner/example",
+            "owner",
+        ),
+    )
+    .await;
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(!reply.to_string().contains("CANARY_SECRET"));
     assert!(run_git(&work, &["remote"]).is_empty());
@@ -2281,13 +2094,20 @@ async fn publish_empty_repository_adds_remote_without_push() {
     run_git(&work, &["remote", "remove", "origin"]);
     run_git(&work, &["checkout", "--orphan", "empty"]);
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"empty", "clientRequestId":"empty", "cwd":work.to_string_lossy(), "threadId":thread_id, "provider":"github", "repository":"owner/empty", "visibility":"private", "remoteName":"origin", "protocol":"https"})).await;
-    let reply = recv_until(&mut ws, |v| v["reqId"] == "empty").await;
+    let reply = reply_to(
+        &mut ws,
+        publish_frame(
+            "empty",
+            json!(work.to_string_lossy()),
+            &thread_id,
+            "owner/empty",
+            "owner",
+        ),
+    )
+    .await;
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(
         reply["value"]["publishRepository"]["status"],
@@ -2303,30 +2123,26 @@ async fn publish_empty_repository_adds_remote_without_push() {
 
 #[tokio::test]
 async fn publish_repository_creates_remote_pushes_and_deduplicates() {
-    let (root, _old_bare, work) = init_repo_with_origin();
-    let bare = root.path().join("published.git");
-    std::fs::create_dir(&bare).unwrap();
-    run_git(&bare, &["init", "--bare", "--initial-branch=main"]);
-    run_git(&work, &["remote", "remove", "origin"]);
-    let key = format!("url.{}.insteadOf", bare.to_str().unwrap());
-    run_git(&work, &["config", &key, "https://github.com/owner/example"]);
+    let (_root, bare, work) = publish_repo("published.git", "https://github.com/owner/example");
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let driver = MockPrDriver::new();
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
-    let mut frame = json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"publish", "clientRequestId":"publish", "cwd":work.to_string_lossy(), "threadId":thread_id, "provider":"github", "repository":"owner/example", "visibility":"private", "remoteName":"origin", "protocol":"https"});
+    let mut frame = publish_frame(
+        "publish",
+        json!(work.to_string_lossy()),
+        &thread_id,
+        "owner/example",
+        "owner",
+    );
     let mut invalid = frame.clone();
     invalid["reqId"] = json!("invalid-remote");
     invalid["clientRequestId"] = json!("invalid-remote");
     invalid["remoteName"] = json!("..");
-    send_json(&mut ws, invalid).await;
-    let denied = recv_until(&mut ws, |v| v["reqId"] == "invalid-remote").await;
+    let denied = reply_to(&mut ws, invalid).await;
     assert_eq!(denied["ok"], false, "{denied}");
     assert_eq!(driver.publish_calls.load(Ordering::SeqCst), 0);
-    send_json(&mut ws, frame.clone()).await;
-    let published = recv_until(&mut ws, |v| v["reqId"] == "publish").await;
+    let published = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(published["ok"], true, "{published}");
     assert_eq!(published["value"]["publishRepository"]["status"], "pushed");
     assert_eq!(
@@ -2346,8 +2162,7 @@ async fn publish_repository_creates_remote_pushes_and_deduplicates() {
         "origin/main"
     );
     frame["reqId"] = json!("replay");
-    send_json(&mut ws, frame.clone()).await;
-    let replay = recv_until(&mut ws, |v| v["reqId"] == "replay").await;
+    let replay = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(replay["ok"], true, "{replay}");
     assert_eq!(driver.publish_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -2359,8 +2174,7 @@ async fn publish_repository_creates_remote_pushes_and_deduplicates() {
     );
     frame["reqId"] = json!("existing");
     frame["clientRequestId"] = json!("existing");
-    send_json(&mut ws, frame).await;
-    let denied = recv_until(&mut ws, |v| v["reqId"] == "existing").await;
+    let denied = reply_to(&mut ws, frame).await;
     assert_eq!(
         denied["ok"], true,
         "a completed fenced publish is idempotent: {denied}"
@@ -2378,12 +2192,9 @@ async fn publish_repository_requires_thread_or_explicit_intent() {
     );
     let (_dir, _origin, work) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let _thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"publish", "clientRequestId":"publish", "cwd":work.to_string_lossy(), "provider":"github", "repository":"owner/example", "visibility":"private", "remoteName":"origin", "protocol":"ssh"})).await;
-    let denied = recv_until(&mut ws, |v| v["reqId"] == "publish").await;
+    let denied = reply_to(&mut ws, json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"publish", "clientRequestId":"publish", "cwd":work.to_string_lossy(), "provider":"github", "repository":"owner/example", "visibility":"private", "remoteName":"origin", "protocol":"ssh"})).await;
     assert_eq!(denied["ok"], false, "{denied}");
     assert_eq!(denied["error"]["reason"], "not_allowed", "{denied}");
     server.abort();
@@ -2398,43 +2209,32 @@ async fn git_init_initializes_thread_workspace_and_requires_intent() {
     );
     let work = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread_id = start_thread(&host, work.path()).await;
     let cwd = work.path().to_string_lossy().into_owned();
 
-    send_json(
+    let denied = reply_to(
         &mut ws,
         json!({"type":"git_init", "reqId":"no-intent", "clientRequestId":"no-intent", "cwd":cwd}),
     )
     .await;
-    let denied = recv_until(&mut ws, |v| v["reqId"] == "no-intent").await;
     assert_eq!(denied["ok"], false, "{denied}");
     assert!(!work.path().join(".git").exists());
 
     // A relative folder is refused as such, never resolved against the host's own folder first.
-    send_json(
-        &mut ws,
-        json!({"type":"git_init", "reqId":"relative", "clientRequestId":"relative", "cwd":".", "threadId":thread_id}),
-    )
-    .await;
-    let relative = recv_until(&mut ws, |v| v["reqId"] == "relative").await;
+    let relative = reply_to(&mut ws, json!({"type":"git_init", "reqId":"relative", "clientRequestId":"relative", "cwd":".", "threadId":thread_id})).await;
     assert_eq!(relative["ok"], false, "{relative}");
     assert!(
         relative.to_string().contains("absolute"),
         "relative cwd must be refused as not absolute: {relative}"
     );
 
-    send_json(&mut ws, json!({"type":"git_init", "reqId":"init", "clientRequestId":"init", "cwd":cwd, "threadId":thread_id})).await;
-    let initialized = recv_until(&mut ws, |v| v["reqId"] == "init").await;
+    let initialized = reply_to(&mut ws, json!({"type":"git_init", "reqId":"init", "clientRequestId":"init", "cwd":cwd, "threadId":thread_id})).await;
     assert_eq!(initialized["ok"], true, "{initialized}");
-    send_json(&mut ws, json!({"type":"git_status", "reqId":"status", "clientRequestId":"status", "cwd":cwd, "threadId":thread_id})).await;
-    let status = recv_until(&mut ws, |v| v["reqId"] == "status").await;
+    let status = reply_to(&mut ws, json!({"type":"git_status", "reqId":"status", "clientRequestId":"status", "cwd":cwd, "threadId":thread_id})).await;
     assert_eq!(status["value"]["gitStatus"]["isRepo"], true, "{status}");
     std::fs::remove_dir_all(work.path().join(".git")).unwrap();
-    send_json(&mut ws, json!({"type":"git_init", "reqId":"replay", "clientRequestId":"init", "cwd":cwd, "threadId":thread_id})).await;
-    let replay = recv_until(&mut ws, |v| v["reqId"] == "replay").await;
+    let replay = reply_to(&mut ws, json!({"type":"git_init", "reqId":"replay", "clientRequestId":"init", "cwd":cwd, "threadId":thread_id})).await;
     assert_eq!(replay["ok"], true, "{replay}");
     assert!(
         !work.path().join(".git").exists(),
@@ -2452,9 +2252,7 @@ async fn git_apply_patch_stages_and_reverts_one_hunk_over_the_wire() {
     std::fs::write(work.join("README.md"), "# changed\nkeep\n").unwrap();
     let patch = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,2 @@\n-# initial\n+# changed\n keep\n";
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread_id = start_thread(&host, &work).await;
     let cwd = work.to_string_lossy().into_owned();
     let apply = |req: &str, action: &str, thread: Option<&str>| {
@@ -2466,13 +2264,11 @@ async fn git_apply_patch_stages_and_reverts_one_hunk_over_the_wire() {
     };
 
     // A Git write names a thread or says it means only the folder.
-    send_json(&mut ws, apply("no-intent", "stage", None)).await;
-    let denied = recv_until(&mut ws, |v| v["reqId"] == "no-intent").await;
+    let denied = reply_to(&mut ws, apply("no-intent", "stage", None)).await;
     assert_eq!(denied["ok"], false, "{denied}");
     assert_eq!(run_git(&work, &["diff", "--cached"]), "");
 
-    send_json(&mut ws, apply("stage", "stage", Some(&thread_id))).await;
-    let staged = recv_until(&mut ws, |v| v["reqId"] == "stage").await;
+    let staged = reply_to(&mut ws, apply("stage", "stage", Some(&thread_id))).await;
     assert_eq!(staged["ok"], true, "{staged}");
     assert_eq!(
         staged["value"]["gitApplyPatch"]["files"],
@@ -2480,13 +2276,11 @@ async fn git_apply_patch_stages_and_reverts_one_hunk_over_the_wire() {
     );
     assert!(run_git(&work, &["diff", "--cached"]).contains("+# changed"));
 
-    send_json(&mut ws, apply("unstage", "unstage", Some(&thread_id))).await;
-    let unstaged = recv_until(&mut ws, |v| v["reqId"] == "unstage").await;
+    let unstaged = reply_to(&mut ws, apply("unstage", "unstage", Some(&thread_id))).await;
     assert_eq!(unstaged["ok"], true, "{unstaged}");
     assert_eq!(run_git(&work, &["diff", "--cached"]), "");
 
-    send_json(&mut ws, apply("revert", "revert", Some(&thread_id))).await;
-    let reverted = recv_until(&mut ws, |v| v["reqId"] == "revert").await;
+    let reverted = reply_to(&mut ws, apply("revert", "revert", Some(&thread_id))).await;
     assert_eq!(reverted["ok"], true, "{reverted}");
     assert_eq!(
         std::fs::read_to_string(work.join("README.md")).unwrap(),
@@ -2494,8 +2288,7 @@ async fn git_apply_patch_stages_and_reverts_one_hunk_over_the_wire() {
     );
 
     // The same revert again no longer applies and changes nothing.
-    send_json(&mut ws, apply("stale", "revert", Some(&thread_id))).await;
-    let stale = recv_until(&mut ws, |v| v["reqId"] == "stale").await;
+    let stale = reply_to(&mut ws, apply("stale", "revert", Some(&thread_id))).await;
     assert_eq!(stale["error"]["reason"], "patch_does_not_apply", "{stale}");
     assert_eq!(
         std::fs::read_to_string(work.join("README.md")).unwrap(),
@@ -2523,9 +2316,7 @@ async fn git_status_does_not_report_a_disappeared_folder_as_non_repo() {
 async fn git_status_distinguishes_missing_workspace_from_unknown_and_non_repo() {
     let (repo, _bare, work) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread_id = start_thread(&host, &work).await;
     let cwd = work.to_string_lossy().into_owned();
     let moved = repo.path().join("moved");
@@ -2538,8 +2329,7 @@ async fn git_status_distinguishes_missing_workspace_from_unknown_and_non_repo() 
             repo.path().join("unknown").to_string_lossy().into_owned(),
         ),
     ] {
-        send_json(&mut ws, json!({"type":"git_status", "reqId":id, "clientRequestId":id, "cwd":path, "threadId":thread_id})).await;
-        let response = recv_until(&mut ws, |v| v["reqId"] == id).await;
+        let response = reply_to(&mut ws, json!({"type":"git_status", "reqId":id, "clientRequestId":id, "cwd":path, "threadId":thread_id})).await;
         assert_eq!(response["ok"], false, "{response}");
         assert_eq!(
             response["error"]["reason"],
@@ -2552,13 +2342,11 @@ async fn git_status_distinguishes_missing_workspace_from_unknown_and_non_repo() 
         );
     }
     std::fs::create_dir(&work).unwrap();
-    send_json(&mut ws, json!({"type":"git_status", "reqId":"plain", "clientRequestId":"plain", "cwd":cwd, "threadId":thread_id})).await;
-    let plain = recv_until(&mut ws, |v| v["reqId"] == "plain").await;
+    let plain = reply_to(&mut ws, json!({"type":"git_status", "reqId":"plain", "clientRequestId":"plain", "cwd":cwd, "threadId":thread_id})).await;
     assert_eq!(plain["value"]["gitStatus"]["isRepo"], false, "{plain}");
     std::fs::remove_dir(&work).unwrap();
     std::fs::rename(&moved, &work).unwrap();
-    send_json(&mut ws, json!({"type":"git_status", "reqId":"restored", "clientRequestId":"restored", "cwd":cwd, "threadId":thread_id})).await;
-    let restored = recv_until(&mut ws, |v| v["reqId"] == "restored").await;
+    let restored = reply_to(&mut ws, json!({"type":"git_status", "reqId":"restored", "clientRequestId":"restored", "cwd":cwd, "threadId":thread_id})).await;
     assert_eq!(restored["value"]["gitStatus"]["isRepo"], true, "{restored}");
     server.abort();
 }
@@ -2586,7 +2374,7 @@ async fn s12_commit_push_create_pr_dedupe_and_thread_pr_link_over_ws() {
     std::fs::write(work.join("feature.txt"), "hello forge\nsecond line\n").unwrap();
 
     // 1. git_status reports uncommitted file, no upstream, no PR.
-    send_json(
+    let st = reply_to(
         &mut ws,
         json!({
             "type": "git_status",
@@ -2597,7 +2385,6 @@ async fn s12_commit_push_create_pr_dedupe_and_thread_pr_link_over_ws() {
         }),
     )
     .await;
-    let st = recv_until(&mut ws, |v| v["reqId"] == "st1").await;
     assert_eq!(st["ok"], true, "{st}");
     let gs = &st["value"]["gitStatus"];
     assert_eq!(gs["isRepo"], true);
@@ -2620,8 +2407,7 @@ async fn s12_commit_push_create_pr_dedupe_and_thread_pr_link_over_ws() {
         "prBaseBranch": "main",
         "threadId": thread_id,
     });
-    send_json(&mut ws, action_frame.clone()).await;
-    let act = recv_command_result(&mut ws, "act1").await;
+    let act = command_result(&mut ws, action_frame.clone()).await;
     assert_eq!(act["ok"], true, "{act}");
     let ga = &act["value"]["gitAction"];
     assert_eq!(ga["action"], "commit_push_pr");
@@ -2644,15 +2430,14 @@ async fn s12_commit_push_create_pr_dedupe_and_thread_pr_link_over_ws() {
     // 3. Dedupe replay with same clientRequestId + same args does NOT re-run commit/push/PR.
     let mut replay = action_frame.clone();
     replay["reqId"] = json!("act1-replay");
-    send_json(&mut ws, replay).await;
-    let act_replay = recv_until(&mut ws, |v| v["reqId"] == "act1-replay").await;
+    let act_replay = reply_to(&mut ws, replay).await;
     assert_eq!(act_replay["ok"], true, "{act_replay}");
     assert_eq!(act_replay["value"]["deduped"], true);
     assert_eq!(act_replay["value"]["gitAction"]["commit"]["commitSha"], sha);
     assert_eq!(pr_driver.created_calls.load(Ordering::SeqCst), 1);
 
     // 4. Same clientRequestId + different args -> idempotency_conflict.
-    send_json(
+    let conflict = reply_to(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -2664,12 +2449,11 @@ async fn s12_commit_push_create_pr_dedupe_and_thread_pr_link_over_ws() {
         }),
     )
     .await;
-    let conflict = recv_until(&mut ws, |v| v["reqId"] == "act1-conflict").await;
     assert_eq!(conflict["ok"], false, "{conflict}");
     assert_eq!(conflict["error"]["reason"], "idempotency_conflict");
 
     // 5. thread_pull_request returns the linked PR summary + detail/checks.
-    send_json(
+    let tpr = reply_to(
         &mut ws,
         json!({
             "type": "thread_pull_request",
@@ -2679,7 +2463,6 @@ async fn s12_commit_push_create_pr_dedupe_and_thread_pr_link_over_ws() {
         }),
     )
     .await;
-    let tpr = recv_until(&mut ws, |v| v["reqId"] == "tpr1").await;
     assert_eq!(tpr["ok"], true, "{tpr}");
     assert_eq!(
         tpr["value"]["threadPullRequest"]["pullRequest"]["number"],
@@ -2691,7 +2474,7 @@ async fn s12_commit_push_create_pr_dedupe_and_thread_pr_link_over_ws() {
     );
 
     // 6. git_status with includePr: true now shows clean tree, upstream set, and linked PR.
-    send_json(
+    let st2 = reply_to(
         &mut ws,
         json!({
             "type": "git_status",
@@ -2703,7 +2486,6 @@ async fn s12_commit_push_create_pr_dedupe_and_thread_pr_link_over_ws() {
         }),
     )
     .await;
-    let st2 = recv_until(&mut ws, |v| v["reqId"] == "st2").await;
     assert_eq!(st2["ok"], true, "{st2}");
     let gs2 = &st2["value"]["gitStatus"];
     assert_eq!(gs2["hasWorkingTreeChanges"], false);
@@ -2731,7 +2513,7 @@ async fn subscribe_pull_request_refreshes_on_push_and_closes_lease_on_unsubscrib
     std::fs::write(work.join("a.txt"), "v1\n").unwrap();
 
     // Commit, push, and link PR #42.
-    send_json(
+    let setup = command_result(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -2748,29 +2530,10 @@ async fn subscribe_pull_request_refreshes_on_push_and_closes_lease_on_unsubscrib
         }),
     )
     .await;
-    let setup = recv_command_result(&mut ws, "setup").await;
     assert_eq!(setup["ok"], true, "{setup}");
 
     // Subscribe to PR #42 -> opens visibility lease and receives initial pending checks.
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_pull_request",
-            "subId": "pr-sub-1",
-            "cwd": cwd,
-            "pullRequest": {
-                "host": "github.com",
-                "repository": "owner/repo",
-                "number": 42
-            },
-            "threadId": thread_id,
-        }),
-    )
-    .await;
-    let first = recv_until(&mut ws, |v| {
-        v["type"] == "pull_request_changed" && v["subId"] == "pr-sub-1"
-    })
-    .await;
+    let first = subscribe_pr(&mut ws, "pr-sub-1", &cwd, &thread_id).await;
     assert_eq!(first["detail"]["summary"]["checksState"], "pending");
     assert_eq!(host.forge().active_surface_count(), 1);
 
@@ -2800,11 +2563,7 @@ async fn subscribe_pull_request_refreshes_on_push_and_closes_lease_on_unsubscrib
     assert_eq!(updated["detail"]["checks"][0]["status"], "success");
 
     // Unsubscribe closes the ForgeService visibility lease immediately.
-    send_json(
-        &mut ws,
-        json!({ "type": "unsubscribe", "subId": "pr-sub-1" }),
-    )
-    .await;
+    unsubscribe(&mut ws, "pr-sub-1").await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while host.forge().active_surface_count() != 0 {
         assert!(
@@ -2835,7 +2594,7 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     let _thread_id = start_thread(&host, workspace.path()).await;
 
     // 1. forge_providers
-    send_json(
+    let fp = reply_to(
         &mut ws,
         json!({
             "type": "forge_providers",
@@ -2844,7 +2603,6 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
         }),
     )
     .await;
-    let fp = recv_until(&mut ws, |v| v["reqId"] == "fp1").await;
     assert_eq!(fp["ok"], true, "{fp}");
     assert_eq!(fp["value"]["forgeProviders"][0]["kind"], "github");
     assert_eq!(
@@ -2866,19 +2624,18 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
 
     // 2. pull_request_get (summary cached, then refresh bypasses cache)
     let cwd = workspace.path().to_string_lossy().into_owned();
-    send_json(
+    let pg1 = reply_to(
         &mut ws,
         json!({
             "type": "pull_request_get",
             "reqId": "pg1",
             "clientRequestId": "pg-key",
             "cwd": cwd,
-            "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42},
+            "pullRequest": pr_ref(42),
             "includeDetail": false,
         }),
     )
     .await;
-    let pg1 = recv_until(&mut ws, |v| v["reqId"] == "pg1").await;
     assert_eq!(pg1["ok"], true, "{pg1}");
     assert_eq!(pg1["value"]["pullRequest"]["number"], 42);
     assert!(pg1["value"].get("pullRequestDetail").is_none());
@@ -2886,54 +2643,51 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
 
     // Identical repeat with same clientRequestId succeeds (read reservation allows identical repeat)
     // and hits ForgeService cache (still 1 backend call).
-    send_json(
+    let pg2 = reply_to(
         &mut ws,
         json!({
             "type": "pull_request_get",
             "reqId": "pg2",
             "clientRequestId": "pg-key",
             "cwd": cwd,
-            "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42},
+            "pullRequest": pr_ref(42),
             "includeDetail": false,
         }),
     )
     .await;
-    let pg2 = recv_until(&mut ws, |v| v["reqId"] == "pg2").await;
     assert_eq!(pg2["ok"], true, "{pg2}");
     assert_eq!(backend.summary_calls.load(Ordering::SeqCst), 1);
 
     // Same clientRequestId with different args -> idempotency_conflict.
-    send_json(
+    let pg3 = reply_to(
         &mut ws,
         json!({
             "type": "pull_request_get",
             "reqId": "pg3",
             "clientRequestId": "pg-key",
             "cwd": cwd,
-            "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42},
+            "pullRequest": pr_ref(42),
             "includeDetail": true,
         }),
     )
     .await;
-    let pg3 = recv_until(&mut ws, |v| v["reqId"] == "pg3").await;
     assert_eq!(pg3["ok"], false, "{pg3}");
     assert_eq!(pg3["error"]["reason"], "idempotency_conflict");
 
     // Fresh detail read with refresh: true.
-    send_json(
+    let pg4 = reply_to(
         &mut ws,
         json!({
             "type": "pull_request_get",
             "reqId": "pg4",
             "clientRequestId": "pg-key-detail",
             "cwd": cwd,
-            "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42},
+            "pullRequest": pr_ref(42),
             "includeDetail": true,
             "refresh": true,
         }),
     )
     .await;
-    let pg4 = recv_until(&mut ws, |v| v["reqId"] == "pg4").await;
     assert_eq!(pg4["ok"], true, "{pg4}");
     assert_eq!(pg4["value"]["pullRequestDetail"]["headSha"], "deadbeef");
     assert_eq!(
@@ -2969,13 +2723,10 @@ async fn issue_search_is_scoped_to_workspace_repository() {
         ],
     );
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread_id = start_thread(&host, workspace.path()).await;
     let frame = json!({"type":"issue_search","reqId":"search","clientRequestId":"search","cwd":workspace.path(),"threadId":thread_id,"input":{"state":"open","query":"cache","labels":["bug"],"assignedToMe":true,"page":1}});
-    send_json(&mut ws, frame.clone()).await;
-    let response = recv_until(&mut ws, |v| v["reqId"] == "search").await;
+    let response = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(
         response["value"]["issueSearch"]["items"][0]["repository"],
@@ -2985,8 +2736,7 @@ async fn issue_search_is_scoped_to_workspace_repository() {
     recheck["reqId"] = "recheck".into();
     recheck["clientRequestId"] = "recheck".into();
     recheck["input"] = json!({"state":"open","query":"","labels":[],"assignedToMe":false,"page":1,"createdSince":"2026-12-08T12:00:00Z","expectedAccountId":"viewer-1","expectedHost":"github.com","expectedRepository":"owner/repo"});
-    send_json(&mut ws, recheck.clone()).await;
-    let response = recv_until(&mut ws, |v| v["reqId"] == "recheck").await;
+    let response = reply_to(&mut ws, recheck.clone()).await;
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(
         response["value"]["issueSearch"]["items"][0]["state"],
@@ -2995,23 +2745,20 @@ async fn issue_search_is_scoped_to_workspace_repository() {
     recheck["reqId"] = "wrong-origin".into();
     recheck["clientRequestId"] = "wrong-origin".into();
     recheck["input"]["expectedRepository"] = "other/repo".into();
-    send_json(&mut ws, recheck).await;
-    let response = recv_until(&mut ws, |v| v["reqId"] == "wrong-origin").await;
+    let response = reply_to(&mut ws, recheck).await;
     assert_eq!(response["ok"], false, "{response}");
     let mut over_bound = frame.clone();
     over_bound["reqId"] = "over-bound".into();
     over_bound["clientRequestId"] = "over-bound".into();
     over_bound["input"]["page"] = 34.into();
-    send_json(&mut ws, over_bound).await;
-    let response = recv_until(&mut ws, |v| v["reqId"] == "over-bound").await;
+    let response = reply_to(&mut ws, over_bound).await;
     assert_eq!(response["ok"], false, "{response}");
     let outside = tempfile::tempdir().unwrap();
     let mut denied = frame;
     denied["reqId"] = "outside".into();
     denied["clientRequestId"] = "outside".into();
     denied["cwd"] = json!(outside.path());
-    send_json(&mut ws, denied).await;
-    let response = recv_until(&mut ws, |v| v["reqId"] == "outside").await;
+    let response = reply_to(&mut ws, denied).await;
     assert_eq!(response["ok"], false, "{response}");
     host.shutdown().await;
     server.abort();
@@ -3022,9 +2769,7 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
     let workspace = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread_id = start_thread(&host, workspace.path()).await;
     for (kind, field) in [
         ("issue_get", "issue"),
@@ -3041,7 +2786,7 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
         ),
         ("pull_request_linked_threads", "pullRequestLinkedThreads"),
     ] {
-        let mut frame = json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":workspace.path(),"threadId":thread_id,"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}});
+        let mut frame = json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":workspace.path(),"threadId":thread_id,"pullRequest": pr_ref(42)});
         if kind == "issue_get" || kind == "issue_comments" {
             frame["issue"] = frame
                 .as_object_mut()
@@ -3063,8 +2808,7 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
             frame["oldPath"] = "a".into();
             frame["newPath"] = "a".into();
         }
-        send_json(&mut ws, frame.clone()).await;
-        let response = recv_until(&mut ws, |v| v["reqId"] == kind).await;
+        let response = reply_to(&mut ws, frame.clone()).await;
         assert_eq!(response["ok"], true, "{response}");
         assert!(response["value"].get(field).is_some(), "{response}");
         if kind == "issue_comments" {
@@ -3076,8 +2820,7 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
             latest["reqId"] = "latest-comments".into();
             latest["clientRequestId"] = "latest-comments".into();
             latest["page"] = 0.into();
-            send_json(&mut ws, latest).await;
-            let reply = recv_until(&mut ws, |v| v["reqId"] == "latest-comments").await;
+            let reply = reply_to(&mut ws, latest).await;
             assert_eq!(reply["value"]["issueComments"]["page"], 2, "{reply}");
         }
         if kind == "issue_get" {
@@ -3105,14 +2848,12 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
             assert_eq!(response["value"][field]["truncated"], true);
         }
         frame["reqId"] = format!("{kind}-replay").into();
-        send_json(&mut ws, frame.clone()).await;
-        let replay = recv_until(&mut ws, |v| v["reqId"] == format!("{kind}-replay")).await;
+        let replay = reply_to(&mut ws, frame.clone()).await;
         assert_eq!(replay["ok"], true, "{replay}");
         frame["reqId"] = format!("{kind}-outside").into();
         frame["clientRequestId"] = format!("{kind}-outside").into();
         frame["cwd"] = json!(outside.path());
-        send_json(&mut ws, frame).await;
-        let denied = recv_until(&mut ws, |v| v["reqId"] == format!("{kind}-outside")).await;
+        let denied = reply_to(&mut ws, frame).await;
         assert_eq!(denied["ok"], false, "{denied}");
     }
     host.shutdown().await;
@@ -3123,9 +2864,7 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
 async fn linked_pr_threads_include_store_metadata_over_websocket() {
     let workspace = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let project = host
         .command(ClientFrame::CreateProject {
             req_id: "project".into(),
@@ -3145,36 +2884,14 @@ async fn linked_pr_threads_include_store_metadata_over_websocket() {
         .unwrap()
         .project
         .id;
-    let thread_id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "linked-start".into(),
-            client_request_id: "linked-start".into(),
-            kind: ThreadKind::User,
-            title: Some("Linked thread".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some(workspace.path().to_string_lossy().into_owned()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: Some(project.clone()),
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let thread_id = start_named_thread(
+        &host,
+        "linked-start",
+        workspace.path(),
+        "Linked thread".into(),
+        Some(project.clone()),
+    )
+    .await;
     host.forge().link_thread_pr(
         thread_id.clone(),
         workspace.path().to_path_buf(),
@@ -3192,8 +2909,7 @@ async fn linked_pr_threads_include_store_metadata_over_websocket() {
         )
         .unwrap();
     assert!(host.store().card(&thread_id).unwrap().settled_at.is_none());
-    send_json(&mut ws, json!({"type":"pull_request_linked_threads","reqId":"links","clientRequestId":"links","cwd":workspace.path(),"threadId":thread_id,"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
-    let reply = recv_until(&mut ws, |v| v["reqId"] == "links").await;
+    let reply = reply_to(&mut ws, json!({"type":"pull_request_linked_threads","reqId":"links","clientRequestId":"links","cwd":workspace.path(),"threadId":thread_id,"pullRequest": pr_ref(42)})).await;
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(
         reply["value"]["pullRequestLinkedThreads"]["threads"],
@@ -3228,8 +2944,7 @@ async fn linked_pr_threads_include_store_metadata_over_websocket() {
         host.store().card(&newest).unwrap().updated_at
             > host.store().card(older).unwrap().updated_at
     );
-    send_json(&mut ws, json!({"type":"pull_request_linked_threads","reqId":"links-order","clientRequestId":"links-order","cwd":workspace.path(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
-    let ordered = recv_until(&mut ws, |v| v["reqId"] == "links-order").await;
+    let ordered = reply_to(&mut ws, json!({"type":"pull_request_linked_threads","reqId":"links-order","clientRequestId":"links-order","cwd":workspace.path(),"pullRequest": pr_ref(42)})).await;
     let rows = ordered["value"]["pullRequestLinkedThreads"]["threads"]
         .as_array()
         .unwrap();
@@ -3250,16 +2965,13 @@ async fn local_git_action_edge_cases_match_v1() {
     let (_repo_dir, _bare, work) = init_repo_with_origin();
     let plain = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let pr_driver = MockPrDriver::new();
-    let (host, mut ws, server) =
-        start_ws_host(data.path(), backend.clone(), pr_driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, pr_driver.clone()).await;
     let _plain_thread = start_thread_keyed(&host, "plain-t", plain.path()).await;
     let _work_thread = start_thread_keyed(&host, "work-t", &work).await;
 
     // 1. Non-repo folder -> isRepo: false.
-    send_json(
+    let nr = reply_to(
         &mut ws,
         json!({
             "type": "git_status",
@@ -3269,14 +2981,13 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let nr = recv_until(&mut ws, |v| v["reqId"] == "nonrepo").await;
     assert_eq!(nr["ok"], true, "{nr}");
     assert_eq!(nr["value"]["gitStatus"]["isRepo"], false);
 
     let cwd = work.to_string_lossy().into_owned();
 
     // 2. featureBranch without commit action -> invalid_request (v1 GitManager.ts:2974-2980).
-    send_json(
+    let fb_bad = reply_to(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -3290,12 +3001,11 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let fb_bad = recv_until(&mut ws, |v| v["reqId"] == "fb-bad").await;
     assert_eq!(fb_bad["ok"], false);
     assert_eq!(fb_bad["error"]["code"], "invalid_request");
 
     // 3. Clean tree commit -> skipped_no_changes; up-to-date push -> skipped_up_to_date.
-    send_json(
+    let clean = command_result(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -3307,7 +3017,6 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let clean = recv_command_result(&mut ws, "clean-cp").await;
     assert_eq!(clean["ok"], true, "{clean}");
     assert_eq!(
         clean["value"]["gitAction"]["commit"]["status"],
@@ -3321,7 +3030,7 @@ async fn local_git_action_edge_cases_match_v1() {
     // 4. featureBranch: true + selective filePaths commits only the chosen file on new branch.
     std::fs::write(work.join("one.txt"), "one\n").unwrap();
     std::fs::write(work.join("two.txt"), "two\n").unwrap();
-    send_json(
+    let sel = command_result(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -3341,7 +3050,6 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let sel = recv_command_result(&mut ws, "sel").await;
     assert_eq!(sel["ok"], true, "{sel}");
     assert_eq!(sel["value"]["gitAction"]["branch"]["status"], "created");
     assert_eq!(
@@ -3351,7 +3059,7 @@ async fn local_git_action_edge_cases_match_v1() {
     assert_eq!(sel["value"]["gitAction"]["commit"]["status"], "created");
     assert_eq!(sel["value"]["gitAction"]["pr"]["status"], "created");
     // two.txt remains uncommitted!
-    send_json(
+    let after_sel = reply_to(
         &mut ws,
         json!({
             "type": "git_status",
@@ -3361,7 +3069,6 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let after_sel = recv_until(&mut ws, |v| v["reqId"] == "after-sel").await;
     assert_eq!(
         after_sel["value"]["gitStatus"]["hasWorkingTreeChanges"],
         true
@@ -3372,7 +3079,7 @@ async fn local_git_action_edge_cases_match_v1() {
     );
 
     // 5. Running create_pr again when an open PR already exists -> opened_existing (no 2nd create).
-    send_json(
+    let existing = command_result(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -3388,7 +3095,6 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let existing = recv_command_result(&mut ws, "existing-pr").await;
     assert_eq!(existing["ok"], true, "{existing}");
     assert_eq!(
         existing["value"]["gitAction"]["pr"]["status"],
@@ -3397,7 +3103,7 @@ async fn local_git_action_edge_cases_match_v1() {
     assert_eq!(pr_driver.created_calls.load(Ordering::SeqCst), 1);
 
     // 6. Option-like file path refused.
-    send_json(
+    let opt = reply_to(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -3411,14 +3117,13 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let opt = recv_until(&mut ws, |v| v["reqId"] == "opt-path").await;
     assert_eq!(opt["ok"], false);
     assert_eq!(opt["error"]["code"], "invalid_request");
 
     // 7. Detached HEAD refuses push (v1 GitManager.ts:2993-2999).
     let head_sha = run_git(&work, &["rev-parse", "HEAD"]);
     run_git(&work, &["checkout", "--detach", &head_sha]);
-    send_json(
+    let det = reply_to(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -3430,7 +3135,6 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let det = recv_until(&mut ws, |v| v["reqId"] == "det-push").await;
     assert_eq!(det["ok"], false);
     assert_eq!(det["error"]["code"], "failed_precondition");
 
@@ -3438,7 +3142,7 @@ async fn local_git_action_edge_cases_match_v1() {
     let git_dir = run_git(&work, &["rev-parse", "--git-dir"]);
     let lock_path = work.join(git_dir).join("index.lock");
     std::fs::write(&lock_path, "").unwrap();
-    send_json(
+    let locked = reply_to(
         &mut ws,
         json!({
             "type": "git_status",
@@ -3448,7 +3152,6 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let locked = recv_until(&mut ws, |v| v["reqId"] == "locked").await;
     std::fs::remove_file(&lock_path).unwrap();
     assert_eq!(locked["ok"], false);
     assert_eq!(locked["error"]["code"], "failed_precondition");
@@ -3457,29 +3160,21 @@ async fn local_git_action_edge_cases_match_v1() {
     server.abort();
 }
 
-// =========================================================================
-// Round 1 Blocker Regression Tests (P0 #1-#3, P1 #4-#7)
-// =========================================================================
-
 #[tokio::test]
 async fn p0_1_workspace_confinement_and_thread_binding() {
     let (_a_dir, _a_bare, work_a) = init_repo_with_origin();
     let (_b_dir, _b_bare, work_b) = init_repo_with_origin();
     let (_out_dir, _out_bare, outside) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let pr_driver = MockPrDriver::new();
-    let (host, mut ws, server) =
-        start_ws_host(data.path(), backend.clone(), pr_driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, pr_driver.clone()).await;
 
     let thread_a = start_thread_keyed(&host, "t-a", &work_a).await;
     let thread_b = start_thread_keyed(&host, "t-b", &work_b).await;
 
     let out_cwd = outside.to_string_lossy().into_owned();
     let a_cwd = work_a.to_string_lossy().into_owned();
-    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"no-origin","clientRequestId":"no-origin","cwd":a_cwd,"state":"all","involvement":"all","limit":20})).await;
-    let no_origin = recv_until(&mut ws, |v| v["reqId"] == "no-origin").await;
+    let no_origin = reply_to(&mut ws, json!({"type":"pull_request_list","reqId":"no-origin","clientRequestId":"no-origin","cwd":a_cwd,"state":"all","involvement":"all","limit":20})).await;
     assert_eq!(no_origin["error"]["reason"], "no_repository", "{no_origin}");
     #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, work_a.join("escape")).unwrap();
@@ -3489,8 +3184,7 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
     list_paths.push(work_a.join("escape").to_string_lossy().into_owned());
     for (index, cwd) in list_paths.into_iter().enumerate() {
         let id = format!("out-list-{index}");
-        send_json(&mut ws, json!({"type":"pull_request_list","reqId":id,"clientRequestId":id,"cwd":cwd,"state":"all","involvement":"all","limit":20})).await;
-        let result = recv_until(&mut ws, |v| v["reqId"] == id).await;
+        let result = reply_to(&mut ws, json!({"type":"pull_request_list","reqId":id,"clientRequestId":id,"cwd":cwd,"state":"all","involvement":"all","limit":20})).await;
         assert_eq!(result["ok"], false, "{result}");
         assert_eq!(result["error"]["reason"], "not_allowed", "{result}");
     }
@@ -3498,7 +3192,7 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
     std::fs::write(work_a.join("a.txt"), "hello\n").unwrap();
 
     // 1. Unconfined cwd rejected on all 5 cwd-taking frames.
-    send_json(
+    let r = reply_to(
         &mut ws,
         json!({
             "type": "git_status",
@@ -3508,11 +3202,10 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
         }),
     )
     .await;
-    let r = recv_until(&mut ws, |v| v["reqId"] == "out-st").await;
     assert_eq!(r["ok"], false, "{r}");
     assert_eq!(r["error"]["reason"], "not_allowed");
 
-    send_json(
+    let r = reply_to(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -3525,26 +3218,24 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
         }),
     )
     .await;
-    let r = recv_until(&mut ws, |v| v["reqId"] == "out-act").await;
     assert_eq!(r["ok"], false, "{r}");
     assert_eq!(r["error"]["reason"], "not_allowed");
 
-    send_json(
+    let r = reply_to(
         &mut ws,
         json!({
             "type": "pull_request_get",
             "reqId": "out-pg",
             "clientRequestId": "out-pg",
             "cwd": out_cwd,
-            "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42},
+            "pullRequest": pr_ref(42),
         }),
     )
     .await;
-    let r = recv_until(&mut ws, |v| v["reqId"] == "out-pg").await;
     assert_eq!(r["ok"], false, "{r}");
     assert_eq!(r["error"]["reason"], "not_allowed");
 
-    send_json(
+    let r = reply_to(
         &mut ws,
         json!({
             "type": "forge_providers",
@@ -3554,7 +3245,6 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
         }),
     )
     .await;
-    let r = recv_until(&mut ws, |v| v["reqId"] == "out-fp").await;
     assert_eq!(r["ok"], false, "{r}");
     assert_eq!(r["error"]["reason"], "not_allowed");
 
@@ -3564,7 +3254,7 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
             "type": "subscribe_pull_request",
             "subId": "out-sub",
             "cwd": out_cwd,
-            "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42},
+            "pullRequest": pr_ref(42),
         }),
     )
     .await;
@@ -3574,7 +3264,7 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
     assert_eq!(host.forge().active_surface_count(), 0);
 
     // 2. Cross-thread poisoning refused: work_a with thread_b rejected before mutating or linking!
-    send_json(
+    let r = reply_to(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -3591,7 +3281,6 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
         }),
     )
     .await;
-    let r = recv_until(&mut ws, |v| v["reqId"] == "cross-act").await;
     assert_eq!(r["ok"], false, "{r}");
     assert_eq!(r["error"]["reason"], "not_allowed");
     assert_eq!(pr_driver.created_calls.load(Ordering::SeqCst), 0);
@@ -3602,7 +3291,7 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
             "type": "subscribe_pull_request",
             "subId": "cross-sub",
             "cwd": a_cwd,
-            "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42},
+            "pullRequest": pr_ref(42),
             "threadId": thread_b,
         }),
     )
@@ -3612,7 +3301,7 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
     assert_eq!(r["code"], "not_allowed");
 
     // 3. Unknown threadId rejected with thread_not_found.
-    send_json(
+    let r = reply_to(
         &mut ws,
         json!({
             "type": "thread_pull_request",
@@ -3622,12 +3311,11 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
         }),
     )
     .await;
-    let r = recv_until(&mut ws, |v| v["reqId"] == "missing-tpr").await;
     assert_eq!(r["ok"], false, "{r}");
     assert_eq!(r["error"]["reason"], "thread_not_found");
 
     // 4. Archived thread rejected with not_allowed.
-    send_json(
+    let arch = reply_to(
         &mut ws,
         json!({
             "type": "archive_thread",
@@ -3638,10 +3326,9 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
         }),
     )
     .await;
-    let arch = recv_until(&mut ws, |v| v["reqId"] == "arch-a").await;
     assert_eq!(arch["ok"], true, "{arch}");
 
-    send_json(
+    let r = reply_to(
         &mut ws,
         json!({
             "type": "git_status",
@@ -3652,11 +3339,10 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
         }),
     )
     .await;
-    let r = recv_until(&mut ws, |v| v["reqId"] == "arch-st").await;
     assert_eq!(r["ok"], false, "{r}");
     assert_eq!(r["error"]["reason"], "not_allowed");
 
-    send_json(
+    let r = reply_to(
         &mut ws,
         json!({
             "type": "thread_pull_request",
@@ -3666,7 +3352,6 @@ async fn p0_1_workspace_confinement_and_thread_binding() {
         }),
     )
     .await;
-    let r = recv_until(&mut ws, |v| v["reqId"] == "arch-tpr").await;
     assert_eq!(r["ok"], false, "{r}");
     assert_eq!(r["error"]["reason"], "not_allowed");
 
@@ -3775,11 +3460,7 @@ esac
 async fn p0_3_selective_staging_index_isolation_subdirs_and_literal_pathspecs() {
     let (_repo_dir, _bare, work) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let pr_driver = MockPrDriver::new();
-    let (host, mut ws, server) =
-        start_ws_host(data.path(), backend.clone(), pr_driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let _thread = start_thread(&host, &work).await;
 
     // Pre-stage pre_staged.txt in the index; also create selected.txt, other.txt, and sub/.
@@ -3792,7 +3473,7 @@ async fn p0_3_selective_staging_index_isolation_subdirs_and_literal_pathspecs() 
 
     // 1. Run selective commit from subdirectory `work/sub` with repo-relative `selected.txt`.
     // Must commit ONLY `selected.txt`, NOT `pre_staged.txt`!
-    send_json(
+    let res = command_result(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -3806,7 +3487,6 @@ async fn p0_3_selective_staging_index_isolation_subdirs_and_literal_pathspecs() 
         }),
     )
     .await;
-    let res = recv_command_result(&mut ws, "sub-sel").await;
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(res["value"]["gitAction"]["commit"]["status"], "created");
     let committed = run_git(&work, &["show", "--name-only", "--pretty=format:", "HEAD"]);
@@ -3818,7 +3498,7 @@ async fn p0_3_selective_staging_index_isolation_subdirs_and_literal_pathspecs() 
 
     // 2. Pathspec magic (`:(glob)*.txt` or `*.txt`) must NEVER match `other.txt`!
     let head_before = run_git(&work, &["rev-parse", "HEAD"]);
-    send_json(
+    let res = reply_to(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -3832,7 +3512,6 @@ async fn p0_3_selective_staging_index_isolation_subdirs_and_literal_pathspecs() 
         }),
     )
     .await;
-    let res = recv_until(&mut ws, |v| v["reqId"] == "magic").await;
     assert_eq!(res["ok"], false, "{res}");
     assert_eq!(run_git(&work, &["rev-parse", "HEAD"]), head_before);
 
@@ -3840,7 +3519,7 @@ async fn p0_3_selective_staging_index_isolation_subdirs_and_literal_pathspecs() 
     let git_dir = run_git(&work, &["rev-parse", "--git-dir"]);
     let merge_head = work.join(&git_dir).join("MERGE_HEAD");
     std::fs::write(&merge_head, format!("{head_before}\n")).unwrap();
-    send_json(
+    let res = reply_to(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -3854,7 +3533,6 @@ async fn p0_3_selective_staging_index_isolation_subdirs_and_literal_pathspecs() 
         }),
     )
     .await;
-    let res = recv_until(&mut ws, |v| v["reqId"] == "merge-sel").await;
     std::fs::remove_file(&merge_head).unwrap();
     assert_eq!(res["ok"], false, "{res}");
     assert_eq!(res["error"]["code"], "failed_precondition");
@@ -3870,30 +3548,59 @@ struct MockScopedBackend {
     expected_token: String,
 }
 
+impl MockScopedBackend {
+    fn new(expected_token: &str) -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            involvements: Mutex::new(Vec::new()),
+            detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
+            expected_token: expected_token.into(),
+        })
+    }
+
+    fn config(self: &Arc<Self>) -> ForgeHostConfig {
+        ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(self.clone())),
+            pr_driver: Some(MockPrDriver::new()),
+            ..Default::default()
+        }
+    }
+
+    fn slow_config(self: &Arc<Self>) -> ForgeHostConfig {
+        ForgeHostConfig {
+            poll: slow_poll(),
+            ..self.config()
+        }
+    }
+}
+
+fn seed_credential(data: &TempDir, token: &str) -> Arc<CredentialStore> {
+    let store = CredentialStore::open(data.path().join("forge-credentials")).unwrap();
+    store
+        .create(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://github.com".into(),
+                account: Some("octocat".into()),
+                secret_kind: None,
+            },
+            CredentialMaterial::Value(SecretValue::new(token.to_owned())),
+        )
+        .unwrap();
+    store
+}
+
 #[tokio::test]
 async fn github_publish_discovery_works_without_a_forge_credential() {
     let data = tempfile::tempdir().unwrap();
-    let backend = Arc::new(MockScopedBackend {
-        calls: AtomicUsize::new(0),
-        involvements: Mutex::new(Vec::new()),
-        detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
-        expected_token: "unused".into(),
-    });
-    let (host, mut ws, server) = start_ws_host_with_config(
-        data.path(),
-        Some(ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            pr_driver: Some(MockPrDriver::new()),
-            ..Default::default()
-        }),
-    )
-    .await;
-    send_json(
+    let backend = MockScopedBackend::new("unused");
+    let (host, mut ws, server) =
+        start_ws_host_with_config(data.path(), Some(backend.config())).await;
+    let reply = reply_to(
         &mut ws,
         json!({"type":"forge_providers", "reqId":"cli", "clientRequestId":"cli"}),
     )
     .await;
-    let reply = recv_until(&mut ws, |v| v["reqId"] == "cli").await;
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(
         reply["value"]["forgeProviders"][0]["publishAuth"]["account"],
@@ -3918,33 +3625,10 @@ async fn github_publish_discovery_works_without_a_forge_credential() {
 async fn cross_repository_search_is_cached_per_credential_and_refreshable() {
     let (_root, _bare, work) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();
-    let store = CredentialStore::open(data.path().join("forge-credentials")).unwrap();
-    store
-        .create(
-            CredentialMetadata {
-                provider: "github".into(),
-                origin: "https://github.com".into(),
-                account: Some("octocat".into()),
-                secret_kind: None,
-            },
-            CredentialMaterial::Value(SecretValue::new("scoped-search-token".to_owned())),
-        )
-        .unwrap();
-    let backend = Arc::new(MockScopedBackend {
-        calls: AtomicUsize::new(0),
-        involvements: Mutex::new(Vec::new()),
-        detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
-        expected_token: "scoped-search-token".into(),
-    });
-    let (host, mut ws, server) = start_ws_host_with_config(
-        data.path(),
-        Some(ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            pr_driver: Some(MockPrDriver::new()),
-            ..Default::default()
-        }),
-    )
-    .await;
+    let _store = seed_credential(&data, "scoped-search-token");
+    let backend = MockScopedBackend::new("scoped-search-token");
+    let (host, mut ws, server) =
+        start_ws_host_with_config(data.path(), Some(backend.config())).await;
     let _thread = start_thread(&host, &work).await;
     let frame = |id: &str, refresh: bool| {
         let mut frame = json!({"type":"pull_request_search","reqId":id,"clientRequestId":id,"cwd":work.to_string_lossy(),"relation":"review-requested","state":"open","organizations":["acme"],"limit":20});
@@ -3953,25 +3637,21 @@ async fn cross_repository_search_is_cached_per_credential_and_refreshable() {
         }
         frame
     };
-    send_json(&mut ws, frame("search-1", false)).await;
-    let reply = recv_until(&mut ws, |v| v["reqId"] == "search-1").await;
+    let reply = reply_to(&mut ws, frame("search-1", false)).await;
     assert_eq!(reply["ok"], true, "{reply}");
     let page = &reply["value"]["pullRequestSearch"];
     assert_eq!(page["host"], "github.com");
     assert_eq!(page["items"][0]["repository"], "elsewhere/lib");
     assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
     // The same search within the cache window is answered without a second forge read.
-    send_json(&mut ws, frame("search-2", false)).await;
-    let cached = recv_until(&mut ws, |v| v["reqId"] == "search-2").await;
+    let cached = reply_to(&mut ws, frame("search-2", false)).await;
     assert_eq!(cached["value"]["pullRequestSearch"], *page, "{cached}");
     assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
-    send_json(&mut ws, frame("search-3", true)).await;
-    let refreshed = recv_until(&mut ws, |v| v["reqId"] == "search-3").await;
+    let refreshed = reply_to(&mut ws, frame("search-3", true)).await;
     assert_eq!(refreshed["ok"], true, "{refreshed}");
     assert_eq!(backend.calls.load(Ordering::SeqCst), 2);
     // A search with no viewer relation and no repository or organization is refused at the wire.
-    send_json(&mut ws, json!({"type":"pull_request_search","reqId":"unbounded","clientRequestId":"unbounded","cwd":work.to_string_lossy(),"relation":"all","state":"open","limit":20})).await;
-    let refused = recv_until(&mut ws, |v| v["reqId"] == "unbounded").await;
+    let refused = reply_to(&mut ws, json!({"type":"pull_request_search","reqId":"unbounded","clientRequestId":"unbounded","cwd":work.to_string_lossy(),"relation":"all","state":"open","limit":20})).await;
     assert_ne!(refused["ok"], true, "{refused}");
     assert_eq!(backend.calls.load(Ordering::SeqCst), 2);
     host.shutdown().await;
@@ -3981,54 +3661,14 @@ async fn cross_repository_search_is_cached_per_credential_and_refreshable() {
 #[tokio::test]
 async fn repository_list_uses_origin_without_project_identity() {
     let (_root, _bare, work) = init_repo_with_origin();
-    run_git(
-        &work,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "git@github.com:owner/repo.git",
-        ],
-    );
+    set_origin(&work, "git@github.com:owner/repo.git");
     let data = tempfile::tempdir().unwrap();
-    let store = CredentialStore::open(data.path().join("forge-credentials")).unwrap();
-    store
-        .create(
-            CredentialMetadata {
-                provider: "github".into(),
-                origin: "https://github.com".into(),
-                account: Some("octocat".into()),
-                secret_kind: None,
-            },
-            CredentialMaterial::Value(SecretValue::new("scoped-test-token-value".to_owned())),
-        )
-        .unwrap();
-    let backend = Arc::new(MockScopedBackend {
-        calls: AtomicUsize::new(0),
-        involvements: Mutex::new(Vec::new()),
-        detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
-        expected_token: "scoped-test-token-value".into(),
-    });
-    let (host, mut ws, server) = start_ws_host_with_config(
-        data.path(),
-        Some(ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            pr_driver: Some(MockPrDriver::new()),
-            credential_source: None,
-            gitea_credentials: None,
-            cli_credentials: None,
-            github_app: None,
-            gh_program: None,
-            azure_credentials: None,
-            text_generator: None,
-            poll: ForgePollCadence::default(),
-            git: Default::default(),
-        }),
-    )
-    .await;
+    let _store = seed_credential(&data, "scoped-test-token-value");
+    let backend = MockScopedBackend::new("scoped-test-token-value");
+    let (host, mut ws, server) =
+        start_ws_host_with_config(data.path(), Some(backend.config())).await;
     let _thread = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"list","clientRequestId":"list","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20})).await;
-    let reply = recv_until(&mut ws, |v| v["reqId"] == "list").await;
+    let reply = reply_to(&mut ws, json!({"type":"pull_request_list","reqId":"list","clientRequestId":"list","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20})).await;
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(
         reply["value"]["pullRequestList"]["repository"],
@@ -4036,8 +3676,7 @@ async fn repository_list_uses_origin_without_project_identity() {
     );
     assert_eq!(reply["value"]["pullRequestList"]["scopeId"], "scope");
     assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
-    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"list-refresh","clientRequestId":"list-refresh","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"refresh":true})).await;
-    let refreshed = recv_until(&mut ws, |v| v["reqId"] == "list-refresh").await;
+    let refreshed = reply_to(&mut ws, json!({"type":"pull_request_list","reqId":"list-refresh","clientRequestId":"list-refresh","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"refresh":true})).await;
     assert_eq!(refreshed["ok"], true, "{refreshed}");
     assert_eq!(backend.calls.load(Ordering::SeqCst), 2);
     for (index, remote) in [
@@ -4049,22 +3688,19 @@ async fn repository_list_uses_origin_without_project_identity() {
     {
         run_git(&work, &["remote", "set-url", "origin", remote]);
         let id = format!("list-origin-{index}");
-        send_json(&mut ws, json!({"type":"pull_request_list","reqId":id,"clientRequestId":id,"cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20})).await;
-        let result = recv_until(&mut ws, |v| v["reqId"] == id).await;
+        let result = reply_to(&mut ws, json!({"type":"pull_request_list","reqId":id,"clientRequestId":id,"cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20})).await;
         assert_eq!(
             result["value"]["pullRequestList"]["repository"], "owner/repo",
             "{result}"
         );
     }
-    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"filtered","clientRequestId":"filtered","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","draft":false,"review":"approved","checks":"passing","labels":["bug","needs review"]})).await;
-    let filtered = recv_until(&mut ws, |v| v["reqId"] == "filtered").await;
+    let filtered = reply_to(&mut ws, json!({"type":"pull_request_list","reqId":"filtered","clientRequestId":"filtered","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","draft":false,"review":"approved","checks":"passing","labels":["bug","needs review"]})).await;
     assert_eq!(filtered["ok"], true, "{filtered}");
     assert_eq!(
         filtered["value"]["pullRequestList"]["serverFilteredFields"],
         json!(["review", "checks", "labels"])
     );
-    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"pending","clientRequestId":"pending","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","checks":"pending"})).await;
-    let pending = recv_until(&mut ws, |v| v["reqId"] == "pending").await;
+    let pending = reply_to(&mut ws, json!({"type":"pull_request_list","reqId":"pending","clientRequestId":"pending","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","checks":"pending"})).await;
     assert_eq!(pending["ok"], true, "{pending}");
     for involvement in ["assigned", "mentions"] {
         let before = backend.calls.load(Ordering::SeqCst);
@@ -4073,8 +3709,7 @@ async fn repository_list_uses_origin_without_project_identity() {
         } else {
             involvement
         };
-        send_json(&mut ws, json!({"type":"pull_request_list","reqId":id,"clientRequestId":id,"cwd":work.to_string_lossy(),"state":"all","involvement":involvement,"limit":20})).await;
-        let result = recv_until(&mut ws, |v| v["reqId"] == id).await;
+        let result = reply_to(&mut ws, json!({"type":"pull_request_list","reqId":id,"clientRequestId":id,"cwd":work.to_string_lossy(),"state":"all","involvement":involvement,"limit":20})).await;
         assert_eq!(result["ok"], true, "{result}");
         assert_eq!(backend.calls.load(Ordering::SeqCst), before + 1);
         let expected = if involvement == "assigned" {
@@ -4092,28 +3727,19 @@ async fn repository_list_uses_origin_without_project_identity() {
 async fn repository_list_reports_git_spawn_failure_as_transport() {
     let (_root, _bare, work) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let backend = MockForgeBackend::passing();
     let (host, mut ws, server) = start_ws_host_with_config(
         data.path(),
         Some(ForgeHostConfig {
             service: Some(ForgeService::new(backend)),
             pr_driver: Some(MockPrDriver::new()),
-            credential_source: None,
-            gitea_credentials: None,
-            cli_credentials: None,
-            github_app: None,
-            gh_program: None,
-            azure_credentials: None,
-            text_generator: None,
-            poll: ForgePollCadence::default(),
             git: goat2_host::worktree::git::Git::new("/nonexistent/pr-wp1-git"),
+            ..Default::default()
         }),
     )
     .await;
     let _thread = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"git-error","clientRequestId":"git-error","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20})).await;
-    let result = recv_until(&mut ws, |v| v["reqId"] == "git-error").await;
+    let result = reply_to(&mut ws, json!({"type":"pull_request_list","reqId":"git-error","clientRequestId":"git-error","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20})).await;
     assert_eq!(result["error"]["reason"], "internal", "{result}");
     host.shutdown().await;
     server.abort();
@@ -4288,54 +3914,17 @@ async fn p1_4_scoped_forge_service_end_to_end_without_panic() {
     let (_repo_dir, _bare, work) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();
     // Seed a real CredentialStore token for https://github.com before opening ForgeHost.
-    let store = CredentialStore::open(data.path().join("forge-credentials")).unwrap();
-    store
-        .create(
-            CredentialMetadata {
-                provider: "github".into(),
-                origin: "https://github.com".into(),
-                account: Some("octocat".into()),
-                secret_kind: None,
-            },
-            CredentialMaterial::Value(SecretValue::new("scoped-test-token-value".to_owned())),
-        )
-        .unwrap();
+    let _store = seed_credential(&data, "scoped-test-token-value");
 
-    let scoped_backend = Arc::new(MockScopedBackend {
-        calls: AtomicUsize::new(0),
-        involvements: Mutex::new(Vec::new()),
-        detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
-        expected_token: "scoped-test-token-value".into(),
-    });
-    let pr_driver = MockPrDriver::new();
-
-    let (host, mut ws, server) = start_ws_host_with_config(
-        data.path(),
-        Some(ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(scoped_backend.clone())),
-            pr_driver: Some(pr_driver.clone()),
-            credential_source: None,
-            gitea_credentials: None,
-            cli_credentials: None,
-            github_app: None,
-            gh_program: None,
-            azure_credentials: None,
-            text_generator: None,
-            poll: ForgePollCadence {
-                open_interval: Duration::from_secs(600),
-                checks_pending_interval: Duration::from_secs(600),
-                merged_interval: Duration::from_secs(600),
-            },
-            git: Default::default(),
-        }),
-    )
-    .await;
+    let scoped_backend = MockScopedBackend::new("scoped-test-token-value");
+    let (host, mut ws, server) =
+        start_ws_host_with_config(data.path(), Some(scoped_backend.slow_config())).await;
 
     let thread_id = start_thread(&host, &work).await;
     let cwd = work.to_string_lossy().into_owned();
 
     // 1. forge_providers through scoped backend.
-    send_json(
+    let fp = reply_to(
         &mut ws,
         json!({
             "type": "forge_providers",
@@ -4344,64 +3933,47 @@ async fn p1_4_scoped_forge_service_end_to_end_without_panic() {
         }),
     )
     .await;
-    let fp = recv_until(&mut ws, |v| v["reqId"] == "sc-fp").await;
     assert_eq!(fp["ok"], true, "{fp}");
     assert_eq!(fp["value"]["forgeProviders"][0]["kind"], "github");
 
     // 2. pull_request_get (cached + refresh) through scoped backend.
-    send_json(
+    let pg1 = reply_to(
         &mut ws,
         json!({
             "type": "pull_request_get",
             "reqId": "sc-pg1",
             "clientRequestId": "sc-pg1",
             "cwd": cwd,
-            "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42},
+            "pullRequest": pr_ref(42),
             "includeDetail": true,
             "refresh": false,
         }),
     )
     .await;
-    let pg1 = recv_until(&mut ws, |v| v["reqId"] == "sc-pg1").await;
     assert_eq!(pg1["ok"], true, "{pg1}");
     assert_eq!(pg1["value"]["pullRequestDetail"]["headSha"], "deadbeef");
 
-    send_json(
+    let pg2 = reply_to(
         &mut ws,
         json!({
             "type": "pull_request_get",
             "reqId": "sc-pg2",
             "clientRequestId": "sc-pg2",
             "cwd": cwd,
-            "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42},
+            "pullRequest": pr_ref(42),
             "includeDetail": true,
             "refresh": true,
         }),
     )
     .await;
-    let pg2 = recv_until(&mut ws, |v| v["reqId"] == "sc-pg2").await;
     assert_eq!(pg2["ok"], true, "{pg2}");
 
     // 3. subscribe_pull_request + unsubscribe through scoped backend (no panic!).
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_pull_request",
-            "subId": "sc-sub",
-            "cwd": cwd,
-            "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42},
-            "threadId": thread_id,
-        }),
-    )
-    .await;
-    let ev = recv_until(&mut ws, |v| {
-        v["type"] == "pull_request_changed" && v["subId"] == "sc-sub"
-    })
-    .await;
+    let ev = subscribe_pr(&mut ws, "sc-sub", &cwd, &thread_id).await;
     assert_eq!(ev["detail"]["summary"]["number"], 42);
     assert_eq!(host.forge().active_surface_count(), 1);
 
-    send_json(&mut ws, json!({ "type": "unsubscribe", "subId": "sc-sub" })).await;
+    unsubscribe(&mut ws, "sc-sub").await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while host.forge().active_surface_count() != 0 {
         assert!(tokio::time::Instant::now() < deadline);
@@ -4419,15 +3991,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     let data_off = tempfile::tempdir().unwrap();
     let (host_off, mut ws_off, server_off) =
         start_ws_host_with_config(data_off.path(), Some(ForgeHostConfig::default())).await;
-    send_json(
-        &mut ws_off,
-        json!({ "type": "subscribe_host_status", "subId": "hs-off" }),
-    )
-    .await;
-    let hs_off = recv_until(&mut ws_off, |v| {
-        v["type"] == "host_status" && v["subId"] == "hs-off"
-    })
-    .await;
+    let hs_off = host_status(&mut ws_off, "hs-off").await;
     assert!(
         hs_off.get("forge").is_none(),
         "forge flag should be omitted when unconfigured: {hs_off}"
@@ -4435,8 +3999,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     assert!(hs_off.get("pullRequestMethods").is_none(), "{hs_off}");
     let off_workspace = tempfile::tempdir().unwrap();
     let _off_thread = start_thread(&host_off, off_workspace.path()).await;
-    send_json(&mut ws_off, json!({"type":"pull_request_list","reqId":"off-list","clientRequestId":"off-list","cwd":off_workspace.path(),"host":"github.com","repository":"owner/repo","state":"all","involvement":"all","limit":20})).await;
-    let off_list = recv_until(&mut ws_off, |v| v["reqId"] == "off-list").await;
+    let off_list = reply_to(&mut ws_off, json!({"type":"pull_request_list","reqId":"off-list","clientRequestId":"off-list","cwd":off_workspace.path(),"host":"github.com","repository":"owner/repo","state":"all","involvement":"all","limit":20})).await;
     assert_eq!(off_list["error"]["reason"], "forge_disabled", "{off_list}");
     for (kind, input) in [
         ("pull_request_assignee_candidates", json!({"query":"alice"})),
@@ -4447,12 +4010,10 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
             json!({"assignees":["alice"],"assigned":true}),
         ),
     ] {
-        send_json(&mut ws_off, json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":off_workspace.path(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":42},"input":input})).await;
-        let response = recv_until(&mut ws_off, |v| v["reqId"] == kind).await;
+        let response = reply_to(&mut ws_off, json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":off_workspace.path(),"pullRequest": pr_ref(42),"input":input})).await;
         assert_eq!(response["error"]["reason"], "forge_disabled", "{response}");
     }
-    send_json(&mut ws_off, json!({"type":"git_prepare_pull_request_thread", "reqId":"off-checkout", "clientRequestId":"off-checkout", "cwd":off_workspace.path(), "reference":{"host":"github.com","repository":"owner/repo","number":42}, "mode":"local"})).await;
-    let off_checkout = recv_until(&mut ws_off, |v| v["reqId"] == "off-checkout").await;
+    let off_checkout = reply_to(&mut ws_off, json!({"type":"git_prepare_pull_request_thread", "reqId":"off-checkout", "clientRequestId":"off-checkout", "cwd":off_workspace.path(), "reference": pr_ref(42), "mode":"local"})).await;
     assert_eq!(
         off_checkout["error"]["reason"], "forge_disabled",
         "{off_checkout}"
@@ -4464,26 +4025,15 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     // `commit_push_pr` BEFORE creating branch/commit/push (passing refusal -> retryable!).
     let (_repo_dir, _bare, work) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let pr_driver = MockPrDriver::new();
     *pr_driver.ready_error.lock().unwrap() = Some(GitActionError::Precondition(
         "Forge provider is not authenticated.".into(),
     ));
-    let (host, mut ws, server) =
-        start_ws_host(data.path(), backend.clone(), pr_driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, pr_driver.clone()).await;
     let thread_id = start_thread(&host, &work).await;
     let cwd = work.to_string_lossy().into_owned();
 
-    send_json(
-        &mut ws,
-        json!({ "type": "subscribe_host_status", "subId": "hs-on" }),
-    )
-    .await;
-    let hs_on = recv_until(&mut ws, |v| {
-        v["type"] == "host_status" && v["subId"] == "hs-on"
-    })
-    .await;
+    let hs_on = host_status(&mut ws, "hs-on").await;
     assert_eq!(hs_on["forge"], true, "{hs_on}");
     for method in [
         "git_create_pr_templates",
@@ -4543,8 +4093,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "branchName": "feat/unauth",
         "threadId": thread_id,
     });
-    send_json(&mut ws, frame.clone()).await;
-    let fail = recv_until(&mut ws, |v| v["reqId"] == "unauth-1").await;
+    let fail = reply_to(&mut ws, frame.clone()).await;
     assert_eq!(fail["ok"], false, "{fail}");
     assert_eq!(fail["error"]["code"], "failed_precondition");
     assert!(fail["error"].get("details").is_none());
@@ -4560,8 +4109,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     *pr_driver.ready_error.lock().unwrap() = None;
     let mut retry = frame;
     retry["reqId"] = json!("unauth-2");
-    send_json(&mut ws, retry).await;
-    let ok = recv_command_result(&mut ws, "unauth-2").await;
+    let ok = command_result(&mut ws, retry).await;
     assert_eq!(ok["ok"], true, "{ok}");
     assert_eq!(ok["value"]["gitAction"]["branch"]["status"], "created");
     assert_eq!(ok["value"]["gitAction"]["commit"]["status"], "created");
@@ -4588,7 +4136,7 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
     // committing or pushing.
     std::fs::write(work.join("on-main.txt"), "nope\n").unwrap();
     let main_head = run_git(&work, &["rev-parse", "HEAD"]);
-    send_json(
+    let refused = reply_to(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -4606,7 +4154,6 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
         }),
     )
     .await;
-    let refused = recv_until(&mut ws, |v| v["reqId"] == "base-eq-head").await;
     assert_eq!(refused["ok"], false, "{refused}");
     assert_eq!(refused["error"]["code"], "failed_precondition");
     assert_eq!(run_git(&work, &["rev-parse", "HEAD"]), main_head);
@@ -4615,7 +4162,7 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
     // 2. Create & link PR #42 on `feat/s12`, open a `subscribe_pull_request` surface.
     run_git(&work, &["checkout", "-b", "feat/s12"]);
     std::fs::write(work.join("step1.txt"), "v1\n").unwrap();
-    send_json(
+    let init = command_result(
         &mut ws,
         json!({
             "type": "git_run_action",
@@ -4632,24 +4179,9 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
         }),
     )
     .await;
-    let init = recv_command_result(&mut ws, "init-pr").await;
     assert_eq!(init["ok"], true, "{init}");
 
-    send_json(
-        &mut ws,
-        json!({
-            "type": "subscribe_pull_request",
-            "subId": "partial-sub",
-            "cwd": cwd,
-            "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42},
-            "threadId": thread_id,
-        }),
-    )
-    .await;
-    let first = recv_until(&mut ws, |v| {
-        v["type"] == "pull_request_changed" && v["subId"] == "partial-sub"
-    })
-    .await;
+    let first = subscribe_pr(&mut ws, "partial-sub", &cwd, &thread_id).await;
     assert_eq!(first["detail"]["summary"]["checksState"], "pending");
 
     // 3. Simulate partial failure: push succeeds, then `create_pr` fails!
@@ -4675,8 +4207,7 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
         "commitMessage": "feat: step 2",
         "threadId": thread_id,
     });
-    send_json(&mut ws, partial_frame.clone()).await;
-    let failed = recv_command_result(&mut ws, "partial-1").await;
+    let failed = command_result(&mut ws, partial_frame.clone()).await;
     assert_eq!(failed["ok"], false, "{failed}");
     let completed = &failed["error"]["details"]["completed"];
     assert_eq!(completed["commit"]["status"], "created", "{failed}");
@@ -4697,8 +4228,7 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
     let calls_before = pr_driver.created_calls.load(Ordering::SeqCst);
     let mut replay = partial_frame;
     replay["reqId"] = json!("partial-replay");
-    send_json(&mut ws, replay).await;
-    let replayed = recv_until(&mut ws, |v| v["reqId"] == "partial-replay").await;
+    let replayed = reply_to(&mut ws, replay).await;
     assert_eq!(replayed["ok"], false, "{replayed}");
     assert_eq!(
         replayed["error"]["details"]["completed"]["push"]["status"],
@@ -4709,10 +4239,6 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
     host.shutdown().await;
     server.abort();
 }
-
-// =========================================================================
-// Wave B-3: Wire-level Multi-PR & Git Branch Ops integration tests
-// =========================================================================
 
 struct PerPrMockBackend {
     details: Mutex<std::collections::HashMap<u32, ProtoDetail>>,
@@ -4795,15 +4321,7 @@ async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
         Some(ForgeHostConfig {
             service: Some(ForgeService::new(backend)),
             pr_driver: Some(pr_driver),
-            credential_source: None,
-            gitea_credentials: None,
-            cli_credentials: None,
-            github_app: None,
-            gh_program: None,
-            azure_credentials: None,
-            text_generator: None,
-            poll: ForgePollCadence::default(),
-            git: Default::default(),
+            ..Default::default()
         }),
     )
     .await;
@@ -4823,7 +4341,7 @@ async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
         .link_thread_pr(tid.clone(), work.clone(), cached2);
 
     // 1. thread_pull_request returns BOTH PRs refreshed in `pullRequests` and primary in `pullRequest`.
-    send_json(
+    let tpr = reply_to(
         &mut ws,
         json!({
             "type": "thread_pull_request",
@@ -4834,7 +4352,6 @@ async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
         }),
     )
     .await;
-    let tpr = recv_until(&mut ws, |v| v["reqId"] == "multi-tpr").await;
     assert_eq!(tpr["ok"], true, "{tpr}");
     let payload = &tpr["value"]["threadPullRequest"];
     assert_eq!(payload["pullRequest"]["number"], 202);
@@ -4850,7 +4367,7 @@ async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
     assert_eq!(list[1]["title"], "PR 101 Live");
 
     // 2. git_status matches the linked PR for the currently checked-out branch (`feat/pr-101`).
-    send_json(
+    let gs = reply_to(
         &mut ws,
         json!({
             "type": "git_status",
@@ -4862,7 +4379,6 @@ async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
         }),
     )
     .await;
-    let gs = recv_until(&mut ws, |v| v["reqId"] == "gs-101").await;
     assert_eq!(gs["ok"], true, "{gs}");
     assert_eq!(gs["value"]["gitStatus"]["pr"]["number"], 101, "{gs}");
     assert_eq!(
@@ -4879,17 +4395,13 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
     let (repo_dir, _bare, work) = init_repo_with_origin();
     let (_out_dir, _out_bare, outside) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let pr_driver = MockPrDriver::new();
-    let (host, mut ws, server) =
-        start_ws_host(data.path(), backend.clone(), pr_driver.clone()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
 
     let thread_id = start_thread(&host, &work).await;
     let cwd = work.to_string_lossy().into_owned();
 
     // 1. Workspace confinement enforced on branch ops.
-    send_json(
+    let confined = reply_to(
         &mut ws,
         json!({
             "type": "git_create_branch",
@@ -4901,7 +4413,6 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
         }),
     )
     .await;
-    let confined = recv_until(&mut ws, |v| v["reqId"] == "unconfined-br").await;
     assert_eq!(confined["ok"], false, "{confined}");
     assert_eq!(confined["error"]["reason"], "not_allowed");
 
@@ -4914,8 +4425,7 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
         "branch": "feat/ws-branch",
         "threadId": thread_id,
     });
-    send_json(&mut ws, create_frame.clone()).await;
-    let res = recv_until(&mut ws, |v| v["reqId"] == "br-create-1").await;
+    let res = reply_to(&mut ws, create_frame.clone()).await;
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(res["value"]["gitCreateBranch"]["branch"], "feat/ws-branch");
     assert_eq!(res["value"]["gitCreateBranch"]["checkedOut"], true);
@@ -4931,14 +4441,13 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
     // Dedupe replay returns cached result without failing with "already exists".
     let mut replay = create_frame;
     replay["reqId"] = json!("br-create-replay");
-    send_json(&mut ws, replay).await;
-    let rep = recv_until(&mut ws, |v| v["reqId"] == "br-create-replay").await;
+    let rep = reply_to(&mut ws, replay).await;
     assert_eq!(rep["ok"], true, "{rep}");
     assert_eq!(rep["value"]["deduped"], true);
     assert_eq!(rep["value"]["gitCreateBranch"]["commitSha"], created_sha);
 
     // Same clientRequestId with different args -> idempotency_conflict.
-    send_json(
+    let conf = reply_to(
         &mut ws,
         json!({
             "type": "git_create_branch",
@@ -4950,7 +4459,6 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
         }),
     )
     .await;
-    let conf = recv_until(&mut ws, |v| v["reqId"] == "br-create-conflict").await;
     assert_eq!(conf["ok"], false, "{conf}");
     assert_eq!(conf["error"]["reason"], "idempotency_conflict");
 
@@ -4969,7 +4477,7 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
     run_git(&work, &["branch", "-D", "feat/remote-ws"]);
 
     // 3. git_checkout_branch on remote-tracking ref `origin/feat/remote-ws`.
-    send_json(
+    let co_remote = reply_to(
         &mut ws,
         json!({
             "type": "git_checkout_branch",
@@ -4981,7 +4489,6 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
         }),
     )
     .await;
-    let co_remote = recv_until(&mut ws, |v| v["reqId"] == "br-co-remote").await;
     assert_eq!(co_remote["ok"], true, "{co_remote}");
     assert_eq!(
         co_remote["value"]["gitCheckoutBranch"]["branch"],
@@ -5005,7 +4512,7 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
             "main",
         ],
     );
-    send_json(
+    let co_wt = reply_to(
         &mut ws,
         json!({
             "type": "git_checkout_branch",
@@ -5017,7 +4524,6 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
         }),
     )
     .await;
-    let co_wt = recv_until(&mut ws, |v| v["reqId"] == "br-co-wt").await;
     assert_eq!(co_wt["ok"], false, "{co_wt}");
     assert_eq!(co_wt["error"]["code"], "failed_precondition");
     assert!(
@@ -5027,12 +4533,7 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
             .contains("worktree")
     );
 
-    // 5. Switch back to `main`, verify delete rules over WS:
-    //    - option-like `--flag` -> invalid_request
-    //    - default branch `main` -> failed_precondition
-    //    - unmerged `feat/ws-branch` with force: false -> failed_precondition
-    //    - unmerged `feat/ws-branch` with force: true -> ok
-    //    - deleting `feat/ws-branch` again -> not_found
+    // Switch back to main before checking option-like names, unmerged branches and force.
     send_json(
         &mut ws,
         json!({
@@ -5050,7 +4551,7 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
         true
     );
 
-    send_json(
+    let del_flag = reply_to(
         &mut ws,
         json!({
             "type": "git_delete_branch",
@@ -5062,11 +4563,10 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
         }),
     )
     .await;
-    let del_flag = recv_until(&mut ws, |v| v["reqId"] == "br-del-flag").await;
     assert_eq!(del_flag["ok"], false, "{del_flag}");
     assert_eq!(del_flag["error"]["code"], "invalid_request");
 
-    send_json(
+    let del_unmerged = reply_to(
         &mut ws,
         json!({
             "type": "git_delete_branch",
@@ -5079,11 +4579,10 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
         }),
     )
     .await;
-    let del_unmerged = recv_until(&mut ws, |v| v["reqId"] == "br-del-unmerged").await;
     assert_eq!(del_unmerged["ok"], false, "{del_unmerged}");
     assert_eq!(del_unmerged["error"]["code"], "failed_precondition");
 
-    send_json(
+    let del_force = reply_to(
         &mut ws,
         json!({
             "type": "git_delete_branch",
@@ -5096,7 +4595,6 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
         }),
     )
     .await;
-    let del_force = recv_until(&mut ws, |v| v["reqId"] == "br-del-force").await;
     assert_eq!(del_force["ok"], true, "{del_force}");
     assert_eq!(
         del_force["value"]["gitDeleteBranch"]["branch"],
@@ -5104,7 +4602,7 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
     );
     assert_eq!(del_force["value"]["gitDeleteBranch"]["forced"], true);
 
-    send_json(
+    let del_missing = reply_to(
         &mut ws,
         json!({
             "type": "git_delete_branch",
@@ -5117,7 +4615,6 @@ async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
         }),
     )
     .await;
-    let del_missing = recv_until(&mut ws, |v| v["reqId"] == "br-del-missing").await;
     assert_eq!(del_missing["ok"], false, "{del_missing}");
     assert_eq!(del_missing["error"]["code"], "not_found");
 
@@ -5172,23 +4669,18 @@ async fn ws_link_and_unlink_thread_pull_request_roundtrip() {
     let thread_id = start_thread_keyed(&host, "link-pr-thread", &work).await;
 
     // 1. Link PR #42 (enriched via ForgeService.pull_request_get).
-    send_json(
+    let res42 = reply_to(
         &mut ws,
         json!({
             "type": "link_thread_pull_request",
             "reqId": "link-42",
             "clientRequestId": "link-42",
             "threadId": thread_id,
-            "pullRequest": {
-                "host": "github.com",
-                "repository": "owner/repo",
-                "number": 42
-            },
+            "pullRequest": pr_ref(42),
             "url": "https://github.com/owner/repo/pull/42"
         }),
     )
     .await;
-    let res42 = recv_until(&mut ws, |v| v["reqId"] == "link-42").await;
     assert_eq!(res42["ok"], true, "{res42}");
     let prs_after_42 = res42["value"]["threadPullRequest"]["pullRequests"]
         .as_array()
@@ -5198,23 +4690,18 @@ async fn ws_link_and_unlink_thread_pull_request_roundtrip() {
     assert_eq!(prs_after_42[0]["title"], "Enriched PR 42");
 
     // 2. Link PR #77 (backend returns NotFound -> falls back cleanly to minimal summary with URL).
-    send_json(
+    let res77 = reply_to(
         &mut ws,
         json!({
             "type": "link_thread_pull_request",
             "reqId": "link-77",
             "clientRequestId": "link-77",
             "threadId": thread_id,
-            "pullRequest": {
-                "host": "github.com",
-                "repository": "owner/repo",
-                "number": 77
-            },
+            "pullRequest": pr_ref(77),
             "url": "https://github.com/owner/repo/pull/77"
         }),
     )
     .await;
-    let res77 = recv_until(&mut ws, |v| v["reqId"] == "link-77").await;
     assert_eq!(res77["ok"], true, "{res77}");
     let prs_after_77 = res77["value"]["threadPullRequest"]["pullRequests"]
         .as_array()
@@ -5230,22 +4717,17 @@ async fn ws_link_and_unlink_thread_pull_request_roundtrip() {
     assert_eq!(prs_after_77[1]["number"], 42);
 
     // 3. Unlink PR #42: PR #77 remains linked and becomes the primary pullRequest.
-    send_json(
+    let un42 = reply_to(
         &mut ws,
         json!({
             "type": "unlink_thread_pull_request",
             "reqId": "unlink-42",
             "clientRequestId": "unlink-42",
             "threadId": thread_id,
-            "pullRequest": {
-                "host": "github.com",
-                "repository": "owner/repo",
-                "number": 42
-            }
+            "pullRequest": pr_ref(42)
         }),
     )
     .await;
-    let un42 = recv_until(&mut ws, |v| v["reqId"] == "unlink-42").await;
     assert_eq!(un42["ok"], true, "{un42}");
     let prs_after_un42 = un42["value"]["threadPullRequest"]["pullRequests"]
         .as_array()
@@ -5258,43 +4740,33 @@ async fn ws_link_and_unlink_thread_pull_request_roundtrip() {
     );
 
     // 4. Unlink PR #77: thread now has no linked PRs.
-    send_json(
+    let un77 = reply_to(
         &mut ws,
         json!({
             "type": "unlink_thread_pull_request",
             "reqId": "unlink-77",
             "clientRequestId": "unlink-77",
             "threadId": thread_id,
-            "pullRequest": {
-                "host": "github.com",
-                "repository": "owner/repo",
-                "number": 77
-            }
+            "pullRequest": pr_ref(77)
         }),
     )
     .await;
-    let un77 = recv_until(&mut ws, |v| v["reqId"] == "unlink-77").await;
     assert_eq!(un77["ok"], true, "{un77}");
     assert!(un77["value"]["threadPullRequest"]["pullRequest"].is_null());
     assert!(un77["value"]["threadPullRequest"]["pullRequests"].is_null());
 
     // 5. Missing thread returns thread_not_found.
-    send_json(
+    let missing = reply_to(
         &mut ws,
         json!({
             "type": "link_thread_pull_request",
             "reqId": "link-missing",
             "clientRequestId": "link-missing",
             "threadId": "thr-does-not-exist",
-            "pullRequest": {
-                "host": "github.com",
-                "repository": "owner/repo",
-                "number": 99
-            }
+            "pullRequest": pr_ref(99)
         }),
     )
     .await;
-    let missing = recv_until(&mut ws, |v| v["reqId"] == "link-missing").await;
     assert_eq!(missing["ok"], false, "{missing}");
     assert_eq!(missing["error"]["reason"], "thread_not_found");
 
@@ -5316,11 +4788,7 @@ async fn ws_link_and_unlink_thread_pull_request_roundtrip() {
                 "reqId": req_id,
                 "clientRequestId": req_id,
                 "threadId": thread_id,
-                "pullRequest": {
-                    "host": "github.com",
-                    "repository": "owner/repo",
-                    "number": 42
-                },
+                "pullRequest": pr_ref(42),
                 "url": bad_url
             }),
         )
@@ -5357,9 +4825,7 @@ async fn git_run_action_streams_live_hook_progress_before_command_result() {
 
     let data = TempDir::new().unwrap();
     let (_repo_root, _bare, work) = init_repo_with_origin();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread_id = start_thread(&host, &work).await;
     let cwd = work.to_string_lossy().into_owned();
 
@@ -5461,24 +4927,12 @@ async fn git_run_action_streams_live_hook_progress_before_command_result() {
 async fn git_status_refresh_upstream_branch_changes_provider_and_fetch_interval_setting() {
     let data = TempDir::new().unwrap();
     let (_repo_root, bare, work) = init_repo_with_origin();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread_id = start_thread(&host, &work).await;
     let cwd = work.to_string_lossy().into_owned();
 
-    // 1. UpdateSettings persists `automaticGitFetchInterval` and rejects values above 24h.
-    send_json(
-        &mut ws,
-        json!({
-            "type": "update_settings",
-            "reqId": "set-interval-1",
-            "clientRequestId": "set-interval-key-1",
-            "automaticGitFetchInterval": 45_000,
-        }),
-    )
-    .await;
-    let set_ok = recv_command_result(&mut ws, "set-interval-1").await;
+    // The interval must be visible on the settings subscription.
+    let set_ok = set_fetch_interval(&mut ws, "set-interval-1", "set-interval-key-1", 45_000).await;
     assert_eq!(set_ok["ok"], true, "{set_ok}");
 
     send_json(
@@ -5539,7 +4993,7 @@ async fn git_status_refresh_upstream_branch_changes_provider_and_fetch_interval_
     let fetch_head = work.join(".git").join("FETCH_HEAD");
     let _ = std::fs::remove_file(&fetch_head);
 
-    send_json(
+    let before = command_result(
         &mut ws,
         json!({
             "type": "git_status",
@@ -5551,7 +5005,6 @@ async fn git_status_refresh_upstream_branch_changes_provider_and_fetch_interval_
         }),
     )
     .await;
-    let before = recv_command_result(&mut ws, "gs-before").await;
     assert_eq!(before["ok"], true, "{before}");
     assert_eq!(before["value"]["gitStatus"]["behindCount"], 0, "{before}");
     assert_eq!(
@@ -5560,7 +5013,7 @@ async fn git_status_refresh_upstream_branch_changes_provider_and_fetch_interval_
         "{before}"
     );
 
-    send_json(
+    let refreshed = command_result(
         &mut ws,
         json!({
             "type": "git_status",
@@ -5573,7 +5026,6 @@ async fn git_status_refresh_upstream_branch_changes_provider_and_fetch_interval_
         }),
     )
     .await;
-    let refreshed = recv_command_result(&mut ws, "gs-refresh").await;
     assert_eq!(refreshed["ok"], true, "{refreshed}");
     assert_eq!(
         refreshed["value"]["gitStatus"]["behindCount"], 1,
@@ -5593,7 +5045,7 @@ async fn git_status_refresh_upstream_branch_changes_provider_and_fetch_interval_
         .status()
         .unwrap();
     assert!(set_url.success());
-    send_json(
+    let with_provider = command_result(
         &mut ws,
         json!({
             "type": "git_status",
@@ -5604,7 +5056,6 @@ async fn git_status_refresh_upstream_branch_changes_provider_and_fetch_interval_
         }),
     )
     .await;
-    let with_provider = recv_command_result(&mut ws, "gs-provider").await;
     assert_eq!(with_provider["ok"], true, "{with_provider}");
     assert_eq!(
         with_provider["value"]["gitStatus"]["sourceControlProvider"],
@@ -5619,9 +5070,6 @@ async fn git_status_refresh_upstream_branch_changes_provider_and_fetch_interval_
     host.shutdown().await;
     server.abort();
 }
-
-#[path = "support/vcs_ready.rs"]
-mod vcs_ready;
 
 #[tokio::test]
 async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval() {
@@ -5647,30 +5095,13 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
     let cwd = work.to_string_lossy().into_owned();
 
     // 1. Capability flag host-handler test: host_status advertises vcsLiveStatus: true even without forge service.
-    send_json(
-        &mut ws,
-        json!({"type": "subscribe_host_status", "subId": "hs-vcs"}),
-    )
-    .await;
-    let hs = recv_until(&mut ws, |v| {
-        v["type"] == "host_status" && v["subId"] == "hs-vcs"
-    })
-    .await;
+    let hs = host_status(&mut ws, "hs-vcs").await;
     assert_eq!(hs["vcsLiveStatus"], true, "{hs}");
 
     // 1b. Pin automaticGitFetchInterval to 0 before subscribing so background auto-fetch
     // cannot race the local-edit assertions in Steps 3-4; Step 5 explicitly enables it.
-    send_json(
-        &mut ws,
-        json!({
-            "type": "update_settings",
-            "reqId": "set-init-off-fetch",
-            "clientRequestId": "set-init-off-fetch-key",
-            "automaticGitFetchInterval": 0,
-        }),
-    )
-    .await;
-    let set_init_off = recv_command_result(&mut ws, "set-init-off-fetch").await;
+    let set_init_off =
+        set_fetch_interval(&mut ws, "set-init-off-fetch", "set-init-off-fetch-key", 0).await;
     assert_eq!(set_init_off["ok"], true, "{set_init_off}");
 
     // 2. Open live subscribe_vcs_status + subscribe_vcs_branch subscriptions.
@@ -5809,17 +5240,7 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
     let rev5 = back_to_main["revision"].as_u64().unwrap();
 
     // 5. Lower automaticGitFetchInterval to 150ms via update_settings -> peer push auto-updates behindCount!
-    send_json(
-        &mut ws,
-        json!({
-            "type": "update_settings",
-            "reqId": "set-fast-fetch",
-            "clientRequestId": "set-fast-fetch-key",
-            "automaticGitFetchInterval": 150,
-        }),
-    )
-    .await;
-    let set_fast = recv_command_result(&mut ws, "set-fast-fetch").await;
+    let set_fast = set_fetch_interval(&mut ws, "set-fast-fetch", "set-fast-fetch-key", 150).await;
     assert_eq!(set_fast["ok"], true, "{set_fast}");
 
     let peer_dir = TempDir::new().unwrap();
@@ -5879,20 +5300,10 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
     // 6. Disable automatic fetching (0), drain any in-flight auto-fetch started before the
     //    disable took effect, push a second commit, and verify explicit vcs_refresh_upstream
     //    updates behindCount == 2 and broadcasts to active subscribers.
-    send_json(
-        &mut ws,
-        json!({
-            "type": "update_settings",
-            "reqId": "set-off-fetch",
-            "clientRequestId": "set-off-fetch-key",
-            "automaticGitFetchInterval": 0,
-        }),
-    )
-    .await;
-    let set_off = recv_command_result(&mut ws, "set-off-fetch").await;
+    let set_off = set_fetch_interval(&mut ws, "set-off-fetch", "set-off-fetch-key", 0).await;
     assert_eq!(set_off["ok"], true, "{set_off}");
 
-    send_json(
+    let drained = command_result(
         &mut ws,
         json!({
             "type": "vcs_refresh_upstream",
@@ -5904,7 +5315,6 @@ async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval
         }),
     )
     .await;
-    let drained = recv_command_result(&mut ws, "req-drain-fetch").await;
     assert_eq!(drained["ok"], true, "{drained}");
     assert_eq!(drained["value"]["gitStatus"]["behindCount"], 1, "{drained}");
 
@@ -5989,15 +5399,7 @@ mod github_app_wiring;
 #[tokio::test]
 async fn git_status_reads_repository_parent_only_on_request() {
     let (_repo, _bare, work) = init_repo_with_origin();
-    run_git(
-        &work,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "https://github.com/fork/project.git",
-        ],
-    );
+    set_origin(&work, "https://github.com/fork/project.git");
     run_git(
         &work,
         &[
@@ -6017,41 +5419,28 @@ async fn git_status_reads_repository_parent_only_on_request() {
         ],
     );
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let (host, mut ws, server) = passing_host(&data, MockPrDriver::new()).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(
-        &mut ws,
-        json!({"type":"subscribe_host_status","subId":"parent-cap"}),
-    )
-    .await;
-    let status = recv_until(&mut ws, |v| {
-        v["type"] == "host_status" && v["subId"] == "parent-cap"
-    })
-    .await;
+    let status = host_status(&mut ws, "parent-cap").await;
     assert!(
         status["pullRequestMethods"]
             .as_array()
             .is_some_and(|items| items.iter().any(|item| item == "git_repository_parent")),
         "{status}"
     );
-    send_json(&mut ws, json!({"type":"git_status","reqId":"plain-parent","clientRequestId":"plain-parent","cwd":work,"threadId":thread_id})).await;
-    let plain = recv_until(&mut ws, |v| v["reqId"] == "plain-parent").await;
+    let plain = reply_to(&mut ws, json!({"type":"git_status","reqId":"plain-parent","clientRequestId":"plain-parent","cwd":work,"threadId":thread_id})).await;
     assert!(
         plain["value"]["gitStatus"]
             .get("repositoryParent")
             .is_none()
     );
-    send_json(&mut ws, json!({"type":"git_status","reqId":"read-parent","clientRequestId":"read-parent","cwd":work,"threadId":thread_id,"includeRepositoryParent":true})).await;
-    let result = recv_until(&mut ws, |v| v["reqId"] == "read-parent").await;
+    let result = reply_to(&mut ws, json!({"type":"git_status","reqId":"read-parent","clientRequestId":"read-parent","cwd":work,"threadId":thread_id,"includeRepositoryParent":true})).await;
     assert_eq!(
         result["value"]["gitStatus"]["repositoryParent"],
         json!(["fork/project", "upstream/project"]),
         "{result}"
     );
-    send_json(&mut ws, json!({"type":"git_status","reqId":"parent-and-templates","clientRequestId":"parent-and-templates","cwd":work,"threadId":thread_id,"includeRepositoryParent":true,"prTemplatesBase":"main"})).await;
-    let combined = recv_until(&mut ws, |v| v["reqId"] == "parent-and-templates").await;
+    let combined = reply_to(&mut ws, json!({"type":"git_status","reqId":"parent-and-templates","clientRequestId":"parent-and-templates","cwd":work,"threadId":thread_id,"includeRepositoryParent":true,"prTemplatesBase":"main"})).await;
     assert_eq!(combined["ok"], true, "{combined}");
     assert_eq!(
         combined["value"]["gitStatus"]["repositoryParent"],
@@ -6076,8 +5465,7 @@ async fn git_status_reads_repository_parent_only_on_request() {
             "https://github.com/unrelated/project.git",
         ],
     );
-    send_json(&mut ws, json!({"type":"git_status","reqId":"parent-missing","clientRequestId":"parent-missing","cwd":work,"threadId":thread_id,"includeRepositoryParent":true})).await;
-    let missing = recv_until(&mut ws, |v| v["reqId"] == "parent-missing").await;
+    let missing = reply_to(&mut ws, json!({"type":"git_status","reqId":"parent-missing","clientRequestId":"parent-missing","cwd":work,"threadId":thread_id,"includeRepositoryParent":true})).await;
     assert!(
         missing["value"]["gitStatus"]
             .get("repositoryParentRemote")
@@ -6135,8 +5523,7 @@ fi
 exec git "$@"
 "#,
     );
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let backend = MockForgeBackend::passing();
     let config = ForgeHostConfig {
         service: Some(ForgeService::new(backend)),
         git: goat2_host::worktree::git::Git::new(wrapper),
@@ -6154,8 +5541,7 @@ exec git "$@"
             request["prTemplatesTargetParent"] = true.into();
             request["includeRepositoryParent"] = true.into();
         }
-        send_json(&mut ws, request).await;
-        let result = recv_command_result(&mut ws, id).await;
+        let result = command_result(&mut ws, request).await;
         assert_eq!(result["ok"], true, "{result}");
         assert_eq!(
             result["value"]["gitStatus"]["prTemplates"],
@@ -6174,6 +5560,111 @@ exec git "$@"
 }
 
 #[cfg(unix)]
+fn checkout_fork(work: &Path, bare: &Path, branch: &str) {
+    run_git(work, &["remote", "add", "upstream", bare.to_str().unwrap()]);
+    run_git(work, &["fetch", "upstream", "main"]);
+    run_git(work, &["checkout", "-b", branch]);
+}
+
+#[cfg(unix)]
+fn commit_fork_change(work: &Path) {
+    std::fs::write(work.join("fork.txt"), "fork change\n").unwrap();
+    run_git(work, &["add", "fork.txt"]);
+    run_git(work, &["commit", "-m", "fork change"]);
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum ForkStep<'a> {
+    Stable,
+    ParentRead(&'a Path),
+    TemplateRead(&'a Path),
+    PushCheck(&'a Path),
+    PrLookup(&'a Path),
+}
+
+#[cfg(unix)]
+async fn fork_host(data: &TempDir, step: ForkStep<'_>) -> (WsHostParts, Arc<MockPrDriver>) {
+    let wrapper = data.path().join("git-wrapper");
+    let mut script = String::from(
+        r#"#!/bin/sh
+HOME="$(dirname "$0")/isolated-home"
+XDG_CONFIG_HOME="$HOME/.config"
+GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+GIT_CONFIG_NOSYSTEM=1
+export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+mkdir -p "$HOME"
+touch "$GIT_CONFIG_GLOBAL"
+# The fixture rewrites the fake GitHub URL to its local bare repository.
+if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
+"#,
+    );
+    match step {
+        ForkStep::TemplateRead(path) => script.push_str(&format!(
+            "if [ \"$1\" = grep ]; then : > {}; fi\n", shell_quote_test_path(path)
+        )),
+        ForkStep::PushCheck(path) => script.push_str(&format!(
+            "if [ \"$1\" = rev-parse ] && [ \"$2\" = --verify ] && [ \"$3\" = \"HEAD^{{commit}}\" ]; then : > {}; fi\n", shell_quote_test_path(path)
+        )),
+        _ => {}
+    }
+    script.push_str(
+        r#"if [ "$1" = remote ] && [ "$2" = get-url ]; then
+  for arg in "$@"; do last="$arg"; done
+  host=github.com
+"#,
+    );
+    match step {
+        ForkStep::Stable => {}
+        ForkStep::PushCheck(path) => script.push_str(&format!(
+            "  if [ \"$last\" = upstream ] && [ -f {} ]; then host=enterprise.example; fi\n",
+            shell_quote_test_path(path)
+        )),
+        ForkStep::ParentRead(path) | ForkStep::TemplateRead(path) | ForkStep::PrLookup(path) => {
+            script.push_str(&format!(
+                "  [ -f {} ] && host=enterprise.example\n",
+                shell_quote_test_path(path)
+            ));
+        }
+    }
+    script.push_str(
+        r#"  case "$last" in
+    origin) echo "https://$host/fork/project.git"; exit 0;;
+    upstream) echo "https://$host/upstream/project.git"; exit 0;;
+  esac
+fi
+"#,
+    );
+    // Only the stable and post-lookup cases actually push to the local bare repository.
+    if !matches!(step, ForkStep::Stable | ForkStep::PrLookup(_)) {
+        let push_marker = shell_quote_test_path(&data.path().join("push-attempted"));
+        script.push_str(&format!(
+            "if [ \"$1\" = push ]; then : > {push_marker}; exit 1; fi\n"
+        ));
+    }
+    script.push_str("exec git \"$@\"\n");
+    write_test_script(&wrapper, &script);
+    let backend = MockForgeBackend::passing();
+    if let ForkStep::ParentRead(path) = step {
+        *backend.parent_host_swap_marker.lock().unwrap() = Some(path.to_owned());
+    }
+    let driver = MockPrDriver::new();
+    if let ForkStep::PrLookup(path) = step {
+        *driver.swap_on_find_marker.lock().unwrap() = Some(path.to_owned());
+    }
+    let config = ForgeHostConfig {
+        service: Some(ForgeService::new(backend)),
+        pr_driver: Some(driver.clone()),
+        git: goat2_host::worktree::git::Git::new(wrapper),
+        ..Default::default()
+    };
+    (
+        start_ws_host_with_config(data.path(), Some(config)).await,
+        driver,
+    )
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn create_pr_targets_verified_parent_and_pushes_fork_over_websocket() {
     let (_repo, bare, work) = init_repo_with_origin();
@@ -6185,55 +5676,12 @@ async fn create_pr_targets_verified_parent_and_pushes_fork_over_websocket() {
             "https://github.com/fork/project.git",
         ],
     );
-    run_git(
-        &work,
-        &["remote", "add", "upstream", bare.to_str().unwrap()],
-    );
-    run_git(&work, &["fetch", "upstream", "main"]);
-    run_git(&work, &["checkout", "-b", "feature"]);
-    std::fs::write(work.join("fork.txt"), "fork change\n").unwrap();
-    run_git(&work, &["add", "fork.txt"]);
-    run_git(&work, &["commit", "-m", "fork change"]);
+    checkout_fork(&work, &bare, "feature");
+    commit_fork_change(&work);
     let data = tempfile::tempdir().unwrap();
-    let wrapper = data.path().join("git-wrapper");
-    write_test_script(
-        &wrapper,
-        r#"#!/bin/sh
-HOME="$(dirname "$0")/isolated-home"
-XDG_CONFIG_HOME="$HOME/.config"
-GIT_CONFIG_GLOBAL="$HOME/gitconfig"
-GIT_CONFIG_NOSYSTEM=1
-export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
-mkdir -p "$HOME"
-touch "$GIT_CONFIG_GLOBAL"
-# The fixture rewrites the fake GitHub URL to its local bare repository.
-if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
-if [ "$1" = remote ] && [ "$2" = get-url ]; then
-  for arg in "$@"; do last="$arg"; done
-  case "$last" in
-    origin) echo 'https://github.com/fork/project.git'; exit 0;;
-    upstream) echo 'https://github.com/upstream/project.git'; exit 0;;
-  esac
-fi
-exec git "$@"
-"#,
-    );
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let driver = MockPrDriver::new();
-    let config = ForgeHostConfig {
-        service: Some(ForgeService::new(backend)),
-        pr_driver: Some(driver.clone()),
-        git: goat2_host::worktree::git::Git::new(wrapper),
-        ..Default::default()
-    };
-    let (host, mut ws, server) = start_ws_host_with_config(data.path(), Some(config)).await;
+    let ((host, mut ws, server), driver) = fork_host(&data, ForkStep::Stable).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"git_run_action","reqId":"fork-create","clientRequestId":"fork-create","cwd":work,"threadId":thread_id,"action":"create_pr","prTitle":"Fork fix","prBaseBranch":"main","prTargetParent":true})).await;
-    let result = recv_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "fork-create"
-    })
-    .await;
+    let result = command_result(&mut ws, json!({"type":"git_run_action","reqId":"fork-create","clientRequestId":"fork-create","cwd":work,"threadId":thread_id,"action":"create_pr","prTitle":"Fork fix","prBaseBranch":"main","prTargetParent":true})).await;
     assert_eq!(result["ok"], true, "{result}");
     let created = driver.last_create.lock().unwrap().clone().unwrap();
     assert_eq!(created.base_remote, "upstream");
@@ -6258,65 +5706,16 @@ exec git "$@"
 #[tokio::test]
 async fn fork_parent_host_swap_is_refused_before_mutation() {
     let (_repo, bare, work) = init_repo_with_origin();
-    run_git(
-        &work,
-        &["remote", "add", "upstream", bare.to_str().unwrap()],
-    );
-    run_git(&work, &["fetch", "upstream", "main"]);
-    run_git(&work, &["checkout", "-b", "host-swap"]);
+    checkout_fork(&work, &bare, "host-swap");
     let initial_head = run_git(&work, &["rev-parse", "HEAD"]);
     std::fs::write(work.join("host-swap.txt"), "uncommitted\n").unwrap();
     let initial_status = run_git(&work, &["status", "--porcelain=v1"]);
     let data = tempfile::tempdir().unwrap();
     let marker = data.path().join("swap-ready");
     let push_marker = data.path().join("push-attempted");
-    let wrapper = data.path().join("git-wrapper");
-    write_test_script(
-        &wrapper,
-        &format!(
-            r#"#!/bin/sh
-HOME="$(dirname "$0")/isolated-home"
-XDG_CONFIG_HOME="$HOME/.config"
-GIT_CONFIG_GLOBAL="$HOME/gitconfig"
-GIT_CONFIG_NOSYSTEM=1
-export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
-mkdir -p "$HOME"
-touch "$GIT_CONFIG_GLOBAL"
-# The fixture rewrites the fake GitHub URL to its local bare repository.
-if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
-if [ "$1" = remote ] && [ "$2" = get-url ]; then
-  for arg in "$@"; do last="$arg"; done
-  host=github.com
-  [ -f {marker} ] && host=enterprise.example
-  case "$last" in
-    origin) echo "https://$host/fork/project.git"; exit 0;;
-    upstream) echo "https://$host/upstream/project.git"; exit 0;;
-  esac
-fi
-if [ "$1" = push ]; then
-  : > {push_marker}
-  exit 1
-fi
-exec git "$@"
-"#,
-            marker = shell_quote_test_path(&marker),
-            push_marker = shell_quote_test_path(&push_marker)
-        ),
-    );
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    *backend.parent_host_swap_marker.lock().unwrap() = Some(marker.clone());
-    let driver = MockPrDriver::new();
-    let config = ForgeHostConfig {
-        service: Some(ForgeService::new(backend)),
-        pr_driver: Some(driver.clone()),
-        git: goat2_host::worktree::git::Git::new(wrapper),
-        ..Default::default()
-    };
-    let (host, mut ws, server) = start_ws_host_with_config(data.path(), Some(config)).await;
+    let ((host, mut ws, server), driver) = fork_host(&data, ForkStep::ParentRead(&marker)).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"git_run_action","reqId":"host-swap","clientRequestId":"host-swap","cwd":work,"threadId":thread_id,"action":"commit_push_pr","commitMessage":"should not commit","prTitle":"Host swap","prBaseBranch":"main","prTargetParent":true})).await;
-    let result = recv_command_result(&mut ws, "host-swap").await;
+    let result = command_result(&mut ws, json!({"type":"git_run_action","reqId":"host-swap","clientRequestId":"host-swap","cwd":work,"threadId":thread_id,"action":"commit_push_pr","commitMessage":"should not commit","prTitle":"Host swap","prBaseBranch":"main","prTargetParent":true})).await;
     assert!(
         marker.exists(),
         "parent metadata must be read before host swap"
@@ -6356,62 +5755,16 @@ async fn fork_parent_host_swap_during_template_read_refuses_before_mutation() {
     run_git(&work, &["add", ".github/pull_request_template.md"]);
     run_git(&work, &["commit", "-m", "template"]);
     run_git(&work, &["push", "origin", "main"]);
-    run_git(
-        &work,
-        &["remote", "add", "upstream", bare.to_str().unwrap()],
-    );
-    run_git(&work, &["fetch", "upstream", "main"]);
-    run_git(&work, &["checkout", "-b", "template-host-swap"]);
+    checkout_fork(&work, &bare, "template-host-swap");
     let initial_head = run_git(&work, &["rev-parse", "HEAD"]);
     std::fs::write(work.join("uncommitted.txt"), "uncommitted\n").unwrap();
     let initial_status = run_git(&work, &["status", "--porcelain=v1"]);
     let data = tempfile::tempdir().unwrap();
     let marker = data.path().join("swap-during-template");
     let push_marker = data.path().join("push-attempted");
-    let wrapper = data.path().join("git-wrapper");
-    write_test_script(
-        &wrapper,
-        &format!(
-            r#"#!/bin/sh
-HOME="$(dirname "$0")/isolated-home"
-XDG_CONFIG_HOME="$HOME/.config"
-GIT_CONFIG_GLOBAL="$HOME/gitconfig"
-GIT_CONFIG_NOSYSTEM=1
-export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
-mkdir -p "$HOME"
-touch "$GIT_CONFIG_GLOBAL"
-# The fixture rewrites the fake GitHub URL to its local bare repository.
-if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
-if [ "$1" = grep ]; then : > {marker}; fi
-if [ "$1" = remote ] && [ "$2" = get-url ]; then
-  for arg in "$@"; do last="$arg"; done
-  host=github.com
-  [ -f {marker} ] && host=enterprise.example
-  case "$last" in
-    origin) echo "https://$host/fork/project.git"; exit 0;;
-    upstream) echo "https://$host/upstream/project.git"; exit 0;;
-  esac
-fi
-if [ "$1" = push ]; then : > {push_marker}; exit 1; fi
-exec git "$@"
-"#,
-            marker = shell_quote_test_path(&marker),
-            push_marker = shell_quote_test_path(&push_marker)
-        ),
-    );
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let driver = MockPrDriver::new();
-    let config = ForgeHostConfig {
-        service: Some(ForgeService::new(backend)),
-        pr_driver: Some(driver.clone()),
-        git: goat2_host::worktree::git::Git::new(wrapper),
-        ..Default::default()
-    };
-    let (host, mut ws, server) = start_ws_host_with_config(data.path(), Some(config)).await;
+    let ((host, mut ws, server), driver) = fork_host(&data, ForkStep::TemplateRead(&marker)).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"git_run_action","reqId":"template-host-swap","clientRequestId":"template-host-swap","cwd":work,"threadId":thread_id,"action":"commit_push_pr","commitMessage":"should not commit","prTitle":"Host swap","prBaseBranch":"main","prTargetParent":true,"prTemplatePath":".github/pull_request_template.md"})).await;
-    let result = recv_command_result(&mut ws, "template-host-swap").await;
+    let result = command_result(&mut ws, json!({"type":"git_run_action","reqId":"template-host-swap","clientRequestId":"template-host-swap","cwd":work,"threadId":thread_id,"action":"commit_push_pr","commitMessage":"should not commit","prTitle":"Host swap","prBaseBranch":"main","prTargetParent":true,"prTemplatePath":".github/pull_request_template.md"})).await;
     assert!(
         marker.exists(),
         "host must change while reading the template"
@@ -6440,65 +5793,14 @@ exec git "$@"
 #[tokio::test]
 async fn fork_parent_host_swap_at_push_is_refused() {
     let (_repo, bare, work) = init_repo_with_origin();
-    run_git(
-        &work,
-        &["remote", "add", "upstream", bare.to_str().unwrap()],
-    );
-    run_git(&work, &["fetch", "upstream", "main"]);
-    run_git(&work, &["checkout", "-b", "push-host-swap"]);
-    std::fs::write(work.join("fork.txt"), "fork change\n").unwrap();
-    run_git(&work, &["add", "fork.txt"]);
-    run_git(&work, &["commit", "-m", "fork change"]);
+    checkout_fork(&work, &bare, "push-host-swap");
+    commit_fork_change(&work);
     let data = tempfile::tempdir().unwrap();
     let marker = data.path().join("swap-at-push");
     let push_marker = data.path().join("push-attempted");
-    let wrapper = data.path().join("git-wrapper");
-    write_test_script(
-        &wrapper,
-        &format!(
-            r#"#!/bin/sh
-HOME="$(dirname "$0")/isolated-home"
-XDG_CONFIG_HOME="$HOME/.config"
-GIT_CONFIG_GLOBAL="$HOME/gitconfig"
-GIT_CONFIG_NOSYSTEM=1
-export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
-mkdir -p "$HOME"
-touch "$GIT_CONFIG_GLOBAL"
-# The fixture rewrites the fake GitHub URL to its local bare repository.
-if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
-if [ "$1" = rev-parse ] && [ "$2" = --verify ] && [ "$3" = "HEAD^{{commit}}" ]; then : > {marker}; fi
-if [ "$1" = remote ] && [ "$2" = get-url ]; then
-  for arg in "$@"; do last="$arg"; done
-  host=github.com
-  if [ "$last" = upstream ] && [ -f {marker} ]; then host=enterprise.example; fi
-  case "$last" in
-    origin) echo "https://$host/fork/project.git"; exit 0;;
-    upstream) echo "https://$host/upstream/project.git"; exit 0;;
-  esac
-fi
-if [ "$1" = push ]; then
-  : > {push_marker}
-  exit 1
-fi
-exec git "$@"
-"#,
-            marker = shell_quote_test_path(&marker),
-            push_marker = shell_quote_test_path(&push_marker)
-        ),
-    );
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let driver = MockPrDriver::new();
-    let config = ForgeHostConfig {
-        service: Some(ForgeService::new(backend)),
-        pr_driver: Some(driver.clone()),
-        git: goat2_host::worktree::git::Git::new(wrapper),
-        ..Default::default()
-    };
-    let (host, mut ws, server) = start_ws_host_with_config(data.path(), Some(config)).await;
+    let ((host, mut ws, server), driver) = fork_host(&data, ForkStep::PushCheck(&marker)).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"git_run_action","reqId":"push-host-swap","clientRequestId":"push-host-swap","cwd":work,"threadId":thread_id,"action":"create_pr","prTitle":"Host swap","prBaseBranch":"main","prTargetParent":true})).await;
-    let result = recv_command_result(&mut ws, "push-host-swap").await;
+    let result = command_result(&mut ws, json!({"type":"git_run_action","reqId":"push-host-swap","clientRequestId":"push-host-swap","cwd":work,"threadId":thread_id,"action":"create_pr","prTitle":"Host swap","prBaseBranch":"main","prTargetParent":true})).await;
     assert!(marker.exists(), "host must change at the pinned push check");
     assert_eq!(result["ok"], false, "{result}");
     assert_eq!(
@@ -6526,59 +5828,13 @@ async fn fork_parent_host_swap_before_create_is_refused() {
             "https://github.com/fork/project.git",
         ],
     );
-    run_git(
-        &work,
-        &["remote", "add", "upstream", bare.to_str().unwrap()],
-    );
-    run_git(&work, &["fetch", "upstream", "main"]);
-    run_git(&work, &["checkout", "-b", "late-host-swap"]);
-    std::fs::write(work.join("fork.txt"), "fork change\n").unwrap();
-    run_git(&work, &["add", "fork.txt"]);
-    run_git(&work, &["commit", "-m", "fork change"]);
+    checkout_fork(&work, &bare, "late-host-swap");
+    commit_fork_change(&work);
     let data = tempfile::tempdir().unwrap();
     let marker = data.path().join("swap-before-create");
-    let wrapper = data.path().join("git-wrapper");
-    write_test_script(
-        &wrapper,
-        &format!(
-            r#"#!/bin/sh
-HOME="$(dirname "$0")/isolated-home"
-XDG_CONFIG_HOME="$HOME/.config"
-GIT_CONFIG_GLOBAL="$HOME/gitconfig"
-GIT_CONFIG_NOSYSTEM=1
-export HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
-mkdir -p "$HOME"
-touch "$GIT_CONFIG_GLOBAL"
-# The fixture rewrites the fake GitHub URL to its local bare repository.
-if [ "$1" = config ] && [ "$2" = --null ] && [ "$3" = --get-regexp ]; then exit 1; fi
-if [ "$1" = remote ] && [ "$2" = get-url ]; then
-  for arg in "$@"; do last="$arg"; done
-  host=github.com
-  [ -f {marker} ] && host=enterprise.example
-  case "$last" in
-    origin) echo "https://$host/fork/project.git"; exit 0;;
-    upstream) echo "https://$host/upstream/project.git"; exit 0;;
-  esac
-fi
-exec git "$@"
-"#,
-            marker = shell_quote_test_path(&marker)
-        ),
-    );
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
-    let driver = MockPrDriver::new();
-    *driver.swap_on_find_marker.lock().unwrap() = Some(marker.clone());
-    let config = ForgeHostConfig {
-        service: Some(ForgeService::new(backend)),
-        pr_driver: Some(driver.clone()),
-        git: goat2_host::worktree::git::Git::new(wrapper),
-        ..Default::default()
-    };
-    let (host, mut ws, server) = start_ws_host_with_config(data.path(), Some(config)).await;
+    let ((host, mut ws, server), driver) = fork_host(&data, ForkStep::PrLookup(&marker)).await;
     let thread_id = start_thread(&host, &work).await;
-    send_json(&mut ws, json!({"type":"git_run_action","reqId":"late-host-swap","clientRequestId":"late-host-swap","cwd":work,"threadId":thread_id,"action":"create_pr","prTitle":"Host swap","prBaseBranch":"main","prTargetParent":true})).await;
-    let result = recv_command_result(&mut ws, "late-host-swap").await;
+    let result = command_result(&mut ws, json!({"type":"git_run_action","reqId":"late-host-swap","clientRequestId":"late-host-swap","cwd":work,"threadId":thread_id,"action":"create_pr","prTitle":"Host swap","prBaseBranch":"main","prTargetParent":true})).await;
     assert!(marker.exists(), "host must change after PR lookup");
     assert_eq!(result["ok"], false, "{result}");
     assert_eq!(
@@ -6599,15 +5855,7 @@ exec git "$@"
 #[tokio::test]
 async fn gh_create_uses_explicit_repository_for_renamed_fork() {
     let (_repo, _bare, work) = init_repo_with_origin();
-    run_git(
-        &work,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "https://github.com/upstream/project.git",
-        ],
-    );
+    set_origin(&work, "https://github.com/upstream/project.git");
     run_git(
         &work,
         &[
@@ -6645,18 +5893,12 @@ fi
     let result = driver
         .create_pr(
             &work,
-            CreatePrInput {
-                head_branch: "topic".into(),
-                head_remote: "fork".into(),
-                base_branch: "main".into(),
-                base_remote: "origin".into(),
-                expected_head_sha: None,
-                expected_base_repository: Some("github.com/upstream/project".into()),
-                expected_head_repository: Some("github.com/fork/renamed".into()),
-                title: "Fork fix".into(),
-                body: "Body".into(),
-                draft: true,
-            },
+            fork_input(
+                "Fork fix",
+                true,
+                Some("github.com/upstream/project"),
+                Some("github.com/fork/renamed"),
+            ),
         )
         .await;
     assert!(result.is_ok(), "{result:?}");
@@ -6670,18 +5912,12 @@ fi
     let bad = driver
         .create_pr(
             &work,
-            CreatePrInput {
-                head_branch: "topic".into(),
-                head_remote: "fork".into(),
-                base_branch: "main".into(),
-                base_remote: "origin".into(),
-                expected_head_sha: None,
-                expected_base_repository: Some("github.com/upstream/project".into()),
-                expected_head_repository: Some("github.com/fork/renamed".into()),
-                title: "Fork fix".into(),
-                body: "Body".into(),
-                draft: true,
-            },
+            fork_input(
+                "Fork fix",
+                true,
+                Some("github.com/upstream/project"),
+                Some("github.com/fork/renamed"),
+            ),
         )
         .await;
     assert!(

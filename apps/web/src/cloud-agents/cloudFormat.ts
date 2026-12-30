@@ -1,4 +1,3 @@
-// Amounts and times of a session in the person's language.
 import { getWebLocale } from "../i18n/index.ts";
 
 export const dollars = (cents: number): string =>

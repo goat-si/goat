@@ -1,5 +1,6 @@
 // The link pull request dialog opens from one command palette item, so it is its own chunk (deferredDialog.ts). Import the
 // host and the opener from here; components/pullRequest/LinkPullRequestDialog.tsx is the chunk.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { useSyncExternalStore } from "react";
 import type { LinkPullRequestDialogProps } from "../components/pullRequest/LinkPullRequestDialog.tsx";
@@ -25,12 +26,7 @@ function setOpenThreadRef(next: ScopedThreadRef | null): void {
   for (const listener of Array.from(listeners)) listener();
 }
 
-function subscribeOpenThreadRef(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+const subscribeOpenThreadRef = subscribeToSet(listeners);
 
 export function openLinkPullRequestDialog(threadRef: ScopedThreadRef): void {
   setOpenThreadRef(threadRef);

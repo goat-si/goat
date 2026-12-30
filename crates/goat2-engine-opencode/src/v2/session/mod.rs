@@ -307,22 +307,7 @@ impl Session {
     ) -> Result<Self, StartError> {
         let api = Api::new(runtime.http.clone());
         let cwd = params.cwd.to_string_lossy().into_owned();
-        // v1 keeps the selected variant when the catalog is unavailable.
-        let catalog = match call(10 * SECOND, api.model_list(&cwd)).await {
-            Ok(listed) => listed
-                .get("data")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
-            Err(_) => Vec::new(),
-        };
         let selection = &params.settings.model_selection;
-        let selected = model_ref(selection, variants(&catalog, &selection.model).as_ref())
-            .ok_or_else(|| {
-                StartError::Helper(EngineError::StartFailed(
-                    "OpenCode model must use provider/model format".into(),
-                ))
-            })?;
         let subagents_off = params.native_subagent_limit == Some(0);
         // The helper's `mcp: null` (no GOAT MCP for this thread) arrives as an endpoint without a URL.
         let goat_mcp = Some(params.mcp.clone()).filter(|endpoint| !endpoint.url.is_empty());
@@ -339,11 +324,62 @@ impl Session {
             goat_name.as_deref().map(|goat| (goat, None)),
             subagents_off,
         ));
-        let native = match &params.resume {
-            Some(resume) => call(15 * SECOND, api.session_get(resume)).await?,
+        let fetch_catalog = || async {
+            // v1 keeps the selected variant when the catalog is unavailable.
+            match call(10 * SECOND, api.model_list(&cwd)).await {
+                Ok(listed) => listed
+                    .get("data")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+                Err(_) => Vec::new(),
+            }
+        };
+        let invalid_model = || {
+            StartError::Helper(EngineError::StartFailed(
+                "OpenCode model must use provider/model format".into(),
+            ))
+        };
+        let (catalog, selected, native, active) = match &params.resume {
+            Some(resume) => {
+                // Parallelize independent read-only resume probes (model catalog, session metadata,
+                // and active-session check) into a single round trip.
+                let (catalog, native_res, active_res) = tokio::join!(
+                    fetch_catalog(),
+                    call(15 * SECOND, api.session_get(resume)),
+                    call(5 * SECOND, api.session_active()),
+                );
+                let selected = model_ref(selection, variants(&catalog, &selection.model).as_ref())
+                    .ok_or_else(invalid_model)?;
+                let native = native_res?;
+                (catalog, selected, native, Some(active_res))
+            }
             None => {
-                let body = json!({"location": {"directory": cwd}, "model": selected, "permissions": permissions});
-                call(15 * SECOND, api.session_create(body)).await?
+                let no_variant = model_ref(selection, None).ok_or_else(invalid_model)?;
+                if no_variant.variant.is_none() {
+                    // Without an explicit variant, `selected` does not depend on the catalog, so
+                    // `model.list` and `session.create` can run concurrently.
+                    let body = json!({
+                        "location": {"directory": cwd},
+                        "model": no_variant,
+                        "permissions": permissions,
+                    });
+                    let (catalog, native_res) =
+                        tokio::join!(fetch_catalog(), call(15 * SECOND, api.session_create(body)),);
+                    (catalog, no_variant, native_res?, None)
+                } else {
+                    let catalog = fetch_catalog().await;
+                    let selected =
+                        model_ref(selection, variants(&catalog, &selection.model).as_ref())
+                            .ok_or_else(invalid_model)?;
+                    let body = json!({
+                        "location": {"directory": cwd},
+                        "model": selected,
+                        "permissions": permissions,
+                    });
+                    let native = call(15 * SECOND, api.session_create(body)).await?;
+                    (catalog, selected, native, None)
+                }
             }
         };
         let id = native
@@ -354,67 +390,103 @@ impl Session {
             .to_owned();
         let mut cancelled_request: Option<&'static str> = None;
         let mut cancelled_ids = Vec::new();
-        if params.resume.is_some() {
-            let active = call(5 * SECOND, api.session_active()).await?;
+        if let Some(active_res) = active {
+            let active = active_res?;
             if state::is_in(&active, &id) {
                 return Err(StartError::Helper(EngineError::StartFailed(
                     "OpenCode session has unowned active work".into(),
                 )));
             }
-            let pending = call(5 * SECOND, api.permission_list(&cwd)).await?;
-            for request in pending
+            // Parallelize independent resume cleanup listings (permissions, forms, durable inbox).
+            let (pending, forms, inbox) = tokio::try_join!(
+                call(5 * SECOND, api.permission_list(&cwd)),
+                call(5 * SECOND, api.form_list(&id)),
+                call(5 * SECOND, api.inbox_list(&id)),
+            )?;
+            let perm_ids: Vec<String> = pending
                 .get("data")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-            {
-                if request.get("sessionID").and_then(Value::as_str) != Some(&id) {
-                    continue;
-                }
-                let request_id = request
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let reply = json!({"sessionID": id, "requestID": request_id, "decision": "reject"});
-                call(5 * SECOND, api.permission_reply(&reply)).await?;
+                .filter(|request| request.get("sessionID").and_then(Value::as_str) == Some(&id))
+                .map(|request| {
+                    request
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+                .collect();
+            let form_ids: Vec<String> = forms
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|form| {
+                    form.get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+                .collect();
+            let inbox_ids: Vec<String> = inbox
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    entry
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|i| route::is_own_steer(i))
+                        .map(str::to_owned)
+                })
+                .collect();
+            if !perm_ids.is_empty() {
                 cancelled_request = Some("permission");
-                cancelled_ids.push(request_id);
+                cancelled_ids.extend(perm_ids.iter().cloned());
             }
-            let forms = call(5 * SECOND, api.form_list(&id)).await?;
-            for form in forms.as_array().into_iter().flatten() {
-                let form_id = form
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                call(5 * SECOND, api.form_cancel(&id, &form_id)).await?;
+            if !form_ids.is_empty() {
                 cancelled_request = Some("form");
-                cancelled_ids.push(form_id);
+                cancelled_ids.extend(form_ids.iter().cloned());
             }
-            // OpenCode's inbox is durable: an accepted steer left unread by a broken session was
-            // reported cancelled (the host requeues it), so take it back before any prompt or it
-            // runs twice.
-            let inbox = call(5 * SECOND, api.inbox_list(&id)).await?;
-            for entry in inbox.as_array().into_iter().flatten() {
-                if let Some(inbox_id) = entry
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|i| route::is_own_steer(i))
-                {
-                    call(5 * SECOND, api.inbox_cancel(&id, inbox_id)).await?;
-                }
-            }
-            call(5 * SECOND, api.session_update(&id, permissions.clone())).await?;
-            if let Some(directory) = native
+            let needs_move = native
                 .get("location")
                 .and_then(|l| l.get("directory"))
                 .and_then(Value::as_str)
-                && !directory.is_empty()
-                && directory != cwd
-            {
-                call(5 * SECOND, api.session_move(&id, &cwd)).await?;
-            }
+                .is_some_and(|directory| !directory.is_empty() && directory != cwd);
+            // Parallelize independent cleanup mutations + session permission update + optional move.
+            let cancel_perms = async {
+                for request_id in &perm_ids {
+                    let reply =
+                        json!({"sessionID": id, "requestID": request_id, "decision": "reject"});
+                    call(5 * SECOND, api.permission_reply(&reply)).await?;
+                }
+                Ok::<(), ApiError>(())
+            };
+            let cancel_forms = async {
+                for form_id in &form_ids {
+                    call(5 * SECOND, api.form_cancel(&id, form_id)).await?;
+                }
+                Ok::<(), ApiError>(())
+            };
+            let cancel_inbox = async {
+                // OpenCode's inbox is durable: an accepted steer left unread by a broken session
+                // was reported cancelled (the host requeues it), so take it back before any prompt
+                // or it runs twice.
+                for inbox_id in &inbox_ids {
+                    call(5 * SECOND, api.inbox_cancel(&id, inbox_id)).await?;
+                }
+                Ok::<(), ApiError>(())
+            };
+            let update_and_move = async {
+                // Keep session.update and session.move sequential so two mutations do not race on
+                // the same session record, while running concurrently with cleanup cancellations.
+                call(5 * SECOND, api.session_update(&id, permissions.clone())).await?;
+                if needs_move {
+                    call(5 * SECOND, api.session_move(&id, &cwd)).await?;
+                }
+                Ok::<(), ApiError>(())
+            };
+            tokio::try_join!(cancel_perms, cancel_forms, cancel_inbox, update_and_move)?;
         }
         let model = native
             .get("model")

@@ -1,5 +1,3 @@
-// Origin-gated evaluate, fetchInTab, and matchElementValue actions extracted from AutomationActions.ts
-// to keep every desktop automation module strictly under 600 lines.
 import { checkBlockedEvaluateExpression } from "@goat2/secret-redaction";
 import {
   deadlineClock,

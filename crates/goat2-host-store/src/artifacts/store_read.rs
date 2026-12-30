@@ -41,7 +41,6 @@ impl ArtifactStore {
             &format!(".{}.", sqlite::DB_FILE),
             ".tmp",
         );
-        sqlite::configure_auto_vacuum(&writer)?;
         sqlite::configure(&writer)?;
         if current_version > 0 && current_version < ARTIFACT_SCHEMA_VERSION {
             backup_artifact_db_before_migration(&writer, &root, &db_path)?;

@@ -1,5 +1,3 @@
-// Settings › Security & System (System group): strict 720px single-column surface uniting
-// #secrets, #agent-approvals, #os-permissions (consolidated macOS/Windows/Linux permissions), #developer, and #about.
 import { useState, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { ScopedClientProvider, useHostSelector, useOptionalHostClient } from "../host/HostProvider.tsx";
@@ -26,11 +24,8 @@ const SECRET_COMMAND_TYPES: ReadonlySet<string> = new Set(["list_secrets", "crea
 /** `openable`: this home host can open that machine's secrets now. `opened`: they are on screen already. */
 interface RemoteScope { readonly machine: MachineRef | null; readonly label: string; readonly openable: boolean; readonly opened: boolean; readonly pending: boolean }
 
-/**
- * The scoped machine when it is another one (null for this one). A lost connection makes the host's capabilities unknown
- * again, which is no answer: the scope stays as it was for the chosen machine, so an open form (whose secret value lives
- * nowhere else) stays on screen.
- */
+/** Keep the selected machine while capabilities are unknown on disconnect. Unmounting
+ * its form would lose the only copy of the unsaved secret. */
 function useRemoteScope(): RemoteScope | null {
   const scopeCtx = useSettingsMachineScope();
   const client = useOptionalHostClient();
@@ -101,7 +96,6 @@ function RemoteSecrets({ machine, label }: { readonly machine: MachineRef; reado
   );
 }
 
-/** The secrets of the machine Settings apply to. */
 function ScopedSecrets({ scoped, children }: { readonly scoped: RemoteScope | null; readonly children?: ReactNode }) {
   const webT = useWebT();
   const connected = useHostSelector((s) => s.connection === "open", Object.is);
@@ -115,7 +109,6 @@ function ScopedSecrets({ scoped, children }: { readonly scoped: RemoteScope | nu
   );
 }
 
-/** Dedicated Vault & Secrets page (/settings/secrets) with full remote-machine vault parity. */
 export function VaultSecretsPage() {
   const scoped = useRemoteScope();
   return (

@@ -1,6 +1,7 @@
 import type { ToolActivityIcon } from "./toolPresentation.ts";
 
 import type { WorkLogToolLifecycleStatus } from "./presentation.ts";
+import { recordOrUndefined as record } from "../shared/records.ts";
 
 export type ComputerUseRunStatus =
   | "running"
@@ -143,10 +144,6 @@ export const COMPUTER_USE_RUN_STATUS_LABELS: Readonly<Record<ComputerUseRunStatu
 };
 
 
-function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>) : undefined;
-}
 function label(value: unknown, max = 60): string | undefined {
   if (typeof value !== "string" && typeof value !== "number") return undefined;
   const text = String(value).trim();

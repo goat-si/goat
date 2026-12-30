@@ -1,5 +1,3 @@
-// GOAT 2 seam: In-thread conversation rewind & branch switching actions + timeline controller. The controller also
-// owns the inline user-message editor (Edit on the hover bar): resend through rewind_branch, or restore files only.
 import { useRef, useState } from "react";
 import type { ThreadBranchProjection } from "@goat2/client";
 import { fallbackText } from "@goat2/client/quoted-reply";
@@ -159,11 +157,7 @@ export async function executeRewindBranch(input: {
 
 export type ComposedHistoryRuns = ReadonlyMap<string, { readonly sourceThreadId: string; readonly originalRunId: string }>;
 
-/**
- * Unwraps a projected row `runId` back to its raw host `runId` when it belongs to `threadId`.
- * Returns `null` for inherited parent-thread rows inside a forked thread so rewind and `< 1 / 2 >`
- * controls never target parent runs or send fork-qualified JSON keys to the host.
- */
+/** Send only raw run IDs owned by this thread. Inherited rows cannot target parent runs for rewind or branch changes. */
 export function resolveLocalBranchRunId(
   threadId: string,
   projectedRunId: string | null | undefined,

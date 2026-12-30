@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
+import { setInputValue } from "./__tests__/botChatFixtures.tsx";
 import { NewBotDialog } from "./NewBot.tsx";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import koCatalog from "../i18n/translations/ko.ts";
@@ -22,7 +23,17 @@ const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
 const origMatchMedia = window.matchMedia;
 const origRO = globalThis.ResizeObserver;
 
-function render(node: ReturnType<typeof createElement>) {
+type DialogProps = ComponentProps<typeof NewBotDialog>;
+
+function renderDialog(client: HostClient, port: HostProviderPort, props: Partial<DialogProps> = {}, now = () => new Date()) {
+  const { onClose = vi.fn(), onCreated = vi.fn(), ...rest } = props;
+  const node = (
+    <HostProvider value={{ client, now, desktop: false, build: null }}>
+      <ProvidersProvider port={port}>
+        <NewBotDialog onClose={onClose} onCreated={onCreated} {...rest} />
+      </ProvidersProvider>
+    </HostProvider>
+  );
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -40,10 +51,27 @@ function openMoreOptions(host: HTMLElement) {
   if (toggle?.getAttribute("aria-expanded") !== "true") act(() => toggle?.click());
 }
 
-function setInputValue(input: HTMLInputElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
-  setter?.call(input, value);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
+const nameInput = (host: HTMLElement) => host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
+
+function mountDialog(options: {
+  entries?: readonly ServerProviderEntry[] | null;
+  initial?: DialogProps["initial"];
+  now?: () => Date;
+} = {}) {
+  const { entries = multiProviderEntries(), initial, now } = options;
+  const { port, push } = makePort(entries);
+  const { client, command } = makeClient();
+  const onClose = vi.fn();
+  const onCreated = vi.fn();
+  const host = renderDialog(client, port, { onClose, onCreated, initial }, now);
+  return { host, command, push, onClose, onCreated };
+}
+
+async function submit(button: HTMLElement) {
+  await act(async () => {
+    button.click();
+    await Promise.resolve();
+  });
 }
 
 function multiProviderEntries(): ServerProviderEntry[] {
@@ -156,15 +184,7 @@ afterEach(() => {
 beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("NewBotDialog multi-provider model picker", () => {
   it("exposes the animated face presets, AI avatar generation, and image upload tabs", () => {
-    const { port } = makePort(multiProviderEntries());
-    const { client } = makeClient();
-    const host = render(
-      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <ProvidersProvider port={port}>
-          <NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} />
-        </ProvidersProvider>
-      </HostProvider>,
-    );
+    const { host } = mountDialog();
 
     expect(host.querySelector('[data-goat2-hidden-control="bot-photo"]')).toBeNull();
     expect(host.querySelector('button[data-face-tab="face"]')).not.toBeNull();
@@ -187,16 +207,7 @@ describe("NewBotDialog multi-provider model picker", () => {
           }
         : e,
     );
-    const { port, push } = makePort(null);
-    const { client } = makeClient();
-
-    const host = render(
-      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <ProvidersProvider port={port}>
-          <NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} />
-        </ProvidersProvider>
-      </HostProvider>,
-    );
+    const { host, push } = mountDialog({ entries: null });
 
     openMoreOptions(host);
 
@@ -213,80 +224,36 @@ describe("NewBotDialog multi-provider model picker", () => {
   });
 
   it("allows picking any enabled non-Codex provider/model (Claude, Antigravity, Grok) and submits it in create_bot", async () => {
-    const entries = multiProviderEntries();
-    const { port } = makePort(entries);
-    const { client, command } = makeClient();
-    const onCreated = vi.fn();
+    const { host, command, onCreated } = mountDialog();
 
-    const host = render(
-      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <ProvidersProvider port={port}>
-          <NewBotDialog onClose={vi.fn()} onCreated={onCreated} />
-        </ProvidersProvider>
-      </HostProvider>,
-    );
-
-    const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
-    act(() => {
-      setInputValue(nameInput, "Research");
-    });
+    act(() => setInputValue(nameInput(host), "Research"));
 
     openMoreOptions(host);
 
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
-    act(() => {
-      trigger.click();
-    });
+    act(() => trigger.click());
 
     // All enabled providers are unlocked (no data-locked-out attributes on the rail).
     expect(document.querySelector("[data-locked-out]")).toBeNull();
 
-    // Switch to Claude and pick Claude Opus 5.5.
-    const claudeRail = document.querySelector<HTMLButtonElement>('button[aria-label="Claude"]');
-    expect(claudeRail).not.toBeNull();
-    act(() => {
-      claudeRail!.click();
-    });
-    const opusRow = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
-      b.textContent?.includes("Claude Opus 5.5"),
-    );
-    expect(opusRow).not.toBeNull();
-    act(() => {
-      opusRow!.click();
-    });
+    const pickModel = (provider: string, model: string) => {
+      const rail = document.querySelector<HTMLButtonElement>(`button[aria-label="${provider}"]`);
+      expect(rail).not.toBeNull();
+      act(() => rail!.click());
+      const row = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) => b.textContent?.includes(model));
+      expect(row).toBeInstanceOf(HTMLButtonElement);
+      act(() => row!.click());
+    };
+    pickModel("Claude", "Claude Opus 5.5");
     expect(trigger.getAttribute("aria-label")).toBe("Research model: claude-opus-5-5");
-
-    // Switch to Antigravity and pick Gemini 3.5 Pro, then to Grok and pick Grok Code.
-    act(() => {
-      document.querySelector<HTMLButtonElement>('button[aria-label="Antigravity"]')?.click();
-    });
-    const geminiRow = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
-      b.textContent?.includes("Gemini 3.5 Pro"),
-    );
-    expect(geminiRow).not.toBeNull();
-    act(() => {
-      geminiRow!.click();
-    });
+    pickModel("Antigravity", "Gemini 3.5 Pro");
     expect(trigger.getAttribute("aria-label")).toBe("Research model: gemini-3.5-pro");
-
-    act(() => {
-      document.querySelector<HTMLButtonElement>('button[aria-label="Grok"]')?.click();
-    });
-    const grokRow = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
-      b.textContent?.includes("Grok Code"),
-    );
-    expect(grokRow).not.toBeNull();
-    act(() => {
-      grokRow!.click();
-    });
+    pickModel("Grok", "Grok Code");
     expect(trigger.getAttribute("aria-label")).toBe("Research model: grok-code");
 
     // Submit create_bot with the chosen Grok selection.
     const createBtn = host.querySelector<HTMLElement>('[aria-label="Create bot"]')!;
-    await act(async () => {
-      createBtn.click();
-      await Promise.resolve();
-    });
+    await submit(createBtn);
 
     expect(command).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -299,73 +266,41 @@ describe("NewBotDialog multi-provider model picker", () => {
   });
 
   it("closes only the model picker on Escape before closing NewBotDialog", () => {
-    const entries = multiProviderEntries();
-    const { port } = makePort(entries);
-    const { client } = makeClient();
-    const onClose = vi.fn();
-
-    const host = render(
-      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <ProvidersProvider port={port}>
-          <NewBotDialog onClose={onClose} onCreated={vi.fn()} />
-        </ProvidersProvider>
-      </HostProvider>,
-    );
+    const { host, onClose } = mountDialog();
 
     openMoreOptions(host);
 
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
-    act(() => {
-      trigger.click();
-    });
+    act(() => trigger.click());
     expect(document.querySelector("[data-model-chip-popup]")).not.toBeNull();
 
-    // First Escape closes the popup only.
-    act(() => {
+    const escape = () => act(() => {
       trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
+    // First Escape closes the popup only.
+    escape();
     expect(document.querySelector("[data-model-chip-popup]")).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
 
     // Second Escape closes the dialog.
-    act(() => {
-      trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    });
+    escape();
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("still enforces name validation and startable provider checks", async () => {
     const disabledEntries = multiProviderEntries().map((e) => ({ ...e, enabled: false }));
-    const { port } = makePort(disabledEntries);
-    const { client, command } = makeClient();
-
-    const host = render(
-      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <ProvidersProvider port={port}>
-          <NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} />
-        </ProvidersProvider>
-      </HostProvider>,
-    );
+    const { host, command } = mountDialog({ entries: disabledEntries });
 
     const createBtn = host.querySelector<HTMLElement>('[aria-label="Create bot"]')!;
 
     // Empty name is refused before provider check.
-    await act(async () => {
-      createBtn.click();
-      await Promise.resolve();
-    });
+    await submit(createBtn);
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Give the bot a name.");
     expect(command).not.toHaveBeenCalled();
 
     // Valid name with no enabled providers is refused with noModelReason.
-    const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
-    act(() => {
-      setInputValue(nameInput, "Reviewer");
-    });
-    await act(async () => {
-      createBtn.click();
-      await Promise.resolve();
-    });
+    act(() => setInputValue(nameInput(host), "Reviewer"));
+    await submit(createBtn);
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(noModelReason);
     expect(command).not.toHaveBeenCalled();
   });
@@ -379,12 +314,7 @@ describe("NewBotDialog leaving for Settings > Providers", () => {
     const { port } = makePort(signedOut);
     const { client } = makeClient();
     const onClose = vi.fn();
-    const dialog = () => render(
-      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <ProvidersProvider port={port}><NewBotDialog onClose={onClose} onCreated={vi.fn()} /></ProvidersProvider>
-      </HostProvider>,
-    );
-    const nameInput = (root: HTMLElement) => root.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
+    const dialog = () => renderDialog(client, port, { onClose });
     const host = dialog();
     act(() => setInputValue(nameInput(host), "Triage"));
     openMoreOptions(host);
@@ -405,13 +335,8 @@ describe("NewBotDialog closed by accident", () => {
     const { client } = makeClient();
     const dialog = (on = client) => {
       cleanup?.();
-      return render(
-        <HostProvider value={{ client: on, now: () => new Date(), desktop: false, build: null }}>
-          <ProvidersProvider port={port}><NewBotDialog onClose={() => cleanup?.()} onCreated={vi.fn()} /></ProvidersProvider>
-        </HostProvider>,
-      );
+      return renderDialog(on, port, { onClose: () => cleanup?.() });
     };
-    const nameInput = (root: HTMLElement) => root.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
     let host = dialog();
     act(() => setInputValue(nameInput(host), "Release notes"));
     act(() => { nameInput(host).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
@@ -432,13 +357,11 @@ it("keeps what was typed for the next bot while the first one is still being cre
   const { client } = makeClient(vi.fn(() => new Promise((resolve) => { done = resolve; })) as never);
   const dialog = () => {
     cleanup?.();
-    return render(
-      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <ProvidersProvider port={port}><NewBotDialog onClose={() => {}} onCreated={vi.fn()} initial={{ modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } as never }} /></ProvidersProvider>
-      </HostProvider>,
-    );
+    return renderDialog(client, port, {
+      onClose: () => {},
+      initial: { modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } },
+    });
   };
-  const nameInput = (root: HTMLElement) => root.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
   let host = dialog();
   act(() => setInputValue(nameInput(host), "First"));
   await act(async () => host.querySelector<HTMLElement>('[role="button"][aria-label="Create bot"]')!.click());
@@ -451,16 +374,7 @@ it("keeps what was typed for the next bot while the first one is still being cre
 
 describe("NewBotDialog one-step creation (S2e)", () => {
   it("shows name and face up front and folds Purpose and Model under More options with defaults filled in", async () => {
-    const { port } = makePort(multiProviderEntries());
-    const { client, command } = makeClient();
-    const onCreated = vi.fn();
-    const host = render(
-      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <ProvidersProvider port={port}>
-          <NewBotDialog onClose={vi.fn()} onCreated={onCreated} initial={{ modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } }} />
-        </ProvidersProvider>
-      </HostProvider>,
-    );
+    const { host, command, onCreated } = mountDialog({ initial: { modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } } });
 
     expect(host.querySelector('input[aria-label="Name"]')).not.toBeNull();
     expect(host.querySelector("[data-shape]")).not.toBeNull();
@@ -472,11 +386,8 @@ describe("NewBotDialog one-step creation (S2e)", () => {
     expect(host.querySelector('textarea[aria-label="What it does"]')).toBeNull();
     expect(host.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
 
-    act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!, "Scout"));
-    await act(async () => {
-      host.querySelector<HTMLElement>('[aria-label="Create bot"]')!.click();
-      await Promise.resolve();
-    });
+    act(() => setInputValue(nameInput(host), "Scout"));
+    await submit(host.querySelector<HTMLElement>('[aria-label="Create bot"]')!);
     expect(command).toHaveBeenCalledWith(expect.objectContaining({
       type: "create_bot",
       name: "Scout",
@@ -493,17 +404,8 @@ describe("NewBotDialog one-step creation (S2e)", () => {
   });
 
   it("does not close on Escape while an IME composition is active", () => {
-    const { port } = makePort(multiProviderEntries());
-    const { client } = makeClient();
-    const onClose = vi.fn();
-    const host = render(
-      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <ProvidersProvider port={port}>
-          <NewBotDialog onClose={onClose} onCreated={vi.fn()} />
-        </ProvidersProvider>
-      </HostProvider>,
-    );
-    const name = host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
+    const { host, onClose } = mountDialog();
+    const name = nameInput(host);
     act(() => {
       name.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true }));
     });
@@ -513,15 +415,7 @@ describe("NewBotDialog one-step creation (S2e)", () => {
   it("renders NewBotDialog labels, placeholders, and validation errors in Korean", async () => {
     await loadWebLocale("ko");
     setWebLocaleForTest("ko");
-    const { port } = makePort(multiProviderEntries());
-    const { client } = makeClient();
-    const host = render(
-      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <ProvidersProvider port={port}>
-          <NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} />
-        </ProvidersProvider>
-      </HostProvider>,
-    );
+    const { host } = mountDialog();
 
     const dialog = host.querySelector('[role="dialog"]');
     expect(dialog?.getAttribute("aria-label")).toBe(koCatalog["nav.newBot"]);
@@ -535,15 +429,10 @@ describe("NewBotDialog one-step creation (S2e)", () => {
   });
 
   it("highlights the matching swatch and draws the hex fill when initial face color is a hex string", () => {
-    const { port } = makePort(multiProviderEntries());
-    const { client } = makeClient();
-    const host = render(
-      <HostProvider value={{ client, now: () => new Date("2026-12-01T10:00:00Z"), desktop: false, build: null }}>
-        <ProvidersProvider port={port}>
-          <NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} initial={{ face: { shape: "round", color: "#e9782f", goat: false } }} />
-        </ProvidersProvider>
-      </HostProvider>,
-    );
+    const { host } = mountDialog({
+      initial: { face: { shape: "round", color: "#e9782f", goat: false } },
+      now: () => new Date("2026-12-01T10:00:00Z"),
+    });
     expect(host.querySelector<HTMLElement>('[data-color="ember"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector<HTMLElement>('[data-color="goat"]')?.getAttribute("aria-pressed")).toBe("false");
     expect(host.querySelector<SVGPathElement>('[data-part="body"]')?.getAttribute("fill")).toBe("#E9782F");
@@ -574,10 +463,10 @@ it("blocks unresolved defaults, uses the remote catalog with no local providers,
   const { port } = makePort([]);
   const key = "goat2:last-execution-machine:v1";
   localStorage.removeItem(key);
-  const host = render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-    <ProvidersProvider port={port}><NewBotDialog onClose={vi.fn()} onCreated={onCreated}
-      initial={{ name: "Pilot", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } }} /></ProvidersProvider>
-  </HostProvider>);
+  const host = renderDialog(client, port, {
+    onCreated,
+    initial: { name: "Pilot", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } },
+  });
   const create = () => host.querySelector<HTMLElement>('[aria-label="Create bot"]')!.click();
   await act(async () => create());
   expect(command).not.toHaveBeenCalled();
@@ -625,11 +514,9 @@ function destinationDialog() {
     watchMachineProviderState: () => () => {},
   });
   const { port } = makePort(catalog);
-  const show = () => render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-    <ProvidersProvider port={port}><NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} /></ProvidersProvider>
-  </HostProvider>);
+  const show = () => renderDialog(client, port);
   const host = show();
-  act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!, "Pilot"));
+  act(() => setInputValue(nameInput(host), "Pilot"));
   return { host, command, catalog, client, update: (entries: ServerProviderEntry[]) => act(() => publish(entries)),
     reopen(next: string, available: boolean) {
       cleanup?.();
@@ -701,6 +588,14 @@ describe("NewBotDialog Auto-Hub targeting (#6827)", () => {
     roster: { "linux-hub/goat": "goat" },
   };
 
+  const readyHubStatus = () => ({
+    type: "host_status",
+    subId: "s1",
+    remoteBots: true,
+    poolOwner: READY_OWNER,
+    poolMain: { nodeId: HUB.nodeId, botId: "goat" },
+  });
+
   function autoHubDialog(opts: {
     status: Record<string, unknown> | null;
     hubOnline?: boolean;
@@ -744,13 +639,7 @@ describe("NewBotDialog Auto-Hub targeting (#6827)", () => {
     });
     const onCreated = vi.fn();
     const { port } = makePort([]);
-    const host = render(
-      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-        <ProvidersProvider port={port}>
-          <NewBotDialog onClose={vi.fn()} onCreated={onCreated} />
-        </ProvidersProvider>
-      </HostProvider>,
-    );
+    const host = renderDialog(client, port, { onCreated });
     return { host, command, onCreated, watchMachineProviders };
   }
 
@@ -758,17 +647,11 @@ describe("NewBotDialog Auto-Hub targeting (#6827)", () => {
     const key = "goat2:last-execution-machine:v1";
     localStorage.removeItem(key);
     const { host, command, onCreated, watchMachineProviders } = autoHubDialog({
-      status: {
-        type: "host_status",
-        subId: "s1",
-        remoteBots: true,
-        poolOwner: READY_OWNER,
-        poolMain: { nodeId: HUB.nodeId, botId: "goat" },
-      },
+      status: readyHubStatus(),
     });
     expect(host.querySelector('select[aria-label="Runs on"]')).toBeNull();
     expect(watchMachineProviders).toHaveBeenCalledWith(HUB, expect.any(Function));
-    act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!, "HubBot"));
+    act(() => setInputValue(nameInput(host), "HubBot"));
     await act(async () => host.querySelector<HTMLElement>('[aria-label="Create bot"]')!.click());
     expect(command).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -784,18 +667,12 @@ describe("NewBotDialog Auto-Hub targeting (#6827)", () => {
 
   it("blocks creation without local fallback when the Fleet Hub is offline or preparing", async () => {
     const { host, command } = autoHubDialog({
-      status: {
-        type: "host_status",
-        subId: "s1",
-        remoteBots: true,
-        poolOwner: READY_OWNER,
-        poolMain: { nodeId: HUB.nodeId, botId: "goat" },
-      },
+      status: readyHubStatus(),
       hubOnline: false,
     });
     expect(host.textContent).toContain("Linux Hub is offline.");
     expect(host.textContent).not.toContain("Use this machine");
-    act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!, "HubBot"));
+    act(() => setInputValue(nameInput(host), "HubBot"));
     await act(async () => host.querySelector<HTMLElement>('[aria-label="Create bot"]')!.click());
     expect(command).not.toHaveBeenCalled();
   });

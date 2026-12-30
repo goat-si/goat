@@ -1,6 +1,3 @@
-// wait_for for Desktop browser tabs (S2-05). A DOM condition (CSS selector of any element, or text) waits inside
-// the page (port.waitInPage: MutationObserver + animation frame in an isolated world) instead of polling observe()
-// every 100 ms; role selectors, element refs, points and value conditions keep the observe() poll.
 import { waitSelectorReadsAttributeText, type PageWaitArgs, type PageWaitResult } from "@goat2/secret-redaction";
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import {
@@ -24,10 +21,7 @@ const FINAL_REFUSALS: ReadonlySet<string> = new Set(["tab_closed", "devtools_ope
 
 type Status = { readonly met: boolean; readonly url: string; readonly title: string; readonly navPhase: string; readonly reason?: string };
 
-/**
- * The node a CSS-selector target names, for pre/post action verification (one DOM.querySelector). Role selectors and
- * points resolve to nothing here: their verification reads the focused element and the page witness instead.
- */
+// Role and point targets rely on focus and the page witness instead of a CSS node.
 export async function resolveVerifyNode(
   port: AutomationPort,
   tabRef: AgentTabRef,
@@ -40,7 +34,6 @@ export async function resolveVerifyNode(
   return !isRefusal(found) && found.backendNodeId !== null ? { backendNodeId: found.backendNodeId } : undefined;
 }
 
-/** The part of a condition the page checks itself, or null when it needs observe() (role, ref, point, value). */
 export function inPageWaitArgs(condition: ScreenTabCondition): Omit<PageWaitArgs, "timeoutMs"> | null {
   const target = condition.target;
   if (condition.value !== undefined) return null;
@@ -70,7 +63,6 @@ async function statusCheck(port: AutomationPort, tabRef: AgentTabRef, condition:
   return { met, url: status.url, title: status.title, navPhase: status.navPhase, ...(idle === "incomplete" ? { reason: NETWORK_RECORD_INCOMPLETE } : {}) };
 }
 
-/** Whether to stop waiting: the page's earlier requests are unknown and no new document came in the grace time. */
 function createIncompleteWatch(now: () => number): (status: Status) => boolean {
   let since: number | null = null;
   return (status) => {

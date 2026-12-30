@@ -32,6 +32,7 @@ export class HostClientCore extends HostClientFrames {
     this.lastNotifiedSnapshot = this.snapshot;
     this.threadChunks = createChunkedCowMap<ThreadView>({ initial: state.threads });
     this.lastNotifiedThreadChunks = this.threadChunks;
+    this.threadChunksSyncedRef = state.threads;
     this.actions = createHostClientActions(this);
     this.outbox.subscribe(() => {
       const sending = this.outbox.list().some((entry) => entry.status === "sending");

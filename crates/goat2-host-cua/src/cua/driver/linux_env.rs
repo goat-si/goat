@@ -257,8 +257,15 @@ impl DriverLaunch {
             env
         };
         let mut env = self.environment_with_extra(host, extra_env);
-        let major = crate::cua::permissions::probe_gnome_shell_major_for_env(&env);
-        let winrects = crate::cua::permissions::gnome_winrects_present(&env);
+        let probe_env = env.clone();
+        let (major, winrects) = tokio::task::spawn_blocking(move || {
+            (
+                crate::cua::permissions::probe_gnome_shell_major_for_env(&probe_env),
+                crate::cua::permissions::gnome_winrects_present(&probe_env),
+            )
+        })
+        .await
+        .unwrap_or((None, None));
         apply_linux_wayland_env(&mut env, major, winrects);
         Ok(env)
     }

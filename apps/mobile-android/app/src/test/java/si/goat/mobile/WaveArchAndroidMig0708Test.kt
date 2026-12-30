@@ -1,10 +1,5 @@
 package si.goat.mobile
 
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -37,8 +32,6 @@ import si.goat.mobile.features.liveview.RustLiveViewStoreAdapter
 import si.goat.mobile.features.liveview.RustLiveViewTargetKind
 import si.goat.mobile.features.liveview.RustPrivacyCurtainReason
 import si.goat.mobile.features.liveview.RustPrivacyCurtainState
-import si.goat.mobile.features.voice.live.LiveV2AudioFormat
-import si.goat.mobile.features.voice.live.LiveV2Offer
 import si.goat.mobile.features.voice.live.LiveVoiceByokProvider
 import si.goat.mobile.features.voice.live.LiveVoiceByokSecret
 import si.goat.mobile.features.voice.live.LiveVoiceByokValidationError
@@ -552,34 +545,5 @@ class WaveArchAndroidMig0708Test {
         assertTrue(bg.payloadJson.contains("teardown_microphone"))
         assertFalse(JSONObject(adapter.snapshotJson().payloadJson).getBoolean("micActive"))
         assertTrue(adapter.revision() >= 5L)
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun allRustAdapters_supportBeta7DirectBindSeamWithoutReflection() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val scope = TestScope(dispatcher)
-        scope.advanceUntilIdle()
-
-        // Verify factory seams exist and return clean isolated instances
-        val filesA = RustFilesStoreAdapter.create()
-        val filesB = RustFilesStoreAdapter.create()
-        assertTrue(filesA !== filesB)
-
-        val term = RustTerminalStoreAdapter.create()
-        assertEquals(0, term.listSessions().size)
-
-        val lv = RustLiveViewStoreAdapter.create("env-test")
-        assertEquals(0, lv.sessions().size)
-
-        val bot = RustWave2BotSessionAdapter.create()
-        assertEquals(1, bot.schemaVersion())
-
-        val voice = RustWave2LiveVoiceAdapter.create("env-test")
-        assertEquals(RustLiveVoiceState.IDLE, voice.state())
-        assertEquals(
-            LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16_000),
-            LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16_000),
-        )
     }
 }

@@ -1,7 +1,4 @@
-//! goat2-fleet (PRD part4/plan.md, crate table): this device's measurement and its fleet
-//! projection. Knows only goat2-contracts; goat2-host wires it (reads with [probe::read] once per
-//! pressure sample, keeps its own pressure classification, serves [this_device] on
-//! `subscribe_fleet`).
+//! Local telemetry and fleet snapshots for `subscribe_fleet`. The host classifies pressure.
 
 pub mod admission;
 pub mod auto_update;
@@ -49,18 +46,12 @@ pub fn fleet_relay_usage(
     })
 }
 
-/// Most bytes one machine's summary may take on the mesh (PRD mesh.md R3, mesh-design.md: "256B
-/// 이하 요약(기다리는 수, 도는 수, GOAT 2 켜짐)").
+/// Wire size limit for one machine's mesh summary.
 pub const SUMMARY_MAX_BYTES: usize = 256;
 
-/// Longest machine id or name (lane C's MachineRef bound).
 const MAX_REF_LEN: usize = 256;
 
-/// This device's MachineRef: `node_id` is the persisted device id ([identity::device_id], never
-/// the hostname: hostnames change and repeat; owner decision 2026-11-29), `name` the label people
-/// see ([label::machine_label]). None when the id is not one lane C accepts (ASCII alphanumeric
-/// first, then alphanumeric, `.`, `_`, `-`, at most 256): a hand-edited file is never rewritten,
-/// the fleet feed just stays off.
+/// Use the persisted ID across hostname changes. Invalid IDs disable the feed without rewriting them.
 pub fn machine_ref(device_id: &str, label: &str) -> Option<MachineRef> {
     let valid = !device_id.is_empty()
         && device_id.len() <= MAX_REF_LEN
@@ -74,8 +65,7 @@ pub fn machine_ref(device_id: &str, label: &str) -> Option<MachineRef> {
     })
 }
 
-/// ECMAScript `\s` as lane C trims text (goat2-contracts serde_util::is_ecmascript_whitespace, crate
-/// private there): includes U+FEFF, excludes U+0085, unlike `char::is_whitespace`.
+/// Match contract trimming. ECMAScript includes U+FEFF and excludes U+0085.
 pub(crate) fn is_ecmascript_whitespace(c: char) -> bool {
     matches!(
         c,
@@ -90,7 +80,7 @@ pub(crate) fn is_ecmascript_whitespace(c: char) -> bool {
     )
 }
 
-/// One line, trimmed as lane C trims, at most 256 UTF-16 units (lane C's MachineRef name rule).
+/// Machine names fit one line and at most 256 UTF-16 units.
 fn clean_name(label: &str) -> Option<String> {
     let mut out = String::new();
     let mut units = 0;
@@ -109,15 +99,7 @@ fn clean_name(label: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-/// This device's HostSample from one reading and the host's own pressure and admission. None
-/// until CPU and memory have both been read (lane C's HostSample needs both): the machine then
-/// shows no numbers instead of made-up zeros.
-///
-/// CPU and memory are percentages as v1 Fleet draws them (fleetTelemetry.ts:73-85: CPU busy x 100;
-/// memory used = total - available). `maxThreads` is null: GOAT 2 has no per-machine thread cap
-/// (owner decision 2026-11-29, no fixed run cap). `heavySlots` is [heavy_slots] of
-/// `active_work`: the host scheduler's live count of heavy work it holds (admitted runs, those
-/// parked on a child wait included, plus workspace preparations in flight).
+/// Omit the sample until CPU and memory are both available.
 pub fn host_sample(
     reading: &Reading,
     pressure: HostPressure,
@@ -149,18 +131,15 @@ pub fn host_sample(
     })
 }
 
-/// Heavy-work slots a machine holds: the scheduler's active count (admitted runs, parked ones
-/// included, plus workspace preparations), never below the runs admission counts as running (the
-/// two are read at slightly different moments), saturating at `u32::MAX`.
+/// Active work includes parked runs and workspace preparations. Sample times differ, so use
+/// the admission running count as a lower bound.
 pub fn heavy_slots(active_work: usize, admission: &HostAdmission) -> u32 {
     u32::try_from(active_work)
         .unwrap_or(u32::MAX)
         .max(admission.running)
 }
 
-/// The fleet as this host sees it in stage A: this device alone, online (it answers, since it
-/// is the one answering), reached locally (no path), with its host version.
-/// `work`: the host's counters ([work::WorkCounter]); None while they are not known yet.
+/// Local online snapshot with optional work counters while the host initializes.
 pub fn this_device(
     machine: MachineRef,
     version: &str,
@@ -189,16 +168,12 @@ pub fn this_device(
             // remote machines only: a join handshake names the machine joined through, never this one
             pen_node_id: None,
         }],
-        // host-raised alerts (identity) are added by the host (R-D)
         alerts: Vec::new(),
-        // the control record's fields (P4-15) are added by the host while it runs
         control_plane: None,
         home: None,
     }
 }
 
-/// This machine's mesh summary: runs waiting, runs running, GOAT 2 on (PRD mesh-design.md "작은
-/// 요약"). A host that answers is on, so `goat_running` is true when the host itself builds it.
 pub fn summary(admission: &HostAdmission, goat_running: bool) -> FleetSummary {
     FleetSummary {
         waiting: admission.waiting,
@@ -207,9 +182,7 @@ pub fn summary(admission: &HostAdmission, goat_running: bool) -> FleetSummary {
     }
 }
 
-/// The summary as it goes on the mesh: lane C's FleetSummary as compact JSON (written field by
-/// field, so the crate stays on goat2-contracts + libc; the tests check it equals serde's), at most
-/// [SUMMARY_MAX_BYTES].
+/// Compact JSON matching `FleetSummary` within [SUMMARY_MAX_BYTES].
 pub fn summary_bytes(summary: &FleetSummary) -> Vec<u8> {
     let bytes = format!(
         r#"{{"waiting":{},"running":{},"goatRunning":{}}}"#,
@@ -231,18 +204,15 @@ pub struct RelayTrafficCounters {
 }
 
 impl RelayTrafficCounters {
-    /// Record inbound and outbound bytes transferred over the mesh link.
     pub fn add_bytes(&mut self, in_bytes: u64, out_bytes: u64) {
         self.bytes_in = self.bytes_in.saturating_add(in_bytes);
         self.bytes_out = self.bytes_out.saturating_add(out_bytes);
     }
 
-    /// Total inbound plus outbound bytes recorded.
     pub fn total_bytes(&self) -> u64 {
         self.bytes_in.saturating_add(self.bytes_out)
     }
 
-    /// Merge another counter snapshot into this aggregate.
     pub fn merge(&mut self, other: &Self) {
         self.bytes_in = self.bytes_in.saturating_add(other.bytes_in);
         self.bytes_out = self.bytes_out.saturating_add(other.bytes_out);
@@ -263,7 +233,6 @@ impl RelayTrafficCounters {
     }
 }
 
-/// Combined host sample telemetry with cordon/drain state and relay traffic counters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostSampleTelemetry {
     pub sample: HostSample,
@@ -271,7 +240,6 @@ pub struct HostSampleTelemetry {
     pub relay: RelayTrafficCounters,
 }
 
-/// Combined fleet machine telemetry with cordon/drain state and optional relay counters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FleetMachineTelemetry {
     pub machine: FleetMachine,
@@ -279,7 +247,6 @@ pub struct FleetMachineTelemetry {
     pub relay: Option<RelayTrafficCounters>,
 }
 
-/// Project a [HostSample] together with its current [admission::DrainState] and [RelayTrafficCounters].
 pub fn project_host_sample_telemetry(
     sample: &HostSample,
     drain_state: admission::DrainState,
@@ -292,8 +259,6 @@ pub fn project_host_sample_telemetry(
     }
 }
 
-/// Project a [FleetMachine] together with its current [admission::DrainState] and optional
-/// [RelayTrafficCounters].
 pub fn project_fleet_machine_telemetry(
     machine: &FleetMachine,
     drain_state: admission::DrainState,

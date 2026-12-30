@@ -1,10 +1,6 @@
-// Media Studio option rules shared by Web and Mobile: which shape, resolution tier, quality and format a model offers,
-// what size the draft will produce, how a model switch carries the options over (and what it had to change), and the
-// per-mode option memory a platform keeps across restarts. Prompts, references and masks are never part of the memory.
 import type { MediaModelCapability, MediaOutputSize } from "@goat2/contracts-rs";
 import type { MediaStudioDraft, MediaStudioMode } from "./mediaStudioDraft.ts";
 
-/** The capability lists a host older than the option fields leaves out; each reads as "no choice". */
 function listOf<T>(value: ReadonlyArray<T> | null | undefined): ReadonlyArray<T> {
   return Array.isArray(value) ? value : [];
 }
@@ -23,7 +19,6 @@ export function mediaModelOutputFormats(model: MediaModelCapability | null | und
 
 const PIXEL_SIZE = /^\s*(\d+)\s*[x×]\s*(\d+)\s*$/i;
 
-/** A pixel string such as "1024x1024" (a size, never a tier people pick). */
 export function isMediaPixelSize(value: string | null | undefined): boolean {
   return typeof value === "string" && PIXEL_SIZE.test(value);
 }
@@ -48,10 +43,7 @@ function findSame(list: ReadonlyArray<string>, value: string | null | undefined)
   return list.find((entry) => same(entry, value)) ?? null;
 }
 
-/**
- * Rough size of a tier for ordering and nearest-match: "720p" is its short side, "1K" or "4k" is counted on the same
- * scale (4k ≈ 2160p), so mixed video lists such as 1080p and 4k still sort. Unknown names return null.
- */
+// Normalizes "720p" and "1K"/"4k" (4k ≈ 2160p) onto one scale for sorting and nearest-match.
 export function mediaTierMagnitude(tier: string): number | null {
   const match = /^\s*(\d+(?:\.\d+)?)\s*([kp])\s*$/i.exec(tier);
   if (!match) return null;
@@ -59,17 +51,12 @@ export function mediaTierMagnitude(tier: string): number | null {
   return match[2]?.toLowerCase() === "k" ? n * 540 : n;
 }
 
-/** 4K, 8K and 2160p or more: always a deliberate choice, and the UI says it takes longer and may cost more. */
 export function isLargeMediaTier(tier: string | null | undefined): boolean {
   if (!tier) return false;
   const magnitude = mediaTierMagnitude(tier);
   return magnitude !== null && magnitude >= 2160;
 }
 
-/**
- * The output tiers people choose between (1K, 2K, 720p), smallest first. "auto" and pixel strings are left out: for
- * those models the shape decides the size.
- */
 export function mediaStudioTiers(model: MediaModelCapability | null | undefined): string[] {
   const tiers = listOf(model?.resolutions).filter((r) => !isAuto(r) && !isMediaPixelSize(r));
   return tiers
@@ -78,14 +65,12 @@ export function mediaStudioTiers(model: MediaModelCapability | null | undefined)
     .map((entry) => entry.tier);
 }
 
-/** The cheaper tier a model offers: its smallest, never 4K or 8K unless that is all it has. */
 export function defaultMediaStudioTier(tiers: ReadonlyArray<string>): string | null {
   return tiers.find((tier) => !isLargeMediaTier(tier)) ?? tiers[0] ?? null;
 }
 
 const QUALITY_RANK: Readonly<Record<string, number>> = { low: 0, draft: 0, standard: 1, medium: 1, high: 2, hd: 2, ultra: 3 };
 
-/** The quality a model starts on: auto when offered, then medium or standard, then its first. */
 export function defaultMediaStudioQuality(qualities: ReadonlyArray<string>): string | null {
   return findSame(qualities, "auto") ?? findSame(qualities, "medium") ?? findSame(qualities, "standard") ?? qualities[0] ?? null;
 }
@@ -95,7 +80,6 @@ function isJpeg(format: string | null | undefined): boolean {
   return lower === "jpeg" || lower === "jpg";
 }
 
-/** Formats the model writes; a transparent background leaves JPEG out. */
 export function mediaStudioFormats(model: MediaModelCapability | null | undefined, transparentBackground: boolean): string[] {
   const formats = [...mediaModelOutputFormats(model)];
   return transparentBackground ? formats.filter((f) => !isJpeg(f)) : formats;
@@ -105,20 +89,15 @@ export function defaultMediaStudioFormat(formats: ReadonlyArray<string>): string
   return findSame(formats, "png") ?? findSame(formats, "webp") ?? formats[0] ?? null;
 }
 
-/** The model can return a transparent background (and writes at least one format that keeps it). */
 export function mediaStudioSupportsTransparent(model: MediaModelCapability | null | undefined): boolean {
   if (!model?.supportsTransparentBackground) return false;
   const formats = mediaModelOutputFormats(model);
   return formats.length === 0 || formats.some((f) => !isJpeg(f));
 }
 
-/** The options the draft actually runs with on this model: what the request sends and the UI shows as chosen. */
 export interface MediaStudioEffectiveOptions {
-  /** Null when the model offers no shape choice (it decides). */
   readonly aspectRatio: string | null;
-  /** The chosen tier in the model's spelling, or null when the model has no tiers. */
   readonly tier: string | null;
-  /** The resolution value the request sends: the tier, an explicit pixel size or "auto" kept from an older draft, or the size the shape maps to. */
   readonly resolution: string | null;
   readonly quality: string | null;
   readonly outputFormat: string | null;
@@ -145,10 +124,7 @@ function ratioValue(ratio: string): number | null {
   return a > 0 && b > 0 ? a / b : null;
 }
 
-/**
- * The shapes people can pick. A model that names its sizes as pixel strings and sends no outputSizes (an older host)
- * offers only the shapes one of those strings matches, because that host ignores the shape and sends only the size.
- */
+// Older hosts without outputSizes ignore aspectRatio and only honor pixel resolution strings.
 export function mediaStudioShapes(model: MediaModelCapability | null | undefined): string[] {
   const ratios = [...listOf(model?.aspectRatios)];
   if (!model || mediaModelOutputSizes(model).length > 0) return ratios;
@@ -181,19 +157,15 @@ export function mediaStudioEffectiveOptions(
   return { aspectRatio, tier, resolution, quality, outputFormat, transparentBackground, durationSeconds };
 }
 
-/** What the draft will produce on this model: shape, tier and, when known, width x height. */
 export interface MediaStudioExpectedOutput {
   readonly aspectRatio: string | null;
   readonly tier: string | null;
   readonly width: number | null;
   readonly height: number | null;
-  /** The size is a target the host asks for; the result is usually close but not guaranteed. */
   readonly approximate: boolean;
-  /** No size is known: the model decides. */
   readonly modelDecides: boolean;
 }
 
-/** The one place that answers "what will I get" for a draft and model (the size result line on every platform). */
 export function mediaStudioExpectedOutput(
   draft: Pick<MediaStudioDraft, "aspectRatio" | "resolution" | "quality" | "outputFormat" | "transparentBackground" | "durationSeconds" | "mode">,
   model: MediaModelCapability | null | undefined,
@@ -215,7 +187,6 @@ export function mediaStudioExpectedOutput(
 
 export type MediaStudioOptionField = "aspectRatio" | "resolution" | "quality" | "outputFormat" | "transparentBackground" | "durationSeconds";
 
-/** One option a model switch could not keep: its value before, and the value it runs with now (null: the model sets it). */
 export interface MediaStudioOptionChange {
   readonly field: MediaStudioOptionField;
   readonly from: string | number | boolean;
@@ -284,7 +255,6 @@ function nearestDuration(durations: ReadonlyArray<number>, from: number): number
 
 export interface MediaStudioModelSwitch {
   readonly draft: MediaStudioDraft;
-  /** Options the new model could not keep as they were, for one quiet line in the UI. Empty when everything carried over. */
   readonly changes: ReadonlyArray<MediaStudioOptionChange>;
 }
 
@@ -293,12 +263,6 @@ function sameValue(a: string | number | boolean | null, b: string | number | boo
   return a === b;
 }
 
-/**
- * Picks `next` for the draft. Shape, tier, quality, format, transparency and length carry over when the new model
- * supports them; otherwise the nearest valid value is chosen and reported in `changes`. An option the new model offers
- * no choice for keeps the person's value in the draft (it comes back on a model that has it) and is reported as set
- * by the model.
- */
 export function withMediaStudioModel(
   draft: MediaStudioDraft,
   previous: MediaModelCapability | null | undefined,
@@ -363,14 +327,12 @@ export function withMediaStudioModel(
   return { draft: nextDraft, changes };
 }
 
-/** Picking a shape drops an explicit pixel size or "auto" kept from an older draft, so the shape decides the size again. */
 export function withMediaStudioShape(draft: MediaStudioDraft, aspectRatio: string): MediaStudioDraft {
   const resolution = isMediaPixelSize(draft.resolution) || isAuto(draft.resolution) ? null : draft.resolution;
   if (draft.aspectRatio === aspectRatio && resolution === draft.resolution) return draft;
   return { ...draft, aspectRatio, resolution };
 }
 
-/** Turning a transparent background on moves a JPEG choice to a format that keeps it. */
 export function withMediaStudioTransparent(draft: MediaStudioDraft, model: MediaModelCapability | null | undefined, on: boolean): MediaStudioDraft {
   if (!on) return draft.transparentBackground ? { ...draft, transparentBackground: false } : draft;
   const formats = mediaStudioFormats(model, true);
@@ -378,9 +340,7 @@ export function withMediaStudioTransparent(draft: MediaStudioDraft, model: Media
   return { ...draft, transparentBackground: true, outputFormat };
 }
 
-// ---- Per-mode option memory -------------------------------------------------------------------------------------
-
-/** The options a mode remembers across restarts. Prompts, references and masks are never remembered. */
+// Prompts, references and masks are never persisted in option memory.
 export interface MediaStudioRememberedOptions {
   readonly provider: string | null;
   readonly modelId: string | null;
@@ -396,7 +356,6 @@ export interface MediaStudioRememberedOptions {
 
 export type MediaStudioOptionsMemory = Readonly<Partial<Record<MediaStudioMode, MediaStudioRememberedOptions>>>;
 
-/** Storage key platforms use for the memory (Web localStorage, Mobile preferences). */
 export const MEDIA_STUDIO_OPTIONS_STORAGE_KEY = "goat2.mediaStudio.options.v1";
 
 const MODES: ReadonlyArray<MediaStudioMode> = ["image", "edit", "video"];
@@ -421,14 +380,12 @@ function sameRemembered(a: MediaStudioRememberedOptions | undefined, b: MediaStu
   return (Object.keys(b) as Array<keyof MediaStudioRememberedOptions>).every((key) => a[key] === b[key]);
 }
 
-/** The memory with the draft's mode updated; the same object when nothing changed (callers skip the write). */
 export function rememberMediaStudioOptions(memory: MediaStudioOptionsMemory, draft: MediaStudioDraft): MediaStudioOptionsMemory {
   const next = mediaStudioRememberedOptions(draft);
   if (sameRemembered(memory[draft.mode], next)) return memory;
   return { ...memory, [draft.mode]: next };
 }
 
-/** The draft with the remembered options of `mode` applied (prompt, references and mask stay as they are). */
 export function withRememberedMediaStudioOptions(draft: MediaStudioDraft, memory: MediaStudioOptionsMemory, mode: MediaStudioMode = draft.mode): MediaStudioDraft {
   const remembered = memory[mode];
   if (!remembered) return draft;
@@ -459,7 +416,6 @@ function parseOne(value: unknown): MediaStudioRememberedOptions | null {
   };
 }
 
-/** Reads stored memory; anything malformed is dropped, so a bad value never breaks the studio. */
 export function parseMediaStudioOptionsMemory(raw: string | null | undefined): MediaStudioOptionsMemory {
   if (!raw) return {};
   let parsed: unknown;

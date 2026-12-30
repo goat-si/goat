@@ -56,6 +56,7 @@ pub mod thread_search;
 pub mod tool_approval_policy;
 pub(crate) use goat2_host_ports::mcp::workspace_path;
 use goat2_host_ports::mcp::{remote_dispatch, schedule};
+mod aside_turn;
 mod call_pipeline;
 #[cfg(test)]
 mod circuit_breaker_wiring_tests;

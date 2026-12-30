@@ -264,6 +264,50 @@ def err_result(structured, text="err"):
         "isError": True,
     }}
 
+PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="
+
+def reply_ok(req_id, structured, content=None):
+    send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result(structured, content)}})
+
+def reply_err(req_id, structured, text="err"):
+    send({{"jsonrpc": "2.0", "id": req_id, "result": err_result(structured, text)}})
+
+def reply_win(req_id, title="Doc", wid=7, bounds=None, elems=None, md=None, snap="snap-1", complete=True, shot=False, img_b64=None, mime="image/png", sw=1, sh=1, extra_sc=None):
+    b = bounds or {{"x": 0, "y": 0, "width": 400, "height": 300}}
+    es = elems if elems is not None else [{{"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": title, "frame": {{"x": b["x"], "y": b["y"], "w": b.get("width", b.get("w", 400)), "h": b.get("height", b.get("h", 300))}}}}]
+    sc = {{"pid": 42, "window_id": wid, "window_title": title, "window_bounds": b, "tree_markdown": md if md is not None else f'- [0] AXWindow "{{title}}"', "elements_complete": complete, "snapshot_id": snap, "elements": es}}
+    content = [{{"type": "text", "text": "window"}}]
+    if shot:
+        sc.update({{"screenshot_width": sw, "screenshot_height": sh}})
+        content.append({{"type": "image", "mimeType": mime, "data": img_b64 or PNG_1X1}})
+    if extra_sc:
+        sc.update(extra_sc)
+    reply_ok(req_id, sc, content)
+
+def start_overlay_watcher(log_path=None, per_pid_dir=None, ack=True):
+    if getattr(log_event, "_overlay_started", False):
+        return
+    log_event._overlay_started = True
+    def _watch():
+        try:
+            ov_fd = overlay_fd()
+            out_path = os.path.join(per_pid_dir, f"overlay-{{os.getpid()}}.jsonl") if per_pid_dir else log_path
+            with os.fdopen(os.dup(ov_fd), "r", buffering=1) as ov:
+                for ov_line in ov:
+                    if out_path:
+                        with open(out_path, "a") as of:
+                            of.write(ov_line); of.flush()
+                    if ack:
+                        try:
+                            seq = json.loads(ov_line).get("seq", 0)
+                            if seq > 0:
+                                os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+    threading.Thread(target=_watch, daemon=True).start()
+
 def iter_requests():
     if "serve" in sys.argv and "--socket" in sys.argv:
         sock_path = sys.argv[sys.argv.index("--socket") + 1]
@@ -490,387 +534,194 @@ for req_id, name, args in iter_requests():
 #[cfg(unix)]
 #[tokio::test]
 async fn helper_fd3_person_stop_immediately_triggers_emergency_stop_and_kills_inflight_call() {
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("calls.jsonl");
-    let ready = dir.path().join("inflight.ready");
-    let trigger = dir.path().join("send-stop.trigger");
-    let overlay_log = dir.path().join("overlay.jsonl");
-    let extra = format!(
-        r#"
+    let rig = DriverRig::helper_with(Arc::new(Desk::default()), |dir| {
+        format!(
+            r#"
         if name == "list_apps":
-            import threading
-            def watch_overlay():
-                try:
-                    with os.fdopen(os.dup(overlay_fd()), "r", buffering=1) as ov:
-                        for ov_line in ov:
-                            with open({overlay_log:?}, "a") as of:
-                                of.write(ov_line)
-                                of.flush()
-                except Exception:
-                    pass
-            threading.Thread(target=watch_overlay, daemon=True).start()
-            with open({ready:?}, "w") as rf:
-                rf.write("ready\n")
-                rf.flush()
+            start_overlay_watcher(log_path={overlay_log:?}, ack=False)
+            open({ready:?}, "w").write("ready\n")
             while not os.path.exists({trigger:?}):
                 time.sleep(0.01)  # discipline-allow: test-fixed-sleep fake driver script, moved unchanged from cua/engine.rs
             os.write(overlay_fd(), b'{{"personStop":"person_panic_chord"}}\n')
-            # Block until killed by the host's immediate emergency stop.
             time.sleep(30)  # discipline-allow: test-fixed-sleep fake driver script, moved unchanged from cua/engine.rs
             handled = True
 "#,
-        ready = ready.display().to_string(),
-        trigger = trigger.display().to_string(),
-        overlay_log = overlay_log.display().to_string(),
+            ready = dir.join("inflight.ready").display().to_string(),
+            trigger = dir.join("send-stop.trigger").display().to_string(),
+            overlay_log = dir.join("overlay.jsonl").display().to_string(),
+        )
+    });
+    let (ready, trigger) = (
+        rig.dir.path().join("inflight.ready"),
+        rig.dir.path().join("send-stop.trigger"),
     );
-    let bundle_id = "si.goat.goat2.dev.computer-use";
-    let script = fake_mcp_driver_script(
-        super::super::pin::DRIVER_VERSION,
-        Some(bundle_id),
-        &log,
-        &extra,
-    );
-    let exe = write_fake_mcp_executable(dir.path(), "fake-helper-fd3", &script);
-    let helper = super::super::driver::HelperApp {
-        app: dir.path().join("FakeHelper.app"),
-        executable: exe,
-        bundle_id: bundle_id.to_owned(),
-        source: super::super::helper::HelperSource::Bundled,
-    };
-    let launch = DriverLaunch::through(helper, dir.path().join("cua"));
-    let desk = Arc::new(Desk::default());
-    let engine = Arc::new(CuaAppEngine::new(Some(launch), None, desk));
     let observed_states = Arc::new(std::sync::Mutex::new(Vec::new()));
-    {
-        let observed = observed_states.clone();
-        engine.set_control_state_observer(Arc::new(move |state| {
-            observed.lock().unwrap().push(state);
-        }));
-    }
+    let obs_sink = observed_states.clone();
+    rig.engine
+        .set_control_state_observer(Arc::new(move |state| obs_sink.lock().unwrap().push(state)));
 
-    let eng = engine.clone();
+    let eng = rig.engine.clone();
     let inflight = tokio::spawn(async move {
-        let mut c = ctx(None, None);
-        c.deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        eng.call(c, AppMethod::ListApps, json!({})).await
+        eng.call(startup_ctx(), AppMethod::ListApps, json!({}))
+            .await
     });
 
-    // Wait for the fake helper to prove `list_apps` is actively in-flight.
     let wait_start = std::time::Instant::now();
     while !ready.exists() {
         assert!(
             wait_start.elapsed() < Duration::from_secs(30),
-            "fake helper never entered in-flight list_apps"
+            "fake helper never entered list_apps"
         );
         // discipline-allow: test-fixed-sleep moved unchanged from cua/engine.rs
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
 
-    // Now trigger `{"personStop":"person_esc"}\n` over fd 3 and arm a tight latency check.
     let stop_armed = std::time::Instant::now();
     std::fs::write(&trigger, "go\n").unwrap();
-
     let call_outcome = tokio::time::timeout(Duration::from_secs(5), inflight)
         .await
-        .expect("fd 3 personStop must immediately abort the 30s in-flight call")
-        .expect("task joined");
-    assert!(
-        call_outcome.is_err(),
-        "in-flight call must fail when stopped"
+        .expect("aborts 30s call")
+        .expect("join");
+    assert!(call_outcome.is_err() && stop_armed.elapsed() < Duration::from_secs(5));
+    assert!(rig.engine.is_emergency_stopped());
+    assert_eq!(
+        rig.engine.emergency_stop_state().unwrap().reason,
+        EMERGENCY_STOP_ESC_REASON
     );
     assert!(
-        stop_armed.elapsed() < Duration::from_secs(5),
-        "abort took {:?}",
-        stop_armed.elapsed()
-    );
-    assert!(engine.is_emergency_stopped());
-    let state = engine.emergency_stop_state().expect("emergency stop state");
-    assert_eq!(state.reason, EMERGENCY_STOP_ESC_REASON);
-
-    let seen = observed_states.lock().unwrap().clone();
-    assert!(
-        seen.iter()
-            .any(|s| s.emergency_stopped && s.reason.as_deref() == Some(EMERGENCY_STOP_ESC_REASON)),
-        "control state observer must receive live emergency stop: {seen:?}"
+        observed_states
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.emergency_stopped && s.reason.as_deref() == Some(EMERGENCY_STOP_ESC_REASON))
     );
 }
 
-/// A grouped input's cell marker (batch: {index, size}) never reaches the driver: v1
-/// DesktopInputPlan.ts:56 strips it and the pinned driver refuses unknown arguments, so every
-/// Promise.all group of app inputs failed "The call's arguments are not valid" (owner
-/// 2026-12-03, Calculator 2+3).
 #[cfg(unix)]
 #[tokio::test]
 async fn a_grouped_inputs_batch_marker_never_reaches_the_driver() {
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("calls.jsonl");
-    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, "");
-    let exe = write_fake_mcp_executable(dir.path(), "fake-driver-batch", &script);
-    let launch = DriverLaunch {
-        executable: exe,
-        state_dir: dir.path().join("cua"),
-        helper: None,
-    };
-    let desk = Arc::new(Desk::default());
-    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
-    let engine = CuaAppEngine::new(Some(launch), None, desk);
-    wait_fake_driver_startup(
-        &log,
-        engine.call(
-            startup_ctx(),
-            AppMethod::BindApp,
-            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-        ),
-    )
-    .await
-    .expect("bind_app");
-    engine
+    let rig = DriverRig::bound("").await;
+    rig.engine
         .call(
             bound_ctx(),
             AppMethod::PressKey,
             json!({"key": "a", "batch": {"index": 0, "size": 2}}),
         )
         .await
-        .expect("press_key in a group");
-    let logged: Vec<Value> = std::fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    let press = logged
-        .iter()
+        .expect("press_key");
+    let press = read_jsonl(&rig.log)
+        .into_iter()
         .find(|e| e["tool"] == "press_key")
-        .expect("press_key reached the driver");
+        .expect("press_key logged");
     assert!(press["args"].get("batch").is_none(), "{press}");
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn cursor_sync_runs_once_per_driver_generation_even_when_optional_badge_tool_fails() {
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("calls.jsonl");
     let extra = r#"
         if name == "set_agent_cursor_badge":
-            send({"jsonrpc": "2.0", "id": req_id, "result": err_result({"code": "unsupported"}, "badge unsupported")})
-            handled = True
+            reply_err(req_id, {"code": "unsupported"}, "badge unsupported"); handled = True
 "#;
-    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
-    let exe = write_fake_mcp_executable(dir.path(), "fake-driver-sync", &script);
-    let launch = DriverLaunch {
-        executable: exe,
-        state_dir: dir.path().join("cua"),
-        helper: None,
-    };
-    let desk = Arc::new(Desk::default());
-    let engine = CuaAppEngine::new(Some(launch), None, desk);
-
-    let _ = wait_fake_driver_startup(
-        &log,
-        engine.call(startup_ctx(), AppMethod::ListApps, json!({})),
+    let rig = DriverRig::plain(extra, Arc::new(Desk::default()));
+    wait_fake_driver_startup(
+        &rig.log,
+        rig.engine
+            .call(startup_ctx(), AppMethod::ListApps, json!({})),
     )
     .await
-    .expect("first list_apps");
-    let _ = engine
+    .expect("first");
+    rig.engine
         .call(ctx(None, None), AppMethod::ListApps, json!({}))
         .await
-        .expect("second list_apps");
+        .expect("second");
 
-    let logged: Vec<Value> = std::fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    let count = |tool: &str| {
-        logged
-            .iter()
-            .filter(|e| e["tool"].as_str() == Some(tool))
-            .count()
-    };
-    assert_eq!(
-        count("start_session"),
-        1,
-        "start_session must run once on startup"
-    );
-    assert_eq!(
-        count("set_agent_cursor_theme"),
-        1,
-        "theme must not repeat on second call"
-    );
-    assert_eq!(
-        count("set_agent_cursor_motion"),
-        1,
-        "motion must not repeat on second call"
-    );
-    assert_eq!(
-        count("set_agent_cursor_badge"),
-        1,
-        "failed optional badge must not repeat on every call"
-    );
-    assert_eq!(
-        count("set_agent_cursor_enabled"),
-        1,
-        "enabled must not repeat on second call"
-    );
-    assert_eq!(count("list_apps"), 2);
-
+    let logged = read_jsonl(&rig.log);
+    let count = |tool: &str| logged.iter().filter(|e| e["tool"] == tool).count();
     let expected_session = super::super::cursor_sync::host_cursor_session_for_generation(1);
-    let start_call = logged
-        .iter()
-        .find(|e| e["tool"].as_str() == Some("start_session"))
-        .unwrap();
-    assert_eq!(
-        start_call["args"]["session"].as_str(),
-        Some(expected_session.as_str())
-    );
-    for cursor_tool in [
+    for tool in [
+        "start_session",
         "set_agent_cursor_theme",
         "set_agent_cursor_motion",
         "set_agent_cursor_badge",
         "set_agent_cursor_enabled",
     ] {
-        let entry = logged
-            .iter()
-            .find(|e| e["tool"].as_str() == Some(cursor_tool))
-            .unwrap();
+        assert_eq!(count(tool), 1, "{tool}");
+        let entry = logged.iter().find(|e| e["tool"] == tool).unwrap();
         assert_eq!(
             entry["args"]["session"].as_str(),
             Some(expected_session.as_str()),
-            "{cursor_tool} must carry generation-scoped host session"
+            "{tool}"
         );
     }
+    assert_eq!(count("list_apps"), 2);
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn dead_driver_during_screenshot_cursor_hide_is_evicted_and_recovers_fresh() {
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("calls.jsonl");
-    let crash_marker = dir.path().join("crashed-once");
-    // Tiny valid 1x1 PNG (base64) for successful second capture.
-    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
-    let extra = format!(
-        r#"
+    let rig = DriverRig::bound_with(|dir| {
+        format!(
+            r#"
         if name == "set_agent_cursor_enabled" and args.get("enabled") is False:
-            if not os.path.exists({crash_marker:?}):
-                with open({crash_marker:?}, "w") as cf:
-                    cf.write("crashed\n")
-                    cf.flush()
-                sys.exit(1)
+            if not os.path.exists({marker:?}):
+                open({marker:?}, "w").write("crashed\n"); sys.exit(1)
         elif name == "get_window_state":
-            send({{"jsonrpc": "2.0", "id": req_id, "result": {{
-                "content": [
-                    {{"type": "text", "text": "window"}},
-                    {{"type": "image", "mimeType": "image/png", "data": "{png_b64}"}}
-                ],
-                "structuredContent": {{
-                    "pid": 42,
-                    "window_id": 7,
-                    "window_title": "Doc",
-                    "window_bounds": {{"x": 0, "y": 0, "w": 400, "h": 300}},
-                    "screenshot_width": 1,
-                    "screenshot_height": 1,
-                    "tree_markdown": "- [0] AXWindow \"Doc\"",
-                    "elements_complete": True,
-                    "snapshot_id": "snap-1",
-                    "elements": [
-                        {{"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Doc", "frame": {{"x": 0, "y": 0, "w": 400, "h": 300}}}}
-                    ]
-                }},
-                "isError": False
-            }}}})
-            handled = True
+            reply_win(req_id, bounds={{"x": 0, "y": 0, "w": 400, "h": 300}}, shot=True); handled = True
 "#,
-        crash_marker = crash_marker.display().to_string(),
+            marker = dir.join("crashed-once").display().to_string(),
+        )
+    })
+    .await;
+    let gen_before = rig.engine.inner.lock().await.generation;
+
+    assert_eq!(
+        rig.engine
+            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+            .await
+            .unwrap_err()
+            .code(),
+        "cursor_hide_unconfirmed"
     );
-    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
-    let exe = write_fake_mcp_executable(dir.path(), "fake-driver-hide-crash", &script);
-    let launch = DriverLaunch {
-        executable: exe,
-        state_dir: dir.path().join("cua"),
-        helper: None,
-    };
-    let desk = Arc::new(Desk::default());
-    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
-    let engine = CuaAppEngine::new(Some(launch), None, desk);
+    assert!(rig.engine.inner.lock().await.driver.is_none());
 
-    let _ = wait_fake_driver_startup(
-        &log,
-        engine.call(
-            startup_ctx(),
-            AppMethod::BindApp,
-            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-        ),
-    )
-    .await
-    .expect("bind_app");
-    let gen_before = engine.inner.lock().await.generation;
-
-    // First screenshot crashes the driver during cursor hide -> fails closed AND evicts driver.
-    let err = engine
-        .call(bound_ctx(), AppMethod::Screenshot, json!({}))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), "cursor_hide_unconfirmed");
-    assert!(
-        engine.inner.lock().await.driver.is_none(),
-        "dead driver must be evicted after hide transport loss"
-    );
-
-    // Next screenshot spawns a fresh driver (higher generation) and succeeds cleanly.
     let shot = wait_fake_driver_startup(
-        &log,
-        engine.call(
+        &rig.log,
+        rig.engine.call(
             startup_ctx_from(bound_ctx()),
             AppMethod::Screenshot,
             json!({}),
         ),
     )
     .await
-    .expect("second screenshot recovers with fresh driver");
-    assert!(shot.image.is_some());
-    assert!(engine.inner.lock().await.generation > gen_before);
+    .expect("recovers");
+    assert!(shot.image.is_some() && rig.engine.inner.lock().await.generation > gen_before);
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn emergency_stop_all_immediately_kills_inflight_call_before_deadline() {
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("calls.jsonl");
-    let ready = dir.path().join("slow-call.ready");
-    let extra = format!(
-        r#"
+    let rig = DriverRig::plain_with(Arc::new(Desk::default()), |dir| {
+        format!(
+            r#"
         if name == "list_apps":
-            with open({ready:?}, "w") as rf:
-                rf.write("ready\n")
-                rf.flush()
+            open({ready:?}, "w").write("ready\n")
             time.sleep(30)  # discipline-allow: test-fixed-sleep fake driver script, moved unchanged from cua/engine.rs
             handled = True
 "#,
-        ready = ready.display().to_string(),
-    );
-    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
-    let exe = write_fake_mcp_executable(dir.path(), "fake-driver-slow", &script);
-    let launch = DriverLaunch {
-        executable: exe,
-        state_dir: dir.path().join("cua"),
-        helper: None,
-    };
-    let desk = Arc::new(Desk::default());
-    let engine = Arc::new(CuaAppEngine::new(Some(launch), None, desk));
-
-    let eng = engine.clone();
+            ready = dir.join("slow-call.ready").display().to_string(),
+        )
+    });
+    let ready = rig.dir.path().join("slow-call.ready");
+    let eng = rig.engine.clone();
     let inflight = tokio::spawn(async move {
-        let mut c = ctx(None, None);
-        c.deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        eng.call(c, AppMethod::ListApps, json!({})).await
+        eng.call(startup_ctx(), AppMethod::ListApps, json!({}))
+            .await
     });
 
     let wait_start = std::time::Instant::now();
     while !ready.exists() {
-        assert!(
-            wait_start.elapsed() < Duration::from_secs(30),
-            "fake driver never started slow list_apps"
-        );
+        assert!(wait_start.elapsed() < Duration::from_secs(30));
         // discipline-allow: test-fixed-sleep moved unchanged from cua/engine.rs
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
@@ -878,26 +729,22 @@ async fn emergency_stop_all_immediately_kills_inflight_call_before_deadline() {
     let stop_started = std::time::Instant::now();
     let report = tokio::time::timeout(
         Duration::from_secs(5),
-        engine.emergency_stop_all(EMERGENCY_STOP_ESC_REASON),
+        rig.engine.emergency_stop_all(EMERGENCY_STOP_ESC_REASON),
     )
     .await
-    .expect("emergency_stop_all must not wait for 30s call deadline");
+    .expect("emergency_stop_all");
     assert_eq!(report.reason, EMERGENCY_STOP_ESC_REASON);
-    let call_outcome = tokio::time::timeout(Duration::from_secs(5), inflight)
-        .await
-        .expect("in-flight call must abort immediately")
-        .expect("task joined");
-    assert!(call_outcome.is_err());
     assert!(
-        stop_started.elapsed() < Duration::from_secs(5),
-        "emergency stop took {:?}",
-        stop_started.elapsed()
+        tokio::time::timeout(Duration::from_secs(5), inflight)
+            .await
+            .expect("aborts")
+            .expect("join")
+            .is_err()
     );
-    assert!(engine.is_emergency_stopped());
+    assert!(stop_started.elapsed() < Duration::from_secs(5) && rig.engine.is_emergency_stopped());
 }
 
-/// Host shutdown ends the live frames hub this engine built, with its capture process, along
-/// with the engine: the host keeps the hub until it exits, so nothing else would stop it (#4771).
+/// Host shutdown ends the live frames hub this engine built (#4771).
 #[tokio::test]
 async fn engine_shutdown_closes_the_live_frames_hub_it_built() {
     let engine = Arc::new(CuaAppEngine::new(None, None, Arc::new(Desk::default())));
@@ -909,10 +756,9 @@ async fn engine_shutdown_closes_the_live_frames_hub_it_built() {
         ask: crate::cua::live_frames::ViewerAsk::clamped(None, None),
     });
     engine.shutdown().await;
-    // Whatever the viewer was told before (no picture yet), its stream ends.
     tokio::time::timeout(Duration::from_secs(5), async {
         while viewer.next().await.is_some() {}
     })
     .await
-    .expect("the hub closed its viewers on engine shutdown");
+    .expect("hub closed viewers");
 }

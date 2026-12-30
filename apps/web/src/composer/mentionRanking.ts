@@ -1,8 +1,5 @@
-// Pure unified mention & skill ranking engine for GOAT 2 (G37 + D-2026-12-01-Q).
-// Formula (higher is better):
 //   score = 100 * M + min(30, K + B + 20 * F) + L
-//
-// Pure, deterministic, zero DOM/IO dependencies.
+// Kind, state and usage share a 30-point cap. The learned query bonus is separate.
 import type { MentionLatchRecord, MentionUsageMetadata } from "@goat2/client";
 import {
   foldSearchText,
@@ -208,11 +205,7 @@ function prepareQuery(rawQuery: string): PreparedQuery {
 
 const EMPTY_QUERY_MATCH: FieldMatchResult = { m: 0, tier: "empty", span: 0, matchedField: "primary" };
 
-/**
- * Evaluates text match `M` (0..1) across a candidate's primary, alias, and secondary fields.
- * Enforces multi-token semantics, the noise gate (`M < 0.20`, or `M < 0.55` when `|q| <= 2`),
- * and the app gate (apps never match scattered subsequences).
- */
+/** Every token must match. Apps never accept scattered matches. */
 function evaluateTextMatch(candidate: RankingCandidate, query: PreparedQuery): FieldMatchResult | null {
   const { phrase, tokens } = query;
   if (!phrase.folded) return EMPTY_QUERY_MATCH;
@@ -278,7 +271,6 @@ function evaluateTextMatch(candidate: RankingCandidate, query: PreparedQuery): F
   return result;
 }
 
-/** Computes state bonus (B) for a candidate. */
 export function computeStateBonus(state: MentionStateFlags | undefined): number {
   if (!state) return 0;
   let bonus = 0;
@@ -335,13 +327,8 @@ function mergeUsage(
   };
 }
 
-/**
- * Computes frecency `F` in [0, 1].
- * - GOAT usage: `S = sum w_i * 2^(-age_i / h)`, `F_goat = min(1, log2(1 + S) / log2(9))`.
- * - For apps, also incorporates macOS Spotlight / OS usage:
- *   `F_os = min(1, 2^(-age_days / 7) * log2(1 + useCount) / log2(65))`,
- *   `F = max(F_goat, 0.6 * F_os)`.
- */
+// Prefer the larger of the decayed GOAT pick score and 60% of the OS usage score.
+// Adding them could count the same app activity twice.
 export function computeFrecency(
   kind: MentionKind,
   usage: MentionCandidateUsage | undefined,
@@ -372,11 +359,8 @@ export function computeFrecency(
   return fGoat;
 }
 
-/**
- * Computes learned query latch `L` in [0, 25].
- * Applied ONLY when `M >= 0.5` and match is non-scattered.
- * Decays `u` by `0.975^days`; `L = min(25, 2.5 * u * (exact ? 2 : 1))`.
- */
+// Only non-scattered matches scoring at least 0.5 qualify for a learned bonus.
+// Exact queries earn twice the prefix bonus, up to the same 25-point cap.
 export function computeLatchBonus(
   foldedQuery: string,
   textMatch: number,
@@ -446,7 +430,6 @@ export function scoreMentions<T>(
   return ranked;
 }
 
-/** The menu order of two scored mentions: score, then the tie-breakers. */
 export function compareRankedMentions(a: RankedMention, b: RankedMention): number {
   if (Math.abs(b.score - a.score) > SCORE_EPSILON) return b.score - a.score;
   if (Math.abs(b.textMatch - a.textMatch) > SCORE_EPSILON) return b.textMatch - a.textMatch;
@@ -463,7 +446,6 @@ export function compareRankedMentions(a: RankedMention, b: RankedMention): numbe
   return a.candidate.id.localeCompare(b.candidate.id);
 }
 
-/** Ranks a list of candidates for `rawQuery` using the unified GOAT 2 scoring formula and tie-breakers. */
 export function rankMentions<T>(
   candidates: ReadonlyArray<RankingCandidate<T>>,
   rawQuery: string,

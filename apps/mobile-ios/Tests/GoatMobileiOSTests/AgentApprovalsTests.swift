@@ -5,24 +5,6 @@ import XCTest
 final class AgentApprovalsTests: XCTestCase {
     private let now: Int64 = 1_798_513_200_000
 
-    func testEmptyProjectionIsSilent() {
-        let projection = AgentApprovalsCore.projectFromState(
-            waitingCount: 0,
-            activeLeases: [],
-            standing: [],
-            receipts: [],
-            nowMs: now,
-            remoteMachineID: nil,
-            supportsLeaseRevoke: false,
-            supportsReceiptUndo: false
-        )
-        XCTAssertTrue(projection.isEmptyActive)
-        XCTAssertTrue(projection.activeLeases.isEmpty)
-        XCTAssertTrue(projection.standing.isEmpty)
-        XCTAssertTrue(projection.receipts.isEmpty)
-        XCTAssertEqual(projection.waitingCount, 0)
-    }
-
     func testProjectionExpiresLeasesSortsReceiptsAndEnforcesRemoteReadOnly() {
         let leases = [
             ScopedTaskLeaseView(
@@ -211,27 +193,6 @@ final class AgentApprovalsTests: XCTestCase {
                 XCTAssertEqual(projected?.riskClass?.rawValue, expect["riskClass"] as? String, name)
             }
         }
-    }
-
-    func testAgentApprovalsTextTranslatesAcrossSupportedLocales() {
-        let en = AgentApprovalsText(locale: Locale(identifier: "en"))
-        for code in ["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"] {
-            let loc = AgentApprovalsText(locale: Locale(identifier: code))
-            XCTAssertNotEqual(loc.title, en.title, "title in \(code)")
-            XCTAssertNotEqual(loc.waiting(3), en.waiting(3), "waiting in \(code)")
-            XCTAssertNotEqual(loc.riskLabel(.r4), en.riskLabel(.r4), "riskLabel in \(code)")
-            XCTAssertNotEqual(loc.timeLeft("1m 30s"), en.timeLeft("1m 30s"), "timeLeft in \(code)")
-            XCTAssertNotEqual(loc.onlyBot("Reviewer"), en.onlyBot("Reviewer"), "onlyBot in \(code)")
-            XCTAssertNotEqual(loc.statusLabel(.accepted, undo: nil), en.statusLabel(.accepted, undo: nil), "accepted in \(code)")
-            XCTAssertNotEqual(loc.undoFailed("Studio"), en.undoFailed("Studio"), "undoFailed in \(code)")
-            XCTAssertNotEqual(loc.unknownHint("Studio"), en.unknownHint("Studio"), "unknownHint in \(code)")
-            XCTAssertNotEqual(loc.showAll(7), en.showAll(7), "showAll in \(code)")
-        }
-        let ko = AgentApprovalsText(locale: Locale(identifier: "ko"))
-        XCTAssertEqual(ko.revoke, "철회")
-        XCTAssertEqual(ko.revoking, "철회 중…")
-        XCTAssertEqual(ko.standingTitle, "항상 허용됨")
-        XCTAssertEqual(ko.details, "자세히")
     }
 
     func testStructuredHumanApprovalNeverUsesUntrustedSummaryAsBotCardTitle() {

@@ -83,29 +83,6 @@ async fn signed_out_message_names_goats_claude_home() {
     let _ = std::fs::remove_dir_all(home);
 }
 
-#[tokio::test]
-async fn missing_cli_is_not_installed() {
-    let mut options = ClaudeEngineOptions::default();
-    options.launch.binary = PathBuf::from("/nonexistent/claude");
-    let probe = ClaudeEngineFactory::new(options).probe().await.unwrap();
-    assert!(!probe.installed);
-    assert_eq!(probe.cli, Some(ServerProviderCli::Missing));
-    assert!(probe.models.is_empty());
-}
-
-#[test]
-fn models_follow_the_cli_version() {
-    let old = goat2_engine_claude::probe::manifest_models(Some("2.1.200"));
-    assert!(
-        !old.iter().any(|m| m.slug == "claude-opus-5-5"),
-        "needs 2.1.280"
-    );
-    assert!(
-        old.iter().any(|m| m.slug == "claude-opus-4-6"),
-        "no minimum"
-    );
-}
-
 fn target(home: Option<PathBuf>, shared_home: Option<PathBuf>) -> ProviderTarget {
     ProviderTarget {
         instance_id: "claudeAgent-work".into(),

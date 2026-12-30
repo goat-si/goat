@@ -1,19 +1,6 @@
-//! Extensions beside the node and client sessions: account rooms (`/v1/account-room/<account>`, members proving an
-//! account with an entitlement and the `pen-account-room-v1` challenge) and push (`/v1/push/*`: device
-//! registration, signed notify requests, per-device, per-host and per-source rate limits, coalescing and dedupe,
-//! delivery workers, and the APNs (ES256 provider tokens, HTTP/2) and FCM (RS256 service-account OAuth) providers).
-//! The push service is a handle passed to the core, as Go's `Server.Push`.
-//!
-//! Both extensions need a verified entitlement and a few facts only the core knows (a request's source key and
-//! origin, the entitlement clock, revocations). P3-C ports `Entitlement` and its verifier and P3-A owns the core, so
-//! the extensions reach them through the ports in this file: [`Grant`] (what an extension reads from a verified
-//! entitlement) and [`EntitlementGate`] (Go's `s.Entitlements` and the `Server` helpers around it). P3-A's
-//! wiring implements them over P3-C's types; the tests here implement them over fakes.
-//!
-//! Ports: `pen/internal/relayserver/accountroom.go`, `push.go`, `push_http.go`, `push_provider.go`,
-//! `push_jwt.go`, `push_apns.go`, `push_fcm.go`.
-//!
-//! Owner: lane P3-D (with `serve/`).
+//! Account rooms and push share [`EntitlementGate`] for request identity and verification. [`Grant`] exposes
+//! verified claims. Ports of `pen/internal/relayserver/accountroom.go`, `push.go`, `push_http.go`,
+//! `push_provider.go`, `push_jwt.go`, `push_apns.go` and `push_fcm.go`.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -25,8 +12,7 @@ use crate::service::Peer;
 pub mod account_room;
 pub mod push;
 
-/// What an extension reads from a verified entitlement (P3-C's `Entitlement`, `entitlement.go:117-260`). The
-/// methods keep Go's names and meaning; P3-C's type implements this trait in the wiring PR.
+/// Verified entitlement fields available to extensions (`entitlement.go:117-260`).
 pub trait Grant: Send + Sync + 'static {
     /// `AccountID`.
     fn account_id(&self) -> &str;
@@ -46,23 +32,19 @@ pub trait Grant: Send + Sync + 'static {
     fn has_client_scope(&self) -> bool;
     /// `JTI`, empty when the token has none: revocation by jti kicks account-room members through it.
     fn jti(&self) -> &str;
-    /// `CapBytes`: a per-entitlement metered cap; above 0 an account room attaches the account's meter even when the
-    /// relay does not meter (`accountroom.go:208`).
+    /// A positive cap enables account-room metering even when disabled globally (`accountroom.go:208`).
     fn cap_bytes(&self) -> u64;
-    /// `EffectiveRateBytesPerSec`: above 0 an account room attaches a quota bucket even when the relay enforces no
-    /// quota (`accountroom.go:225`).
+    /// A positive rate enables account-room quotas even when disabled globally (`accountroom.go:225`).
     fn effective_rate_bytes_per_sec(&self) -> f64;
     /// `IssuedAt`, Unix seconds; 0 when the token has none. Revocations cut off by issue time compare against it.
     fn issued_at(&self) -> i64;
     /// `IsUnmetered`: the account's metered sessions are not charged against a cap.
     fn is_unmetered(&self) -> bool;
-    /// `ControlRate` and `ControlBurst`: the entitlement's own control allowance, 0 when it sets none
-    /// (`meter.go` `applyEntitlement`).
+    /// Entitlement control allowance, zero if unset (`meter.go`'s `applyEntitlement`).
     fn control_rate(&self) -> f64;
     fn control_burst(&self) -> f64;
 
-    /// Returns the concrete [`crate::policy::Entitlement`] when backed by one, so revocation checks and kicks see
-    /// the full verified entitlement without losing fields.
+    /// Expose the full [`crate::policy::Entitlement`] when available for revocation checks and kicks.
     fn as_entitlement(&self) -> Option<&crate::policy::Entitlement> {
         None
     }
@@ -130,11 +112,9 @@ pub enum EntitlementRefusal {
 
 /// The relay's entitlement verifier and the `Server` helpers the extensions call around it.
 pub trait EntitlementGate: Send + Sync + 'static {
-    /// Whether a verifier is configured (Go's `s.Entitlements != nil`). Without one every account-room and push
-    /// request is refused 403 "relay entitlement verifier not configured".
+    /// Without a verifier all account-room and push requests fail with 403.
     fn configured(&self) -> bool;
-    /// `extractEntitlementToken`: the bearer token of `Authorization`, else `X-Pen-Entitlement`; empty when
-    /// neither carries one.
+    /// Prefer the bearer token over `X-Pen-Entitlement`. Return empty if neither is present.
     fn token(&self, req: &Parts) -> String;
     /// `verifyEntitlementToken(r, token)`: verify against the request's origin and the entitlement clock.
     fn verify(
@@ -151,8 +131,7 @@ pub trait EntitlementGate: Send + Sync + 'static {
     fn now(&self) -> SystemTime;
     /// `s.Entitlements.skew()`, or `DefaultEntitlementSkew` without a verifier.
     fn skew(&self) -> Duration;
-    /// `clientSourceKey`: the per-source key (an IPv4 address or an IPv6 /64, or a trusted proxy's forwarded
-    /// address).
+    /// Source IPv4, IPv6 /64 or trusted proxy's forwarded address.
     fn source_key(&self, req: &Parts, peer: Peer) -> String;
     /// `requestOrigin`: the public origin, else `wss://<Host>` over TLS and `ws://<Host>` without.
     fn request_origin(&self, req: &Parts, peer: Peer) -> String;

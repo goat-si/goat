@@ -407,8 +407,11 @@ impl Providers {
                                     | settings::GROK_OCX_PASSTHROUGH
                                     | settings::USE_SYSTEM_LOGIN
                                     | settings::ASIDE_SHARE_ACTIVE_THREAD_MCP
-                            ) || (k.as_str() != settings::USE_SYSTEM_LOGIN
-                                && v.trim().eq_ignore_ascii_case("true"))
+                            ) || (!matches!(
+                                k.as_str(),
+                                settings::USE_SYSTEM_LOGIN
+                                    | settings::ASIDE_SHARE_ACTIVE_THREAD_MCP
+                            ) && v.trim().eq_ignore_ascii_case("true"))
                         })
                         .map(|(k, _)| k.clone())
                         .collect();
@@ -421,6 +424,9 @@ impl Providers {
                         )
                     {
                         names.insert(settings::USE_SYSTEM_LOGIN.to_owned());
+                    }
+                    if settings::shares_active_thread_mcp(&instance.driver, &instance.config) {
+                        names.insert(settings::ASIDE_SHARE_ACTIVE_THREAD_MCP.to_owned());
                     }
                     if instance.driver == crate::engine::acp::GROK {
                         let slot_store =

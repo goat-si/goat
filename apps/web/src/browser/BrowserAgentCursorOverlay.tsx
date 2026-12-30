@@ -1,8 +1,4 @@
-// Non-interactive DOM overlay hosting the unified <AgentCursor /> above a right-panel browser
-// surface. Aligns the cursor canvas to HostedBrowserWebview's live content viewport offsets
-// (supporting BrowserDeviceToolbar responsive emulation and scrolling), shares one host
-// agent_cursor subscription per HostClient, applies local cursor settings (visibility, name
-// label, window border, reduced motion), and dims smoothly while desktop reports human control.
+// Share one cursor subscription per client and dim the overlay while the person controls the tab.
 import { type TargetSize, windowBorderLook } from "@goat2/agent-cursor";
 import { AgentCursor } from "@goat2/agent-cursor/dom";
 import { useEffect, useRef, useState } from "react";
@@ -34,12 +30,8 @@ export interface BrowserCursorViewportBox {
   readonly height: number;
 }
 
-/**
- * Resolves the active webview content box relative to the overlay container.
- * Uses BrowserSurfaceContentPresentation when present (aligning with BrowserDeviceToolbar
- * offsets, responsive centering, and wrapper scroll), falling back to the measured container
- * or reported surface rect.
- */
+// Prefer the webview's content box to account for toolbar offsets, responsive centering
+// and scrolling. Fall back to the measured container or reported surface.
 export function resolveBrowserCursorViewportBox(input: {
   readonly content: BrowserSurfaceContentPresentation | null;
   readonly measuredSize: TargetSize;

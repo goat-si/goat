@@ -1,25 +1,9 @@
 #[cfg(unix)]
 #[tokio::test]
 async fn screen_binding_cua_bind_by_mention_id_resolves_and_preserves_approval_gate() {
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("driver.log");
-    let bundle_id = "si.goat.goat2.dev.computer-use";
-    let script =
-        fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, Some(bundle_id), &log, "");
-    let exe = write_fake_mcp_executable(dir.path(), "fake-helper-mention-bind", &script);
-    let helper = super::super::driver::HelperApp {
-        app: dir.path().join("FakeHelper.app"),
-        executable: exe,
-        bundle_id: bundle_id.to_owned(),
-        source: super::super::helper::HelperSource::Bundled,
-    };
-    let launch = DriverLaunch::through(helper, dir.path().join("cua"));
-    let desk = Arc::new(Desk::default());
-    // Deny approval on first attempt to prove mentionId NEVER bypasses CUA approval!
-    *desk.answer.lock().unwrap() = Some(AppAnswer::Deny);
-    let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
-
-    let hints = crate::screen::ScreenBindingHints::from_context_records(&[
+    let rig = DriverRig::helper("", desk_with(Some(AppAnswer::Deny)));
+    let mut call_ctx = ctx(None, None);
+    call_ctx.binding_hints = crate::screen::ScreenBindingHints::from_context_records(&[
         goat2_contracts::ComposerContextRecord::Window {
             mention_id: "win_te".into(),
             app_bundle_id: "com.apple.TextEdit".into(),
@@ -33,90 +17,62 @@ async fn screen_binding_cua_bind_by_mention_id_resolves_and_preserves_approval_g
             name: Some("TextEdit".into()),
         },
     ]);
-    let mut call_ctx = ctx(None, None);
-    call_ctx.binding_hints = hints;
 
-    // 1. Unknown mentionId is refused with unsupported (before approval/driver).
-    let err = engine
-        .call(
-            call_ctx.clone(),
-            AppMethod::BindApp,
-            json!({"mentionId": "win_missing"}),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), "unsupported");
-    assert!(err.nothing_sent());
-
-    // 2. Mismatched bundleId fails closed with invalid_argument.
-    let err = engine
-        .call(
-            call_ctx.clone(),
-            AppMethod::BindApp,
+    for (args, expected) in [
+        (json!({"mentionId": "win_missing"}), "unsupported"),
+        (
             json!({"mentionId": "win_te", "bundleId": "com.evil.Other"}),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), "invalid_argument");
-    assert!(err.nothing_sent());
-
-    // 3. Mismatched windowId fails closed with invalid_argument.
-    let err = engine
-        .call(
-            call_ctx.clone(),
-            AppMethod::BindApp,
+            "invalid_argument",
+        ),
+        (
             json!({"mentionId": "win_te", "windowId": 999}),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), "invalid_argument");
-    assert!(err.nothing_sent());
+            "invalid_argument",
+        ),
+        (json!({"mentionId": "win_te"}), "app_denied"),
+    ] {
+        let err = rig
+            .engine
+            .call(call_ctx.clone(), AppMethod::BindApp, args.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), expected, "{args}");
+        assert!(err.nothing_sent(), "{args}");
+    }
 
-    // 4. Valid window mentionId still hits CUA approval gate (denied while desk returns Deny).
-    let err = engine
-        .call(
-            call_ctx.clone(),
-            AppMethod::BindApp,
-            json!({"mentionId": "win_te"}),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), "app_denied");
-    assert!(err.nothing_sent());
-
-    // 5. On a new run where the person approves, valid window mentionId binds authoritative
-    // bundle_id + window_id.
-    *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+    *rig.desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
     call_ctx.run_id = RunId::new("run-2");
-    let bound = engine
+    let bound = rig
+        .engine
         .call(
             call_ctx.clone(),
             AppMethod::BindApp,
             json!({"mentionId": "win_te"}),
         )
         .await
-        .expect("approved window mentionId should bind");
+        .expect("approved window mentionId");
     assert_eq!(bound.value["binding"]["windowId"], json!(7));
 
-    // 6. Valid app mentionId + window_id also binds once approved, while mismatched bundleId fails.
-    let err = engine
-        .call(
-            call_ctx.clone(),
-            AppMethod::BindApp,
-            json!({"mentionId": "app_te", "bundleId": "com.other.App", "window_id": 7}),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), "invalid_argument");
-
-    let bound_app = engine
+    assert_eq!(
+        rig.engine
+            .call(
+                call_ctx.clone(),
+                AppMethod::BindApp,
+                json!({"mentionId": "app_te", "bundleId": "com.other.App", "window_id": 7})
+            )
+            .await
+            .unwrap_err()
+            .code(),
+        "invalid_argument"
+    );
+    let bound_app = rig
+        .engine
         .call(
             call_ctx,
             AppMethod::BindApp,
             json!({"mentionId": "app_te", "window_id": 7}),
         )
         .await
-        .expect("approved app mentionId + window_id should bind");
+        .expect("approved app mentionId");
     assert_eq!(bound_app.value["binding"]["windowId"], json!(7));
 }
 
@@ -124,361 +80,232 @@ async fn screen_binding_cua_bind_by_mention_id_resolves_and_preserves_approval_g
 #[tokio::test]
 async fn screenshot_waits_for_overlay_hide_ack_before_get_window_state_and_does_not_hang_on_timeout()
  {
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("calls.jsonl");
-    let events_log = dir.path().join("timing.jsonl");
-    let ready_file = dir.path().join("ack.ready");
-    let ack_mode = dir.path().join("ack.mode");
-    std::fs::write(&ack_mode, "delay\n").unwrap();
-    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
-    let extra = format!(
-        r#"
+    let rig = DriverRig::helper_with(desk_with(Some(AppAnswer::AlwaysAllow)), |dir| {
+        let ack_mode = dir.join("ack.mode");
+        std::fs::write(&ack_mode, "delay\n").unwrap();
+        format!(
+            r#"
         if not hasattr(log_event, "_ack_started"):
             log_event._ack_started = True
-            import threading
             def watch_overlay_ack():
                 try:
                     ov_fd = overlay_fd()
                     with os.fdopen(os.dup(ov_fd), "r", buffering=1) as ov:
-                        with open({ready_file:?}, "w") as rf:
-                            rf.write("ready\n")
-                            rf.flush()
+                        open({ready:?}, "w").write("ready\n")
                         fail_once_done = False
                         for ov_line in ov:
-                            msg = json.loads(ov_line)
-                            seq = msg.get("seq", 0)
-                            cmd = msg.get("command", {{}})
-                            if cmd.get("op") == "hide" and seq > 0:
+                            msg = json.loads(ov_line); seq = msg.get("seq", 0)
+                            if msg.get("command", {{}}).get("op") == "hide" and seq > 0:
                                 mode = open({ack_mode:?}).read().strip()
                                 if mode == "delay":
                                     time.sleep(0.02)  # discipline-allow: test-fixed-sleep fake driver script, moved unchanged from cua/engine.rs
-                                    with open({events_log:?}, "a") as ef:
-                                        ef.write(json.dumps({{"event": "ack_sent", "seq": seq, "t": time.monotonic()}}) + "\n")
-                                        ef.flush()
+                                    open({events_log:?}, "a").write(json.dumps({{"event": "ack_sent", "seq": seq, "t": time.monotonic()}}) + "\n")
                                     os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
                                 elif mode == "negative":
                                     os.write(ov_fd, (json.dumps({{"ack": seq, "ok": False}}) + "\n").encode())
                                 elif mode == "close":
-                                    os.close(ov_fd)
-                                    return
+                                    os.close(ov_fd); return
                                 elif mode == "fail_once":
                                     if not fail_once_done:
                                         fail_once_done = True
                                         os.write(ov_fd, (json.dumps({{"ack": seq, "ok": False}}) + "\n").encode())
                                     else:
-                                        with open({events_log:?}, "a") as ef:
-                                            ef.write(json.dumps({{"event": "retry_ack_sent", "seq": seq, "t": time.monotonic()}}) + "\n")
-                                            ef.flush()
+                                        open({events_log:?}, "a").write(json.dumps({{"event": "retry_ack_sent", "seq": seq, "t": time.monotonic()}}) + "\n")
                                         os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
-                except Exception:
-                    pass
+                except Exception: pass
             threading.Thread(target=watch_overlay_ack, daemon=True).start()
         if name == "get_window_state":
             if args.get("include_screenshot"):
-                with open({events_log:?}, "a") as ef:
-                    ef.write(json.dumps({{"event": "get_window_state", "t": time.monotonic()}}) + "\n")
-                    ef.flush()
-            structured = {{
-                "pid": 42,
-                "window_id": 7,
-                "window_title": "Doc",
-                "window_bounds": {{"x": 0, "y": 0, "w": 400, "h": 300}},
-                "screenshot_width": 1,
-                "screenshot_height": 1,
-                "tree_markdown": "- [0] AXWindow \"Doc\"",
-                "elements_complete": True,
-                "snapshot_id": "snap-1",
-                "elements": [
-                    {{"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Doc", "frame": {{"x": 0, "y": 0, "w": 400, "h": 300}}}}
-                ],
-            }}
-            content = [
-                {{"type": "text", "text": "window"}},
-                {{"type": "image", "mimeType": "image/png", "data": "{png_b64}"}},
-            ]
-            send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result(structured, content)}})
-            handled = True
+                open({events_log:?}, "a").write(json.dumps({{"event": "get_window_state", "t": time.monotonic()}}) + "\n")
+            reply_win(req_id, bounds={{"x": 0, "y": 0, "w": 400, "h": 300}}, shot=True); handled = True
 "#,
-        ready_file = ready_file.display().to_string(),
-        ack_mode = ack_mode.display().to_string(),
-        events_log = events_log.display().to_string(),
-        png_b64 = png_b64,
+            ready = dir.join("ack.ready").display().to_string(),
+            ack_mode = ack_mode.display().to_string(),
+            events_log = dir.join("timing.jsonl").display().to_string(),
+        )
+    });
+    let (events_log, ready_file, ack_mode) = (
+        rig.dir.path().join("timing.jsonl"),
+        rig.dir.path().join("ack.ready"),
+        rig.dir.path().join("ack.mode"),
     );
-    let bundle_id = "si.goat.goat2.dev.computer-use";
-    let script = fake_mcp_driver_script(
-        super::super::pin::DRIVER_VERSION,
-        Some(bundle_id),
-        &log,
-        &extra,
-    );
-    let exe = write_fake_mcp_executable(dir.path(), "fake-helper-ack-order", &script);
-    let helper = super::super::driver::HelperApp {
-        app: dir.path().join("FakeHelper.app"),
-        executable: exe,
-        bundle_id: bundle_id.to_owned(),
-        source: super::super::helper::HelperSource::Bundled,
-    };
-    let launch = DriverLaunch::through(helper, dir.path().join("cua"));
-    let desk = Arc::new(Desk::default());
-    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
-    let engine = CuaAppEngine::new(Some(launch), None, desk);
     let events_seen = Arc::new(std::sync::Mutex::new(Vec::<
         goat2_host_screen::cursor::CursorPhaseEvent,
     >::new()));
     let sink = events_seen.clone();
-    engine.set_cursor_phases(ScreenCursorPhases::new(move |event| {
-        sink.lock().unwrap().push(event)
-    }));
+    rig.engine
+        .set_cursor_phases(ScreenCursorPhases::new(move |event| {
+            sink.lock().unwrap().push(event)
+        }));
+    *rig.engine.overlay_hide_ack_timeout.write().unwrap() = Duration::from_secs(2);
 
-    // Generous ack timeout for the ordering sub-test so CPU load can never cause a spurious timeout.
-    *engine.overlay_hide_ack_timeout.write().unwrap() = Duration::from_secs(2);
-
-    let _ = wait_fake_driver_startup(
-        &log,
-        engine.call(
-            startup_ctx(),
-            AppMethod::BindApp,
-            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-        ),
-    )
-    .await
-    .expect("bind_app");
+    bind_textedit(&rig.engine, &rig.log).await;
     let wait_ready = std::time::Instant::now();
     while !ready_file.exists() {
-        assert!(
-            wait_ready.elapsed() < Duration::from_secs(10),
-            "fd 3 ack watcher never became ready"
-        );
+        assert!(wait_ready.elapsed() < Duration::from_secs(10));
         // discipline-allow: test-fixed-sleep moved unchanged from cua/engine.rs
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let _ = engine
+
+    // 1. Delayed ack completes before get_window_state.
+    rig.engine
         .call(bound_ctx(), AppMethod::Screenshot, json!({}))
         .await
-        .expect("screenshot with delayed ack");
-
-    let events: Vec<Value> = std::fs::read_to_string(&events_log)
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    let ack_idx = events
-        .iter()
-        .position(|e| e["event"] == "ack_sent")
-        .expect("ack_sent recorded");
-    let shot_idx = events
-        .iter()
-        .position(|e| e["event"] == "get_window_state")
-        .expect("get_window_state recorded");
+        .expect("delayed ack");
+    let events = read_jsonl(&events_log);
     assert!(
-        ack_idx < shot_idx,
-        "get_window_state must wait for overlay hide ack before capturing: {events:?}"
-    );
-
-    // 2. A negative ack (`ok: false`) triggers one retry before capturing (v1 parity).
-    std::fs::write(&ack_mode, "fail_once\n").unwrap();
-    let _ = engine
-        .call(bound_ctx(), AppMethod::Screenshot, json!({}))
-        .await
-        .expect("screenshot succeeds when capture hide retry confirms");
-    let events_after_retry: Vec<Value> = std::fs::read_to_string(&events_log)
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert!(
-        events_after_retry
+        events
             .iter()
-            .any(|e| e["event"] == "retry_ack_sent"),
-        "retry_ack_sent must be recorded before second capture: {events_after_retry:?}"
+            .position(|e| e["event"] == "ack_sent")
+            .unwrap()
+            < events
+                .iter()
+                .position(|e| e["event"] == "get_window_state")
+                .unwrap()
     );
-    let shot_count_before_silent = events_after_retry
+
+    // 2. Negative ack retries once before capturing.
+    std::fs::write(&ack_mode, "fail_once\n").unwrap();
+    rig.engine
+        .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+        .await
+        .expect("retry succeeds");
+    let after_retry = read_jsonl(&events_log);
+    assert!(after_retry.iter().any(|e| e["event"] == "retry_ack_sent"));
+    let shot_count_before_silent = after_retry
         .iter()
         .filter(|e| e["event"] == "get_window_state")
         .count();
 
-    // 3. If both the initial hide and its single retry fail to confirm (silent timeout),
-    //    screenshot MUST fail closed (`cursor_hide_unconfirmed`, Effect::NotSent) without
-    //    ever calling `get_window_state` (v1 ComputerUseCaptureHide.ts:8-31).
-    *engine.overlay_hide_ack_timeout.write().unwrap() = Duration::from_millis(80);
+    // 3. Silent timeout fails closed (cursor_hide_unconfirmed) without calling get_window_state.
+    *rig.engine.overlay_hide_ack_timeout.write().unwrap() = Duration::from_millis(80);
     std::fs::write(&ack_mode, "silent\n").unwrap();
     let started = std::time::Instant::now();
-    let err = engine
+    let err = rig
+        .engine
         .call(bound_ctx(), AppMethod::Screenshot, json!({}))
         .await
-        .expect_err("screenshot must fail closed when fd 3 hide ack times out");
-    assert_eq!(err.code(), "cursor_hide_unconfirmed");
-    assert_eq!(err.effect(), Effect::NotSent);
+        .expect_err("timeout");
+    assert_eq!(
+        (err.code(), err.effect()),
+        ("cursor_hide_unconfirmed", Effect::NotSent)
+    );
     assert!(
         started.elapsed() >= Duration::from_millis(120)
-            && started.elapsed() < Duration::from_secs(5),
-        "expected bounded initial+retry hide wait (~160ms), elapsed {:?}",
-        started.elapsed()
+            && started.elapsed() < Duration::from_secs(5)
     );
-    let shot_count_after_silent = std::fs::read_to_string(&events_log)
-        .unwrap()
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|e| e["event"] == "get_window_state")
-        .count();
     assert_eq!(
-        shot_count_after_silent, shot_count_before_silent,
-        "get_window_state must NEVER be called when fd 3 hide confirmation fails"
+        read_jsonl(&events_log)
+            .iter()
+            .filter(|e| e["event"] == "get_window_state")
+            .count(),
+        shot_count_before_silent
     );
-    // A refused capture leaves the agent cursor where it was (no capture pause before the
-    // hide is confirmed), and neither a negative ack nor a closed overlay channel captures.
-    // A tracked call first makes this thread's cursor target live, so a capture pause would
-    // show up as a Hidden(Capture) phase event.
-    engine
+
+    // 4. Negative ack / closed channel also refuse without pausing cursor or capturing.
+    rig.engine
         .call(bound_ctx(), AppMethod::GetAccessibilityTree, json!({}))
         .await
         .expect("activate cursor");
     let tracked = events_seen.lock().unwrap().len();
-    assert!(
-        tracked > 0,
-        "the tracked call must emit cursor phase events"
-    );
+    assert!(tracked > 0);
     for mode in ["negative", "close"] {
         std::fs::write(&ack_mode, format!("{mode}\n")).unwrap();
-        let error = engine
-            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), "cursor_hide_unconfirmed", "mode {mode}");
-        let seen = events_seen.lock().unwrap();
+        assert_eq!(
+            rig.engine
+                .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+                .await
+                .unwrap_err()
+                .code(),
+            "cursor_hide_unconfirmed"
+        );
         assert!(
-            !seen[tracked..]
+            !events_seen.lock().unwrap()[tracked..]
                 .iter()
-                .any(|e| e.hide_reason == Some(CursorHideReason::Capture)),
-            "refused capture paused the agent cursor in mode {mode}"
+                .any(|e| e.hide_reason == Some(CursorHideReason::Capture))
         );
     }
     assert_eq!(
-        std::fs::read_to_string(&events_log)
-            .unwrap()
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        read_jsonl(&events_log)
+            .iter()
             .filter(|e| e["event"] == "get_window_state")
             .count(),
-        shot_count_before_silent,
-        "a negative ack or closed channel must never capture"
+        shot_count_before_silent
     );
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn fd3_human_input_never_pauses_engine_or_interrupts_the_helper() {
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("calls.jsonl");
-    let overlay_dir = dir.path().join("overlays");
-    std::fs::create_dir_all(&overlay_dir).unwrap();
-    let ready = dir.path().join("hi.ready");
-    let trigger_real = dir.path().join("hi-real.trigger");
-    let sent_real = dir.path().join("hi-real.sent");
-    let extra = format!(
-        r#"
+    let rig = DriverRig::bound_helper_with(AppAnswer::AlwaysAllow, |dir| {
+        let overlay_dir = dir.join("overlays");
+        std::fs::create_dir_all(&overlay_dir).unwrap();
+        format!(
+            r#"
         if not hasattr(log_event, "_hi_started"):
             log_event._hi_started = True
-            import threading
             def watch_overlay():
                 try:
                     ov_fd = overlay_fd()
                     per_pid_log = os.path.join({overlay_dir:?}, f"overlay-{{os.getpid()}}.jsonl")
                     with os.fdopen(os.dup(ov_fd), "r", buffering=1) as ov:
-                        with open({ready:?}, "w") as rf:
-                            rf.write(str(os.getpid()))
-                            rf.flush()
+                        open({ready:?}, "w").write(str(os.getpid()))
                         for ov_line in ov:
-                            with open(per_pid_log, "a") as of:
-                                of.write(ov_line)
-                                of.flush()
-                            msg = json.loads(ov_line)
-                            seq = msg.get("seq", 0)
-                            cmd = msg.get("command", {{}})
-                            if cmd.get("op") == "barrier_goatcua1" and seq > 0:
-                                # Write GOATCUA1-tagged event BEFORE ack on the same FIFO overlay
-                                # socket so receiving the ack proves the reader processed it.
+                            open(per_pid_log, "a").write(ov_line)
+                            msg = json.loads(ov_line); seq = msg.get("seq", 0)
+                            if msg.get("command", {{}}).get("op") == "barrier_goatcua1" and seq > 0:
                                 os.write(ov_fd, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5, "userData": {tag}}}}}) + "\n").encode())
                                 os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
-                except Exception:
-                    pass
+                except Exception: pass
             def watch_hi():
-                while not os.path.exists({trigger_real:?}):
+                while not os.path.exists({trigger:?}):
                     time.sleep(0.01)  # discipline-allow: test-fixed-sleep fake driver script, moved unchanged from cua/engine.rs
                 os.write(overlay_fd(), (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5}}}}) + "\n").encode())
-                open({sent_real:?}, "w").close()
+                open({sent:?}, "w").close()
             threading.Thread(target=watch_overlay, daemon=True).start()
             threading.Thread(target=watch_hi, daemon=True).start()
 "#,
-        overlay_dir = overlay_dir.display().to_string(),
-        ready = ready.display().to_string(),
-        trigger_real = trigger_real.display().to_string(),
-        sent_real = sent_real.display().to_string(),
-        tag = super::super::driver::DRIVER_EVENT_USER_DATA_TAG,
+            overlay_dir = overlay_dir.display().to_string(),
+            ready = dir.join("hi.ready").display().to_string(),
+            trigger = dir.join("hi-real.trigger").display().to_string(),
+            sent = dir.join("hi-real.sent").display().to_string(),
+            tag = super::super::driver::DRIVER_EVENT_USER_DATA_TAG,
+        )
+    })
+    .await;
+    let (overlay_dir, ready, trigger_real, sent_real) = (
+        rig.dir.path().join("overlays"),
+        rig.dir.path().join("hi.ready"),
+        rig.dir.path().join("hi-real.trigger"),
+        rig.dir.path().join("hi-real.sent"),
     );
-    let bundle_id = "si.goat.goat2.dev.computer-use";
-    let script = fake_mcp_driver_script(
-        super::super::pin::DRIVER_VERSION,
-        Some(bundle_id),
-        &log,
-        &extra,
-    );
-    let exe = write_fake_mcp_executable(dir.path(), "fake-helper-hi", &script);
-    let helper = super::super::driver::HelperApp {
-        app: dir.path().join("FakeHelper.app"),
-        executable: exe,
-        bundle_id: bundle_id.to_owned(),
-        source: super::super::helper::HelperSource::Bundled,
-    };
-    let launch = DriverLaunch::through(helper, dir.path().join("cua"));
-    let desk = Arc::new(Desk::default());
-    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
-    let engine = CuaAppEngine::new(Some(launch), None, desk);
 
-    // Bind + press_key so the input lease judging window is active.
-    let _ = wait_fake_driver_startup(
-        &log,
-        engine.call(
-            startup_ctx(),
-            AppMethod::BindApp,
-            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-        ),
-    )
-    .await
-    .expect("bind_app");
     let wait_ready = std::time::Instant::now();
     while !ready.exists()
         || std::fs::read_to_string(&ready).ok()
-            != std::fs::read_to_string(log.with_extension("initialize-ready")).ok()
+            != std::fs::read_to_string(rig.log.with_extension("initialize-ready")).ok()
     {
         assert!(wait_ready.elapsed() < Duration::from_secs(10));
         // discipline-allow: test-fixed-sleep moved unchanged from cua/engine.rs
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let _ = engine
+    rig.engine
         .call(bound_ctx(), AppMethod::PressKey, json!({"key": "a"}))
         .await
-        .expect("press_key opens judging window");
+        .expect("press_key");
 
-    // 1. GOATCUA1-tagged event must NOT pause the engine (synchronized via same-socket ack barrier).
-    let outcome = {
-        let inner = engine.inner.lock().await;
-        let driver = inner.driver.as_ref().expect("active driver");
-        driver
+    let send_barrier = || async {
+        let inner = rig.engine.inner.lock().await;
+        inner
+            .driver
+            .as_ref()
+            .unwrap()
             .send_overlay_and_wait(json!({"op": "barrier_goatcua1"}), Duration::from_secs(5))
             .await
     };
-    assert_eq!(outcome, OverlayHideOutcome::Confirmed);
-    assert!(
-        !engine.pause().is_paused(),
-        "GOATCUA1-tagged event must never pause CUA"
-    );
+    assert_eq!(send_barrier().await, OverlayHideOutcome::Confirmed);
+    assert!(!rig.engine.pause().is_paused());
 
-    // 2. A person's real humanInput never pauses the engine (GOAT 1 parity, owner 2026-12-03:
-    //    moving the mouse elsewhere must not stop background work) and sends no hide with
-    //    reason=human_input, which makes the helper interrupt its in-flight native work. The
-    //    barrier's ack comes after the humanInput line on the same fd 3 socket, so the reader
-    //    has handled it when the ack arrives.
     std::fs::write(&trigger_real, "go\n").unwrap();
     let wait_sent = std::time::Instant::now();
     while !sent_real.exists() {
@@ -486,114 +313,53 @@ async fn fd3_human_input_never_pauses_engine_or_interrupts_the_helper() {
         // discipline-allow: test-fixed-sleep moved unchanged from cua/engine.rs
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let outcome = {
-        let inner = engine.inner.lock().await;
-        let driver = inner.driver.as_ref().expect("active driver");
-        driver
-            .send_overlay_and_wait(json!({"op": "barrier_goatcua1"}), Duration::from_secs(5))
-            .await
-    };
-    assert_eq!(outcome, OverlayHideOutcome::Confirmed);
-    assert!(
-        !engine.pause().is_paused(),
-        "a person's ordinary input must not pause computer use"
-    );
+    assert_eq!(send_barrier().await, OverlayHideOutcome::Confirmed);
+    assert!(!rig.engine.pause().is_paused());
     let interrupted = std::fs::read_dir(&overlay_dir)
         .unwrap()
         .flatten()
-        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
-        .flat_map(|raw| {
-            raw.lines()
-                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                .collect::<Vec<_>>()
-        })
+        .flat_map(|e| read_jsonl(&e.path()))
         .any(|e| e["command"]["op"] == "hide" && e["command"]["reason"] == "human_input");
-    assert!(
-        !interrupted,
-        "no hide with reason=human_input reaches the helper"
-    );
+    assert!(!interrupted);
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn fd3_person_stop_triggers_during_bound_session_without_input_lease() {
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("calls.jsonl");
-    let ready = dir.path().join("esc.ready");
-    let trigger = dir.path().join("esc.trigger");
-    let extra = format!(
-        r#"
+    let rig = DriverRig::bound_helper_with(AppAnswer::AlwaysAllow, |dir| {
+        format!(
+            r#"
         if not hasattr(log_event, "_bound_esc_started"):
             log_event._bound_esc_started = True
-            import threading
             def watch_esc():
-                with open({ready:?}, "w") as rf:
-                    rf.write("ready\n")
-                    rf.flush()
+                open({ready:?}, "w").write("ready\n")
                 while not os.path.exists({trigger:?}):
                     time.sleep(0.01)  # discipline-allow: test-fixed-sleep fake driver script, moved unchanged from cua/engine.rs
                 os.write(overlay_fd(), b'{{"personStop":"person_panic_chord"}}\n')
             threading.Thread(target=watch_esc, daemon=True).start()
         if name == "get_window_state":
-            structured = {{
-                "pid": 42,
-                "window_id": 7,
-                "window_title": "Doc",
-                "window_bounds": {{"x": 0, "y": 0, "w": 400, "h": 300}},
-                "tree_markdown": "- [0] AXWindow \"Doc\"",
-                "elements_complete": True,
-                "snapshot_id": "snap-1",
-                "elements": [
-                    {{"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Doc", "frame": {{"x": 0, "y": 0, "w": 400, "h": 300}}}}
-                ],
-            }}
-            send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result(structured)}})
-            handled = True
+            reply_win(req_id, bounds={{"x": 0, "y": 0, "w": 400, "h": 300}}); handled = True
 "#,
-        ready = ready.display().to_string(),
-        trigger = trigger.display().to_string(),
+            ready = dir.join("esc.ready").display().to_string(),
+            trigger = dir.join("esc.trigger").display().to_string(),
+        )
+    })
+    .await;
+    let (ready, trigger) = (
+        rig.dir.path().join("esc.ready"),
+        rig.dir.path().join("esc.trigger"),
     );
-    let bundle_id = "si.goat.goat2.dev.computer-use";
-    let script = fake_mcp_driver_script(
-        super::super::pin::DRIVER_VERSION,
-        Some(bundle_id),
-        &log,
-        &extra,
-    );
-    let exe = write_fake_mcp_executable(dir.path(), "fake-helper-bound-esc", &script);
-    let helper = super::super::driver::HelperApp {
-        app: dir.path().join("FakeHelper.app"),
-        executable: exe,
-        bundle_id: bundle_id.to_owned(),
-        source: super::super::helper::HelperSource::Bundled,
-    };
-    let launch = DriverLaunch::through(helper, dir.path().join("cua"));
-    let desk = Arc::new(Desk::default());
-    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
-    let engine = CuaAppEngine::new(Some(launch), None, desk);
-
-    // Bind + observe only (NO input call, so active_until == 0 and no call is in flight).
-    let _ = wait_fake_driver_startup(
-        &log,
-        engine.call(
-            startup_ctx(),
-            AppMethod::BindApp,
-            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-        ),
-    )
-    .await
-    .expect("bind_app");
-    let _ = engine
+    rig.engine
         .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
         .await
-        .expect("get_window_state");
+        .expect("observe");
     assert_eq!(
-        engine
+        rig.engine
             .active_until
             .load(std::sync::atomic::Ordering::Acquire),
-        0,
-        "observe-only session has no input lease"
+        0
     );
+
     let wait_ready = std::time::Instant::now();
     while !ready.exists() {
         assert!(wait_ready.elapsed() < Duration::from_secs(10));
@@ -602,11 +368,8 @@ async fn fd3_person_stop_triggers_during_bound_session_without_input_lease() {
     }
     std::fs::write(&trigger, "go\n").unwrap();
     let wait_stop = std::time::Instant::now();
-    while !engine.is_emergency_stopped() {
-        assert!(
-            wait_stop.elapsed() < Duration::from_secs(5),
-            "personStop must trigger during an active bound session even without input lease"
-        );
+    while !rig.engine.is_emergency_stopped() {
+        assert!(wait_stop.elapsed() < Duration::from_secs(5));
         // discipline-allow: test-fixed-sleep moved unchanged from cua/engine.rs
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -614,23 +377,16 @@ async fn fd3_person_stop_triggers_during_bound_session_without_input_lease() {
 
 #[tokio::test]
 async fn session_lock_halts_sessions_invalidates_readiness_and_unlock_preserves_emergency_stop() {
-    let desk = Arc::new(Desk::default());
-    let engine = CuaAppEngine::new(None, None, desk);
+    let engine = CuaAppEngine::new(None, None, Arc::new(Desk::default()));
     let thread = ThreadId::new("t");
 
-    // Seed a cached Ready answer to verify lock/invalidate_readiness clears it.
     *engine.ready.lock().unwrap() = Some((std::time::Instant::now(), AppReadiness::Ready));
-    // Only a host that serves computer use reads the cache; elsewhere (Linux CI) readiness
-    // answers computer_use_unavailable before it, and the lock checks below come first anyway.
     if super::super::status::serves() {
         assert_eq!(engine.readiness(&thread).await, AppReadiness::Ready);
     }
-
-    // Explicit invalidate_readiness clears the cache.
     engine.invalidate_readiness();
     assert!(engine.ready.lock().unwrap().is_none());
 
-    // Lock clears cached Ready and refuses both readiness and call with `screen_locked`.
     *engine.ready.lock().unwrap() = Some((std::time::Instant::now(), AppReadiness::Ready));
     engine
         .on_session_lock(true, &["screen_locked".to_owned()])
@@ -646,21 +402,17 @@ async fn session_lock_halts_sessions_invalidates_readiness_and_unlock_preserves_
     let err = engine
         .call(ctx(None, None), AppMethod::ListApps, json!({}))
         .await
-        .expect_err("call must be refused while locked");
+        .expect_err("locked");
     assert_eq!(err.code(), "screen_locked");
     assert!(err.nothing_sent());
     let state = engine.cua_activity_state();
-    assert!(state.session_locked);
-    assert!(!state.active);
+    assert!(state.session_locked && !state.active);
 
-    // Unlock clears session_locked and keeps ready cache invalidated.
     engine
         .on_session_lock(false, &["screen_unlocked".to_owned()])
         .await;
-    assert!(!engine.is_session_locked());
-    assert!(engine.ready.lock().unwrap().is_none());
+    assert!(!engine.is_session_locked() && engine.ready.lock().unwrap().is_none());
 
-    // Emergency stop must NEVER be lifted by lock -> unlock!
     let _ = engine.emergency_stop_esc().await;
     assert!(engine.is_emergency_stopped());
     engine
@@ -669,16 +421,11 @@ async fn session_lock_halts_sessions_invalidates_readiness_and_unlock_preserves_
     engine
         .on_session_lock(false, &["screen_unlocked".to_owned()])
         .await;
-    assert!(
-        engine.is_emergency_stopped(),
-        "session unlock must NEVER lift an explicit human emergency stop"
-    );
+    assert!(engine.is_emergency_stopped());
 }
 
 #[tokio::test]
 async fn refusal_paused_records_resume_card_for_cross_thread_resume() {
-    // Trigger a human pause DURING `gate()`'s `desk.run_active()` await (after the initial
-    // `paused_at` check passes as None) so `admit()` hits the `Err(Refusal::Paused)` arm!
     struct PauseDuringRunActiveDesk {
         pause: std::sync::Mutex<Option<Arc<std::sync::Mutex<ScreenPause>>>>,
         asked_resume: std::sync::Mutex<Vec<(ThreadId, RunId, i64)>>,
@@ -691,10 +438,9 @@ async fn refusal_paused_records_resume_card_for_cross_thread_resume() {
         async fn answer(&self, _: &ThreadId, _: &RunId, _: &str) -> Option<AppAnswer> {
             Some(AppAnswer::AlwaysAllow)
         }
-        async fn run_active(&self, _thread: &ThreadId) -> bool {
+        async fn run_active(&self, _: &ThreadId) -> bool {
             if let Some(pause) = self.pause.lock().unwrap().as_ref() {
-                let t = now_ms();
-                pause.lock().unwrap().hold_for_person(t);
+                pause.lock().unwrap().hold_for_person(now_ms());
             }
             false
         }
@@ -718,34 +464,25 @@ async fn refusal_paused_records_resume_card_for_cross_thread_resume() {
     });
     let engine = CuaAppEngine::new(None, None, desk.clone());
     *desk.pause.lock().unwrap() = Some(engine.pause.clone());
-
-    // Seed a lease held by another thread so `admit()` first returns `Err(Refusal::Busy)`
-    // and enters `desk.run_active()`, which injects the pause so the second `admit()`
-    // returns `Err(Refusal::Paused)`!
     engine
         .record_test_lease(&ThreadId::new("other-thread"))
         .await;
     assert!(engine.pause().paused_at().is_none());
 
-    let now = now_ms();
     let mut inner = engine.inner.lock().await;
     let err = engine
-        .gate(&mut inner, &ctx(None, None), &AppNeed::Every, now)
+        .gate(&mut inner, &ctx(None, None), &AppNeed::Every, now_ms())
         .await
-        .expect_err("Refusal::Paused must refuse with screen_paused");
+        .expect_err("paused");
     assert_eq!(err.code(), "screen_paused");
     let paused_at = engine.pause().paused_at().expect("paused during gate");
     assert_eq!(
         desk.asked_resume.lock().unwrap().as_slice(),
         &[(ThreadId::new("thread-a"), RunId::new("run-1"), paused_at)]
     );
-    assert!(
-        inner.resume_cards.iter().any(|(at, t, r)| *at == paused_at
-            && t == &ThreadId::new("thread-a")
-            && r == &RunId::new("run-1")),
-        "Err(Refusal::Paused) must sync resume card into inner.resume_cards: {:?}",
-        inner.resume_cards
-    );
+    assert!(inner.resume_cards.iter().any(|(at, t, r)| *at == paused_at
+        && t == &ThreadId::new("thread-a")
+        && r == &RunId::new("run-1")));
 }
 
 #[test]
@@ -775,44 +512,24 @@ fn retina_2x_drag_cursor_math_uses_window_points_not_double_scaled_pixels() {
         point_basis_missing: None,
     });
 
-    // 1. Pixel drag (400, 300) -> (1200, 900) on 2x Retina 1600x1200 shot of 800x600 window:
-    //    apply_desktop_pointer_args converts to window points (200, 150) -> (600, 450) with
-    //    coordinate_space = "window_points". cua_action_points must produce (0.25, 0.25) -> (0.75, 0.75)!
-    let mut args = Map::new();
-    args.insert("from_x".into(), json!(400.0));
-    args.insert("from_y".into(), json!(300.0));
-    args.insert("to_x".into(), json!(1200.0));
-    args.insert("to_y".into(), json!(900.0));
+    let args: Map<String, Value> = serde_json::from_value(
+        json!({"from_x": 400.0, "from_y": 300.0, "to_x": 1200.0, "to_y": 900.0}),
+    )
+    .unwrap();
     let mut forwarded = args.clone();
     let token_of = |_el: &Map<String, Value>| None;
     let state = pointer_state_for(&bound, true, &token_of);
-    let ptr = apply_desktop_pointer_args("drag", &args, &mut forwarded, &state)
-        .expect("apply_desktop_pointer_args");
-    assert_eq!(forwarded["coordinate_space"], json!("window_points"));
-    assert_eq!(ptr.window_point, Some((600.0, 450.0)));
+    let ptr = apply_desktop_pointer_args("drag", &args, &mut forwarded, &state).expect("drag");
+    assert_eq!(
+        (&forwarded["coordinate_space"], ptr.window_point),
+        (&json!("window_points"), Some((600.0, 450.0)))
+    );
     let pts = cua_action_points("drag", &forwarded, ptr.window_point, Some(&bound), None);
     assert_eq!(pts.len(), 2);
-    assert!(!pts[0].1);
-    assert!(
-        (pts[0].0.fx - 0.25).abs() < 1e-6 && (pts[0].0.fy - 0.25).abs() < 1e-6,
-        "from point must be (0.25, 0.25), not 0.5x scaled: {:?}",
-        pts[0].0
-    );
-    assert!(pts[1].1);
-    assert!(
-        (pts[1].0.fx - 0.75).abs() < 1e-6 && (pts[1].0.fy - 0.75).abs() < 1e-6,
-        "to point must be (0.75, 0.75), not 0.5x scaled: {:?}",
-        pts[1].0
-    );
+    assert!(!pts[0].1 && (pts[0].0.fx - 0.25).abs() < 1e-6 && (pts[0].0.fy - 0.25).abs() < 1e-6);
+    assert!(pts[1].1 && (pts[1].0.fx - 0.75).abs() < 1e-6 && (pts[1].0.fy - 0.75).abs() < 1e-6);
 
-    // 2. Explicit window_points drag normalizes correctly via `forwarded["window_basis"]`
-    //    even when `bound` is None and `apply_desktop_pointer_args` keeps v1's `window_point: None`.
-    let mut wp_args = Map::new();
-    wp_args.insert("coordinate_space".into(), json!("window_points"));
-    wp_args.insert("from_x".into(), json!(200.0));
-    wp_args.insert("from_y".into(), json!(150.0));
-    wp_args.insert("to_x".into(), json!(600.0));
-    wp_args.insert("to_y".into(), json!(450.0));
+    let wp_args: Map<String, Value> = serde_json::from_value(json!({"coordinate_space": "window_points", "from_x": 200.0, "from_y": 150.0, "to_x": 600.0, "to_y": 450.0})).unwrap();
     let mut wp_forwarded = wp_args.clone();
     let wp_ptr = apply_desktop_pointer_args("drag", &wp_args, &mut wp_forwarded, &state)
         .expect("window_points drag");

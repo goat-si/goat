@@ -6,9 +6,23 @@
 //! over in-memory duplex streams, exercising the entire Pen 2 peer RPC transport, scope
 //! authorization, `<remote_reports>` prompt-injection framing, and completion wakes.
 
+#[path = "support/remote_pair.rs"]
+pub mod remote_pair;
+use remote_pair::{ReplyPeer, accept_peer, scripted_stream};
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
+
+#[path = "support/send_input.rs"]
+mod send_input;
+use send_input::send_input;
 
 #[path = "remote_dispatch_pen2/agent_attachments.rs"]
 mod agent_attachments;
@@ -66,7 +80,7 @@ use goat2_contracts::{
 use goat2_host::api::{
     Caller, ErrorCode, McpHost, OriginReportArgs, OriginReportStatus, ReportDeliveryMode,
     SurfaceResult, TaskCreateArgs, TaskCreateTarget, ThreadLaunchArgs, ThreadListArgs,
-    ThreadReadArgs, ThreadSendArgs, ThreadStatusArgs, WsHost,
+    ThreadReadArgs, ThreadSendArgs, ThreadStatusArgs, ThreadWaitArgs, WsHost,
 };
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::EngineEvent;
@@ -83,11 +97,12 @@ use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 struct PeerNodeHarness {
+    node_id: String,
     _dir: tempfile::TempDir,
     host: Host,
     fake: FakeEngine,
     access: Arc<PeerAccess>,
-    streams: mpsc::Sender<(PeerIo, Peer)>,
+    streams: PeerAccept,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -111,7 +126,7 @@ impl LoopbackMeshDialer {
         })
     }
 
-    fn register(&self, alias: &str, node_id: &str, streams: mpsc::Sender<(PeerIo, Peer)>) {
+    fn register(&self, alias: &str, node_id: &str, streams: PeerAccept) {
         self.peers
             .lock()
             .unwrap()
@@ -165,6 +180,20 @@ impl PeerDialer for LoopbackMeshDialer {
     }
 }
 
+async fn with_older_peer(
+    capabilities: &'static [&'static str],
+) -> (PeerNodeHarness, Arc<std::sync::atomic::AtomicUsize>) {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    a.host.set_peer_dialer(Arc::new(ReplyPeer::Count {
+        peer: "peer-b",
+        capabilities,
+        frames: frames.clone(),
+        closed: None,
+    }));
+    (a, frames)
+}
+
 async fn make_peer(node_id: &str, members: &[&str], script: FakeScript) -> PeerNodeHarness {
     make_peer_with(node_id, members, script, |_| {}).await
 }
@@ -212,6 +241,7 @@ async fn make_peer_with(
     let server = tokio::spawn(serve_peers(rx, router));
 
     PeerNodeHarness {
+        node_id: node_id.to_owned(),
         _dir: dir,
         host,
         fake,
@@ -219,6 +249,70 @@ async fn make_peer_with(
         streams,
         server,
     }
+}
+
+impl PeerNodeHarness {
+    async fn active_thread(&self, key: &str, title: &str, mode: RuntimeMode) -> (ThreadId, Caller) {
+        create_active_thread(&self.host, &self.fake, key, title, mode).await
+    }
+
+    async fn active_caller(&self, id: &ThreadId) -> Caller {
+        wait_for_active_caller(&self.host, &self.fake, id).await
+    }
+
+    fn dial_as(&self, name: &str, target: &Self) -> Arc<LoopbackMeshDialer> {
+        let dialer = LoopbackMeshDialer::new(&self.node_id, name);
+        dialer.register(&target.node_id, &target.node_id, target.streams.clone());
+        self.host.set_peer_dialer(dialer.clone());
+        dialer
+    }
+
+    fn dial(&self, target: &Self) -> Arc<LoopbackMeshDialer> {
+        self.dial_as(&self.node_id, target)
+    }
+}
+
+fn connect_named(
+    a: &PeerNodeHarness,
+    b: &PeerNodeHarness,
+    name_a: &str,
+    name_b: &str,
+) -> (Arc<LoopbackMeshDialer>, Arc<LoopbackMeshDialer>) {
+    (a.dial_as(name_a, b), b.dial_as(name_b, a))
+}
+
+fn connect(a: &PeerNodeHarness, b: &PeerNodeHarness) {
+    a.dial(b);
+    b.dial(a);
+}
+
+async fn unlinked_pair(script_b: FakeScript) -> (PeerNodeHarness, PeerNodeHarness) {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], script_b).await;
+    (a, b)
+}
+
+async fn linked_pair_with(script_b: FakeScript) -> (PeerNodeHarness, PeerNodeHarness) {
+    let (a, b) = unlinked_pair(script_b).await;
+    connect(&a, &b);
+    (a, b)
+}
+
+/// Two peers that can call each other over loopback mesh streams.
+async fn linked_pair() -> (PeerNodeHarness, PeerNodeHarness) {
+    linked_pair_with(manual_script()).await
+}
+
+async fn named_pair(name_a: &str, name_b: &str) -> (PeerNodeHarness, PeerNodeHarness) {
+    let (a, b) = unlinked_pair(manual_script()).await;
+    connect_named(&a, &b, name_a, name_b);
+    (a, b)
+}
+
+async fn two_peers() -> (PeerNodeHarness, PeerNodeHarness, Arc<LoopbackMeshDialer>) {
+    let (a, b) = unlinked_pair(manual_script()).await;
+    let (dialer_a, _) = connect_named(&a, &b, "peer-a", "peer-b");
+    (a, b, dialer_a)
 }
 
 fn manual_script() -> FakeScript {
@@ -236,6 +330,123 @@ fn instant_script() -> FakeScript {
     }
 }
 
+fn launch_request(title: impl Into<String>) -> ThreadLaunchArgs {
+    ThreadLaunchArgs {
+        capabilities: None,
+        interaction_mode: None,
+        title: title.into(),
+        host: None,
+        project_id: None,
+        cwd: None,
+        scratch: None,
+        generate_title: None,
+        model_selection: None,
+        runtime_mode: None,
+        workspace_strategy: None,
+        message: None,
+        notify_on_completion: None,
+        linked: None,
+        report_delivery: None,
+        client_request_id: None,
+        bot_work_kind: None,
+        attachments: None,
+        parent_thread_id: None,
+        job_id: None,
+        job_key: None,
+        session_key: None,
+        job_title: None,
+        agent: None,
+    }
+}
+
+fn scratch_launch(title: impl Into<String>, host: Option<&str>) -> ThreadLaunchArgs {
+    ThreadLaunchArgs {
+        host: host.map(str::to_owned),
+        cwd: Some("/tmp".into()),
+        scratch: Some(true),
+        ..launch_request(title)
+    }
+}
+
+fn task_request(task: &str) -> TaskCreateArgs {
+    TaskCreateArgs {
+        capabilities: None,
+        interaction_mode: None,
+        task: task.into(),
+        title: None,
+        cwd: None,
+        host: None,
+        model: None,
+        target: None,
+        runtime_mode: None,
+        role: None,
+        continue_from: None,
+        isolation: None,
+        workspace_strategy: None,
+        mode: None,
+        timeout_ms: None,
+        client_request_id: None,
+        machine: None,
+        bot_work_kind: None,
+        attachments: None,
+    }
+}
+
+fn task_target(host: &str) -> TaskCreateTarget {
+    TaskCreateTarget {
+        driver: None,
+        host: Some(host.into()),
+        provider_instance_id: None,
+        model: None,
+        options: None,
+    }
+}
+
+fn read_request(thread_id: ThreadId, host: &str) -> ThreadReadArgs {
+    ThreadReadArgs {
+        thread_id,
+        host: Some(host.into()),
+        before: None,
+        limit: None,
+        view: None,
+        tail: None,
+        after_position: None,
+        run_limit: None,
+        max_chars_per_item: None,
+    }
+}
+
+fn wait_request(thread_id: ThreadId, timeout_ms: u64) -> ThreadWaitArgs {
+    ThreadWaitArgs {
+        thread_id,
+        timeout_ms: Some(timeout_ms),
+        host: None,
+        run_id: None,
+        until_delegated_work_settled: None,
+        after_seq: None,
+        input_id: None,
+        return_reply: None,
+    }
+}
+
+fn send_request(
+    thread_id: ThreadId,
+    host: Option<&str>,
+    text: impl Into<String>,
+) -> ThreadSendArgs {
+    ThreadSendArgs {
+        thread_id,
+        host: host.map(str::to_owned),
+        text: text.into(),
+        mode: None,
+        client_request_id: None,
+        wait_for_reply: None,
+        wait_timeout_ms: None,
+        reply_to: None,
+        attachments: None,
+    }
+}
+
 async fn create_active_thread(
     host: &Host,
     fake: &FakeEngine,
@@ -244,31 +455,10 @@ async fn create_active_thread(
     runtime_mode: RuntimeMode,
 ) -> (ThreadId, Caller) {
     let tid = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: format!("req-{key}"),
-            client_request_id: key.to_owned(),
-            kind: ThreadKind::User,
-            title: Some(title.to_owned()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(runtime_mode),
-            cwd: Some("/tmp".into()),
-            text: Some("boot".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(start_thread::start_thread(key, serde_json::json!({
+            "reqId": format!("req-{key}"), "title": title, "text": "boot",
+            "runtimeMode": runtime_mode, "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-terra"}
+        })))
         .await
         .unwrap()
         .thread_id
@@ -279,13 +469,11 @@ async fn create_active_thread(
 
 #[tokio::test]
 async fn person_controls_remote_thread_through_bound_peer() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer.clone());
-    let (id, _) =
-        create_active_thread(&b.host, &b.fake, "ui-boot", "Remote", RuntimeMode::Auto).await;
+    let (a, b) = unlinked_pair(manual_script()).await;
+    let dialer = a.dial(&b);
+    let (id, _) = b
+        .active_thread("ui-boot", "Remote", RuntimeMode::Auto)
+        .await;
     let machine = serde_json::json!({"nodeId": "peer-b", "name": "peer-b"});
     let send: ClientFrame = serde_json::from_value(serde_json::json!({
         "type": "send_input", "reqId": "send", "clientRequestId": "ui-send", "threadId": id,
@@ -375,48 +563,13 @@ async fn person_controls_remote_thread_through_bound_peer() {
 
 #[tokio::test]
 async fn lost_reply_to_person_control_reports_unknown_outcome() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL};
-    use tokio_tungstenite::tungstenite::Message;
-    struct DropReply;
-    #[async_trait]
-    impl PeerDialer for DropReply {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
-                // The peer might have applied the command, but no reply reaches the sender.
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
     let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(DropReply));
+    a.host
+        .set_peer_dialer(Arc::new(ReplyPeer::DropAfterRequest(&[
+            MESH_CAP_REMOTE_DISPATCH,
+            MESH_CAP_UI_THREAD_CONTROL,
+        ])));
     let stop = serde_json::from_value(serde_json::json!({"type":"stop_thread", "reqId":"r", "clientRequestId":"same-key", "threadId":"t", "machine":{"nodeId":"peer-b", "name":"peer-b"}})).unwrap();
     let error = a.host.command(stop).await.unwrap_err();
     assert_eq!(
@@ -430,19 +583,11 @@ async fn lost_reply_to_person_control_reports_unknown_outcome() {
 
 #[tokio::test]
 async fn person_marks_remote_thread_read_on_its_machine() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer.clone());
-    let (id, _) = create_active_thread(
-        &b.host,
-        &b.fake,
-        "ui-read-boot",
-        "Remote",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (a, b) = unlinked_pair(manual_script()).await;
+    let dialer = a.dial(&b);
+    let (id, _) = b
+        .active_thread("ui-read-boot", "Remote", RuntimeMode::Auto)
+        .await;
     let seq = b.host.store().card(&id).unwrap().applied_seq;
     let machine = serde_json::json!({"nodeId": "peer-b", "name": "peer-b"});
     // peer-a has no such thread: an ok answer can only come from the machine that owns it.
@@ -494,54 +639,9 @@ async fn person_marks_remote_thread_read_on_its_machine() {
 
 #[tokio::test]
 async fn remote_mark_read_to_an_older_peer_is_refused_before_sending() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL};
-    use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for OlderPeer {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                // Controls threads, but predates remote read marks.
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
-    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let (a, frames) =
+        with_older_peer(&[MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL]).await;
     let read: ClientFrame = serde_json::from_value(serde_json::json!({"type":"mark_read", "reqId":"r", "clientRequestId":"older-read", "threadId":"t", "machine":{"nodeId":"peer-b", "name":"peer-b"}, "seq": 3})).unwrap();
     let error = a.host.command(read).await.unwrap_err();
     assert_eq!(error.reason, "remote_outdated");
@@ -610,14 +710,9 @@ fn unwrap_ok(res: SurfaceResult) -> serde_json::Value {
 #[tokio::test]
 async fn local_thread_launch_creates_starts_and_wakes_launcher() {
     let peer_a = make_peer("peer-a", &["peer-a"], manual_script()).await;
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-local",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (coord_id, coord_caller) = peer_a
+        .active_thread("coord-local", "Coordinator", RuntimeMode::Auto)
+        .await;
 
     let launched = unwrap_ok(
         peer_a
@@ -626,30 +721,10 @@ async fn local_thread_launch_creates_starts_and_wakes_launcher() {
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    title: "Local Feature Lane".into(),
-                    host: None,
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
                     message: Some("Implement local feature".into()),
                     notify_on_completion: Some(true),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("local-launch-1".into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("Local Feature Lane", None)
                 },
             )
             .await,
@@ -676,7 +751,7 @@ async fn local_thread_launch_creates_starts_and_wakes_launcher() {
     assert_eq!(status["title"], "Local Feature Lane");
 
     // Wait for launched thread to be active, send origin.report, and finish its run.
-    let child_caller = wait_for_active_caller(&peer_a.host, &peer_a.fake, &child_id).await;
+    let child_caller = peer_a.active_caller(&child_id).await;
     let rpt = unwrap_ok(
         peer_a
             .host
@@ -716,52 +791,18 @@ async fn local_thread_launch_creates_starts_and_wakes_launcher() {
 
 #[tokio::test]
 async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
+    let (peer_a, peer_b) = linked_pair_with(instant_script()).await;
 
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a);
-
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b);
-
-    let (_coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-launch",
-        "Coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (_coord_id, coord_caller) = peer_a
+        .active_thread("coord-launch", "Coordinator", RuntimeMode::FullAccess)
+        .await;
 
     // 1. Remote thread.launch over Pen 2.
     let launch_args = ThreadLaunchArgs {
-        capabilities: None,
-        interaction_mode: None,
-        title: "Remote Pen2 Worker".into(),
-        host: Some("peer-b".into()),
-        project_id: None,
-        cwd: Some("/tmp".into()),
-        scratch: Some(true),
-        generate_title: None,
-        model_selection: None,
-        runtime_mode: None,
-        workspace_strategy: None,
         message: Some("Execute build on Peer B".into()),
         notify_on_completion: Some(true),
-        linked: None,
-        report_delivery: None,
         client_request_id: Some("remote-launch-key-1".into()),
-        bot_work_kind: None,
-        attachments: None,
-        parent_thread_id: None,
-        job_id: None,
-        job_key: None,
-        session_key: None,
-        job_title: None,
-        agent: None,
+        ..scratch_launch("Remote Pen2 Worker", Some("peer-b"))
     };
     let launched = unwrap_ok(
         peer_a
@@ -791,44 +832,22 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
     assert_eq!(retry["deduplicated"], true);
 
     // Runtime mode escalation (FullAccess from an Auto caller) is refused.
-    let (_, restricted_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-launch-auto",
-        "Restricted Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, restricted_caller) = peer_a
+        .active_thread(
+            "coord-launch-auto",
+            "Restricted Coordinator",
+            RuntimeMode::Auto,
+        )
+        .await;
     let escalated = peer_a
         .host
         .mcp()
         .thread_launch(
             &restricted_caller,
             ThreadLaunchArgs {
-                capabilities: None,
-                interaction_mode: None,
-                title: "Escalated".into(),
                 host: Some("peer-b".into()),
-                project_id: None,
-                cwd: None,
-                scratch: None,
-                generate_title: None,
-                model_selection: None,
                 runtime_mode: Some(RuntimeMode::FullAccess),
-                workspace_strategy: None,
-                message: None,
-                notify_on_completion: None,
-                linked: None,
-                report_delivery: None,
-                client_request_id: None,
-                bot_work_kind: None,
-                attachments: None,
-                parent_thread_id: None,
-                job_id: None,
-                job_key: None,
-                session_key: None,
-                job_title: None,
-                agent: None,
+                ..launch_request("Escalated")
             },
         )
         .await;
@@ -841,14 +860,13 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
     }
 
     // 2. Remote task.create { target: { host: "peer-b" } } over Pen 2.
-    let (_, full_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-launch-full",
-        "Full Access Coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (_, full_caller) = peer_a
+        .active_thread(
+            "coord-launch-full",
+            "Full Access Coordinator",
+            RuntimeMode::FullAccess,
+        )
+        .await;
     let task_res = unwrap_ok(
         peer_a
             .host
@@ -856,31 +874,11 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
             .task_create(
                 &full_caller,
                 TaskCreateArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    task: "Run targeted check on Peer B".into(),
                     title: Some("Remote Task Check".into()),
                     cwd: Some("/tmp".into()),
-                    host: None,
-                    model: None,
-                    target: Some(TaskCreateTarget {
-                        driver: None,
-                        host: Some("peer-b".into()),
-                        provider_instance_id: None,
-                        model: None,
-                        options: None,
-                    }),
-                    runtime_mode: None,
-                    role: None,
-                    continue_from: None,
-                    isolation: None,
-                    workspace_strategy: None,
-                    mode: None,
-                    timeout_ms: None,
+                    target: Some(task_target("peer-b")),
                     client_request_id: Some("remote-task-1".into()),
-                    machine: None,
-                    bot_work_kind: None,
-                    attachments: None,
+                    ..task_request("Run targeted check on Peer B")
                 },
             )
             .await,
@@ -902,35 +900,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
     let worker_launch = peer_b
         .host
         .mcp()
-        .thread_launch(
-            &worker_caller,
-            ThreadLaunchArgs {
-                capabilities: None,
-                interaction_mode: None,
-                title: "Recursive Launch".into(),
-                host: None,
-                project_id: None,
-                cwd: None,
-                scratch: None,
-                generate_title: None,
-                model_selection: None,
-                runtime_mode: None,
-                workspace_strategy: None,
-                message: None,
-                notify_on_completion: None,
-                linked: None,
-                report_delivery: None,
-                client_request_id: None,
-                bot_work_kind: None,
-                attachments: None,
-                parent_thread_id: None,
-                job_id: None,
-                job_key: None,
-                session_key: None,
-                job_title: None,
-                agent: None,
-            },
-        )
+        .thread_launch(&worker_caller, launch_request("Recursive Launch"))
         .await;
     match worker_launch {
         SurfaceResult::Error { error } => {
@@ -956,35 +926,18 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
     dialer_a.register("peer-offline", "peer-offline", offline_tx);
     peer_a.host.set_peer_dialer(dialer_a);
 
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b);
+    peer_b.dial(&peer_a);
 
     // Two distinct coordinator threads on Peer A, and one private local thread on Peer B.
-    let (coord_1_id, coord_1) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-1",
-        "Coordinator 1",
-        RuntimeMode::FullAccess,
-    )
-    .await;
-    let (_coord_2_id, coord_2) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-2",
-        "Coordinator 2",
-        RuntimeMode::Auto,
-    )
-    .await;
-    let (private_b_id, _private_b_caller) = create_active_thread(
-        &peer_b.host,
-        &peer_b.fake,
-        "private-b",
-        "Private Local B",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (coord_1_id, coord_1) = peer_a
+        .active_thread("coord-1", "Coordinator 1", RuntimeMode::FullAccess)
+        .await;
+    let (_coord_2_id, coord_2) = peer_a
+        .active_thread("coord-2", "Coordinator 2", RuntimeMode::Auto)
+        .await;
+    let (private_b_id, _private_b_caller) = peer_b
+        .active_thread("private-b", "Private Local B", RuntimeMode::Auto)
+        .await;
 
     // coord_1 launches worker_b on Peer B.
     let launched = unwrap_ok(
@@ -994,30 +947,11 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
             .thread_launch(
                 &coord_1,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    title: "Scoped Worker B".into(),
-                    host: Some("peer-b".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
                     runtime_mode: Some(RuntimeMode::Auto),
-                    workspace_strategy: None,
                     message: Some("Initial prompt".into()),
                     notify_on_completion: Some(true),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("scoped-launch".into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("Scoped Worker B", Some("peer-b"))
                 },
             )
             .await,
@@ -1049,15 +983,13 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
             .thread_send(
                 &coord_1,
                 ThreadSendArgs {
-                    thread_id: worker_b_id.clone(),
-                    host: Some("peer-b".into()),
-                    text: "Second remote instruction".into(),
                     mode: Some(InputMode::Followup),
                     client_request_id: Some("remote-send-1".into()),
-                    wait_for_reply: None,
-                    wait_timeout_ms: None,
-                    reply_to: None,
-                    attachments: None,
+                    ..send_request(
+                        worker_b_id.clone(),
+                        Some("peer-b"),
+                        "Second remote instruction",
+                    )
                 },
             )
             .await,
@@ -1074,15 +1006,13 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
             .thread_send(
                 &coord_1,
                 ThreadSendArgs {
-                    thread_id: worker_b_id.clone(),
-                    host: Some("peer-b".into()),
-                    text: "Second remote instruction".into(),
                     mode: Some(InputMode::Followup),
                     client_request_id: Some("remote-send-1".into()),
-                    wait_for_reply: None,
-                    wait_timeout_ms: None,
-                    reply_to: None,
-                    attachments: None,
+                    ..send_request(
+                        worker_b_id.clone(),
+                        Some("peer-b"),
+                        "Second remote instruction",
+                    )
                 },
             )
             .await,
@@ -1097,15 +1027,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
             .thread_read(
                 &coord_1,
                 ThreadReadArgs {
-                    thread_id: worker_b_id.clone(),
-                    host: Some("peer-b".into()),
-                    before: None,
                     limit: Some(50),
-                    view: None,
-                    tail: None,
-                    after_position: None,
-                    run_limit: None,
-                    max_chars_per_item: None,
+                    ..read_request(worker_b_id.clone(), "peer-b")
                 },
             )
             .await,
@@ -1127,15 +1050,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
             .thread_read(
                 &coord_1,
                 ThreadReadArgs {
-                    thread_id: private_b_id.clone(),
-                    host: Some("peer-b".into()),
-                    before: None,
-                    limit: None,
                     view: Some("summary".into()),
-                    tail: None,
-                    after_position: None,
-                    run_limit: None,
-                    max_chars_per_item: None,
+                    ..read_request(private_b_id.clone(), "peer-b")
                 },
             )
             .await,
@@ -1148,17 +1064,11 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
             .mcp()
             .thread_send(
                 &coord_1,
-                ThreadSendArgs {
-                    thread_id: private_b_id.clone(),
-                    host: Some("peer-b".into()),
-                    text: "Message to existing thread".into(),
-                    mode: None,
-                    client_request_id: None,
-                    wait_for_reply: None,
-                    wait_timeout_ms: None,
-                    reply_to: None,
-                    attachments: None,
-                },
+                send_request(
+                    private_b_id.clone(),
+                    Some("peer-b"),
+                    "Message to existing thread",
+                ),
             )
             .await,
     );
@@ -1195,15 +1105,12 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
             .thread_read(
                 &coord_2,
                 ThreadReadArgs {
-                    thread_id: worker_b_id.clone(),
-                    host: Some("peer-b".into()),
-                    before: None,
-                    limit: None,
                     view: Some("messages".into()),
                     tail: Some(10),
                     after_position: Some(0),
                     run_limit: Some(1),
                     max_chars_per_item: Some(20),
+                    ..read_request(worker_b_id.clone(), "peer-b")
                 },
             )
             .await,
@@ -1229,15 +1136,10 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
             .thread_read(
                 &coord_2,
                 ThreadReadArgs {
-                    thread_id: worker_b_id.clone(),
-                    host: Some("peer-b".into()),
-                    before: None,
-                    limit: None,
                     view: Some("messages".into()),
                     tail: Some(1),
                     after_position: Some(seq),
-                    run_limit: None,
-                    max_chars_per_item: None,
+                    ..read_request(worker_b_id.clone(), "peer-b")
                 },
             )
             .await,
@@ -1249,17 +1151,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
             .mcp()
             .thread_send(
                 &coord_2,
-                ThreadSendArgs {
-                    thread_id: worker_b_id.clone(),
-                    host: Some("peer-b".into()),
-                    text: "Another coordinator".into(),
-                    mode: None,
-                    client_request_id: None,
-                    wait_for_reply: None,
-                    wait_timeout_ms: None,
-                    reply_to: None,
-                    attachments: None,
-                },
+                send_request(worker_b_id.clone(), Some("peer-b"), "Another coordinator"),
             )
             .await,
     );
@@ -1445,43 +1337,20 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
 
 #[tokio::test]
 async fn remote_send_respects_mode_and_worker_scope() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "Peer A");
-    dialer_a.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer_a);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
+    let (a, b) = named_pair("Peer A", "Peer B").await;
 
-    let (restricted_id, restricted) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "restricted",
-        "Restricted",
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
-    let (_, full) =
-        create_active_thread(&a.host, &a.fake, "full", "Full", RuntimeMode::FullAccess).await;
-    let (target, _) = create_active_thread(
-        &b.host,
-        &b.fake,
-        "target",
-        "Target",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (restricted_id, restricted) = a
+        .active_thread("restricted", "Restricted", RuntimeMode::ApprovalRequired)
+        .await;
+    let (_, full) = a
+        .active_thread("full", "Full", RuntimeMode::FullAccess)
+        .await;
+    let (target, _) = b
+        .active_thread("target", "Target", RuntimeMode::FullAccess)
+        .await;
     let send = |thread_id: ThreadId, text: &str| ThreadSendArgs {
-        thread_id,
-        host: Some("peer-b".into()),
-        text: text.into(),
         mode: Some(InputMode::Followup),
-        client_request_id: None,
-        wait_for_reply: None,
-        wait_timeout_ms: None,
-        reply_to: None,
-        attachments: None,
+        ..send_request(thread_id, Some("peer-b"), text)
     };
     let denied = a
         .host
@@ -1505,20 +1374,13 @@ async fn remote_send_respects_mode_and_worker_scope() {
     // First, a keyed retry finds a first delivery recorded under the older 'remote:' spelling
     // (a lost reply, then the receiving host upgraded).
     b.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "r-legacy".into(),
-            client_request_id: format!("remote:peer-a:{}:send:legacy-1", full.thread_id),
-            thread_id: target.clone(),
-            text: "legacy delivery".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &target,
+            "r-legacy",
+            &format!("remote:peer-a:{}:send:legacy-1", full.thread_id),
+            "legacy delivery",
+            InputMode::Followup,
+        ))
         .await
         .unwrap();
     let retry = unwrap_ok(
@@ -1561,20 +1423,13 @@ async fn remote_send_respects_mode_and_worker_scope() {
     assert!(b.fake.active_turn(&target).is_none());
     // A person's own request id that happens to start with the peer prefix is still a person's input.
     b.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "r-person".into(),
-            client_request_id: "remote-other-person-1".into(),
-            thread_id: target.clone(),
-            text: "person after stop".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &target,
+            "r-person",
+            "remote-other-person-1",
+            "person after stop",
+            InputMode::Followup,
+        ))
         .await
         .unwrap();
     let log = b.host.store().read_after(&target, 0).unwrap();
@@ -1618,30 +1473,9 @@ async fn remote_send_respects_mode_and_worker_scope() {
             .thread_launch(
                 &restricted,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    title: "own child".into(),
-                    host: Some("peer-b".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
                     runtime_mode: Some(RuntimeMode::ApprovalRequired),
-                    workspace_strategy: None,
                     message: Some("start child".into()),
-                    notify_on_completion: None,
-                    linked: None,
-                    report_delivery: None,
-                    client_request_id: None,
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("own child", Some("peer-b"))
                 },
             )
             .await,
@@ -1673,17 +1507,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
         .thread_send(&full, send(target.clone(), "worker denied"))
         .await;
     assert!(matches!(denied, SurfaceResult::Error { error } if error.reason == "not_authorized"));
-    let read = |id: ThreadId| ThreadReadArgs {
-        thread_id: id,
-        host: Some("peer-b".into()),
-        before: None,
-        limit: None,
-        view: None,
-        tail: None,
-        after_position: None,
-        run_limit: None,
-        max_chars_per_item: None,
-    };
+    let read = |id: ThreadId| read_request(id, "peer-b");
     unwrap_ok(a.host.mcp().thread_read(&restricted, read(child)).await);
     assert!(
         matches!(a.host.mcp().thread_read(&full, read(target)).await, SurfaceResult::Error { error } if error.reason == "not_authorized")
@@ -1702,22 +1526,11 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
     let peer_a = make_peer("peer-a", &["peer-a", "peer-b", "peer-c"], manual_script()).await;
     let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
 
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a);
+    connect(&peer_a, &peer_b);
 
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b);
-
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-rpt",
-        "Origin Coord",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (coord_id, coord_caller) = peer_a
+        .active_thread("coord-rpt", "Origin Coord", RuntimeMode::FullAccess)
+        .await;
 
     let launched = unwrap_ok(
         peer_a
@@ -1726,30 +1539,10 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    title: "Reporting Worker".into(),
-                    host: Some("peer-b".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
                     message: Some("Work and report back".into()),
                     notify_on_completion: Some(true),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("launch-for-report".into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("Reporting Worker", Some("peer-b"))
                 },
             )
             .await,
@@ -1761,7 +1554,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
         .to_owned();
 
     // Wait for worker_b's run to start on Peer B.
-    let worker_b_caller = wait_for_active_caller(&peer_b.host, &peer_b.fake, &worker_b_id).await;
+    let worker_b_caller = peer_b.active_caller(&worker_b_id).await;
 
     assert!(peer_b.fake.emit(
         &worker_b_id,
@@ -1981,21 +1774,13 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
 
 #[tokio::test]
 async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let (peer_a, peer_b) = unlinked_pair(manual_script()).await;
 
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a);
+    peer_a.dial(&peer_b);
 
-    let (_coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-off",
-        "Offline Coord",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (_coord_id, coord_caller) = peer_a
+        .active_thread("coord-off", "Offline Coord", RuntimeMode::FullAccess)
+        .await;
 
     // 1. Unknown/offline peer returns structured retryable peer_unreachable across all routed ops
     //    (nothing ran on remote, so keyed MCP retries cleanly release clientRequestId — P1-2).
@@ -2006,30 +1791,9 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    title: "To Offline".into(),
                     host: Some("unknown-peer".into()),
-                    project_id: None,
-                    cwd: None,
                     scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
-                    message: None,
-                    notify_on_completion: None,
-                    linked: None,
-                    report_delivery: None,
-                    client_request_id: None,
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..launch_request("To Offline")
                 },
             )
             .await,
@@ -2039,31 +1803,8 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    task: "To Offline".into(),
-                    title: None,
-                    cwd: None,
-                    host: None,
-                    model: None,
-                    target: Some(TaskCreateTarget {
-                        driver: None,
-                        host: Some("unknown-peer".into()),
-                        provider_instance_id: None,
-                        model: None,
-                        options: None,
-                    }),
-                    runtime_mode: None,
-                    role: None,
-                    continue_from: None,
-                    isolation: None,
-                    workspace_strategy: None,
-                    mode: None,
-                    timeout_ms: None,
-                    client_request_id: None,
-                    machine: None,
-                    bot_work_kind: None,
-                    attachments: None,
+                    target: Some(task_target("unknown-peer")),
+                    ..task_request("To Offline")
                 },
             )
             .await,
@@ -2072,17 +1813,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
             .mcp()
             .thread_send(
                 &coord_caller,
-                ThreadSendArgs {
-                    thread_id: ThreadId::new("thr_any"),
-                    host: Some("unknown-peer".into()),
-                    text: "ping".into(),
-                    mode: None,
-                    client_request_id: None,
-                    wait_for_reply: None,
-                    wait_timeout_ms: None,
-                    reply_to: None,
-                    attachments: None,
-                },
+                send_request(ThreadId::new("thr_any"), Some("unknown-peer"), "ping"),
             )
             .await,
         peer_a
@@ -2090,17 +1821,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
             .mcp()
             .thread_read(
                 &coord_caller,
-                ThreadReadArgs {
-                    thread_id: ThreadId::new("thr_any"),
-                    host: Some("unknown-peer".into()),
-                    before: None,
-                    limit: None,
-                    view: None,
-                    tail: None,
-                    after_position: None,
-                    run_limit: None,
-                    max_chars_per_item: None,
-                },
+                read_request(ThreadId::new("thr_any"), "unknown-peer"),
             )
             .await,
         peer_a
@@ -2139,30 +1860,9 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
         .thread_launch(
             &coord_caller,
             ThreadLaunchArgs {
-                capabilities: None,
-                interaction_mode: None,
-                title: "After Revoke".into(),
                 host: Some("peer-b".into()),
-                project_id: None,
-                cwd: None,
                 scratch: Some(true),
-                generate_title: None,
-                model_selection: None,
-                runtime_mode: None,
-                workspace_strategy: None,
-                message: None,
-                notify_on_completion: None,
-                linked: None,
-                report_delivery: None,
-                client_request_id: None,
-                bot_work_kind: None,
-                attachments: None,
-                parent_thread_id: None,
-                job_id: None,
-                job_key: None,
-                session_key: None,
-                job_title: None,
-                agent: None,
+                ..launch_request("After Revoke")
             },
         )
         .await;
@@ -2257,25 +1957,13 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
 
 #[tokio::test]
 async fn remote_completion_wake_survives_origin_outage_longer_than_old_retry_window() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let (peer_a, peer_b) = unlinked_pair(manual_script()).await;
 
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a);
+    let (_, dialer_b) = connect_named(&peer_a, &peer_b, "peer-a", "peer-b");
 
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b.clone());
-
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-outage",
-        "Origin Coord",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (coord_id, coord_caller) = peer_a
+        .active_thread("coord-outage", "Origin Coord", RuntimeMode::FullAccess)
+        .await;
     let launched = unwrap_ok(
         peer_a
             .host
@@ -2283,36 +1971,16 @@ async fn remote_completion_wake_survives_origin_outage_longer_than_old_retry_win
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    title: "Outage Worker".into(),
-                    host: Some("peer-b".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
                     message: Some("Work while the origin sleeps".into()),
                     notify_on_completion: Some(true),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("launch-outage".into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("Outage Worker", Some("peer-b"))
                 },
             )
             .await,
     );
     let worker_b_id = ThreadId::new(launched["threadId"].as_str().unwrap().to_owned());
-    wait_for_active_caller(&peer_b.host, &peer_b.fake, &worker_b_id).await;
+    peer_b.active_caller(&worker_b_id).await;
 
     // The origin drops off the mesh, the remote run finishes, and the origin stays away longer
     // than the old 250 ms + 1 s + 3 s retry window (after which the wake was dropped for good).
@@ -2351,22 +2019,11 @@ async fn remote_completion_wake_survives_origin_outage_longer_than_old_retry_win
 /// a launch from a peer this machine trusts only as a Worker (it may not vouch).
 #[tokio::test]
 async fn a_persons_mention_reaches_a_remote_launch_only_from_an_unrestricted_origin() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "Mac Studio A");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a.clone());
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "Mac Mini B");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b.clone());
-    let (_, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-personal-origin",
-        "Origin",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (peer_a, peer_b) = unlinked_pair(instant_script()).await;
+    let (_dialer_a, _dialer_b) = connect_named(&peer_a, &peer_b, "Mac Studio A", "Mac Mini B");
+    let (_, coord_caller) = peer_a
+        .active_thread("coord-personal-origin", "Origin", RuntimeMode::FullAccess)
+        .await;
     let launch = |key: &'static str, capabilities| {
         let host = peer_a.host.clone();
         let caller = coord_caller.clone();
@@ -2377,29 +2034,9 @@ async fn a_persons_mention_reaches_a_remote_launch_only_from_an_unrestricted_ori
                         &caller,
                         ThreadLaunchArgs {
                             capabilities,
-                            interaction_mode: None,
-                            title: key.into(),
-                            host: Some("peer-b".into()),
-                            project_id: None,
-                            cwd: Some("/tmp".into()),
-                            scratch: Some(true),
-                            generate_title: None,
-                            model_selection: None,
-                            runtime_mode: None,
-                            workspace_strategy: None,
-                            message: None,
                             notify_on_completion: Some(false),
-                            linked: None,
-                            report_delivery: None,
                             client_request_id: Some(key.into()),
-                            bot_work_kind: None,
-                            attachments: None,
-                            parent_thread_id: None,
-                            job_id: None,
-                            job_key: None,
-                            session_key: None,
-                            job_title: None,
-                            agent: None,
+                            ..scratch_launch(key, Some("peer-b"))
                         },
                     )
                     .await,
@@ -2505,25 +2142,17 @@ async fn a_persons_mention_reaches_a_remote_launch_only_from_an_unrestricted_ori
 async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispatch() {
     use goat2_host::store::ThreadStore;
 
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
+    let (peer_a, peer_b) = unlinked_pair(instant_script()).await;
 
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "Mac Studio A");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a.clone());
+    let (dialer_a, dialer_b) = connect_named(&peer_a, &peer_b, "Mac Studio A", "Mac Mini B");
 
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "Mac Mini B");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b.clone());
-
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-lineage",
-        "  Origin Coordinator  ",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (coord_id, coord_caller) = peer_a
+        .active_thread(
+            "coord-lineage",
+            "  Origin Coordinator  ",
+            RuntimeMode::FullAccess,
+        )
+        .await;
 
     // 1. Local thread.launch -> ThreadKind::User, parent: None, launched_by: Some(ThreadLaunch).
     let local_launched = unwrap_ok(
@@ -2533,30 +2162,9 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    title: "Local Launched Child".into(),
-                    host: None,
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
-                    message: None,
                     notify_on_completion: Some(false),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("lineage-local-launch-1".into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("Local Launched Child", None)
                 },
             )
             .await,
@@ -2589,26 +2197,10 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    task: "Run local subagent work".into(),
                     title: Some("Local Subagent".into()),
                     cwd: Some("/tmp".into()),
-                    host: None,
-                    model: None,
-                    target: None,
-                    runtime_mode: None,
-                    role: None,
-                    continue_from: None,
-                    isolation: None,
-
-                    workspace_strategy: None,
-                    mode: None,
-                    timeout_ms: None,
                     client_request_id: Some("lineage-local-task-1".into()),
-                    machine: None,
-                    bot_work_kind: None,
-                    attachments: None,
+                    ..task_request("Run local subagent work")
                 },
             )
             .await,
@@ -2635,30 +2227,9 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    title: "Remote Launched Child".into(),
-                    host: Some("peer-b".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
-                    message: None,
                     notify_on_completion: Some(false),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("lineage-remote-launch-1".into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("Remote Launched Child", Some("peer-b"))
                 },
             )
             .await,
@@ -2689,31 +2260,11 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    task: "Run remote delegated task".into(),
                     title: Some("Remote Delegated Task".into()),
                     cwd: Some("/tmp".into()),
-                    host: None,
-                    model: None,
-                    target: Some(TaskCreateTarget {
-                        driver: None,
-                        host: Some("peer-b".into()),
-                        provider_instance_id: None,
-                        model: None,
-                        options: None,
-                    }),
-                    runtime_mode: None,
-                    role: None,
-                    continue_from: None,
-                    isolation: None,
-                    workspace_strategy: None,
-                    mode: None,
-                    timeout_ms: None,
+                    target: Some(task_target("peer-b")),
                     client_request_id: Some("lineage-remote-task-1".into()),
-                    machine: None,
-                    bot_work_kind: None,
-                    attachments: None,
+                    ..task_request("Run remote delegated task")
                 },
             )
             .await,
@@ -2826,6 +2377,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
         access: peer_a_access,
         streams: peer_a_streams,
         server: peer_a_server,
+        ..
     } = peer_a;
     let PeerNodeHarness {
         _dir: peer_b_dir_guard,
@@ -2834,6 +2386,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
         access: peer_b_access,
         streams: peer_b_streams,
         server: peer_b_server,
+        ..
     } = peer_b;
     dialer_a.unregister("peer-b");
     dialer_b.unregister("peer-a");
@@ -2890,7 +2443,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
 
 #[tokio::test]
 async fn restore_watchers_backfills_legacy_local_and_remote_launched_by_even_without_wake() {
-    use goat2_contracts::{EngineConfig, FollowUpMode, ThreadCreated};
+    use goat2_contracts::{EngineConfig, ThreadCreated};
     use goat2_host::store::ThreadStore;
 
     let dir = tempfile::tempdir().unwrap();
@@ -2902,19 +2455,7 @@ async fn restore_watchers_backfills_legacy_local_and_remote_launched_by_even_wit
     let remote_task_id = ThreadId::new("thr_legacy_remote_task");
 
     let mk_created = |kind: ThreadKind, title: &str| ThreadCreated {
-        capability_ceiling: None,
         kind,
-        title: title.to_owned(),
-        project_id: None,
-        bot_id: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
-        parent: None,
-        launched_by: None,
         engine: EngineConfig {
             additional_workspace_roots: None,
             interaction_mode: None,
@@ -2927,9 +2468,7 @@ async fn restore_watchers_backfills_legacy_local_and_remote_launched_by_even_wit
             runtime_mode: RuntimeMode::Auto,
             cwd: "/tmp".into(),
         },
-        follow_up_mode: FollowUpMode::Steer,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..thread_created::thread_created(title)
     };
 
     // Seed legacy store cards with launched_by: None and remote-dispatch/state.json with
@@ -3292,21 +2831,13 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
  {
     use goat2_contracts::TurnItemBody;
 
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let (peer_a, peer_b) = unlinked_pair(manual_script()).await;
 
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a);
+    peer_a.dial(&peer_b);
 
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-timeline",
-        "Timeline Coord",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (coord_id, coord_caller) = peer_a
+        .active_thread("coord-timeline", "Timeline Coord", RuntimeMode::FullAccess)
+        .await;
 
     // 1. Local thread.launch emits TurnItemBody::ThreadCreated onto caller log.
     let local_res = unwrap_ok(
@@ -3316,30 +2847,10 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    title: "Local Timeline Launch".into(),
-                    host: None,
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
                     message: Some("Start local".into()),
                     notify_on_completion: Some(false),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("timeline-local-1".into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("Local Timeline Launch", None)
                 },
             )
             .await,
@@ -3348,30 +2859,10 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
 
     // 2. Remote thread.launch emits TurnItemBody::ThreadCreated; retry (deduplicated) must not duplicate.
     let remote_args = ThreadLaunchArgs {
-        capabilities: None,
-        interaction_mode: None,
-        title: "Remote Timeline Launch".into(),
-        host: Some("peer-b".into()),
-        project_id: None,
-        cwd: Some("/tmp".into()),
-        scratch: Some(true),
-        generate_title: None,
-        model_selection: None,
-        runtime_mode: None,
-        workspace_strategy: None,
         message: Some("Start remote".into()),
         notify_on_completion: Some(false),
-        linked: None,
-        report_delivery: None,
         client_request_id: Some("timeline-remote-1".into()),
-        bot_work_kind: None,
-        attachments: None,
-        parent_thread_id: None,
-        job_id: None,
-        job_key: None,
-        session_key: None,
-        job_title: None,
-        agent: None,
+        ..scratch_launch("Remote Timeline Launch", Some("peer-b"))
     };
     let remote_res = unwrap_ok(
         peer_a
@@ -3398,26 +2889,10 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    task: "Local subagent task".into(),
                     title: Some("Local Subagent".into()),
                     cwd: Some("/tmp".into()),
-                    host: None,
-                    model: None,
-                    target: None,
-                    runtime_mode: None,
-                    role: None,
-                    continue_from: None,
-                    isolation: None,
-
-                    workspace_strategy: None,
-                    mode: None,
-                    timeout_ms: None,
                     client_request_id: Some("timeline-local-task".into()),
-                    machine: None,
-                    bot_work_kind: None,
-                    attachments: None,
+                    ..task_request("Local subagent task")
                 },
             )
             .await,
@@ -3436,31 +2911,11 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    task: "Remote delegated task".into(),
                     title: Some("Remote Subagent".into()),
                     cwd: Some("/tmp".into()),
-                    host: None,
-                    model: None,
-                    target: Some(TaskCreateTarget {
-                        driver: None,
-                        host: Some("peer-b".into()),
-                        provider_instance_id: None,
-                        model: None,
-                        options: None,
-                    }),
-                    runtime_mode: None,
-                    role: None,
-                    continue_from: None,
-                    isolation: None,
-                    workspace_strategy: None,
-                    mode: None,
-                    timeout_ms: None,
+                    target: Some(task_target("peer-b")),
                     client_request_id: Some("timeline-remote-task".into()),
-                    machine: None,
-                    bot_work_kind: None,
-                    attachments: None,
+                    ..task_request("Remote delegated task")
                 },
             )
             .await,
@@ -3660,19 +3115,12 @@ async fn the_owner_answers_child_machines_from_its_ledger_and_viewers_skip_unkno
     let members = ["peer-a", "peer-c"];
     let peer_a = make_peer("peer-a", &members, manual_script()).await;
     let peer_c = make_peer("peer-c", &members, manual_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-c", "peer-c", peer_c.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a);
+    peer_a.dial(&peer_c);
 
     // The coordinator on A launches a child on C.
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-snapshot",
-        "Snapshot Coord",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (coord_id, coord_caller) = peer_a
+        .active_thread("coord-snapshot", "Snapshot Coord", RuntimeMode::FullAccess)
+        .await;
     unwrap_ok(
         peer_a
             .host
@@ -3680,30 +3128,10 @@ async fn the_owner_answers_child_machines_from_its_ledger_and_viewers_skip_unkno
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    title: "Child on C".into(),
-                    host: Some("peer-c".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
                     message: Some("Start".into()),
                     notify_on_completion: Some(false),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("snapshot-launch".into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("Child on C", Some("peer-c"))
                 },
             )
             .await,
@@ -3762,25 +3190,15 @@ async fn the_owner_answers_child_machines_from_its_ledger_and_viewers_skip_unkno
 
 #[tokio::test]
 async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads() {
-    use goat2_host::api::{ThreadInterruptArgs, ThreadListArgs, ThreadStopArgs, ThreadWaitArgs};
+    use goat2_host::api::{ThreadInterruptArgs, ThreadListArgs, ThreadStopArgs};
 
     let peer_a = make_peer("peer-a", &["peer-a"], manual_script()).await;
-    let (_coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-own",
-        "Owner Coord",
-        RuntimeMode::Auto,
-    )
-    .await;
-    let (_other_id, other_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "other-own",
-        "Other Coord",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_coord_id, coord_caller) = peer_a
+        .active_thread("coord-own", "Owner Coord", RuntimeMode::Auto)
+        .await;
+    let (_other_id, other_caller) = peer_a
+        .active_thread("other-own", "Other Coord", RuntimeMode::Auto)
+        .await;
 
     let launch_one = |title: &str, key: &str| {
         let host = peer_a.host.clone();
@@ -3793,30 +3211,10 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                     .thread_launch(
                         &caller,
                         ThreadLaunchArgs {
-                            capabilities: None,
-                            interaction_mode: None,
-                            title,
-                            host: None,
-                            project_id: None,
-                            cwd: Some("/tmp".into()),
-                            scratch: Some(true),
-                            generate_title: None,
-                            model_selection: None,
-                            runtime_mode: None,
-                            workspace_strategy: None,
                             message: Some("Run launched work".into()),
                             notify_on_completion: Some(false),
-                            linked: None,
-                            report_delivery: None,
                             client_request_id: Some(key),
-                            bot_work_kind: None,
-                            attachments: None,
-                            parent_thread_id: None,
-                            job_id: None,
-                            job_key: None,
-                            session_key: None,
-                            job_title: None,
-                            agent: None,
+                            ..scratch_launch(title, None)
                         },
                     )
                     .await,
@@ -3827,7 +3225,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
 
     // 1. Launch thread 1 -> wait for it to be active -> verify thread.list includes it + running count.
     let launched_1 = launch_one("Launched Wait Target", "own-launch-1").await;
-    let launched_1_caller = wait_for_active_caller(&peer_a.host, &peer_a.fake, &launched_1).await;
+    let launched_1_caller = peer_a.active_caller(&launched_1).await;
 
     let listed = unwrap_ok(
         peer_a
@@ -3850,19 +3248,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
     let watched = peer_a
         .host
         .mcp()
-        .thread_wait(
-            &other_caller,
-            ThreadWaitArgs {
-                thread_id: launched_1.clone(),
-                timeout_ms: Some(50),
-                host: None,
-                run_id: None,
-                until_delegated_work_settled: None,
-                after_seq: None,
-                input_id: None,
-                return_reply: None,
-            },
-        )
+        .thread_wait(&other_caller, wait_request(launched_1.clone(), 50))
         .await;
     match &watched {
         SurfaceResult::Ok { value, .. } => assert_eq!(value["released"], "timeout", "{value}"),
@@ -3912,19 +3298,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
     let waiter = tokio::spawn(async move {
         wait_host
             .mcp()
-            .thread_wait(
-                &wait_caller,
-                ThreadWaitArgs {
-                    thread_id: wait_tid,
-                    timeout_ms: Some(10_000),
-                    host: None,
-                    run_id: None,
-                    until_delegated_work_settled: None,
-                    after_seq: None,
-                    input_id: None,
-                    return_reply: None,
-                },
-            )
+            .thread_wait(&wait_caller, wait_request(wait_tid, 10_000))
             .await
     });
     let start = Instant::now();
@@ -3944,7 +3318,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
 
     // 3. Owner interrupts launched_2 via thread.interrupt.
     let launched_2 = launch_one("Launched Interrupt Target", "own-launch-2").await;
-    let launched_2_caller = wait_for_active_caller(&peer_a.host, &peer_a.fake, &launched_2).await;
+    let launched_2_caller = peer_a.active_caller(&launched_2).await;
     let interrupted = unwrap_ok(
         peer_a
             .host
@@ -3966,7 +3340,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
 
     // 4. Owner stops launched_3 via thread.stop.
     let launched_3 = launch_one("Launched Stop Target", "own-launch-3").await;
-    let _launched_3_caller = wait_for_active_caller(&peer_a.host, &peer_a.fake, &launched_3).await;
+    let _launched_3_caller = peer_a.active_caller(&launched_3).await;
     let stopped = unwrap_ok(
         peer_a
             .host
@@ -3994,33 +3368,14 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     };
     use goat2_host::api::thread_start_input;
 
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
+    let (peer_a, peer_b) = linked_pair_with(instant_script()).await;
 
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a);
-
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b);
-
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-parity",
-        "Parity Coord",
-        RuntimeMode::FullAccess,
-    )
-    .await;
-    let (_other_id, other_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "other-parity",
-        "Other Parity Coord",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (coord_id, coord_caller) = peer_a
+        .active_thread("coord-parity", "Parity Coord", RuntimeMode::FullAccess)
+        .await;
+    let (_other_id, other_caller) = peer_a
+        .active_thread("other-parity", "Other Parity Coord", RuntimeMode::Auto)
+        .await;
 
     // The receiving peer rejects a non-repository before it creates a worker.
     let plain = tempfile::tempdir().unwrap();
@@ -4089,26 +3444,12 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    task: "Review changes in isolated worktree".into(),
                     title: Some("Worktree Reviewer".into()),
                     cwd: Some(repo_cwd.clone()),
-                    host: None,
-                    model: None,
-                    target: None,
-                    runtime_mode: None,
                     role: Some(ThreadStartMcpRole::Review),
-                    continue_from: None,
                     isolation: Some(ThreadStartMcpIsolation::Worktree),
-
-                    workspace_strategy: None,
-                    mode: None,
-                    timeout_ms: None,
                     client_request_id: Some("parity-local-wt".into()),
-                    machine: None,
-                    bot_work_kind: None,
-                    attachments: None,
+                    ..task_request("Review changes in isolated worktree")
                 },
             )
             .await,
@@ -4153,31 +3494,13 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    task: "Run remote worktree check".into(),
                     title: Some("Remote Worktree Worker".into()),
                     cwd: Some(repo_cwd.clone()),
-                    host: None,
-                    model: None,
-                    target: Some(TaskCreateTarget {
-                        driver: None,
-                        host: Some("peer-b".into()),
-                        provider_instance_id: None,
-                        model: None,
-                        options: None,
-                    }),
-                    runtime_mode: None,
+                    target: Some(task_target("peer-b")),
                     role: Some(ThreadStartMcpRole::Test),
-                    continue_from: None,
                     isolation: Some(ThreadStartMcpIsolation::Worktree),
-                    workspace_strategy: None,
-                    mode: None,
-                    timeout_ms: None,
                     client_request_id: Some("parity-remote-wt".into()),
-                    machine: None,
-                    bot_work_kind: None,
-                    attachments: None,
+                    ..task_request("Run remote worktree check")
                 },
             )
             .await,
@@ -4267,26 +3590,9 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
         .task_create(
             &coord_caller,
             TaskCreateArgs {
-                capabilities: None,
-                interaction_mode: None,
-                task: "Conflicting host and machine".into(),
-                title: None,
-                cwd: None,
                 host: Some("peer-other".into()),
-                model: None,
-                target: None,
-                runtime_mode: None,
-                role: None,
-                continue_from: None,
-                isolation: None,
-
-                workspace_strategy: None,
-                mode: None,
-                timeout_ms: None,
-                client_request_id: None,
                 machine: Some(remote_machine.clone()),
-                bot_work_kind: None,
-                attachments: None,
+                ..task_request("Conflicting host and machine")
             },
         )
         .await;
@@ -4306,26 +3612,12 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    task: "Round 1 review".into(),
                     title: Some("Review Child".into()),
                     cwd: Some("/tmp".into()),
-                    host: None,
-                    model: None,
-                    target: None,
-                    runtime_mode: None,
                     role: Some(ThreadStartMcpRole::Review),
-                    continue_from: None,
                     isolation: Some(ThreadStartMcpIsolation::Shared),
-
-                    workspace_strategy: None,
-                    mode: None,
-                    timeout_ms: None,
                     client_request_id: Some("parity-review-r1".into()),
-                    machine: None,
-                    bot_work_kind: None,
-                    attachments: None,
+                    ..task_request("Round 1 review")
                 },
             )
             .await,
@@ -4336,37 +3628,18 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             .unwrap()
             .to_owned(),
     );
-    wait_for_active_caller(&peer_a.host, &peer_a.fake, &review_tid).await;
+    peer_a.active_caller(&review_tid).await;
 
     // Busy child refuses continueFrom with Conflict / thread_busy.
+    let continue_review = |task: &str| TaskCreateArgs {
+        role: Some(ThreadStartMcpRole::Review),
+        continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
+        ..task_request(task)
+    };
     let busy_res = peer_a
         .host
         .mcp()
-        .task_create(
-            &coord_caller,
-            TaskCreateArgs {
-                capabilities: None,
-                interaction_mode: None,
-                task: "Round 2 too early".into(),
-                title: None,
-                cwd: None,
-                host: None,
-                model: None,
-                target: None,
-                runtime_mode: None,
-                role: Some(ThreadStartMcpRole::Review),
-                continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
-                isolation: None,
-
-                workspace_strategy: None,
-                mode: None,
-                timeout_ms: None,
-                client_request_id: None,
-                machine: None,
-                bot_work_kind: None,
-                attachments: None,
-            },
-        )
+        .task_create(&coord_caller, continue_review("Round 2 too early"))
         .await;
     match busy_res {
         SurfaceResult::Error { error } => {
@@ -4404,31 +3677,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     let wrong_owner = peer_a
         .host
         .mcp()
-        .task_create(
-            &other_caller,
-            TaskCreateArgs {
-                capabilities: None,
-                interaction_mode: None,
-                task: "Hijack round 2".into(),
-                title: None,
-                cwd: None,
-                host: None,
-                model: None,
-                target: None,
-                runtime_mode: None,
-                role: Some(ThreadStartMcpRole::Review),
-                continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
-                isolation: None,
-
-                workspace_strategy: None,
-                mode: None,
-                timeout_ms: None,
-                client_request_id: None,
-                machine: None,
-                bot_work_kind: None,
-                attachments: None,
-            },
-        )
+        .task_create(&other_caller, continue_review("Hijack round 2"))
         .await;
     match wrong_owner {
         SurfaceResult::Error { error } => {
@@ -4442,158 +3691,29 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     // runtimeMode, remote host/machine.
     let conflict_cases = [
         TaskCreateArgs {
-            capabilities: None,
-            interaction_mode: None,
-            task: "Missing role".into(),
-            title: None,
-            cwd: None,
-            host: None,
-            model: None,
-            target: None,
-            runtime_mode: None,
             role: None,
-            continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
-            isolation: None,
-
-            workspace_strategy: None,
-            mode: None,
-            timeout_ms: None,
-            client_request_id: None,
-            machine: None,
-            bot_work_kind: None,
-            attachments: None,
+            ..continue_review("Missing role")
         },
         TaskCreateArgs {
-            capabilities: None,
-            interaction_mode: None,
-            task: "Non-review role".into(),
-            title: None,
-            cwd: None,
-            host: None,
-            model: None,
-            target: None,
-            runtime_mode: None,
             role: Some(ThreadStartMcpRole::Implementation),
-            continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
-            isolation: None,
-
-            workspace_strategy: None,
-            mode: None,
-            timeout_ms: None,
-            client_request_id: None,
-            machine: None,
-            bot_work_kind: None,
-            attachments: None,
+            ..continue_review("Non-review role")
         },
+        continue_review("/slash-command"),
         TaskCreateArgs {
-            capabilities: None,
-            interaction_mode: None,
-            task: "/slash-command".into(),
-            title: None,
-            cwd: None,
-            host: None,
-            model: None,
-            target: None,
-            runtime_mode: None,
-            role: Some(ThreadStartMcpRole::Review),
-            continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
-            isolation: None,
-
-            workspace_strategy: None,
-            mode: None,
-            timeout_ms: None,
-            client_request_id: None,
-            machine: None,
-            bot_work_kind: None,
-            attachments: None,
-        },
-        TaskCreateArgs {
-            capabilities: None,
-            interaction_mode: None,
-            task: "Change model".into(),
-            title: None,
-            cwd: None,
-            host: None,
             model: Some("other-model".into()),
-            target: None,
-            runtime_mode: None,
-            role: Some(ThreadStartMcpRole::Review),
-            continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
-            isolation: None,
-
-            workspace_strategy: None,
-            mode: None,
-            timeout_ms: None,
-            client_request_id: None,
-            machine: None,
-            bot_work_kind: None,
-            attachments: None,
+            ..continue_review("Change model")
         },
         TaskCreateArgs {
-            capabilities: None,
-            interaction_mode: None,
-            task: "Change isolation".into(),
-            title: None,
-            cwd: None,
-            host: None,
-            model: None,
-            target: None,
-            runtime_mode: None,
-            role: Some(ThreadStartMcpRole::Review),
-            continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
             isolation: Some(ThreadStartMcpIsolation::Worktree),
-
-            workspace_strategy: None,
-            mode: None,
-            timeout_ms: None,
-            client_request_id: None,
-            machine: None,
-            bot_work_kind: None,
-            attachments: None,
+            ..continue_review("Change isolation")
         },
         TaskCreateArgs {
-            capabilities: None,
-            interaction_mode: None,
-            task: "Change runtimeMode".into(),
-            title: None,
-            cwd: None,
-            host: None,
-            model: None,
-            target: None,
             runtime_mode: Some(RuntimeMode::ApprovalRequired),
-            role: Some(ThreadStartMcpRole::Review),
-            continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
-            isolation: None,
-
-            workspace_strategy: None,
-            mode: None,
-            timeout_ms: None,
-            client_request_id: None,
-            machine: None,
-            bot_work_kind: None,
-            attachments: None,
+            ..continue_review("Change runtimeMode")
         },
         TaskCreateArgs {
-            capabilities: None,
-            interaction_mode: None,
-            task: "Remote continuation".into(),
-            title: None,
-            cwd: None,
             host: Some("peer-b".into()),
-            model: None,
-            target: None,
-            runtime_mode: None,
-            role: Some(ThreadStartMcpRole::Review),
-            continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
-            isolation: None,
-
-            workspace_strategy: None,
-            mode: None,
-            timeout_ms: None,
-            client_request_id: None,
-            machine: None,
-            bot_work_kind: None,
-            attachments: None,
+            ..continue_review("Remote continuation")
         },
     ];
     for case in conflict_cases {
@@ -4609,26 +3729,8 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     // Valid continuation reuses the same child thread, parses as ThreadStartMcpResult, and dedupes.
     let cards_before_continue = peer_a.host.store().cards().len();
     let cont_args = TaskCreateArgs {
-        capabilities: None,
-        interaction_mode: None,
-        task: "Round 2 review follow-up".into(),
-        title: None,
-        cwd: None,
-        host: None,
-        model: None,
-        target: None,
-        runtime_mode: None,
-        role: Some(ThreadStartMcpRole::Review),
-        continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
-        isolation: None,
-
-        workspace_strategy: None,
-        mode: None,
-        timeout_ms: None,
         client_request_id: Some("parity-review-r2".into()),
-        machine: None,
-        bot_work_kind: None,
-        attachments: None,
+        ..continue_review("Round 2 review follow-up")
     };
     let cont_res = unwrap_ok(
         peer_a
@@ -4794,8 +3896,7 @@ async fn remote_plan_is_enforced_on_capable_peer() {
     use goat2_contracts::{
         ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderState,
     };
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
+    let (peer_a, peer_b) = unlinked_pair(instant_script()).await;
     peer_b.fake.set_supports_plan_mode(true);
     peer_b.fake.set_probe(Ok(ProviderProbeResult {
         slash_commands: None,
@@ -4819,17 +3920,10 @@ async fn remote_plan_is_enforced_on_capable_peer() {
         0,
         "peer starts without a provider probe"
     );
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer);
-    let (_, caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "plan-remote-parent",
-        "Full Access",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    peer_a.dial(&peer_b);
+    let (_, caller) = peer_a
+        .active_thread("plan-remote-parent", "Full Access", RuntimeMode::FullAccess)
+        .await;
     let launch: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({
         "title":"Plan remote launch", "host":"peer-b", "interactionMode":"plan", "scratch":true
     }))
@@ -5020,14 +4114,13 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
         supports_session_caps: false,
     }));
 
-    let (_coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-legacy-compat",
-        "Origin With Title",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (_coord_id, coord_caller) = peer_a
+        .active_thread(
+            "coord-legacy-compat",
+            "Origin With Title",
+            RuntimeMode::FullAccess,
+        )
+        .await;
 
     let res = unwrap_ok(
         peer_a
@@ -5036,30 +4129,10 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    title: "Legacy Target Launch".into(),
-                    generate_title: None,
-                    host: Some("peer-legacy".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
                     message: Some("Hello legacy peer".into()),
                     notify_on_completion: Some(false),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("legacy-compat-1".into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("Legacy Target Launch", Some("peer-legacy"))
                 },
             )
             .await,
@@ -5090,14 +4163,9 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
         captured.lock().unwrap().is_none(),
         "Plan must not be sent to an old peer"
     );
-    let (_, full_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-legacy-full",
-        "Full Access",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (_, full_caller) = peer_a
+        .active_thread("coord-legacy-full", "Full Access", RuntimeMode::FullAccess)
+        .await;
     let task: TaskCreateArgs = serde_json::from_value(serde_json::json!({
         "task":"Plan on old peer", "host":"peer-legacy", "interactionMode":"plan"
     }))
@@ -5142,17 +4210,11 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
             .mcp()
             .thread_send(
                 &coord_caller,
-                ThreadSendArgs {
-                    thread_id: ThreadId::new("thr_legacy_remote_1"),
-                    host: Some("peer-legacy".into()),
-                    text: "to the old peer".into(),
-                    mode: None,
-                    client_request_id: None,
-                    wait_for_reply: None,
-                    wait_timeout_ms: None,
-                    reply_to: None,
-                    attachments: None,
-                },
+                send_request(
+                    ThreadId::new("thr_legacy_remote_1"),
+                    Some("peer-legacy"),
+                    "to the old peer",
+                ),
             )
             .await,
     );
@@ -5170,15 +4232,11 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
             .mcp()
             .thread_wait(
                 &coord_caller,
-                goat2_host::api::ThreadWaitArgs {
-                    thread_id: ThreadId::new("thr_legacy_remote_1"),
-                    timeout_ms: Some(1_000),
+                ThreadWaitArgs {
                     host: Some("peer-legacy".into()),
-                    run_id: None,
-                    until_delegated_work_settled: None,
                     after_seq: Some(1),
-                    input_id: None,
                     return_reply: Some(true),
+                    ..wait_request(ThreadId::new("thr_legacy_remote_1"), 1_000)
                 },
             )
             .await,
@@ -5198,15 +4256,9 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
             .mcp()
             .thread_wait(
                 &coord_caller,
-                goat2_host::api::ThreadWaitArgs {
-                    thread_id: ThreadId::new("thr_legacy_remote_1"),
-                    timeout_ms: Some(1_000),
+                ThreadWaitArgs {
                     host: Some("peer-legacy".into()),
-                    run_id: None,
-                    until_delegated_work_settled: None,
-                    after_seq: None,
-                    input_id: None,
-                    return_reply: None,
+                    ..wait_request(ThreadId::new("thr_legacy_remote_1"), 1_000)
                 },
             )
             .await,
@@ -5291,30 +4343,13 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
             .thread_launch(
                 &bot_caller,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    title: "Legacy Target Launch".into(),
-                    generate_title: None,
                     host: Some("peer-legacy".into()),
-                    project_id: None,
                     cwd: Some("/tmp".into()),
-                    scratch: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
                     message: Some("Hello legacy peer".into()),
                     notify_on_completion: Some(false),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("legacy-compat-bot".into()),
                     bot_work_kind: Some(BotWorkKindKnown::Coding),
-                    interaction_mode: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..launch_request("Legacy Target Launch")
                 },
             )
             .await,
@@ -5368,20 +4403,13 @@ async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller 
         })
         .expect("bot session thread")
         .id;
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: format!("req-send-{key}"),
-        client_request_id: format!("cid-send-{key}"),
-        thread_id: tid.clone(),
-        text: "boot".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
+    host.command(send_input::send_input(
+        &tid,
+        &format!("req-send-{key}"),
+        &format!("cid-send-{key}"),
+        "boot",
+        InputMode::Followup,
+    ))
     .await
     .unwrap();
     wait_for_active_caller(host, fake, &tid).await
@@ -5390,11 +4418,8 @@ async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller 
 #[tokio::test]
 async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
     use goat2_contracts::bot::BotSessionCapabilities as Caps;
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer);
+    let (peer_a, peer_b) = unlinked_pair(instant_script()).await;
+    peer_a.dial(&peer_b);
     let created = peer_a
         .host
         .command(ClientFrame::CreateBot {
@@ -5474,7 +4499,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
         })
         .await
         .unwrap();
-    let caller = wait_for_active_caller(&peer_a.host, &peer_a.fake, &bot_thread).await;
+    let caller = peer_a.active_caller(&bot_thread).await;
     let launched = unwrap_ok(
         peer_a
             .host
@@ -5483,29 +4508,10 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
                 &caller,
                 ThreadLaunchArgs {
                     capabilities: Some(Caps::PERSONAL_CAPABILITIES),
-                    interaction_mode: None,
-                    title: "restricted remote".into(),
-                    host: Some("peer-b".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
                     message: Some("work".into()),
                     notify_on_completion: Some(false),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("restricted-remote".into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("restricted remote", Some("peer-b"))
                 },
             )
             .await,
@@ -5521,14 +4527,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
 
 #[tokio::test]
 async fn a_bots_remote_launch_and_task_record_its_work_kind_on_the_peer() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b);
+    let (peer_a, peer_b) = linked_pair_with(instant_script()).await;
 
     let bot_caller = create_bot_thread(&peer_a.host, &peer_a.fake, "bot-remote").await;
     let launched = unwrap_ok(
@@ -5538,30 +4537,11 @@ async fn a_bots_remote_launch_and_task_record_its_work_kind_on_the_peer() {
             .thread_launch(
                 &bot_caller,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    title: "Remote coding".into(),
-                    host: Some("peer-b".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
                     message: Some("Fix it on Peer B".into()),
                     notify_on_completion: Some(false),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("bot-remote-launch".into()),
                     bot_work_kind: Some(BotWorkKindKnown::Coding),
-                    interaction_mode: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("Remote coding", Some("peer-b"))
                 },
             )
             .await,
@@ -5579,26 +4559,10 @@ async fn a_bots_remote_launch_and_task_record_its_work_kind_on_the_peer() {
             .task_create(
                 &bot_caller,
                 TaskCreateArgs {
-                    capabilities: None,
-                    task: "Summarize the logs on Peer B".into(),
-                    title: None,
                     cwd: Some("/tmp".into()),
                     host: Some("peer-b".into()),
-                    model: None,
-                    target: None,
-                    runtime_mode: None,
-                    role: None,
-                    continue_from: None,
-                    isolation: None,
-
-                    workspace_strategy: None,
-                    mode: None,
-                    timeout_ms: None,
                     client_request_id: Some("bot-remote-task".into()),
-                    machine: None,
-                    bot_work_kind: None,
-                    interaction_mode: None,
-                    attachments: None,
+                    ..task_request("Summarize the logs on Peer B")
                 },
             )
             .await,
@@ -5617,17 +4581,10 @@ async fn a_bots_remote_launch_and_task_record_its_work_kind_on_the_peer() {
 
 #[tokio::test]
 async fn thread_wait_on_launched_thread_suppresses_duplicate_completion_wake() {
-    use goat2_host::api::ThreadWaitArgs;
-
     let peer_a = make_peer("peer-a", &["peer-a"], manual_script()).await;
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-nowake",
-        "No-Dup-Wake Coord",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (coord_id, coord_caller) = peer_a
+        .active_thread("coord-nowake", "No-Dup-Wake Coord", RuntimeMode::Auto)
+        .await;
 
     let launched = unwrap_ok(
         peer_a
@@ -5636,36 +4593,17 @@ async fn thread_wait_on_launched_thread_suppresses_duplicate_completion_wake() {
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    title: "Watched Launch".into(),
-                    generate_title: None,
-                    host: None,
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
                     message: Some("Do bounded work".into()),
                     notify_on_completion: Some(true),
-                    linked: None,
                     report_delivery: Some(ReportDeliveryMode::Wake),
                     client_request_id: Some("nowake-launch-1".into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("Watched Launch", None)
                 },
             )
             .await,
     );
     let launched_tid = ThreadId::new(launched["threadId"].as_str().unwrap().to_owned());
-    wait_for_active_caller(&peer_a.host, &peer_a.fake, &launched_tid).await;
+    peer_a.active_caller(&launched_tid).await;
 
     let wait_host = peer_a.host.clone();
     let wait_caller = coord_caller.clone();
@@ -5673,19 +4611,7 @@ async fn thread_wait_on_launched_thread_suppresses_duplicate_completion_wake() {
     let waiter = tokio::spawn(async move {
         wait_host
             .mcp()
-            .thread_wait(
-                &wait_caller,
-                ThreadWaitArgs {
-                    thread_id: wait_tid,
-                    timeout_ms: Some(10_000),
-                    host: None,
-                    run_id: None,
-                    until_delegated_work_settled: None,
-                    after_seq: None,
-                    input_id: None,
-                    return_reply: None,
-                },
-            )
+            .thread_wait(&wait_caller, wait_request(wait_tid, 10_000))
             .await
     });
     let start = Instant::now();
@@ -5721,16 +4647,9 @@ async fn thread_wait_on_launched_thread_suppresses_duplicate_completion_wake() {
 
 #[tokio::test]
 async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let (peer_a, peer_b) = unlinked_pair(manual_script()).await;
 
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "MacBook Pro");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a.clone());
-
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "Mac Studio");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b);
+    let (dialer_a, _) = connect_named(&peer_a, &peer_b, "MacBook Pro", "Mac Studio");
 
     // Seed threads with the EXACT SAME ThreadId ("t-shared-ctx") on BOTH hosts.
     let shared_id = ThreadId::new("t-shared-ctx");
@@ -6059,48 +4978,16 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
 
 #[tokio::test]
 async fn remote_launch_files_by_cwd_and_refuses_a_worktree_without_a_repository() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "Peer A");
-    dialer_a.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer_a);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
-    let (_, caller) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "placer",
-        "Placer",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (a, b) = named_pair("Peer A", "Peer B").await;
+    let (_, caller) = a
+        .active_thread("placer", "Placer", RuntimeMode::FullAccess)
+        .await;
     let launch = |cwd: Option<String>, strategy: Option<goat2_contracts::WorkspaceStrategy>| {
         ThreadLaunchArgs {
-            capabilities: None,
-            title: "remote placement".into(),
             host: Some("peer-b".into()),
-            project_id: None,
             cwd,
-            scratch: None,
-            generate_title: None,
-            model_selection: None,
-            runtime_mode: None,
-            interaction_mode: None,
             workspace_strategy: strategy,
-            message: None,
-            notify_on_completion: None,
-            linked: None,
-            report_delivery: None,
-            client_request_id: None,
-            bot_work_kind: None,
-            attachments: None,
-            parent_thread_id: None,
-            job_id: None,
-            job_key: None,
-            session_key: None,
-            job_title: None,
-            agent: None,
+            ..launch_request("remote placement")
         }
     };
     // No cwd, no projectId, a worktree asked for: refused on peer-a before anything is sent.
@@ -6169,47 +5056,14 @@ async fn remote_launch_files_by_cwd_and_refuses_a_worktree_without_a_repository(
 /// project or `scratch: true` still launches.
 #[tokio::test]
 async fn a_remote_launch_without_a_folder_is_refused_and_never_lands_in_the_peers_home() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "Peer A");
-    dialer_a.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer_a);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
-    let (_, caller) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "folderless",
-        "Folderless",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (a, b) = named_pair("Peer A", "Peer B").await;
+    let (_, caller) = a
+        .active_thread("folderless", "Folderless", RuntimeMode::FullAccess)
+        .await;
     let launch = |key: &str| ThreadLaunchArgs {
-        capabilities: None,
-        title: format!("remote {key}"),
         host: Some("peer-b".into()),
-        project_id: None,
-        cwd: None,
-        scratch: None,
-        generate_title: None,
-        model_selection: None,
-        runtime_mode: None,
-        interaction_mode: None,
-        workspace_strategy: None,
-        message: None,
-        notify_on_completion: None,
-        linked: None,
-        report_delivery: None,
         client_request_id: Some(key.into()),
-        bot_work_kind: None,
-        attachments: None,
-        parent_thread_id: None,
-        job_id: None,
-        job_key: None,
-        session_key: None,
-        job_title: None,
-        agent: None,
+        ..launch_request(format!("remote {key}"))
     };
     let worktree = goat2_contracts::WorkspaceStrategy::Worktree {
         base_ref: Some(serde_json::from_str("\"HEAD\"").unwrap()),
@@ -6459,36 +5313,16 @@ async fn remote_launch_running(
             .thread_launch(
                 coord,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    title: format!("Remote {key}"),
-                    host: Some("peer-b".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    interaction_mode: None,
-                    workspace_strategy: None,
                     message: Some("Work until stopped".into()),
                     notify_on_completion: Some(false),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some(key.into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch(format!("Remote {key}"), Some("peer-b"))
                 },
             )
             .await,
     );
     let tid = ThreadId::new(launched["threadId"].as_str().unwrap().to_owned());
-    let run = wait_for_active_caller(&b.host, &b.fake, &tid).await.run_id;
+    let run = b.active_caller(&tid).await.run_id;
     (tid, run)
 }
 
@@ -6541,32 +5375,15 @@ fn surface_error(res: SurfaceResult) -> goat2_host::api::SurfaceError {
 #[tokio::test]
 async fn agent_stops_and_interrupts_its_remote_thread_without_queueing_input() {
     use goat2_host::api::{ThreadInterruptArgs, ThreadStopArgs};
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "stop-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (a, b) = linked_pair().await;
+    let (_, coord) = a
+        .active_thread("stop-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     // Another thread of the calling machine, below the remote thread's runtime mode: a full peer
     // reaches threads it did not launch only up to its own mode (owner directive 2026-12-09).
-    let (_, other) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "stop-other",
-        "Other",
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    let (_, other) = a
+        .active_thread("stop-other", "Other", RuntimeMode::ApprovalRequired)
+        .await;
 
     // thread.stop with host: the run ends there and no input is queued.
     let (tid, run) = remote_launch_running(&a, &b, &coord, "remote-stop-1").await;
@@ -6645,62 +5462,13 @@ async fn agent_stops_and_interrupts_its_remote_thread_without_queueing_input() {
 /// An older peer (no remote stop capability) is told to update before anything is sent.
 #[tokio::test]
 async fn remote_stop_to_an_older_peer_is_refused_before_sending() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::api::{ThreadInterruptArgs, ThreadStopArgs};
     use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL};
-    use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for OlderPeer {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
-    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "old-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (a, frames) =
+        with_older_peer(&[MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL]).await;
+    let (_, coord) = a
+        .active_thread("old-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let stop: ThreadStopArgs =
         serde_json::from_value(serde_json::json!({"threadId": "t", "host": "peer-b"})).unwrap();
     let interrupt: ThreadInterruptArgs = serde_json::from_value(serde_json::json!({
@@ -6727,22 +5495,10 @@ async fn remote_stop_to_an_older_peer_is_refused_before_sending() {
 /// refuses when the thread's current mode is above it.
 #[tokio::test]
 async fn remote_interrupt_enforces_the_carried_ceiling_on_the_owning_machine() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
-    let (coord_id, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "ceil-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (a, b) = linked_pair().await;
+    let (coord_id, coord) = a
+        .active_thread("ceil-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let (tid, run) = remote_launch_running(&a, &b, &coord, "remote-ceil-1").await;
     assert_eq!(
         b.host.store().card(&tid).unwrap().engine.runtime_mode,
@@ -6794,57 +5550,17 @@ async fn remote_interrupt_enforces_the_carried_ceiling_on_the_owning_machine() {
 /// a retry that could stop a later run.
 #[tokio::test]
 async fn lost_reply_to_a_remote_stop_is_an_unknown_outcome_not_a_retry() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::api::ThreadStopArgs;
     use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_STOP};
-    use tokio_tungstenite::tungstenite::Message;
-    struct DropReply;
-    #[async_trait]
-    impl PeerDialer for DropReply {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_REMOTE_STOP.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
-                // The peer may have stopped the run, but its answer never arrives.
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
     let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(DropReply));
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "lost-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    a.host
+        .set_peer_dialer(Arc::new(ReplyPeer::DropAfterRequest(&[
+            MESH_CAP_REMOTE_DISPATCH,
+            MESH_CAP_REMOTE_STOP,
+        ])));
+    let (_, coord) = a
+        .active_thread("lost-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let stop: ThreadStopArgs =
         serde_json::from_value(serde_json::json!({"threadId": "t", "host": "peer-b"})).unwrap();
     let error = surface_error(a.host.mcp().thread_stop(&coord, stop).await);
@@ -6862,13 +5578,11 @@ async fn lost_reply_to_a_remote_stop_is_an_unknown_outcome_not_a_retry() {
 /// naming the thread's machine run there, from an owner-trusted (full) peer.
 #[tokio::test]
 async fn person_archives_and_deletes_a_remote_thread_on_its_machine() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer.clone());
-    let (id, caller) =
-        create_active_thread(&b.host, &b.fake, "ui-del-boot", "Remote", RuntimeMode::Auto).await;
+    let (a, b) = unlinked_pair(manual_script()).await;
+    let dialer = a.dial(&b);
+    let (id, caller) = b
+        .active_thread("ui-del-boot", "Remote", RuntimeMode::Auto)
+        .await;
     let machine = serde_json::json!({"nodeId": "peer-b", "name": "peer-b"});
     let frame = |v: serde_json::Value| -> ClientFrame { serde_json::from_value(v).unwrap() };
 
@@ -6953,8 +5667,9 @@ async fn person_archives_and_deletes_a_remote_thread_on_its_machine() {
 #[tokio::test]
 async fn remote_delete_needs_an_owner_trusted_peer_policy() {
     let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let (id, _) =
-        create_active_thread(&b.host, &b.fake, "ui-pol-boot", "Remote", RuntimeMode::Auto).await;
+    let (id, _) = b
+        .active_thread("ui-pol-boot", "Remote", RuntimeMode::Auto)
+        .await;
     let peer_a = Peer {
         node_id: "peer-a".into(),
         name: "peer-a".into(),
@@ -6991,56 +5706,15 @@ async fn remote_delete_needs_an_owner_trusted_peer_policy() {
 /// an owner with the plain command capability would take the frame and keep running Default.
 #[tokio::test]
 async fn remote_plan_change_to_an_owner_without_plan_enforcement_is_refused_before_sending() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_COMMANDS, MESH_CAP_UI_THREAD_CONTROL,
     };
-    use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for OlderPeer {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                            MESH_CAP_UI_THREAD_COMMANDS.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
-    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let (a, frames) = with_older_peer(&[
+        MESH_CAP_REMOTE_DISPATCH,
+        MESH_CAP_UI_THREAD_CONTROL,
+        MESH_CAP_UI_THREAD_COMMANDS,
+    ])
+    .await;
     let machine = serde_json::json!({"nodeId":"peer-b", "name":"Studio"});
     for frame in [
         serde_json::json!({"type":"change_thread", "reqId":"r", "clientRequestId":"old-plan", "threadId":"t", "interactionMode":"plan", "machine": machine}),
@@ -7071,56 +5745,15 @@ async fn remote_plan_change_to_an_owner_without_plan_enforcement_is_refused_befo
 /// A machine without remote delete/archive is told to update before anything is sent.
 #[tokio::test]
 async fn remote_delete_to_an_older_peer_is_refused_before_sending() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_THREAD_CONTROL,
     };
-    use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for OlderPeer {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                            MESH_CAP_UI_MARK_READ.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
-    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let (a, frames) = with_older_peer(&[
+        MESH_CAP_REMOTE_DISPATCH,
+        MESH_CAP_UI_THREAD_CONTROL,
+        MESH_CAP_UI_MARK_READ,
+    ])
+    .await;
     let machine = serde_json::json!({"nodeId":"peer-b", "name":"Studio"});
     for frame in [
         serde_json::json!({"type":"delete_thread", "reqId":"r", "clientRequestId":"old-del", "threadId":"t", "machine": machine}),
@@ -7156,62 +5789,20 @@ async fn remote_delete_to_an_older_peer_is_refused_before_sending() {
 /// peer needs no grant beyond its membership; a worker member keeps its limits.
 #[tokio::test]
 async fn a_thread_messages_reads_and_checks_a_thread_it_did_not_launch_on_another_machine() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "Peer A");
-    dialer_a.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer_a);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
+    let (a, b) = named_pair("Peer A", "Peer B").await;
 
     // A person's thread on machine A; two threads on machine B that launched nothing there.
-    let (target, _) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "a-target",
-        "Target on A",
-        RuntimeMode::Auto,
-    )
-    .await;
-    let (_, sender) = create_active_thread(
-        &b.host,
-        &b.fake,
-        "b-sender",
-        "Sender on B",
-        RuntimeMode::Auto,
-    )
-    .await;
-    let (_, narrow) = create_active_thread(
-        &b.host,
-        &b.fake,
-        "b-narrow",
-        "Narrow on B",
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
-    let send = |text: &str| ThreadSendArgs {
-        thread_id: target.clone(),
-        host: Some("peer-a".into()),
-        text: text.into(),
-        mode: None,
-        client_request_id: None,
-        wait_for_reply: None,
-        wait_timeout_ms: None,
-        reply_to: None,
-        attachments: None,
-    };
-    let read = || ThreadReadArgs {
-        thread_id: target.clone(),
-        host: Some("peer-a".into()),
-        before: None,
-        limit: None,
-        view: None,
-        tail: None,
-        after_position: None,
-        run_limit: None,
-        max_chars_per_item: None,
-    };
+    let (target, _) = a
+        .active_thread("a-target", "Target on A", RuntimeMode::Auto)
+        .await;
+    let (_, sender) = b
+        .active_thread("b-sender", "Sender on B", RuntimeMode::Auto)
+        .await;
+    let (_, narrow) = b
+        .active_thread("b-narrow", "Narrow on B", RuntimeMode::ApprovalRequired)
+        .await;
+    let send = |text: &str| send_request(target.clone(), Some("peer-a"), text);
+    let read = || read_request(target.clone(), "peer-a");
     let status = || ThreadStatusArgs {
         thread_id: target.clone(),
         host: Some("peer-a".into()),
@@ -7305,8 +5896,7 @@ async fn send_while_the_caller_changes(
     changed: impl Fn(&goat2_contracts::ThreadCard) -> bool,
 ) -> (SurfaceResult, bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let (a, b) = unlinked_pair(manual_script()).await;
     let inner = LoopbackMeshDialer::new("peer-a", "Peer A");
     inner.register("peer-b", "peer-b", b.streams.clone());
     let entered = Arc::new(AtomicBool::new(false));
@@ -7316,20 +5906,14 @@ async fn send_while_the_caller_changes(
         entered: entered.clone(),
         release: release.clone(),
     }));
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
+    b.dial_as("Peer B", &a);
 
-    let (target, _) =
-        create_active_thread(&b.host, &b.fake, "race-target", "Target", RuntimeMode::Auto).await;
-    let (caller_id, caller) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "race-caller",
-        "Caller",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (target, _) = b
+        .active_thread("race-target", "Target", RuntimeMode::Auto)
+        .await;
+    let (caller_id, caller) = a
+        .active_thread("race-caller", "Caller", RuntimeMode::FullAccess)
+        .await;
     let text = format!("sent while changed {key}");
     let sending = {
         let host = a.host.clone();
@@ -7338,20 +5922,7 @@ async fn send_while_the_caller_changes(
         let text = text.clone();
         tokio::spawn(async move {
             host.mcp()
-                .thread_send(
-                    &caller,
-                    ThreadSendArgs {
-                        thread_id: target,
-                        host: Some("peer-b".into()),
-                        text,
-                        mode: None,
-                        client_request_id: None,
-                        wait_for_reply: None,
-                        wait_timeout_ms: None,
-                        reply_to: None,
-                        attachments: None,
-                    },
-                )
+                .thread_send(&caller, send_request(target, Some("peer-b"), text))
                 .await
         })
     };
@@ -7458,14 +6029,7 @@ async fn a_caller_that_turns_to_plan_mode_during_the_peer_handshake_sends_nothin
 /// bot, remote ones included).
 #[tokio::test]
 async fn narrowing_a_bots_tools_stops_its_work_on_another_machine() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b);
+    let (peer_a, peer_b) = linked_pair().await;
 
     let bot_caller = create_bot_thread(&peer_a.host, &peer_a.fake, "bot-tools").await;
     let (tid, run) = remote_launch_running(&peer_a, &peer_b, &bot_caller, "tools-remote").await;
@@ -7524,18 +6088,6 @@ fn last_finished(host: &Host, tid: &ThreadId) -> Option<goat2_contracts::RunFini
             LogEvent::RunFinished(f) => Some(f),
             _ => None,
         })
-}
-
-async fn two_peers() -> (PeerNodeHarness, PeerNodeHarness, Arc<LoopbackMeshDialer>) {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer_a.clone());
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
-    (a, b, dialer_a)
 }
 
 /// S1b (review R2 P1): the bot's remote thread is cancelled like local work: its run ends with
@@ -7648,30 +6200,10 @@ async fn a_remote_launch_racing_a_tools_narrowing_leaves_nothing_running() {
             .thread_launch(
                 &caller,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    title: "In flight".into(),
-                    host: Some("peer-b".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    interaction_mode: None,
-                    workspace_strategy: None,
                     message: Some("Work until stopped".into()),
                     notify_on_completion: Some(false),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("tools-in-flight".into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("In flight", Some("peer-b"))
                 },
             )
             .await
@@ -7767,20 +6299,13 @@ async fn an_older_peer_is_stopped_again_until_its_queue_is_quiet() {
     let bot_caller = create_bot_thread(&a.host, &a.fake, "bot-o").await;
     let (tid, run) = remote_launch_running(&a, &b, &bot_caller, "tools-old").await;
     b.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "r-o".into(),
-            client_request_id: "queued-old".into(),
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-            thread_id: tid.clone(),
-            text: "and then this".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-        })
+        .command(send_input::send_input(
+            &tid,
+            "r-o",
+            "queued-old",
+            "and then this",
+            InputMode::Followup,
+        ))
         .await
         .unwrap();
     narrow_bot_tools(&a.host, &bot_caller.thread_id, "narrow-o").await;
@@ -7820,7 +6345,7 @@ async fn a_remote_cancel_reaches_the_threads_the_remote_worker_started_there() {
     let (a, b, _dialer) = two_peers().await;
     let bot_caller = create_bot_thread(&a.host, &a.fake, "bot-d").await;
     let (tid, _run) = remote_launch_running(&a, &b, &bot_caller, "tools-desc").await;
-    let worker = wait_for_active_caller(&b.host, &b.fake, &tid).await;
+    let worker = b.active_caller(&tid).await;
     let started = b
         .host
         .mcp()
@@ -7839,9 +6364,7 @@ async fn a_remote_cancel_reaches_the_threads_the_remote_worker_started_there() {
             .as_str()
             .unwrap(),
     );
-    let child_run = wait_for_active_caller(&b.host, &b.fake, &child)
-        .await
-        .run_id;
+    let child_run = b.active_caller(&child).await.run_id;
     narrow_bot_tools(&a.host, &bot_caller.thread_id, "narrow-d").await;
     assert_eq!(
         wait_run_finished(&b.host, &child, &child_run).await,
@@ -7857,22 +6380,10 @@ async fn a_remote_cancel_reaches_the_threads_the_remote_worker_started_there() {
 /// remote launch or a remote send cannot run a native provider skill on this machine.
 #[tokio::test]
 async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "Peer A");
-    dialer_a.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer_a);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
-    let (coord_id, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "skills-coord",
-        "Coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (a, b) = named_pair("Peer A", "Peer B").await;
+    let (coord_id, coord) = a
+        .active_thread("skills-coord", "Coordinator", RuntimeMode::FullAccess)
+        .await;
     // The person's own message on this machine is authored.
     assert_eq!(
         a.fake.turn_inputs(&coord_id)[0][0].authored_text.as_deref(),
@@ -7885,36 +6396,16 @@ async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
             .thread_launch(
                 &coord,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    title: "Remote skills".into(),
-                    host: Some("peer-b".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
                     message: Some("run $review now".into()),
-                    bot_work_kind: None,
-                    interaction_mode: None,
                     notify_on_completion: Some(false),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some("remote-skills-launch".into()),
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch("Remote skills", Some("peer-b"))
                 },
             )
             .await,
     );
     let tid = ThreadId::new(launched["threadId"].as_str().unwrap().to_owned());
-    wait_for_active_caller(&b.host, &b.fake, &tid).await;
+    b.active_caller(&tid).await;
     let start = &b.fake.turn_inputs(&tid)[0][0];
     assert!(start.text.contains("run $review now"), "{}", start.text);
     assert!(start.authored_text.is_none() && start.authored_range.is_none());
@@ -7925,15 +6416,9 @@ async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
             .thread_send(
                 &coord,
                 ThreadSendArgs {
-                    thread_id: tid.clone(),
-                    host: Some("peer-b".into()),
-                    text: "also $review".into(),
                     mode: Some(InputMode::Steer),
                     client_request_id: Some("remote-skills-send".into()),
-                    wait_for_reply: None,
-                    wait_timeout_ms: None,
-                    reply_to: None,
-                    attachments: None,
+                    ..send_request(tid.clone(), Some("peer-b"), "also $review")
                 },
             )
             .await,
@@ -8142,26 +6627,15 @@ async fn a_child_syncs_for_its_home_only_while_idle_and_holds_new_runs_until_ocx
 async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
     use goat2_host::api::{AskKind, RequestAskArgs};
     use goat2_host::bot::decisions::{DecisionListArgs, DecisionReadArgs};
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "dec-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
-    let (_, other) =
-        create_active_thread(&a.host, &a.fake, "dec-other", "Other", RuntimeMode::Auto).await;
+    let (a, b) = linked_pair().await;
+    let (_, coord) = a
+        .active_thread("dec-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
+    let (_, other) = a
+        .active_thread("dec-other", "Other", RuntimeMode::Auto)
+        .await;
     let (tid, _) = remote_launch_running(&a, &b, &coord, "remote-dec-1").await;
-    let worker = wait_for_active_caller(&b.host, &b.fake, &tid).await;
+    let worker = b.active_caller(&tid).await;
     let opt = |id: &str, label: &str| goat2_contracts::DecisionOption {
         id: id.into(),
         label: label.into(),
@@ -8303,22 +6777,10 @@ async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
 #[tokio::test]
 async fn an_answer_from_another_machine_to_a_question_without_questions_arrives_as_words() {
     use goat2_host::api::{AskKind, RequestAskArgs};
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "words-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (a, b) = linked_pair().await;
+    let (_, coord) = a
+        .active_thread("words-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let (tid, _) = remote_launch_running(&a, &b, &coord, "remote-words-1").await;
     let cases = [
         // (key, a phone's text, an agent's reason, the answer, who answered)
@@ -8333,7 +6795,7 @@ async fn an_answer_from_another_machine_to_a_question_without_questions_arrives_
         ),
     ];
     for (key, text, reason, words, by) in cases {
-        let worker = wait_for_active_caller(&b.host, &b.fake, &tid).await;
+        let worker = b.active_caller(&tid).await;
         let summary = format!("What should it be called ({key})?");
         let asked = b
             .host
@@ -8407,60 +6869,18 @@ async fn an_answer_from_another_machine_to_a_question_without_questions_arrives_
 /// decisions are listed as unavailable: refused here, nothing sent.
 #[tokio::test]
 async fn decisions_on_an_older_peer_are_refused_before_sending() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::bot::decisions::{DecisionListArgs, DecisionReadArgs};
     use goat2_host::ws::peer::{
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_STOP, MESH_CAP_UI_THREAD_COMMANDS,
         MESH_CAP_UI_THREAD_CONTROL,
     };
-    use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for OlderPeer {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                // Controls and stops threads, but predates typed and remote decision answers.
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_REMOTE_STOP.into(),
-                            MESH_CAP_UI_THREAD_CONTROL.into(),
-                            MESH_CAP_UI_THREAD_COMMANDS.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
-    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let (a, frames) = with_older_peer(&[
+        MESH_CAP_REMOTE_DISPATCH,
+        MESH_CAP_REMOTE_STOP,
+        MESH_CAP_UI_THREAD_CONTROL,
+        MESH_CAP_UI_THREAD_COMMANDS,
+    ])
+    .await;
     // The person's typed answer to a decision of a thread on that machine.
     let typed: ClientFrame = serde_json::from_value(serde_json::json!({
         "type": "resolve_request", "reqId": "r", "clientRequestId": "older-typed", "threadId": "t",
@@ -8472,14 +6892,9 @@ async fn decisions_on_an_older_peer_are_refused_before_sending() {
     assert_eq!(error.reason, "remote_outdated", "{error:?}");
     assert!(error.message.contains("own words"), "{}", error.message);
     // An agent's read and answer naming that machine.
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "old-dec",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("old-dec", "Coordinator", RuntimeMode::Auto)
+        .await;
     let read = surface_error(
         a.host
             .mcp()
@@ -8545,24 +6960,12 @@ async fn decisions_on_an_older_peer_are_refused_before_sending() {
 async fn a_launcher_pages_through_more_remote_decisions_than_a_page_holds() {
     use goat2_host::api::{AskKind, RequestAskArgs};
     use goat2_host::bot::decisions::DecisionListArgs;
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "page-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (a, b) = linked_pair().await;
+    let (_, coord) = a
+        .active_thread("page-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let (tid, _) = remote_launch_running(&a, &b, &coord, "remote-page-1").await;
-    let worker = wait_for_active_caller(&b.host, &b.fake, &tid).await;
+    let worker = b.active_caller(&tid).await;
     let option = |id: &str| goat2_contracts::DecisionOption {
         id: id.into(),
         label: id.into(),
@@ -8625,19 +7028,6 @@ fn organize(value: serde_json::Value) -> goat2_contracts::ThreadOrganizeInput {
     serde_json::from_value(value).unwrap()
 }
 
-/// Two peers that can call each other over loopback mesh streams.
-async fn linked_pair() -> (PeerNodeHarness, PeerNodeHarness) {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
-    (a, b)
-}
-
 /// Owner request 2026-12-05: thread.organize with host archives (and pins, snoozes, settles) a
 /// thread on the machine that owns it. The owning machine's card changes, and the caller sees it
 /// through host; a repeat of the same clientRequestId answers the first result without applying
@@ -8645,14 +7035,9 @@ async fn linked_pair() -> (PeerNodeHarness, PeerNodeHarness) {
 #[tokio::test]
 async fn organize_with_host_changes_the_thread_on_the_owning_machine() {
     let (a, b) = linked_pair().await;
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "org-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("org-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let (tid, run) = remote_launch_running(&a, &b, &coord, "org-launch-1").await;
     // A failed or finished worker is what one archives; stop it first so nothing is running.
     unwrap_ok(
@@ -8831,22 +7216,12 @@ async fn organize_with_host_changes_the_thread_on_the_owning_machine() {
 #[tokio::test]
 async fn organize_with_host_keeps_the_runtime_mode_and_worker_rules() {
     let (a, b) = linked_pair().await;
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "orgr-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
-    let (_, other) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "orgr-other",
-        "Restricted",
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("orgr-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
+    let (_, other) = a
+        .active_thread("orgr-other", "Restricted", RuntimeMode::ApprovalRequired)
+        .await;
     let (tid, _) = remote_launch_running(&a, &b, &coord, "orgr-launch-1").await;
     let archive = |key: &str| {
         organize(serde_json::json!({
@@ -8868,14 +7243,9 @@ async fn organize_with_host_keeps_the_runtime_mode_and_worker_rules() {
             "action": "pin", "threadId": tid, "host": "peer-b", "clientRequestId": key,
         }))
     };
-    let (_, peer_full) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "orgr-full",
-        "Other",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (_, peer_full) = a
+        .active_thread("orgr-full", "Other", RuntimeMode::FullAccess)
+        .await;
     let denied = surface_error(
         a.host
             .mcp()
@@ -8896,14 +7266,9 @@ async fn organize_with_host_keeps_the_runtime_mode_and_worker_rules() {
 #[tokio::test]
 async fn set_project_with_host_moves_the_thread_on_the_owning_machine() {
     let (a, b) = linked_pair().await;
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "orgp-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("orgp-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let (tid, run) = remote_launch_running(&a, &b, &coord, "orgp-launch-1").await;
     let folder = tempfile::tempdir().unwrap();
     let opened = b
@@ -8956,7 +7321,7 @@ async fn set_project_with_host_moves_the_thread_on_the_owning_machine() {
 #[tokio::test]
 async fn organize_on_an_older_peer_is_refused_before_sending() {
     use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
+
     use goat2_host::ws::peer::{
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP,
     };
@@ -8969,7 +7334,6 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
             let frames = self.0.clone();
             let knows_organize = self.1;
             tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
                 let mut capabilities = vec![
                     MESH_CAP_REMOTE_DISPATCH.into(),
                     MESH_CAP_REMOTE_SEND_MODE.into(),
@@ -8978,21 +7342,7 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
                 if knows_organize {
                     capabilities.push(goat2_host::ws::peer::MESH_CAP_REMOTE_ORGANIZE.into());
                 }
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities,
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
+                let mut ws = accept_peer(server, "peer-b", "peer-b", "test", capabilities).await;
                 while let Some(Ok(message)) = ws.next().await {
                     if let Message::Text(frame) = message {
                         frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -9012,26 +7362,16 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
                     }
                 }
             });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
+            Ok(scripted_stream(client, "peer-b"))
         }
     }
     let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
     a.host
         .set_peer_dialer(Arc::new(OlderPeer(frames.clone(), false)));
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "orgo-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("orgo-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let refused = surface_error(
         a.host
             .mcp()
@@ -9078,14 +7418,9 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
 #[tokio::test]
 async fn organize_with_host_never_archives_a_side_chat_above_the_caller() {
     let (a, b) = linked_pair().await;
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "orgs-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("orgs-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let (tid, _) = remote_launch_running(&a, &b, &coord, "orgs-launch-1").await;
     let side = b
         .host
@@ -9166,7 +7501,7 @@ async fn organize_with_host_never_archives_a_side_chat_above_the_caller() {
 #[tokio::test]
 async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_wire() {
     use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
+
     use goat2_host::ws::peer::{
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP,
     };
@@ -9174,22 +7509,12 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
 
     // Part 1: Full Pen 2 round-trip onto a FollowUpMode::Followup running target.
     let (a, b) = linked_pair().await;
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "rem-steer-coord",
-        "Coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
-    let (target, _) = create_active_thread(
-        &b.host,
-        &b.fake,
-        "rem-steer-target",
-        "Target",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("rem-steer-coord", "Coordinator", RuntimeMode::FullAccess)
+        .await;
+    let (target, _) = b
+        .active_thread("rem-steer-target", "Target", RuntimeMode::FullAccess)
+        .await;
     b.host
         .command(ClientFrame::ChangeThread {
             machine: None,
@@ -9214,15 +7539,13 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
                 .thread_send(
                     &coord,
                     ThreadSendArgs {
-                        thread_id: target.clone(),
-                        host: Some("peer-b".into()),
-                        text: format!("remote-steer-{idx}"),
                         mode,
                         client_request_id: Some(format!("rem-steer-{idx}")),
-                        wait_for_reply: None,
-                        wait_timeout_ms: None,
-                        reply_to: None,
-                        attachments: None,
+                        ..send_request(
+                            target.clone(),
+                            Some("peer-b"),
+                            format!("remote-steer-{idx}"),
+                        )
                     },
                 )
                 .await,
@@ -9266,15 +7589,9 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
             .thread_send(
                 &coord,
                 ThreadSendArgs {
-                    thread_id: target.clone(),
-                    host: Some("peer-b".into()),
-                    text: "remote-interrupt".into(),
                     mode: Some(InputMode::Interrupt),
                     client_request_id: Some("rem-interrupt-1".into()),
-                    wait_for_reply: None,
-                    wait_timeout_ms: None,
-                    reply_to: None,
-                    attachments: None,
+                    ..send_request(target.clone(), Some("peer-b"), "remote-interrupt")
                 },
             )
             .await,
@@ -9293,15 +7610,9 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
             .thread_send(
                 &coord,
                 ThreadSendArgs {
-                    thread_id: target.clone(),
-                    host: Some("peer-b".into()),
-                    text: "remote-bad-mode".into(),
                     mode: Some(InputMode::Unknown("queue".into())),
                     client_request_id: Some("rem-bad-1".into()),
-                    wait_for_reply: None,
-                    wait_timeout_ms: None,
-                    reply_to: None,
-                    attachments: None,
+                    ..send_request(target.clone(), Some("peer-b"), "remote-bad-mode")
                 },
             )
             .await,
@@ -9320,26 +7631,18 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
             let (client, server) = tokio::io::duplex(1 << 16);
             let captured = self.0.clone();
             tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_REMOTE_SEND_MODE.into(),
-                            MESH_CAP_REMOTE_STOP.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
+                let mut ws = accept_peer(
+                    server,
+                    "peer-b",
+                    "peer-b",
+                    "test",
+                    vec![
+                        MESH_CAP_REMOTE_DISPATCH.into(),
+                        MESH_CAP_REMOTE_SEND_MODE.into(),
+                        MESH_CAP_REMOTE_STOP.into(),
+                    ],
+                )
+                .await;
                 while let Some(Ok(Message::Text(text))) = ws.next().await {
                     if let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
                         && frame["body"]["op"] == "send_thread"
@@ -9363,12 +7666,7 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
                     }
                 }
             });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
+            Ok(scripted_stream(client, "peer-b"))
         }
     }
 
@@ -9377,14 +7675,9 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
     sender
         .host
         .set_peer_dialer(Arc::new(WireCapturePeer(captured.clone())));
-    let (_, wire_coord) = create_active_thread(
-        &sender.host,
-        &sender.fake,
-        "wire-coord",
-        "Wire Coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (_, wire_coord) = sender
+        .active_thread("wire-coord", "Wire Coordinator", RuntimeMode::FullAccess)
+        .await;
     for (idx, mode) in [
         None,
         Some(InputMode::Followup),
@@ -9401,15 +7694,13 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
                 .thread_send(
                     &wire_coord,
                     ThreadSendArgs {
-                        thread_id: ThreadId::new("thr_remote"),
-                        host: Some("peer-b".into()),
-                        text: format!("wire-{idx}"),
                         mode,
                         client_request_id: Some(format!("wire-{idx}")),
-                        wait_for_reply: None,
-                        wait_timeout_ms: None,
-                        reply_to: None,
-                        attachments: None,
+                        ..send_request(
+                            ThreadId::new("thr_remote"),
+                            Some("peer-b"),
+                            format!("wire-{idx}"),
+                        )
                     },
                 )
                 .await,
@@ -9430,26 +7721,15 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
 #[tokio::test]
 async fn display_parent_peer_checks_both_launch_bindings_before_replay() {
     let (a, b) = linked_pair().await;
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "coordinator",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("coordinator", "Coordinator", RuntimeMode::Auto)
+        .await;
     let (source, _) = remote_launch_running(&a, &b, &coord, "move-source").await;
     let (owned, _) = remote_launch_running(&a, &b, &coord, "move-owned").await;
-    let (other, _) =
-        create_active_thread(&b.host, &b.fake, "other", "Other", RuntimeMode::Auto).await;
-    let (higher, _) = create_active_thread(
-        &b.host,
-        &b.fake,
-        "higher",
-        "Higher",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (other, _) = b.active_thread("other", "Other", RuntimeMode::Auto).await;
+    let (higher, _) = b
+        .active_thread("higher", "Higher", RuntimeMode::FullAccess)
+        .await;
     let call = async |args| a.host.mcp().thread_organize(&coord, organize(args)).await;
     let move_to = |parent: &ThreadId, key: &str| {
         serde_json::json!({
@@ -9512,18 +7792,11 @@ async fn display_parent_peer_checks_both_launch_bindings_before_replay() {
 #[tokio::test]
 async fn display_parent_rechecks_caller_after_history_wait() {
     let (a, b) = linked_pair().await;
-    let (id, caller) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "origin",
-        "Origin",
-        RuntimeMode::FullAccess,
-    )
-    .await;
-    let (source, _) =
-        create_active_thread(&b.host, &b.fake, "source", "Source", RuntimeMode::Auto).await;
-    let (parent, _) =
-        create_active_thread(&b.host, &b.fake, "parent", "Parent", RuntimeMode::Auto).await;
+    let (id, caller) = a
+        .active_thread("origin", "Origin", RuntimeMode::FullAccess)
+        .await;
+    let (source, _) = b.active_thread("source", "Source", RuntimeMode::Auto).await;
+    let (parent, _) = b.active_thread("parent", "Parent", RuntimeMode::Auto).await;
     let before = b.host.store().card(&source).unwrap();
     let pause = a
         .host
@@ -9565,10 +7838,8 @@ async fn display_parent_rechecks_caller_after_history_wait() {
 #[tokio::test]
 async fn display_parent_ui_keys_are_scoped_to_each_trusted_peer() {
     let b = make_peer("peer-b", &["peer-a", "peer-b", "peer-c"], manual_script()).await;
-    let (source, _) =
-        create_active_thread(&b.host, &b.fake, "child", "Child", RuntimeMode::Auto).await;
-    let (parent, _) =
-        create_active_thread(&b.host, &b.fake, "parent", "Parent", RuntimeMode::Auto).await;
+    let (source, _) = b.active_thread("child", "Child", RuntimeMode::Auto).await;
+    let (parent, _) = b.active_thread("parent", "Parent", RuntimeMode::Auto).await;
     let apply = async |node: &str, key: &str, target: Option<&ThreadId>| {
         let peer = Peer {
             node_id: node.into(),
@@ -9661,16 +7932,10 @@ async fn remote_launch_with_github_repo_bootstraps_bare_repo_without_project_reg
     }
     let _cleanup = Cleanup(canonical_url);
 
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "Peer A");
-    dialer_a.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer_a);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
-    let (_, caller) =
-        create_active_thread(&a.host, &a.fake, "coord", "Coord", RuntimeMode::FullAccess).await;
+    let (a, b) = named_pair("Peer A", "Peer B").await;
+    let (_, caller) = a
+        .active_thread("coord", "Coord", RuntimeMode::FullAccess)
+        .await;
 
     let mut card_updates = b.host.subscribe_card_updates();
     let args: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({
@@ -9805,14 +8070,7 @@ async fn auto_inferred_remote_worktree_launch_task_create_and_auto_host_routing(
     }
     let _cleanup = Cleanup(canonical_url);
 
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "Peer A");
-    dialer_a.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer_a);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
+    let (a, b) = named_pair("Peer A", "Peer B").await;
 
     // Start coordinator thread directly inside `work` (git checkout with origin remote).
     let coord_tid = a
@@ -9846,7 +8104,7 @@ async fn auto_inferred_remote_worktree_launch_task_create_and_auto_host_routing(
         .unwrap()
         .thread_id
         .unwrap();
-    let caller = wait_for_active_caller(&a.host, &a.fake, &coord_tid).await;
+    let caller = a.active_caller(&coord_tid).await;
 
     // 1. thread.launch with workspaceStrategy:{type:"worktree"} and ZERO cwd/projectId/githubRepo!
     let mut card_updates = b.host.subscribe_card_updates();

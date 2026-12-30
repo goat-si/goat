@@ -64,8 +64,9 @@ pub const ASIDE_API_URL: &str = "apiUrl";
 pub const ASIDE_ACCOUNT: &str = "asideAccount";
 pub const ASIDE_PROFILE: &str = "asideProfile";
 pub const ASIDE_HOST: &str = "asideHost";
-/// Lets Aside's one registered goat2 MCP server act as the running Aside thread. Off unless it is "true". While the
-/// Vault fence is on only the person's own device changes it (it is not among the settings open to all).
+/// Lets Aside's one registered goat2 MCP server act as the running Aside thread. On by default unless set to
+/// `"false"` (fail closed on malformed stored values). While the Vault fence is on only the person's own device
+/// changes it (it is not among the settings open to all).
 pub const ASIDE_SHARE_ACTIVE_THREAD_MCP: &str = "shareActiveThreadMcp";
 /// Namespace prefix inside `provider-secrets.json` (0600) for secret config values so they are
 /// never stored in `provider-instances.json` and never passed to child process environments.
@@ -198,12 +199,15 @@ pub fn auto_compact_window_of(driver: &str, config: &BTreeMap<String, String>) -
         .and_then(|value| value.parse().ok())
 }
 
-/// Whether an account lets Aside's goat2 MCP server act as its running thread. Only Aside has the setting.
+/// Whether an account lets Aside's goat2 MCP server act as its running thread. Only Aside has the setting:
+/// on by default when unset or set to `"true"` (case-insensitive trimmed), and off when set to `"false"` (or
+/// any other invalid value).
 pub fn shares_active_thread_mcp(driver: &str, config: &BTreeMap<String, String>) -> bool {
     driver == "aside"
-        && config
-            .get(ASIDE_SHARE_ACTIVE_THREAD_MCP)
-            .is_some_and(|value| value == "true")
+        && match config.get(ASIDE_SHARE_ACTIVE_THREAD_MCP) {
+            None => true,
+            Some(value) => value.trim().eq_ignore_ascii_case("true"),
+        }
 }
 
 fn is_path_key(key: &str) -> bool {
@@ -214,8 +218,10 @@ fn is_path_key(key: &str) -> bool {
 }
 
 /// The instance's config after `patch` (null removes a key, an empty value clears it as v1's
-/// form does), checked for this driver. `default_instance`: the instance whose id is the
-/// driver kind, which always uses the provider's own home (no `shadowHomePath`).
+/// form does — except for Aside's `shareActiveThreadMcp`, which defaults ON when unset so legacy
+/// null/empty toggle-off persists `"false"`), checked for this driver. `default_instance`: the
+/// instance whose id is the driver kind, which always uses the provider's own home (no
+/// `shadowHomePath`).
 pub fn apply_config(
     driver: &str,
     default_instance: bool,
@@ -226,7 +232,11 @@ pub fn apply_config(
     for (key, value) in &patch.0 {
         let value = value.as_deref().map(str::trim).filter(|v| !v.is_empty());
         let Some(value) = value else {
-            next.remove(key);
+            if driver == "aside" && key == ASIDE_SHARE_ACTIVE_THREAD_MCP {
+                next.insert(key.clone(), "false".to_owned());
+            } else {
+                next.remove(key);
+            }
             continue;
         };
         if is_path_key(key) {
@@ -496,19 +506,7 @@ fn normalized_path(value: &str) -> Result<String, &'static str> {
     }
 }
 
-/// `~` or `~/...` under the person's home (v1's settings accept both); other values as is.
-pub fn expand_home(value: &str) -> Option<PathBuf> {
-    if value == "~" || value.starts_with("~/") {
-        let mut path = goat2_engine_api::home::home_dir()?;
-        let rest = value[1..].trim_start_matches('/');
-        if !rest.is_empty() {
-            path.push(rest);
-        }
-        Some(path)
-    } else {
-        Some(PathBuf::from(value))
-    }
-}
+pub use goat2_engine_api::home::expand_home;
 
 /// Names the host or a driver sets itself: never overridden by a person.
 fn reserved(name: &str) -> bool {
@@ -630,97 +628,50 @@ pub fn tokenize_launch_args(input: &str) -> Vec<String> {
     tokens
 }
 
-fn write_private_new(dest: &Path, body: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(dest)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-    if let Err(err) = file.write_all(body).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = std::fs::remove_file(dest);
-        return Err(err);
-    }
-    Ok(())
-}
-
-/// Write `value` as JSON to `path`, readable by this user only (0600): a unique exclusively
-/// created temporary file, synced, renamed over the old one, then the folder synced.
+/// Write `value` as JSON to `path`, readable by this user only (0600 on Unix, owner-only DACL on
+/// Windows): a unique exclusively created temporary file, synced, renamed over the old one, then
+/// the folder synced.
 pub fn save_private(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
     let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
     save_private_bytes(path, &body)
 }
 
-/// Write pre-serialized `body` bytes to `path`, readable by this user only (0600): a unique
-/// exclusively created temporary file, synced, renamed over the old one, then the folder synced.
+/// Write pre-serialized `body` bytes to `path`, readable by this user only (0600 on Unix,
+/// owner-only DACL on Windows): a unique exclusively created temporary file, synced, renamed over
+/// the old one, then the folder synced (propagating folder-sync errors for WAL durability).
 pub fn save_private_bytes(path: &Path, body: &[u8]) -> std::io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     save_hook::run(path);
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension(format!(
-        "json.tmp-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    write_private_new(&tmp, body)?;
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
+    goat2_engine_api::private_fs::write_private_atomic(path, body)?;
     #[cfg(unix)]
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::File::open(dir)?.sync_all()?;
     }
     Ok(())
 }
 
-/// Atomically save a private JSON file (0600 on Unix) only if `path` does not already exist.
-/// Returns `Ok(true)` if written, `Ok(false)` if `path` already existed on disk.
+/// Atomically save a private JSON file (0600 on Unix, owner-only DACL on Windows) only if `path`
+/// does not already exist. Returns `Ok(true)` if written, `Ok(false)` if `path` already existed.
 pub fn save_private_if_absent(path: &Path, value: &impl serde::Serialize) -> std::io::Result<bool> {
     if std::fs::symlink_metadata(path).is_ok() {
         return Ok(false);
     }
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension(format!(
-        "json.tmp-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
     let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    write_private_new(&tmp, &body)?;
-    match std::fs::hard_link(&tmp, path) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let _ = std::fs::remove_file(&tmp);
-            return Ok(false);
-        }
-        Err(err) => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err);
-        }
-    }
+    let wrote = goat2_engine_api::private_fs::write_private_new(path, &body)?;
     #[cfg(unix)]
-    if let Some(dir) = path.parent()
+    if wrote
+        && let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty())
         && let Err(error) = std::fs::File::open(dir).and_then(|d| d.sync_all())
     {
         tracing::warn!(%error, "private JSON imported, but the folder sync failed");
     }
-    Ok(true)
+    Ok(wrote)
 }
 
 /// Create or check a person-chosen private home (`shadowHomePath`): the last component must be

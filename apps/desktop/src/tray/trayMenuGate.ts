@@ -30,7 +30,6 @@ export function createTrayMenuGate<M>(
       open = false;
       flush();
     },
-    /** A new tray needs the menu again. */
     reapply: () => {
       applied = null;
       flush();

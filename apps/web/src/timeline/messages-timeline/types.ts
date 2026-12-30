@@ -14,7 +14,6 @@ import type {
   WorktreeSetupSnapshot,
 } from "@goat2/contracts";
 import type { ToolCallVisibility } from "@goat2/contracts/settings";
-import type { GoatMcpToolPresentation } from "@goat2/client/runtime/shared/goatMcpToolPresentation";
 import type { HtmlRenderReference } from "@goat2/client/html-render";
 import type { McpAppReference } from "@goat2/client/mcp-app";
 import type { TimelineEntry, WorkLogEntry } from "../../session-logic";
@@ -251,8 +250,6 @@ export interface StableMessagesTimelineRowsState {
   result: MessagesTimelineRow[];
 }
 
-export type TimelineToolPresentation = GoatMcpToolPresentation;
-
 export interface InlineToolOutputImageRef {
   readonly threadId: ThreadId;
   readonly itemId: TurnItemId;
@@ -297,10 +294,7 @@ export interface MessagesTimelineRowsProjection {
   readonly rows: MessagesTimelineRow[];
 }
 
-/**
- * Runless (imported V1) turns and work after a steer fold under synthetic
- * keys, so the entry's own run id is not enough to open them.
- */
+/** Imported turns and post-steer segments use synthetic fold keys, so a run id alone cannot open them. */
 export type TimelineFoldInput = Pick<
   MessagesTimelineRowsInput,
   | "timelineEntries"

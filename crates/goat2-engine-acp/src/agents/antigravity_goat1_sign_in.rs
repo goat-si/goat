@@ -33,9 +33,10 @@
 //! (factory build, or an instance home's first session); agy's own sign-in and sign-out do not
 //! take [LOCK].
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+use goat2_engine_api::private_fs;
 
 /// The profile's sign-in files, under `antigravity-acp` (v1 antigravityUsageLimits.ts:228-233,
 /// extended for `agy 1.5.30+` unified token storage).
@@ -131,19 +132,19 @@ pub fn adopt(
         .flatten()
     {
         let meta = std::fs::symlink_metadata(folder)?;
-        if !meta.is_dir() || meta.file_type().is_symlink() {
+        if !meta.is_dir() || private_fs::is_link_or_reparse_point(&meta) {
             return Err(std::io::Error::other(
                 "the Antigravity profile folder is not a folder",
             ));
         }
     }
-    let lock = open_private(&acp_directory.join(LOCK), false)?;
+    let lock = open_adoption_lock(&acp_directory.join(LOCK))?;
     lock.lock()?;
     if std::fs::symlink_metadata(acp_directory.join(MARKER)).is_ok() {
         return Ok(Adoption::AlreadyChecked);
     }
     let adoption = adopt_locked(acp_directory, goat1_homes, key)?;
-    write_new_private(acp_directory, MARKER, b"1\n")?;
+    private_fs::write_private_new(&acp_directory.join(MARKER), b"1\n")?;
     Ok(adoption)
 }
 
@@ -162,13 +163,15 @@ fn adopt_locked(
     let Some((source, name)) = newest_goat1_sign_in(goat1_homes, key)? else {
         return Ok(Adoption::NoGoat1SignIn);
     };
-    let Some(bytes) = read_sign_in_file(&source)? else {
+    let Some(bytes) = private_fs::read_regular_file_no_follow(&source, MAX_SIGN_IN_BYTES)?
+        .filter(|bytes| !bytes.is_empty())
+    else {
         // It changed between the scan and the read: try again on the next start.
         return Err(std::io::Error::other(
             "the GOAT 1 sign-in changed while it was read",
         ));
     };
-    if write_new_private(acp_directory, name, &bytes)? {
+    if private_fs::write_private_new(&acp_directory.join(name), &bytes)? {
         Ok(Adoption::Adopted)
     } else {
         Ok(Adoption::AlreadySignedIn)
@@ -187,7 +190,9 @@ fn newest_goat1_sign_in(
         for folder in &chain {
             match std::fs::symlink_metadata(folder) {
                 // A link or a file below the GOAT 1 home: not a GOAT 1 profile.
-                Ok(meta) if !meta.is_dir() || meta.file_type().is_symlink() => continue 'homes,
+                Ok(meta) if !meta.is_dir() || private_fs::is_link_or_reparse_point(&meta) => {
+                    continue 'homes;
+                }
                 Ok(_) => {}
                 Err(error) if absent(&error) => continue 'homes,
                 Err(error) => return Err(error),
@@ -213,78 +218,60 @@ fn newest_goat1_sign_in(
     Ok(newest.map(|(_, path, name)| (path, name)))
 }
 
-/// The sign-in file at `path`, opened without following a link (and without blocking on a FIFO),
-/// when it is a regular file of 1..=64 KiB. None: absent or not a sign-in file.
-fn read_sign_in_file(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    let mut options = std::fs::File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT: a link is opened itself and then rejected below.
-        options.custom_flags(0x0020_0000);
-    }
-    let file = match options.open(path) {
-        Ok(file) => file,
-        Err(error) if absent(&error) => return Ok(None),
-        // ELOOP: the name is a link, which is not followed.
-        #[cfg(unix)]
-        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let meta = file.metadata()?;
-    if !meta.file_type().is_file() || !(1..=MAX_SIGN_IN_BYTES).contains(&meta.len()) {
-        return Ok(None);
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_SIGN_IN_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.is_empty() || bytes.len() as u64 > MAX_SIGN_IN_BYTES {
-        return Ok(None);
-    }
-    Ok(Some(bytes))
-}
-
-/// `path` opened for writing, 0600 on Unix, never through a link; `create_new` refuses an
-/// existing name.
-fn open_private(path: &Path, create_new: bool) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::File::options();
-    options.write(true);
-    if create_new {
-        options.create_new(true);
-    } else {
-        options.create(true);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    options.open(path)
-}
-
-/// Write `bytes` to `directory/name` (0600 on Unix) only when nothing is there: a private temp
-/// file is written and synced, then hard-linked into place, which fails rather than replace an
-/// existing file. False: something was already there.
-fn write_new_private(directory: &Path, name: &str, bytes: &[u8]) -> std::io::Result<bool> {
-    let temp = directory.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let written = open_private(&temp, true).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_all()
-    });
-    let linked = written.and_then(|()| std::fs::hard_link(&temp, directory.join(name)));
-    let _ = std::fs::remove_file(&temp);
-    match linked {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(error),
+/// Open the empty adoption lock file privately, migrating a legacy non-link empty lock file left
+/// by an earlier version (wider Unix mode or inherited Windows DACL) via [private_fs::restrict_file].
+fn open_adoption_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    match private_fs::open_private_write(path) {
+        Ok(file) => Ok(file),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            let meta = std::fs::symlink_metadata(path)?;
+            if !meta.file_type().is_file()
+                || private_fs::is_link_or_reparse_point(&meta)
+                || meta.len() != 0
+            {
+                return Err(err);
+            }
+            private_fs::restrict_file(path)?;
+            private_fs::open_private_write(path)
+        }
+        Err(err) => Err(err),
     }
 }
 
 #[cfg(test)]
 #[path = "antigravity_goat1_sign_in_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod legacy_lock_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_wider_empty_lock_file_is_migrated_to_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let acp = dir.path().join("antigravity-acp");
+        std::fs::create_dir_all(&acp).unwrap();
+        let lock_path = acp.join(LOCK);
+        std::fs::write(&lock_path, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("icacls")
+                .arg(&lock_path)
+                .args(["/grant", "*S-1-1-0:R"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "icacls failed");
+        }
+        assert!(!private_fs::is_private(&lock_path).unwrap());
+        assert_eq!(
+            adopt(&acp, &[], "0".repeat(64).as_str()).unwrap(),
+            Adoption::NoGoat1SignIn
+        );
+        assert!(private_fs::is_private(&lock_path).unwrap());
+    }
+}

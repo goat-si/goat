@@ -25,7 +25,7 @@ vi.mock("@legendapp/list/react", () => ({
 const passes = vi.hoisted(() => ({ list: 0, partition: 0 }));
 vi.mock("./listCards.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./listCards.ts")>();
-  const { changedCardKeys } = await import("../host/cardRevisions.ts");
+  const { changedCardKeys } = await import("@goat2/client/card-sync");
   return {
     ...actual,
     createListCardsProjector: (...args: Parameters<typeof actual.createListCardsProjector>) => {

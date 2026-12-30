@@ -45,7 +45,7 @@ import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { shownCardTarget } from "./shownCardTarget.ts";
 import { normalizeBrowserDomain, useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { browserLiveTabId } from "./browserLiveTabId.ts";
-import { extractRuntimeTabId } from "../host/agentCursor.ts";
+import { extractRuntimeTabId } from "@goat2/client";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { deviceSessionsToPreviewCards } from "./DevicePreviewCard.tsx";
 import { PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
@@ -91,7 +91,6 @@ function actedOn(row: StageActionRow, card: PreviewCard): boolean {
   return normalizeBrowserDomain(target.label) === normalizeBrowserDomain(card.target);
 }
 
-/** The surface family a screen operation belongs to, for its verb ("Read" on a page, "Observed" on an app). */
 function surfaceUseForMethod(method: string): SurfaceUseKind {
   if (method.startsWith("phone_")) return "phone";
   if (method.includes("tab") || method === "read_page") return "browser";
@@ -238,7 +237,6 @@ async function applyDesktopTilePreset(preset: "split-left" | "split-right" | "fo
   return false;
 }
 
-/** The right 62%: the thread's live surfaces with the Glow HUD, AppLock yield, Resume, Stop and Exit. */
 export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const t = useWebT();
   const copy = useStageCopy();
@@ -384,10 +382,7 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const desktopCount = stageCards.filter((card) => card.kind === "desktop" && card.status !== "stopped").length;
   const reportYieldError = (error: unknown) => controls.reportError(t("handoff.action.takeOver"), error);
   const reportResumeError = (error: unknown) => controls.reportError(t("previewSessions.resume"), error);
-  /**
-   * Hands back this pane's own browser lease, unless it is on `keepId` (the surface the person stays on). A lease the
-   * host already took back (its surface no longer reads as held) is only forgotten: there is nothing to release.
-   */
+  /** Release only this pane’s lease, skipping the retained surface and any lease the host already reclaimed. */
   const releaseOwnedLease = (keepId?: string) => {
     const owned = ownedLeaseRef.current;
     if (!owned || owned.id === keepId) return;
@@ -396,10 +391,8 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
       cuaReleaseBrowserLease(owned, client, reportResumeError);
     }
   };
-  // Esc stops the shown surface while the agent drives it, as its Stop button does, and only while focus is in this
-  // stage's own pane: bare Escape anywhere else never stops computer use (#4688). While the person holds the surface,
-  // or uses a co-driven phone, Escape typed into it is theirs (the app's Escape, the phone stream's own release);
-  // elsewhere in the pane it stops a co-driven phone and does nothing on a held surface.
+  // Bare Escape stops only the focused pane’s agent-driven surface. Held surfaces never stop,
+  // and a co-driven phone handles Escape inside its picture but stops from elsewhere in the pane.
   const shown = surfaces.find((surface) => surface.id === picked?.id);
   const shownHeld = shown?.yielded === true;
   const personOwnsKeys = shownHeld || shown?.yieldMode === "codrive";

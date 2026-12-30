@@ -69,8 +69,44 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function makeFakeHostNoisePub(): string {
-  return toBase64Url(generateX25519(deterministicRandom(77)).publicKey);
+function authHost(nodeId: string, name: string) {
+  const key = toBase64Url(generateX25519(deterministicRandom(77)).publicKey);
+  return { nodeId, name, noisePub: key, signPub: key, deviceKind: "host" };
+}
+
+const hub = () => authHost(MBP_HUB_NODE_ID, "mbp-hub");
+const studio = () => authHost(STUDIO_NODE_ID, "mac-studio");
+
+function account(accountId: string, email: string, name: string): HostedAuthSession["account"] {
+  return { accountId, email, name, tier: "ultra", browserWorkspace: true, relayAllowed: true, maxHosts: 100 };
+}
+
+function exchangeResponse({
+  user = account("acct_owner_live", "o@example.com", "O"),
+  hosts = [hub()],
+  assertion = { body: "Ym9keQ", sig: "c2ln" },
+  entitlement = "eyJhbGciOiJFZERTQSJ9.payload.sig",
+  entitlementExpiresAt = Date.now() + 3600_000,
+}: {
+  user?: HostedAuthSession["account"];
+  hosts?: HostedAuthSession["hosts"];
+  assertion?: { body: string; sig: string; kid?: string };
+  entitlement?: string;
+  entitlementExpiresAt?: number;
+} = {}) {
+  return jsonResponse({
+    account: user, entitlement, entitlementExpiresAt, assertion,
+    relayUrl: "https://158-180-76-7.sslip.io",
+    hosts,
+  });
+}
+
+function bootstrapCode(code: string, replaceState: History["replaceState"] = () => undefined) {
+  return bootstrapHostedAuthIfNeeded({
+    hostedOrigin: true,
+    loc: { hash: `#web_auth=${code}`, pathname: "/", search: "" },
+    hist: { replaceState },
+  });
 }
 
 beforeEach(() => {
@@ -87,6 +123,7 @@ afterEach(() => {
   __resetHostedWorkspaceStoreForTests();
   document.body.innerHTML = "";
   setWebLocaleForTest(null);
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -130,35 +167,20 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
 
   it("exchanges webCode with ephemeral Ed25519 + X25519 keys, strips outer kid from assertion, and keeps session memory-only", async () => {
     const seenBodies: Array<Record<string, unknown>> = [];
-    const hostNoisePub = makeFakeHostNoisePub();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       expect(url).toBe("https://auth.trygoat.ai/v1/web/session/exchange");
       expect(init?.method).toBe("POST");
       expect(init?.cache).toBe("no-store");
       seenBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-      return jsonResponse({
-        account: {
-          accountId: "acct_owner_live",
-          email: "jun@lidgeai.com",
-          name: "Jun Kim",
-          tier: "ultra",
-          browserWorkspace: true,
-          relayAllowed: true,
-          maxHosts: 100,
-        },
-        entitlement: "eyJhbGciOiJFZERTQSJ9.payload.sig",
-        entitlementExpiresAt: Date.now() + 3600_000,
+      return exchangeResponse({
+        user: account("acct_owner_live", "jun@lidgeai.com", "Jun Kim"),
+        hosts: [studio(), hub()],
         assertion: {
           body: "eyJ2IjoxLCJpc3MiOiJodHRwczovL2F1dGgudHJ5Z29hdC5haSJ9",
           sig: "c2lnbmF0dXJlLWJ5dGVzLWhlcmU",
           kid: "amuf2g3k", // must be stripped on client before sending to Go strictjson
         },
-        relayUrl: "https://158-180-76-7.sslip.io",
-        hosts: [
-          { nodeId: STUDIO_NODE_ID, name: "mac-studio", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" },
-          { nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" },
-        ],
       });
     });
 
@@ -185,28 +207,10 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
 
   it("bootstraps hosted store to authenticated (preferring mbp-hub) or tier_gated and supports Google web-start & signOut", async () => {
     const navigated: string[] = [];
-    const hostNoisePub = makeFakeHostNoisePub();
-    const fetchMock = vi.fn(async () =>
-      jsonResponse({
-        account: {
-          accountId: "acct_owner_live",
-          email: "jun@lidgeai.com",
-          name: "Jun Kim",
-          tier: "ultra",
-          browserWorkspace: true,
-          relayAllowed: true,
-          maxHosts: 100,
-        },
-        entitlement: "eyJhbGciOiJFZERTQSJ9.payload.sig",
-        entitlementExpiresAt: Date.now() + 3600_000,
-        assertion: { body: "Ym9keQ", sig: "c2ln" },
-        relayUrl: "https://158-180-76-7.sslip.io",
-        hosts: [
-          { nodeId: STUDIO_NODE_ID, name: "mac-studio", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" },
-          { nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" },
-        ],
-      }),
-    );
+    const fetchMock = vi.fn(async () => exchangeResponse({
+      user: account("acct_owner_live", "jun@lidgeai.com", "Jun Kim"),
+      hosts: [studio(), hub()],
+    }));
 
     __resetHostedAuthStoreForTests({
       fetchImpl: fetchMock,
@@ -216,11 +220,7 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
 
     // The real flow: this tab starts sign-in, then the OAuth redirect lands back here with #web_auth.
     startHostedProviderSignIn("google");
-    const promise = bootstrapHostedAuthIfNeeded({
-      hostedOrigin: true,
-      loc: { hash: "#web_auth=g2w_valid_exchange_code_1234", pathname: "/", search: "" },
-      hist: { replaceState: () => undefined },
-    });
+    const promise = bootstrapCode("g2w_valid_exchange_code_1234");
     expect(getHostedAuthSnapshot().status).toBe("loading");
     await promise;
 
@@ -243,31 +243,20 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
   });
 
   it("refuses a #web_auth code this tab never started, an expired start, and a replay (login CSRF)", async () => {
-    const hostNoisePub = makeFakeHostNoisePub();
-    const fetchMock = vi.fn(async () =>
-      jsonResponse({
-        account: { accountId: "acct_owner_live", email: "o@example.com", name: "O", tier: "ultra", browserWorkspace: true, relayAllowed: true, maxHosts: 100 },
-        entitlement: "eyJhbGciOiJFZERTQSJ9.payload.sig",
-        entitlementExpiresAt: Date.now() + 3600_000,
-        assertion: { body: "Ym9keQ", sig: "c2ln" },
-        relayUrl: "https://158-180-76-7.sslip.io",
-        hosts: [{ nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" }],
-      }),
-    );
+    const fetchMock = vi.fn(async () => exchangeResponse());
+    const resetTab = () => __resetHostedAuthStoreForTests({
+      fetchImpl: fetchMock, random: deterministicRandom(29), navigate: () => undefined,
+    });
     const boot = (code: string) => {
       const replaceState = vi.fn();
-      const result = bootstrapHostedAuthIfNeeded({
-        hostedOrigin: true,
-        loc: { hash: `#web_auth=${code}`, pathname: "/", search: "" },
-        hist: { replaceState },
-      });
+      const result = bootstrapCode(code, replaceState);
       // The one-shot code is scrubbed from history whether it is accepted or refused.
       expect(replaceState).toHaveBeenCalledWith(null, "", "/");
       return result;
     };
 
     // 1. An attacker-crafted link: no sign-in was started in this tab.
-    __resetHostedAuthStoreForTests({ fetchImpl: fetchMock, random: deterministicRandom(29), navigate: () => undefined });
+    resetTab();
     await boot("g2w_attacker_code_1234567890");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(getHostedAuthSnapshot().status).toBe("unauthenticated");
@@ -276,7 +265,7 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
     expect(getHostedWorkspaceSnapshot().active).toBe(false);
 
     // 2. A start older than the sign-in window is refused and consumed.
-    __resetHostedAuthStoreForTests({ fetchImpl: fetchMock, random: deterministicRandom(29), navigate: () => undefined });
+    resetTab();
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     startHostedProviderSignIn("google");
     expect(window.sessionStorage.length).toBe(1);
@@ -288,7 +277,7 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
     expect(window.sessionStorage.length).toBe(0);
 
     // 3. A start from this tab is accepted exactly once, and nothing stays in storage.
-    __resetHostedAuthStoreForTests({ fetchImpl: fetchMock, random: deterministicRandom(29), navigate: () => undefined });
+    resetTab();
     startHostedProviderSignIn("google");
     await boot("g2w_valid_exchange_code_1234");
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -297,28 +286,18 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
     expect(window.localStorage.length).toBe(0);
 
     // 4. Replaying another code in the same tab without a new start is refused.
-    __resetHostedAuthStoreForTests({ fetchImpl: fetchMock, random: deterministicRandom(29), navigate: () => undefined });
+    resetTab();
     await boot("g2w_replayed_code_123456789");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(getHostedAuthSnapshot().status).toBe("unauthenticated");
   });
 
   it("drops an in-flight exchange when the user signs out first (no session resurrection)", async () => {
-    const hostNoisePub = makeFakeHostNoisePub();
     let resolveFetch: (res: Response) => void = () => undefined;
-    const fetchMock = vi.fn(
-      () =>
-        new Promise<Response>((resolve) => {
-          resolveFetch = resolve;
-        }),
-    );
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => { resolveFetch = resolve; }));
     __resetHostedAuthStoreForTests({ fetchImpl: fetchMock, random: deterministicRandom(31), navigate: () => undefined });
     startHostedProviderSignIn("google");
-    const pending = bootstrapHostedAuthIfNeeded({
-      hostedOrigin: true,
-      loc: { hash: "#web_auth=g2w_inflight_code_123456789", pathname: "/", search: "" },
-      hist: { replaceState: () => undefined },
-    });
+    const pending = bootstrapCode("g2w_inflight_code_123456789");
     expect(getHostedAuthSnapshot().status).toBe("loading");
     // The request follows the key crypto's chunk.
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
@@ -326,16 +305,7 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
     signOutHostedAuth();
     expect(getHostedAuthSnapshot().status).toBe("unauthenticated");
 
-    resolveFetch(
-      jsonResponse({
-        account: { accountId: "acct_owner_live", email: "o@example.com", name: "O", tier: "ultra", browserWorkspace: true, relayAllowed: true, maxHosts: 100 },
-        entitlement: "eyJhbGciOiJFZERTQSJ9.payload.sig",
-        entitlementExpiresAt: Date.now() + 3600_000,
-        assertion: { body: "Ym9keQ", sig: "c2ln" },
-        relayUrl: "https://158-180-76-7.sslip.io",
-        hosts: [{ nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" }],
-      }),
-    );
+    resolveFetch(exchangeResponse());
     await expect(pending).resolves.toBeNull();
     expect(getHostedAuthSnapshot().status).toBe("unauthenticated");
     expect(getHostedAuthSnapshot().session).toBeNull();
@@ -345,31 +315,15 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
 
   it("transitions to tier_gated when browserWorkspace is false", async () => {
     const fetchMock = vi.fn(async () =>
-      jsonResponse({
-        account: {
-          accountId: "acct_pro_1",
-          email: "pro@example.com",
-          name: "Pro User",
-          tier: "pro",
-          browserWorkspace: false,
-          relayAllowed: true,
-          maxHosts: 15,
-        },
-        entitlement: "eyJhbGciOiJFZERTQSJ9.payload.sig",
-        entitlementExpiresAt: Date.now() + 3600_000,
-        assertion: { body: "Ym9keQ", sig: "c2ln" },
-        relayUrl: "https://158-180-76-7.sslip.io",
+      exchangeResponse({
+        user: { ...account("acct_pro_1", "pro@example.com", "Pro User"), tier: "pro", browserWorkspace: false, maxHosts: 15 },
         hosts: [],
       }),
     );
 
     __resetHostedAuthStoreForTests({ fetchImpl: fetchMock, random: deterministicRandom(23), navigate: () => undefined });
     startHostedProviderSignIn("google");
-    await bootstrapHostedAuthIfNeeded({
-      hostedOrigin: true,
-      loc: { hash: "#web_auth=g2w_tier_gated_code_123456", pathname: "/", search: "" },
-      hist: { replaceState: () => undefined },
-    });
+    await bootstrapCode("g2w_tier_gated_code_123456");
     expect(getHostedAuthSnapshot().status).toBe("tier_gated");
     expect(getHostedWorkspaceSnapshot().gate).toBe("tier_gated");
   });
@@ -398,63 +352,109 @@ describe("M6-LIVE hosted CloudAuthGate (no local skip, direct Google web-start)"
       skippedLocal: false,
     };
     const onHostedSignIn = vi.fn();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
+    const container = document.body.appendChild(document.createElement("div"));
     const root: Root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
-
-    act(() => {
-      root.render(
-        <CloudAuthGate
-          forceVisible
-          hideLocalSkip
-          snapshotOverride={hostedSnap}
-          onHostedSignIn={onHostedSignIn}
-        />,
-      );
-    });
+    cleanups.push(() => act(() => root.unmount()));
+    act(() => root.render(<CloudAuthGate forceVisible hideLocalSkip snapshotOverride={hostedSnap} onHostedSignIn={onHostedSignIn} />));
 
     expect(container.querySelector("[data-goat-emblem]")).not.toBeNull();
     expect(container.querySelector("[data-auth-gate-skip-local]")).toBeNull();
     expect(container.querySelector("[data-auth-gate-skip-caption]")).toBeNull();
     const googleBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-google]");
     expect(googleBtn).not.toBeNull();
-    act(() => {
-      googleBtn?.click();
-    });
+    act(() => googleBtn?.click());
     expect(onHostedSignIn).toHaveBeenCalledWith("google");
   });
 });
 
+function makeSession(
+  entitlementExpiresAt: number,
+  { hosts = [hub()], signSeed = 31, noiseSeed = 37, ...overrides }: Partial<
+    Required<Pick<HostedAuthSession, "hosts" | "account" | "entitlement" | "assertion">>
+  > & {
+    signSeed?: number;
+    noiseSeed?: number;
+  } = {},
+): HostedAuthSession {
+  return {
+    account: account("acct_1", "owner@trygoat.ai", "Owner"),
+    entitlement: "ent_jwt_live_token",
+    entitlementExpiresAt,
+    assertion: { body: "Ym9keQ", sig: "c2ln" },
+    relayUrl: "https://158-180-76-7.sslip.io",
+    hosts,
+    localSign: generateEd25519(deterministicRandom(signSeed)),
+    localNoise: generateX25519(deterministicRandom(noiseSeed)),
+    ...overrides,
+  };
+}
+
+function authenticate(session: HostedAuthSession) {
+  __resetHostedAuthStoreForTests({
+    bootstrapped: true,
+    snapshot: { status: "authenticated", session, activeNodeId: MBP_HUB_NODE_ID, error: null },
+  });
+}
+
+function reconnectWorkspace(session: HostedAuthSession) {
+  authenticate(session);
+  syncHostedLiveWorkspace({
+    active: true,
+    gate: "ready",
+    path: "reconnecting",
+    activeNodeId: MBP_HUB_NODE_ID,
+    hosts: session.hosts.map(({ nodeId, name }) => ({
+      nodeId, name, role: nodeId === MBP_HUB_NODE_ID ? "home" : "child",
+      os: "GOAT 2 Host", online: true, lastSeenLabel: "Now", runningThreads: 0, pendingApprovals: 0,
+    })),
+  });
+}
+
+function ticketResponse(now: number, tunnelPath = `/v2/tunnel/${MBP_HUB_NODE_ID}`) {
+  return jsonResponse({ ticket: "tick_0123456789abcdef01234567", expiresAtMs: now + 30_000, tunnelPath });
+}
+
+const frozenClock = (now: () => number) => ({ now, setTimer: () => ({ cancel: () => undefined }) });
+
+function tunnelSocket(readyState: number, close: TunnelSocketLike["close"] = () => undefined) {
+  type Listener = Parameters<TunnelSocketLike["addEventListener"]>[1];
+  const listeners = new Map<string, Listener[]>();
+  const socket: TunnelSocketLike = {
+    readyState,
+    binaryType: "arraybuffer",
+    bufferedAmount: 0,
+    extensions: "",
+    protocol: "pen-v2",
+    addEventListener(type, fn) {
+      const arr = listeners.get(type) ?? [];
+      arr.push(fn);
+      listeners.set(type, arr);
+    },
+    removeEventListener: () => undefined,
+    send: () => undefined,
+    close,
+  };
+  function emit(type: string, event: Parameters<Listener>[0]) {
+    for (const fn of listeners.get(type) ?? []) fn(event);
+  }
+  return { socket, emit };
+}
+
 describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowlist", () => {
   it("enforces 256B cap without assertion and allows up to 2048B with same-account login.Assertion", () => {
-    // Non-assertion payload keeps strict 256B cap.
     expect(() => encodePayloadLine({ v: 1, stream: "service", name: "a".repeat(MAX_PAYLOAD) })).toThrow(
       /256 bytes/,
     );
 
     // Same-account assertion payload (~760 bytes) succeeds cleanly and carries strictly { body, sig }.
-    const session: HostedAuthSession = {
-      account: {
-        accountId: "acct_1",
-        email: "jun@lidgeai.com",
-        name: "Jun",
-        tier: "ultra",
-        browserWorkspace: true,
-        relayAllowed: true,
-        maxHosts: 100,
-      },
+    const session = makeSession(Date.now() + 60_000, {
+      account: account("acct_1", "jun@lidgeai.com", "Jun"),
       entitlement: "jwt-token",
-      entitlementExpiresAt: Date.now() + 60_000,
       assertion: { body: "A".repeat(600), sig: "B".repeat(86) },
-      relayUrl: "https://158-180-76-7.sslip.io",
       hosts: [],
-      localSign: generateEd25519(deterministicRandom(3)),
-      localNoise: generateX25519(deterministicRandom(5)),
-    };
+      signSeed: 3,
+      noiseSeed: 5,
+    });
     const payload = buildHostedNoiseSessionPayload(session);
     expect(payload).toEqual({
       v: 1,
@@ -466,15 +466,7 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
     expect(encoded.length).toBeGreaterThan(MAX_PAYLOAD);
     expect(encoded.length).toBeLessThanOrEqual(MAX_ASSERTION_PAYLOAD);
 
-    // Over 2048 bytes is still rejected.
-    expect(() =>
-      encodePayloadLine({
-        v: 1,
-        stream: "service",
-        name: "goat2",
-        assertion: { body: "A".repeat(MAX_ASSERTION_PAYLOAD), sig: "B".repeat(86) },
-      }),
-    ).toThrow(/2048 bytes/);
+    expect(() => encodePayloadLine({ ...payload, assertion: { body: "A".repeat(MAX_ASSERTION_PAYLOAD), sig: "B".repeat(86) } })).toThrow(/2048 bytes/);
   });
 
   it("dials POST /v2/ws-ticket and opens /v2/tunnel/<nodeId> with pen-ticket subprotocol when authenticated", async () => {
@@ -482,56 +474,15 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
     const dialCalls: Array<{ url: string; protocols: ReadonlyArray<string> }> = [];
     const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
-      ticketCalls.push({
-        url: input,
-        auth: headers.get("Authorization"),
-        body: String(init?.body ?? ""),
-      });
-      return jsonResponse({
-        ticket: "tick_0123456789abcdef01234567",
-        expiresAtMs: Date.now() + 30_000,
-        tunnelPath: `/v2/tunnel/${MBP_HUB_NODE_ID}`,
-      });
+      ticketCalls.push({ url: input, auth: headers.get("Authorization"), body: String(init?.body ?? "") });
+      return ticketResponse(Date.now());
     });
 
-    const fakeSocket: TunnelSocketLike = {
-      readyState: 1,
-      binaryType: "arraybuffer",
-      bufferedAmount: 0,
-      extensions: "",
-      protocol: "pen-v2",
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-      send: () => undefined,
-      close: () => undefined,
-    };
-
-    const hostNoisePub = makeFakeHostNoisePub();
-    const session: HostedAuthSession = {
-      account: {
-        accountId: "acct_1",
-        email: "jun@lidgeai.com",
-        name: "Jun",
-        tier: "ultra",
-        browserWorkspace: true,
-        relayAllowed: true,
-        maxHosts: 100,
-      },
-      entitlement: "ent_jwt_live_token",
-      entitlementExpiresAt: Date.now() + 3600_000,
-      assertion: { body: "Ym9keQ", sig: "c2ln" },
-      relayUrl: "https://158-180-76-7.sslip.io",
-      hosts: [
-        { nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" },
-      ],
-      localSign: generateEd25519(deterministicRandom(31)),
-      localNoise: generateX25519(deterministicRandom(37)),
-    };
-
-    __resetHostedAuthStoreForTests({
-      bootstrapped: true,
-      snapshot: { status: "authenticated", session, activeNodeId: MBP_HUB_NODE_ID, error: null },
-    });
+    const { socket: fakeSocket } = tunnelSocket(1);
+    fakeSocket.addEventListener = () => undefined;
+    authenticate(makeSession(Date.now() + 3600_000, {
+      account: account("acct_1", "jun@lidgeai.com", "Jun"),
+    }));
 
     const transport = new HostedPenTransport({
       fetch: fetchMock,
@@ -544,13 +495,11 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
 
     await new Promise((r) => setTimeout(r, 0));
 
-    expect(ticketCalls).toEqual([
-      {
-        url: "https://158-180-76-7.sslip.io/v2/ws-ticket",
-        auth: "Bearer ent_jwt_live_token",
-        body: JSON.stringify({ nodeId: MBP_HUB_NODE_ID }),
-      },
-    ]);
+    expect(ticketCalls).toEqual([{
+      url: "https://158-180-76-7.sslip.io/v2/ws-ticket",
+      auth: "Bearer ent_jwt_live_token",
+      body: JSON.stringify({ nodeId: MBP_HUB_NODE_ID }),
+    }]);
     expect(dialCalls).toEqual([
       {
         url: `wss://158-180-76-7.sslip.io/v2/tunnel/${MBP_HUB_NODE_ID}`,
@@ -580,49 +529,15 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
   });
 
   it("handles expired entitlement before dialing, marks 4404 hosts offline for failover/all-offline, and recovers on forceReconnect", async () => {
-    const hostNoisePub = makeFakeHostNoisePub();
     const now = 1_700_000_000_000;
-    const makeSession = (expiresAt: number, hosts: HostedAuthSession["hosts"]): HostedAuthSession => ({
-      account: {
-        accountId: "acct_1",
-        email: "owner@trygoat.ai",
-        name: "Owner",
-        tier: "ultra",
-        browserWorkspace: true,
-        relayAllowed: true,
-        maxHosts: 100,
-      },
-      entitlement: "ent_jwt_live_token",
-      entitlementExpiresAt: expiresAt,
-      assertion: { body: "Ym9keQ", sig: "c2ln" },
-      relayUrl: "https://158-180-76-7.sslip.io",
-      hosts,
-      localSign: generateEd25519(deterministicRandom(31)),
-      localNoise: generateX25519(deterministicRandom(37)),
-    });
 
     // 1. Expired entitlement -> immediate session_revoked without calling fetch.
     const expiredFetch = vi.fn();
     const refusals: string[] = [];
-    const expiredSession = makeSession(now - 1_000, [
-      { nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" },
-    ]);
-    __resetHostedAuthStoreForTests({
-      bootstrapped: true,
-      snapshot: { status: "authenticated", session: expiredSession, activeNodeId: MBP_HUB_NODE_ID, error: null },
-    });
-    syncHostedLiveWorkspace({
-      active: true,
-      gate: "ready",
-      path: "reconnecting",
-      activeNodeId: MBP_HUB_NODE_ID,
-      hosts: [
-        { nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", role: "home", os: "GOAT 2 Host", online: true, lastSeenLabel: "Now", runningThreads: 0, pendingApprovals: 0 },
-      ],
-    });
+    reconnectWorkspace(makeSession(now - 1_000));
     const expiredTransport = new HostedPenTransport({
       fetch: expiredFetch,
-      clock: { now: () => now, setTimer: () => ({ cancel: () => undefined }) },
+      clock: frozenClock(() => now),
       random: deterministicRandom(41),
     });
     expiredTransport.onRefusal((r) => refusals.push(r));
@@ -635,64 +550,23 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
     expiredTransport.close();
 
     // 2. Active host closes with 4404 while secondary host is online -> failover banner state (gate: ready, path: offline).
-    const twoHosts = [
-      { nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" },
-      { nodeId: STUDIO_NODE_ID, name: "mac-studio", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" },
-    ];
-    const activeSession = makeSession(now + 3600_000, twoHosts);
-    __resetHostedAuthStoreForTests({
-      bootstrapped: true,
-      snapshot: { status: "authenticated", session: activeSession, activeNodeId: MBP_HUB_NODE_ID, error: null },
-    });
-    syncHostedLiveWorkspace({
-      active: true,
-      gate: "ready",
-      path: "reconnecting",
-      activeNodeId: MBP_HUB_NODE_ID,
-      hosts: [
-        { nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", role: "home", os: "GOAT 2 Host", online: true, lastSeenLabel: "Now", runningThreads: 0, pendingApprovals: 0 },
-        { nodeId: STUDIO_NODE_ID, name: "mac-studio", role: "child", os: "GOAT 2 Host", online: true, lastSeenLabel: "Now", runningThreads: 0, pendingApprovals: 0 },
-      ],
-    });
-    const fetchTicket = vi.fn(async (input: string) =>
-      jsonResponse({
-        ticket: "tick_0123456789abcdef01234567",
-        expiresAtMs: now + 30_000,
-        tunnelPath: input.includes("ws-ticket") ? `/v2/tunnel/${getHostedAuthSnapshot().activeNodeId}` : "/v2/tunnel/x",
-      }),
-    );
-    const makeOffline4404Socket = (): TunnelSocketLike => {
-      const listeners = new Map<string, Array<(ev: unknown) => void>>();
-      const sock: TunnelSocketLike = {
-        readyState: 0,
-        binaryType: "arraybuffer",
-        bufferedAmount: 0,
-        extensions: "",
-        protocol: "pen-v2",
-        addEventListener: ((type: string, fn: (ev: unknown) => void) => {
-          const arr = listeners.get(type) ?? [];
-          arr.push(fn);
-          listeners.set(type, arr);
-        }) as TunnelSocketLike["addEventListener"],
-        removeEventListener: () => undefined,
-        send: () => undefined,
-        close: () => undefined,
-      };
-      queueMicrotask(() => {
-        for (const fn of listeners.get("close") ?? []) fn({ code: 4404 });
-      });
-      return sock;
-    };
+    reconnectWorkspace(makeSession(now + 3600_000, { hosts: [hub(), studio()] }));
+    const fetchTicket = vi.fn(async (input: string) => ticketResponse(
+      now,
+      input.includes("ws-ticket") ? `/v2/tunnel/${getHostedAuthSnapshot().activeNodeId}` : "/v2/tunnel/x",
+    ));
 
     const transport = new HostedPenTransport({
       fetch: fetchTicket,
-      factory: () => makeOffline4404Socket(),
-      clock: { now: () => now, setTimer: () => ({ cancel: () => undefined }) },
+      factory: () => {
+        const { socket, emit } = tunnelSocket(0);
+        queueMicrotask(() => emit("close", { code: 4404 }));
+        return socket;
+      },
+      clock: frozenClock(() => now),
       random: deterministicRandom(43),
     });
-    await vi.waitFor(() => {
-      expect(getHostedWorkspaceSnapshot().path).toBe("offline");
-    });
+    await vi.waitFor(() => expect(getHostedWorkspaceSnapshot().path).toBe("offline"));
 
     let wsSnap = getHostedWorkspaceSnapshot();
     expect(wsSnap.gate).toBe("ready");
@@ -702,9 +576,7 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
 
     // 3. Switching to second host which also fails with 4404 -> transitions to all_offline; forceReconnect resets all hosts to online: true.
     selectHostedAuthNode(STUDIO_NODE_ID);
-    await vi.waitFor(() => {
-      expect(getHostedWorkspaceSnapshot().gate).toBe("all_offline");
-    });
+    await vi.waitFor(() => expect(getHostedWorkspaceSnapshot().gate).toBe("all_offline"));
     wsSnap = getHostedWorkspaceSnapshot();
     expect(wsSnap.gate).toBe("all_offline");
     expect(wsSnap.path).toBe("offline");
@@ -719,110 +591,41 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
   });
 
   it("tears down active dial (closing open tunnel socket and revoking asset blobs) on openSession failure and 4404 offline transition", async () => {
-    const hostNoisePub = makeFakeHostNoisePub();
     const now = 1_700_000_000_000;
     const revoked: string[] = [];
     vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:https://nightly.app.trygoat.ai/4404-blob");
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation((url: string) => {
-      revoked.push(url);
-    });
-    setHostedHttpSource(
-      () =>
-        (async () =>
-          new Response(new Uint8Array([1, 2, 3]), {
-            status: 200,
-            headers: { "Content-Type": "image/png" },
-          })) as unknown as typeof fetch,
-    );
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation((url) => void revoked.push(url));
+    const png = async () => new Response(new Uint8Array([1, 2, 3]), { headers: { "Content-Type": "image/png" } });
+    setHostedHttpSource(() => png as unknown as typeof fetch);
     expect(await fetchHostedAssetBlobUrl("/api/assets/t1/icon.png")).toBe("blob:https://nightly.app.trygoat.ai/4404-blob");
 
     const closeSpy = vi.fn();
     let attempt = 0;
-    const session: HostedAuthSession = {
-      account: {
-        accountId: "acct_1",
-        email: "owner@trygoat.ai",
-        name: "Owner",
-        tier: "ultra",
-        browserWorkspace: true,
-        relayAllowed: true,
-        maxHosts: 100,
-      },
-      entitlement: "ent_jwt_live_token",
-      entitlementExpiresAt: now + 3600_000,
-      assertion: { body: "Ym9keQ", sig: "c2ln" },
-      relayUrl: "https://158-180-76-7.sslip.io",
-      hosts: [
-        { nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" },
-      ],
-      localSign: generateEd25519(deterministicRandom(71)),
-      localNoise: generateX25519(deterministicRandom(73)),
-    };
-    __resetHostedAuthStoreForTests({
-      bootstrapped: true,
-      snapshot: { status: "authenticated", session, activeNodeId: MBP_HUB_NODE_ID, error: null },
-    });
-    syncHostedLiveWorkspace({
-      active: true,
-      gate: "ready",
-      path: "reconnecting",
-      activeNodeId: MBP_HUB_NODE_ID,
-      hosts: [
-        { nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", role: "home", os: "GOAT 2 Host", online: true, lastSeenLabel: "Now", runningThreads: 0, pendingApprovals: 0 },
-      ],
-    });
+    reconnectWorkspace(makeSession(now + 3600_000, { signSeed: 71, noiseSeed: 73 }));
     const transport = new HostedPenTransport({
-      fetch: vi.fn(async () =>
-        jsonResponse({
-          ticket: "tick_0123456789abcdef01234567",
-          expiresAtMs: now + 30_000,
-          tunnelPath: `/v2/tunnel/${MBP_HUB_NODE_ID}`,
-        }),
-      ),
+      fetch: vi.fn(async () => ticketResponse(now)),
       factory: () => {
         attempt += 1;
-        const listeners = new Map<string, Array<(ev: unknown) => void>>();
-        const sock: TunnelSocketLike = {
-          readyState: 1,
-          binaryType: "arraybuffer",
-          bufferedAmount: 0,
-          extensions: "",
-          protocol: "pen-v2",
-          addEventListener: ((type: string, fn: (ev: unknown) => void) => {
-            const arr = listeners.get(type) ?? [];
-            arr.push(fn);
-            listeners.set(type, arr);
-          }) as TunnelSocketLike["addEventListener"],
-          removeEventListener: () => undefined,
-          send: () => undefined,
-          close: closeSpy,
-        };
+        const { socket, emit } = tunnelSocket(1, closeSpy);
         queueMicrotask(() => {
           // Open tunnel socket, then fail Noise handshake while socket is still open so teardownActiveDial
           // must actively close the open tunnel socket and revoke hosted asset blobs.
-          for (const fn of listeners.get("open") ?? []) fn({});
-          queueMicrotask(() => {
-            for (const fn of listeners.get("message") ?? []) fn({ data: new Uint8Array([0xff, 0xff, 0xff]).buffer });
-          });
+          emit("open", {});
+          queueMicrotask(() => emit("message", { data: new Uint8Array([0xff, 0xff, 0xff]).buffer }));
         });
-        return sock;
+        return socket;
       },
-      clock: { now: () => now, setTimer: () => ({ cancel: () => undefined }) },
+      clock: frozenClock(() => now),
       random: deterministicRandom(79),
     });
 
     // Wait for first openSession failure: open tunnel socket must be closed and blob revoked.
-    await vi.waitFor(() => {
-      expect(closeSpy).toHaveBeenCalledTimes(1);
-    });
+    await vi.waitFor(() => expect(closeSpy).toHaveBeenCalledTimes(1));
     expect(attempt).toBe(1);
     expect(revoked).toContain("blob:https://nightly.app.trygoat.ai/4404-blob");
 
-    // Second openSession failure closes socket #2 as well.
     transport.forceReconnect();
-    await vi.waitFor(() => {
-      expect(closeSpy).toHaveBeenCalledTimes(2);
-    });
+    await vi.waitFor(() => expect(closeSpy).toHaveBeenCalledTimes(2));
     expect(attempt).toBe(2);
     transport.close();
     setHostedHttpSource(null);
@@ -830,29 +633,13 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
   });
 
   it("preserves synchronous session_revoked when bootstrapHostedAuthIfNeeded exchanges an already-expired entitlement", async () => {
-    const hostNoisePub = makeFakeHostNoisePub();
     const expiredMs = Date.now() - 60_000;
     const replaceState = vi.fn();
-    const fetchMock = vi.fn(async () =>
-      jsonResponse({
-        account: {
-          accountId: "acct_expired",
-          email: "owner@trygoat.ai",
-          name: "Owner",
-          tier: "ultra",
-          browserWorkspace: true,
-          relayAllowed: true,
-          maxHosts: 100,
-        },
-        entitlement: "ent_jwt_expired",
-        entitlementExpiresAt: expiredMs,
-        assertion: { body: "Ym9keQ", sig: "c2ln" },
-        relayUrl: "https://158-180-76-7.sslip.io",
-        hosts: [
-          { nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" },
-        ],
-      }),
-    );
+    const fetchMock = vi.fn(async () => exchangeResponse({
+      user: account("acct_expired", "owner@trygoat.ai", "Owner"),
+      entitlement: "ent_jwt_expired",
+      entitlementExpiresAt: expiredMs,
+    }));
 
     __resetHostedAuthStoreForTests({
       fetchImpl: fetchMock,
@@ -866,48 +653,68 @@ describe("M6-LIVE Noise_IK assertion framing, HostedPenTransport, and CSP allowl
       }),
     });
 
-    await bootstrapHostedAuthIfNeeded({
-      hostedOrigin: true,
-      loc: {
-        pathname: "/",
-        search: "",
-        hash: "#web_auth=wa_expired_1234567890",
-      },
-      hist: { replaceState },
-    });
+    await bootstrapCode("wa_expired_1234567890", replaceState);
 
     expect(getHostedWorkspaceSnapshot().gate).toBe("session_revoked");
     expect(getHostedWorkspaceSnapshot().path).toBe("offline");
     controller.dispose();
   });
 
-  it("isolates HostClient instances across hosted host switches via createHostedSessionController", () => {
-    const hostNoisePub = makeFakeHostNoisePub();
-    const session: HostedAuthSession = {
-      account: {
-        accountId: "acct_1",
-        email: "owner@trygoat.ai",
-        name: "Owner",
-        tier: "ultra",
-        browserWorkspace: true,
-        relayAllowed: true,
-        maxHosts: 100,
-      },
-      entitlement: "ent_jwt",
-      entitlementExpiresAt: Date.now() + 3600_000,
-      assertion: { body: "Ym9keQ", sig: "c2ln" },
-      relayUrl: "https://158-180-76-7.sslip.io",
-      hosts: [
-        { nodeId: MBP_HUB_NODE_ID, name: "mbp-hub", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" },
-        { nodeId: STUDIO_NODE_ID, name: "mac-studio", noisePub: hostNoisePub, signPub: hostNoisePub, deviceKind: "host" },
-      ],
-      localSign: generateEd25519(deterministicRandom(51)),
-      localNoise: generateX25519(deterministicRandom(53)),
-    };
-    __resetHostedAuthStoreForTests({
-      bootstrapped: true,
-      snapshot: { status: "authenticated", session, activeNodeId: MBP_HUB_NODE_ID, error: null },
+  it("backs off and dials again when a ticket takes 15 s", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const signals: AbortSignal[] = [];
+    reconnectWorkspace(makeSession(Date.now() + 3600_000));
+    const controller = createHostedSessionController({
+      fetch: (_url, init) => new Promise((_resolve, reject) => {
+        signals.push(init!.signal!);
+        init!.signal!.addEventListener("abort", () => reject(new Error("aborted")));
+      }),
     });
+    const { rawTransport } = controller.getSnapshot();
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(rawTransport.state).toBe("connecting");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(rawTransport.state).toBe("closed");
+    expect(getHostedWorkspaceSnapshot().path).toBe("reconnecting");
+    await vi.advanceTimersByTimeAsync(499);
+    expect(signals).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+    controller.dispose();
+    expect(signals[1]!.aborted).toBe(true);
+  });
+
+  it("the banner's Reconnect dials at once, but not over an open tunnel, an expired session or a retired host", async () => {
+    const expiresAt = 1_700_000_000_000;
+    let now = expiresAt - 1;
+    const fetchMock = vi.fn(async () => Promise.reject(new Error("offline")));
+    reconnectWorkspace(makeSession(expiresAt));
+    const controller = createHostedSessionController({ fetch: fetchMock, clock: frozenClock(() => now) });
+    const { client, rawTransport } = controller.getSnapshot();
+    await vi.waitFor(() => expect(rawTransport.state).toBe("closed"));
+    client.reconnectNow();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    rawTransport.state = "open";
+    client.reconnectNow();
+    expect(rawTransport.state).toBe("open");
+    rawTransport.state = "closed";
+    now = expiresAt;
+    client.reconnectNow();
+    expect(getHostedWorkspaceSnapshot().gate).toBe("session_revoked");
+    now = expiresAt - 1;
+    controller.dispose();
+    rawTransport.reconnectNow();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("isolates HostClient instances across hosted host switches via createHostedSessionController", () => {
+    authenticate(makeSession(Date.now() + 3600_000, {
+      entitlement: "ent_jwt",
+      hosts: [hub(), studio()],
+      signSeed: 51,
+      noiseSeed: 53,
+    }));
 
     const controller = createHostedSessionController({
       fetch: vi.fn(async () => new Promise<Response>(() => undefined)),

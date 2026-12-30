@@ -10,6 +10,7 @@ import si.goat.mobile.features.adaptive.threadChipReference
 /** Icon tokens for Android thread header direct actions (RN `ThreadHeader.tsx:136-185`). */
 enum class ThreadHeaderIcon {
     RETURN_TO_CHAT,
+    FINISH_SIDE_CHAT,
     FILES,
     TERMINAL,
     GIT,
@@ -141,6 +142,20 @@ fun threadHeaderActions(
         )
     }
     if (chrome == null) return@buildList
+    val sideRole = chrome.sideChat as? ThreadSideChatRole.SideChat
+    if (sideRole != null) {
+        if (sideRole.canArchive && destinations.archiveSideChat != null) {
+            add(
+                ThreadHeaderAction(
+                    id = "side-chat-finish",
+                    accessibilityLabel = "Finish side chat",
+                    icon = ThreadHeaderIcon.FINISH_SIDE_CHAT,
+                    onClick = destinations.archiveSideChat,
+                ),
+            )
+        }
+        return@buildList
+    }
     if (chrome.hasThreadCwd) {
         val filesClick = if (filesInspectorOpen) destinations.closeFiles else destinations.openFiles
         if (filesClick != null) {
@@ -267,6 +282,16 @@ fun threadActionsMenuItems(
                         id = "side-chat-archive",
                         title = "Archive side chat",
                         onClick = destinations.archiveSideChat,
+                    ),
+                )
+            }
+            if (side.canArchive && destinations.deleteSideChat != null) {
+                add(
+                    ThreadActionsMenuItem(
+                        id = "side-chat-delete",
+                        title = "Delete side chat",
+                        destructive = true,
+                        onClick = destinations.deleteSideChat,
                     ),
                 )
             }
@@ -451,10 +476,11 @@ fun threadChipCopyText(ref: GoatThreadRef, title: String): String = threadChipRe
 
 private fun ThreadHeaderIcon.rnPillSortOrder(): Int = when (this) {
     ThreadHeaderIcon.RETURN_TO_CHAT -> 0
-    ThreadHeaderIcon.TERMINAL -> 1
-    ThreadHeaderIcon.FILES -> 2
-    ThreadHeaderIcon.GIT -> 3
-    ThreadHeaderIcon.MERGE_BACK -> 4
+    ThreadHeaderIcon.FINISH_SIDE_CHAT -> 1
+    ThreadHeaderIcon.TERMINAL -> 2
+    ThreadHeaderIcon.FILES -> 3
+    ThreadHeaderIcon.GIT -> 4
+    ThreadHeaderIcon.MERGE_BACK -> 5
 }
 
 /**
@@ -485,7 +511,15 @@ fun splitThreadHeaderPillActions(
     val rowChromePadding = 28f
     val pillHorizontalChrome = 8f
     val minTitleWidth = ANDROID_HEADER_MIN_TITLE_WIDTH_DP * clampedScale
-    val availableForPill = max(0f, widthDp - leadingWidth - rowChromePadding - minTitleWidth - pillHorizontalChrome)
+    val labeledFinishExtraDp = if (
+        inline.any { it.icon == ThreadHeaderIcon.FINISH_SIDE_CHAT } &&
+        ThreadSideChatHeaderBudget.showsLabeledFinish(widthDp, fontScale)
+    ) {
+        44f
+    } else {
+        0f
+    }
+    val availableForPill = max(0f, widthDp - leadingWidth - rowChromePadding - minTitleWidth - pillHorizontalChrome - labeledFinishExtraDp)
     val maxSlots = max(0, floor(availableForPill / pillSlotWidthDp).toInt())
 
     val directCount = when {

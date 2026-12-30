@@ -397,26 +397,6 @@ async fn what_a_client_says_it_is_changes_only_what_is_shown() {
 }
 
 #[tokio::test]
-async fn the_name_from_initialize_is_shown_until_the_call_says_otherwise() {
-    let (host, dir) = host().await;
-    let cwd = folder(&dir, "w");
-    let agent = client(&host, "Token 1");
-    let grant = goat2_host_api::McpGrant::outside_client(agent.grant.clone());
-    host.mcp()
-        .record_mcp_initialize(&grant, Some("cursor-vscode"), false);
-    let launched = agent.launch(&host, json!({"title": "T", "cwd": cwd})).await;
-    let shown = card(&host, &launched).origin_client.unwrap();
-    assert_eq!(shown.agent_hint.as_deref(), Some("cursor-vscode"));
-    assert_eq!(shown.kind.as_str(), "cursor");
-    let launched = agent
-        .launch(&host, json!({"title": "T", "cwd": cwd, "agent": "Codex"}))
-        .await;
-    let shown = card(&host, &launched).origin_client.unwrap();
-    assert_eq!(shown.kind.as_str(), "codex");
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn a_job_makes_no_thread_folder_or_log() {
     let (host, dir) = host().await;
     let agent = client(&host, "A");

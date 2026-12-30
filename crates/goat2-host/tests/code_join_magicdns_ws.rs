@@ -6,32 +6,20 @@
 use goat2_host_testkit as _;
 
 #[cfg(unix)]
+#[path = "support/open_ws_host.rs"]
+mod open_ws_host;
+
+#[cfg(unix)]
 mod unix {
-    use std::path::Path;
+    use super::open_ws_host::open_test_host;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     use goat2_contracts::ClientFrame;
     use goat2_host::api::WsHost as _;
-    use goat2_host::core::{Host, HostOptions};
-    use goat2_host::engine::fake::{FakeEngine, FakeScript};
-    use goat2_host::stall::StallRecorder;
-    use goat2_host::store::LaneAStore;
+    use goat2_host::core::Host;
     use serde_json::{Value, json};
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-
-    fn open_test_host(dir: &Path) -> Host {
-        let (store, _) = LaneAStore::open(dir).unwrap();
-        let engine = Arc::new(FakeEngine::new(FakeScript::default()));
-        let opts = HostOptions::new(
-            dir.to_path_buf(),
-            1,
-            "test-ui-token".into(),
-            dir.display().to_string(),
-        );
-        let stall = StallRecorder::open(dir).unwrap();
-        Host::open(opts, Arc::new(store), engine, stall).unwrap()
-    }
 
     /// A host whose release Pen control socket answers `status` with features and `join.code` with a code, logging
     /// every request line.

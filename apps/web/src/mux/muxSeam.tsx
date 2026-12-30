@@ -49,7 +49,6 @@ export function terminalRuntimeOf(threadId: string, terminalId: string): Termina
   return terminalRuntime.get(threadId, terminalId);
 }
 
-/** One terminal's runtime facts (cwd, title, exit, Needs-you). */
 export function useTerminalRuntime(threadId: string, terminalId: string): TerminalRuntime {
   const read = () => terminalRuntime.get(threadId, terminalId);
   return useSyncExternalStore(terminalRuntime.subscribe, read, read);
@@ -90,7 +89,6 @@ export function muxThreadDropTargetProps(): Readonly<Record<string, string>> {
   return threadContextDropTargetProps();
 }
 
-/** The pointer of a thread row drag in flight (sidebar or palette), or null. */
 export function useThreadDragPoint(): { readonly x: number; readonly y: number; readonly title: string } | null {
   return useThreadContextDragGhost();
 }
@@ -265,7 +263,6 @@ export function MuxTerminalPane({ threadId, terminalId, cwd, visible, standalone
   readonly terminalId: string;
   readonly cwd: string;
   readonly visible: boolean;
-  /** The pane toolbar's Split: the pane layout's own split of this pane. */
   readonly onSplitPane?: ((zone: "right" | "bottom") => void) | undefined;
   /** The pane toolbar's New terminal; without it the terminal is a right-panel tab of its thread. */
   readonly onNewTerminal?: (() => void) | undefined;

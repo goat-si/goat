@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
-import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import androidx.activity.compose.setContent
@@ -20,6 +19,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
@@ -96,6 +96,8 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.testsupport.findComposeRoots
+import si.goat.mobile.testsupport.rootViews
 
 /**
  * Android Beta .21 lane B21-C: thread detail wiring (audit B22 P0-4, A-10, A-11, A-12, A-18, A-19).
@@ -540,23 +542,11 @@ class Beta21ThreadDetailWiringTest {
             }
         }
 
-        private fun roots(view: View?, out: MutableList<RootForTest>) {
-            if (view is RootForTest) out += view
-            if (view is ViewGroup) for (i in 0 until view.childCount) roots(view.getChildAt(i), out)
-        }
-
-        private fun nodes(): List<SemanticsNode> {
-            fun walk(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::walk)
-            val all = mutableListOf(root)
-            ShadowDialog.getShownDialogs().filter { it.isShowing }.forEach { roots(it.window?.decorView, all) }
-            popupRoots().forEach { roots(it, all) }
-            return all.distinct().flatMap { walk(it.semanticsOwner.rootSemanticsNode) }
-        }
-
-        private fun popupRoots(): List<View> =
-            org.robolectric.util.ReflectionHelpers.callStaticMethod<Any>(
-                Class.forName("android.view.WindowManagerGlobal"), "getInstance",
-            ).let { global -> org.robolectric.util.ReflectionHelpers.getField<List<View>>(global, "mViews") }.toList()
+        private fun nodes(): List<SemanticsNode> = (
+            listOf(root) +
+                ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }.flatMap(::findComposeRoots) +
+                rootViews().flatMap(::findComposeRoots)
+            ).distinct().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
 
         fun findByText(text: String): SemanticsNode? = nodes().firstOrNull { n ->
             n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == text }

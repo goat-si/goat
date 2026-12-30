@@ -1,8 +1,5 @@
-// The Terminals workspace (lane T2): a rail destination of its own, separate from Threads. Its sidebar lists every
-// terminal this window knows (status first, grouped by machine) and opens shells on this machine or any machine the
-// host reaches; its main well is a tabbed split-pane stage of terminals and nothing else. Terminals stay thread-scoped
-// on the host (terminal_open needs a thread), so a new shell opens inside the newest thread working in the chosen
-// folder, and the same PTY is still reachable from that thread's drawer and the Threads sidebar's TERMINALS dock.
+// The host requires a thread for each PTY.
+// Opening in the folder's newest eligible thread also keeps the shell reachable from Threads.
 import "../i18n/groups/terminals.ts";
 import { useState, type ReactNode } from "react";
 import {
@@ -116,7 +113,6 @@ const isRemoteConfinementError = (error: string | null | undefined) => /does not
 
 type MovePane = (tabId: string, paneId: string, kind: "focus" | "swap", direction: MuxPaneDirection) => void;
 
-/** The workspace chords: Cmd/Ctrl+D and +Shift+D split, +Shift+Enter zooms, +W closes, +Option+T opens a tab. */
 function handleWorkspaceKey(event: KeyboardEvent, platform: string, state: TerminalsWorkspaceState, run: StageActions, movePane: MovePane): void {
   if (event.defaultPrevented) return;
   const target = event.target instanceof Element ? event.target : null;
@@ -265,7 +261,6 @@ export function TerminalsMode(props: TerminalsModeProps) {
     return runtime.status === "exited" || item?.live === false || await confirmMuxTerminalClose(item?.title ?? t("mux.pane.terminal"));
   };
 
-  /** Ends a terminal and removes every pane that shows it. */
   const endTerminal = async (ref: TerminalRef) => {
     if (!(await confirmEnd(ref))) return;
     const closed = await closeMuxTerminal(client, ref.threadKey, ref.terminalId);
@@ -337,9 +332,7 @@ export function TerminalsMode(props: TerminalsModeProps) {
   };
   const actionsRef = useLatestRef(actions);
 
-  // One subscription for the workspace's life, from its root's ref (no effect hook): the terminal host, and the window
-  // keydown listener (capture phase, so a terminal never sees a chord the workspace handles).
-  // The host client is fixed for a mounted workspace (HostProvider remounts the app for another host).
+  // Capture shortcuts before the terminal sees them. A host change remounts the workspace and its subscriptions.
   const movePane = useStableCallback((...[tabId, paneId, kind, direction]: Parameters<MovePane>): void => {
     store.update((state) => movePaneFocusIn(state, tabId, paneId, kind, direction));
     // One frame later the layout is drawn: a swapped pane has mounted again in its new place and can take the keyboard.

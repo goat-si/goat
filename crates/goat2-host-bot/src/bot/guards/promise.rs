@@ -1,30 +1,15 @@
 use super::*;
 
 pub fn schedule_created(host: &Host, run: &RunId) {
-    host.bot_services()
-        .guards
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .scheduled_runs
-        .insert(run.clone());
+    guards(host).scheduled_runs.insert(run.clone());
 }
 
 pub fn schedule_finished(host: &Host, run: &RunId) {
-    host.bot_services()
-        .guards
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .scheduled_runs
-        .remove(run);
+    guards(host).scheduled_runs.remove(run);
 }
 
 pub fn mark_fast_tier(host: &Host, run: &RunId) {
-    host.bot_services()
-        .guards
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .fast_tier_runs
-        .insert(run.clone());
+    guards(host).fast_tier_runs.insert(run.clone());
 }
 
 pub async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: &str) {
@@ -35,11 +20,7 @@ pub async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: 
     let fence = host.fence_lock(thread);
     let _held = fence.lock_owned().await;
     let (scheduled, is_fast_tier) = {
-        let mut guards = host
-            .bot_services()
-            .guards
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guards = guards(host);
         (
             usize::from(guards.scheduled_runs.remove(run)),
             guards.fast_tier_runs.remove(run),
@@ -189,11 +170,7 @@ pub async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: 
         return;
     }
     let action = {
-        let mut guards = host
-            .bot_services()
-            .guards
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guards = guards(host);
         if let Some(anchor) = anchor
             && guards
                 .promise_nudged_chains

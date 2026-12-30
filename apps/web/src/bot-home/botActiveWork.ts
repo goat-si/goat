@@ -1,7 +1,4 @@
-// Active Work (Bot Chat): the workers the bot started that are running now, as the bot's Tasks list orders them
-// (workerThreads: running newest first), keyed by store key (threadKey, machine-scoped for a remote worker) so one tap
-// opens that worker in the right panel. A Slack conversation the bot is answering counts too, marked as Slack, so the pill
-// shows all the bot's background work in one place. From the cards alone: no new data and no timers.
+// Include active Slack replies alongside workers and use machine-scoped keys to open the right remote thread.
 import { workerThreads } from "../host/cardSelectors.ts";
 import { useHostSelector } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -14,7 +11,6 @@ export interface BotActiveWorkItem {
   readonly key: string;
   /** The worker's title; empty when the card has none (the pill says "Untitled task"). */
   readonly title: string;
-  /** A Slack conversation the bot is answering (the pill marks it with Slack's logo). */
   readonly slack: boolean;
 }
 

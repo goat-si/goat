@@ -1,12 +1,13 @@
 //! `project.clone` MCP operation: the clone destination, staged clone cleanup and project registration.
 
+use crate::mcp::refusal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goat2_contracts::{ProjectCloneInput, ProjectText};
 use serde_json::{Value, json};
 
-use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult};
+use crate::api::{Caller, SurfaceError, SurfaceResult};
 use crate::core::Host;
 use crate::core::commands::worktree_handoff::invalid_params;
 use crate::projects::{
@@ -159,12 +160,7 @@ pub(super) async fn clone_and_register_destination(
     let permit = match admit_clone_with_policy(&clone_input, policy.clone()) {
         Ok(permit) => permit,
         Err(err) => {
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
-                "clone_failed",
-                redact_url_credentials(&err.detail),
-                false,
-            );
+            return refusal::precondition("clone_failed", redact_url_credentials(&err.detail));
         }
     };
     let StagedCloneResult {
@@ -181,12 +177,7 @@ pub(super) async fn clone_and_register_destination(
                 None
             };
             return attach_cleanup_leftover(
-                SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
-                    "clone_failed",
-                    redact_url_credentials(&err.detail),
-                    false,
-                ),
+                refusal::precondition("clone_failed", redact_url_credentials(&err.detail)),
                 leftover,
             );
         }
@@ -285,12 +276,7 @@ pub(super) async fn clone_and_register_destination(
         Ok((Err(publish_err), staged, claim)) => {
             let leftover = cleanup_staged_clone(staged, claim, policy).await;
             attach_cleanup_leftover(
-                SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
-                    "clone_failed",
-                    redact_url_credentials(&publish_err.detail),
-                    false,
-                ),
+                refusal::precondition("clone_failed", redact_url_credentials(&publish_err.detail)),
                 leftover,
             )
         }
@@ -307,7 +293,7 @@ pub(super) async fn clone_and_register_destination(
             .into();
             attach_cleanup_leftover(res, leftover)
         }
-        Err(err) => SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false),
+        Err(err) => refusal::internal("internal", err.to_string()),
     }
 }
 
@@ -333,11 +319,9 @@ pub(super) async fn handle_project_clone(
     let projects = match host.forge_state().projects() {
         Ok(p) => p.clone(),
         Err(reason) => {
-            return SurfaceResult::err(
-                ErrorCode::Unavailable,
+            return refusal::unavailable(
                 "projects_unavailable",
                 format!("Projects service unavailable: {reason}"),
-                false,
             );
         }
     };
@@ -359,7 +343,7 @@ pub(super) async fn handle_project_clone(
         Ok(Ok(p)) => p,
         Ok(Err(err)) => return (*err).into(),
         Err(err) => {
-            return SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false);
+            return refusal::internal("internal", err.to_string());
         }
     };
 

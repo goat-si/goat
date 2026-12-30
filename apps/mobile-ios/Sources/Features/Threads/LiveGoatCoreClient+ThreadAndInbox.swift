@@ -31,7 +31,8 @@ extension LiveGoatCoreClient {
         let workspaceAvailable = (meta?.workspaceRoot ?? summary.projectWorkspaceRoot) != nil
         let sideChatRole: ThreadSideChatRole
         if let parentID = meta?.sideChatOfThreadID ?? summary.sideChatOfThreadID {
-            sideChatRole = .sideChat(hasParent: !parentID.isEmpty, canArchive: true, subtitle: nil)
+            let canOperateEnv = frames.botSettings.snapshot(for: logicalEnvID).canOperate(connected: true)
+            sideChatRole = .sideChat(hasParent: !parentID.isEmpty, canArchive: !isRemote && canOperateEnv, subtitle: nil)
         } else {
             sideChatRole = .mainThread(canOpen: false)
         }

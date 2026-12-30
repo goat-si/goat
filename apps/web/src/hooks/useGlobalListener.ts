@@ -1,6 +1,4 @@
-// Window and document event listeners kept for as long as a component is mounted (and enabled). The handler may change on
-// every render: the listener is added once per target, type, phase and enabled state, and calls the handler of the last
-// committed render, so a listener keeps its place among the other window or document listeners while the handler changes.
+// Keep listener order stable across renders by calling the latest committed handler through one subscription.
 import { useEffect, useEffectEvent } from "react";
 
 interface GlobalListenerOptions {
@@ -26,7 +24,6 @@ function useGlobalListener(
   }, [target, type, capture, enabled]);
 }
 
-/** Calls `handler` for each `type` event on window while mounted and enabled. */
 export function useWindowListener<K extends string>(
   type: K,
   handler: (event: K extends keyof WindowEventMap ? WindowEventMap[K] : Event) => void,
@@ -35,7 +32,6 @@ export function useWindowListener<K extends string>(
   useGlobalListener("window", type, handler as (event: Event) => void, options);
 }
 
-/** Calls `handler` for each `type` event on document while mounted and enabled. */
 export function useDocumentListener<K extends string>(
   type: K,
   handler: (event: K extends keyof DocumentEventMap ? DocumentEventMap[K] : Event) => void,

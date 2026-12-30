@@ -3,10 +3,7 @@ interface FontDefaultFamilies {
   readonly code: string;
 }
 
-/**
- * Keeps the probed default font labels while fonts are settled. A web font finishing loading or
- * the window regaining focus (a font may have been installed meanwhile) probes again.
- */
+/** Recheck labels after web fonts load and on window focus because fonts may have been installed meanwhile. */
 export function makeFontDefaultFamiliesCache(
   fonts: EventTarget & { readonly status: string },
   windowTarget: EventTarget,

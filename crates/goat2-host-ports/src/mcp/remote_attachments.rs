@@ -30,8 +30,8 @@ use base64::Engine as _;
 use goat2_contracts::attachment_upload::AttachmentUploadRequest;
 use goat2_contracts::limits::{ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES};
 use goat2_contracts::{ChatAttachment, ThreadId};
+use goat2_host_kit::primitives::{hex_encode as hex, is_sha256_lower_hex, sha256_hex};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::api::{ErrorCode, SurfaceResult};
@@ -146,10 +146,8 @@ impl Grant {
                 remote_thread_id,
             } => format!("report:{correlation_id}:{remote_thread_id}"),
         };
-        let scope = hex(&Sha256::digest(
-            format!("{peer}\n{caller}\n{op_id}\n{key}").as_bytes(),
-        ))[..32]
-            .to_owned();
+        let scope =
+            sha256_hex(format!("{peer}\n{caller}\n{op_id}\n{key}").as_bytes())[..32].to_owned();
         Self {
             peer,
             caller,
@@ -344,16 +342,6 @@ fn clamp_name(name: &str) -> String {
     goat2_contracts::text::clamp_chars(name.trim(), 120)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn valid_sha256(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// The owner's upload request for an offer, or why it is refused (before any byte moves).
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the peer RPC refusal type
 fn admit(
@@ -429,7 +417,7 @@ pub async fn offer(
     meta: UiAttachmentMeta,
     sha256: String,
 ) -> SurfaceResult {
-    if !valid_id_token(&source_id) || !valid_sha256(&sha256) {
+    if !valid_id_token(&source_id) || !is_sha256_lower_hex(&sha256) {
         return err(
             ErrorCode::InvalidRequest,
             "invalid_request",
@@ -437,9 +425,7 @@ pub async fn offer(
             false,
         );
     }
-    let digest = hex(&Sha256::digest(
-        format!("{}\n{source_id}\n{sha256}", peer.node_id).as_bytes(),
-    ));
+    let digest = sha256_hex(format!("{}\n{source_id}\n{sha256}", peer.node_id).as_bytes());
     let prefix = match &thread_id {
         Some(_) => format!("mesh-{}.", &digest[..40]),
         None => format!("{}{}.", ui_start_peer_prefix(&peer.node_id), &digest[..32]),
@@ -461,7 +447,7 @@ async fn offer_into(
     strict: bool,
 ) -> SurfaceResult {
     use crate::assets::uploads::CreateError;
-    if !valid_sha256(&sha256) {
+    if !is_sha256_lower_hex(&sha256) {
         return err(
             ErrorCode::InvalidRequest,
             "invalid_request",

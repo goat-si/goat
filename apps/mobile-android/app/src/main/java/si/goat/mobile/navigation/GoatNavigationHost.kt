@@ -1,5 +1,7 @@
 package si.goat.mobile.navigation
 
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
@@ -241,5 +243,24 @@ private class HomeLifecycleOwner : LifecycleOwner {
 
     fun destroy() {
         if (registry.currentState != Lifecycle.State.INITIALIZED) registry.currentState = Lifecycle.State.DESTROYED
+    }
+}
+
+/** The thread shown beside the list on a tablet or an open foldable, so its row is marked. Null where the list fills the window. */
+val LocalThreadBesideList = compositionLocalOf<GoatThreadRef?> { null }
+
+/**
+ * The pages an AnimatedContent has composed, those that are still sliding out included. The back gesture shows the page below under
+ * the finger, and a page may only be composed once: its saved state has one key, and Compose throws when that key is used twice.
+ */
+internal class PagesOnScreen {
+    private val keys = mutableStateMapOf<Long, Unit>()
+
+    operator fun contains(key: Long): Boolean = key in keys
+
+    @Composable
+    fun Track(key: Long) = DisposableEffect(key) {
+        keys[key] = Unit
+        onDispose { keys.remove(key) }
     }
 }

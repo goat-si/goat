@@ -6,6 +6,7 @@
 
 use super::*;
 
+use super::fleet_update_apply::{Asker, check, local_target};
 use goat2_contracts::{
     FleetHostErrorReasonKnown, FleetRuntimeKind, FleetRuntimeUpdateEntry, FleetServerKind,
     FleetServerUpdateEntry, OpenCodexRole,
@@ -14,76 +15,6 @@ use goat2_host::service::fleet_updater::{
     ApplyStepOutcome, FleetBackend, FleetTarget, FleetUpdater, FleetUpdaterConfig,
     RuntimeProbeSnapshot, ServerProbeSnapshot,
 };
-
-fn local_target() -> FleetTarget {
-    FleetTarget {
-        id: "local".into(),
-        host: "local".into(),
-        machine_label: "This machine".into(),
-        is_local: true,
-        platform: "linux-x64".into(),
-        aliases: vec!["local".into()],
-    }
-}
-
-/// peer-a's fleet: itself and peer-b, which SSH never reaches (no sh on Windows).
-struct AskerBackend;
-
-#[async_trait]
-impl FleetBackend for AskerBackend {
-    async fn discover_targets(&self, _: Option<&[String]>) -> Vec<FleetTarget> {
-        vec![
-            local_target(),
-            FleetTarget {
-                id: "peer-b".into(),
-                host: "pen2-peer-b".into(),
-                machine_label: "peer-b".into(),
-                is_local: false,
-                platform: "unknown".into(),
-                aliases: vec!["peer-b".into(), "pen2-peer-b".into()],
-            },
-        ]
-    }
-    async fn probe_server(&self, target: &FleetTarget) -> Result<Vec<ServerProbeSnapshot>, String> {
-        if !target.is_local {
-            std::future::pending::<()>().await;
-        }
-        Ok(vec![ServerProbeSnapshot {
-            kind: FleetServerKind::HostServer,
-            platform: "linux-x64".into(),
-            current_version: Some("0.1.0-nightly.20261207.4".into()),
-            available_version: Some("0.1.0-nightly.20261207.4".into()),
-            selectable: false,
-            reason: Some("up_to_date".into()),
-        }])
-    }
-    async fn probe_runtimes(
-        &self,
-        target: &FleetTarget,
-    ) -> Result<Vec<RuntimeProbeSnapshot>, String> {
-        if !target.is_local {
-            std::future::pending::<()>().await;
-        }
-        Ok(Vec::new())
-    }
-    async fn apply_server_update(
-        &self,
-        _: &FleetTarget,
-        _: &FleetServerUpdateEntry,
-    ) -> Result<ApplyStepOutcome, String> {
-        Err("unused".into())
-    }
-    async fn apply_runtime_update(
-        &self,
-        _: &FleetTarget,
-        _: &FleetRuntimeUpdateEntry,
-    ) -> Result<ApplyStepOutcome, String> {
-        Err("unused".into())
-    }
-    async fn sync_opencodex(&self, _: &FleetTarget, _: OpenCodexRole) -> Result<u32, String> {
-        Err("unused".into())
-    }
-}
 
 /// peer-b, a Windows machine whose runtime probe runs until the test lets it finish.
 #[derive(Default)]
@@ -147,21 +78,6 @@ impl FleetBackend for SlowOwnerBackend {
     }
 }
 
-async fn check(host: &Host, key: &str) -> goat2_contracts::FleetUpdateCheckResult {
-    *host
-        .command(ClientFrame::FleetUpdateCheck {
-            req_id: key.into(),
-            client_request_id: key.into(),
-            include_runtimes: Some(true),
-            force: None,
-            hosts: None,
-        })
-        .await
-        .expect("fleet_update_check")
-        .fleet_update_check
-        .expect("fleet_update_check payload")
-}
-
 #[tokio::test]
 async fn a_slow_windows_member_answers_with_its_server_at_once_and_its_runtimes_on_the_next_check()
 {
@@ -177,7 +93,7 @@ async fn a_slow_windows_member_answers_with_its_server_at_once_and_its_runtimes_
         },
     )));
     a.host.set_fleet_updater(Arc::new(FleetUpdater::with_config(
-        Arc::new(AskerBackend),
+        Arc::new(Asker),
         FleetUpdaterConfig {
             member_wait: Duration::from_secs(10),
             ..FleetUpdaterConfig::default()

@@ -1,3 +1,4 @@
+import { visibleInterval } from "../lib/visibleInterval.ts";
 // Pure TS client surface presence emitter: sends ClientFrame::SetClientPresence on focus,
 // visibility, UI mode/thread/inbox selection, voice capture, reconnect, and a 25s heartbeat while
 // focused so the host PresenceRegistry knows when desktop is active (0 React hooks).
@@ -74,19 +75,19 @@ export function startClientPresence(deps: ClientPresenceDeps): () => void {
   const stopVoice = subscribeVoiceActivity(() => emit(false));
   const stopConn = deps.client.subscribeConnection(() => emit(true));
 
-  const timer = setInterval(() => {
+  const stopHeartbeat = visibleInterval(() => {
     const payload = buildPayload();
     if (payload.focused && payload.visible) {
       lastKey = JSON.stringify(payload);
       deps.client.setClientPresence(payload);
     }
-  }, heartbeatMs);
+  }, heartbeatMs, { onShow: () => {} });
 
   emit(true);
 
   return () => {
     stopped = true;
-    clearInterval(timer);
+    stopHeartbeat();
     if (typeof window !== "undefined") {
       window.removeEventListener("focus", onFocusOrVis);
       window.removeEventListener("blur", onFocusOrVis);

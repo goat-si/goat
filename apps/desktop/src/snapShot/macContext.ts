@@ -222,7 +222,6 @@ function defaultExecFile(
 }
 
 function stripControlCharsSingleLine(raw: string): string | undefined {
-  // Replace NUL and ASCII control chars (0x00-0x1F, 0x7F) with spaces, collapse runs, trim.
   const cleaned = raw
     .replace(/[\u0000-\u001f\u007f]+/gu, " ")
     .replace(/\s+/gu, " ")
@@ -385,12 +384,6 @@ export function selectActiveMacWindow(
   });
 }
 
-/**
- * Reads active macOS frontmost application/window metadata and (optionally, when Accessibility
- * permission is already granted) a bounded UI text summary.
- *
- * Always fails open on errors or timeouts so image capture is never blocked.
- */
 export async function readMacActiveWindowContext(
   options: { readonly includeAccessibility: boolean },
   deps: MacContextDeps = {},

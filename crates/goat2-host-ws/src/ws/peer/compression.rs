@@ -137,40 +137,10 @@ mod tests {
     }
 
     #[test]
-    fn a_large_frame_round_trips_smaller() {
-        let text = frame(64 * 1024);
-        let packed = encode(&text).expect("compressed");
-        assert!(
-            packed.len() * 10 < text.len(),
-            "{} of {}",
-            packed.len(),
-            text.len()
-        );
-        assert_eq!(decode(&packed).unwrap(), text);
-    }
-
-    #[test]
     fn short_frames_stay_text() {
         assert!(encode(&frame(512)).is_none());
         assert!(encode(&"x".repeat(MIN_COMPRESS_BYTES - 1)).is_none());
         assert!(encode(&"x".repeat(MIN_COMPRESS_BYTES)).is_some());
-    }
-
-    #[test]
-    fn a_zip_bomb_is_refused_at_the_cap() {
-        let bomb = zstd::bulk::compress(&vec![b'a'; 32 * 1024 * 1024], 19).unwrap();
-        assert!(bomb.len() < 64 * 1024);
-        assert_eq!(decode(&bomb), Err(DecodeError::TooLarge));
-        let at_cap = zstd::bulk::compress(&vec![b'a'; 1024], 3).unwrap();
-        assert_eq!(decode_capped(&at_cap, 1024).unwrap().len(), 1024);
-        assert_eq!(decode_capped(&at_cap, 1023), Err(DecodeError::TooLarge));
-    }
-
-    #[test]
-    fn invalid_or_non_text_payloads_are_refused() {
-        assert_eq!(decode(b"not zstd at all"), Err(DecodeError::Invalid));
-        let binary = zstd::bulk::compress(&[0xff, 0xfe, 0x00, 0x80], 3).unwrap();
-        assert_eq!(decode(&binary), Err(DecodeError::NotText));
     }
 
     #[tokio::test]

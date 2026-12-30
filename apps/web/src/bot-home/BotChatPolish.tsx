@@ -5,7 +5,7 @@ import { useHostContext } from "../host/HostProvider.tsx";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useWebT } from "../i18n/index.ts";
 import { ThreadReadError } from "../threads/ThreadReadError.tsx";
-import type { BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
+import type { BotResultWatermarkSeed } from "@goat2/client/bot-notify-dedup";
 import type { LogLine } from "../host/wire.ts";
 import { botAnswers, latestReadUserMessage, type BotAnswer } from "./botChatText.ts";
 import { initialUnread, unreadReducer, type UnreadAction, type UnreadState } from "./botChatUnread.ts";

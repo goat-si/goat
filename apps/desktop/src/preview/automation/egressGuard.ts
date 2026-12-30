@@ -1,6 +1,4 @@
-// Network egress guard for Electron desktop agent tabs & agent popups.
-// Enforces direct, redirect, subresource, subframe, WebSocket, and DNS-resolved egress checks while
-// preserving normal non-agent user tabs and explicit same-origin localhost dev previews.
+// Network egress guard for Electron desktop agent tabs and popups.
 import * as NodeDnsPromises from "node:dns/promises";
 import * as NodeNet from "node:net";
 import { isLocalPreviewUrl } from "../LocalPreviewProtocol.ts";
@@ -25,9 +23,8 @@ export { isPrivateLanAddress } from "./egressAddress.ts";
 
 const MAX_URL_CHARS = 8192;
 const MAX_TRACKED_REDIRECTS = 1024;
-/** Sites an agent showed in one session that are remembered; past this every site counts as one of them. */
 const MAX_AGENT_ORIGINS = 512;
-/** Chromium ends a service worker's event after at most 5 minutes, so one an agent's page left busy is gone by then. */
+/** Chromium terminates a service worker event after at most 5 minutes. */
 const WORKER_LINGER_MS = 5 * 60_000;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
@@ -75,26 +72,18 @@ export interface EgressResolvedAddress {
 
 export type EgressHostLookupFn = (host: string) => Promise<ReadonlyArray<EgressResolvedAddress>>;
 
-
 export type EgressAddressClass = "public" | "loopback" | "blocked";
 
 export interface AgentEgressOptions {
-  /**
-   * Canonical private-network origin (`canonicalPrivateNetworkOrigin`) whose own RFC 1918 / ULA
-   * addresses a target of exactly that origin may use. Only set for workers of a person's open LAN
-   * page while no agent tab is active; null or absent keeps every private address blocked.
-   */
+  /** Only set for workers of a person's open LAN page while no agent tab is active. */
   readonly allowedPrivateNetworkOrigin?: string | null;
   readonly allowLoopback?: boolean;
-  /** When defined (including null), restricts loopback targets to this exact canonical loopback origin. */
   readonly allowedLoopbackOrigin?: string | null;
-  /** Permit ws: and wss: schemes (used for subrequest / WebRequest inspection). */
   readonly allowWebSocket?: boolean;
-  /** Permit safe non-network browser-internal schemes (data:, blob:, about:) for subresources. */
   readonly allowSafeSubresourceSchemes?: boolean;
   readonly dnsCheck?: boolean;
   readonly lookup?: EgressHostLookupFn;
-  /** Defaults to true (fail closed when DNS lookup errors or yields no records). */
+  /** Defaults to true (fail closed on DNS error or empty records). */
   readonly failClosedOnDnsError?: boolean;
 }
 
@@ -141,12 +130,7 @@ export function classifyIpAddress(raw: string): EgressAddressClass {
   return "blocked";
 }
 
-/**
- * Returns the canonical loopback origin (`http://localhost:5173`, `http://127.0.0.1:3000`, `http://[::1]:5173`, ...)
- * for explicit loopback `http:`/`https:`/`ws:`/`wss:` URLs, mapping `ws:` -> `http:` and `wss:` -> `https:` so
- * same-origin WebSocket upgrades (e.g. Vite HMR) match their page's authorized loopback origin.
- * Returns `null` for non-loopback, non-network, or malformed URLs.
- */
+/** Maps ws:/wss: to http:/https: so same-origin WebSocket upgrades match their authorized loopback origin. */
 export function canonicalLoopbackOrigin(rawUrl: string): string | null {
   if (typeof rawUrl !== "string" || rawUrl.length === 0 || rawUrl.length > MAX_URL_CHARS || CONTROL_CHAR_RE.test(rawUrl)) {
     return null;
@@ -172,13 +156,6 @@ export function canonicalLoopbackOrigin(rawUrl: string): string | null {
   return `${scheme}//${formattedHost}${portSuffix}`;
 }
 
-/**
- * Returns the canonical origin (`http://192.168.1.50:8080`, `https://nas.local`, `http://[fd12::7]`, ...)
- * of an `http:`/`https:`/`ws:`/`wss:` URL on the local network: an RFC 1918 / ULA IP literal, or a
- * hostname that only resolves locally (`*.local`, `*.lan`, `*.home.arpa`, `*.localdomain`, one label).
- * `ws:` maps to `http:` and `wss:` to `https:`. Returns `null` for loopback, link-local, metadata,
- * public, non-network, or malformed URLs.
- */
 export function canonicalPrivateNetworkOrigin(rawUrl: string): string | null {
   if (typeof rawUrl !== "string" || rawUrl.length === 0 || rawUrl.length > MAX_URL_CHARS || CONTROL_CHAR_RE.test(rawUrl)) {
     return null;
@@ -211,7 +188,6 @@ function isSafeNonNetworkSubresourceScheme(protocol: string): boolean {
   return protocol === "data:" || protocol === "blob:" || protocol === "about:";
 }
 
-/** Synchronous hostname + IP literal + same-origin loopback egress policy check. */
 export function checkAgentEgressUrl(
   rawUrl: string,
   options?: Pick<
@@ -227,7 +203,6 @@ export function checkAgentEgressUrl(
   if (typeof rawUrl !== "string" || rawUrl.length === 0 || rawUrl.length > MAX_URL_CHARS || CONTROL_CHAR_RE.test(rawUrl)) {
     return { allowed: false, reason: "URL is empty, contains control characters, or exceeds maximum length." };
   }
-  // Track 6A-2: the person's live agent browser policy (agent access, blocked hosts) comes before every other rule.
   const policyRefusal = agentPolicyRefusal(rawUrl);
   if (policyRefusal !== null) return { allowed: false, reason: policyRefusal };
   if (isLocalPreviewUrl(rawUrl)) return { allowed: true };
@@ -291,12 +266,7 @@ const defaultHostLookup: EgressHostLookupFn = async (host) => {
   return results.map((entry) => ({ address: entry.address, family: entry.family }));
 };
 
-/**
- * Async DNS-aware egress check: runs the synchronous check first and, for non-IP hostnames,
- * inspects all resolved A/AAAA records so DNS rebinding / internal DNS names resolving to
- * cloud metadata, RFC1918/ULA/link-local, or loopback addresses are refused before connection.
- * Fails closed on DNS errors or empty record sets by default (W9 P0-1).
- */
+/** Async DNS-aware egress check; fails closed on DNS errors or empty records by default. */
 export async function checkAgentEgressUrlWithDns(
   rawUrl: string,
   options?: AgentEgressOptions,
@@ -347,7 +317,6 @@ export async function checkAgentEgressUrlWithDns(
   return { allowed: true };
 }
 
-/** Validates an agent tab or agent popup window.open URL synchronously before creating any window or tab. */
 export function checkAgentPopupOpenUrl(
   rawUrl: string,
   options?: {
@@ -384,7 +353,6 @@ export interface AgentWebRequestPolicy {
   readonly isExplicitMainFrameNav?: boolean;
   readonly lookup?: EgressHostLookupFn | undefined;
   readonly failClosedOnDnsError?: boolean;
-  /** Worker requests only: the person's open LAN page origin (see `AgentEgressOptions`). */
   readonly allowedPrivateNetworkOrigin?: string | null;
 }
 
@@ -415,7 +383,6 @@ function resolveSubrequestInitiatorLoopback(
   return resolveSubrequestInitiatorOrigin(details, currentUrl, canonicalLoopbackOrigin);
 }
 
-/** Evaluates any Chromium WebRequest (mainFrame, subFrame, XHR/fetch, image, script, WebSocket, redirects) for an agent WebContents. */
 export async function evaluateAgentWebRequest(
   details: AgentWebRequestDetails,
   policy: AgentWebRequestPolicy,
@@ -501,11 +468,8 @@ export interface GuardableWebContents {
 
 export interface AttachAgentEgressGuardOptions {
   readonly isAgent: () => boolean;
-  /** Authorized canonical loopback origin (e.g. "http://localhost:5173") or null when loopback is not authorized. */
   readonly getAllowedLoopbackOrigin?: () => string | null;
-  /** Returns true while an explicit agent open/navigate to targetUrl is in flight. */
   readonly isExplicitAgentNav?: (targetUrl: string) => boolean;
-  /** Origin/URL used for blank popups whose getURL() is still about:blank. */
   readonly fallbackOriginUrl?: string | undefined;
   readonly allowLoopback?: boolean;
   readonly lookup?: EgressHostLookupFn | undefined;
@@ -516,25 +480,21 @@ export interface AttachAgentEgressGuardOptions {
 interface SessionGuardEntry {
   readonly wc: GuardableWebContents;
   readonly options: AttachAgentEgressGuardOptions;
-  /** Whether an agent had these contents when they were last looked at. */
   heldByAgent: boolean;
 }
 
 interface SessionEgressDispatcher {
   readonly entries: Map<number, SessionGuardEntry>;
   readonly redirectFrom: Map<number, string>;
-  /** When the latest agent tab closed or went back to a person; null while none has. */
   agentLeftAt: number | null;
-  /** Sites agents showed on this session (documents and frames): the ones whose workers may be an agent's. */
   readonly agentOrigins: Set<string>;
   lastAgentOptions: AttachAgentEgressGuardOptions | undefined;
   pageGate?: SessionPageGate;
 }
 
-/** Electron's names for requests that load a document: "object" is one inside <object> or <embed>. */
+/** Electron document resource types ("object" covers <object>/<embed>). */
 const DOCUMENT_REQUESTS: ReadonlySet<string> = new Set(["mainFrame", "subFrame", "object"]);
 
-/** Decides whether a document (main frame or any frame in it) that passed the agent checks may load. */
 export type SessionPageGate = (details: {
   readonly id: number;
   readonly url: string;
@@ -578,7 +538,6 @@ function webOrigin(rawUrl: string | undefined): string | null {
   return parsed?.protocol === "http:" || parsed?.protocol === "https:" ? parsed.origin : null;
 }
 
-/** Notes that an agent has these contents now, and the site they show. */
 function noteAgentHold(dispatcher: SessionEgressDispatcher, entry: SessionGuardEntry, loadingUrl?: string): void {
   entry.heldByAgent = true;
   dispatcher.lastAgentOptions = entry.options;
@@ -587,13 +546,7 @@ function noteAgentHold(dispatcher: SessionEgressDispatcher, entry: SessionGuardE
   }
 }
 
-/**
- * Whether a request without contents (a service or shared worker's) stays under the agent rules once no agent tab is
- * left. For WORKER_LINGER_MS every one does, since a worker an agent's page started may still run. After that only a
- * worker of a site an agent showed, while no open tab shows that site: the browser can wake it for a sync event. A
- * request that names no site may come from such a worker, so it stays guarded as long as there is such a site. The
- * person's own pages and their workers are free again.
- */
+/** Keeps background/service workers under agent egress rules for WORKER_LINGER_MS after agent exit, then only for unshown agent origins. */
 function guardsLeftoverWorker(dispatcher: SessionEgressDispatcher, details: AgentWebRequestDetails): boolean {
   if (dispatcher.agentLeftAt === null) return false;
   if (Date.now() - dispatcher.agentLeftAt < WORKER_LINGER_MS) return true;
@@ -690,13 +643,12 @@ function ensureSessionDispatcher(session: GuardableSession, webRequest: Guardabl
       const gate = response.cancel !== true && DOCUMENT_REQUESTS.has(details.resourceType) ? dispatcher.pageGate : undefined;
       const admitted = gate?.({ id: details.id, url: details.url, mainFrame, ...(wcId !== undefined ? { webContentsId: wcId } : {}) }) ?? true;
       if (admitted === true) answer(response);
-      // The wait can be long: an agent may have taken the tab, or the address may resolve elsewhere now. Check again.
+      // Re-run egress checks after async pageGate approval in case ownership or DNS changed while waiting.
       else admitted.then((ok) => (ok ? checkRequest(details, callback) : answer({ cancel: true })), () => answer({ cancel: true }));
     };
 
     if (wcId === undefined) {
-      // ServiceWorker / SharedWorker / session-level background requests carry no webContentsId.
-      // Whenever this session hosts an agent tab, or one may have left a worker behind, enforce agent egress fail-closed.
+      // Service/SharedWorker requests have no webContentsId; enforce agent egress fail-closed while agents or lingering workers exist.
       const agents = activeAgentEntries();
       if (agents.length === 0 && !guardsLeftoverWorker(dispatcher, details)) {
         respond({});
@@ -720,8 +672,7 @@ function ensureSessionDispatcher(session: GuardableSession, webRequest: Guardabl
           allowedLoopbackOrigin = initiatorLoopback;
         }
       }
-      // Wave 19: with no agent tab active, a worker of a page the person has open on a LAN origin
-      // reaches that same origin's private address. While any agent tab is active this stays off.
+      // With no active agent tab, allow workers of the user's open LAN origin to reach that same origin.
       let allowedPrivateNetworkOrigin: string | null = null;
       if (agents.length === 0) {
         const initiatorLan = resolveSubrequestInitiatorOrigin(details, "", canonicalPrivateNetworkOrigin);
@@ -817,22 +768,12 @@ function ensureSessionDispatcher(session: GuardableSession, webRequest: Guardabl
   return dispatcher;
 }
 
-/**
- * Puts a gate on every page this session loads, before any guest attaches. Electron keeps one onBeforeRequest listener per
- * session, so the gate shares the egress dispatcher's and runs after its checks.
- */
+/** Electron allows only one onBeforeRequest listener per session, so pageGate shares this dispatcher. */
 export function setSessionPageGate(session: GuardableSession, gate: SessionPageGate): void {
   if (typeof session.webRequest?.onBeforeRequest !== "function") throw new Error("this browser session has no request listener");
   ensureSessionDispatcher(session, session.webRequest).pageGate = gate;
 }
 
-/**
- * Installs full Electron egress protection on a guest or popup WebContents while agent-owned:
- * 1. Synchronous `will-redirect` / `will-navigate` guards with same-origin loopback gating.
- * 2. Session-level `webRequest.onBeforeRequest` + `onBeforeRedirect` scoped strictly by `webContentsId`,
- *    enforcing async DNS resolution (fail-closed) and same-origin loopback on all mainFrame/subFrame/
- *    XHR/fetch/image/script/WebSocket requests and redirects without affecting non-agent user tabs.
- */
 export function attachAgentEgressGuard(
   wc: GuardableWebContents,
   options: AttachAgentEgressGuardOptions,
@@ -952,7 +893,6 @@ export function checkAgentUrlDns(
   );
 }
 
-/** Manages per-WebContents egress guards for TabLife with idempotent install and clean disposal. */
 export function createWebContentsEgressRegistry(config: {
   readonly isAgentWebContents: (webContentsId: number) => boolean;
   readonly getAllowedLoopbackOrigin: (webContentsId: number, wc: GuardableWebContents) => string | null;

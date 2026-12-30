@@ -1,5 +1,4 @@
-//! systemd and launchd: install, start, stop and remove the node's service (pen/internal/cli/service.go
-//! startService, startLaunchdService, stopService, removeService, waitControl, launchdStartError, startNote).
+//! Manage systemd user units and launchd jobs for Pen.
 
 use std::path::Path;
 use std::time::Duration;
@@ -14,7 +13,7 @@ fn user_home(sys: &dyn Sys) -> Result<std::path::PathBuf, String> {
         .ok_or_else(|| "cannot find this user's home folder".to_owned())
 }
 
-/// Writes a service definition (0644 in a 0755 folder, as Go's writeFile).
+/// Write the service definition with Unix mode 0644.
 fn write_file(path: &Path, content: &str) -> Result<(), String> {
     let dir = path.parent().ok_or("a service file has no folder")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -79,8 +78,7 @@ fn start_launchd(sys: &dyn Sys, home: &Home) -> Result<(), String> {
     sys.run("launchctl", &["enable", &target])?;
     let path_s = path.to_string_lossy();
     sys.run("launchctl", &["bootstrap", &domain, &path_s])?;
-    // bootstrap with RunAtLoad sometimes registers the job without starting it (over SSH especially); a plain
-    // kickstart starts it if it is not running and does nothing if it is
+    // RunAtLoad may register a job without starting it over SSH. kickstart leaves running jobs alone.
     if let Err(e) = sys.run("launchctl", &["kickstart", &target]) {
         return Err(format!(
             "launchd service {target} failed to kickstart ({e}); check launchctl print {target} and {}",
@@ -90,7 +88,6 @@ fn start_launchd(sys: &dyn Sys, home: &Home) -> Result<(), String> {
     wait_control(sys, home).map_err(|e| launchd_start_error(sys, home, &target, &e))
 }
 
-/// `launchdStartError`: the wait's failure with launchd's own view of the job.
 fn launchd_start_error(sys: &dyn Sys, home: &Home, target: &str, wait: &str) -> String {
     let log = home.path("daemon.log");
     let log = log.display();
@@ -112,7 +109,6 @@ fn launchd_start_error(sys: &dyn Sys, home: &Home, target: &str, wait: &str) -> 
     }
 }
 
-/// `collapseLines`.
 pub(super) fn collapse_lines(s: &str) -> String {
     s.lines()
         .map(str::trim)
@@ -121,8 +117,7 @@ pub(super) fn collapse_lines(s: &str) -> String {
         .join("; ")
 }
 
-/// `launchdPrintSummary`: the job's top-level state, pid, runs and last exit code, never a nested block (its
-/// environment).
+/// Read only top-level job fields to avoid including nested environment data.
 pub(super) fn launchd_print_summary(out: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
@@ -150,15 +145,13 @@ pub(super) fn launchd_print_summary(out: &str) -> String {
     parts.join(", ")
 }
 
-/// `waitControl`: waits for a service-started daemon to pass the implementation check; a Go daemon answering is
-/// not the one this start made.
+/// Wait for a verified Rust daemon. A Go response cannot confirm this start.
 pub(in crate::verbs) fn wait_control(sys: &dyn Sys, home: &Home) -> Result<(), String> {
     let deadline = sys.now() + READY_TIMEOUT;
     loop {
         match sys.probe(home) {
             Answer::Rust(_) => return Ok(()),
             Answer::Go(e) => return Err(e),
-            // a daemon still starting may not pass the check yet
             Answer::None | Answer::Unverified(_) => {}
         }
         if sys.now() >= deadline {
@@ -168,7 +161,6 @@ pub(in crate::verbs) fn wait_control(sys: &dyn Sys, home: &Home) -> Result<(), S
     }
 }
 
-/// `stopService`: stops the node's service (it stays installed).
 pub(in crate::verbs) fn stop_service(sys: &dyn Sys, home: &Home, mode: Mode) -> Result<(), String> {
     let ch = home.channel();
     match mode {
@@ -185,8 +177,7 @@ pub(in crate::verbs) fn stop_service(sys: &dyn Sys, home: &Home, mode: Mode) -> 
     }
 }
 
-/// `removeService`: stops and disables the service, then deletes its file (disable --now also stops a unit an
-/// older install loaded with Restart=always, so it cannot loop on the left marker).
+/// Disable with --now so an old Restart=always unit cannot loop on the left marker.
 pub(in crate::verbs) fn remove_service(
     sys: &dyn Sys,
     home: &Home,
@@ -219,13 +210,11 @@ pub(in crate::verbs) fn remove_service(
     }
 }
 
-/// Go's `shellQuote`.
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// `startNote`: what `up` adds after a start that will not survive on its own: no service manager answered, or
-/// systemd stops the user's services at logout because lingering is off.
+/// Warn when the node may stop at logout or no service manager is available.
 pub(in crate::verbs) fn start_note(sys: &dyn Sys, mode: Mode, opted_out: bool) -> Option<String> {
     match mode {
         Mode::None if !opted_out && sys.os() != Os::Windows => {

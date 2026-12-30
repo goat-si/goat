@@ -2,14 +2,13 @@ package si.goat.mobile
 
 import android.net.Uri
 import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.ViewRootForTest
+import si.goat.mobile.testsupport.findComposeRoots
+import si.goat.mobile.testsupport.rootViews
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -744,7 +743,7 @@ class Beta22DevToolsNewTaskBoardTest {
         host?.pumpFrames(12)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(120))
         // Menus and dialogs have windows of their own, and lists compose their rows only when they are laid out.
-        roots().forEach { (it as? ViewRootForTest)?.measureAndLayoutForTest() }
+        roots().forEach { it.measureAndLayoutForTest() }
     }
 
     private fun waitFor(what: String, ready: () -> Boolean) {
@@ -757,18 +756,7 @@ class Beta22DevToolsNewTaskBoardTest {
     }
 
     /** The Compose roots of every window, dialogs and menus first. */
-    private fun roots(): List<RootForTest> {
-        fun within(view: View): List<RootForTest> = when (view) {
-            is RootForTest -> listOf(view)
-            is ViewGroup -> (0 until view.childCount).flatMap { within(view.getChildAt(it)) }
-            else -> emptyList()
-        }
-        val global = Class.forName("android.view.WindowManagerGlobal")
-        val instance = global.getMethod("getInstance").invoke(null)
-        @Suppress("UNCHECKED_CAST")
-        val windows = global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<View>
-        return windows.toList().asReversed().flatMap(::within)
-    }
+    private fun roots(): List<ViewRootForTest> = rootViews().asReversed().flatMap(::findComposeRoots)
 
     private fun nodes(): List<SemanticsNode> {
         fun all(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::all)

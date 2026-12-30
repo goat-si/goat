@@ -523,8 +523,11 @@ impl ThreadGroupStore {
         };
         let bytes = serde_json::to_vec(&file)
             .map_err(|e| ThreadGroupError::new("internal", e.to_string()))?;
-        write_atomic(&self.dir, &self.dir.join(GROUPS_FILE), &bytes)
-            .map_err(|e| ThreadGroupError::io(&e))?;
+        goat2_host_kit::durable_fs::write_file_atomic_create_dirs(
+            &self.dir.join(GROUPS_FILE),
+            &bytes,
+        )
+        .map_err(|e| ThreadGroupError::io(&e))?;
         let groups_changed = state.groups != next.groups;
         *state = next;
         if groups_changed {
@@ -699,11 +702,6 @@ fn move_to(
             other.position = index;
         }
     }
-}
-
-fn write_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    goat2_host_kit::durable_fs::write_file_atomic(path, bytes)
 }
 
 #[cfg(test)]

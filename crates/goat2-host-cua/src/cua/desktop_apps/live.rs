@@ -1,9 +1,5 @@
 use super::*;
 
-// ---------------------------------------------------------------------------
-// Live zero-TCC platform collection (macOS implementation + non-macOS stub)
-// ---------------------------------------------------------------------------
-
 #[cfg(target_os = "macos")]
 struct InstalledAppsCache {
     fetched_at: Instant,

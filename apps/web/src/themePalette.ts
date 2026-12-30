@@ -20,6 +20,11 @@ import {
   GOAT_DARK_THEME_COLORS,
   GOAT_LIGHT_THEME_COLORS,
 } from "@goat2/client/theme-palettes";
+import { isRecord } from "./lib/records.ts";
+import {
+  contrastRatio as themeContrastRatio,
+  relativeLuminance as themeRelativeLuminance,
+} from "./lib/colorLuminance.ts";
 import { themeIdFromName } from "./themeIdFromName.ts";
 
 export { themeIdFromName };
@@ -58,10 +63,6 @@ export type ThemeColorOverrides = Readonly<Partial<Record<ThemeColorRole, string
 export type ThemeCollection = Readonly<{ id: string; label: string }>;
 
 // v1 themePalette.ts:74-101
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isThemeAppearance(value: unknown): value is ThemeAppearance {
   return value === "light" || value === "dark";
 }
@@ -215,15 +216,6 @@ function mixThemeRgbColors(
   };
 }
 
-function themeRelativeLuminance(color: ThemeRgbColor): number {
-  const linearize = (channel: number) => {
-    const normalized = channel / 255;
-    return normalized <= 0.03928 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
-  };
-
-  return 0.2126 * linearize(color.r) + 0.7152 * linearize(color.g) + 0.0722 * linearize(color.b);
-}
-
 function srgbChannelToLinear(channel: number): number {
   const c = channel / 255;
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
@@ -323,10 +315,7 @@ function solveOklchLightness(
   return { ...base, L: direction === "lighter" ? high : low };
 }
 
-/**
- * Moves only the lightness, so a color that is too dim on `surface` keeps its
- * hue instead of collapsing to black or white.
- */
+/** Adjust only lightness to preserve the theme's hue. */
 export function readableThemeColorOn(color: string, surface: string, minContrast: number): string {
   const parsedColor = parseThemeColor(color);
   const parsedSurface = parseThemeColor(surface);
@@ -525,14 +514,6 @@ export function createVividThemeColors(
     terminalScrollbar: themeColor(surfaceAt(dark ? 0.22 : 0.16, tintC)),
     terminalScrollbarHover: themeColor(surfaceAt(dark ? 0.3 : 0.22, tintC)),
   };
-}
-
-function themeContrastRatio(first: ThemeRgbColor, second: ThemeRgbColor): number {
-  const firstLuminance = themeRelativeLuminance(first);
-  const secondLuminance = themeRelativeLuminance(second);
-  const lighter = Math.max(firstLuminance, secondLuminance);
-  const darker = Math.min(firstLuminance, secondLuminance);
-  return (lighter + 0.05) / (darker + 0.05);
 }
 
 function readableThemeForeground(background: ThemeRgbColor): ThemeRgbColor {

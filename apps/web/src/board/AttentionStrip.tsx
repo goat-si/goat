@@ -29,7 +29,6 @@ export function normalizeAuthorDisplay(value: AuthorDisplay | string): AuthorDis
   return typeof value === "string" ? { label: value } : value;
 }
 
-/** Where an item's author stands on the board: still a member, gone, or not known to this view. */
 export type AuthorPresence = "active" | "departed" | "unknown";
 
 export interface AttentionStripProps {

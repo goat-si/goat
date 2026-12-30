@@ -1,6 +1,7 @@
 //! A plan on this fleet's real machines: names become machine ids, an account named by its address becomes an entry, and
 //! a step that cannot run is refused before anybody is asked.
 
+use crate::mcp::refusal;
 use std::collections::BTreeMap;
 
 use goat2_contracts::human_approval::ApprovalRiskClass;
@@ -96,11 +97,9 @@ impl Resolved {
         if expected.is_none_or(|expected| expected == hash) {
             return Ok(());
         }
-        Err(Box::new(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
+        Err(Box::new(refusal::invalid(
             "invalid_request",
             "planHash belongs to another plan. Nothing ran. Pass the plan control.plan returned.",
-            false,
         )))
     }
 
@@ -136,11 +135,9 @@ fn check_value(action: &ControlAction) -> Result<(), Refused> {
     // GOAT takes this one only from the person's own device, and neither a click on a card nor an Undo proves which
     // device it came from.
     if key == "vaultFenceEnabled" {
-        return Err(Box::new(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return Err(Box::new(refusal::denied(
             "not_allowed",
             "A person turns the Vault fence on or off themselves, in Settings on that computer or on a phone paired with it. Nobody was asked and nothing ran.",
-            false,
         )));
     }
     let checked = if rules::is_agent_writable(key) {
@@ -205,11 +202,9 @@ fn name_of(host: &Host, step: &ActionStep) -> Result<Option<String>, Refused> {
         return Ok(None);
     };
     let missing = |what: &str| {
-        Box::new(SurfaceResult::err(
-            ErrorCode::NotFound,
+        Box::new(refusal::not_found(
             "not_found",
             format!("There is no such {what} on this machine."),
-            false,
         ))
     };
     if step.host.is_some() {

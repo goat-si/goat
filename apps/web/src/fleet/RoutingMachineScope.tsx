@@ -29,7 +29,6 @@ function pointStores(target: Target): void {
 
 export interface RoutingMachineScopeProps {
   readonly isRemoteSession?: boolean | undefined;
-  /** The routing body for the chosen machine, with its Remote MCP band in place. */
   readonly render: (remoteMcpBand: ReactNode) => ReactNode;
 }
 

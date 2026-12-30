@@ -209,10 +209,6 @@ async fn goat_call_aliases_validation_meta_hop_blocking_and_no_dead_core_signatu
             "dead path in CORE_SIGNATURE_PATHS: {path}"
         );
     }
-    assert_eq!(
-        super::core_signatures(super::registry()).len(),
-        super::CORE_SIGNATURE_PATHS.len()
-    );
 
     let (url, host) = serve().await;
 

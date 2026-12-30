@@ -68,10 +68,6 @@ function useCitationActions(citation: AssistantCitation) {
   return { copied, openSource, copyQuote };
 }
 
-/**
- * The card a response shows inside a message. Clicking reveals the source message (or navigates
- * to its thread); a sibling button copies the quoted excerpt, and a user comment follows below.
- */
 function ResponseCard({
   citation,
   copyMarkdown,
@@ -150,7 +146,6 @@ function ResponseCard({
   );
 }
 
-/** A passage quoted from a response, with its surrounding context and the user's comment. */
 export function AssistantCitationEmbed({
   citation,
   leading = false,
@@ -189,7 +184,6 @@ export function AssistantCitationEmbed({
   );
 }
 
-/** The response a message replies to: its subagents, when it had any, and how it starts. */
 export function ResponseReplyCard({
   record,
   copyMarkdown,
@@ -215,7 +209,6 @@ export function ResponseReplyCard({
   );
 }
 
-/** Compact citation pill badge showing the citation label with source jump & copy actions. */
 export function AssistantCitationChip({
   citation,
 }: {

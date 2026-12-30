@@ -17,7 +17,6 @@ export const SCROLLBAR_HIDE_DELAY_MS = 800;
 const SCROLLING_OVERFLOW = new Set(["auto", "scroll", "overlay"]);
 const TERMINAL_INPUT_CLASS = "goat-ghostty-input";
 
-/** The terminal's scrollback keys: Shift+PageUp/PageDown, Shift+primary modifier+Home/End. */
 function isTerminalScrollKey(event: KeyboardEvent): boolean {
   if (!event.shiftKey || event.altKey) return false;
   if (event.key === "PageUp" || event.key === "PageDown") return !event.ctrlKey && !event.metaKey;

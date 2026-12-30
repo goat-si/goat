@@ -7,17 +7,24 @@
 //! takes its documented window from [model_limits]; any other model stays unknown (`None`), never
 //! guessed.
 //!
-//! Sources (read 2026-12-07):
-//! - `gemini-4-hydrogen`: 1,048,576-token unified context window (Google DeepMind model card,
-//!   <https://deepmind.google/models/model-cards/gemini-4-hydrogen/>).
-//! - `gemini-4-neon`: 512K tokens in Antigravity (Antigravity "Choose a model",
-//!   <https://antigravity.google/docs/models/>); the general API card says up to 1M, Antigravity's
-//!   own limit is the one a session runs into.
-//! - `claude-opus-5-5`: 1M-token window (GOAT's Claude catalog, `goat2-engine-claude`
-//!   `catalog_context_window`), and Antigravity's shipped binaries compact at about 256K tokens
+//! Sources (verified 2026-12-29):
+//! - Directly probed via live `agy acp` 1.6.5 `usage_update.size` notifications on session start
+//!   and model switches:
+//!   - `gemini-4-neon`, `gemini-4-carbon`, `gemini-helium`, `gemini-4-hydrogen`,
+//!     `gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`: `1_048_576` tokens (matching the
+//!     Google DeepMind Gemini 4 model cards and superseding the older 512K bullet in
+//!     `antigravity.google/docs/models.md`).
+//!   - `claude-opus-5-5`, `claude-sonnet-5-5`: `1_000_000` tokens.
+//! - Documented Antigravity aliases / Enterprise models (<https://antigravity.google/docs/business/models.md>,
+//!   Google DeepMind model cards, and `goat2-engine-claude` `catalog_context_window`):
+//!   - `gemini-4-helium`, `gemini-4-argon`, `gemini-pro-orchestrator-*` variants,
+//!     `gemini-3.8-flash`, `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.1-pro`: `1_048_576`
+//!     tokens.
+//!   - `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-2`: `1_000_000` tokens.
+//! - Claude `auto_compact_threshold`: Antigravity's shipped binaries compact at about 256K tokens
 //!   (one forum report, Desktop 2.29.0 / CLI 1.5.1:
 //!   <https://discuss.ai.google.dev/t/1m-advertised-context-vs-a-256k-compaction-clamp-in-the-shipped-binaries-plus-quota-and-agy-p-policy-questions-desktop-2-29-0-cli-1-5-1/198430>),
-//!   kept as its `auto_compact_threshold`.
+//!   carried across the Claude entries until the runtime reports its own ceiling.
 
 use goat2_contracts::ThreadTokenUsageSnapshot;
 
@@ -31,12 +38,22 @@ pub struct ContextLimits {
 /// Known model families: (id prefix, context window, the agent's own compaction point).
 /// A thinking suffix (`gemini-4-neon-high`) or a dated id keeps its family's limits.
 const KNOWN: &[(&str, u64, Option<u64>)] = &[
+    ("gemini-4-neon", 1_048_576, None),
+    ("gemini-4-carbon", 1_048_576, None),
+    ("gemini-helium", 1_048_576, None),
+    ("gemini-4-helium", 1_048_576, None),
     ("gemini-4-hydrogen", 1_048_576, None),
-    ("gemini-4-neon", 524_288, None),
+    ("gemini-4-argon", 1_048_576, None),
+    ("gemini-pro-orchestrator", 1_048_576, None),
+    ("gemini-3.8-flash", 1_048_576, None),
+    ("gemini-3.7-flash", 1_048_576, None),
+    ("gemini-3.6-flash", 1_048_576, None),
+    ("gemini-3.1-pro", 1_048_576, None),
     ("claude-opus-5-6", 1_000_000, Some(256_000)),
     ("claude-sonnet-5-6", 1_000_000, Some(256_000)),
     ("claude-fable-5-2", 1_000_000, Some(256_000)),
     ("claude-opus-5-5", 1_000_000, Some(256_000)),
+    ("claude-sonnet-5-5", 1_000_000, Some(256_000)),
 ];
 
 /// Parse a leading `<major>` or `<major>(-|.)<minor>` version at a token boundary.
@@ -141,7 +158,13 @@ fn fallback_frontier_limits(id: &str) -> Option<ContextLimits> {
         && major > 4
         && let Some(tier_rest) = after.strip_prefix('-')
     {
-        for (tier, max) in [("hydrogen", 1_048_576), ("neon", 524_288)] {
+        for (tier, max) in [
+            ("hydrogen", 1_048_576),
+            ("neon", 1_048_576),
+            ("carbon", 1_048_576),
+            ("helium", 1_048_576),
+            ("argon", 1_048_576),
+        ] {
             if let Some(tail) = tier_rest.strip_prefix(tier)
                 && has_safe_context_suffix(tail)
             {
@@ -163,9 +186,9 @@ pub fn model_limits(model: &str) -> ContextLimits {
         .iter()
         .find(|(prefix, _, _)| {
             id == *prefix
-                || id
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with(['-', '@', '[', ':']))
+                || id.strip_prefix(prefix).is_some_and(|rest| {
+                    rest.starts_with(['-', '@', '[', ':']) && has_safe_context_suffix(rest)
+                })
         })
         .map(|(_, max, compact)| ContextLimits {
             max_tokens: Some(*max),
@@ -215,19 +238,40 @@ mod tests {
         for (model, max, compact) in [
             ("gemini-4-hydrogen", 1_048_576, None),
             ("gemini-4-hydrogen-high", 1_048_576, None),
-            ("gemini-4-neon", 524_288, None),
-            ("Gemini-4-Neon-low", 524_288, None),
+            ("gemini-4-neon", 1_048_576, None),
+            ("Gemini-4-Neon-low", 1_048_576, None),
+            ("gemini-4-neon-xhigh", 1_048_576, None),
+            ("gemini-4-carbon", 1_048_576, None),
+            ("gemini-4-carbon-high", 1_048_576, None),
+            ("gemini-helium", 1_048_576, None),
+            ("gemini-helium-xhigh", 1_048_576, None),
+            ("gemini-4-helium", 1_048_576, None),
+            ("gemini-4-helium-high", 1_048_576, None),
+            ("gemini-4-argon", 1_048_576, None),
+            ("gemini-4-argon-high", 1_048_576, None),
+            ("gemini-pro-orchestrator", 1_048_576, None),
+            ("gemini-pro-orchestrator-neon", 1_048_576, None),
+            ("gemini-pro-orchestrator-carbon", 1_048_576, None),
+            ("gemini-3.8-flash", 1_048_576, None),
+            ("gemini-3.7-flash", 1_048_576, None),
+            ("gemini-3.6-flash", 1_048_576, None),
+            ("gemini-3.1-pro-preview", 1_048_576, None),
             ("claude-opus-5-6", 1_000_000, Some(256_000)),
             ("claude-sonnet-5-6", 1_000_000, Some(256_000)),
             ("claude-fable-5-2", 1_000_000, Some(256_000)),
             ("claude-opus-5-5", 1_000_000, Some(256_000)),
             ("claude-opus-5-5-thinking", 1_000_000, Some(256_000)),
+            ("claude-sonnet-5-5", 1_000_000, Some(256_000)),
+            ("claude-sonnet-5-5-high", 1_000_000, Some(256_000)),
             // Strictly newer frontier versions inherit previous-generation context limits.
             ("claude-opus-6-0", 1_000_000, Some(256_000)),
             ("claude-sonnet-6-0", 1_000_000, Some(256_000)),
             ("claude-fable-5-3", 1_000_000, Some(256_000)),
             ("gemini-5-hydrogen", 1_048_576, None),
-            ("gemini-5-neon-high", 524_288, None),
+            ("gemini-5-neon-high", 1_048_576, None),
+            ("gemini-5-carbon-medium", 1_048_576, None),
+            ("gemini-5-helium-xhigh", 1_048_576, None),
+            ("gemini-5-argon-low", 1_048_576, None),
         ] {
             assert_eq!(
                 model_limits(model),
@@ -241,6 +285,12 @@ mod tests {
         for unknown in [
             "",
             "gemini-4-neonx",
+            "gemini-4-carbonx",
+            "gemini-4-carbon-lite",
+            "gemini-heliumx",
+            "gemini-helium-lite",
+            "gemini-3.1-pro-image",
+            "gemini-pro-orchestratorx",
             "orchestrator-neon",
             "grok-5",
             "claude-opus-5",
@@ -248,6 +298,7 @@ mod tests {
             "claude-opus-6-0-mini",
             "claude-sonnet-6-0-preview-fast",
             "gemini-5-neon-lite",
+            "gemini-5-carbon-fast",
         ] {
             assert_eq!(model_limits(unknown), ContextLimits::default(), "{unknown}");
         }

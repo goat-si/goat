@@ -155,7 +155,6 @@ function Group({ title, items, first, primary, busy, copied, copyFailed, recheck
   );
 }
 
-/** Under a row whose command could not be copied: why nothing happened, and the command itself to select. */
 function CopyByHand({ command }: { command: string }) {
   const tr = useWebT();
   return (

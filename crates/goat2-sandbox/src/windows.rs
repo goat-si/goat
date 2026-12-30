@@ -1,9 +1,5 @@
-//! Windows AppContainer + JobObject policy planner and runtime enforcer.
-//!
-//! All plan structures and [`build_windows_plan`] compile on every OS so unit
-//! tests and tooling can validate Windows sandbox configurations on macOS,
-//! Linux, and Windows. Runtime JobObject enforcement via [`apply_windows_job`]
-//! is compiled on Windows only.
+//! [`build_windows_plan`] validates AppContainer and JobObject policies on every OS. Only Windows
+//! provides runtime enforcement via `apply_windows_job`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -130,10 +126,8 @@ pub fn scrub_windows_environment(
     })
 }
 
-/// Build a `CREATE_UNICODE_ENVIRONMENT` UTF-16LE environment block sorted ASCII case-insensitively.
-///
-/// Always returns a valid double-NUL-terminated block (`[0, 0]` when `env` is empty, never empty)
-/// so callers never pass `null()` to `CreateProcessW` (which would inherit the host environment).
+/// Build a UTF-16LE block sorted ASCII case-insensitively. Always double-NUL terminate, even when
+/// empty, because `CreateProcessW` inherits the host environment on null.
 pub fn build_windows_env_block(env: &BTreeMap<String, String>) -> Vec<u16> {
     let mut entries: Vec<(&str, &str)> = env
         .iter()
@@ -439,8 +433,7 @@ fn assemble_windows_plan(
         }
     }
 
-    // In Windows JobObjects, ActiveProcessLimit = 1 prevents the initial process
-    // from spawning any child processes.
+    // An active process limit of one prevents spawning children.
     let active_process_limit = if !policy.allow_fork {
         Some(1)
     } else if let Some(max_procs) = policy.limits.max_processes {

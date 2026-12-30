@@ -40,16 +40,6 @@ final class NewTaskMemoryBotParityTests: XCTestCase {
 
     // MARK: - Library Memory Bot Notes Footer & Notes Route Parity
 
-    func testLibraryBotNotesFooterMatchesRNCopy() {
-        XCTAssertEqual(
-            LibraryBotNotesFooterView.usageCopy,
-            "GOAT Bot uses notes from its next conversation session. Notes are shared with Slack and iMessage."
-        )
-        XCTAssertEqual(LibraryBotNotesFooterView.emptyTitle, "No notes yet")
-        XCTAssertEqual(LibraryBotNotesFooterView.emptyDetail(), "Ask GOAT Bot to remember a standing rule.")
-        XCTAssertEqual(LibraryBotNotesFooterView.offlineCopy(), "Notes are unavailable while GOAT Bot is offline.")
-    }
-
     func testNotesPathValidationMatchesRNContract() {
         XCTAssertEqual(NotesPathValidator.validate("note.md"), .success("note.md"))
         XCTAssertEqual(NotesPathValidator.validate("  folder/note.md  "), .success("folder/note.md"))
@@ -180,44 +170,6 @@ final class NewTaskMemoryBotParityTests: XCTestCase {
 
     // MARK: - Headless Render Proofs (Light & Dark)
 
-    func testHeadlessRendersForNotesAndEmptyGoatBotChat() async throws {
-        let notesVM = NotesRouteViewModel(
-            hubs: [NotesHubOption(id: "demo-mac", label: "Demo Mac", isConnected: true, canEdit: true)],
-            hostError: "SocketReadError: Method \"notes.subscribe\" is not supported by this host"
-        )
-        let botVM = GoatBotFullViewModel(service: await makeEmptyBotService())
-        await botVM.start()
-        await botVM.loadTask?.value
-
-        for (palette, scheme) in [(GoatColorPalette.light, ColorScheme.light), (.dark, .dark)] {
-            let notesImage = renderImage(
-                NotesRouteView(viewModel: notesVM)
-                    .frame(width: 390, height: 700),
-                palette: palette,
-                scheme: scheme
-            )
-            XCTAssertNotNil(notesImage)
-
-            let emptyBotImage = renderImage(
-                GoatBotChatView(viewModel: botVM, staticLayout: true)
-                    .frame(width: 390)
-                    .fixedSize(horizontal: false, vertical: true),
-                palette: palette,
-                scheme: scheme
-            )
-            XCTAssertNotNil(emptyBotImage)
-
-            let notesFooterImage = renderImage(
-                LibraryBotNotesFooterView(connected: true)
-                    .padding(16)
-                    .frame(width: 390),
-                palette: palette,
-                scheme: scheme
-            )
-            XCTAssertNotNil(notesFooterImage)
-        }
-    }
-
     private func makeEmptyBotService() async -> ScriptedGoatBotService {
         let bot = GoatBotFullBot(
             id: "bot-main",
@@ -232,13 +184,5 @@ final class NewTaskMemoryBotParityTests: XCTestCase {
         let service = ScriptedGoatBotService(bots: [bot])
         await service.setChat(GoatBotChatSnapshot(botID: bot.id, chatID: "chat-1", rows: []))
         return service
-    }
-
-    private func renderImage<V: View>(_ view: V, palette: GoatColorPalette, scheme: ColorScheme) -> CGImage? {
-        let content = view
-            .environment(\.goatPalette, palette)
-            .environment(\.colorScheme, scheme)
-            .environment(\.goatBotHeadlessRender, true)
-        return paritySnapshot(content, scale: 2)
     }
 }

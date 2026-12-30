@@ -86,8 +86,14 @@ pub struct CoalescedFrameBatcher {
 
 impl Default for CoalescedFrameBatcher {
     fn default() -> Self {
-        Self::new(64, 256 * 1024, 16)
+        Self::new(64, 256 * 1024, Self::DEFAULT_ACTIVE_WINDOW_MS)
     }
+}
+
+impl CoalescedFrameBatcher {
+    /// Default active-scope frame batching window (~1 frame at 60 Hz) so transport batching does
+    /// not stack a second 48 ms coalescing delay ahead of [`ThreadSessionCoalescer`].
+    pub const DEFAULT_ACTIVE_WINDOW_MS: u64 = 16;
 }
 
 fn barrier(kind: &str) -> bool {

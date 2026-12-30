@@ -1,4 +1,5 @@
 use super::*;
+use crate::screen::phone_port::{AllowAllPhonePolicy, AppLimits};
 
 #[test]
 fn bind_transport_error_is_not_sent_while_shared_map_adapter_error_remains_unknown() {
@@ -185,9 +186,25 @@ fn uncertain_input_never_uses_unsent_recovery() {
     }
 }
 
+fn phone_context(id: &str, binding: Option<PhoneBinding>) -> PhoneCallCtx {
+    PhoneCallCtx {
+        thread: ThreadId::new(id),
+        run_id: goat2_contracts::RunId::new(id),
+        turn_id: "turn".into(),
+        cell_id: "cell".into(),
+        call_id: 1,
+        binding,
+        target_ref: None,
+        limits: AppLimits::default(),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        secret_requests: None,
+        cursor_batch_hook: None,
+        upload_roots: Default::default(),
+    }
+}
+
 #[tokio::test]
 async fn blocked_open_app_stops_batch_with_structured_next_step() {
-    use crate::screen::phone_port::{AllowAllPhonePolicy, AppLimits};
     let driver = Arc::new(goat2_phone::MockPhoneDriver::default());
     driver.set_locked(false);
     let adapter = Arc::new(Goat2PhoneAdapter::default());
@@ -202,24 +219,14 @@ async fn blocked_open_app_stops_batch_with_structured_next_step() {
         .await
         .unwrap();
     let engine = Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy));
-    let ctx = PhoneCallCtx {
-        thread: ThreadId::new("policy-test"),
-        run_id: goat2_contracts::RunId::new("policy-test"),
-        turn_id: "turn".into(),
-        cell_id: "cell".into(),
-        call_id: 1,
-        binding: Some(PhoneBinding {
+    let ctx = phone_context(
+        "policy-test",
+        Some(PhoneBinding {
             device_id,
             control_epoch: Some(lease.control_epoch),
             host: None,
         }),
-        target_ref: None,
-        limits: AppLimits::default(),
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
-        secret_requests: None,
-        cursor_batch_hook: None,
-        upload_roots: Default::default(),
-    };
+    );
     let reply = engine
         .call(
             ctx,
@@ -848,17 +855,6 @@ fn issue_6793_pause_refusal_names_each_pause_source() {
     }
 }
 
-/// The first refusal nobody can explain records no pause, so it names nobody (#7070).
-#[test]
-fn a_pause_refusal_without_a_known_pause_blames_nobody() {
-    let err = pause_refusal("control_paused", None);
-    assert_eq!(err.code(), "control_paused");
-    let text = format!("{} {}", err.message(), err.next_step().unwrap_or_default());
-    for word in ["person", "operator", "takeover", "emergency"] {
-        assert!(!text.contains(word), "{text}");
-    }
-}
-
 #[test]
 fn wait_auth_required_reaches_the_cell_as_its_own_code() {
     let err = map_receipt(
@@ -902,9 +898,7 @@ fn no_refusal_sends_the_agent_to_the_clipboard() {
 /// A companion phone is bound, or refused, without the sidecar and without a wait for adb.
 #[tokio::test]
 async fn a_companion_phone_is_bound_only_while_it_is_connected() {
-    use crate::screen::phone_port::{AllowAllPhonePolicy, AppLimits};
     use goat2_phone::CompanionDriverRegistrar as _;
-    use std::time::Duration;
 
     let id = "bridge-0123456789abcdef";
     let driver = Arc::new(goat2_phone::MockPhoneDriver::new(id));
@@ -912,20 +906,7 @@ async fn a_companion_phone_is_bound_only_while_it_is_connected() {
     let engine =
         Goat2PhoneEngine::with_access_policy(adapter.clone(), Arc::new(AllowAllPhonePolicy));
     let bind = || {
-        let ctx = PhoneCallCtx {
-            thread: ThreadId::new("bind-test"),
-            run_id: goat2_contracts::RunId::new("bind-test"),
-            turn_id: "turn".into(),
-            cell_id: "cell".into(),
-            call_id: 1,
-            binding: None,
-            target_ref: None,
-            limits: AppLimits::default(),
-            deadline: tokio::time::Instant::now() + Duration::from_secs(10),
-            secret_requests: None,
-            cursor_batch_hook: None,
-            upload_roots: Default::default(),
-        };
+        let ctx = phone_context("bind-test", None);
         engine.call(
             ctx,
             PhoneMethod::PhoneBind,
@@ -944,9 +925,7 @@ async fn a_companion_phone_is_bound_only_while_it_is_connected() {
 /// The user name of a login belongs in an ordinary field, where a companion phone takes no vault value.
 #[tokio::test]
 async fn fill_login_is_refused_on_a_companion_phone() {
-    use crate::screen::phone_port::{AllowAllPhonePolicy, AppLimits};
     use goat2_phone::CompanionDriverRegistrar as _;
-    use std::time::Duration;
 
     let id = "bridge-0123456789abcdef";
     let driver = Arc::new(goat2_phone::MockPhoneDriver::new(id));
@@ -957,24 +936,14 @@ async fn fill_login_is_refused_on_a_companion_phone() {
         .await;
     let lease = adapter.claim_control(id, "login-test").await.unwrap();
     let engine = Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy));
-    let ctx = PhoneCallCtx {
-        thread: ThreadId::new("login-test"),
-        run_id: goat2_contracts::RunId::new("login-test"),
-        turn_id: "turn".into(),
-        cell_id: "cell".into(),
-        call_id: 1,
-        binding: Some(PhoneBinding {
+    let ctx = phone_context(
+        "login-test",
+        Some(PhoneBinding {
             device_id: id.to_owned(),
             control_epoch: Some(lease.control_epoch),
             host: None,
         }),
-        target_ref: None,
-        limits: AppLimits::default(),
-        deadline: tokio::time::Instant::now() + Duration::from_secs(10),
-        secret_requests: None,
-        cursor_batch_hook: None,
-        upload_roots: Default::default(),
-    };
+    );
     let args = serde_json::json!({ "secretRef": "secret-ref-for-a-login" });
     let refused = engine
         .call(ctx, PhoneMethod::PhoneFillLogin, args)

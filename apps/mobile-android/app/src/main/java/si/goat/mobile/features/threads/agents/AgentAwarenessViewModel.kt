@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.agents
 
+import si.goat.mobile.features.threads.composer.COMPOSER_CONTEXT_MAX_RECORDS
+import si.goat.mobile.features.threads.composer.ComposerInsertion
+import si.goat.mobile.features.threads.composer.referencedComposer
 import si.goat.mobile.core.ffi.RustSkillContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -21,7 +24,7 @@ private const val PULL_REQUEST_SECTION = "Pull requests"
  * '#' pull requests follow use-composer-command-menu.ts:640-658 and 1075-1098.
  */
 data class AgentAwarenessUiState(
-    val composer: ComposerInsertion = ComposerInsertion(),
+    val composer: ComposerInsertion<ComposerContextRecord> = ComposerInsertion(),
     val alert: AgentAlert? = null,
     val cursor: Int = 0,
     val trigger: ComposerTrigger? = null,

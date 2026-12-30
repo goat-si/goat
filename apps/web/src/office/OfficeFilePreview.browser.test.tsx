@@ -72,8 +72,10 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 const encoder = new TextEncoder();
 
+type ZipEntries = Record<string, string | Uint8Array>;
+
 async function makeZipBytes(
-  entries: Record<string, string | Uint8Array>,
+  entries: ZipEntries,
   compression: "DEFLATE" | "STORE" = "DEFLATE",
 ): Promise<Uint8Array> {
   const zip = new JSZip();
@@ -91,30 +93,37 @@ function toBlobUrl(bytes: Uint8Array, mime: string): string {
   return url;
 }
 
-function buildSampleDocx(
-  extraEntries: Record<string, string | Uint8Array> = {},
-): Promise<Uint8Array> {
+const xmlHeader = '<?xml version="1.0" encoding="UTF-8"?>';
+const standaloneXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+
+const contentTypeDefaults =
+  '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+  '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+  '<Default Extension="xml" ContentType="application/xml"/>';
+
+function relationships(header: string, ...links: [id: string, type: string, target: string, mode?: "External"][]) {
+  const prefix = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  const entries = links.map(([id, type, target, mode]) => {
+    const attr = mode ? ` TargetMode="${mode}"` : "";
+    return `<Relationship Id="${id}" Type="${prefix}/${type}" Target="${target}"${attr}/>`;
+  });
+  return header + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    entries.join("") + "</Relationships>";
+}
+
+function buildSampleDocx(extraEntries: ZipEntries = {}): Promise<Uint8Array> {
   return makeZipBytes({
     "[Content_Types].xml":
-      '<?xml version="1.0" encoding="UTF-8"?>' +
-      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
-      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
-      '<Default Extension="xml" ContentType="application/xml"/>' +
+      xmlHeader + contentTypeDefaults +
       '<Default Extension="svg" ContentType="image/svg+xml"/>' +
       '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
       "</Types>",
-    "_rels/.rels":
-      '<?xml version="1.0" encoding="UTF-8"?>' +
-      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
-      "</Relationships>",
-    "word/_rels/document.xml.rels":
-      '<?xml version="1.0" encoding="UTF-8"?>' +
-      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-      '<Relationship Id="rLink1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/q4" TargetMode="External"/>' +
-      "</Relationships>",
+    "_rels/.rels": relationships(xmlHeader, ["rId1", "officeDocument", "word/document.xml"]),
+    "word/_rels/document.xml.rels": relationships(xmlHeader,
+      ["rLink1", "hyperlink", "https://example.com/q4", "External"],
+    ),
     "word/document.xml":
-      '<?xml version="1.0" encoding="UTF-8"?>' +
+      xmlHeader +
       '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
       "<w:body>" +
       '<w:p><w:r><w:rPr><w:b/><w:sz w:val="36"/></w:rPr><w:t>Quarterly Revenue Summary</w:t></w:r></w:p>' +
@@ -126,45 +135,34 @@ function buildSampleDocx(
   });
 }
 
-function buildSampleXlsx(
-  extraEntries: Record<string, string | Uint8Array> = {},
-): Promise<Uint8Array> {
+function buildSampleXlsx(extraEntries: ZipEntries = {}): Promise<Uint8Array> {
   return makeZipBytes({
     "[Content_Types].xml":
-      '<?xml version="1.0" encoding="UTF-8"?>' +
-      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
-      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
-      '<Default Extension="xml" ContentType="application/xml"/>' +
+      xmlHeader + contentTypeDefaults +
       '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
       '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
       '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
       "</Types>",
-    "_rels/.rels":
-      '<?xml version="1.0" encoding="UTF-8"?>' +
-      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
-      "</Relationships>",
+    "_rels/.rels": relationships(xmlHeader, ["rId1", "officeDocument", "xl/workbook.xml"]),
     "xl/workbook.xml":
-      '<?xml version="1.0" encoding="UTF-8"?>' +
+      xmlHeader +
       '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
       "<sheets>" +
       '<sheet name="Summary" sheetId="1" r:id="rId1"/>' +
       '<sheet name="Details" sheetId="2" r:id="rId2"/>' +
       "</sheets></workbook>",
-    "xl/_rels/workbook.xml.rels":
-      '<?xml version="1.0" encoding="UTF-8"?>' +
-      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
-      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>' +
-      "</Relationships>",
+    "xl/_rels/workbook.xml.rels": relationships(xmlHeader,
+      ["rId1", "worksheet", "worksheets/sheet1.xml"],
+      ["rId2", "worksheet", "worksheets/sheet2.xml"],
+    ),
     "xl/worksheets/sheet1.xml":
-      '<?xml version="1.0" encoding="UTF-8"?>' +
+      xmlHeader +
       '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
       '<row r="1"><c r="A1" t="inlineStr"><is><t>Metric</t></is></c><c r="B1" t="inlineStr"><is><t>Value</t></is></c></row>' +
       '<row r="2"><c r="A2" t="inlineStr"><is><t>Revenue</t></is></c><c r="B2"><v>125000</v></c></row>' +
       "</sheetData></worksheet>",
     "xl/worksheets/sheet2.xml":
-      '<?xml version="1.0" encoding="UTF-8"?>' +
+      xmlHeader +
       '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
       '<row r="1"><c r="A1" t="inlineStr"><is><t>Region</t></is></c><c r="B1" t="inlineStr"><is><t>APAC</t></is></c></row>' +
       "</sheetData></worksheet>",
@@ -172,25 +170,21 @@ function buildSampleXlsx(
   });
 }
 
-function buildSamplePptx(
-  extraEntries: Record<string, string | Uint8Array> = {},
-): Promise<Uint8Array> {
-  const slideXml = (title: string, fillHex: string) =>
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+function slideXml(title: string, fillHex: string, picture = "") {
+  return standaloneXml +
     '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
     `<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="${fillHex}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>` +
     '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' +
     '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>' +
     '<p:spPr><a:xfrm><a:off x="685800" y="914400"/><a:ext cx="7772400" cy="1470025"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="1D4ED8"/></a:solidFill></p:spPr>' +
     `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="3600" b="1"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:rPr><a:t>${title}</a:t></a:r></a:p></p:txBody>` +
-    "</p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>";
+    "</p:sp>" + picture + "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>";
+}
 
+function buildSamplePptx(extraEntries: ZipEntries = {}): Promise<Uint8Array> {
   return makeZipBytes({
     "[Content_Types].xml":
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
-      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
-      '<Default Extension="xml" ContentType="application/xml"/>' +
+      standaloneXml + contentTypeDefaults +
       '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>' +
       '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>' +
       '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>' +
@@ -199,50 +193,40 @@ function buildSamplePptx(
       '<Override PartName="/ppt/slides/slide2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>' +
       '<Override PartName="/ppt/notesSlides/notesSlide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>' +
       "</Types>",
-    "_rels/.rels":
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>' +
-      "</Relationships>",
+    "_rels/.rels": relationships(standaloneXml, ["rId1", "officeDocument", "ppt/presentation.xml"]),
     "ppt/presentation.xml":
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      standaloneXml +
       '<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
       '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rIdMaster1"/></p:sldMasterIdLst>' +
       '<p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst>' +
       '<p:sldSz cx="9144000" cy="6858000" type="screen4x3"/><p:notesSz cx="6858000" cy="9144000"/>' +
       "</p:presentation>",
-    "ppt/_rels/presentation.xml.rels":
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-      '<Relationship Id="rIdMaster1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>' +
-      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>' +
-      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>' +
-      "</Relationships>",
+    "ppt/_rels/presentation.xml.rels": relationships(standaloneXml,
+      ["rIdMaster1", "slideMaster", "slideMasters/slideMaster1.xml"],
+      ["rId1", "slide", "slides/slide1.xml"],
+      ["rId2", "slide", "slides/slide2.xml"],
+    ),
     "ppt/slideMasters/slideMaster1.xml":
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      standaloneXml +
       '<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
       '<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>' +
       '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>' +
       '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rIdLayout1"/></p:sldLayoutIdLst>' +
       "</p:sldMaster>",
-    "ppt/slideMasters/_rels/slideMaster1.xml.rels":
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-      '<Relationship Id="rIdLayout1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' +
-      '<Relationship Id="rIdTheme1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>' +
-      "</Relationships>",
+    "ppt/slideMasters/_rels/slideMaster1.xml.rels": relationships(standaloneXml,
+      ["rIdLayout1", "slideLayout", "../slideLayouts/slideLayout1.xml"],
+      ["rIdTheme1", "theme", "../theme/theme1.xml"],
+    ),
     "ppt/slideLayouts/slideLayout1.xml":
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      standaloneXml +
       '<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank">' +
       '<p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>' +
       '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>',
-    "ppt/slideLayouts/_rels/slideLayout1.xml.rels":
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-      '<Relationship Id="rIdMaster1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>' +
-      "</Relationships>",
+    "ppt/slideLayouts/_rels/slideLayout1.xml.rels": relationships(standaloneXml,
+      ["rIdMaster1", "slideMaster", "../slideMasters/slideMaster1.xml"],
+    ),
     "ppt/theme/theme1.xml":
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      standaloneXml +
       '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office">' +
       '<a:themeElements><a:clrScheme name="Office">' +
       '<a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>' +
@@ -256,20 +240,16 @@ function buildSamplePptx(
       '<a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>' +
       "</a:themeElements></a:theme>",
     "ppt/slides/slide1.xml": slideXml("Launch Roadmap", "F8FAFC"),
-    "ppt/slides/_rels/slide1.xml.rels":
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-      '<Relationship Id="rLayout1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' +
-      '<Relationship Id="rNotes1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>' +
-      "</Relationships>",
+    "ppt/slides/_rels/slide1.xml.rels": relationships(standaloneXml,
+      ["rLayout1", "slideLayout", "../slideLayouts/slideLayout1.xml"],
+      ["rNotes1", "notesSlide", "../notesSlides/notesSlide1.xml"],
+    ),
     "ppt/slides/slide2.xml": slideXml("Quarterly Metrics", "EEF2FF"),
-    "ppt/slides/_rels/slide2.xml.rels":
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-      '<Relationship Id="rLayout2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' +
-      "</Relationships>",
+    "ppt/slides/_rels/slide2.xml.rels": relationships(standaloneXml,
+      ["rLayout2", "slideLayout", "../slideLayouts/slideLayout1.xml"],
+    ),
     "ppt/notesSlides/notesSlide1.xml":
-      '<?xml version="1.0" encoding="UTF-8"?>' +
+      xmlHeader +
       '<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
       '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' +
       '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:spPr/>' +
@@ -420,7 +400,9 @@ function buildAgileEncryptedPackage(plainZip: Uint8Array, password: string): Uin
   return out;
 }
 
-function mountPreview(props: { src: string; name: string; kind: "docx" | "xlsx" | "pptx" }) {
+type OfficeKind = "docx" | "xlsx" | "pptx";
+
+function mountPreview(props: { src: string; name: string; kind: OfficeKind }) {
   const container = document.createElement("div");
   container.style.width = "840px";
   container.style.height = "640px";
@@ -463,24 +445,31 @@ function canvasHasNonUniformPixels(canvas: HTMLCanvasElement): boolean {
   return false;
 }
 
+async function renderCanvas(kind: OfficeKind, name: string, src: string) {
+  const container = mountPreview({ src, name, kind });
+  const selector = kind === "xlsx" ? '[role="grid"] canvas' : "[data-office-pages] canvas";
+  await expect
+    .poll(() => {
+      const canvas = container.querySelector<HTMLCanvasElement>(selector);
+      return canvas ? canvasHasNonUniformPixels(canvas) : false;
+    }, { timeout: 30_000 })
+    .toBe(true);
+  return container;
+}
+
+function expectPreviewText(container: HTMLElement, text: string, timeout: number) {
+  return expect.poll(() => container.textContent ?? "", { timeout }).toContain(text);
+}
+
 describe("3-Office viewer real Chromium rendering and C4 zero-exfiltration", () => {
   it("renders DOCX pages onto canvas with selectable text and details", async () => {
     const src = toBlobUrl(
       await buildSampleDocx(),
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     );
-    const container = mountPreview({ src, name: "report.docx", kind: "docx" });
+    const container = await renderCanvas("docx", "report.docx", src);
 
-    await expect
-      .poll(() => {
-        const canvas = container.querySelector<HTMLCanvasElement>("[data-office-pages] canvas");
-        return canvas ? canvasHasNonUniformPixels(canvas) : false;
-      }, { timeout: 30_000 })
-      .toBe(true);
-
-    await expect
-      .poll(() => container.textContent ?? "", { timeout: 10_000 })
-      .toContain("Quarterly Revenue Summary");
+    await expectPreviewText(container, "Quarterly Revenue Summary", 10_000);
     expect(container.textContent).toContain("1 page");
     expect(container.textContent).toContain("Fit to width");
   }, 45_000);
@@ -490,14 +479,7 @@ describe("3-Office viewer real Chromium rendering and C4 zero-exfiltration", () 
       await buildSampleXlsx(),
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     );
-    const container = mountPreview({ src, name: "metrics.xlsx", kind: "xlsx" });
-
-    await expect
-      .poll(() => {
-        const canvas = container.querySelector<HTMLCanvasElement>('[role="grid"] canvas');
-        return canvas ? canvasHasNonUniformPixels(canvas) : false;
-      }, { timeout: 30_000 })
-      .toBe(true);
+    const container = await renderCanvas("xlsx", "metrics.xlsx", src);
 
     expect(container.textContent).toContain("2 sheets");
     const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
@@ -521,14 +503,7 @@ describe("3-Office viewer real Chromium rendering and C4 zero-exfiltration", () 
       await buildSamplePptx(),
       "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     );
-    const container = mountPreview({ src, name: "roadmap.pptx", kind: "pptx" });
-
-    await expect
-      .poll(() => {
-        const canvas = container.querySelector<HTMLCanvasElement>("[data-office-pages] canvas");
-        return canvas ? canvasHasNonUniformPixels(canvas) : false;
-      }, { timeout: 30_000 })
-      .toBe(true);
+    const container = await renderCanvas("pptx", "roadmap.pptx", src);
 
     expect(container.textContent).toContain("2 slides");
     expect(container.textContent).toContain("Slide 1 of 2");
@@ -569,9 +544,7 @@ describe("3-Office viewer real Chromium rendering and C4 zero-exfiltration", () 
     const encSrc = toBlobUrl(encrypted, "application/octet-stream");
     const container = mountPreview({ src: encSrc, name: "secret.docx", kind: "docx" });
 
-    await expect
-      .poll(() => container.textContent ?? "", { timeout: 15_000 })
-      .toContain("This file requires a password.");
+    await expectPreviewText(container, "This file requires a password.", 15_000);
 
     const submit = (value: string) => {
       const input = container.querySelector<HTMLInputElement>('input[name="password"]');
@@ -586,14 +559,10 @@ describe("3-Office viewer real Chromium rendering and C4 zero-exfiltration", () 
     };
 
     submit("wrong-password");
-    await expect
-      .poll(() => container.textContent ?? "", { timeout: 15_000 })
-      .toContain("Incorrect password. Try again.");
+    await expectPreviewText(container, "Incorrect password. Try again.", 15_000);
 
     submit("open-sesame");
-    await expect
-      .poll(() => container.textContent ?? "", { timeout: 30_000 })
-      .toContain("Quarterly Revenue Summary");
+    await expectPreviewText(container, "Quarterly Revenue Summary", 30_000);
   }, 60_000);
 
   it("makes 0 TCP and 0 UDP loopback trap connections across adversarial DOCX, XLSX, and PPTX over HTTP and blob:", async () => {
@@ -606,16 +575,14 @@ describe("3-Office viewer real Chromium rendering and C4 zero-exfiltration", () 
       `</svg>`;
 
     const advDocx = await buildSampleDocx({
-      "word/_rels/document.xml.rels":
-        '<?xml version="1.0" encoding="UTF-8"?>' +
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-        `<Relationship Id="rImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${trap}/docx-img.png" TargetMode="External"/>` +
-        `<Relationship Id="rTpl" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate" Target="${trap}/docx.dotx" TargetMode="External"/>` +
-        '<Relationship Id="rSvg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/evil.svg"/>' +
-        "</Relationships>",
+      "word/_rels/document.xml.rels": relationships(xmlHeader,
+        ["rImg", "image", `${trap}/docx-img.png`, "External"],
+        ["rTpl", "attachedTemplate", `${trap}/docx.dotx`, "External"],
+        ["rSvg", "image", "media/evil.svg"],
+      ),
       "word/media/evil.svg": evilSvg,
       "word/document.xml":
-        '<?xml version="1.0" encoding="UTF-8"?>' +
+        xmlHeader +
         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
         "<w:body>" +
         `<w:p><w:r><w:instrText>INCLUDEPICTURE "${trap}/includepicture.png"</w:instrText></w:r></w:p>` +
@@ -626,76 +593,47 @@ describe("3-Office viewer real Chromium rendering and C4 zero-exfiltration", () 
     });
 
     const advXlsx = await buildSampleXlsx({
-      "xl/_rels/workbook.xml.rels":
-        '<?xml version="1.0" encoding="UTF-8"?>' +
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
-        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>' +
-        `<Relationship Id="rExt" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath" Target="${trap}/ext.xlsx" TargetMode="External"/>` +
-        "</Relationships>",
+      "xl/_rels/workbook.xml.rels": relationships(xmlHeader,
+        ["rId1", "worksheet", "worksheets/sheet1.xml"],
+        ["rId2", "worksheet", "worksheets/sheet2.xml"],
+        ["rExt", "externalLinkPath", `${trap}/ext.xlsx`, "External"],
+      ),
     });
 
     const advPptx = await buildSamplePptx({
-      "ppt/slides/slide1.xml":
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-        '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
-        '<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="F8FAFC"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>' +
-        '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' +
-        '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>' +
-        '<p:spPr><a:xfrm><a:off x="685800" y="914400"/><a:ext cx="7772400" cy="1470025"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="1D4ED8"/></a:solidFill></p:spPr>' +
-        '<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="3600" b="1"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:rPr><a:t>Exfil Slide</a:t></a:r></a:p></p:txBody>' +
-        "</p:sp>" +
-        '<p:pic><p:nvPicPr><p:cNvPr id="3" name="EvilSvg"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rSvg" r:link="rImg"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="685800" y="2600000"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>' +
-        "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>",
-      "ppt/slides/_rels/slide1.xml.rels":
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-        '<Relationship Id="rLayout1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' +
-        `<Relationship Id="rVid" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/video" Target="${trap}/video.mp4" TargetMode="External"/>` +
-        `<Relationship Id="rAud" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/audio" Target="${trap}/audio.mp3" TargetMode="External"/>` +
-        `<Relationship Id="rImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${trap}/slide-img.png" TargetMode="External"/>` +
-        '<Relationship Id="rSvg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/evil.svg"/>' +
-        "</Relationships>",
+      "ppt/slides/slide1.xml": slideXml(
+        "Exfil Slide",
+        "F8FAFC",
+        '<p:pic><p:nvPicPr><p:cNvPr id="3" name="EvilSvg"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rSvg" r:link="rImg"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="685800" y="2600000"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>',
+      ),
+      "ppt/slides/_rels/slide1.xml.rels": relationships(standaloneXml,
+        ["rLayout1", "slideLayout", "../slideLayouts/slideLayout1.xml"],
+        ["rVid", "video", `${trap}/video.mp4`, "External"],
+        ["rAud", "audio", `${trap}/audio.mp3`, "External"],
+        ["rImg", "image", `${trap}/slide-img.png`, "External"],
+        ["rSvg", "image", "../media/evil.svg"],
+      ),
       "ppt/media/evil.svg": evilSvg,
     });
 
-    const scenarios: readonly {
-      readonly name: string;
-      readonly kind: "docx" | "xlsx" | "pptx";
-      readonly bytes: Uint8Array;
-      readonly readySelector: string;
-    }[] = [
-      { name: "exfil-docx", kind: "docx", bytes: advDocx, readySelector: "[data-office-pages] canvas" },
-      { name: "exfil-xlsx", kind: "xlsx", bytes: advXlsx, readySelector: '[role="grid"] canvas' },
-      { name: "exfil-pptx", kind: "pptx", bytes: advPptx, readySelector: "[data-office-pages] canvas" },
-    ];
+    const scenarios = [
+      { kind: "docx", bytes: advDocx },
+      { kind: "xlsx", bytes: advXlsx },
+      { kind: "pptx", bytes: advPptx },
+    ] as const;
 
-    for (const scenario of scenarios) {
-      const httpUrl = await commands.serveBinaryExfilFixture(
-        scenario.name,
-        scenario.kind,
-        bytesToBase64(scenario.bytes),
-        "application/octet-stream",
-      );
-      const blobUrl = toBlobUrl(scenario.bytes, "application/octet-stream");
+    for (const { kind, bytes } of scenarios) {
+      const name = `exfil-${kind}`;
+      const httpUrl = await commands.serveBinaryExfilFixture(name, kind, bytesToBase64(bytes), "application/octet-stream");
+      const blobUrl = toBlobUrl(bytes, "application/octet-stream");
 
       for (const src of [httpUrl, blobUrl]) {
         await commands.resetOfficeExfilTrap();
-        const container = mountPreview({
-          src,
-          name: `${scenario.name}.${scenario.kind}`,
-          kind: scenario.kind,
-        });
-        await expect
-          .poll(() => {
-            const canvas = container.querySelector<HTMLCanvasElement>(scenario.readySelector);
-            return canvas ? canvasHasNonUniformPixels(canvas) : false;
-          }, { timeout: 30_000 })
-          .toBe(true);
+        await renderCanvas(kind, `${name}.${kind}`, src);
         // discipline-allow: test-fixed-sleep proving absence: any async outbound exfil fetch would hit the loopback trap within 600ms.
         await new Promise((resolve) => setTimeout(resolve, 600));
         const reading = await commands.readOfficeExfilTrap();
-        expect(reading, `${scenario.kind} (${src.startsWith("blob:") ? "blob" : "http"})`).toEqual({
+        expect(reading, `${kind} (${src.startsWith("blob:") ? "blob" : "http"})`).toEqual({
           tcp: 0,
           udp: 0,
           lines: [],

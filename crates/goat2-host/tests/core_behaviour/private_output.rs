@@ -4,7 +4,7 @@
 
 use super::*;
 use goat2_contracts::{ItemId, TurnItemBody};
-use goat2_host::engine::{EngineEvent, fake::assistant_item};
+use goat2_host::engine::fake::assistant_item;
 use goat2_host::mcp::circuit_breaker::{CircuitBreakerConfig, McpCircuitBreaker};
 use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
@@ -16,7 +16,7 @@ async fn agree(t: &T) {
     probe.auth.auth_type = Some("apiKey".into());
     probe.auth.email = Some("person@example.com".into());
     t.fake.set_probe(Ok(probe));
-    t.host.command(refresh("agree", None)).await.unwrap();
+    t.command_ok(refresh("agree", None)).await;
     let print = || {
         let state = t.host.google_ai_transfer_state("codex", None)?;
         state.fingerprint
@@ -61,14 +61,7 @@ async fn use_tool(t: &T, id: &ThreadId, tool: &str) {
         output_meta: None,
     };
     let stored = count(t, id, "item.completed");
-    assert!(t.fake.emit(
-        id,
-        EngineEvent::ItemCompleted {
-            turn_id: turn,
-            item: Box::new(item),
-            locator: None,
-        },
-    ));
+    assert!(t.emit_item(id, &turn, item));
     eventually("tool item stored", || {
         count(t, id, "item.completed") > stored
     })
@@ -151,14 +144,12 @@ async fn marked_by(t: &T, key: &str, path: &str, args: serde_json::Value) -> boo
 async fn a_connector_is_known_by_the_name_engines_see() {
     let t = setup(manual()).await;
     // Engines see a connector as `<settings name>_goat`.
-    let preset = start_user_thread(&t, "preset", Some("go")).await;
-    eventually("preset running", || running(&t, &preset)).await;
+    let preset = t.start_running("preset", "go", "preset running").await;
     use_tool(&t, &preset, "gmail_goat.search_messages").await;
     assert!(marked(&t, &preset));
 
     // A name the person chose says nothing about Google, so its address decides.
-    let renamed = start_user_thread(&t, "renamed", Some("go")).await;
-    eventually("renamed running", || running(&t, &renamed)).await;
+    let renamed = t.start_running("renamed", "go", "renamed running").await;
     let http = |url: &str| goat2_contracts::McpServerConfig::Http {
         enabled: true,
         url: url.into(),
@@ -179,16 +170,18 @@ async fn a_connector_is_known_by_the_name_engines_see() {
     assert!(marked(&t, &renamed));
 
     // OpenCode spells MCP tools as `<server>_<tool>` (e.g. `work_goat_list_events` or `work_list_events`).
-    let opencode_goat = start_user_thread(&t, "opencode-goat", Some("go")).await;
-    eventually("opencode_goat running", || running(&t, &opencode_goat)).await;
+    let opencode_goat = t
+        .start_running("opencode-goat", "go", "opencode_goat running")
+        .await;
     use_tool(&t, &opencode_goat, "wiki_goat_search").await;
     use_tool(&t, &opencode_goat, "worker_list_events").await;
     assert!(!marked(&t, &opencode_goat));
     use_tool(&t, &opencode_goat, "work_goat_list_events").await;
     assert!(marked(&t, &opencode_goat));
 
-    let opencode_plain = start_user_thread(&t, "opencode-plain", Some("go")).await;
-    eventually("opencode_plain running", || running(&t, &opencode_plain)).await;
+    let opencode_plain = t
+        .start_running("opencode-plain", "go", "opencode_plain running")
+        .await;
     use_tool(&t, &opencode_plain, "work_list_events").await;
     assert!(marked(&t, &opencode_plain));
 }
@@ -200,8 +193,7 @@ async fn content_moved_between_threads_moves_the_mark() {
     let list = serde_json::json!({"allProjects": true});
     assert!(!marked_by(&t, "before", "thread.list", list.clone()).await);
 
-    let source = start_user_thread(&t, "source", Some("go")).await;
-    eventually("source running", || running(&t, &source)).await;
+    let source = t.start_running("source", "go", "source running").await;
     use_tool(&t, &source, CALENDAR).await;
     assert!(marked(&t, &source));
 
@@ -215,16 +207,14 @@ async fn content_moved_between_threads_moves_the_mark() {
     assert!(!marked_by(&t, "bots", "bot.list", serde_json::json!({})).await);
 
     // The replies resource is read outside the tool dispatcher.
-    let reader = start_user_thread(&t, "resource", Some("go")).await;
-    eventually("reader running", || running(&t, &reader)).await;
+    let reader = t.start_running("resource", "go", "reader running").await;
     let me = caller(&t, &reader).await;
     let read = t.host.mcp().thread_replies_read(&me, source.clone()).await;
     assert!(matches!(read, SurfaceResult::Ok { .. }), "{read:?}");
     assert!(marked(&t, &reader));
 
     // A wait that moved to the background delivers its result later, as a wake.
-    let waiter = start_user_thread(&t, "waiter", Some("go")).await;
-    eventually("waiter running", || running(&t, &waiter)).await;
+    let waiter = t.start_running("waiter", "go", "waiter running").await;
     let answer = serde_json::json!({"latestAnswer": "Falcon review"});
     t.host.wake_wait_completion(&waiter, &source, answer).await;
     assert!(marked(&t, &waiter));
@@ -232,8 +222,7 @@ async fn content_moved_between_threads_moves_the_mark() {
     t.fake.finish_turn(&waiter, "ok");
 
     // A message carries it to the thread that gets it, and a refused one marks nothing.
-    let target = start_user_thread(&t, "target", Some("go")).await;
-    eventually("target running", || running(&t, &target)).await;
+    let target = t.start_running("target", "go", "target running").await;
     let message = |to: &ThreadId, key: &str| serde_json::json!({"threadId": to, "text": "about the review", "clientRequestId": key});
     let sent = goat_call(&t, &source, "thread.send", message(&target, "s-1")).await;
     assert!(matches!(sent, SurfaceResult::Ok { .. }), "{sent:?}");
@@ -250,8 +239,9 @@ async fn an_answer_that_repeats_calendar_content_is_never_extracted() {
     let t = open_at(keep.path(), None, FakeEngine::new(manual()), 1).await;
     agree(&t).await;
 
-    let plain = start_user_thread(&t, "plain", Some("Always use metric units.")).await;
-    eventually("running", || running(&t, &plain)).await;
+    let plain = t
+        .start_running("plain", "Always use metric units.", "running")
+        .await;
     use_tool(&t, &plain, "mcp__notion__search").await;
     let answer = "We decided to use Rust for ORDINARY_ANSWER.";
     finish(&t, keep.path(), &plain, answer, "metric units").await;
@@ -260,8 +250,9 @@ async fn an_answer_that_repeats_calendar_content_is_never_extracted() {
         "an ordinary answer is still extracted"
     );
 
-    let private = start_user_thread(&t, "private", Some("Always use short summaries.")).await;
-    eventually("running", || running(&t, &private)).await;
+    let private = t
+        .start_running("private", "Always use short summaries.", "running")
+        .await;
     use_tool(&t, &private, CALENDAR).await;
     let answer = "We decided to move the Falcon review: EVENT_CANARY.";
     finish_marked(&t, keep.path(), &private, answer, "short summaries").await;
@@ -311,21 +302,14 @@ async fn content_a_child_or_a_read_brought_in_counts_too() {
     let t = open_at(keep.path(), None, FakeEngine::new(manual()), 1).await;
     let answer = "We decided to move the Falcon review: EVENT_CANARY.";
 
-    let parent = start_user_thread(&t, "parent", Some("Always use short summaries.")).await;
-    eventually("parent running", || running(&t, &parent)).await;
+    let parent = t
+        .start_running("parent", "Always use short summaries.", "parent running")
+        .await;
     let me = caller(&t, &parent).await;
     let started = t
         .host
         .mcp()
-        .thread_start(
-            &me,
-            ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "read the calendar".into(),
-                ..thread_start_input("")
-            },
-        )
+        .thread_start(&me, thread_start_input("read the calendar"))
         .await;
     let child = child_id(&started);
     eventually("child running", || running(&t, &child)).await;
@@ -333,8 +317,9 @@ async fn content_a_child_or_a_read_brought_in_counts_too() {
     finish(&t, keep.path(), &parent, answer, "short summaries").await;
     assert!(!memory(keep.path()).contains("EVENT_CANARY"));
 
-    let reader = start_user_thread(&t, "reader", Some("Always use bullet points.")).await;
-    eventually("reader running", || running(&t, &reader)).await;
+    let reader = t
+        .start_running("reader", "Always use bullet points.", "reader running")
+        .await;
     let me = caller(&t, &reader).await;
     let args = serde_json::from_value(serde_json::json!({"threadId": child})).unwrap();
     let read = t.host.mcp().thread_read(&me, args).await;
@@ -350,8 +335,9 @@ async fn child_and_side_chat_first_turn_thread_send_carries_mark_to_recipient() 
     agree(&t).await;
 
     // Parent reads private Google Workspace output.
-    let parent = start_user_thread(&t, "parent", Some("Check calendar.")).await;
-    eventually("parent running", || running(&t, &parent)).await;
+    let parent = t
+        .start_running("parent", "Check calendar.", "parent running")
+        .await;
     use_tool(&t, &parent, CALENDAR).await;
     assert!(marked(&t, &parent));
 
@@ -361,15 +347,7 @@ async fn child_and_side_chat_first_turn_thread_send_carries_mark_to_recipient() 
     let started = t
         .host
         .mcp()
-        .thread_start(
-            &me,
-            ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "summarize for ops".into(),
-                ..thread_start_input("")
-            },
-        )
+        .thread_start(&me, thread_start_input("summarize for ops"))
         .await;
     let child = child_id(&started);
     eventually("child running", || running(&t, &child)).await;
@@ -430,8 +408,7 @@ async fn child_and_side_chat_first_turn_thread_send_carries_mark_to_recipient() 
 
     // (2) Side chat of marked parent sends to an unrelated thread during its first turn.
     let side_reply = t
-        .host
-        .command(
+        .command_ok(
             serde_json::from_value(serde_json::json!({
                 "type": "start_thread",
                 "reqId": "side-1",
@@ -441,8 +418,7 @@ async fn child_and_side_chat_first_turn_thread_send_carries_mark_to_recipient() 
             }))
             .unwrap(),
         )
-        .await
-        .unwrap();
+        .await;
     let side = side_reply.thread_id.unwrap();
     send(
         &t,
@@ -454,8 +430,13 @@ async fn child_and_side_chat_first_turn_thread_send_carries_mark_to_recipient() 
     .await;
     eventually("side running", || running(&t, &side)).await;
 
-    let recipient_side = start_user_thread(&t, "rec-side", Some("Always use ISO dates.")).await;
-    eventually("recipient_side running", || running(&t, &recipient_side)).await;
+    let recipient_side = t
+        .start_running(
+            "rec-side",
+            "Always use ISO dates.",
+            "recipient_side running",
+        )
+        .await;
     t.fake.finish_turn(&recipient_side, "Initial reply.");
     eventually("recipient_side idle", || !running(&t, &recipient_side)).await;
 
@@ -519,8 +500,9 @@ async fn transient_unreadable_mark_file_skips_memory_without_polluting_clean_thr
     std::fs::create_dir(&mark_path).unwrap();
     let t = open_at(keep.path(), None, FakeEngine::new(manual()), 1).await;
 
-    let plain = start_user_thread(&t, "plain-transient", Some("Always use SI units.")).await;
-    eventually("plain running", || running(&t, &plain)).await;
+    let plain = t
+        .start_running("plain-transient", "Always use SI units.", "plain running")
+        .await;
     finish(
         &t,
         keep.path(),
@@ -572,8 +554,9 @@ async fn child_and_side_chat_first_turn_status_and_list_reads_mark_reader() {
     agree(&t).await;
 
     // Parent reads private Google Workspace output, then finishes so only child/side remain running.
-    let parent = start_user_thread(&t, "parent-read", Some("Check calendar.")).await;
-    eventually("parent running", || running(&t, &parent)).await;
+    let parent = t
+        .start_running("parent-read", "Check calendar.", "parent running")
+        .await;
     use_tool(&t, &parent, CALENDAR).await;
     assert!(marked(&t, &parent));
 
@@ -582,23 +565,14 @@ async fn child_and_side_chat_first_turn_status_and_list_reads_mark_reader() {
     let started = t
         .host
         .mcp()
-        .thread_start(
-            &me,
-            ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "summarize Falcon review for child".into(),
-                ..thread_start_input("")
-            },
-        )
+        .thread_start(&me, thread_start_input("summarize Falcon review for child"))
         .await;
     let child = child_id(&started);
     eventually("child running", || running(&t, &child)).await;
 
     // Spawn side chat from marked parent (stays on first turn; not directly marked yet).
     let side_reply = t
-        .host
-        .command(
+        .command_ok(
             serde_json::from_value(serde_json::json!({
                 "type": "start_thread",
                 "reqId": "side-read-1",
@@ -608,8 +582,7 @@ async fn child_and_side_chat_first_turn_status_and_list_reads_mark_reader() {
             }))
             .unwrap(),
         )
-        .await
-        .unwrap();
+        .await;
     let side = side_reply.thread_id.unwrap();
     send(
         &t,
@@ -771,21 +744,25 @@ fn unreadable_mark_file_propagates_send_and_read_edges_after_recovery() {
             // Start source, mid, target, reader, and an unrelated clean thread while unreadable.
             follow_up(&t, &source, "src-2", "Forward Falcon review").await;
 
-            let mid = start_user_thread(&t, "mid", Some("Always use concise notes.")).await;
-            eventually("mid running", || running(&t, &mid)).await;
+            let mid = t
+                .start_running("mid", "Always use concise notes.", "mid running")
+                .await;
             t.fake.finish_turn(&mid, "Ready.");
             eventually("mid idle", || !running(&t, &mid)).await;
 
-            let target = start_user_thread(&t, "target", Some("Always use bullet lists.")).await;
-            eventually("target running", || running(&t, &target)).await;
+            let target = t
+                .start_running("target", "Always use bullet lists.", "target running")
+                .await;
             t.fake.finish_turn(&target, "Ready.");
             eventually("target idle", || !running(&t, &target)).await;
 
-            let reader = start_user_thread(&t, "reader", Some("Always use short tables.")).await;
-            eventually("reader running", || running(&t, &reader)).await;
+            let reader = t
+                .start_running("reader", "Always use short tables.", "reader running")
+                .await;
 
-            let clean = start_user_thread(&t, "clean", Some("Always use SI units.")).await;
-            eventually("clean running", || running(&t, &clean)).await;
+            let clean = t
+                .start_running("clean", "Always use SI units.", "clean running")
+                .await;
             t.fake.finish_turn(&clean, "Unrelated.");
             eventually("clean idle", || !running(&t, &clean)).await;
 

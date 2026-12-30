@@ -238,6 +238,8 @@ public struct GoatBotChatView: View {
                     }
             }
         }
+        .frame(maxWidth: AdaptiveSplitMetrics.chatContentMaxWidth, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { columnHeight = $0 }
     }
 
@@ -264,6 +266,8 @@ public struct GoatBotChatView: View {
             GoatBotPausedQueueStrip(viewModel: viewModel)
             if viewModel.showsChatChrome { GoatBotComposerBar(viewModel: viewModel, staticLayout: true).layoutPriority(1) }
         }
+        .frame(maxWidth: AdaptiveSplitMetrics.chatContentMaxWidth)
+        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder
@@ -286,7 +290,7 @@ public struct GoatBotChatView: View {
                     findRevealTargetID = match.entryId
                     findRevealRevision &+= 1
                 },
-                onLoadOlder: { Task { await viewModel.loadOlderHistory() } },
+                onLoadOlder: { Task { await viewModel.loadOlderHistoryUntilRowsShow() } },
                 onClose: {
                     isFindOpen = false
                     findRevealTargetID = nil
@@ -366,9 +370,13 @@ public struct GoatBotChatView: View {
     private var liveScrollFeed: some View {
         let chatID = viewModel.chatID ?? "main"
         let contentWidth = max(0, feedWidth - 2 * GoatBotFullMetrics.feedGutter)
-        let showsEmptyChat = viewModel.rows.isEmpty && viewModel.loadPhase == .loaded && viewModel.bot != nil
-        let showsOlder = !viewModel.rows.isEmpty
-            && (viewModel.hasOlderHistory || viewModel.isLoadingOlderHistory || viewModel.olderHistoryError != nil)
+        let showsEmptyChat = viewModel.rows.isEmpty
+            && viewModel.loadPhase == .loaded
+            && viewModel.bot != nil
+            && !viewModel.hasOlderHistory
+            && !viewModel.isLoadingOlderHistory
+            && viewModel.olderHistoryError == nil
+        let showsOlder = viewModel.hasOlderHistory || viewModel.isLoadingOlderHistory || viewModel.olderHistoryError != nil
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if showsOlder { olderHistoryHeader() }

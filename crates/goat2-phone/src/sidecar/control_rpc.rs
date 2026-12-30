@@ -7,8 +7,7 @@ use super::uds::{map_uds_error, phone_err_to_lock_denied, uds_err_to_lock_denied
 use crate::guards::{ControlLockDenied, ControlLockLease, ControlLockState, EmergencyStopReport};
 use crate::protocol::{PhoneError, SnapshotId};
 
-/// The sidecar refused a per-device resume because of what its `pause.json` holds: a global stop, or
-/// a file it cannot read. Only its global resume ends that.
+/// Only global resume can clear a stored global stop or unreadable `pause.json`.
 pub(crate) fn refused_by_stored_stop(err: &PhoneError) -> bool {
     match err {
         PhoneError::ControlLocked(message) | PhoneError::Transport(message) => {
@@ -19,11 +18,8 @@ pub(crate) fn refused_by_stored_stop(err: &PhoneError) -> bool {
 }
 
 impl SidecarTransport {
-    /// The daemon's own `lock_state` answer (`{lockState: "locked" | "unlocked" | "unknown"}`),
-    /// bound to `expected_peer` and to `timeout`. It does not read the foreground app's
-    /// accessibility tree, so it still answers while that app is hung (#6367). `Some(true)` is
-    /// locked, `Some(false)` unlocked; any other answer, including a daemon without the method,
-    /// is `None` (not known).
+    /// Query `lock_state` within `timeout` on `expected_peer`, independent of hung app
+    /// accessibility (#6367). True means locked, false unlocked, `None` unknown or unsupported.
     pub(crate) async fn device_lock_state_bound(
         &self,
         device_id: &str,
@@ -126,9 +122,8 @@ impl SidecarTransport {
                 )
             })
         {
-            // Only unscoped releases (no owner/epoch guard) may fall back to legacy `revoke`;
-            // scoped releases require atomic daemon-side owner/epoch verification and fail closed
-            // rather than risking a TOCTOU revoke of a newer owner's lease.
+            // Legacy `revoke` lacks atomic owner/epoch checks and could revoke a newer lease. Use
+            // it only for unscoped releases.
             return self
                 .revoke_control(device_id)
                 .await
@@ -241,8 +236,7 @@ impl SidecarTransport {
     }
 
     pub async fn resume_all(&self) -> Result<bool, PhoneError> {
-        // The released sidecar has no `resume_all` action. Its `resume` without a device is the only
-        // call that ends a global stop.
+        // Only a device-less `resume` clears global stops on the released sidecar.
         if self
             .call_optional("control", json!({ "action": "resume_all" }), true)
             .await?

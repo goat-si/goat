@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { act, createRef, useState } from "react";
-import { createRoot } from "react-dom/client";
+import { act, createRef, useState, type RefObject } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
@@ -39,6 +39,103 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+function createTestRoot() {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  cleanup = () => {
+    act(() => root.unmount());
+    container.remove();
+  };
+  return { container, root };
+}
+
+function renderTextEditor(
+  root: Root,
+  container: HTMLElement,
+  options: {
+    ref?: RefObject<ComposerEditorHandle | null>;
+    onChange: (value: string) => void;
+    persist?: (value: string) => void;
+  },
+) {
+  function Harness() {
+    const [value, setValue] = useState("");
+    return (
+      <V1I18n>
+        <ComposerPromptEditor
+          {...(options.ref ? { ref: options.ref } : {})}
+          draftIdentity="thread:thr_strip_test:draft"
+          value={value}
+          placeholder="Write a message"
+          onChange={(next) => {
+            options.onChange(next);
+            setValue(next);
+            options.persist?.(next);
+          }}
+          onSubmit={vi.fn()}
+        />
+      </V1I18n>
+    );
+  }
+  act(() => root.render(<Harness />));
+  return container.querySelector<HTMLElement>(".ProseMirror")!;
+}
+
+function renderLargePasteEditor(root: Root, client?: HostClient) {
+  let currentPastes: LargePasteChip[] = [];
+
+  function Harness() {
+    const [value, setValue] = useState("");
+    const [pastes, setPastes] = useState<ReadonlyArray<LargePasteChip>>([]);
+    currentPastes = [...pastes];
+    const editor = (
+      <V1I18n>
+        <ComposerPromptEditor
+          draftIdentity="thread:thr_strip_test:draft"
+          value={value}
+          placeholder="Write a message"
+          largePastes={pastes}
+          onChange={setValue}
+          onSubmit={vi.fn()}
+          onLargePaste={(text) => {
+            setPastes((prev) => [...prev, createLargePasteChip(text)]);
+          }}
+          onRemoveLargePaste={(id) => {
+            setPastes((prev) => prev.filter((item) => item.id !== id));
+          }}
+          onReplaceLargePaste={(id, next) => {
+            let replaced = false;
+            setPastes((prev) => prev.map((item) => {
+              if (item.id !== id) return item;
+              replaced = true;
+              return next;
+            }));
+            // Dismiss always accepts the rewrite. Batch vaulting must track the evolving chip ID.
+            return !client || replaced || currentPastes.some((item) => item.id === id);
+          }}
+        />
+      </V1I18n>
+    );
+    return client ? (
+      <HostProvider value={{ client, now: () => new Date(0), desktop: false, build: null }} offline={null}>
+        {editor}
+      </HostProvider>
+    ) : editor;
+  }
+
+  act(() => root.render(<Harness />));
+  return { get chips() { return currentPastes; } };
+}
+
+async function saveAllToVault(container: HTMLElement) {
+  const button = container.querySelector<HTMLButtonElement>("[data-secret-batch-vault='true']");
+  expect(button).not.toBeNull();
+  await act(async () => {
+    button!.click();
+  });
+}
+
 function makeClipboardPasteEvent(plainText: string): ClipboardEvent {
   const event = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
   Object.defineProperty(event, "clipboardData", {
@@ -74,43 +171,15 @@ async function trayChunkLoaded(): Promise<void> {
 
 describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
   it("isolates pasted secrets (including zero-width hidden-char bypass attempts) out of persisted draft text and DOM attributes", async () => {
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
+    const { container, root } = createTestRoot();
 
     const draftKey = composerDraftKeyForThread("thr_strip_test");
-    const editorRef = createRef<ComposerEditorHandle>();
     let latestDraft = "";
-
-    function Harness() {
-      const [val, setVal] = useState("");
-      return (
-        <V1I18n>
-          <ComposerPromptEditor
-            ref={editorRef}
-            draftIdentity="thread:thr_strip_test:draft"
-            value={val}
-            placeholder="Write a message"
-            onChange={(next) => {
-              latestDraft = next;
-              setVal(next);
-              setComposerDraftText(draftKey, next);
-            }}
-            onSubmit={vi.fn()}
-          />
-        </V1I18n>
-      );
-    }
-
-    act(() => {
-      root.render(<Harness />);
+    const proseMirror = renderTextEditor(root, container, {
+      ref: createRef<ComposerEditorHandle>(),
+      onChange: (next) => { latestDraft = next; },
+      persist: (next) => setComposerDraftText(draftKey, next),
     });
-
-    const proseMirror = container.querySelector<HTMLElement>(".ProseMirror");
     expect(proseMirror).not.toBeNull();
 
     // Inject hidden bidi override inside sk- prefix to verify sanitizePastedText runs before secret detection.
@@ -119,7 +188,7 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
     const domStates: string[] = [];
     const observer = new MutationObserver(() => domStates.push(document.body.innerHTML));
     observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
-    await pasteAndDetect(proseMirror!, obfuscatedPaste);
+    await pasteAndDetect(proseMirror, obfuscatedPaste);
     flushComposerDraftPersistence();
 
     // Draft text and localStorage must NEVER contain the raw secret (only the safe placeholder).
@@ -145,33 +214,9 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
   });
 
   it("isolates a key that is dragged in from another window, and leaves other drops to the editor", async () => {
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
+    const { container, root } = createTestRoot();
     const changes: string[] = [];
-    function Harness() {
-      const [value, setValue] = useState("");
-      return (
-        <V1I18n>
-          <ComposerPromptEditor
-            draftIdentity="thread:thr_strip_test:draft"
-            value={value}
-            placeholder="Write a message"
-            onChange={(next) => {
-              changes.push(next);
-              setValue(next);
-            }}
-            onSubmit={vi.fn()}
-          />
-        </V1I18n>
-      );
-    }
-    act(() => root.render(<Harness />));
-    const editor = container.querySelector<HTMLElement>(".ProseMirror")!;
+    const editor = renderTextEditor(root, container, { onChange: (next) => changes.push(next) });
     document.elementFromPoint ??= () => null;
     const drop = async (text: string) => {
       const event = new Event("drop", { bubbles: true, cancelable: true });
@@ -225,13 +270,7 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
       draftText = draftText.replace(placeholder, replacement);
     };
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
+    const { container, root } = createTestRoot();
 
     act(() => {
       root.render(
@@ -250,12 +289,7 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
     expect(container.innerHTML).not.toContain(SECRET_B);
 
     // Batch "Save all to Vault (2)" button is shown for >=2 isolated secrets.
-    const batchButton = container.querySelector<HTMLButtonElement>("[data-secret-batch-vault='true']");
-    expect(batchButton).not.toBeNull();
-
-    await act(async () => {
-      batchButton!.click();
-    });
+    await saveAllToVault(container);
 
     expect(created).toEqual([
       { name: "API_KEY_ABCD", value: SECRET_A },
@@ -303,47 +337,9 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
   });
 
   it("isolates secrets out of large-paste .env attachments and rewrites placeholders inside LargePasteChip on dismiss", async () => {
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
+    const { container, root } = createTestRoot();
 
-    let currentPastes: LargePasteChip[] = [];
-
-    function LargePasteHarness() {
-      const [val, setVal] = useState("");
-      const [pastes, setPastes] = useState<ReadonlyArray<LargePasteChip>>([]);
-      currentPastes = [...pastes];
-      return (
-        <V1I18n>
-          <ComposerPromptEditor
-            draftIdentity="thread:thr_strip_test:draft"
-            value={val}
-            placeholder="Write a message"
-            largePastes={pastes}
-            onChange={setVal}
-            onSubmit={vi.fn()}
-            onLargePaste={(text) => {
-              setPastes((prev) => [...prev, createLargePasteChip(text)]);
-            }}
-            onRemoveLargePaste={(id) => {
-              setPastes((prev) => prev.filter((item) => item.id !== id));
-            }}
-            onReplaceLargePaste={(id, next) => {
-              setPastes((prev) => prev.map((item) => (item.id === id ? next : item)));
-              return true;
-            }}
-          />
-        </V1I18n>
-      );
-    }
-
-    act(() => {
-      root.render(<LargePasteHarness />);
-    });
+    const pasted = renderLargePasteEditor(root);
 
     const envLines = Array.from({ length: 28 }, (_, i) => `LINE_${i}=value_${i}`);
     envLines[5] = `OPENAI_API_KEY=${SECRET_A}`;
@@ -353,9 +349,9 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
     await trayChunkLoaded();
 
     // LargePasteChip was created WITHOUT the raw secret!
-    expect(currentPastes).toHaveLength(1);
-    expect(currentPastes[0]?.text).not.toContain(SECRET_A);
-    expect(currentPastes[0]?.text).toContain("OPENAI_API_KEY=[secret:OPENAI_API_KEY]");
+    expect(pasted.chips).toHaveLength(1);
+    expect(pasted.chips[0]?.text).not.toContain(SECRET_A);
+    expect(pasted.chips[0]?.text).toContain("OPENAI_API_KEY=[secret:OPENAI_API_KEY]");
 
     // Dismissing the chip rewrites the LargePasteChip text so no dead [secret:...] placeholder remains.
     const chips = getIsolatedSecretChips("draft:thr_strip_test");
@@ -367,17 +363,11 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
     act(() => {
       dismissBtn!.click();
     });
-    expect(currentPastes[0]?.text).not.toContain("[secret:OPENAI_API_KEY]");
+    expect(pasted.chips[0]?.text).not.toContain("[secret:OPENAI_API_KEY]");
   });
 
   it("batch-vaults multiple secrets inside a single LargePasteChip without dropping rewrites on chip ID changes", async () => {
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
+    const { container, root } = createTestRoot();
 
     const vaultedCalls: Array<{ name: string; value: string }> = [];
     const fakeHostClient = {
@@ -407,53 +397,7 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
       }),
     } as unknown as HostClient;
 
-    let currentPastes: LargePasteChip[] = [];
-
-    function MultiSecretLargePasteHarness() {
-      const [val, setVal] = useState("");
-      const [pastes, setPastes] = useState<ReadonlyArray<LargePasteChip>>([]);
-      currentPastes = [...pastes];
-      return (
-        <HostProvider
-          value={{ client: fakeHostClient, now: () => new Date(0), desktop: false, build: null }}
-          offline={null}
-        >
-          <V1I18n>
-            <ComposerPromptEditor
-              draftIdentity="thread:thr_strip_test:draft"
-              value={val}
-              placeholder="Write a message"
-              largePastes={pastes}
-              onChange={setVal}
-              onSubmit={vi.fn()}
-              onLargePaste={(text) => {
-                setPastes((prev) => [...prev, createLargePasteChip(text)]);
-              }}
-              onRemoveLargePaste={(id) => {
-                setPastes((prev) => prev.filter((item) => item.id !== id));
-              }}
-              onReplaceLargePaste={(id, next) => {
-                let replaced = false;
-                setPastes((prev) =>
-                  prev.map((item) => {
-                    if (item.id === id) {
-                      replaced = true;
-                      return next;
-                    }
-                    return item;
-                  }),
-                );
-                return replaced || currentPastes.some((item) => item.id === id);
-              }}
-            />
-          </V1I18n>
-        </HostProvider>
-      );
-    }
-
-    act(() => {
-      root.render(<MultiSecretLargePasteHarness />);
-    });
+    const pasted = renderLargePasteEditor(root, fakeHostClient);
 
     const envLines = Array.from({ length: 28 }, (_, i) => `LINE_${i}=value_${i}`);
     envLines[4] = `OPENAI_API_KEY=${SECRET_A}`;
@@ -463,26 +407,21 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
     await pasteAndDetect(proseMirror!, envLines.join("\n"));
     await trayChunkLoaded();
 
-    expect(currentPastes).toHaveLength(1);
-    expect(currentPastes[0]?.text).toContain("OPENAI_API_KEY=[secret:OPENAI_API_KEY]");
-    expect(currentPastes[0]?.text).toContain("GITHUB_TOKEN=[secret:GITHUB_TOKEN]");
+    expect(pasted.chips).toHaveLength(1);
+    expect(pasted.chips[0]?.text).toContain("OPENAI_API_KEY=[secret:OPENAI_API_KEY]");
+    expect(pasted.chips[0]?.text).toContain("GITHUB_TOKEN=[secret:GITHUB_TOKEN]");
 
-    const batchButton = container.querySelector<HTMLButtonElement>("[data-secret-batch-vault='true']");
-    expect(batchButton).not.toBeNull();
-
-    await act(async () => {
-      batchButton!.click();
-    });
+    await saveAllToVault(container);
 
     await vi.waitFor(() => {
       expect(vaultedCalls).toEqual([
         { name: "OPENAI_API_KEY", value: SECRET_A },
         { name: "GITHUB_TOKEN", value: SECRET_B },
       ]);
-      expect(currentPastes[0]?.text).toContain("OPENAI_API_KEY=vault:OPENAI_API_KEY");
-      expect(currentPastes[0]?.text).toContain("GITHUB_TOKEN=vault:GITHUB_TOKEN");
+      expect(pasted.chips[0]?.text).toContain("OPENAI_API_KEY=vault:OPENAI_API_KEY");
+      expect(pasted.chips[0]?.text).toContain("GITHUB_TOKEN=vault:GITHUB_TOKEN");
     });
-    expect(currentPastes).toHaveLength(1);
-    expect(currentPastes[0]?.text).not.toContain("[secret:");
+    expect(pasted.chips).toHaveLength(1);
+    expect(pasted.chips[0]?.text).not.toContain("[secret:");
   });
 });

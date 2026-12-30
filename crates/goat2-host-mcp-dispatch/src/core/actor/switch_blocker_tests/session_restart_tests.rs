@@ -6,14 +6,6 @@
 /// run on a fresh session without memory (never the generic declined-resend hold).
 #[tokio::test]
 async fn a_resend_the_session_gate_refuses_restarts_the_session_without_memory() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::FakeEngine;
-    use goat2_contracts::{
-        ClientFrame, InputMode, ModelSelection, ProviderInstanceId, RuntimeMode,
-    };
-    use std::time::Duration;
-
     let dir = tempfile::tempdir().unwrap();
     let mem_root = dir.path().join("memory");
     std::fs::create_dir_all(&mem_root).unwrap();
@@ -27,87 +19,24 @@ async fn a_resend_the_session_gate_refuses_restarts_the_session_without_memory()
     // The first (gated) turn start is refused for its own memory only.
     fake.refuse_next_gated_turn();
     let resend_hold = fake.hold_ungated_turns();
-    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-        Arc::new(store),
-        fake.clone(),
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    let (host, tid) =
+        start_memory_thread(dir.path(), &fake, "resend-create", "Resend refused").await;
+    send_actor_input(
+        &host,
+        &tid,
+        "r",
+        "resend-in-1",
+        "hello",
+        InputMode::Followup,
     )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    host.secrets_state().memory().rebuild_index().await.unwrap();
-    let created = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "resend-create".into(),
-            kind: ThreadKind::User,
-            title: Some("Resend refused".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "gpt-5".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap();
-    let tid = created.thread_id.unwrap();
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "r".into(),
-        client_request_id: "resend-in-1".into(),
-        thread_id: tid.clone(),
-        text: "hello".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
-    .await
-    .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while fake.ungated_turns_held() == 0 {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the resend without the turn's memory reached the engine");
-    // The person turns memory off while the engine holds the resend before its session gate.
-    let memory_off: ClientFrame = serde_json::from_value(serde_json::json!({
-        "type": "update_settings",
-        "reqId": "r",
-        "clientRequestId": "resend-memory-off",
-        "memoryEnabled": false
-    }))
-    .unwrap();
-    host.command(memory_off).await.unwrap();
-    resend_hold.release();
-    let ran = tokio::time::timeout(Duration::from_secs(10), async {
-        while fake.active_turn(&tid).is_none() {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
     .await;
+    wait_for_actor(Duration::from_secs(10), || fake.ungated_turns_held() != 0)
+        .await
+        .expect("the resend without the turn's memory reached the engine");
+    // The person turns memory off while the engine holds the resend before its session gate.
+    host.command(memory_off("resend-memory-off")).await.unwrap();
+    resend_hold.release();
+    let ran = wait_for_actor(Duration::from_secs(10), || fake.active_turn(&tid).is_some()).await;
     assert!(
         ran.is_ok(),
         "the inputs never ran on a fresh session: {:?}",
@@ -172,102 +101,30 @@ fn assert_turn_on_a_fresh_session_without_memory(
 /// never on the old one. A steer into the turn that was already running carries no memory.
 #[tokio::test]
 async fn memory_off_restarts_a_session_with_frozen_memory_before_its_next_turn() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeCall, FakeEngine};
-    use goat2_contracts::{
-        ClientFrame, InputMode, ModelSelection, ProviderInstanceId, RuntimeMode, ThreadStatus,
-    };
-    use std::time::Duration;
+    use crate::engine::fake::FakeCall;
 
     let dir = tempfile::tempdir().unwrap();
-    let mem_root = dir.path().join("memory");
-    std::fs::create_dir_all(mem_root.join("projects")).unwrap();
-    std::fs::write(
-        mem_root.join("USER.md"),
-        "- Prefers Rust and strict gates.\n",
-    )
-    .unwrap();
-    std::fs::write(
-            mem_root.join("projects/goat2.md"),
-            "---\nid: 01JE9ACTOR0000000000000004\nkind: project\n---\n\n## Current\n<!-- fact:goat2.sync observed:2026-12-01 src:user -->\n- Pen 2 memory sync mounts exclusively on /mesh/memory with PeerCapability::MemorySync.\n",
-        )
-        .unwrap();
+    write_project_memory(dir.path(), "01JE9ACTOR0000000000000004");
     let fake = Arc::new(FakeEngine::new(crate::engine::fake::FakeScript {
         // The test finishes each turn itself: a turn that ends on its own (the default
         // script, after 50 ms) races it under load.
         auto_finish: false,
         ..Default::default()
     }));
-    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-        Arc::new(store),
-        fake.clone(),
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    host.secrets_state().memory().rebuild_index().await.unwrap();
-    let created = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "withdraw-create".into(),
-            kind: ThreadKind::User,
-            title: Some("Memory withdrawn".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "gpt-5".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap();
-    let tid = created.thread_id.unwrap();
-    let send = |id: &str, text: &str, mode: InputMode| ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "r".into(),
-        client_request_id: id.into(),
-        thread_id: tid.clone(),
-        text: text.into(),
-        mode,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    };
-    host.command(send(
+    let (host, tid) =
+        start_memory_thread(dir.path(), &fake, "withdraw-create", "Memory withdrawn").await;
+    send_actor_input(
+        &host,
+        &tid,
+        "r",
         "withdraw-in-1",
         "Where does Pen 2 memory sync mount?",
         InputMode::Followup,
-    ))
-    .await
-    .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while fake.active_turn(&tid).is_none() {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("turn 1 started");
+    )
+    .await;
+    wait_for_actor(Duration::from_secs(10), || fake.active_turn(&tid).is_some())
+        .await
+        .expect("turn 1 started");
     let first = fake.start_instructions()[0]
         .as_ref()
         .and_then(|i| i.append_system_prompt.clone())
@@ -275,21 +132,18 @@ async fn memory_off_restarts_a_session_with_frozen_memory_before_its_next_turn()
     assert!(first.contains("<goat_memory"), "{first}");
 
     // The person turns memory off (Settings) while turn 1 runs, then steers it.
-    let memory_off: ClientFrame = serde_json::from_value(serde_json::json!({
-        "type": "update_settings",
-        "reqId": "r",
-        "clientRequestId": "withdraw-memory-off",
-        "memoryEnabled": false
-    }))
-    .unwrap();
-    host.command(memory_off).await.unwrap();
-    host.command(send(
+    host.command(memory_off("withdraw-memory-off"))
+        .await
+        .unwrap();
+    send_actor_input(
+        &host,
+        &tid,
+        "r",
         "withdraw-steer",
         "Also say which capability it needs.",
         InputMode::Steer,
-    ))
-    .await
-    .unwrap();
+    )
+    .await;
     let (steer_turn, steer_ids, steer) = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if let Some((turn_id, input_ids, texts)) =
@@ -326,30 +180,24 @@ async fn memory_off_restarts_a_session_with_frozen_memory_before_its_next_turn()
         },
     );
     assert!(fake.finish_turn(&tid, "It mounts on /mesh/memory."));
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    wait_for_actor(Duration::from_secs(10), || {
+        host.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
     })
     .await
     .expect("turn 1 settled");
 
-    host.command(send(
+    send_actor_input(
+        &host,
+        &tid,
+        "r",
         "withdraw-in-2",
         "And where does it mount on the phone?",
         InputMode::Followup,
-    ))
-    .await
-    .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while fake.turn_texts(&tid).len() < 2 {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("turn 2 started");
+    )
+    .await;
+    wait_for_actor(Duration::from_secs(10), || fake.turn_texts(&tid).len() >= 2)
+        .await
+        .expect("turn 2 started");
     let calls: Vec<FakeCall> = fake
         .calls()
         .into_iter()
@@ -401,15 +249,6 @@ async fn memory_off_restarts_a_session_with_frozen_memory_before_its_next_turn()
 /// persisted for the conversation it resumes (built under the old ceiling).
 #[tokio::test]
 async fn a_ceiling_change_restarts_the_session_with_memory_built_afresh() {
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::FakeEngine;
-    use goat2_contracts::{
-        ClientFrame, InputMode, MemoryAccessCeiling, ModelSelection, ProviderInstanceId,
-        RuntimeMode, ThreadStatus,
-    };
-    use std::time::Duration;
-
     let dir = tempfile::tempdir().unwrap();
     let mem_root = dir.path().join("memory");
     std::fs::create_dir_all(&mem_root).unwrap();
@@ -420,98 +259,45 @@ async fn a_ceiling_change_restarts_the_session_with_memory_built_afresh() {
         auto_finish: false,
         ..Default::default()
     }));
-    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-        Arc::new(store),
-        fake.clone(),
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    let (host, tid) =
+        start_memory_thread(dir.path(), &fake, "ceiling-create", "Ceiling change").await;
+    send_actor_input(
+        &host,
+        &tid,
+        "r",
+        "ceiling-in-1",
+        "hello",
+        InputMode::Followup,
     )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    host.secrets_state().memory().rebuild_index().await.unwrap();
-    let created = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "ceiling-create".into(),
-            kind: ThreadKind::User,
-            title: Some("Ceiling change".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "gpt-5".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+    .await;
+    wait_for_actor(Duration::from_secs(10), || fake.active_turn(&tid).is_some())
         .await
-        .unwrap();
-    let tid = created.thread_id.unwrap();
-    let send = |id: &str| ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "r".into(),
-        client_request_id: id.into(),
-        thread_id: tid.clone(),
-        text: "hello".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    };
-    host.command(send("ceiling-in-1")).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while fake.active_turn(&tid).is_none() {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("turn 1 started");
+        .expect("turn 1 started");
     assert!(fake.finish_turn(&tid, "hi"));
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    wait_for_actor(Duration::from_secs(10), || {
+        host.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
     })
     .await
     .expect("turn 1 settled");
     std::fs::write(mem_root.join("USER.md"), "- NEW_CEILING_FACT.\n").unwrap();
     host.secrets_state()
         .memory()
-        .set_thread_ceiling(tid.clone(), MemoryAccessCeiling::Read)
+        .set_thread_ceiling(tid.clone(), goat2_contracts::MemoryAccessCeiling::Read)
         .await
         .unwrap();
-    host.command(send("ceiling-in-2")).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while fake.turn_texts(&tid).len() < 2 {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("turn 2 started");
-    let starts: Vec<String> = fake
-        .start_instructions()
-        .into_iter()
-        .map(|i| i.and_then(|i| i.append_system_prompt).unwrap_or_default())
-        .collect();
+    send_actor_input(
+        &host,
+        &tid,
+        "r",
+        "ceiling-in-2",
+        "hello",
+        InputMode::Followup,
+    )
+    .await;
+    wait_for_actor(Duration::from_secs(10), || fake.turn_texts(&tid).len() >= 2)
+        .await
+        .expect("turn 2 started");
+    let starts = memory_start_prompts(&fake);
     assert_eq!(starts.len(), 2, "turn 2 goes on a fresh session");
     assert!(starts[0].contains("OLD_CEILING_FACT"), "{}", starts[0]);
     assert!(

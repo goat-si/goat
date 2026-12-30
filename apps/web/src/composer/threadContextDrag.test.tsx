@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { createTestDom, installComposerMedia } from "../test/virtualListLayout.ts";
 import { act, createElement, useRef, useState } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThreadContextDragGhost } from "../components/chat/ThreadContextDragGhost.tsx";
 import { endThreadContextDrag } from "../components/chat/threadContextDrag.ts";
@@ -22,6 +23,7 @@ import type { ComposerUploads } from "../useComposerAttachmentUploads.ts";
 
 let host: HTMLDivElement;
 let root: Root;
+const dom = createTestDom();
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -30,32 +32,14 @@ beforeEach(() => {
   __resetPromptStashForTests();
   endThreadContextDrag();
 
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      configurable: true,
-      value: (query: string) => ({
-        matches: false,
-        media: query,
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }),
-    });
-  }
+  installComposerMedia();
 
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
+  ({ host, root } = dom.mount());
 });
 
 afterEach(() => {
   endThreadContextDrag();
-  act(() => root.unmount());
-  host.remove();
+  dom.cleanup();
   vi.restoreAllMocks();
 });
 

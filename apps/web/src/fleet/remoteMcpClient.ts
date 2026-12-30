@@ -1,8 +1,8 @@
-// Host HTTP client + reactive external store for M5 Remote MCP Connect (#363 frozen contract).
-// Talks to local goat2-host endpoints /api/fleet/remote-mcp/{status,settings,grants,revoke,revoke-all}.
 // Never persists minted g2mcp_ tokens to disk, localStorage, or URLs.
+import { authHeaders } from "../host/authHeaders.ts";
 import { useSyncExternalStore } from "react";
-import { resolveHostHttpConfig, type FleetHostHttpConfig } from "./fleetControlClient.ts";
+import type { FleetHostHttpConfig } from "./fleetControlClient.ts";
+import { createFleetStatusStore, type FleetStatusSnapshot } from "./fleetStatusStore.ts";
 import { asRecord, asNonEmptyString as asString } from "~/lib/records.ts";
 
 export type RemoteMcpScope = "mcp:read" | "mcp:read mcp:act" | "mcp:full";
@@ -36,13 +36,7 @@ export interface RemoteMcpMintResult {
   readonly token: string;
 }
 
-export interface RemoteMcpStoreSnapshot {
-  readonly phase: "idle" | "loading" | "ready" | "error";
-  readonly data: RemoteMcpStatusPayload | null;
-  readonly error: string | null;
-  readonly saving: boolean;
-  readonly fakeMode: boolean;
-}
+export type RemoteMcpStoreSnapshot = FleetStatusSnapshot<RemoteMcpStatusPayload>;
 
 export type RemoteMcpFakeVariant = "off" | "active" | "remote_locked";
 
@@ -104,12 +98,6 @@ export function parseRemoteMcpStatus(raw: unknown): RemoteMcpStatusPayload | nul
   };
 }
 
-function authHeaders(token: string, json = false): Record<string, string> {
-  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
-  if (json) headers["Content-Type"] = "application/json";
-  return headers;
-}
-
 async function readError(res: Response, fallback: string): Promise<string> {
   try {
     const body = asRecord(await res.json());
@@ -121,16 +109,28 @@ async function readError(res: Response, fallback: string): Promise<string> {
   return fallback;
 }
 
+async function remoteMcpRequest(
+  config: FleetHostHttpConfig,
+  fetchImpl: FetchLike,
+  path: string,
+  failure: string,
+  body?: object,
+): Promise<Response> {
+  const res = await fetchImpl(`${config.baseUrl}/api/fleet/remote-mcp/${path}`, {
+    method: body ? "POST" : "GET",
+    cache: "no-store",
+    headers: authHeaders(config.token, body !== undefined, "include"),
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  if (!res.ok) throw new Error(await readError(res, `${failure} (${res.status})`));
+  return res;
+}
+
 export async function fetchRemoteMcpStatus(
   config: FleetHostHttpConfig,
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<RemoteMcpStatusPayload> {
-  const res = await fetchImpl(`${config.baseUrl}/api/fleet/remote-mcp/status`, {
-    method: "GET",
-    cache: "no-store",
-    headers: authHeaders(config.token),
-  });
-  if (!res.ok) throw new Error(await readError(res, `remote mcp status failed (${res.status})`));
+  const res = await remoteMcpRequest(config, fetchImpl, "status", "remote mcp status failed");
   const parsed = parseRemoteMcpStatus(await res.json());
   if (!parsed) throw new Error("malformed remote mcp status response");
   return parsed;
@@ -141,13 +141,7 @@ export async function saveRemoteMcpSettings(
   update: { readonly enabled?: boolean; readonly defaultScope?: RemoteMcpScope },
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<RemoteMcpStatusPayload> {
-  const res = await fetchImpl(`${config.baseUrl}/api/fleet/remote-mcp/settings`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: JSON.stringify(update),
-  });
-  if (!res.ok) throw new Error(await readError(res, `remote mcp settings failed (${res.status})`));
+  const res = await remoteMcpRequest(config, fetchImpl, "settings", "remote mcp settings failed", update);
   const parsed = parseRemoteMcpStatus(await res.json());
   if (!parsed) throw new Error("malformed remote mcp settings response");
   return parsed;
@@ -163,13 +157,7 @@ export async function mintRemoteMcpGrant(
   },
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<RemoteMcpMintResult> {
-  const res = await fetchImpl(`${config.baseUrl}/api/fleet/remote-mcp/grants`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: JSON.stringify(input),
-  });
-  if (!res.ok) throw new Error(await readError(res, `client token creation failed (${res.status})`));
+  const res = await remoteMcpRequest(config, fetchImpl, "grants", "client token creation failed", input);
   const rec = asRecord(await res.json());
   const grant = parseRemoteMcpGrant(rec?.grant);
   const token = asString(rec?.token);
@@ -182,26 +170,14 @@ export async function revokeRemoteMcpGrant(
   grantId: string,
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<void> {
-  const res = await fetchImpl(`${config.baseUrl}/api/fleet/remote-mcp/revoke`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: JSON.stringify({ grantId }),
-  });
-  if (!res.ok) throw new Error(await readError(res, `revoke failed (${res.status})`));
+  await remoteMcpRequest(config, fetchImpl, "revoke", "revoke failed", { grantId });
 }
 
 export async function revokeAllRemoteMcpGrants(
   config: FleetHostHttpConfig,
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<void> {
-  const res = await fetchImpl(`${config.baseUrl}/api/fleet/remote-mcp/revoke-all`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: JSON.stringify({}),
-  });
-  if (!res.ok) throw new Error(await readError(res, `revoke-all failed (${res.status})`));
+  await remoteMcpRequest(config, fetchImpl, "revoke-all", "revoke-all failed", {});
 }
 
 export function buildMcpClientJsonSnippet(endpoint: string, token: string): string {
@@ -268,101 +244,28 @@ export function buildFakeRemoteMcpStatus(variant: RemoteMcpFakeVariant = "active
   };
 }
 
-// ---------- Shared External Store (zero component useEffects) ----------
+const store = createFleetStatusStore<RemoteMcpStatusPayload, RemoteMcpFakeVariant>(
+  fetchRemoteMcpStatus,
+  "Could not read Remote MCP status",
+  buildFakeRemoteMcpStatus,
+  "active",
+);
 
-const INITIAL_SNAPSHOT: RemoteMcpStoreSnapshot = {
-  phase: "idle",
-  data: null,
-  error: null,
-  saving: false,
-  fakeMode: false,
-};
+export const setRemoteMcpTarget = store.setTarget;
+export const configureRemoteMcpFakeMode = store.configureFakeMode;
+export const refreshRemoteMcpStatus = store.refresh;
+export const __resetRemoteMcpStoreForTests = store.resetForTests;
+export const remoteMcpTargetGeneration = store.targetGeneration;
 
-let storeState: RemoteMcpStoreSnapshot = INITIAL_SNAPSHOT;
-const listeners = new Set<() => void>();
-let hydratedBase: string | null = null;
-let testConfigOverride: FleetHostHttpConfig | null | undefined;
-let testFetchOverride: FetchLike | undefined;
-/** Another machine whose Remote MCP Connect this store reads and changes (Fleet > Routing scoped to it); null: this host. */
-let targetOverride: { readonly config: FleetHostHttpConfig; readonly fetchImpl: FetchLike } | null = null;
-/** Bumped on every target switch: an answer from an earlier target never lands in the current view. */
-let targetGeneration = 0;
-
-/** Which target the store reads now: an action confirmed after a switch compares it and stops. */
-export function remoteMcpTargetGeneration(): number {
-  return targetGeneration;
-}
-
-/** Point the store at another machine (or back at this host with null); the next read starts fresh. */
-export function setRemoteMcpTarget(target: { readonly config: FleetHostHttpConfig; readonly fetchImpl: FetchLike } | null): void {
-  if ((target?.config.baseUrl ?? null) === (targetOverride?.config.baseUrl ?? null)) return;
-  targetOverride = target;
-  targetGeneration += 1;
-  hydratedBase = null;
-  emit(INITIAL_SNAPSHOT);
-  // The band is already open: read the new machine now.
-  if (listeners.size > 0) void refreshRemoteMcpStatus();
-}
-
-function emit(next: RemoteMcpStoreSnapshot): void {
-  storeState = next;
-  for (const listener of listeners) listener();
-}
-
-function activeConfig(): FleetHostHttpConfig | null {
-  if (targetOverride) return targetOverride.config;
-  if (testConfigOverride !== undefined) return testConfigOverride;
-  return resolveHostHttpConfig();
-}
-
-function activeFetch(): FetchLike {
-  return targetOverride?.fetchImpl ?? testFetchOverride ?? globalThis.fetch;
-}
-
-export function configureRemoteMcpFakeMode(enabled: boolean, variant: RemoteMcpFakeVariant = "active"): void {
-  if (!enabled) {
-    if (storeState.fakeMode) {
-      hydratedBase = null;
-      emit(INITIAL_SNAPSHOT);
-    }
-    return;
-  }
-  if (storeState.fakeMode && hydratedBase === `fake:${variant}`) return;
-  hydratedBase = `fake:${variant}`;
-  emit({
-    phase: "ready",
-    data: buildFakeRemoteMcpStatus(variant),
-    error: null,
-    saving: false,
-    fakeMode: true,
-  });
-}
-
-export async function refreshRemoteMcpStatus(): Promise<RemoteMcpStatusPayload | null> {
-  if (storeState.fakeMode) return storeState.data;
-  const config = activeConfig();
-  if (!config) return null;
-  const gen = targetGeneration;
-  const fetchImpl = activeFetch();
-  hydratedBase = config.baseUrl;
-  emit({ ...storeState, phase: storeState.data ? storeState.phase : "loading", error: null });
-  try {
-    const data = await fetchRemoteMcpStatus(config, fetchImpl);
-    if (gen !== targetGeneration) return null;
-    emit({ ...storeState, phase: "ready", data, error: null });
-    return data;
-  } catch (err) {
-    if (gen !== targetGeneration) return null;
-    const msg = err instanceof Error ? err.message : "Could not read Remote MCP status";
-    emit({ ...storeState, phase: "error", error: msg });
-    return null;
-  }
+export function useRemoteMcpStatus(): RemoteMcpStoreSnapshot {
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 }
 
 export async function updateRemoteMcpSettings(update: {
   readonly enabled?: boolean;
   readonly defaultScope?: RemoteMcpScope;
 }): Promise<RemoteMcpStatusPayload | null> {
+  const storeState = store.getSnapshot();
   if (storeState.fakeMode && storeState.data) {
     const nextEnabled = update.enabled ?? storeState.data.enabled;
     const next: RemoteMcpStatusPayload = {
@@ -372,25 +275,14 @@ export async function updateRemoteMcpSettings(update: {
       mcpEndpoint: nextEnabled ? (storeState.data.mcpEndpoint ?? "https://mcp.trygoat.ai/m/node-mbp-hub/mcp") : null,
       defaultScope: update.defaultScope ?? storeState.data.defaultScope,
     };
-    emit({ ...storeState, data: next, saving: false, error: null });
+    store.emit({ ...storeState, data: next, saving: false, error: null });
     return next;
   }
-  const config = activeConfig();
-  if (!config) return null;
-  const gen = targetGeneration;
-  const fetchImpl = activeFetch();
-  emit({ ...storeState, saving: true, error: null });
-  try {
-    const data = await saveRemoteMcpSettings(config, update, fetchImpl);
-    if (gen !== targetGeneration) return null;
-    emit({ ...storeState, phase: "ready", data, saving: false, error: null });
-    return data;
-  } catch (err) {
-    if (gen !== targetGeneration) return null;
-    const msg = err instanceof Error ? err.message : "Could not update Remote MCP settings";
-    emit({ ...storeState, saving: false, error: msg });
-    throw err;
-  }
+  return store.save(
+    (config, fetchImpl) => saveRemoteMcpSettings(config, update, fetchImpl),
+    (data) => ({ phase: "ready", data, error: null }),
+    "Could not update Remote MCP settings",
+  );
 }
 
 export async function createRemoteMcpClientToken(input: {
@@ -399,6 +291,7 @@ export async function createRemoteMcpClientToken(input: {
   readonly ttlDays: RemoteMcpTtlDays;
   readonly confirmAutonomous?: boolean;
 }): Promise<RemoteMcpMintResult | null> {
+  const storeState = store.getSnapshot();
   if (storeState.fakeMode && storeState.data) {
     const now = Date.now();
     const id = `gr_demo_${now.toString(36)}`;
@@ -413,7 +306,7 @@ export async function createRemoteMcpClientToken(input: {
       lastSeenAtMs: null,
       callCount: 0,
     };
-    emit({
+    store.emit({
       ...storeState,
       data: { ...storeState.data, grants: [grant, ...storeState.data.grants] },
       saving: false,
@@ -421,35 +314,21 @@ export async function createRemoteMcpClientToken(input: {
     });
     return { grant, token: `g2mcp_${id}.demo_preview_secret_token_shown_once` };
   }
-  const config = activeConfig();
-  if (!config) return null;
-  const gen = targetGeneration;
-  const fetchImpl = activeFetch();
-  emit({ ...storeState, saving: true, error: null });
-  try {
-    const minted = await mintRemoteMcpGrant(config, input, fetchImpl);
-    // Another machine was chosen meanwhile: its view never shows this token.
-    if (gen !== targetGeneration) return null;
-    const current = storeState.data;
-    emit({
-      ...storeState,
+  return store.save(
+    (config, fetchImpl) => mintRemoteMcpGrant(config, input, fetchImpl),
+    (minted, current) => ({
       phase: "ready",
       data: current ? { ...current, grants: [minted.grant, ...current.grants] } : current,
-      saving: false,
       error: null,
-    });
-    return minted;
-  } catch (err) {
-    if (gen !== targetGeneration) return null;
-    const msg = err instanceof Error ? err.message : "Could not create client token";
-    emit({ ...storeState, saving: false, error: msg });
-    throw err;
-  }
+    }),
+    "Could not create client token",
+  );
 }
 
 export async function revokeRemoteMcpClientToken(grantId: string): Promise<void> {
+  const storeState = store.getSnapshot();
   if (storeState.fakeMode && storeState.data) {
-    emit({
+    store.emit({
       ...storeState,
       data: {
         ...storeState.data,
@@ -459,33 +338,19 @@ export async function revokeRemoteMcpClientToken(grantId: string): Promise<void>
     });
     return;
   }
-  const config = activeConfig();
-  if (!config) return;
-  const gen = targetGeneration;
-  const fetchImpl = activeFetch();
-  emit({ ...storeState, saving: true, error: null });
-  try {
-    await revokeRemoteMcpGrant(config, grantId, fetchImpl);
-    if (gen !== targetGeneration) return;
-    const current = storeState.data;
-    emit({
-      ...storeState,
-      data: current
-        ? { ...current, grants: current.grants.filter((g) => g.grantId !== grantId) }
-        : current,
-      saving: false,
-    });
-  } catch (err) {
-    if (gen !== targetGeneration) return;
-    const msg = err instanceof Error ? err.message : "Could not revoke client token";
-    emit({ ...storeState, saving: false, error: msg });
-    throw err;
-  }
+  await store.save(
+    (config, fetchImpl) => revokeRemoteMcpGrant(config, grantId, fetchImpl),
+    (_, current) => ({
+      data: current ? { ...current, grants: current.grants.filter((g) => g.grantId !== grantId) } : current,
+    }),
+    "Could not revoke client token",
+  );
 }
 
 export async function disconnectAndRevokeAllRemoteMcp(): Promise<void> {
+  const storeState = store.getSnapshot();
   if (storeState.fakeMode && storeState.data) {
-    emit({
+    store.emit({
       ...storeState,
       data: {
         ...storeState.data,
@@ -498,52 +363,12 @@ export async function disconnectAndRevokeAllRemoteMcp(): Promise<void> {
     });
     return;
   }
-  const config = activeConfig();
-  if (!config) return;
-  const gen = targetGeneration;
-  const fetchImpl = activeFetch();
-  emit({ ...storeState, saving: true, error: null });
-  try {
-    await revokeAllRemoteMcpGrants(config, fetchImpl);
-    const refreshed = await fetchRemoteMcpStatus(config, fetchImpl);
-    if (gen !== targetGeneration) return;
-    emit({ ...storeState, phase: "ready", data: refreshed, saving: false, error: null });
-  } catch (err) {
-    if (gen !== targetGeneration) return;
-    const msg = err instanceof Error ? err.message : "Could not revoke all client tokens";
-    emit({ ...storeState, saving: false, error: msg });
-    throw err;
-  }
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  if (!storeState.fakeMode) {
-    const config = activeConfig();
-    if (config && hydratedBase !== config.baseUrl) {
-      void refreshRemoteMcpStatus();
-    }
-  }
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-function getSnapshot(): RemoteMcpStoreSnapshot {
-  return storeState;
-}
-
-export function useRemoteMcpStatus(): RemoteMcpStoreSnapshot {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
-
-export function __resetRemoteMcpStoreForTests(opts?: {
-  readonly snapshot?: RemoteMcpStoreSnapshot;
-  readonly config?: FleetHostHttpConfig | null;
-  readonly fetchImpl?: FetchLike;
-}): void {
-  hydratedBase = null;
-  testConfigOverride = opts?.config;
-  testFetchOverride = opts?.fetchImpl;
-  emit(opts?.snapshot ?? INITIAL_SNAPSHOT);
+  await store.save(
+    async (config, fetchImpl) => {
+      await revokeAllRemoteMcpGrants(config, fetchImpl);
+      return fetchRemoteMcpStatus(config, fetchImpl);
+    },
+    (data) => ({ phase: "ready", data, error: null }),
+    "Could not revoke all client tokens",
+  );
 }

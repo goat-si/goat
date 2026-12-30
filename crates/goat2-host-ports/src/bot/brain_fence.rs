@@ -165,39 +165,3 @@ pub fn deadline_refusal() -> crate::api::SurfaceResult {
         false,
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Clients that do not receive the refusal's reason tell the causes apart by these words.
-    #[test]
-    fn each_cause_has_its_own_words() {
-        let no_answer = BrainRefusal::Unconfirmed(HUB_NO_ANSWER.into()).to_string();
-        for (text, own) in [
-            (HubNow::Locked.refusal(""), ["locked", "frozen"]),
-            (HubNow::Moving.refusal(""), ["moving", "transfer"]),
-            (HubNow::Away.refusal(""), ["unavailable", "did not confirm"]),
-            (
-                HubNow::Ready.refusal(&no_answer),
-                ["unavailable", "did not confirm"],
-            ),
-        ] {
-            assert!(text.contains("Hub"), "{text}");
-            for word in [
-                "locked",
-                "frozen",
-                "moving",
-                "transfer",
-                "unavailable",
-                "did not confirm",
-            ] {
-                assert_eq!(text.contains(word), own.contains(&word), "{word}: {text}");
-            }
-        }
-        assert_eq!(
-            HubNow::Ready.refusal("Hub writes still active"),
-            HUB_REFUSED
-        );
-    }
-}

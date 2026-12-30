@@ -146,6 +146,106 @@ impl StderrTail {
     }
 }
 
+/// Outcome of reading one length-bounded `\n`-terminated line via [read_capped_line].
+#[derive(Debug, PartialEq, Eq)]
+pub enum CappedLine {
+    /// A complete line (with trailing `\n` / `\r\n` stripped) within `max_bytes`.
+    Line(String),
+    /// More than `max_bytes` arrived before `\n` (or EOF). The reader is left positioned within
+    /// the oversized line (never past its terminating `\n`), so callers may either abort
+    /// immediately or call [discard_until_newline] to resume at the next line.
+    TooLong,
+    /// End of stream reached before any bytes of a new line.
+    Eof,
+}
+
+/// Read one `\n`-terminated line up to `max_bytes` without allocating past `max_bytes`.
+///
+/// Returns [CappedLine::TooLong] as soon as more than `max_bytes` arrive before a newline (even
+/// when no newline is ever sent), keeping memory strictly bounded. On [CappedLine::TooLong], the
+/// reader is left before the oversized line's `\n` so callers can abort immediately or call
+/// [discard_until_newline] before reading the next line.
+pub async fn read_capped_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<CappedLine> {
+    use tokio::io::AsyncBufReadExt;
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(CappedLine::Eof);
+            }
+            if buf.len() > max_bytes {
+                return Ok(CappedLine::TooLong);
+            }
+            return Ok(CappedLine::Line(String::from_utf8_lossy(&buf).into_owned()));
+        }
+        if let Some(nl) = available.iter().position(|&b| b == b'\n') {
+            let mut content = &available[..nl];
+            if content.last() == Some(&b'\r') {
+                content = &content[..content.len() - 1];
+            } else if nl == 0 && buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            if buf.len() + content.len() > max_bytes {
+                // Leave `\n` in the reader so `discard_until_newline` always terminates on this
+                // exact line rather than consuming the following line.
+                reader.consume(nl);
+                return Ok(CappedLine::TooLong);
+            }
+            buf.extend_from_slice(content);
+            reader.consume(nl + 1);
+            return Ok(CappedLine::Line(String::from_utf8_lossy(&buf).into_owned()));
+        }
+        // Allow one extra trailing `\r` in case the next chunk begins with `\n` (`\r\n` split).
+        let limit = if available.last() == Some(&b'\r') {
+            max_bytes + 1
+        } else {
+            max_bytes
+        };
+        if buf.len() + available.len() > limit {
+            let n = available.len();
+            reader.consume(n);
+            return Ok(CappedLine::TooLong);
+        }
+        buf.extend_from_slice(available);
+        let n = available.len();
+        reader.consume(n);
+    }
+}
+
+/// Discard bytes from `reader` through the next `\n` (or EOF) without allocating.
+///
+/// Pair with [read_capped_line] after [CappedLine::TooLong] when the caller wants to skip an
+/// oversized line and continue parsing subsequent lines.
+pub async fn discard_until_newline<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncBufReadExt;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(());
+        }
+        if let Some(nl) = available.iter().position(|&b| b == b'\n') {
+            reader.consume(nl + 1);
+            return Ok(());
+        }
+        let n = available.len();
+        reader.consume(n);
+    }
+}
+
+/// Drain `reader` to EOF with a fixed 4 KiB buffer so a verbose child never receives `SIGPIPE`
+/// or blocks on a full pipe, while keeping memory bounded on unbounded output.
+pub async fn drain_to_eof<R: tokio::io::AsyncRead + Unpin>(mut reader: R) {
+    use tokio::io::AsyncReadExt;
+    let mut discard = [0u8; 4096];
+    while matches!(reader.read(&mut discard).await, Ok(n) if n > 0) {}
+}
+
 /// Appends `chunk` onto `current`, front-trimming to at most `max_chars` Unicode scalar values.
 pub fn append_char_tail(current: &mut String, chunk: &str, max_chars: usize) {
     current.push_str(chunk);
@@ -712,5 +812,86 @@ mod tests {
         let out = cmd.output().expect("spawn sh");
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout), "[][][][][][][][][]");
+    }
+
+    #[tokio::test]
+    async fn read_capped_line_handles_crlf_splits_eof_and_resumes_after_too_long() {
+        let mut reader = tokio::io::BufReader::with_capacity(4, &b"1234567890\r\nok\n"[..]);
+        assert_eq!(
+            read_capped_line(&mut reader, 10).await.unwrap(),
+            CappedLine::Line("1234567890".to_owned())
+        );
+        assert_eq!(
+            read_capped_line(&mut reader, 10).await.unwrap(),
+            CappedLine::Line("ok".to_owned())
+        );
+        assert_eq!(
+            read_capped_line(&mut reader, 10).await.unwrap(),
+            CappedLine::Eof
+        );
+
+        // Split `\r\n` right at `max_bytes` boundary.
+        let mut reader = tokio::io::BufReader::with_capacity(11, &b"1234567890\r\nnext\n"[..]);
+        assert_eq!(
+            read_capped_line(&mut reader, 10).await.unwrap(),
+            CappedLine::Line("1234567890".to_owned())
+        );
+        assert_eq!(
+            read_capped_line(&mut reader, 10).await.unwrap(),
+            CappedLine::Line("next".to_owned())
+        );
+
+        // Oversized line whose `\n` is inside the first buffer chunk: `discard_until_newline`
+        // consumes only the oversized line and leaves the next line intact.
+        let mut reader = tokio::io::BufReader::with_capacity(64, &b"12345678901\nafter\n"[..]);
+        assert_eq!(
+            read_capped_line(&mut reader, 10).await.unwrap(),
+            CappedLine::TooLong
+        );
+        discard_until_newline(&mut reader).await.unwrap();
+        assert_eq!(
+            read_capped_line(&mut reader, 10).await.unwrap(),
+            CappedLine::Line("after".to_owned())
+        );
+
+        // Huge oversized line spanning many buffer fills + resumption on the next line.
+        let mut input = vec![b'x'; 256 * 1024];
+        input.push(b'\n');
+        input.extend_from_slice(b"https://accounts.x.ai/device?user_code=ABCD-1234\r\n");
+        let mut reader = tokio::io::BufReader::with_capacity(4096, input.as_slice());
+        assert_eq!(
+            read_capped_line(&mut reader, 4096).await.unwrap(),
+            CappedLine::TooLong
+        );
+        discard_until_newline(&mut reader).await.unwrap();
+        assert_eq!(
+            read_capped_line(&mut reader, 4096).await.unwrap(),
+            CappedLine::Line("https://accounts.x.ai/device?user_code=ABCD-1234".to_owned())
+        );
+        assert_eq!(
+            read_capped_line(&mut reader, 4096).await.unwrap(),
+            CappedLine::Eof
+        );
+
+        // Huge no-newline EOF-terminated stream.
+        let huge_no_nl = vec![b'z'; 256 * 1024];
+        let mut reader = tokio::io::BufReader::with_capacity(4096, huge_no_nl.as_slice());
+        assert_eq!(
+            read_capped_line(&mut reader, 4096).await.unwrap(),
+            CappedLine::TooLong
+        );
+        discard_until_newline(&mut reader).await.unwrap();
+        assert_eq!(
+            read_capped_line(&mut reader, 4096).await.unwrap(),
+            CappedLine::Eof
+        );
+    }
+
+    #[tokio::test]
+    async fn drain_to_eof_consumes_entire_stream() {
+        let data = vec![b'a'; 32 * 1024];
+        let mut cursor = std::io::Cursor::new(data);
+        drain_to_eof(&mut cursor).await;
+        assert_eq!(cursor.position() as usize, 32 * 1024);
     }
 }

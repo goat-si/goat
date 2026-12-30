@@ -13,6 +13,54 @@ mod rollup_rows;
 
 pub const INDEX_FILE: &str = "cards.sqlite";
 pub const SCHEMA_VERSION: i64 = 1;
+/// Meta key recording the OS boot identifier while a writable store is open. Cleared durably on
+/// clean shutdown; if a subsequent open sees a non-empty boot ID from an *earlier* OS boot, the
+/// host experienced an unclean power loss/reboot and `cards.sqlite` is rebuilt from canonical
+/// `threads/*/goat.jsonl` logs.
+pub const META_UNCLEAN_BOOT_ID: &str = "unclean_boot_id";
+
+/// Stable identifier for the current OS boot (changes on reboot/power loss, never on `SIGKILL`
+/// process crash). Returns `None` on platforms without an OS boot identifier, causing
+/// [`Index::mark`] to fall back to `synchronous=FULL`.
+pub fn os_boot_id() -> Option<&'static str> {
+    static BOOT_ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    BOOT_ID.get_or_init(read_os_boot_id).as_deref()
+}
+
+#[cfg(target_os = "linux")]
+fn read_os_boot_id() -> Option<String> {
+    let raw = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn read_os_boot_id() -> Option<String> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_BOOTTIME];
+    let mut tv = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let mut len = std::mem::size_of::<libc::timeval>();
+    // SAFETY: `mib` has 2 elements and `tv` has `len` writable bytes for `KERN_BOOTTIME`.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            (&mut tv as *mut libc::timeval).cast::<libc::c_void>(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0 && len == std::mem::size_of::<libc::timeval>() && tv.tv_sec > 0)
+        .then(|| format!("{}.{}", tv.tv_sec, tv.tv_usec))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn read_os_boot_id() -> Option<String> {
+    None
+}
 /// Cap the WAL journal size after checkpoints (`perf.md` #9: 64 MiB).
 pub const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 /// Run passive WAL checkpoint + incremental vacuum every this many write/delete ops.
@@ -218,6 +266,24 @@ impl Index {
             drop(conn);
             return Ok(Err(None));
         }
+        // If a previous writable store exited uncleanly AND the OS rebooted/lost power since then,
+        // unsynced `synchronous=NORMAL` WAL frames may have rolled back. Rebuild from canonical
+        // `threads/*/goat.jsonl` logs so no active run settlement, card update, or delete is missed.
+        let unclean_boot: Option<String> = match conn.query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            params![META_UNCLEAN_BOOT_ID],
+            |r| r.get(0),
+        ) {
+            Ok(v) => Some(v),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => return Err(e),
+        };
+        if let Some(stored) = unclean_boot.as_deref().filter(|s| !s.is_empty())
+            && os_boot_id() != Some(stored)
+        {
+            drop(conn);
+            return Ok(Err(None));
+        }
         // Best effort: a file that keeps them still works, only its writes stay slower.
         let _ = conn.execute_batch(DROP_OLD_CARD_INDEXES);
         conn.execute_batch(rollup_rows::TABLES)?;
@@ -376,9 +442,33 @@ impl Index {
         rows.collect()
     }
 
-    /// Set the dirty/creating marks, committed durably (synchronous=FULL) before the caller writes
-    /// to the log.
+    /// Set the dirty/creating marks before the caller appends to the log.
+    ///
+    /// On platforms with a kernel boot ID (macOS, Linux), `cards.sqlite` stays on WAL
+    /// `PRAGMA synchronous=NORMAL` (zero `F_FULLFSYNC` under `self.shared` on hot appends):
+    /// - Process crashes (`SIGKILL`, panic, OOM) on the same boot preserve the WAL in the OS page
+    ///   cache, so `dirty=1` is recovered on restart.
+    /// - OS power loss / kernel panic changes `os_boot_id()`, which mismatches the durably stored
+    ///   `META_UNCLEAN_BOOT_ID` and triggers a clean rebuild from canonical `threads/*/goat.jsonl`.
+    ///
+    /// Falls back to [`Self::mark_durable`] (`synchronous=FULL`) if the platform lacks a boot ID.
     pub fn mark(&self, id: &str, dirty: bool, creating: bool) -> Result<()> {
+        if os_boot_id().is_none() {
+            return self.mark_durable(id, dirty, creating);
+        }
+        self.conn.execute(
+            "INSERT INTO cards (id, dirty, creating) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET dirty = excluded.dirty, creating = excluded.creating,
+               doc = CASE WHEN excluded.creating = 1 THEN NULL ELSE doc END",
+            params![id, dirty as i64, creating as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Durable variant of [`Self::mark`] (`PRAGMA synchronous=FULL`) for rare structural
+    /// transitions (`create_thread`, `delete_thread`, `purge_connector_data`) that mutate
+    /// directory/log layout before updating the index row.
+    pub fn mark_durable(&self, id: &str, dirty: bool, creating: bool) -> Result<()> {
         self.set_sync(true)?;
         let result = self.conn.execute(
             "INSERT INTO cards (id, dirty, creating) VALUES (?1, ?2, ?3)
@@ -492,6 +582,15 @@ impl Index {
             params![key, value],
         )?;
         Ok(())
+    }
+
+    /// Durably persist one `meta` key (`PRAGMA synchronous=FULL`), used once on store open/close
+    /// for [`META_UNCLEAN_BOOT_ID`].
+    pub fn set_meta_durable(&self, key: &str, value: &str) -> Result<()> {
+        self.set_sync(true)?;
+        let result = self.set_meta(key, value);
+        self.set_sync(false)?;
+        result
     }
 }
 
@@ -638,63 +737,6 @@ mod tests {
         assert!(rows[0].dirty);
     }
 
-    /// Times card-row upserts with and without the old secondary indexes:
-    /// `cargo test -p goat2-thread-store --lib index::tests::card_upsert_cost -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "timing benchmark, run by hand"]
-    fn card_upsert_cost_with_and_without_the_old_secondary_indexes() {
-        const ROWS: usize = 20_000;
-        let doc = "x".repeat(2_048);
-        for with_old_indexes in [true, false] {
-            let dir = tempfile::tempdir().unwrap();
-            let (mut index, _) = Index::open(&dir.path().join(INDEX_FILE), false).unwrap();
-            if with_old_indexes {
-                index.conn.execute_batch(OLD_CARD_INDEXES).unwrap();
-            }
-            let started = std::time::Instant::now();
-            for round in 0..2 {
-                let tx = index.conn.transaction().unwrap();
-                {
-                    let mut stmt = tx
-                        .prepare(
-                            "INSERT INTO cards (id, card_seq, kind, status, parent_thread_id, bot_id,
-                               project_id, cwd, archived, updated_at, dirty, creating, active_run, doc)
-                             VALUES (?1, ?2, 'user', ?3, ?4, ?5, ?6, ?7, 0, ?8, 0, 0, ?9, ?10)
-                             ON CONFLICT(id) DO UPDATE SET card_seq = excluded.card_seq,
-                               status = excluded.status, updated_at = excluded.updated_at,
-                               active_run = excluded.active_run, doc = excluded.doc",
-                        )
-                        .unwrap();
-                    for i in 0..ROWS {
-                        stmt.execute(params![
-                            format!("thread-{i:08}"),
-                            (round * ROWS + i) as i64,
-                            if (i + round) % 3 == 0 {
-                                "running"
-                            } else {
-                                "idle"
-                            },
-                            format!("parent-{}", i % 97),
-                            format!("bot-{}", i % 11),
-                            format!("project-{}", i % 23),
-                            format!("/work/project-{}/{}", i % 23, i % 7),
-                            format!("2026-12-11T00:00:{:02}.{round}Z", i % 60),
-                            ((i + round) % 5 == 0) as i64,
-                            doc,
-                        ])
-                        .unwrap();
-                    }
-                }
-                tx.commit().unwrap();
-            }
-            println!(
-                "{} upserts, old indexes {with_old_indexes}: {:?}",
-                ROWS * 2,
-                started.elapsed()
-            );
-        }
-    }
-
     #[test]
     fn new_index_enables_incremental_auto_vacuum_wal_and_journal_size_limit() {
         let dir = tempfile::tempdir().unwrap();
@@ -750,5 +792,90 @@ mod tests {
             .unwrap();
         assert_eq!(mmap, MMAP_SIZE_BYTES);
         reopened.maintain().unwrap();
+    }
+
+    #[test]
+    fn mark_stays_on_synchronous_normal_in_wal_and_persists_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(INDEX_FILE);
+        let (index, _) = Index::open(&path, true).unwrap();
+
+        // SQLite PRAGMA synchronous: 0=OFF, 1=NORMAL, 2=FULL.
+        let sync_before: i64 = index
+            .conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            sync_before, 1,
+            "cards.sqlite WAL index must open with synchronous=NORMAL (1)"
+        );
+
+        index.mark("thr-normal-1", true, false).unwrap();
+        index.mark("thr-creating-2", true, true).unwrap();
+        index.set_meta("complete", "1").unwrap();
+
+        let sync_after: i64 = index
+            .conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            sync_after, 1,
+            "Index::mark must stay on synchronous=NORMAL (1) without toggling FULL"
+        );
+        drop(index);
+
+        let (reopened, reason) = Index::open(&path, true).unwrap();
+        assert!(
+            reason.is_none(),
+            "clean WAL reopen should not rebuild: {reason:?}"
+        );
+        let mut rows = reopened.load_all().unwrap();
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "thr-creating-2");
+        assert!(rows[0].dirty && rows[0].creating);
+        assert_eq!(rows[1].id, "thr-normal-1");
+        assert!(rows[1].dirty && !rows[1].creating);
+    }
+
+    #[test]
+    fn unclean_previous_boot_id_forces_rebuild_while_same_boot_or_clean_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(INDEX_FILE);
+        let (index, _) = Index::open(&path, true).unwrap();
+        index.mark("thr-1", true, false).unwrap();
+        index.set_meta("complete", "1").unwrap();
+
+        // Same boot ID (process crash / SIGKILL without reboot): WAL intact -> loads without rebuild.
+        let current = os_boot_id().expect("Linux/macOS must expose an OS boot ID");
+        index
+            .set_meta_durable(META_UNCLEAN_BOOT_ID, current)
+            .unwrap();
+        drop(index);
+        let (reopened, reason) = Index::open(&path, true).unwrap();
+        assert!(
+            reason.is_none(),
+            "same-boot unclean reopen must reuse intact WAL: {reason:?}"
+        );
+
+        // Clean shutdown clears META_UNCLEAN_BOOT_ID -> loads without rebuild.
+        reopened.set_meta_durable(META_UNCLEAN_BOOT_ID, "").unwrap();
+        drop(reopened);
+        let (clean, reason) = Index::open(&path, true).unwrap();
+        assert!(
+            reason.is_none(),
+            "clean shutdown must load without rebuild: {reason:?}"
+        );
+
+        // Stale boot ID from a prior OS boot (power loss / reboot while open) -> forces rebuild.
+        clean
+            .set_meta_durable(META_UNCLEAN_BOOT_ID, "prior-boot-before-power-loss")
+            .unwrap();
+        drop(clean);
+        let (_rebuilt, reason) = Index::open(&path, true).unwrap();
+        assert!(
+            matches!(reason, Some(RebuildReason::Incomplete)),
+            "power-loss boot ID mismatch must force rebuild, got {reason:?}"
+        );
     }
 }

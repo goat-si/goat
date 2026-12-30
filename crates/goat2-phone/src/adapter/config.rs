@@ -7,7 +7,7 @@ use crate::guards::{PixelGuard, PrivacyCurtainGate, ProtectedAppsConfig, UrlOpen
 use crate::protocol::{ClipboardCapabilityScope, PolicyGuard, SecretProvider};
 use crate::sidecar::SidecarConfig;
 
-/// Configuration for [`Goat2PhoneAdapter`].
+/// Configuration for [`super::Goat2PhoneAdapter`].
 #[derive(Default)]
 pub struct Goat2PhoneConfig {
     pub sidecar: SidecarConfig,

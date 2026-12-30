@@ -1,7 +1,7 @@
 // The demo host's artifact library (docs/design/artifacts-library.md): artifact_query, artifact_facets and
 // artifact_previews over the records of one machine's in-memory store (fakeArtifacts.ts), by the shared client rules.
 import type { ArtifactRecord } from "@goat2/contracts-rs";
-import { browseArtifacts, libraryFilterKey, type ArtifactLibraryFilter, type ArtifactLibrarySort, type ArtifactLibraryView } from "./artifacts.ts";
+import { browseArtifacts, libraryFilterKey, type ArtifactLibraryFilter, type ArtifactLibrarySort, type ArtifactLibraryView } from "@goat2/client";
 import type { FakeArtifactAnswer } from "./fakeArtifacts.ts";
 
 type Frame = Readonly<Record<string, unknown>>;

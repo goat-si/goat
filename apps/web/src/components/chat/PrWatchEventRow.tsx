@@ -38,10 +38,7 @@ const STATUS_KEY: Readonly<Record<PrWatchStatus, WebTranslationKey>> = {
   other: "prWatch.status.other",
 };
 
-/**
- * The pull request watch update in a message GOAT itself sent into the thread, or null. A person's message that quotes
- * the host's words stays theirs: the projection marks the system input and its engine echo createdBy "system".
- */
+/** Only the host input and its engine echo carry system authorship. A person can quote the same text. */
 export function prWatchWakeOf(message: {
   readonly role: string;
   readonly text: string;
@@ -82,7 +79,6 @@ export function prWatchEventLabel(event: PrWatchEvent, t: T): string {
   }
 }
 
-/** The collapsed row: "PR #4856 · All 25 checks passed" or "4 PR updates · Merged #4833, #4844, #4849, #4854". */
 export function prWatchSummaryLabel(wake: PrWatchWake, t: T): string {
   const summary = summarizePrWatchWake(wake);
   if (summary.kind === "single") {
@@ -176,7 +172,6 @@ function ItemDetails({ item, t }: { item: PrWatchItem; t: T }) {
   );
 }
 
-/** One pull request watch update: a single neutral line that opens to the pull requests it names. */
 export function PrWatchEventRow({ row, wake }: { row: Extract<TimelineRow, { kind: "message" }>; wake: PrWatchWake }) {
   const ctx = use(TimelineRowCtx);
   const t = useWebT();

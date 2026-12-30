@@ -342,7 +342,7 @@ async fn patch_own_instance(
     if let Some(shares) = args.share_active_thread_mcp {
         config.0.insert(
             crate::providers::settings::ASIDE_SHARE_ACTIVE_THREAD_MCP.to_owned(),
-            shares.then(|| "true".to_owned()),
+            Some(if shares { "true" } else { "false" }.to_owned()),
         );
     }
     let frame = ClientFrame::SetProviderInstance {

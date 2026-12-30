@@ -1,8 +1,13 @@
 use super::*;
 use crate::HostMcp as _;
+use crate::api::WsHost;
 use crate::core::Host;
+use crate::core::HostOptions;
 use crate::engine::EngineEvent;
 use crate::engine::TurnStartResult;
+use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::stall::StallRecorder;
+use crate::store::LaneAStore;
 use goat2_contracts::InputId;
 use goat2_contracts::InputMode;
 use goat2_contracts::InputSource;
@@ -12,9 +17,128 @@ use goat2_contracts::RequestOpened;
 use goat2_contracts::RunId;
 use goat2_contracts::ThreadId;
 use goat2_contracts::ThreadKind;
+use goat2_contracts::{ClientFrame, ModelSelection, ProviderInstanceId, RuntimeMode};
 use std::sync::Arc;
+use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::oneshot;
+
+async fn switch_host(
+    dir: &std::path::Path,
+    script: FakeScript,
+    configure: impl FnOnce(&mut HostOptions),
+    client_request_id: &str,
+) -> (FakeEngine, Host) {
+    let (store, _) = LaneAStore::open(dir).unwrap();
+    let fake = FakeEngine::new(script);
+    let mut opts = HostOptions {
+        memory_sample: Duration::from_secs(3600),
+        ..HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into())
+    };
+    configure(&mut opts);
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(dir).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+
+    host.command(ClientFrame::SetProviderInstance {
+        req_id: "r".into(),
+        client_request_id: client_request_id.into(),
+        instance_id: "codex-2".into(),
+        driver: "codex".into(),
+        acp_agent_id: None,
+        enabled: true,
+        display_name: Some("Account 2".into()),
+        config: Default::default(),
+        environment: Vec::new(),
+        create_only: false,
+        machine: None,
+    })
+    .await
+    .unwrap();
+    (fake, host)
+}
+
+async fn start_switch_thread(
+    host: &Host,
+    req_id: String,
+    client_request_id: &str,
+    title: &str,
+) -> ThreadId {
+    host.command(ClientFrame::StartThread {
+        additional_workspace_roots: None,
+        context_records: None,
+        interaction_mode: None,
+        attachments: None,
+        machine: None,
+        req_id,
+        client_request_id: client_request_id.into(),
+        kind: ThreadKind::User,
+        title: Some(title.into()),
+        bot_id: None,
+        parent: None,
+        side_chat_of: None,
+        model_selection: Some(ModelSelection {
+            instance_id: ProviderInstanceId::new("codex"),
+            model: "gpt-6.1-terra".into(),
+            options: None,
+        }),
+        runtime_mode: Some(RuntimeMode::FullAccess),
+        cwd: Some("/tmp".into()),
+        text: Some("hello".into()),
+        mode: None,
+        workspace_strategy: None,
+        project_id: None,
+    })
+    .await
+    .unwrap()
+    .thread_id
+    .unwrap()
+}
+
+async fn send_actor_input(
+    host: &Host,
+    tid: &ThreadId,
+    req_id: &str,
+    client_request_id: &str,
+    text: &str,
+    mode: InputMode,
+) {
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: req_id.into(),
+        client_request_id: client_request_id.into(),
+        thread_id: tid.clone(),
+        text: text.into(),
+        mode,
+        attachments: None,
+        workspace_strategy: None,
+        expected_pool_owner: None,
+        model_override: None,
+        quoted_message: None,
+    })
+    .await
+    .unwrap();
+}
+
+async fn wait_for_actor(
+    timeout: Duration,
+    mut ready: impl FnMut() -> bool,
+) -> Result<(), tokio::time::error::Elapsed> {
+    tokio::time::timeout(timeout, async {
+        while !ready() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+}
 
 fn request(kind: RequestKind, run: Option<&str>, agent: bool) -> RequestOpened {
     RequestOpened {
@@ -83,92 +207,16 @@ fn the_switch_waits_for_what_the_store_would_refuse() {
 
 #[tokio::test]
 async fn rapid_same_instance_switch_race_preserves_latest_model_selection() {
-    use std::time::Duration;
-
-    use goat2_contracts::{
-        ClientFrame, ModelSelection, ProviderInstanceId, ProviderOptionSelection,
-        ProviderOptionSelectionValue, RuntimeMode,
-    };
-
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
+    use goat2_contracts::{ProviderOptionSelection, ProviderOptionSelectionValue};
 
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let fake = FakeEngine::new(FakeScript::default());
-    let opts = HostOptions {
-        memory_sample: Duration::from_secs(3600),
-        ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
-    };
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+    let (_fake, host) = switch_host(dir.path(), FakeScript::default(), |_| {}, "add-codex-2").await;
+    let thread_id = start_switch_thread(&host, "r".into(), "start-race", "switch race").await;
 
-    host.command(ClientFrame::SetProviderInstance {
-        req_id: "r".into(),
-        client_request_id: "add-codex-2".into(),
-        instance_id: "codex-2".into(),
-        driver: "codex".into(),
-        acp_agent_id: None,
-        enabled: true,
-        display_name: Some("Account 2".into()),
-        config: Default::default(),
-        environment: Vec::new(),
-        create_only: false,
-        machine: None,
-    })
-    .await
-    .unwrap();
-
-    let thread_id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "start-race".into(),
-            kind: ThreadKind::User,
-            title: Some("switch race".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: Some("hello".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while host
-            .store()
+    wait_for_actor(Duration::from_secs(5), || {
+        host.store()
             .fold(&thread_id)
-            .is_none_or(|f| f.counters.runs == 0 || f.active_run_id.is_some())
-        {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+            .is_some_and(|f| f.counters.runs != 0 && f.active_run_id.is_none())
     })
     .await
     .expect("initial turn finished");
@@ -246,86 +294,26 @@ async fn rapid_same_instance_switch_race_preserves_latest_model_selection() {
 
 #[tokio::test]
 async fn non_engine_runless_request_refuses_switch_without_interrupting_active_run() {
-    use std::time::Duration;
-
-    use goat2_contracts::{
-        ClientFrame, LogEvent, ModelSelection, ProviderInstanceId, RequestId, RequestKind,
-        RequestOpened, RuntimeMode, ThreadKind,
-    };
-    use tokio::sync::oneshot;
-
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
+    use goat2_contracts::LogEvent;
 
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let opts = HostOptions {
-        memory_sample: Duration::from_secs(3600),
-        ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
-    };
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        StallRecorder::open(dir.path()).unwrap(),
+    let (fake, host) = switch_host(
+        dir.path(),
+        FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        },
+        |_| {},
+        "add-codex-2-runless",
     )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-
-    host.command(ClientFrame::SetProviderInstance {
-        req_id: "r".into(),
-        client_request_id: "add-codex-2-runless".into(),
-        instance_id: "codex-2".into(),
-        driver: "codex".into(),
-        acp_agent_id: None,
-        enabled: true,
-        display_name: Some("Account 2".into()),
-        config: Default::default(),
-        environment: Vec::new(),
-        create_only: false,
-        machine: None,
-    })
-    .await
-    .unwrap();
-
-    let thread_id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "start-runless-blocker".into(),
-            kind: ThreadKind::User,
-            title: Some("runless blocker".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: Some("hello".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    .await;
+    let thread_id = start_switch_thread(
+        &host,
+        "r".into(),
+        "start-runless-blocker",
+        "runless blocker",
+    )
+    .await;
 
     let mut poll = tokio::time::interval(Duration::from_millis(10));
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -339,25 +327,9 @@ async fn non_engine_runless_request_refuses_switch_without_interrupting_active_r
     host.append(
         &thread_id,
         vec![LogEvent::RequestOpened(RequestOpened {
-            response_mode: None,
-            restart_questions: None,
-            resumed_after_restart: None,
-            computer_use_app: None,
-            opened_at: None,
             request_id: RequestId::new("req-host-runless"),
-            run_id: None,
-            item_id: None,
-            kind: RequestKind::Question,
             summary: "Host question".into(),
-            context: None,
-            options: None,
-            recommended: None,
-            item: None,
-            origin: None,
-            expires_at: None,
-            secret: None,
-            handoff: None,
-            code_cell_approval: None,
+            ..request(RequestKind::Question, None, false)
         })],
     )
     .expect("append non-engine runless request");
@@ -407,126 +379,49 @@ async fn non_engine_runless_request_refuses_switch_without_interrupting_active_r
 
 #[tokio::test]
 async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold_thread() {
-    use std::time::Duration;
-
-    use goat2_contracts::{
-        ClientFrame, GoalControlAction, InputMode, ModelSelection, ProviderGoalStatus,
-        ProviderInstanceId, RuntimeMode, ThreadKind,
-    };
-    use tokio::sync::oneshot;
-
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
+    use goat2_contracts::{GoalControlAction, ProviderGoalStatus};
 
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let opts = HostOptions {
-        max_runs: Some(1),
-        idle_stop: Duration::from_millis(120),
-        memory_sample: Duration::from_secs(3600),
-        ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
-    };
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        StallRecorder::open(dir.path()).unwrap(),
+    let (fake, host) = switch_host(
+        dir.path(),
+        FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        },
+        |opts| {
+            opts.max_runs = Some(1);
+            opts.idle_stop = Duration::from_millis(120);
+        },
+        "add-codex-2-goal",
     )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-
-    host.command(ClientFrame::SetProviderInstance {
-        req_id: "r".into(),
-        client_request_id: "add-codex-2-goal".into(),
-        instance_id: "codex-2".into(),
-        driver: "codex".into(),
-        acp_agent_id: None,
-        enabled: true,
-        display_name: Some("Account 2".into()),
-        config: Default::default(),
-        environment: Vec::new(),
-        create_only: false,
-        machine: None,
-    })
-    .await
-    .unwrap();
-
+    .await;
     let start_thread = |cid: &str, title: &str| {
         let host = host.clone();
         let cid = cid.to_owned();
         let title = title.to_owned();
-        async move {
-            host.command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                context_records: None,
-                interaction_mode: None,
-                attachments: None,
-                machine: None,
-                req_id: format!("req-{cid}"),
-                client_request_id: cid,
-                kind: ThreadKind::User,
-                title: Some(title),
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                model_selection: Some(ModelSelection {
-                    instance_id: ProviderInstanceId::new("codex"),
-                    model: "gpt-6.1-terra".into(),
-                    options: None,
-                }),
-                runtime_mode: Some(RuntimeMode::FullAccess),
-                cwd: Some("/tmp".into()),
-                text: Some("hello".into()),
-                mode: None,
-                workspace_strategy: None,
-                project_id: None,
-            })
-            .await
-            .unwrap()
-            .thread_id
-            .unwrap()
-        }
+        async move { start_switch_thread(&host, format!("req-{cid}"), &cid, &title).await }
     };
 
     // Start target thread B, finish its initial turn so it has engine_ref and goes idle.
     let thread_b = start_thread("start-goal-b", "goal target").await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while fake.active_turn(&thread_b).is_none() {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    wait_for_actor(Duration::from_secs(5), || {
+        fake.active_turn(&thread_b).is_some()
     })
     .await
     .expect("thread B started");
     fake.finish_turn(&thread_b, "b-done");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while host
-            .store()
+    wait_for_actor(Duration::from_secs(5), || {
+        host.store()
             .fold(&thread_b)
-            .is_none_or(|f| f.counters.runs == 0 || f.active_run_id.is_some())
-        {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+            .is_some_and(|f| f.counters.runs != 0 && f.active_run_id.is_none())
     })
     .await
     .expect("thread B finished initial turn");
 
     // Occupy the sole run slot with thread A so thread B's GoalControl(Resume) parks in WaitingPermit.
     let thread_a = start_thread("start-goal-a", "slot holder").await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while fake.active_turn(&thread_a).is_none() {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    wait_for_actor(Duration::from_secs(5), || {
+        fake.active_turn(&thread_a).is_some()
     })
     .await
     .expect("thread A holds sole permit");
@@ -601,46 +496,31 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
     // Release thread A's permit and verify a fresh thread C (held + cold after idle_stop)
     // can still run 1-click GoalControl without being blocked by `self.held` or DiskStartSlot.
     fake.finish_turn(&thread_a, "a-done");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while host
-            .store()
+    wait_for_actor(Duration::from_secs(5), || {
+        host.store()
             .fold(&thread_a)
-            .is_none_or(|f| f.counters.runs == 0 || f.active_run_id.is_some())
-        {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+            .is_some_and(|f| f.counters.runs != 0 && f.active_run_id.is_none())
     })
     .await
     .expect("thread A finished");
 
     let thread_c = start_thread("start-goal-c", "held cold thread").await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while fake.active_turn(&thread_c).is_none() {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    wait_for_actor(Duration::from_secs(5), || {
+        fake.active_turn(&thread_c).is_some()
     })
     .await
     .expect("thread C started");
     // Queue a follow-up input and Stop thread C so `self.held == true`, then wait for idle_stop
     // so its engine session exits (cold thread with held queue).
-    host.command(ClientFrame::SendInput {
-        req_id: "req-c-q".into(),
-        client_request_id: "cid-c-q".into(),
-        thread_id: thread_c.clone(),
-        text: "queued follow-up".into(),
-        mode: InputMode::Followup,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-        workspace_strategy: None,
-        context_records: None,
-        attachments: None,
-        machine: None,
-    })
-    .await
-    .unwrap();
+    send_actor_input(
+        &host,
+        &thread_c,
+        "req-c-q",
+        "cid-c-q",
+        "queued follow-up",
+        InputMode::Followup,
+    )
+    .await;
     host.command(ClientFrame::StopThread {
         req_id: "req-c-stop".into(),
         client_request_id: "cid-c-stop".into(),
@@ -693,19 +573,10 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
 #[tokio::test]
 async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
     use std::collections::BTreeMap;
-    use std::time::Duration;
 
-    use goat2_contracts::{
-        BotRole, ClientFrame, ModelSelection, ProviderInstanceId, ProviderProbeResult,
-        ServerProviderModel, ThreadStatus,
-    };
+    use goat2_contracts::{BotRole, ProviderProbeResult, ServerProviderModel, ThreadStatus};
 
-    use crate::api::WsHost;
-    use crate::core::HostOptions;
     use crate::engine::EngineFactory;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
 
     fn probe(slug: &str) -> ProviderProbeResult {
         let models: Vec<ServerProviderModel> = serde_json::from_value(serde_json::json!([{
@@ -782,30 +653,18 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
         .unwrap();
     let tid = main.session_thread_id.clone();
 
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "r".into(),
-        client_request_id: "drop-in-1".into(),
-        thread_id: tid.clone(),
-        text: "busy on codex".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
-    .await
-    .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while codex.active_turn(&tid).is_none() {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("codex turn active");
+    send_actor_input(
+        &host,
+        &tid,
+        "r",
+        "drop-in-1",
+        "busy on codex",
+        InputMode::Followup,
+    )
+    .await;
+    wait_for_actor(Duration::from_secs(5), || codex.active_turn(&tid).is_some())
+        .await
+        .expect("codex turn active");
 
     // Enter Plan on the supported provider before deferring a switch.
     host.command(ClientFrame::ChangeThread {
@@ -900,11 +759,8 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
         options: None,
     };
     assert!(codex.finish_turn(&tid, "done on codex"));
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
-            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    wait_for_actor(Duration::from_secs(5), || {
+        host.store().card(&tid).unwrap().status == ThreadStatus::Idle
     })
     .await
     .expect("turn finished on codex");

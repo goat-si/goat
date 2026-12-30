@@ -142,10 +142,8 @@ pub(super) fn extract_exact_case_paths(nfc_text: &str) -> Vec<String> {
     out
 }
 
-/// Canonical deduplication key that strips any leading `[YYYY-MM-DD]` observation date tag
-/// before normalizing punctuation, Unicode NFC form, case, and whitespace, while preserving
-/// exact case-sensitive paths, URLs, comparison/logical operators, and inline code spans so
-/// distinct technical claims never collide.
+/// Strip the observation date and normalize punctuation, NFC, case and whitespace while
+/// retaining exact paths, URLs, operators and code spans.
 pub(super) fn canonical_dedup_key(text: &str) -> String {
     let stripped = strip_leading_date_tag(text.trim());
     let base = normalize_for_dedup(stripped);
@@ -208,16 +206,9 @@ pub(super) fn ordered_stemmed_tokens(text: &str) -> Vec<String> {
     tokens
 }
 
-/// Conservative, strictly ordered claim equivalence check used for automatic deduplication and
-/// claim-gate duplicate-collapse verification.
-///
-/// Two claims are equivalent ONLY when:
-/// 1. Polarity matches (`detect_negative_polarity` agrees — never merges positive with negated).
-/// 2. All numeric literals match identically (never merges differing ports, versions, or counts).
-/// 3. All comparison/assignment/logical operators (`=`, `!=`, `<`, `>=`, etc.) match identically.
-/// 4. All path/file, URL, and backticked inline-code tokens match with exact case preserved.
-/// 5. Either their date-stripped canonical strings match exactly, OR their ordered Hangul-stemmed
-///    token sequences match element-for-element in exact order and length (with `>= 3` tokens).
+/// Require identical polarity, numbers, operators and case-sensitive paths, URLs and code
+/// spans. Then match date-stripped canonical text or identical ordered Hangul-stemmed sequences
+/// of at least three tokens.
 pub(super) fn are_ordered_equivalent_claims(a: &str, b: &str) -> bool {
     let a_clean = strip_leading_date_tag(a.trim());
     let b_clean = strip_leading_date_tag(b.trim());

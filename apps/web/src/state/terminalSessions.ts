@@ -183,11 +183,7 @@ const attachedTerminalSessionFamily = Atom.family((key: string) => {
   }).pipe(Atom.withLabel(`web-terminal-session:${key}`));
 });
 
-/**
- * One shown terminal's session: its attach (or read-only observe) buffer
- * combined with the metadata summary. Surfaces subscribe to it imperatively so
- * output chunks never re-render React.
- */
+/** Subscribe outside React so output chunks never trigger renders. */
 export function attachedTerminalSessionAtom(
   environmentId: EnvironmentId | null,
   terminal: TerminalAttachInput | null,
