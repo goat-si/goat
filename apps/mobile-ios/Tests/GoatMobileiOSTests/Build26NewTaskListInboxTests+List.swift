@@ -187,7 +187,8 @@ extension Build26NewTaskListInboxTests {
         draft.configuration = ComposerConfiguration(modelID: "default")
         _ = await draft.send()
         let records = try XCTUnwrap(starts(bridge).first?.params["contextRecords"] as? [[String: Any]])
-        XCTAssertEqual(records.map { $0["threadId"] as? String }, ["thr_wave"], "the agent gets the thread to read")
+        let named = records.map { [$0["threadId"] as? String, ($0["machine"] as? [String: Any])?["nodeId"] as? String] }
+        XCTAssertEqual(named, [["thr_wave", nil], ["thr_far", "unknown-host"]], "the agent gets each thread to read, and the computer of the far one")
     }
 
     func testALinkedModelKeepsItsAccount() async throws {
