@@ -513,6 +513,10 @@ mod tests {
                 "invalid_schema",
             ),
             (
+                r#"{"type":"grid","id":"g","columns":-0,"children":[]}"#,
+                "invalid_schema",
+            ),
+            (
                 r#"{"type":"stack","id":"s","wrap":1,"children":[]}"#,
                 "invalid_schema",
             ),

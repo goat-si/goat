@@ -62,7 +62,7 @@ enum GoatChartFallbackName {
     }
 }
 
-public enum GoatKPITrend: String, Sendable, Equatable, Hashable { case up, down, neutral }
+public enum GoatKPITrend: String, Sendable, Equatable, Hashable, Decodable { case up, down, neutral }
 
 public struct GoatKPIItem: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
