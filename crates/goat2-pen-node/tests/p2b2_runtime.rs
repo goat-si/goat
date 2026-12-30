@@ -117,15 +117,6 @@ impl Lane for Attach {
     }
 }
 
-async fn stop(d: Running) {
-    d.core.stop(StopReason::Stopped);
-    tokio::time::timeout(WAIT, d.task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-}
-
 #[tokio::test]
 async fn a_daemon_that_honours_accounts_runs_only_with_the_account_gate() {
     let s = scratch(&[]);
