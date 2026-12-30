@@ -1,4 +1,5 @@
 // Parity-Pair: packages/goat2-client/src/threadSync.ts
+//! Stateless `ThreadCaughtUp` & pre-fork `InheritedHistory` pagination projector (`P0-10`, `P0-11`).
 
 use super::board::parse_machine_ref;
 use super::{FeedProjectionError, parse_json_object};
@@ -7,11 +8,14 @@ use crate::routing::WireMachineRef;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Decoded `EngineDriver` handling both plain string (`"codex"`) AND tagged object
+/// (`{"acpRegistry": {"agentId": "..."}}`, fixing `P0-11` / `P1-13`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedEngineDriver {
     pub driver_kind: String,
     pub acp_agent_id: Option<String>,
+    /// Normalized display identifier (`"codex"` or `"acpRegistry:<agentId>"`).
     pub display_id: String,
 }
 
@@ -48,6 +52,7 @@ pub(crate) fn parse_engine_driver(val: Option<&Value>) -> Option<ProjectedEngine
     })
 }
 
+/// Decoded `FoldedTurnDigest` from `HostFrame::ThreadCaughtUp` (`P0-10`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedFoldedTurn {
@@ -60,6 +65,7 @@ pub struct ProjectedFoldedTurn {
     pub duration_ms: Option<u64>,
 }
 
+/// Decoded `NativeAgentSummary` from `HostFrame::ThreadCaughtUp` (`P0-11`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedNativeAgentSummary {
@@ -75,6 +81,7 @@ pub struct ProjectedNativeAgentSummary {
     pub model: Option<String>,
 }
 
+/// Decoded `InheritedHistory` summary (`P0-10`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedInheritedHistory {
@@ -85,10 +92,14 @@ pub struct ProjectedInheritedHistory {
     pub next_cursor_json: Option<String>,
 }
 
+/// Maximum lines requested in a single `ClientFrame::HistoryBackfill` slice (mirrors
+/// `goat2-host-ws` `BACKFILL_MAX_LIMIT`).
 pub const HISTORY_BACKFILL_MAX_LIMIT: u32 = 500;
 
+/// Safe integer ceiling matching JS `Number.MAX_SAFE_INTEGER` and `goat2_contracts::safe_u64`.
 const MAX_SAFE_U64: u64 = (1u64 << 53) - 1;
 
+/// Decoded `ReplayGap` from `HostFrame::ThreadCaughtUp` (`#6886`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedReplayGap {
@@ -100,6 +111,7 @@ pub struct ProjectedReplayGap {
 }
 
 impl ProjectedReplayGap {
+    /// Returns `true` iff this gap satisfies the `goat2_contracts::ReplayGap` wire invariants.
     pub fn is_valid(&self) -> bool {
         let Some(span) = self
             .to_seq
@@ -117,6 +129,7 @@ impl ProjectedReplayGap {
     }
 }
 
+/// Decoded `HostFrame::HistoryBackfill` response (`#6886`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedHistoryBackfill {
@@ -129,6 +142,8 @@ pub struct ProjectedHistoryBackfill {
     pub next_before_seq: Option<u64>,
 }
 
+/// Projected `HostFrame::ThreadCaughtUp` preserving `folded_turns`, `native_agents`,
+/// `inherited_history`, `replay_gap`, `card`, and `fold` (`P0-10`, `P0-11`, `#6886`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedThreadCaughtUp {
@@ -200,6 +215,7 @@ fn parse_inherited_history(val: &Value) -> Option<ProjectedInheritedHistory> {
     })
 }
 
+/// Project a `HostFrame::ThreadCaughtUp` JSON frame (`P0-10`, `P0-11`).
 pub fn project_thread_caught_up(
     json: &str,
 ) -> Result<ProjectedThreadCaughtUp, FeedProjectionError> {
@@ -327,6 +343,7 @@ pub fn project_thread_caught_up(
     })
 }
 
+/// Project a `HostFrame::HistoryBackfill` JSON frame (`#6886`).
 pub fn project_history_backfill(
     json: &str,
 ) -> Result<ProjectedHistoryBackfill, FeedProjectionError> {
@@ -382,6 +399,9 @@ pub fn project_history_backfill(
     })
 }
 
+/// Merges a newly received same-epoch `ReplayGap` with an existing unbackfilled `ReplayGap` so
+/// consecutive over-budget reconnects never orphan an earlier internal gap on linear threads.
+/// Mirrors `packages/goat2-client/src/threadSync.ts:mergeReplayGap`.
 pub fn merge_replay_gap(
     prev: Option<&ProjectedReplayGap>,
     next: Option<&ProjectedReplayGap>,
@@ -409,6 +429,10 @@ pub fn merge_replay_gap(
     })
 }
 
+/// Advances a `ReplayGap` descriptor after applying a bounded `history_backfill` slice.
+/// Returns `None` once the gap is completely filled (`!has_more`, empty slice without
+/// `next_before_seq`, cursor reached `from_seq`, or a non-advancing response).
+/// Mirrors `packages/goat2-client/src/threadSync.ts:advanceReplayGap`.
 pub fn advance_replay_gap(
     gap: Option<&ProjectedReplayGap>,
     line_seqs: &[u64],
@@ -437,6 +461,7 @@ pub fn advance_replay_gap(
     })
 }
 
+/// Next history pagination action (`P0-10`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum PaginationNextAction {
@@ -446,6 +471,8 @@ pub enum PaginationNextAction {
     Exhausted,
 }
 
+/// Complete stateless history pagination state covering both local seqs AND pre-fork ancestor
+/// `inheritedHistory` cursors (`P0-10`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryPaginationState {
@@ -458,6 +485,11 @@ pub struct HistoryPaginationState {
     pub next_action: PaginationNextAction,
 }
 
+/// Compute pagination state from the oldest loaded local `seq` and optional `inheritedHistory`
+/// JSON (from `ThreadCaughtUp` or `Page`).
+///
+/// Fixes `P0-10`: NEVER hard-stops at `oldest_seq <= 1` when `inheritedHistory` has a
+/// `nextCursor` or `status == "pending"`, allowing full pre-fork ancestor history traversal!
 pub fn compute_history_pagination_state(
     oldest_seq: Option<u64>,
     inherited_history_json: Option<&str>,

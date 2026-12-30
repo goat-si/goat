@@ -1,3 +1,5 @@
+//! One board scope: what it holds and the rules that change it (see [super] for the contract).
+
 use super::{
     BOARD_MAX_HELD_EVENTS, BOARD_MAX_OUTCOMES, BOARD_MAX_REMOVAL_LOG, BOARD_MAX_SETTLED_MARKERS,
     BoardApplyOutcome, BoardAttentionKind, BoardAuthor, BoardChannelRecord, BoardDeliveryState,
@@ -8,6 +10,7 @@ use super::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A row and the revision it last changed at.
 #[derive(Clone, Debug)]
 pub(super) struct Tracked<T> {
     pub(super) value: T,
@@ -23,6 +26,7 @@ pub(super) enum RemovalKind {
     Member,
 }
 
+/// A row that left the scope at `rev`, kept until a drain acknowledges it.
 #[derive(Clone, Debug)]
 pub(super) struct Removal {
     pub(super) rev: u64,
@@ -30,11 +34,13 @@ pub(super) struct Removal {
     pub(super) id: String,
 }
 
+/// The unresolved attention entries of one root event, keyed by sequence.
 #[derive(Clone, Debug, Default)]
 pub(super) struct AttentionGroup {
     pub(super) entries: BTreeMap<u64, ProjectedBoardAttentionEntry>,
 }
 
+/// What a membership upsert did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MemberChange {
     Changed,
@@ -49,6 +55,7 @@ pub(super) struct ScopeState {
     pub(super) reported_channels_revision: u64,
     pub(super) key: BoardScopeKey,
     pub(super) revision: u64,
+    /// The oldest `from_revision` an incremental patch can continue from.
     pub(super) floor: u64,
     pub(super) high_water_seq: u64,
     pub(super) known_high_water_seq: u64,
@@ -71,10 +78,16 @@ pub(super) struct ScopeState {
     pub(super) outcomes: Vec<Tracked<ProjectedBoardOutcome>>,
     pub(super) events: BTreeMap<u64, Tracked<BoardEventRecord>>,
     pub(super) seq_by_event: BTreeMap<String, u64>,
+    /// Keyed by (event id, member id).
     pub(super) receipts: BTreeMap<(String, String), Tracked<BoardReceiptRecord>>,
+    /// Events an `answer` replied to or a receipt resolved, to the sequence that settled them (the answer's, or the
+    /// resolved event's). Kept when the event leaves the scope, so it is still settled if it loads again.
     pub(super) settled: BTreeMap<String, u64>,
+    /// Keyed by thread: the membership at the highest generation.
     pub(super) members: BTreeMap<String, Tracked<BoardMemberRecord>>,
+    /// Every member id seen in this scope, to its thread.
     pub(super) thread_by_member: BTreeMap<String, String>,
+    /// Keyed by root event id.
     pub(super) attention: BTreeMap<String, Tracked<AttentionGroup>>,
     pub(super) removals: Vec<Removal>,
 }
@@ -101,6 +114,8 @@ fn check_epoch(key: &BoardScopeKey, epoch: &str) -> Result<(), BoardRejection> {
     }
 }
 
+/// Why an event needs the person, before resolution is considered. The person's own posts never ask
+/// for the person (the web board's `attentionItems` rule).
 pub(super) fn attention_kind(event: &BoardEventRecord) -> Option<BoardAttentionKind> {
     if event.author == BoardAuthor::Person {
         return None;
@@ -163,6 +178,8 @@ impl ScopeState {
         }
     }
 
+    /// A scope built from `snapshot` at revision `base_revision + 1`. A `previous` attachment of the same key keeps
+    /// its "new" divider and its read marker (when further along).
     pub(super) fn from_snapshot(
         key: BoardScopeKey,
         snapshot: BoardSnapshot,
@@ -183,6 +200,7 @@ impl ScopeState {
             check_epoch(&key, &event.epoch)?;
         }
 
+        // A paginated read has applied only up to where it stopped; the rest arrives as gaps to fill.
         let applied = if snapshot.more {
             snapshot.next_after_seq.min(snapshot.high_water)
         } else {
@@ -241,6 +259,7 @@ impl ScopeState {
         if let Some(summary) = snapshot.summary {
             state.merge_summary(summary);
         }
+        // Receipts and answers are not in a board read: keep what the client passed and what the scope held.
         for receipt in snapshot.receipts {
             let _ = state.merge_receipt(receipt, rev);
         }
@@ -257,6 +276,7 @@ impl ScopeState {
         }
         state.evict(rev);
         state.trim_settled();
+        // A full patch carries no removals.
         state.removals.clear();
 
         match previous {
@@ -306,6 +326,8 @@ impl ScopeState {
                 channels,
             } => {
                 check_board(&self.key, &board_id)?;
+                // A members snapshot can omit archived channels. Accept the initial full
+                // list at the same revision when it fills those gaps.
                 if revision < self.channels_revision
                     || (revision == self.channels_revision
                         && channels.iter().all(|c| self.channels.contains_key(&c.name)))
@@ -432,6 +454,8 @@ impl ScopeState {
             Some(BoardSystemNote::Tombstoned) => self.tombstoned = true,
             None => {}
         }
+        // Replies that settle what they answer, as on the web board: an answer, a done report or a
+        // decision reference.
         let reply_target = match event.kind {
             BoardEventKind::Answer | BoardEventKind::Done | BoardEventKind::DecisionRef => {
                 event.reply_to.clone()
@@ -445,6 +469,7 @@ impl ScopeState {
         }
     }
 
+    /// Marks an event settled (answered or resolved) and takes it out of attention when held.
     fn settle(&mut self, event_id: &str, order: u64, rev: u64) {
         if !self.settled.contains_key(event_id) {
             self.settled.insert(event_id.to_owned(), order);
@@ -452,6 +477,7 @@ impl ScopeState {
         }
     }
 
+    /// Past an eighth more than [BOARD_MAX_SETTLED_MARKERS], drops the oldest markers of events the scope does not hold.
     fn trim_settled(&mut self) {
         if self.settled.len() <= BOARD_MAX_SETTLED_MARKERS + BOARD_MAX_SETTLED_MARKERS / 8 {
             return;
@@ -499,6 +525,7 @@ impl ScopeState {
             || self.viewer_thread.as_deref() == Some(thread.as_str());
         let mut hide_before = None;
         if is_viewer {
+            // A later join sees nothing before its joined sequence: what the scope holds below it goes.
             if self
                 .joined_at_seq
                 .is_none_or(|joined| next.joined_at_seq > joined)
@@ -548,6 +575,7 @@ impl ScopeState {
         attention_kind(event).is_some() && !self.is_resolved(&event.event_id)
     }
 
+    /// Puts a held event into its attention group or takes it out, as its kind and resolution say.
     fn refresh_attention(&mut self, event_id: &str, rev: u64) {
         let Some(&seq) = self.seq_by_event.get(event_id) else {
             return;
@@ -600,6 +628,7 @@ impl ScopeState {
         }
     }
 
+    /// Stores a receipt that moves its delivery forward, stamped `rev`.
     fn merge_receipt(
         &mut self,
         receipt: BoardReceiptRecord,
@@ -671,6 +700,7 @@ impl ScopeState {
             return;
         }
         // Index each held event once. Explicit outcome ids never bleed into other
+        // outcomes sharing the same channel.
         let mut activity = BTreeMap::new();
         for event in self.events.values().map(|r| &r.value) {
             let key = match event.outcome_id.as_deref() {
@@ -774,6 +804,7 @@ impl ScopeState {
         self.outcomes = next;
     }
 
+    /// Folds a summary into the header. `true` when anything changed.
     fn merge_summary(&mut self, summary: BoardSummaryRecord) -> bool {
         let mut changed = false;
         changed |= replace(&mut self.owner_thread_id, Some(summary.owner_thread_id));
@@ -798,6 +829,7 @@ impl ScopeState {
         if summary.last_event_at.is_some() && summary.high_water >= self.high_water_seq {
             changed |= replace(&mut self.last_event_at, summary.last_event_at);
         }
+        // A tombstone is final.
         let tombstoned = self.tombstoned || summary.tombstoned;
         changed |= replace(&mut self.tombstoned, tombstoned);
         changed |= replace(&mut self.read_only, summary.read_only);
@@ -815,6 +847,7 @@ impl ScopeState {
         true
     }
 
+    /// Drops the oldest settled events once the scope holds an eighth more than [BOARD_MAX_HELD_EVENTS].
     fn evict(&mut self, rev: u64) {
         let limit = BOARD_MAX_HELD_EVENTS + BOARD_MAX_HELD_EVENTS / 8;
         if self.events.len() <= limit {
@@ -833,6 +866,7 @@ impl ScopeState {
         }
     }
 
+    /// Takes one event out with its receipts and attention entry, and logs it as removed.
     fn remove_event(&mut self, seq: u64, rev: u64) {
         let Some(held) = self.events.remove(&seq) else {
             return;

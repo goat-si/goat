@@ -1,3 +1,5 @@
+//! Live stream ingestion, seeding, binding resolution, and fast-path appends for [super::RowProjector].
+
 use super::types::{Stream, StreamKey, binding_matches, live_lane, nonblank, row_lane};
 use super::{ProjectionError, RowProjector};
 use crate::ClientCore;
@@ -10,6 +12,10 @@ use crate::stream::StreamKind;
 use std::collections::HashSet;
 
 impl RowProjector {
+    /// Start live lanes from the core's held streams of this scope (`texts` with `base_utf16`, `tool_outputs`), for a
+    /// feed opened while its scope streams, or after [ProjectionError::ChangeGap] / [ProjectionError::TextMismatch].
+    /// The core must hold no queued changes (drain them first and hand them to every projector), so the next batch
+    /// starts exactly at this cut and nothing older replays over the snapshot.
     pub fn seed_streams(&mut self, core: &ClientCore) -> Result<(), ProjectionError> {
         if self.inert {
             return Err(ProjectionError::ScopeRemoved);
@@ -59,6 +65,9 @@ impl RowProjector {
         }
         self.tick += 1;
         let tick = self.tick;
+        // Streams the core no longer holds ended (completed, pruned or reset): keep their text as settled, as
+        // ItemCleared and SourceReset do, so a row still showing it (an unlisted reply waiting for its row, a reply
+        // waiting for its committed text) does not lose it.
         let in_core: HashSet<&StreamKey> = held.iter().map(|(key, ..)| key).collect();
         let ended: Vec<StreamKey> = self
             .streams
@@ -79,6 +88,7 @@ impl RowProjector {
                         || stream.text.base() != lane.base()
                         || stream.text.as_str() != lane.as_str()
                     {
+                        // The core's text wins; a stream that had ended is a new generation.
                         if stream.settled {
                             self.next_seq += 1;
                             stream.seq = self.next_seq;
@@ -141,6 +151,7 @@ impl RowProjector {
         }
     }
 
+    /// Mark the rows a stream may show in for a fresh look (and the structure, for unlisted replies).
     fn touch_stream_rows(&mut self, key: &StreamKey) {
         let item = (key.0.source_thread.clone(), key.0.item_id.clone());
         if let Some(rows) = self.bindings.get(&item) {
@@ -157,6 +168,8 @@ impl RowProjector {
         }
     }
 
+    /// Forget settled streams nothing shows any more: unbound ones (an unlisted reply stays until a row adopts it), and
+    /// bound ones whose rows' committed text is newer.
     pub(super) fn collect_settled(&mut self) {
         let settled: Vec<StreamKey> = self
             .streams
@@ -181,6 +194,7 @@ impl RowProjector {
         self.rows_showing(key)
     }
 
+    /// The listed rows whose binding picks this stream.
     fn rows_showing(&self, key: &StreamKey) -> Vec<String> {
         let item = (key.0.source_thread.clone(), key.0.item_id.clone());
         let Some(rows) = self.bindings.get(&item) else {
@@ -192,6 +206,7 @@ impl RowProjector {
             .collect()
     }
 
+    /// The stream a listed row binds (the newest matching one) and its row lane.
     pub(super) fn bound_stream(&self, id: &str) -> Option<(&StreamKey, TextLaneName)> {
         let listed = self.listed.get(id)?;
         let binding = listed.live.as_ref()?;
@@ -205,6 +220,8 @@ impl RowProjector {
             .map(|key| (key, lane))
     }
 
+    /// The stream a listed row shows right now: its bound stream while it streams, or after it settled while the
+    /// committed text is older than its last text.
     pub(super) fn showing_stream(&self, id: &str) -> Option<(&Stream, TextLaneName)> {
         let (key, lane) = self.bound_stream(id)?;
         let stream = &self.streams[key];
@@ -212,6 +229,7 @@ impl RowProjector {
         (!stream.settled || stream.tick > listed.committed_tick).then_some((stream, lane))
     }
 
+    /// True when no listed row binds this stream.
     fn unbound(&self, key: &StreamKey) -> bool {
         let item = (key.0.source_thread.clone(), key.0.item_id.clone());
         !self.bindings.get(&item).is_some_and(|rows| {
@@ -225,6 +243,7 @@ impl RowProjector {
         })
     }
 
+    /// A stream shown as its own row (`show_unlisted_replies`).
     pub(super) fn unlisted_reply(&self, key: &StreamKey, stream: &Stream) -> bool {
         self.options.show_unlisted_replies
             && key.1 == StreamLane::Text
@@ -234,6 +253,7 @@ impl RowProjector {
             && self.unbound(key)
     }
 
+    /// Apply one drained core batch (hand every batch to every projector: changes of other scopes are skipped).
     pub fn apply_change_batch(&mut self, batch: &ChangeBatch) -> Result<(), ProjectionError> {
         if self.inert {
             return Ok(());
@@ -293,6 +313,7 @@ impl RowProjector {
                 match self.streams.get_mut(&key) {
                     Some(stream) => {
                         if stream.settled {
+                            // A new stream for the same key (a re-stream after a reset): a new generation, not finished.
                             self.next_seq += 1;
                             stream.seq = self.next_seq;
                             stream.finished = false;
@@ -342,6 +363,7 @@ impl RowProjector {
                 }
                 let resumed = self.streams.get(&key).is_some_and(|stream| stream.settled);
                 if resumed {
+                    // A settled stream goes on: its rows' fields (streaming) and sources change, not just the text.
                     self.touch_stream_rows(&key);
                 }
                 let Some(stream) = self.streams.get_mut(&key) else {
@@ -391,6 +413,7 @@ impl RowProjector {
                 }
             }
             Change::SourceReset { source_thread, .. } => {
+                // Detach: keep what is shown until a new stream or newer committed text replaces it.
                 let keys: Vec<StreamKey> = self
                     .streams
                     .keys()
@@ -412,6 +435,8 @@ impl RowProjector {
         Ok(())
     }
 
+    /// Show a stream's new text: a direct lane op on every shown row that shows it and holds exactly the text before
+    /// this change (the streaming fast path: no structural pass), a fresh look for anything else.
     fn stream_text_changed(&mut self, key: &StreamKey, append: Option<(u64, &str, u64)>) {
         let item = (key.0.source_thread.clone(), key.0.item_id.clone());
         let mut targets: Vec<String> = Vec::new();
@@ -438,6 +463,7 @@ impl RowProjector {
                 continue;
             };
             if hidden_rule && !self.streams[key].nonblank {
+                // Went blank: hidden rows leave.
                 self.structure = true;
                 continue;
             }
@@ -463,6 +489,7 @@ impl RowProjector {
                     None
                 }
                 None => {
+                    // A replace (a new stream, or a restart): the body may change too (`streaming`, kind).
                     self.dirty.insert(id.clone());
                     if self.listed.contains_key(&id) {
                         Some(RowOp::ReplaceText {

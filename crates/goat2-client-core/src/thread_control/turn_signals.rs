@@ -1,3 +1,6 @@
+//! The facts of the running turn that the fold itself does not keep, read from cards, log lines and
+//! live frames as they arrive.
+
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
@@ -10,6 +13,7 @@ use super::turn_state::{
     provider_starting_label, resolve_follow_up_mode, resolve_run_stop, steer_block_reason,
 };
 
+/// Item ids kept per turn. Past it the oldest facts are dropped with the whole set.
 const MAX_TRACKED_ITEMS: usize = 4_096;
 
 #[derive(Debug, Clone)]
@@ -18,6 +22,7 @@ struct RunningItem {
     kind: String,
 }
 
+/// The fold's state that the turn controls need.
 pub(crate) struct FoldFacts<'a> {
     pub(crate) active_run_id: Option<&'a str>,
     pub(crate) reached_engine: bool,
@@ -34,9 +39,13 @@ pub(crate) struct TurnSignals {
     driver: Option<String>,
     running_items: HashMap<String, RunningItem>,
     finished_items: HashSet<String>,
+    /// Compaction item of the newest run, with that run's id.
     compaction: Option<(Option<String>, CompactionState)>,
+    /// The run that a /compact command started.
     compact_run_id: Option<String>,
+    /// The run whose start was read from the log. A card alone does not say how far its run is.
     started_run_id: Option<String>,
+    /// The turn of started_run_id showed something, so its provider is up.
     turn_seen: bool,
 }
 
@@ -45,6 +54,8 @@ fn is_plain_compact(text: &str, extras: usize, driver: Option<&str>) -> bool {
 }
 
 impl TurnSignals {
+    /// Reads a card. The store strips the live fields from a persisted card, so there only a
+    /// present field counts. On a full served card an absent field means none.
     pub(crate) fn apply_card(&mut self, card: &Map<String, Value>, persisted: bool, full: bool) {
         let present = |key: &str| card.get(key).is_some_and(|value| !value.is_null());
         let applies = |key: &str| present(key) || (!persisted && (full || card.contains_key(key)));
@@ -59,6 +70,7 @@ impl TurnSignals {
             self.host_can_promote = card.get("canPromoteToSteer").and_then(Value::as_bool);
         }
         self.read_follow_up_mode(card);
+        // A full card always names the engine session, or null when the thread has none.
         if card.contains_key("engineRef") {
             self.driver = object("engineRef").and_then(|engine| json_str_trimmed(engine, "driver"));
         }
@@ -70,6 +82,7 @@ impl TurnSignals {
         }
     }
 
+    /// Reads a fold that replaced the projector's state.
     pub(crate) fn apply_fold(
         &mut self,
         active_run_id: Option<&str>,
@@ -84,9 +97,13 @@ impl TurnSignals {
         if self.started_run_id.as_deref() != Some(run_id) {
             self.begin_run(run_id, active_input_ids, queued_inputs);
         }
+        // The fold does not list what the turn showed. An engine that took the run may have shown
+        // something already, and a missing label is better than a wrong one.
         self.turn_seen |= reached_engine;
     }
 
+    /// Reads one log line or live frame. The fold applies the same event afterwards, so
+    /// active_run_id and queued_inputs are the state before it.
     pub(crate) fn observe(
         &mut self,
         tag: &str,
@@ -122,7 +139,9 @@ impl TurnSignals {
             "item.started" | "item_started" => self.item(event, false),
             "item.completed" | "item_completed" => self.item(event, true),
             "provider.switched" | "provider_switched" => self.driver = None,
+            // The host replays the thread and then sends every running item again.
             "thread_reset" => {
+                // The replayed checkpoint may no longer hold the text of a /compact it delivered.
                 let compact_run_id = self.compact_run_id.take();
                 self.end_run();
                 self.compact_run_id = compact_run_id;
@@ -143,6 +162,7 @@ impl TurnSignals {
         queued_inputs: &[ProjectedQueuedInput],
     ) {
         let belongs = |owner: &Option<String>| owner.as_deref() == Some(run_id);
+        // Live frames can arrive before the line that starts their run.
         self.running_items.retain(|_, item| belongs(&item.run_id));
         self.finished_items.clear();
         self.compaction = self.compaction.take().filter(|(owner, _)| belongs(owner));
@@ -227,6 +247,7 @@ impl TurnSignals {
             return;
         }
         self.turn_seen |= of_started_run && self.started_run_id.is_some();
+        // A late line of an older run does not replace the newest run's compaction.
         let ended = self.compaction.as_ref().is_some_and(|(owner, state)| {
             *owner == run_id && state.phase != CompactionPhase::Compacting
         });
@@ -243,6 +264,7 @@ impl TurnSignals {
         }
     }
 
+    /// A tool or other item of the run is running. Provider retry rows do not count.
     fn item_running(&self, active_run_id: Option<&str>) -> bool {
         self.running_items.values().any(|item| {
             (item.run_id.is_none() || item.run_id.as_deref() == active_run_id)
@@ -268,6 +290,7 @@ impl TurnSignals {
         });
 
         let live = !fold.fenced && active.is_some();
+        // A running compaction counts only inside the active run.
         let compaction = self
             .compaction
             .as_ref()

@@ -1,5 +1,15 @@
 // Parity-Pair: packages/goat2-client/src/remoteCommandGates.ts
+//! Sorted static contract tables for `remote_gates` and `envelope` (`R-19A`).
+//!
+//! - The six `REMOTE_*_COMMAND_TYPES` tables are a 1:1 port of
+//!   `packages/goat2-client/src/remoteCommandGates.ts`.
+//! - The five `CLIENT_FRAME_*` machine-support tables and three non-command header tables
+//!   partition every variant in `crates/goat2-contracts/src/subscribe/client_frame_*.rs`
+//!   and are exhaustively verified by `tests_remote_gates.rs`.
 
+/// Files, terminal, Git and pull request panels of another machine (`host_status.remotePanels`).
+///
+/// 1:1 with `REMOTE_PANEL_COMMAND_TYPES` in `packages/goat2-client/src/remoteCommandGates.ts`.
 pub const REMOTE_PANEL_COMMAND_TYPES: &[&str] = &[
     "forge_providers",
     "git_apply_patch",
@@ -63,6 +73,9 @@ pub const REMOTE_PANEL_COMMAND_TYPES: &[&str] = &[
     "workspace_write_file",
 ];
 
+/// Settings of another machine (`host_status.remoteSettings`).
+///
+/// 1:1 with `REMOTE_SETTINGS_COMMAND_TYPES` in `packages/goat2-client/src/remoteCommandGates.ts`.
 pub const REMOTE_SETTINGS_COMMAND_TYPES: &[&str] = &[
     "delete_provider_instance",
     "refresh_providers",
@@ -70,12 +83,18 @@ pub const REMOTE_SETTINGS_COMMAND_TYPES: &[&str] = &[
     "update_settings",
 ];
 
+/// Provider setup for another machine (`host_status.remoteProviderSetup`).
+///
+/// 1:1 with `REMOTE_PROVIDER_SETUP_COMMAND_TYPES` in `packages/goat2-client/src/remoteCommandGates.ts`.
 pub const REMOTE_PROVIDER_SETUP_COMMAND_TYPES: &[&str] = &[
     "provider_auth_logout",
     "provider_install_cancel",
     "provider_install_start",
 ];
 
+/// Provider sign-in and ACP registry steps (`host_status.remoteProviderFlows`).
+///
+/// 1:1 with `REMOTE_PROVIDER_FLOW_COMMAND_TYPES` in `packages/goat2-client/src/remoteCommandGates.ts`.
 pub const REMOTE_PROVIDER_FLOW_COMMAND_TYPES: &[&str] = &[
     "accept_acp_registry_url_auth",
     "list_acp_registry_sessions",
@@ -90,6 +109,9 @@ pub const REMOTE_PROVIDER_FLOW_COMMAND_TYPES: &[&str] = &[
     "update_provider",
 ];
 
+/// Settings > Bots & Channels frames gated on `host_status.remoteBots`.
+///
+/// 1:1 with `REMOTE_BOT_COMMAND_TYPES` in `packages/goat2-client/src/remoteCommandGates.ts`.
 pub const REMOTE_BOT_COMMAND_TYPES: &[&str] = &[
     "archive_bot",
     "bot_channel",
@@ -102,6 +124,9 @@ pub const REMOTE_BOT_COMMAND_TYPES: &[&str] = &[
     "update_bot",
 ];
 
+/// Routines frames gated on `host_status.remoteRoutines`.
+///
+/// 1:1 with `REMOTE_ROUTINE_COMMAND_TYPES` in `packages/goat2-client/src/remoteCommandGates.ts`.
 pub const REMOTE_ROUTINE_COMMAND_TYPES: &[&str] = &[
     "create_scheduled_task",
     "delete_scheduled_task",
@@ -114,6 +139,9 @@ pub const REMOTE_ROUTINE_COMMAND_TYPES: &[&str] = &[
     "update_scheduled_task",
 ];
 
+/// Settings > Skills & MCP frames gated on `host_status.remoteSkillsMcp` (when not thread-scoped).
+///
+/// 1:1 with `REMOTE_SKILLS_MCP_COMMAND_TYPES` in `packages/goat2-client/src/remoteCommandGates.ts`.
 pub const REMOTE_SKILLS_MCP_COMMAND_TYPES: &[&str] = &[
     "patch_mcp_server",
     "remove_global_skill",
@@ -121,6 +149,7 @@ pub const REMOTE_SKILLS_MCP_COMMAND_TYPES: &[&str] = &[
     "rescan_global_skills",
 ];
 
+/// `ClientFrame` variants carrying `machine: Option<MachineRef>` that support remote peer routing.
 pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "accept_acp_registry_url_auth",
     "answer_secret_envelope",
@@ -383,6 +412,7 @@ pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "workspace_write_file",
 ];
 
+/// `ClientFrame` variants carrying required `machine: MachineRef`.
 pub const CLIENT_FRAME_REQUIRED_MACHINE_REF: &[&str] = &[
     "get_machine_new_thread_options",
     "open_machine",
@@ -391,6 +421,9 @@ pub const CLIENT_FRAME_REQUIRED_MACHINE_REF: &[&str] = &[
     "set_machine_interest",
 ];
 
+/// `ClientFrame` variants whose wire schema carries `machine: Option<MachineRef>` and that are refused
+/// for a remote machine until the connected host advertises `host_status.remoteConversationBranching`:
+/// no flags, or an older host's flags, refuse them.
 pub const CLIENT_FRAME_MACHINE_SCOPED_REFUSED: &[&str] = &[
     "checkpoint_redo",
     "checkpoint_restore",
@@ -398,8 +431,10 @@ pub const CLIENT_FRAME_MACHINE_SCOPED_REFUSED: &[&str] = &[
     "switch_branch",
 ];
 
+/// `ClientFrame` variants carrying a non-`MachineRef` screen relay target (`ScreenRelayMachine`).
 pub const CLIENT_FRAME_SCREEN_RELAY_MACHINE: &[&str] = &["desktop_screen_attach"];
 
+/// `ClientFrame` variants with NO `machine` field (strictly local to the connected host).
 pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "account_join_answer",
     "answer_phone_pairing",
@@ -515,6 +550,7 @@ pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "write_bot_notes",
 ];
 
+/// `ClientFrame` variants using `subId` (never `reqId` or `clientRequestId`).
 pub const CLIENT_FRAME_SUBSCRIPTION_HEADERS: &[&str] = &[
     "resync_item",
     "subscribe_artifacts",
@@ -546,6 +582,7 @@ pub const CLIENT_FRAME_SUBSCRIPTION_HEADERS: &[&str] = &[
     "unsubscribe",
 ];
 
+/// `ClientFrame` variants carrying neither `reqId` nor `subId`.
 pub const CLIENT_FRAME_BARE_HEADERS: &[&str] = &[
     "client_ping",
     "permission_guide_reply",
@@ -559,6 +596,7 @@ pub const CLIENT_FRAME_BARE_HEADERS: &[&str] = &[
     "terminal_resize",
 ];
 
+/// `ClientFrame` variants carrying `reqId` without `clientRequestId`.
 pub const CLIENT_FRAME_REQUEST_NO_CID_HEADERS: &[&str] = &[
     "checkpoint_redo",
     "checkpoint_restore",

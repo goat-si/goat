@@ -1,3 +1,5 @@
+//! Deterministic direct-socket idle, switch-grace, background, and resume-settle timer logic.
+
 use crate::contracts::AppLifecyclePhase;
 
 use super::events::{SocketEvictionReason, SocketRole};

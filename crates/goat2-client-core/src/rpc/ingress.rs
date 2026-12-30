@@ -1,3 +1,5 @@
+//! Ingress routing and socket-teardown methods for [`crate::rpc::RpcMultiplexer`] (`M1-B`).
+
 use crate::rpc::codec::{
     DecodedIngressFrame, decode_ingress_frame, expected_host_ws_reply_type, validate_identifier,
 };
@@ -6,9 +8,11 @@ use crate::rpc::types::{
     RpcCloseReport, RpcError, RpcFailedRequest, RpcInboundEvent, RpcWireProtocol, WS_CLOSE_REVOKED,
 };
 
+/// The refusal reason of a node that no longer lists this device (Pen `session.go` `RefusedUnlisted`).
 const REFUSAL_UNLISTED: &str = "unlisted";
 
 impl RpcMultiplexer {
+    /// Process one raw inbound WebSocket frame fenced to `(environment_id, socket_id, attachment_epoch)`.
     pub fn handle_ingress_frame(
         &mut self,
         environment_id: &str,
@@ -105,6 +109,7 @@ impl RpcMultiplexer {
                         attachment_epoch,
                     });
                 }
+                // Non-terminal progress: keep pending request active until terminal command_result/error.
                 Ok(RpcInboundEvent::RequestProgress {
                     environment_id: environment_id.to_owned(),
                     socket_id: socket_id.to_owned(),
@@ -162,6 +167,10 @@ impl RpcMultiplexer {
         }
     }
 
+    /// Handle WebSocket teardown for `(environment_id, socket_id, attachment_epoch)`.
+    ///
+    /// Stale closes (including A->B->A reuse with an older `attachment_epoch`) are ignored without
+    /// disturbing or revoking the replacement socket.
     pub fn on_socket_closed(
         &mut self,
         environment_id: &str,
@@ -178,6 +187,11 @@ impl RpcMultiplexer {
         )
     }
 
+    /// [Self::on_socket_closed] with the node's authenticated refusal reason, when it gave one.
+    ///
+    /// Only a `4401` close refused as [REFUSAL_UNLISTED] latches revocation: the machine no longer
+    /// lists this device. A plain `4401` and `"unregistered"` mean GOAT there quit, restarts or
+    /// updates, so the next socket must still attach (Pen `session.go` `RefusedUnregistered`).
     pub fn on_socket_closed_with_refusal(
         &mut self,
         environment_id: &str,

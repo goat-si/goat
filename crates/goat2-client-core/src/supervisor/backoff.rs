@@ -1,4 +1,5 @@
 // Parity-Pair: packages/goat2-client/src/backoff.ts
+//! Deterministic splitmix64 PRNG and AWS Full Jitter reconnect backoff controller (`backoff.ts` parity).
 
 use super::types::{
     PEN_OVER_CAP_BACKOFF_MS, RECONNECT_BASE_DELAY_MS, RECONNECT_HEALTHY_RESET_MS,
@@ -7,6 +8,7 @@ use super::types::{
 
 const MAX_BACKOFF_EXPONENT: u32 = 30;
 
+/// Deterministic splitmix64 PRNG for zero-sleep, reproducible jitter tests (zero external deps).
 #[derive(Debug, Clone)]
 pub struct DeterministicRng {
     state: u64,
@@ -25,12 +27,14 @@ impl DeterministicRng {
         z ^ (z >> 31)
     }
 
+    /// Returns a deterministic sample in `[0.0, 1.0)`.
     pub fn next_unit_f64(&mut self) -> f64 {
         let bits = self.next_u64() >> 11;
         (bits as f64) / ((1u64 << 53) as f64)
     }
 }
 
+/// Per-host AWS Full Jitter reconnect backoff controller (`backoff.ts` parity).
 #[derive(Debug, Clone)]
 pub struct BackoffController {
     base_ms: u64,
@@ -70,12 +74,15 @@ impl BackoffController {
         self.attempt
     }
 
+    /// Ceiling `min(max_ms, base_ms * 2^attempt)`.
     pub fn ceiling_ms(&self, attempt: u32) -> u64 {
         let shift = attempt.min(MAX_BACKOFF_EXPONENT);
         let multiplier = 1u64.checked_shl(shift).unwrap_or(u64::MAX);
         self.base_ms.saturating_mul(multiplier).min(self.max_ms)
     }
 
+    /// Compute the next Full Jitter delay using an injectable unit sample in `[0.0, 1.0]`
+    /// and advance the attempt counter.
     pub fn next_delay_ms(&mut self, now_ms: u64, unit_sample: f64) -> u64 {
         let clamped = if unit_sample.is_finite() {
             unit_sample.clamp(0.0, 1.0)

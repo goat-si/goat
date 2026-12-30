@@ -1,15 +1,20 @@
 // Parity-Pair: packages/goat2-client/src/work-log/goatToolSummary.ts
 // Parity-Pair: packages/goat2-client/runtime/shared/toolOutput.ts
 // Parity-Pair: packages/goat2-client/runtime/shared/goatMcpToolPresentationBase.ts
+//! Whether a finished tool call failed, although its provider reported it as completed
+//! (packages/client-runtime/src/work-log/presentation.ts, packages/shared/src/toolOutput.ts,
+//! packages/goat2-client/src/work-log/goatToolSummary.ts).
 
 use serde_json::{Map, Value};
 
 use super::resend_fold_types::json_str_trimmed;
 
+/// Output beyond this many UTF-16 units is not scanned.
 const SCANNED_OUTPUT_UTF16: usize = 32_768;
 const MAX_RESULT_DEPTH: u8 = 4;
 const TOOL_OUTPUT_FRAME: &str = "<untrusted_tool_output_";
 
+/// Whether completed tool output reads as a failure.
 pub fn output_text_indicates_failure(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     let has = |needle: &str| text.contains(needle);
@@ -30,6 +35,7 @@ pub fn output_text_indicates_failure(text: &str) -> bool {
         || names_nonzero_exit_code(&text)
 }
 
+/// "exit code 2", "exit code: 2" and "exited with exit code 2".
 fn names_nonzero_exit_code(lower: &str) -> bool {
     lower.match_indices("exit code").any(|(at, phrase)| {
         let after = &lower[at + phrase.len()..];
@@ -52,6 +58,7 @@ fn names_nonzero_exit_code(lower: &str) -> bool {
     })
 }
 
+/// The start of an output, at most [SCANNED_OUTPUT_UTF16] units of JavaScript's string length.
 fn scanned_output(output: &str) -> &str {
     if output.len() <= SCANNED_OUTPUT_UTF16 {
         return output;
@@ -66,6 +73,7 @@ fn scanned_output(output: &str) -> &str {
     output
 }
 
+/// Whether a turn item failed. item is the item object of a log line or a live frame.
 pub(crate) fn item_indicates_failure(item: &Map<String, Value>, kind: &str, status: &str) -> bool {
     if matches!(status, "failed" | "declined") {
         return true;
@@ -83,6 +91,7 @@ pub(crate) fn item_indicates_failure(item: &Map<String, Value>, kind: &str, stat
         "screen_cell" => json_str_trimmed(item, "cellStatus").is_some_and(|cell| {
             matches!(cell.as_str(), "failed" | "deadline" | "resource_exhausted")
         }),
+        // The row's detail line is the pattern, and the other clients scan that line.
         "file_search" => json_str_trimmed(item, "pattern")
             .is_some_and(|pattern| output_text_indicates_failure(&pattern)),
         "web_search" => item
@@ -97,6 +106,7 @@ pub(crate) fn item_indicates_failure(item: &Map<String, Value>, kind: &str, stat
 }
 
 fn command_failed(item: &Map<String, Value>) -> bool {
+    // The exit code outranks text in the output.
     if let Some(code) = item.get("exitCode").and_then(Value::as_i64) {
         return code != 0;
     }
@@ -111,6 +121,7 @@ fn flag(item: &Map<String, Value>, key: &str) -> bool {
     item.get(key).and_then(Value::as_bool) == Some(true)
 }
 
+/// Whether a GOAT tool's result carries an error: MCP reports one as data of a completed call.
 fn result_failed(value: &Value, depth: u8) -> bool {
     if depth > MAX_RESULT_DEPTH {
         return false;
@@ -142,6 +153,7 @@ fn result_failed(value: &Value, depth: u8) -> bool {
     }
 }
 
+/// The text inside the frame the host puts around tool output for the model.
 fn unframed(text: &str) -> Option<&str> {
     let (header, body) = text.split_once('\n')?;
     let id = header
@@ -157,6 +169,8 @@ fn unframed(text: &str) -> Option<&str> {
     Some(body)
 }
 
+/// GOAT tools an engine may name without a server or a goat_ prefix
+/// (packages/shared/src/goatMcpToolPresentationBase.ts). Names under t3_ are matched by prefix.
 const UNPREFIXED_GOAT_TOOLS: &[&str] = &[
     "channel_bot_home",
     "channel_bot_home_claim",
@@ -234,6 +248,7 @@ fn is_goat_tool_id(name: &str) -> bool {
     name.starts_with("goat_") || name.starts_with("t3_") || UNPREFIXED_GOAT_TOOLS.contains(&name)
 }
 
+/// Whether a tool name, in any engine's spelling, is one of GOAT's own tools.
 pub(crate) fn is_goat_tool(name: &str) -> bool {
     let mut label = name.trim();
     for verb in ["Run ", "Running ", "Ran "] {
@@ -269,6 +284,7 @@ pub(crate) fn is_goat_tool(name: &str) -> bool {
             return true;
         }
     }
+    // OpenCode names the server after the thread: goat-<thread>_<tool>.
     (bare.starts_with("goat-") || bare.starts_with("t3-code-"))
         && bare
             .match_indices('_')

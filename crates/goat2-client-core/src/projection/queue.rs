@@ -1,3 +1,8 @@
+//! The op queue: ops in the order they were made, each built against the rows as left by the ops before it.
+//! Consecutive text ops of one row lane fold into one until an op that names the row is queued after them, so a
+//! fold never moves text across a structural op of its row. [OpQueue::drain] hands out ops within a byte budget,
+//! splitting a large `insert` or `resetWindow` by rows.
+
 use super::row::{
     DrainBoundsError, DrainLimits, FeedRow, MAX_SAFE_INTEGER, RowBatch, RowBody, RowOp, TextLane,
     TextLaneName,
@@ -5,11 +10,13 @@ use super::row::{
 use crate::cursor::{byte_at_unit, utf16_len};
 use std::collections::{HashMap, VecDeque};
 
+/// Budget units each op and each row costs besides its strings.
 pub const OP_OVERHEAD_BYTES: u64 = 64;
 
 fn row_cost(row: &FeedRow) -> u64 {
     let lanes = row.text.as_ref().map_or(0, |l| l.value.len())
         + row.output.as_ref().map_or(0, |l| l.value.len());
+    // Fields other than lanes are short; a row's JSON is dominated by its lanes.
     OP_OVERHEAD_BYTES + row.id.len() as u64 + lanes as u64 + body_cost(row)
 }
 
@@ -38,10 +45,13 @@ fn body_cost(row: &FeedRow) -> u64 {
     }
 }
 
+/// Exact payload bytes and nested item count for a single row (for hard-bounds preflight).
 pub fn row_payload_metrics(row: &FeedRow) -> (usize, usize) {
     row_fields_payload_metrics(&row.id, &row.body, row.text.as_ref(), row.output.as_ref())
 }
 
+/// Exact payload bytes and nested item count from borrowed row fields (avoids cloning `FeedRow`
+/// when validating `EntryRow` inputs).
 pub fn row_fields_payload_metrics(
     id: &str,
     body: &RowBody,
@@ -222,12 +232,19 @@ pub fn row_fields_payload_metrics(
     (bytes, nested)
 }
 
+/// Non-mutating selection computed by `OpQueue::plan_drain`, shared identically by bounds checking
+/// and `OpQueue::commit_drain`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DrainPlan {
+    /// Pop the first `count` whole ops from `self.ops`.
     WholeOps(usize),
+    /// Split the front `Insert` or `ResetWindow` op, taking the last `tail_rows` rows (`1..rows.len()`).
     SplitFrontTail { tail_rows: usize },
 }
 
+/// An op's budget cost: an estimate of its JSON size. Ids, lane text, scripts and documents count by their UTF-8 bytes;
+/// every other field is short and covered by [OP_OVERHEAD_BYTES] per op and per row. A drain budget is a target, not
+/// a bound: the first op of a batch always goes, and the ops of a move go together.
 pub fn op_cost(op: &RowOp) -> u64 {
     match op {
         RowOp::Insert { rows, .. } | RowOp::ResetWindow { rows } => {
@@ -247,10 +264,16 @@ type LaneKey = (String, TextLaneName);
 
 #[derive(Debug, Default)]
 pub(crate) struct OpQueue {
+    /// Each op with the pass that made it.
     ops: VecDeque<(u64, RowOp)>,
+    /// Position of `ops[0]` among every op ever queued.
     head: u64,
+    /// The queued text op each lane may still fold into.
     open: HashMap<LaneKey, u64>,
+    /// The revision the next batch starts from (the last drained one, or the native revision after a restart).
     revision: u64,
+    /// The highest revision ever handed out: a batch never reuses one, so a stale batch still on its way after a
+    /// restart can only be refused as a gap, never applied to rows it was not made for.
     issued: u64,
 }
 
@@ -263,6 +286,8 @@ impl OpQueue {
         self.revision
     }
 
+    /// Forget every queued op and continue from `revision` (the revision the native feed holds); the next batch still
+    /// gets a revision above every one handed out before.
     pub(crate) fn restart(&mut self, revision: u64) {
         self.head += self.ops.len() as u64;
         self.ops.clear();
@@ -270,10 +295,12 @@ impl OpQueue {
         self.revision = revision;
     }
 
+    /// The highest revision handed out so far.
     pub(crate) fn issued(&self) -> u64 {
         self.issued
     }
 
+    /// Never hand out a revision at or below `floor` (the revisions an earlier projector of the same view issued).
     pub(crate) fn raise_issued(&mut self, floor: u64) {
         self.issued = self.issued.max(floor);
     }
@@ -317,6 +344,7 @@ impl OpQueue {
                 self.ops.push_back((group, op));
             }
             RowOp::ResetWindow { .. } => {
+                // A reset carries every row: nothing queued before it matters any more.
                 self.head += self.ops.len() as u64;
                 self.ops.clear();
                 self.open.clear();
@@ -343,7 +371,9 @@ impl OpQueue {
         Some(op)
     }
 
+    /// Non-destructively computes the exact next drain selection for `byte_budget`.
     pub(crate) fn plan_drain(&self, byte_budget: u64) -> Option<DrainPlan> {
+        // The feed takes revisions up to MAX_SAFE_INTEGER only: a view that used them all needs a new native view.
         if self.ops.is_empty() || self.issued.max(self.revision) >= MAX_SAFE_INTEGER {
             return None;
         }
@@ -376,6 +406,7 @@ impl OpQueue {
         (count > 0).then_some(DrainPlan::WholeOps(count))
     }
 
+    /// Validates a planned drain selection against hard limits without mutating `self.ops` or revisions.
     pub(crate) fn check_drain_plan(
         &self,
         plan: DrainPlan,
@@ -526,6 +557,7 @@ impl OpQueue {
         Ok(())
     }
 
+    /// Consumes the exact selection returned by `plan_drain` and advances `issued` / `revision`.
     pub(crate) fn commit_drain(&mut self, plan: DrainPlan) -> RowBatch {
         let ops = match plan {
             DrainPlan::WholeOps(count) => {
@@ -557,11 +589,16 @@ impl OpQueue {
         }
     }
 
+    /// The queued ops that fit `byte_budget`. The first op always goes; a too-large `insert` or `resetWindow` is split
+    /// by rows from the tail (a feed pinned to its end sees the rows it shows first); once a `remove` goes, the rest of
+    /// its pass goes with it, so a moved row is never missing between two batches. `None` when nothing is queued.
     pub(crate) fn drain(&mut self, byte_budget: u64) -> Option<RowBatch> {
         let plan = self.plan_drain(byte_budget)?;
         Some(self.commit_drain(plan))
     }
 
+    /// Bounded, lossless drain: validates `byte_budget <= limits.max_bytes` before planning, then
+    /// validates the exact planned selection against `limits` before mutating `self.ops` or revisions.
     pub(crate) fn try_drain_bounded(
         &mut self,
         byte_budget: u64,
@@ -583,6 +620,7 @@ impl OpQueue {
     }
 }
 
+/// Computes how many trailing rows of an `insert` or `resetWindow` fit `budget` without mutating `op`.
 fn plan_split_rows(op: &RowOp, budget: u64) -> Option<usize> {
     let rows = match op {
         RowOp::Insert { rows, .. } | RowOp::ResetWindow { rows } => rows,
@@ -604,6 +642,7 @@ fn plan_split_rows(op: &RowOp, budget: u64) -> Option<usize> {
     (take < rows.len()).then_some(take)
 }
 
+/// Applies a precomputed tail split of `take` rows onto `op`, leaving the head queued as an `Insert`.
 fn apply_split_rows(op: &mut RowOp, take: usize) -> RowOp {
     let (after_id, rows, is_reset) = match op {
         RowOp::Insert { after_id, rows } => (after_id.clone(), rows, false),
@@ -612,6 +651,7 @@ fn apply_split_rows(op: &mut RowOp, take: usize) -> RowOp {
     };
     let tail = rows.split_off(rows.len() - take);
     let head = std::mem::take(rows);
+    // The head goes in front of the tail: after the same row, or at the top after a reset.
     *op = RowOp::Insert {
         after_id: after_id.clone(),
         rows: head,
@@ -626,6 +666,8 @@ fn apply_split_rows(op: &mut RowOp, take: usize) -> RowOp {
     }
 }
 
+/// Fold `next` into the queued text op `slot` of the same lane (`None`), or hand it back. A replace wins outright; an
+/// append that continues the queued text is added to it (a replace keeps being a replace of the kept slice).
 fn fold(slot: &mut RowOp, next: RowOp) -> Option<RowOp> {
     if matches!(next, RowOp::ReplaceText { .. }) {
         *slot = next;
@@ -664,6 +706,7 @@ fn fold(slot: &mut RowOp, next: RowOp) -> Option<RowOp> {
                     None
                 }
                 None => {
+                    // Put the slot back as it was and queue the append on its own.
                     joined.truncate(joined.len() - suffix.len());
                     *text = joined;
                     Some(next)

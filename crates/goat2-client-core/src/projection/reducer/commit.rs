@@ -1,3 +1,5 @@
+//! Batch commit and O(N log N) reset LIS edit script computation for [super::FeedReducer].
+
 use super::{FeedReducer, HeldRow, LaneTouch, OwnedBacking, OwnedBatchCommit, apply_staged_to_row};
 use crate::projection::row::{
     FeedAppliedBatch, FeedRowKind, FeedViewCommands, RowBatchDiff, RowPosition, TextLaneDelta,
@@ -12,6 +14,7 @@ impl OwnedBatchCommit {
         from_revision: u64,
         to_revision: u64,
     ) -> FeedAppliedBatch {
+        // Non-structural fast path: mutate only touched slots in place, O(touched log touched).
         if !self.reset && !self.structural {
             let (overrides, staged_appends) = match self.backing {
                 OwnedBacking::Overlay {
@@ -129,6 +132,7 @@ impl OwnedBatchCommit {
             };
         }
 
+        // Materialize the new row vector + position index for reset or structural batches.
         let (new_rows, new_positions) = match self.backing {
             OwnedBacking::Linked(linked) => {
                 let ordered = linked.into_ordered();
@@ -170,6 +174,7 @@ impl OwnedBatchCommit {
             };
         }
 
+        // Structural non-reset diff & commands.
         let mut inserted = Vec::new();
         let mut reloaded = Vec::new();
         let mut updated = Vec::new();
@@ -291,6 +296,8 @@ impl OwnedBatchCommit {
     }
 }
 
+/// Computes exact reset edit commands in O(N log N) using the Longest Increasing Subsequence of
+/// surviving same-kind rows so Android RecyclerView never runs main-thread `DiffUtil`.
 fn compute_reset_commands(
     old_rows: &[HeldRow],
     new_rows: &[HeldRow],
@@ -299,6 +306,7 @@ fn compute_reset_commands(
 ) -> FeedViewCommands {
     let mut reset_forgotten_ids = Vec::new();
     let mut reset_kind_changed_ids = Vec::new();
+    // Pairs of (old_pos, new_pos) for rows surviving with the same FeedRowKind.
     let mut surviving_same_kind: Vec<(usize, usize)> = Vec::new();
 
     for (old_pos, old_held) in old_rows.iter().enumerate() {
@@ -371,6 +379,7 @@ fn compute_reset_commands(
     }
 }
 
+/// Indices into `pairs` (sorted by `old_pos`) forming a longest strictly increasing subsequence of `new_pos`.
 fn lis_by_new_pos(pairs: &[(usize, usize)]) -> Vec<usize> {
     let n = pairs.len();
     if n == 0 {

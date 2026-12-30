@@ -1,5 +1,14 @@
 // Parity-Pair: packages/goat2-client/src/queueFold.ts
 // Parity-Pair: packages/goat2-client/src/queueTracker.ts
+//! R-20B: Canonical Rust projector over `checkpoint.fold` (`heldInputs`, `openRequests`,
+//! `queuedInputs`, `steeredInputs`, `pendingSteers`, `startingInputIds`, `startHold`) and live
+//! log events (`checkpoint`, `request.opened`, `request.resolved`, `input.accepted`,
+//! `input.changed`, `input.steering`, `input.steer_read`, `input.delivered`, `run.started`,
+//! `run.accepted`, `item.completed`, `run.finished`).
+//!
+//! Line-for-line parity with `crates/goat2-thread-store/src/fold/event.rs`,
+//! `packages/goat2-client/src/queueFold.ts`, and `crates/goat2-host-ports/src/core/mod.rs`
+//! (`switch_blocker`).
 
 mod turn;
 
@@ -57,6 +66,8 @@ struct HeldGroup {
     inputs: Vec<ProjectedQueuedInput>,
 }
 
+/// Incremental, deterministic projector over `checkpoint.fold`, `card` overlays, and live thread
+/// log events.
 #[derive(Debug, Clone, Default)]
 pub struct ThreadControlFoldProjector {
     active_run_id: Option<String>,
@@ -99,6 +110,7 @@ impl ThreadControlFoldProjector {
         self.start_hold.as_ref().is_some_and(|h| h.run_id == run_id)
     }
 
+    /// Ends the start hold of run_id: the engine took the run, or the run is over.
     fn end_start_hold(&mut self, run_id: Option<&str>) {
         if run_id.is_some_and(|run| self.holds_run(run)) {
             self.start_hold = None;
@@ -407,6 +419,9 @@ impl ThreadControlFoldProjector {
                 self.active_run_input_ids = parse_string_list(obj.get("inputIds"));
                 self.active_run_reached_engine = false;
                 self.steered_inputs.clear();
+                // The host writes run.started before it asks the engine for a turn, and only that
+                // request can be held. So a hold for this run is still valid, in whichever order
+                // the card and this line arrive. A new run ends the hold of an older one.
                 if run_id.is_some_and(|run| !self.holds_run(&run)) {
                     self.start_hold = None;
                 }
@@ -922,6 +937,8 @@ impl ThreadControlFoldProjector {
     }
 }
 
+/// One-shot convenience projector over an optional `checkpoint.fold`, optional `card` overlay, and
+/// optional JSON array of live log events.
 pub fn project_thread_control_fold(
     checkpoint_fold_json: Option<&str>,
     card_json: Option<&str>,

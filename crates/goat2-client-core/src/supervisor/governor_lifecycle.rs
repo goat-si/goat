@@ -1,3 +1,6 @@
+//! OPT-4 lifecycle & quiet keepalive, OPT-8 hidden-tab subscription freeze, unified role-aware
+//! eligibility reconciliation, and deterministic timer ticking.
+
 use std::collections::BTreeSet;
 
 use crate::contracts::{AppLifecyclePhase, ClientSurface};
@@ -10,6 +13,8 @@ use super::governor::{ConnectionGovernor, GovernorEffects};
 use super::link_probe::{LinkProbe, ProbeKind};
 use super::types::{ConnectionStatus, QUIET_RESUME_MS, REPLACEMENT_LIMIT_MS};
 
+/// True for background-only directives that become stale once lifecycle returns to
+/// `Active` or `Foregrounding`.
 pub(crate) fn is_stale_background_command(cmd: &SupervisorCommand) -> bool {
     matches!(
         cmd,
@@ -52,6 +57,7 @@ impl ConnectionGovernor {
                     if let Some(entry) = self.hosts.get_mut(&env_id)
                         && !entry.revoked
                     {
+                        // Time in the background is no time a person waited.
                         if let Some(since) = &mut entry.outage_since_ms {
                             *since = now_ms;
                         }
@@ -130,6 +136,7 @@ impl ConnectionGovernor {
         let prev = self.connectivity;
         self.connectivity = connectivity;
         if connectivity == NetworkConnectivity::Offline {
+            // Interrupt pending unconnected dials cleanly while preserving `desired = true`.
             for cancelled in self.slots.clear_pending_dials() {
                 effects.commands.push(SupervisorCommand::CloseSocket {
                     environment_id: cancelled.environment_id,
@@ -184,6 +191,8 @@ impl ConnectionGovernor {
         }
     }
 
+    /// Transition a host whose last pending handshake was rejected (offline, 4430, circuit, or bg)
+    /// out of `Connecting` so it never strands with zero sockets.
     pub(crate) fn on_rejected_last_handshake(
         &mut self,
         environment_id: &str,
@@ -232,6 +241,7 @@ impl ConnectionGovernor {
         }
     }
 
+    /// Cancel pending unconnected dials and suspend desired hosts when background restrictions begin.
     fn enter_background_restriction(&mut self, now_ms: u64, effects: &mut GovernorEffects) {
         for cancelled in self.slots.clear_pending_dials() {
             effects.commands.push(SupervisorCommand::CloseSocket {
@@ -243,6 +253,8 @@ impl ConnectionGovernor {
         let env_ids: Vec<String> = self.hosts.keys().cloned().collect();
         for env_id in env_ids {
             if let Some(entry) = self.hosts.get_mut(&env_id) {
+                // Clear pre-background probes so a fresh `ProbeSocket` deadline is armed
+                // on foreground resume rather than immediately killing the socket on wakeup.
                 entry.probe = None;
                 entry.old_path_dial_ms = None;
                 if !entry.revoked
@@ -266,6 +278,10 @@ impl ConnectionGovernor {
         }
     }
 
+    /// Role-aware eligibility reconciliation: restores preserved 4430/circuit deadlines without
+    /// dialing early, and returns eligible hosts ranked by priority (`Home` before `Direct`,
+    /// `home_host_id` and `focused_host_id` first) so callers can advance past unroutable hosts
+    /// until free slots are actually reserved.
     pub(crate) fn reconcile_eligible_hosts(
         &mut self,
         now_ms: u64,
@@ -334,6 +350,7 @@ impl ConnectionGovernor {
         self.rank_eligible_candidates(ready)
     }
 
+    /// True if `environment_id`'s resolved role currently has a free slot without evicting another host.
     pub(crate) fn has_free_slot_for(&self, environment_id: &str) -> bool {
         match self.slots.resolve_role(environment_id) {
             SocketRole::Home => !self.slots.has_home_slot(),
@@ -388,6 +405,7 @@ impl ConnectionGovernor {
         home_cands
     }
 
+    /// Advances every timer. `racing` names the hosts with a dial on its way beside their socket.
     pub(crate) fn tick(
         &mut self,
         now_ms: u64,

@@ -1,9 +1,20 @@
 // Parity-Pair: packages/goat2-client/src/decisionProjection.ts
+//! Request (`request.opened`, `request.resolved`) and Inbox item projection.
+//!
+//! Fixes `P1-06`, `P1-07`, and `P1-11`:
+//! - Exhaustively handles ALL 8 `RequestKind`s (`approval`, `question`, `signin`, `resend`,
+//!   `decision`, `secret`, `handoff`, `usage_limit`).
+//! - Exhaustively handles ALL 6 kebab-case `ProviderRequestKind`s (`command`, `file-read`,
+//!   `file-change`, `mcp-elicitation`, `permission`, `codex-hooks` = non-approvable notice).
+//! - Reads canonical `allowCustomAnswer` (never typo `allowsCustomAnswer`), `acceptAlways`,
+//!   and tagged `handoff.target["kind"]`.
+//! - Handles `withdrawn`, `dropped`, `saved`, `resend`, and `decided.optionId`.
 
 use super::{FeedProjectionError, parse_json_object};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// All 8 wire `RequestKind` variants (`crates/goat2-contracts/src/card.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectedRequestKind {
@@ -48,6 +59,7 @@ impl ProjectedRequestKind {
     }
 }
 
+/// All 6 kebab-case `ProviderRequestKind` variants (`crates/goat2-contracts/src/turn_item/types.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProjectedProviderRequestKind {
@@ -56,6 +68,7 @@ pub enum ProjectedProviderRequestKind {
     FileChange,
     McpElicitation,
     Permission,
+    /// Non-approvable trust-review notice; trust is granted via `codex_hooks` `update`.
     CodexHooks,
     Unknown(String),
 }
@@ -85,11 +98,13 @@ impl ProjectedProviderRequestKind {
         }
     }
 
+    /// `codex-hooks` is a non-approvable notice (`turn_item/types.rs:212-214`).
     pub fn is_approvable(&self) -> bool {
         !matches!(self, Self::CodexHooks)
     }
 }
 
+/// Canonical question option projected from `UserInputOption`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedQuestionOption {
@@ -98,6 +113,7 @@ pub struct ProjectedQuestionOption {
     pub value: Option<String>,
 }
 
+/// Canonical question projected from `UserInputQuestion` (`allowCustomAnswer`, NEVER `allowsCustomAnswer`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedQuestion {
@@ -111,6 +127,7 @@ pub struct ProjectedQuestion {
     pub options: Vec<ProjectedQuestionOption>,
 }
 
+/// Canonical approval option (`accept`, `acceptForSession`, `acceptAlways`, `decline`, `cancel`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedApprovalOption {
@@ -119,6 +136,7 @@ pub struct ProjectedApprovalOption {
     pub warning: Option<String>,
 }
 
+/// Canonical decision option (`id`, `label`, `consequence`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedDecisionOption {
@@ -127,13 +145,17 @@ pub struct ProjectedDecisionOption {
     pub consequence: String,
 }
 
+/// Canonical tagged handoff target (`handoff.target["kind"]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedHandoffTarget {
+    /// `"browser"`, `"desktop"`, `"phone"`, or unknown future tag.
     pub kind: String,
+    /// `tabId` (browser), `controlId` (desktop), or `deviceId` (phone).
     pub target_id: Option<String>,
 }
 
+/// Canonical handoff metadata from `RequestHandoff`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedRequestHandoff {
@@ -142,6 +164,7 @@ pub struct ProjectedRequestHandoff {
     pub target: ProjectedHandoffTarget,
 }
 
+/// Canonical secret request metadata (value-free: never holds secret bytes).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedRequestSecret {
@@ -151,6 +174,7 @@ pub struct ProjectedRequestSecret {
     pub kind: Option<String>,
 }
 
+/// What UI interaction grammar a `request.opened` card should render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectedRequestInteraction {
@@ -166,6 +190,7 @@ pub enum ProjectedRequestInteraction {
     ReadOnlyNotice,
 }
 
+/// Projected `request.opened` event (`crates/goat2-contracts/src/log/run_events.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedRequestOpened {
@@ -194,6 +219,7 @@ pub struct ProjectedRequestOpened {
     pub handoff: Option<ProjectedRequestHandoff>,
 }
 
+/// Canonical resolution state of `request.resolved` (`P1-06`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectedRequestResolutionState {
@@ -210,12 +236,14 @@ pub enum ProjectedRequestResolutionState {
     Unknown,
 }
 
+/// Projected `request.resolved` event (`P1-06`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedRequestResolved {
     pub request_id: String,
     pub raw_outcome: String,
     pub state: ProjectedRequestResolutionState,
+    /// `true` whenever this resolution closes any pending card (including `withdrawn`, `dropped`, `expired`).
     pub closes_pending: bool,
     pub accept_always: bool,
     pub option_id: Option<String>,
@@ -223,6 +251,7 @@ pub struct ProjectedRequestResolved {
     pub resolved_answer_summary: Option<String>,
 }
 
+/// Projected inbox decision item (`P1-11`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedInboxItem {
@@ -262,6 +291,7 @@ pub(crate) fn parse_questions(val: Option<&Value>) -> Vec<ProjectedQuestion> {
                 .get("multiSelect")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            // Absent means allowed, as in Web (`allowCustomAnswer !== false`).
             // Canonical contract field is `allowCustomAnswer` (NEVER typo `allowsCustomAnswer`).
             let allow_custom_answer = obj
                 .get("allowCustomAnswer")
@@ -396,6 +426,7 @@ fn parse_secret(val: Option<&Value>) -> Option<ProjectedRequestSecret> {
     })
 }
 
+/// Project a `request.opened` log event JSON object.
 pub fn project_request_opened(
     obj: &serde_json::Map<String, Value>,
 ) -> Result<ProjectedRequestOpened, FeedProjectionError> {
@@ -522,6 +553,7 @@ pub fn project_request_opened(
     })
 }
 
+/// Project a `request.resolved` log event JSON object (`P1-06`).
 pub fn project_request_resolved(
     obj: &serde_json::Map<String, Value>,
 ) -> Result<ProjectedRequestResolved, FeedProjectionError> {
@@ -577,11 +609,29 @@ pub fn project_request_resolved(
     })
 }
 
+/// Project one Inbox `DecisionItem` JSON (`crates/goat2-contracts/src/decision.rs`, `P1-11`).
+///
+/// Enforces:
+/// - Real `DecisionItem` layout: `threadId` from `pending.threadId` / `dock.threadId` /
+///   `from.threadId`, `title` (fallback `summary`/`context`), `pending.questions` directly,
+///   `pending.approval.kind` (`codex-hooks` = non-approvable notice), `source == "decision"`,
+///   `status == "open"`, and `truncated == true` (must open thread instead of answering).
+/// - Canonical `allowCustomAnswer` (not `allowsCustomAnswer`), tagged `handoff.target["kind"]`,
+///   and `acceptAlways` detection.
+/// - Hub-synthesized remote items (`pending == null && dock == null`, e.g. `:remote-` IDs)
+///   are NEVER live-answerable via a synthetic `item.id` and instruct the UI to open the thread.
 pub fn project_inbox_item(item_json: &str) -> Result<ProjectedInboxItem, FeedProjectionError> {
     let obj = parse_json_object(item_json)?;
     Ok(project_inbox_object(&obj))
 }
 
+/// Fail-closed resolution of approval `exact` across inbox item sources (`pending.approval`,
+/// `pending.item`, `dock.item`).
+///
+/// `pending.item` and `dock.item` are authoritative `TurnItem` payloads whose wire contract omits
+/// `exact` when `false`, so a present `pending.item` or `dock.item` without `"exact": true` always
+/// fails closed to `false`. `pending.approval` (`DecisionPendingApproval`) may not carry `exact`,
+/// but any explicit non-`true` `"exact"` on it also fails closed to `false`.
 pub(crate) fn resolve_inbox_approval_exact(
     approval: Option<&serde_json::Map<String, Value>>,
     pending_item: Option<&serde_json::Map<String, Value>>,
@@ -605,6 +655,7 @@ pub(crate) fn resolve_inbox_approval_exact(
         .any(|obj| obj.get("exact") == Some(&Value::Bool(true)))
 }
 
+/// [project_inbox_item] for an item that is already read.
 pub(crate) fn project_inbox_object(obj: &serde_json::Map<String, Value>) -> ProjectedInboxItem {
     let id = obj
         .get("id")
@@ -625,6 +676,7 @@ pub(crate) fn project_inbox_object(obj: &serde_json::Map<String, Value>) -> Proj
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
+    // Hub-synthesized remote items have `pending == None && dock == None` (including `:remote-` IDs).
     let is_synthesized_remote = pending.is_none()
         && dock.is_none()
         && (source != Some("decision") || id.contains(":remote-"));
@@ -687,6 +739,7 @@ pub(crate) fn project_inbox_object(obj: &serde_json::Map<String, Value>) -> Proj
     let exact = kind == ProjectedRequestKind::Approval
         && resolve_inbox_approval_exact(pending_approval, pending_item, dock_item);
 
+    // `DecisionPending.questions` sits directly under `pending` (no `.item` wrapper).
     let questions = parse_questions(
         pending
             .and_then(|p| p.get("questions"))

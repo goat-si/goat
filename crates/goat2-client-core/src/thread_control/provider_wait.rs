@@ -1,3 +1,6 @@
+//! The notice for a run that waits on its model (ThreadCard.providerWait), in the words of
+//! apps/mobile/src/features/threads/providerWait.ts and apps/web/src/composer/providerWait.ts.
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -5,15 +8,21 @@ use super::resend_fold_types::{json_str_trimmed, json_u64};
 use super::{MAX_MODEL_SWITCH_JSON_BYTES, ThreadControlError, parse_json};
 use crate::domains::conversation_find::parse_iso8601_timestamp_ms;
 
+/// The host stamps since a few milliseconds before it writes the event's line, so only a change
+/// later than this counts as new activity.
 pub const SILENCE_ACTIVITY_MARGIN_MS: i64 = 5_000;
 
+/// Where a time goes in [ProviderWaitDetailPart::text].
 pub const PROVIDER_WAIT_TIME_PLACEHOLDER: &str = "{time}";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderWaitState {
+    /// The engine is trying again.
     Retrying,
+    /// The model sent nothing for a while.
     Silent,
+    /// The host gave up. A person can retry or change the model.
     Exhausted,
 }
 
@@ -24,13 +33,17 @@ pub enum ProviderWaitTone {
     Error,
 }
 
+/// One phrase of the notice's second line. Join the phrases with " · ".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderWaitDetailPart {
+    /// Holds {time} where the app puts time in the person's clock format.
     pub text: String,
+    /// RFC 3339 time for the placeholder.
     pub time: Option<String>,
 }
 
+/// The notice above the composer, with the facts it is built from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderWaitPresentation {
@@ -38,8 +51,11 @@ pub struct ProviderWaitPresentation {
     pub tone: ProviderWaitTone,
     pub title: String,
     pub detail_parts: Vec<ProviderWaitDetailPart>,
+    /// The run that waits. Retry (retry_thread) sends this run's messages again.
     pub run_id: String,
+    /// Offer Retry and Change model.
     pub offer_recovery: bool,
+    /// Host failure class such as usage_limit.
     pub cause: Option<String>,
     pub attempt: Option<u64>,
     pub max_attempts: Option<u64>,
@@ -49,6 +65,7 @@ pub struct ProviderWaitPresentation {
     pub gives_up_at: Option<String>,
 }
 
+/// ThreadCard.providerWait as the host sent it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProviderWaitSignal {
     state: ProviderWaitState,
@@ -64,6 +81,7 @@ pub(crate) struct ProviderWaitSignal {
 }
 
 impl ProviderWaitSignal {
+    /// None for a state a newer host added, which no client can word yet.
     pub(crate) fn parse(wait: &Map<String, Value>) -> Option<Self> {
         let state = match json_str_trimmed(wait, "state")?.as_str() {
             "retrying" => ProviderWaitState::Retrying,
@@ -91,6 +109,7 @@ impl ProviderWaitSignal {
         self.state == ProviderWaitState::Exhausted
     }
 
+    /// The host ends silence with any event, so work the phone can see means the notice is stale.
     fn contradicted(&self, item_running: bool, last_activity_at_ms: Option<i64>) -> bool {
         if self.state != ProviderWaitState::Silent {
             return false;
@@ -187,6 +206,9 @@ impl ProviderWaitSignal {
     }
 }
 
+/// Words a ThreadCard.providerWait object. item_running is whether a tool of the run is running
+/// now, and last_activity_at_ms the newest message the phone holds: either can show that a
+/// silence notice is stale. A null wait and an unknown state give None.
 pub fn present_provider_wait_json(
     wait_json: &str,
     item_running: bool,

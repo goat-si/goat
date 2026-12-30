@@ -1,3 +1,6 @@
+//! Top-level deterministic coordinator uniting [`HostCatalog`], [`ConnectionGovernor`],
+//! [`RouteRaceEngine`], and [`EventDrainQueue`].
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::contracts::{AppLifecyclePhase, ClientSurface};
@@ -23,6 +26,8 @@ use super::types::{
 const MAX_ROUTE_ID_BYTES: usize = 128;
 const MAX_ROUTE_ENDPOINT_BYTES: usize = 320;
 
+/// Pure deterministic coordinator for catalog reconciliation, connection governance,
+/// parallel route racing, 1:1 `socket_id` fencing, and wake-signal pull-drain batching.
 #[derive(Debug)]
 pub struct ConnectionSupervisor {
     pub(crate) catalog: HostCatalog,
@@ -38,7 +43,9 @@ pub struct ConnectionSupervisor {
     pub(crate) stale_socket_events_dropped: u64,
     pub(crate) failovers_triggered: u64,
     pub(crate) last_now_ms: u64,
+    /// What apps that dial on their own reported, by host.
     pub(crate) observed_links: BTreeMap<String, ObservedLink>,
+    /// The last `tick`, while nothing changed that lets it do more: its deadlines are not reported again.
     pub(crate) ticked_at_ms: Option<u64>,
 }
 
@@ -49,11 +56,13 @@ impl Default for ConnectionSupervisor {
 }
 
 impl ConnectionSupervisor {
+    /// Construct a supervisor with validated configuration.
     pub fn new(config: SupervisorConfig) -> Result<Self, SupervisorError> {
         config.validate()?;
         Ok(Self::build(config))
     }
 
+    /// Construct a supervisor with [`SupervisorConfig::default`].
     pub fn with_default_config() -> Self {
         Self::build(SupervisorConfig::default())
     }
@@ -391,6 +400,7 @@ impl ConnectionSupervisor {
         }
     }
 
+    /// Deduplicated teardown when a host is removed from the catalog (single close per socket).
     fn teardown_removed_host(&mut self, environment_id: &str) {
         self.observed_links.remove(environment_id);
         self.hub_candidate_overrides.remove(environment_id);

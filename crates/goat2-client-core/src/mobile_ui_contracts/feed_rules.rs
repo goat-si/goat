@@ -1,4 +1,8 @@
 // Parity-Pair: packages/goat2-client/src/botNotifyDedup.ts
+//! Canonical feed projection helpers shared across mobile surfaces.
+//!
+//! Includes `is_no_reply_suppressed`, `could_be_no_reply_suppressed_prefix`,
+//! `resolve_latest_read_user_row_id`, and `join_assistant_turn_segments`.
 
 use crate::internal_delivery::turn_echo::{TurnEcho, classify_turn_echo, first_unit_and_rest};
 pub use goat2_contracts::silence::BOT_NO_REPLY_HOLD_MAX_BYTES;
@@ -8,6 +12,7 @@ use goat2_contracts::silence::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Keep the bot-only additions out of generic coding-thread messages.
 pub(crate) fn is_bot_only_control(text: &str) -> bool {
     let plain = goat2_contracts::inline_marks::strip_inline_marks(text);
     if matches!(plain, std::borrow::Cow::Owned(_)) && is_whole_placeholder(&plain) {
@@ -34,8 +39,15 @@ fn could_be_marker_then_echo_prefix(buf: &str) -> bool {
         })
 }
 
+/// Returns true when a completed bot/assistant message is a silent/no-reply placeholder
+/// (`NO_REPLY`, `[SILENT]`, `nothing_to_do`, `No response.`, `(응답 없음)`, code-wrapped/quoted
+/// variants, or a marker line followed only by a leaked turn echo).
+///
+/// Matches `packages/goat2-client/src/botNotifyDedup.ts` (`isBotNoReplyPlaceholder`) and
+/// `crates/goat2-thread-store/src/fold/silence.rs` (`is_no_reply_placeholder`).
 pub fn is_no_reply_suppressed(text: &str) -> bool {
     let cleaned = goat2_contracts::leaf_directives::strip_leaf_directives(text, false);
+    // A separate, directive-only item cannot stand in for the preceding answer.
     if cleaned.trim().is_empty() && !text.trim().is_empty() {
         return true;
     }
@@ -47,6 +59,9 @@ pub fn is_no_reply_suppressed(text: &str) -> bool {
         })
 }
 
+/// Returns true when a streaming reply prefix could still complete as a suppressed no-reply marker.
+///
+/// Matches `packages/goat2-client/src/botNotifyDedup.ts` (`couldBeBotNoReplyPlaceholderPrefix`).
 pub fn could_be_no_reply_suppressed_prefix(text: &str) -> bool {
     let cleaned = goat2_contracts::leaf_directives::strip_leaf_directives(text, true);
     let displayed = goat2_contracts::inline_marks::strip_inline_marks_streaming(&cleaned);
@@ -56,6 +71,7 @@ pub fn could_be_no_reply_suppressed_prefix(text: &str) -> bool {
         || could_be_placeholder_short_prefix(text)
 }
 
+/// Delivery state of a user message row in a bot or thread feed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FeedRowDeliveryState {
@@ -67,6 +83,7 @@ pub enum FeedRowDeliveryState {
     Failed,
 }
 
+/// Minimal row input for [resolve_latest_read_user_row_id].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedReadReceiptRow {
@@ -75,6 +92,11 @@ pub struct FeedReadReceiptRow {
     pub delivery: FeedRowDeliveryState,
 }
 
+/// Returns the row ID of the latest user message in `rows` whose delivery state is `Read`.
+///
+/// Ignores non-user rows, unread/pending/failed user rows, and blank row IDs so that at most one
+/// user bubble displays the quiet "Read" receipt and newer queued sends do not erase the receipt
+/// on the previous read message.
 pub fn resolve_latest_read_user_row_id(rows: &[FeedReadReceiptRow]) -> Option<String> {
     rows.iter()
         .rev()
@@ -84,6 +106,10 @@ pub fn resolve_latest_read_user_row_id(rows: &[FeedReadReceiptRow]) -> Option<St
         .map(|row| row.id.clone())
 }
 
+/// Joins visible assistant turn segments with `\n\n`, trimming outer whitespace and omitting blank
+/// or suppressed no-reply segments (`NO_REPLY`, `[SILENT]`, etc.).
+///
+/// Matches RN `IsolatedFeedEntry.tsx` (`deriveMobileTurnCopyTextByTerminalId`).
 pub fn join_assistant_turn_segments(segments: &[String]) -> String {
     let mut out = String::new();
     for segment in segments {

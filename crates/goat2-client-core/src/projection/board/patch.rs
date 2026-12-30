@@ -1,3 +1,5 @@
+//! Turning a scope into patches: the full view, the rows changed after a revision, and the header.
+
 use super::scope::{AttentionGroup, RemovalKind, ScopeState, Tracked};
 use super::{
     BoardMemberRecord, BoardPatch, BoardScopeStats, ProjectedBoardAttention, ProjectedBoardSummary,
@@ -40,6 +42,7 @@ fn changed_after<'a, T: Clone + 'a>(
 }
 
 impl ScopeState {
+    /// The patch for a UI at `from_revision`; acknowledges it (see [super::BoardProjector::drain]).
     pub(super) fn drain(&mut self, from_revision: u64) -> Option<super::BoardPatch> {
         if from_revision == self.revision {
             return None;
@@ -55,6 +58,7 @@ impl ScopeState {
         Some(patch)
     }
 
+    /// Drops removal entries the UI has applied; an incremental patch from before them is no longer possible.
     fn acknowledge(&mut self, upto: u64) {
         let before = self.removals.len();
         self.removals.retain(|removal| removal.rev > upto);
@@ -123,6 +127,8 @@ impl ScopeState {
         }
     }
 
+    /// Ids of one kind removed after `from`. A row that came back since is sent as removed too, then as an upsert, so
+    /// the UI drops whatever went with the old row (its receipts) before taking the new one.
     fn removed_after(&self, from: u64, kind: RemovalKind) -> Vec<String> {
         let mut seen = BTreeSet::new();
         self.removals

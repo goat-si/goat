@@ -1,3 +1,6 @@
+//! 1-hop mobile socket slot topology (`Home` + ephemeral `Direct` <= `MAX_ACTIVE_MOBILE_SOCKETS`,
+//! plus at most 1 global extra racer <= `MAX_RACING_MOBILE_SOCKETS`).
+
 use crate::contracts::AppLifecyclePhase;
 
 use super::events::{SocketEvictionReason, SocketRole};
@@ -19,13 +22,17 @@ pub(crate) struct DirectCloseTimer {
     pub(crate) settle_pending: bool,
 }
 
+/// Eviction descriptor returned to [`super::governor::ConnectionGovernor`] for state & event updates.
 #[derive(Debug, Clone)]
 pub(crate) struct EvictedSlot {
     pub(crate) slot: ActiveSlot,
     pub(crate) reason: SocketEvictionReason,
+    /// True when only the global extra racer was evicted (host's primary slot stays intact).
     pub(crate) racer_only: bool,
 }
 
+/// Enforces `home + direct <= max_active_sockets` and global `racer <= MAX_RACING_MOBILE_SOCKETS` (1)
+/// from dial time through connection, idle, switch-grace, and background settlement.
 #[derive(Debug)]
 pub(crate) struct SlotGovernor {
     max_active_sockets: u32,
@@ -54,6 +61,7 @@ impl SlotGovernor {
         self.max_active_sockets
     }
 
+    /// Total reserved + connected + racing sockets currently held by the governor.
     pub(crate) fn active_count(&self) -> u32 {
         u32::from(self.home_slot.is_some())
             + u32::from(self.direct_slot.is_some())
@@ -123,6 +131,7 @@ impl SlotGovernor {
         evicted
     }
 
+    /// Reserve primary slot (and optional single global racer) BEFORE emitting dial commands.
     pub(crate) fn reserve_for_dial(
         &mut self,
         environment_id: &str,
@@ -220,6 +229,8 @@ impl SlotGovernor {
         (role, evicted)
     }
 
+    /// Confirm `socket_id` against its reserved slot role (never recalculating role across Home
+    /// changes or clearing an unrelated racer).
     pub(crate) fn confirm_connected(
         &mut self,
         environment_id: &str,
@@ -365,6 +376,7 @@ impl SlotGovernor {
         }
     }
 
+    /// Release a single terminated socket; promotes a surviving racer for the same host into the slot.
     pub(crate) fn release_socket(&mut self, environment_id: &str, socket_id: &str) {
         if self
             .racer_slot
@@ -406,6 +418,7 @@ impl SlotGovernor {
         }
     }
 
+    /// Clear every pending (unconnected) slot or racer when entering background restrictions.
     pub(crate) fn clear_pending_dials(&mut self) -> Vec<ActiveSlot> {
         let mut cancelled = Vec::new();
         if self.racer_slot.as_ref().is_some_and(|r| !r.connected)

@@ -1,3 +1,5 @@
+//! Exhaustive 21-variant `TurnItemBody` projection + `DynamicTool.outputMeta` extraction (`P0-09`, `P1-10`).
+
 use super::approval_options::{project_thread_approval_options, supports_accept_always};
 use super::requests::{
     ProjectedApprovalOption, ProjectedProviderRequestKind, ProjectedQuestion,
@@ -9,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
+/// Provider-reported auto-review decision for display only (`goat2_contracts::AutoReviewDecision`).
+/// Never grants permission to execute a tool; unknown values deserialize as `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProjectedAutoReviewDecision {
@@ -17,6 +21,7 @@ pub enum ProjectedAutoReviewDecision {
     Denied,
 }
 
+/// Normalized status of one step in a `todo_list` turn item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProjectedPlanStepStatus {
@@ -25,6 +30,7 @@ pub enum ProjectedPlanStepStatus {
     Completed,
 }
 
+/// One persisted checklist step inside `ProjectedTurnItem::TodoList`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedPlanStep {
@@ -35,6 +41,7 @@ pub struct ProjectedPlanStep {
     pub duration_ms: Option<u64>,
 }
 
+/// Extracts `item.nativeItemRef.autoReview` (`"approved" | "escalated" | "denied"` only).
 pub(crate) fn parse_auto_review_decision(
     item: &serde_json::Map<String, Value>,
 ) -> Option<ProjectedAutoReviewDecision> {
@@ -106,6 +113,7 @@ fn parse_plan_steps(val: Option<&Value>) -> Vec<ProjectedPlanStep> {
     out
 }
 
+/// Normalized author role for chat/feed items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectedMessageRole {
@@ -116,6 +124,7 @@ pub enum ProjectedMessageRole {
     Tool,
 }
 
+/// Inherited role provenance extracted from an earlier `input.accepted` line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InheritedInputRole {
@@ -125,6 +134,7 @@ pub struct InheritedInputRole {
     pub sender_thread_id: Option<String>,
 }
 
+/// Compact metadata preserved on `DynamicTool.outputMeta` when `outputOmitted: true` (`P1-10`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedToolOutputMeta {
@@ -147,14 +157,17 @@ pub struct ProjectedToolOutputMeta {
     pub inner_calls_count: u32,
 }
 
+/// One parsed step of a read-only shell command (contract `CommandAction`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedCommandAction {
+    /// `read`, `list`, `search`, or a future tag.
     pub action: String,
     pub path: Option<String>,
     pub query: Option<String>,
 }
 
+/// One changed file of a file change item (contract `FileChangeDetail`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedFileChangeDetail {
@@ -165,6 +178,7 @@ pub struct ProjectedFileChangeDetail {
     pub mime_type: Option<String>,
 }
 
+/// One web search hit (contract `WebSearchResult`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedWebSearchResult {
@@ -173,6 +187,7 @@ pub struct ProjectedWebSearchResult {
     pub snippet: Option<String>,
 }
 
+/// One file search hit (contract `FileSearchResult`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedFileSearchResult {
@@ -182,6 +197,8 @@ pub struct ProjectedFileSearchResult {
     pub preview: Option<String>,
 }
 
+/// Exhaustive projection of ALL 21 `TurnItemBody` variants (`crates/goat2-contracts/src/turn_item/body.rs`),
+/// plus `Unknown` for forward compatibility (NEVER silently dropped!).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProjectedTurnItem {
@@ -245,8 +262,10 @@ pub enum ProjectedTurnItem {
         deletions: Option<u32>,
         patch_omitted: bool,
         change_count: u32,
+        /// The engine's own diff text, or the error of a failed edit. Kept when the patch is omitted.
         #[serde(default)]
         diff_str: Option<String>,
+        /// `None` when `patch_omitted` is set.
         #[serde(default)]
         patch: Option<String>,
         #[serde(default)]
@@ -291,10 +310,13 @@ pub enum ProjectedTurnItem {
         tool_name: Option<String>,
         tool_summary: Option<String>,
         output_omitted: bool,
+        /// `true` when the line carries an output, also an explicit `null`.
         has_inline_output: bool,
         output_meta: Option<ProjectedToolOutputMeta>,
+        /// The call's arguments as sent. `None` when absent or `null`.
         #[serde(default)]
         input: Option<Box<Value>>,
+        /// The call's inline output. `None` when absent, `null` or omitted from the log line.
         #[serde(default)]
         output: Option<Box<Value>>,
     },
@@ -357,6 +379,7 @@ pub enum ProjectedTurnItem {
     },
 }
 
+/// Use the same whole-reply rules as the mobile feed, retaining legacy lowercase [silent].
 pub fn is_placeholder_reply(text: &str) -> bool {
     let trimmed = js_trim(text);
     (crate::mobile_ui_contracts::is_no_reply_suppressed(trimmed)
@@ -364,6 +387,7 @@ pub fn is_placeholder_reply(text: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("[SILENT]")
 }
 
+/// Returns `true` iff `from_kind` is a human input source (`InputSource::is_human()`).
 pub fn is_human_input_source_kind(from_kind: &str) -> bool {
     matches!(
         from_kind,
@@ -438,12 +462,14 @@ fn opt_u32(o: &serde_json::Map<String, Value>, key: &str) -> Option<u32> {
         .and_then(|v| u32::try_from(v).ok())
 }
 
+/// The first of `keys` that holds a value; `null` counts as absent.
 fn first_value(o: &serde_json::Map<String, Value>, keys: [&str; 2]) -> Option<Box<Value>> {
     keys.iter()
         .find_map(|key| o.get(*key).filter(|v| !v.is_null()))
         .map(|v| Box::new(v.clone()))
 }
 
+/// Projects every object of a JSON array; entries that are malformed are left out.
 fn project_objects<T>(
     val: Option<&Value>,
     project: impl Fn(&serde_json::Map<String, Value>) -> Option<T>,

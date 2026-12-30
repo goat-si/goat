@@ -1,3 +1,6 @@
+//! Stateless `LogLine` classifier (`user.notified`, `input.accepted`, `item.completed`,
+//! `request.opened`, `request.resolved`, run/child lifecycle).
+
 use super::requests::{
     ProjectedRequestOpened, ProjectedRequestResolved, project_request_opened,
     project_request_resolved,
@@ -13,16 +16,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// Watchdog stall metadata on `user.notified` (`P0-06`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedWorkStall {
     pub thread_id: String,
     pub run_id: String,
     pub last_activity_at: String,
+    /// Canonical dedup key: `stall:<threadId>:<runId>:<lastActivityAt>`.
     pub dedup_key: String,
+    /// Available stall recovery RPC actions (`work_stall_stop`, `work_stall_wait`).
     pub actions: Vec<String>,
 }
 
+/// Top-level classification of one `LogLine` (`classify_log_line`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "eventKind", rename_all = "snake_case")]
 pub enum ProjectedLogEvent {
@@ -79,12 +86,15 @@ pub enum ProjectedLogEvent {
     },
 }
 
+/// Complete stateless projection for one `LogLine`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedLogLine {
     pub seq: Option<u64>,
     pub at: Option<String>,
     pub raw_type: String,
+    /// `true` ONLY when this line represents an authentic human turn that should clear/reset
+    /// assistant streaming bubbles (`P0-06`, `P0-07`).
     pub clears_assistant_streaming: bool,
     pub event: ProjectedLogEvent,
 }
@@ -98,9 +108,9 @@ fn parse_inherited_roles_map(
     else {
         return Ok(BTreeMap::new());
     };
-    let value: Value = serde_json::from_str(raw)
-        .map_err(|error| FeedProjectionError::InvalidJson(error.to_string()))?;
-    let obj = value.as_object().ok_or_else(|| {
+    let val: Value =
+        serde_json::from_str(raw).map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
+    let obj = val.as_object().ok_or_else(|| {
         FeedProjectionError::InvalidJson("inherited_input_roles_json must be a JSON object".into())
     })?;
     let mut out = BTreeMap::new();
@@ -151,6 +161,8 @@ fn parse_inherited_roles_map(
     Ok(out)
 }
 
+/// Extract `(inputId, InheritedInputRole)` from an `input.accepted` log line so clients can
+/// build the `inherited_input_roles` map for subsequent `item.completed(user_message)` echoes.
 pub fn extract_inherited_input_role(line_json: &str) -> Option<(String, InheritedInputRole)> {
     let val: Value = serde_json::from_str(line_json).ok()?;
     let obj = val.as_object()?;
@@ -185,6 +197,7 @@ pub fn extract_inherited_input_role(line_json: &str) -> Option<(String, Inherite
     ))
 }
 
+/// Stateless classifier for one `LogLine` JSON string.
 pub fn classify_log_line(
     line_json: &str,
     inherited_input_roles_json: Option<&str>,

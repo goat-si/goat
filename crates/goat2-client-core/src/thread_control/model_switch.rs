@@ -1,4 +1,6 @@
 // Parity-Pair: packages/goat2-client/runtime/shared/model.ts
+//! R-20A: Canonical `optionDescriptors` sanitizer, cross-provider option mapper, and
+//! `providerInstanceId` preservation (never downgrading to `"default"`).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -24,11 +26,15 @@ const COMMAND_SET_MODEL_SELECTION: &str = "thread.model-selection.set";
 const COMMAND_PROVIDER_SWITCH: &str = "provider.switch";
 const EFFORT_OPTION_ID: &str = "effort";
 
+/// Classification of a model switch relative to the thread's prior provider instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelSwitchKind {
+    /// No prior provider instance was supplied (e.g., initial thread setup).
     Initial,
+    /// Target and prior provider instances match (`thread.model-selection.set`).
     SameProvider,
+    /// Target and prior provider instances differ (`provider.switch`, requires context handoff).
     CrossProvider,
 }
 
@@ -45,6 +51,7 @@ impl ModelSwitchKind {
     }
 }
 
+/// One sanitized option entry ready for `ModelSelection.options`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SanitizedModelOption {
@@ -89,6 +96,7 @@ impl SanitizedModelOption {
     }
 }
 
+/// Record of an option that was renamed or value-mapped across provider descriptors.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MappedModelOption {
@@ -98,6 +106,7 @@ pub struct MappedModelOption {
     pub to_value_json: String,
 }
 
+/// Complete sanitized plan produced by [`model_switch_plan`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelSwitchPlan {
@@ -284,6 +293,9 @@ fn is_persistent_effort(value: &ProviderOptionSelectionValue) -> bool {
     matches!(value, ProviderOptionSelectionValue::Text(v) if v.eq_ignore_ascii_case(PERSISTENT_VALUE))
 }
 
+/// Options for a catalog model that lists no descriptors. A reasoning option is sent as
+/// reasoningEffort when the model supports reasoning (ModelSwitchOptionsSanitizer.kt). Other
+/// options stay only on the same provider, where they were valid before.
 fn sanitize_by_reasoning_flag(
     requested: Vec<ProviderOptionSelection>,
     supports_reasoning: bool,
@@ -535,6 +547,13 @@ fn sanitize_against_descriptors(
     ordered
 }
 
+/// Plans a canonical model switch: resolves and preserves real `providerInstanceId` (never
+/// downgrading to `"default"`), classifies same-provider vs cross-provider switch, sanitizes and
+/// maps incompatible provider options against `optionDescriptors`, and emits canonical wire
+/// `ModelSelection` JSON.
+///
+/// `option_descriptors_json` is the descriptor array, or the whole catalog model object when the
+/// model may list no descriptors and only say whether it supports reasoning.
 pub fn model_switch_plan(
     target_model_id: &str,
     target_provider_instance_id: Option<&str>,
@@ -627,6 +646,7 @@ pub fn model_switch_plan(
     })
 }
 
+/// Convenience helper returning only the canonical sanitized `ModelSelection` JSON string.
 pub fn sanitize_model_options(
     target_model_id: &str,
     target_provider_instance_id: Option<&str>,
@@ -661,6 +681,9 @@ fn canonical_selection_options(
     map
 }
 
+/// Canonical order-insensitive structural comparison of two `ModelSelection` values
+/// (matching `packages/shared/src/model.ts` `draftModelPickMatchesThread`, treating absent
+/// `fastMode` and `fastMode: false` as equivalent).
 pub fn model_selections_match(left: &ModelSelection, right: &ModelSelection) -> bool {
     if left.instance_id != right.instance_id || left.model != right.model {
         return false;

@@ -1,3 +1,5 @@
+//! Cross-host Hub failover & one-hop `fold_machine_interest` integration on [`ConnectionSupervisor`].
+
 use std::collections::BTreeSet;
 
 use super::coordinator::ConnectionSupervisor;
@@ -14,6 +16,7 @@ use super::machine_interest::{
 use super::types::{CatalogHostEntry, HostRole, MachineConnectionKind, RouteKind, SupervisorError};
 
 impl ConnectionSupervisor {
+    /// Configure Hub failover timing parameters and enable cross-host failover tracking.
     pub fn configure_hub_failover(
         &mut self,
         config: HubFailoverConfig,
@@ -23,6 +26,10 @@ impl ConnectionSupervisor {
         Ok(())
     }
 
+    /// Set the preferred Home Hub and derive eligible candidates from the current host catalog.
+    ///
+    /// Preserves `healthy_since` / `last_healthy_at` when promoting an already-connected host so
+    /// switching preferred hub never triggers a 10 s false failover.
     pub fn set_preferred_hub(
         &mut self,
         preferred_hub_id: Option<String>,
@@ -34,6 +41,8 @@ impl ConnectionSupervisor {
         self.apply_hub_failover_candidates(preferred_hub_id, candidates, now_ms)
     }
 
+    /// Explicitly configure the preferred Hub and candidate fleet (supporting `desktop_class` and
+    /// `standby: false` for hub-proxy targets).
     pub fn set_hub_failover_candidates(
         &mut self,
         preferred_hub_id: Option<String>,
@@ -53,6 +62,11 @@ impl ConnectionSupervisor {
         self.apply_hub_failover_candidates(preferred_hub_id, candidates, now_ms)
     }
 
+    /// Explicitly promote a paired standby host to preferred Home Hub ("Set X as Hub").
+    ///
+    /// Validates that the target exists in the catalog, is enabled, and is not revoked. Preserves
+    /// its existing `healthy_since` so an already-connected standby transitions cleanly with zero
+    /// failover grace flap.
     pub fn promote_standby_hub(
         &mut self,
         environment_id: &str,
@@ -81,6 +95,7 @@ impl ConnectionSupervisor {
         self.apply_hub_failover_candidates(Some(environment_id.to_owned()), candidates, now_ms)
     }
 
+    /// Report connection health for one host directly into the Hub failover state machine.
     pub fn report_hub_health(
         &mut self,
         environment_id: &str,
@@ -89,6 +104,8 @@ impl ConnectionSupervisor {
     ) -> HubFailoverState {
         self.observe_time(now_ms);
         self.hub_failover_enabled = true;
+        // An app in the background lets its connections go. Counted as down, the hub would lose its role to another
+        // computer as soon as the app opens: the grace would long be over.
         let health = if health == HubHealth::Down && self.governor.is_background_restricted() {
             HubHealth::Paused
         } else {
@@ -98,6 +115,7 @@ impl ConnectionSupervisor {
         self.hub_failover.state().clone()
     }
 
+    /// Reset all Hub failover failure backoffs and probe misses (e.g. after network recovery).
     pub fn reset_hub_failover_failures(&mut self, now_ms: u64) -> HubFailoverState {
         self.observe_time(now_ms);
         self.hub_failover_enabled = true;
@@ -105,6 +123,7 @@ impl ConnectionSupervisor {
         self.hub_failover.state().clone()
     }
 
+    /// Control whether Socket #2 is free to run a failback probe for the preferred Hub.
     pub fn set_hub_failback_probe_allowed(
         &mut self,
         allowed: bool,
@@ -116,10 +135,12 @@ impl ConnectionSupervisor {
         self.hub_failover.state().clone()
     }
 
+    /// Current cross-host Hub failover snapshot.
     pub fn hub_failover_state(&self) -> HubFailoverState {
         self.hub_failover.state().clone()
     }
 
+    /// Earliest timestamp strictly after `now_ms` when Hub failover needs a `tick`, or `None`.
     pub fn hub_failover_next_deadline_ms(&self, now_ms: u64) -> Option<u64> {
         if !self.hub_failover_enabled {
             return None;
@@ -127,6 +148,7 @@ impl ConnectionSupervisor {
         self.hub_failover.next_deadline_ms(now_ms)
     }
 
+    /// Hosts whose connection health Hub failover watches: active hub and (if failed over) preferred hub.
     pub fn hub_failover_watched_ids(&self) -> Vec<String> {
         if !self.hub_failover_enabled {
             return Vec::new();
@@ -134,6 +156,10 @@ impl ConnectionSupervisor {
         self.hub_failover.watched_entry_ids()
     }
 
+    /// Fold active thread/screen/bot/library interests into the exact desired active-socket target
+    /// set (`MAX_ACTIVE_MOBILE_SOCKETS = 2`: Home/Standby Hub + `<= 1` ephemeral direct peer or
+    /// failback probe) together with deterministic idle/switch-grace/background deadlines and
+    /// per-machine `Focus > Visible > Summary` interest levels.
     pub fn fold_machine_interest(
         &mut self,
         input: MachineInterestInput,
@@ -142,6 +168,7 @@ impl ConnectionSupervisor {
         self.observe_time(now_ms);
         let normalized = normalize_interest_input(input)?;
 
+        // Advance Hub failover timers up to `now_ms` before resolving Socket #1 and failback probe.
         if self.hub_failover_enabled {
             self.run_hub_failover_step(|hf| hf.tick(now_ms));
         }
@@ -182,6 +209,7 @@ impl ConnectionSupervisor {
             self.interest_folder.fold(&normalized, &ctx)
         };
 
+        // Keep slot governor focus aligned with the folded user focus ONLY when foregrounded and focus
         // actually changed, so repeated folds or background folds never reset `direct_timer` (P1-3).
         if !effective_hidden
             && self.governor.focused_host_id() != decision.focused_environment_id.as_deref()
@@ -445,6 +473,7 @@ impl ConnectionSupervisor {
             self.governor
                 .set_home_host(next.active_hub_id.clone(), &mut effects);
             self.absorb_effects(effects);
+            // The new Hub may have waited for a slot, and has one now.
             self.ticked_at_ms = None;
             self.syncing_hub_failover = prev_syncing;
             if next.failed_over && next.active_hub_id.is_some() {

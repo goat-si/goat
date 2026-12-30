@@ -1,3 +1,10 @@
+//! Canonical stateless feed, request, board, and history-pagination projector for GOAT 2 mobile.
+//!
+//! Pure JSON -> structured Rust projections shared identically by iOS Swift and Android Kotlin
+//! via `goat2-client-ffi` (`mobile_wire_ffi.rs`), fixing Blind-Spot Audit #1 findings
+//! `P0-06`, `P0-07`, `P0-09`, `P0-10`, `P0-11`, `P0-12`, `P1-06`, `P1-07`, `P1-08`, `P1-10`,
+//! and `P1-11`.
+
 pub mod approval_options;
 pub mod board;
 pub mod log_lines;
@@ -26,6 +33,7 @@ use crate::indexes::js_trim;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+/// Errors raised when decoding malformed wire JSON in stateless mobile projectors.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FeedProjectionError {
     #[error("invalid wire JSON: {0}")]
@@ -35,12 +43,13 @@ pub enum FeedProjectionError {
 }
 
 pub(crate) fn parse_json_object(json: &str) -> Result<Map<String, Value>, FeedProjectionError> {
-    let value: Value = serde_json::from_str(json)
-        .map_err(|error| FeedProjectionError::InvalidJson(error.to_string()))?;
-    value
-        .as_object()
-        .cloned()
-        .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))
+    match serde_json::from_str(json) {
+        Ok(Value::Object(object)) => Ok(object),
+        Ok(_) => Err(FeedProjectionError::InvalidJson(
+            "expected JSON object".into(),
+        )),
+        Err(error) => Err(FeedProjectionError::InvalidJson(error.to_string())),
+    }
 }
 
 pub(crate) fn json_string_array(obj: &Map<String, Value>, key: &str) -> Vec<String> {
@@ -56,6 +65,11 @@ pub(crate) fn json_string_array(obj: &Map<String, Value>, key: &str) -> Vec<Stri
         .unwrap_or_default()
 }
 
+/// Returns `true` ONLY when `stream_kind` is the assistant markdown stream (`None` — wire default
+/// for `assistant_text` — or `Some("assistant_text")`).
+///
+/// Strictly rejects `command_output`, `reasoning_text`, `reasoning_summary_text`, `plan_text`,
+/// `file_change_output`, `widget_html`, `unknown`, and any unrecognized stream kind (`P0-08`).
 pub fn is_assistant_markdown_stream(stream_kind: Option<&str>) -> bool {
     match stream_kind.map(js_trim) {
         None | Some("") | Some("assistant_text") => true,

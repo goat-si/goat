@@ -1,8 +1,11 @@
+//! Governor state variants, side-effect commands, pull-drain events, and telemetry counters.
+
 use serde::{Deserialize, Serialize};
 
 use super::hub_failover::HubFailoverState;
 use super::types::{CatalogHostEntry, ConnectionStatus, RouteKind};
 
+/// Detailed per-host connection governor state machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum GovernorHostState {
@@ -53,6 +56,7 @@ impl GovernorHostState {
     }
 }
 
+/// Active socket slot role enforced under [`super::types::MAX_ACTIVE_MOBILE_SOCKETS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SocketRole {
@@ -60,6 +64,7 @@ pub enum SocketRole {
     Direct,
 }
 
+/// Reason a governed socket was closed or evicted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SocketEvictionReason {
@@ -73,6 +78,7 @@ pub enum SocketEvictionReason {
     KeepaliveTimeout,
 }
 
+/// OS / browser network reachability state observed by the supervisor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum NetworkConnectivity {
@@ -82,6 +88,7 @@ pub enum NetworkConnectivity {
     Online,
 }
 
+/// Why live non-essential subscriptions are currently frozen (OPT-8 / OPT-4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubscriptionFreezeReason {
@@ -91,6 +98,7 @@ pub enum SubscriptionFreezeReason {
     BackgroundSurface,
 }
 
+/// Result of evaluating a socket-scoped event against the 1:1 `socket_id` fence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SocketEventDisposition {
@@ -98,6 +106,7 @@ pub enum SocketEventDisposition {
     StaleDropped,
 }
 
+/// Candidate route passed into the route racing engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RouteCandidate {
@@ -107,6 +116,7 @@ pub struct RouteCandidate {
     pub rtt_estimate_ms: Option<u64>,
 }
 
+/// Declarative side-effect commands emitted by the pure supervisor state machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SupervisorCommand {
@@ -139,6 +149,7 @@ pub enum SupervisorCommand {
     UnfreezeSubscriptions,
 }
 
+/// Revisioned supervisor state-change events delivered through pull-drain batching.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SupervisorEvent {
@@ -179,6 +190,7 @@ pub enum SupervisorEvent {
     },
 }
 
+/// Pull-drain batch returned by [`super::ConnectionSupervisor::drain_events`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SupervisorEventBatch {
@@ -189,6 +201,7 @@ pub struct SupervisorEventBatch {
     pub full_resync_required: bool,
 }
 
+/// Diagnostic counters exposed by the supervisor.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SupervisorStats {

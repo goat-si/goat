@@ -1,3 +1,5 @@
+//! Public data types, internal state structs, and pure helpers for [super::RowProjector].
+
 use crate::cursor::{Utf16Text, byte_at_unit};
 use crate::indexes::{
     ChildCard, FollowedThread, FollowedThreadKey, encode_remote_machine_thread_id, js_trim,
@@ -10,12 +12,18 @@ use crate::stream::StreamKind;
 use std::collections::BTreeMap;
 use std::fmt;
 
+/// Projector switches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProjectorOptions {
+    /// Keep an incremental [MarkdownStream] per assistant and reasoning row (read with [RowProjector::markdown]).
     pub markdown: bool,
+    /// Show an assistant text stream no listed row binds as its own `assistant` row at the end of the window once it
+    /// is non-blank (a thread reply that streams before its item is listed). Off: such streams wait for a row.
     pub show_unlisted_replies: bool,
 }
 
+/// The streamed item a row shows. `run_id: None` matches the item in any run; `Some` matches that run, and a stream the
+/// core holds without a run (its `run.started` was not held). When several streams match, the newest one shows.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LiveBinding {
     pub source_thread: String,
@@ -23,13 +31,18 @@ pub struct LiveBinding {
     pub run_id: Option<String>,
 }
 
+/// One caller row. Its id is [named_row_id] of `key`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EntryRow {
     pub key: String,
     pub body: RowBody,
+    /// The committed text lane (kinds with a `text` lane only).
     pub text: Option<TextLane>,
+    /// The committed output lane (tool rows only).
     pub output: Option<TextLane>,
+    /// The streamed item whose live lane this row shows while it streams.
     pub live: Option<LiveBinding>,
+    /// Leave the row out while its shown `text` lane is blank (a reply that has not said anything yet).
     pub hide_while_blank: bool,
 }
 
@@ -70,20 +83,26 @@ impl EntryRow {
     }
 }
 
+/// One entry of the structural list.
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // discipline-allow: suppression-reason UniFFI records cannot hold a Box; entries are built once per structural change
 pub enum FeedEntry {
     Row(EntryRow),
+    /// Every child card listed under `parent_thread_id` ([CardIndexes::child_cards], in its order), except cards
+    /// placed by a [FeedEntry::ChildCard] entry. `steer_label`: the localized Steer title for running children.
     ChildCards {
         parent_thread_id: String,
         steer_label: Option<String>,
     },
+    /// One child card, placed here; left out while the indexes do not hold it.
     ChildCard {
         parent_thread_id: String,
         thread_id: String,
         node_id: Option<String>,
         steer_label: Option<String>,
     },
+    /// The threads `bot_id` follows ([CardIndexes::followed_threads]) as `botActivity` rows. Follow rows carry no
+    /// title: `titles` names the threads the caller knows, the rest show `fallback_title`.
     FollowedThreads {
         bot_id: String,
         titles: Vec<FollowTitle>,
@@ -97,6 +116,7 @@ impl From<EntryRow> for FeedEntry {
     }
 }
 
+/// A followed thread's title, as the caller knows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FollowTitle {
     pub environment_id: String,
@@ -104,28 +124,25 @@ pub struct FollowTitle {
     pub title: String,
 }
 
+/// Why a projector call was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectionError {
+    /// A row the native feed would reject.
     InvalidRow {
         id: String,
         reason: InvalidRowReason,
     },
-    DuplicateRow {
-        id: String,
-    },
-    DuplicateSection {
-        key: String,
-    },
-    ChangeGap {
-        expected: u64,
-        got: u64,
-    },
-    TextMismatch {
-        item_id: String,
-    },
-    PendingChanges {
-        pending: u64,
-    },
+    /// Two entries make the same row id.
+    DuplicateRow { id: String },
+    /// Two section entries for the same child list or bot.
+    DuplicateSection { key: String },
+    /// A change batch does not start where the last one ended: re-seed with [RowProjector::seed_streams].
+    ChangeGap { expected: u64, got: u64 },
+    /// A text append does not continue the held stream (the stream is dropped): re-seed.
+    TextMismatch { item_id: String },
+    /// [RowProjector::seed_streams] needs a drained core (no queued changes), so nothing older replays after it.
+    PendingChanges { pending: u64 },
+    /// The scope was removed; the projector takes no more input.
     ScopeRemoved,
 }
 
@@ -147,6 +164,7 @@ impl fmt::Display for ProjectionError {
 
 impl std::error::Error for ProjectionError {}
 
+/// Ops made so far, by kind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OpCounts {
     pub insert: u64,
@@ -158,11 +176,13 @@ pub struct OpCounts {
 }
 
 impl OpCounts {
+    /// Ops that change the list's structure or a row's fields (everything but the two text ops).
     pub fn structural(&self) -> u64 {
         self.insert + self.update_item + self.remove + self.reset_window
     }
 }
 
+/// Projector counters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProjectorStats {
     pub rows: u64,
@@ -170,6 +190,7 @@ pub struct ProjectorStats {
     pub queued_ops: u64,
     pub revision: u64,
     pub ops: OpCounts,
+    /// Full keyed diffs of the row order (structural passes).
     pub order_diffs: u64,
 }
 
@@ -180,9 +201,13 @@ pub(super) type ItemRef = (String, String);
 pub(super) struct Stream {
     pub(super) kind: StreamKind,
     pub(super) text: Utf16Text,
+    /// Order the stream first appeared in (newest wins a binding).
     pub(super) seq: u64,
+    /// When its text last changed.
     pub(super) tick: u64,
+    /// Cleared, or its source was reset: no more text is coming.
     pub(super) settled: bool,
+    /// The tool output finished.
     pub(super) finished: bool,
     pub(super) nonblank: bool,
 }
@@ -194,8 +219,11 @@ pub(super) struct Listed {
     pub(super) output: Option<TextLane>,
     pub(super) live: Option<LiveBinding>,
     pub(super) hide_while_blank: bool,
+    /// When the committed lanes last changed.
     pub(super) committed_tick: u64,
     pub(super) committed_nonblank: bool,
+    /// Child rows: the card and the Steer title the body was built with (compared by content: instance revisions
+    /// restart with a new [CardIndexes], after a reconnect or an account switch).
     pub(super) card: Option<Box<(ChildCard, Option<String>)>>,
 }
 
@@ -258,6 +286,7 @@ pub(super) enum Segment {
     },
 }
 
+/// The row lane a kind binds live text to, and the stream lane it reads.
 pub(super) fn live_lane(kind: FeedRowKind) -> Option<(TextLaneName, StreamLane)> {
     if kind.has_lane(TextLaneName::Text) {
         Some((TextLaneName::Text, StreamLane::Text))
@@ -289,11 +318,14 @@ pub(super) fn binding_matches(binding: &LiveBinding, key: &StreamKey, lane: Stre
         }
 }
 
+/// `isRunningChildCard` (`threadRegistry.ts`).
 fn card_running(card: &ChildCard) -> bool {
     let archived = card.archived_at.as_deref().is_some_and(|at| !at.is_empty());
     !card.fenced && !archived && (card.active_run_id.is_some() || card.status == "running")
 }
 
+/// A card as a work status, after `goat2CardTaskStatus` (`botChannelMethods.ts`): waiting on the person (or never
+/// ran) is waiting, a cancelled run is done.
 pub fn card_work_status(card: &ChildCard) -> WorkStatus {
     let waiting = card.status == "needs_you" || card.needs_you_kind.is_some() || card.open_asks > 0;
     if card.active_run_id.is_some() {
@@ -317,6 +349,8 @@ pub fn card_work_status(card: &ChildCard) -> WorkStatus {
     }
 }
 
+/// A followed thread's task status (`ChannelTaskStatus`, free text on the wire) as a work status. Every value maps:
+/// unknown or missing ones are running, the state of a thread a bot still follows.
 pub fn follow_work_status(status: Option<&str>) -> WorkStatus {
     match status {
         Some("completed" | "cancelled" | "stopped") => WorkStatus::Done,
@@ -326,6 +360,8 @@ pub fn follow_work_status(status: Option<&str>) -> WorkStatus {
     }
 }
 
+/// The `subagent` row of a child card. A running child's answer excerpt is left out, as `childCardViewEqual` leaves
+/// it out, so its streaming ticks change nothing.
 pub fn child_card_body(card: &ChildCard, steer_label: Option<&str>) -> RowBody {
     let running = card_running(card);
     let thread_id = match &card.node_id {
@@ -350,6 +386,7 @@ pub fn child_card_body(card: &ChildCard, steer_label: Option<&str>) -> RowBody {
     }
 }
 
+/// The `botActivity` row of a followed thread.
 pub fn followed_thread_body(row: &FollowedThread, title: &str) -> RowBody {
     RowBody::BotActivity {
         thread_id: row.thread_id.clone(),
@@ -360,6 +397,7 @@ pub fn followed_thread_body(row: &FollowedThread, title: &str) -> RowBody {
     }
 }
 
+/// Indices of a longest strictly increasing subsequence of `values`.
 pub(super) fn longest_increasing(values: &[usize]) -> Vec<usize> {
     let mut tails: Vec<usize> = Vec::new();
     let mut prev: Vec<Option<usize>> = vec![None; values.len()];
@@ -384,6 +422,8 @@ pub(super) fn longest_increasing(values: &[usize]) -> Vec<usize> {
     out
 }
 
+/// The op that turns the shown lane into `desired` (`None` when they are equal): an append when `desired` continues
+/// what is shown, else a replace.
 pub(super) fn lane_op(
     id: &str,
     lane: TextLaneName,

@@ -1,7 +1,14 @@
+//! Shared `todo_list` / plan checklist persistence & snapshot projection across thread reloads.
+//!
+//! Mirrors Web's `deriveComposerTasksPresentation` (`apps/web/src/composer/threadComposerBanners.ts`)
+//! so Native iOS and Native Android hydrate identical task checklists from persisted log lines
+//! without depending on an extra `get_turn_item` RPC after reload.
+
 use super::log_lines::{ProjectedLogEvent, ProjectedLogLine};
 use super::turn_items::{ProjectedPlanStep, ProjectedPlanStepStatus, ProjectedTurnItem};
 use serde::{Deserialize, Serialize};
 
+/// Latest persisted `todo_list` snapshot projected from a thread page's log lines.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedTodoListSnapshot {
@@ -16,7 +23,9 @@ pub struct ProjectedTodoListSnapshot {
     pub steps: Vec<ProjectedPlanStep>,
     pub completed_count: u32,
     pub total_count: u32,
+    /// Active headline step: first running, else first pending, else last step.
     pub current_step: String,
+    /// `true` while the emitting run is still active.
     pub is_live: bool,
 }
 
@@ -31,6 +40,7 @@ struct CandidateTodo<'a> {
     steps: &'a [ProjectedPlanStep],
 }
 
+/// The list that is current after these, oldest first. One without steps ends the list with its plan id.
 fn current_list<'c, 'a>(
     lists: impl Iterator<Item = &'c CandidateTodo<'a>>,
 ) -> Option<&'c CandidateTodo<'a>>
@@ -46,6 +56,16 @@ where
     })
 }
 
+/// Projects the latest visible `todo_list` snapshot from a thread's classified log lines.
+///
+/// Ordering & visibility rules (matching Web `deriveComposerTasksPresentation`):
+/// 1. A list written without steps is over: the agent emptied or removed it. It ends the list with the same plan id if
+///    that one is current, and changes nothing otherwise.
+/// 2. Higher `seq` always wins even when pages are merged out of order; ties prefer later index.
+/// 3. If a `latest_run_id` is active and has its own `todo_list`, it takes precedence over earlier runs.
+/// 4. Settled lists where every step is completed are hidden (`None`) unless the emitting run is live (`is_busy`).
+/// 5. Unfinished lists from a prior run are hidden once a newer run starts unless `keeps_list_across_runs`
+///    is `true` (Claude Agent keeps its task list across runs).
 pub fn project_latest_todo_list(
     lines: &[ProjectedLogLine],
     latest_run_id: Option<&str>,
@@ -83,6 +103,7 @@ pub fn project_latest_todo_list(
     candidates.sort_by_key(|list| (list.seq, list.order_index));
     let of_latest_run =
         |list: &&CandidateTodo<'_>| latest_run_id.is_some() && list.run_id == latest_run_id;
+    // A run that had a list and ended it does not bring back one of an earlier run.
     let has_own = (candidates.iter().filter(of_latest_run)).any(|list| !list.steps.is_empty());
     let chosen = if has_own {
         current_list(candidates.iter().filter(of_latest_run))?

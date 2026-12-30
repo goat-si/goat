@@ -1,9 +1,15 @@
+//! Stateless Board (`BoardReadResult`, `BoardUpdate`) projector (`P0-12`).
+//!
+//! Accurately decodes `BoardPrincipal` (`person` / `system` / `member.memberId`),
+//! `resolvedReceipts`, `active` / `muted`, `Plan` / `Channels` / `Resync`, and `machine`.
+
 use super::{FeedProjectionError, json_string_array, parse_json_object};
 use crate::routing::WireMachineRef;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+/// Decoded `BoardPrincipal` (`crates/goat2-contracts/src/board.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProjectedBoardPrincipal {
@@ -13,6 +19,7 @@ pub enum ProjectedBoardPrincipal {
     Unknown { raw_kind: String },
 }
 
+/// Decoded `BoardDeliveryReceipt`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedBoardReceipt {
@@ -22,6 +29,7 @@ pub struct ProjectedBoardReceipt {
     pub at: Option<String>,
 }
 
+/// Decoded `BoardEvent` with resolved state derived from `resolvedReceipts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedBoardEvent {
@@ -45,6 +53,7 @@ pub struct ProjectedBoardEvent {
     pub is_resolved: bool,
 }
 
+/// Decoded `BoardMembership` (`active` + `muted`, NEVER nonexistent `leftAt`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedBoardMember {
@@ -63,6 +72,7 @@ pub struct ProjectedBoardMember {
     pub channels: Vec<String>,
 }
 
+/// Decoded `BoardChannel`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedBoardChannel {
@@ -72,6 +82,7 @@ pub struct ProjectedBoardChannel {
     pub subscribers: Vec<String>,
 }
 
+/// Decoded `BoardOutcome`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedBoardOutcome {
@@ -81,6 +92,7 @@ pub struct ProjectedBoardOutcome {
     pub members: Vec<String>,
 }
 
+/// Decoded `BoardPlan`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedBoardPlan {
@@ -91,6 +103,7 @@ pub struct ProjectedBoardPlan {
     pub outcomes: Vec<ProjectedBoardOutcome>,
 }
 
+/// Decoded `BoardReadResult` (`P0-12`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedBoardReadResult {
@@ -106,6 +119,7 @@ pub struct ProjectedBoardReadResult {
     pub members: Vec<ProjectedBoardMember>,
 }
 
+/// Decoded `BoardUpdate` payload variants (`crates/goat2-contracts/src/board_ws.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "updateType", rename_all = "snake_case")]
 pub enum ProjectedBoardUpdateKind {
@@ -145,6 +159,7 @@ pub enum ProjectedBoardUpdateKind {
     },
 }
 
+/// Top-level projected `board_update` frame (preserves `boardId`, `machine`, and optional `subId`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedBoardUpdate {
@@ -371,6 +386,7 @@ fn parse_board_plan(val: &Value) -> Option<ProjectedBoardPlan> {
     })
 }
 
+/// Project a `BoardReadResult` JSON payload (`P0-12`).
 pub fn project_board_read_result(
     json: &str,
 ) -> Result<ProjectedBoardReadResult, FeedProjectionError> {
@@ -435,6 +451,7 @@ pub fn project_board_read_result(
     })
 }
 
+/// Project a `HostFrame::BoardUpdate` or inner `BoardUpdate` JSON payload (`P0-12`).
 pub fn project_board_update(json: &str) -> Result<ProjectedBoardUpdate, FeedProjectionError> {
     let root = parse_json_object(json)?;
 
