@@ -46,10 +46,10 @@ pub(crate) async fn looking<F: Future>(operation: F) -> F::Output {
 }
 
 const READS: &[&str] = &[
-    include_str!("js/sensitive_values.js"),
-    include_str!("js/print_text.js"),
-    include_str!("js/site_probe.js"),
-    include_str!("js/file_input_by_id.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/sensitive_values.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/print_text.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/site_probe.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/file_input_by_id.js"),
     scripts::QUERY_SELECTOR_FN,
     scripts::COLLECT_REDACTION_FN,
     scripts::MATCH_VALUE_BY_ID_FN,

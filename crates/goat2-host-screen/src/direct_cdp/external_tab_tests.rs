@@ -162,16 +162,19 @@ async fn external_tab() -> (Arc<ScriptedTransport>, Arc<Browser>, DirectCdpTabPo
     (transport, browser, port)
 }
 
-fn update_tab(browser: &Arc<Browser>, url: Option<&str>, title: &str, status: &str) {
-    let updated = TransportEvent::TabUpdated {
+fn updated(url: Option<&str>, title: &str, status: &str) -> TransportEvent {
+    TransportEvent::TabUpdated {
         external_tab_id: 7,
         url: url.map(str::to_owned),
         title: Some(title.to_owned()),
         status: Some(status.to_owned()),
         discarded: false,
         minimized: false,
-    };
-    handle_transport_event(browser, updated);
+    }
+}
+
+fn update_tab(browser: &Arc<Browser>, url: Option<&str>, title: &str, status: &str) {
+    handle_transport_event(browser, updated(url, title, status));
 }
 
 async fn run(port: &DirectCdpTabPort, op: &str, extra: Value) -> Value {
