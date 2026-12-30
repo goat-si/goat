@@ -35,6 +35,8 @@ import {
   ADD_TO_MACHINE_LABEL_CLASS,
   type EnvMode,
   type EnvironmentOption,
+  type MachineWithoutProject,
+  machineArrivalLabel,
   resolveContextStripLabelsCompact,
   resolveCurrentWorkspaceLabel,
   resolveWorkspaceChipLabel,
@@ -48,7 +50,6 @@ import {
 import { BranchToolbarEnvironmentSelector } from "./BranchToolbarEnvironmentSelector";
 import { openAddProjectToMachine } from "./AddProjectToMachineDialog";
 import { type AddProjectTarget, useAddProjectTargets } from "../hooks/useAddProjectTargets";
-import { type MachineWithoutProject, machineArrivalLabel } from "../lib/runOnArrival";
 import { BranchToolbarEnvModeSelector } from "./BranchToolbarEnvModeSelector";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
 import {

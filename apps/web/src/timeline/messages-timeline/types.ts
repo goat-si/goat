@@ -14,7 +14,6 @@ import type {
   WorktreeSetupSnapshot,
 } from "@goat2/contracts";
 import type { ToolCallVisibility } from "@goat2/contracts/settings";
-import type { GoatMcpToolPresentation } from "@goat2/client/runtime/shared/goatMcpToolPresentation";
 import type { HtmlRenderReference } from "@goat2/client/html-render";
 import type { McpAppReference } from "@goat2/client/mcp-app";
 import type { TimelineEntry, WorkLogEntry } from "../../session-logic";
@@ -250,8 +249,6 @@ export interface StableMessagesTimelineRowsState {
   byId: Map<string, MessagesTimelineRow>;
   result: MessagesTimelineRow[];
 }
-
-export type TimelineToolPresentation = GoatMcpToolPresentation;
 
 export interface InlineToolOutputImageRef {
   readonly threadId: ThreadId;

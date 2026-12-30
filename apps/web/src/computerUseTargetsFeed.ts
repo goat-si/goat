@@ -302,8 +302,3 @@ export function useComputerUseTargetsFeed(
 export function __resetComputerUseTargetsFeedForTests(): void {
   stores.clear();
 }
-
-/** The list kept for a thread, if any. */
-export function computerUseTargetsFeedForTest(client: HostClient, threadId: string | null): ComputerUseTargetsStore | undefined {
-  return stores.peek(client, threadId ?? "");
-}

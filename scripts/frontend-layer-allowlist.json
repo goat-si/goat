@@ -23,7 +23,6 @@
     "layer apps/web/src/lib/copyThreadReference.ts -> web:shell": 1,
     "layer apps/web/src/lib/format.ts -> web:shell": 1,
     "layer apps/web/src/lib/revealThreadTerminal.ts -> web:shell": 2,
-    "layer apps/web/src/lib/runOnArrival.ts -> web:shell": 1,
     "layer apps/web/src/lib/sentFromNavigation.ts -> web:shell": 1,
     "layer apps/web/src/lib/terminalCloseConfirm.ts -> web:shell": 1,
     "layer apps/web/src/lib/terminalCloseShortcut.ts -> web:shell": 1,

@@ -157,8 +157,6 @@ export function resetLinkedPullRequestsForTests(): void {
   clientHydrationTrackers = new WeakMap<HostClient, ClientHydrationTracker>();
 }
 
-export const resetPullRequestLinkingForTests = resetLinkedPullRequestsForTests;
-
 export function usePullRequestLinking(_environmentId: EnvironmentId | null | undefined) {
   const client = useOptionalHostClient();
   const timelineThreadId = useTimelineThreadId();

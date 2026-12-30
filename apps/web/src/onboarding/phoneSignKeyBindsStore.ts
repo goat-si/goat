@@ -12,7 +12,6 @@ import {
 import {
   createClientPhoneStoreFactory,
   sameJsonList,
-  type ClientPhoneStore,
 } from "./phoneHostStatusStore.ts";
 
 const EMPTY: ReadonlyArray<PendingPhoneSignKeyBind> = [];
@@ -50,8 +49,6 @@ export function formatSignPubFingerprint(signPub: string): string {
   if (trimmed.length <= 16) return trimmed;
   return `${trimmed.slice(0, 8)}…${trimmed.slice(-8)}`;
 }
-
-export type ClientPhoneSignKeyBindsStore = ClientPhoneStore<PendingPhoneSignKeyBind>;
 
 export const phoneSignKeyBindsStoreFor = createClientPhoneStoreFactory<PendingPhoneSignKeyBind>({
   empty: EMPTY,

@@ -75,9 +75,3 @@ export class Utf8Decoder {
     this.#pending = [];
   }
 }
-
-/** The text of complete UTF-8 bytes, or null. */
-export function decodeUtf8(bytes: Uint8Array): string | null {
-  const decoder = new Utf8Decoder();
-  return decoder.push(bytes) && decoder.finish() ? decoder.take() : null;
-}
