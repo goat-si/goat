@@ -27,12 +27,11 @@ fn row_name(id: u64) -> String {
 /// next observations must be diffs, not the whole cut page again with resetReason base_truncated.
 #[tokio::test]
 async fn a_page_over_the_display_cap_is_followed_by_compact_diffs() {
-    let relay = relay();
     let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let step_c = step.clone();
     let clicked = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
     let clicked_c = clicked.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+    let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Observe { .. } => {
             let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let added = json!({"frameId": "F0", "backendNodeId": 900, "role": "button", "name": "Load more"});
@@ -61,12 +60,7 @@ async fn a_page_over_the_display_cap_is_followed_by_compact_diffs() {
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-long",
-        "c-long",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'https://app.example/list'});
             const show = (o) => ({ mode: o.mode, reset: o.resetReason ?? null, truncated: o.truncated, complete: o.complete, omitted: o.omittedNodes, text: o.text });
             const has = (o, n) => { try { o.ref(n); return true; } catch { return false; } };
@@ -81,10 +75,8 @@ async fn a_page_over_the_display_cap_is_followed_by_compact_diffs() {
                 o1: show(o1), o2: show(o2), o3: show(o3), o4: show(o4),
                 refs: { hiddenBefore: has(o2, 150), hiddenAfter: has(o3, 150), stillHidden: has(o3, 152), removed: has(o3, 3), kept: has(o3, 1), last: has(o3, 300) },
             };
-        "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        "#;
+    let res = completed_cell(&s, "turn-long", "c-long", code).await;
     let v = &res.frame["value"];
     assert_eq!(v["o1"]["mode"], "full");
     assert_eq!(v["o1"]["truncated"], true);
@@ -131,16 +123,9 @@ async fn a_page_over_the_display_cap_is_followed_by_compact_diffs() {
 /// without the rows it needs to compare.
 #[tokio::test]
 async fn the_backend_is_asked_for_more_text_than_the_display_cap() {
-    let relay = relay();
-    let desktop = FakeDesktop::attach(&relay, desktop);
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-ask",
-        "c-ask",
-        "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.observe(); return true",
-    )
-    .await;
+    let (s, desktop) = tab_session(desktop);
+    let code = "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.observe(); return true";
+    let res = cell(&s, "turn-ask", "c-ask", code).await;
     assert_eq!(res.frame["value"], json!(true), "{}", res.frame);
     let asked = desktop
         .requests()
@@ -161,10 +146,9 @@ async fn the_backend_is_asked_for_more_text_than_the_display_cap() {
 /// filter, and false is another one.
 #[tokio::test]
 async fn full_page_true_and_left_out_share_a_diff_base_and_false_does_not() {
-    let relay = relay();
     let sent = Arc::new(std::sync::Mutex::new(Vec::<Option<bool>>::new()));
     let sent_c = sent.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+    let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Observe { full_page, .. } => {
             sent_c.lock().unwrap().push(*full_page);
             Some(ok(Some(long_page(
@@ -174,12 +158,7 @@ async fn full_page_true_and_left_out_share_a_diff_base_and_false_does_not() {
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-full",
-        "c-full",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'https://app.example/list'});
             const out = [];
             for (const options of [{}, { fullPage: true }, { fullPage: false }, { fullPage: false }, {}]) {
@@ -187,10 +166,8 @@ async fn full_page_true_and_left_out_share_a_diff_base_and_false_does_not() {
                 out.push([o.mode, o.resetReason ?? null]);
             }
             return out;
-        "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        "#;
+    let res = completed_cell(&s, "turn-full", "c-full", code).await;
     assert_eq!(
         res.frame["value"],
         json!([
@@ -211,10 +188,9 @@ async fn full_page_true_and_left_out_share_a_diff_base_and_false_does_not() {
 /// and the read that replaced the diff is a base again.
 #[tokio::test]
 async fn a_diff_over_the_cap_becomes_a_full_read_that_the_next_diff_builds_on() {
-    let relay = relay();
     let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let step_c = step.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+    let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Observe { .. } => {
             let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let mut page = long_page(
@@ -233,12 +209,7 @@ async fn a_diff_over_the_cap_becomes_a_full_read_that_the_next_diff_builds_on() 
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-big-diff",
-        "c-big-diff",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'https://app.example/list'});
             const out = [];
             for (let i = 0; i < 3; i++) {
@@ -250,10 +221,8 @@ async fn a_diff_over_the_cap_becomes_a_full_read_that_the_next_diff_builds_on() 
                 });
             }
             return out;
-        "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        "#;
+    let res = completed_cell(&s, "turn-big-diff", "c-big-diff", code).await;
     let v = &res.frame["value"];
     for (n, reset, first) in [
         (0, Value::Null, "scroll: y=0/9000"),
@@ -292,12 +261,11 @@ fn white_png(width: u32, height: u32) -> String {
 /// number drawn must have a row and click its own element.
 #[tokio::test]
 async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
-    let relay = relay();
     let clicked = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
     let clicked_c = clicked.clone();
     let inserted = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let inserted_c = inserted.clone();
-    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+    let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Observe { .. } => {
             let mut page = long_page(&|id| Some(row_name(id)), &[]);
             for element in page["elements"].as_array_mut().unwrap() {
@@ -327,12 +295,7 @@ async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
         }
         other => desktop(other),
     });
-    let s = supervisor(&relay, None);
-    let res = cell(
-        &s,
-        "turn-marks",
-        "c-marks",
-        r#"
+    let code = r#"
             const t = await screen.openTab({url: 'https://app.example/list'});
             await t.observe();
             // Marks are numbered as a fresh read numbers them, so they never go on a diff.
@@ -343,10 +306,8 @@ async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
             for (const mark of shot.marks) await t.click(mark.n);
             const after = await t.observe();
             return { onDiff, marks: shot.marks, text: shot.text, after: [after.mode, after.resetReason ?? null, after.text] };
-        "#,
-    )
-    .await;
-    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        "#;
+    let res = completed_cell(&s, "turn-marks", "c-marks", code).await;
     let v = &res.frame["value"];
     assert_eq!(v["onDiff"], json!(["invalid_argument", true]));
     // Rows 150 to 157 are on the picture; their numbers are one higher because of the banner.

@@ -1555,23 +1555,26 @@ fn sidecar_script_upgrade_does_not_invalidate_existing_venv_manifest() {
     );
 }
 
+fn python_sidecar(dir: &std::path::Path, python: &str, script: &str) -> SidecarBackend {
+    let path = dir.join("bridge_script.py");
+    std::fs::write(&path, script).unwrap();
+    SidecarBackend::new(SidecarConfig {
+        data_dir: dir.to_path_buf(),
+        install_mjpeg_fallback: false,
+        python_override: Some(python.into()),
+        script_override: Some(path),
+        extra_env: vec![],
+    })
+    .unwrap()
+}
+
 #[tokio::test]
 async fn live_sidecar_spawn_health_blocked_launch_and_clean_shutdown() {
     let Some(python) = find_python310_for_test().await else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let script_path = dir.path().join("bridge_script.py");
-    std::fs::write(&script_path, EMBEDDED_BRIDGE_SCRIPT).unwrap();
-
-    let backend = SidecarBackend::new(SidecarConfig {
-        data_dir: dir.path().to_path_buf(),
-        install_mjpeg_fallback: false,
-        python_override: Some(python.into()),
-        script_override: Some(script_path),
-        extra_env: vec![],
-    })
-    .unwrap();
+    let backend = python_sidecar(dir.path(), python, EMBEDDED_BRIDGE_SCRIPT);
 
     // Launches real embedded bridge_script.py on 127.0.0.1:0, verifies ready-nonce + /healthz,
     // enforces opt-in blocked bundle AND revoke-control epoch rejection at the Python boundary!
@@ -1649,14 +1652,30 @@ pub(super) async fn find_python310_for_test() -> Option<&'static str> {
     None
 }
 
+async fn run_bridge_harness(python: &str, harness: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let script_path = dir.path().join("bridge_script.py");
+    std::fs::write(&script_path, EMBEDDED_BRIDGE_SCRIPT).unwrap();
+    let mut cmd = tokio::process::Command::new(python);
+    cmd.args(["-c", harness, script_path.to_str().unwrap()])
+        .stdin(std::process::Stdio::null());
+    let output = goat2_engine_api::spawn_guard::tokio_output(&mut cmd)
+        .await
+        .expect("run python bridge_script harness");
+    assert!(
+        output.status.success(),
+        "bridge_script harness failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK");
+}
+
 #[tokio::test]
 async fn bridge_script_supports_pmd3_11_69_async_apis_and_sync_mocks() {
     let Some(python) = find_python310_for_test().await else {
         return;
     };
-    let dir = tempfile::tempdir().unwrap();
-    let script_path = dir.path().join("bridge_script.py");
-    std::fs::write(&script_path, EMBEDDED_BRIDGE_SCRIPT).unwrap();
 
     // Exercises ALL 8 real-hardware pymobiledevice3==11.69.1 + pmd-pytcp API paths:
     //   1. Rootless userspace tunnels: PreferredRsdTunnel (USB) + UserspaceRsdTunnel/USE_USERSPACE_TUNNEL (Wi-Fi)
@@ -1867,7 +1886,7 @@ def install_fake_pmd3(async_mode: bool):
         async def close(self):
             events.append(("rp_tunnel_svc_close", self.hostname))
 
-    class FakeDeviceInfoService:
+    class AsyncService:
         def __init__(self, rsd):
             self.entered = False
 
@@ -1876,7 +1895,10 @@ def install_fake_pmd3(async_mode: bool):
             return self
 
         async def __aexit__(self, *args):
-            events.append(("device_info_exit", self.entered))
+            events.append((self.exit_event, self.entered))
+
+    class FakeDeviceInfoService(AsyncService):
+        exit_event = "device_info_exit"
 
         async def get_lockstate(self):
             assert self.entered
@@ -1921,16 +1943,8 @@ def install_fake_pmd3(async_mode: bool):
             def iter_elements(self):
                 return [FakeAxElem()]
 
-    class FakeScreenCaptureService:
-        def __init__(self, rsd):
-            self.entered = False
-
-        async def __aenter__(self):
-            self.entered = True
-            return self
-
-        async def __aexit__(self, *args):
-            events.append(("screen_capture_exit", self.entered))
+    class FakeScreenCaptureService(AsyncService):
+        exit_event = "screen_capture_exit"
 
         async def capture_screenshot(self, display_unique_id=None, requested_format="png"):
             assert self.entered
@@ -1975,16 +1989,8 @@ def install_fake_pmd3(async_mode: bool):
             def get_icon_state(self):
                 return [["com.apple.mobilephone"], ["com.apple.mobilesafari"]]
 
-    class FakeIndigoHid:
-        def __init__(self, rsd):
-            self.entered = False
-
-        async def __aenter__(self):
-            self.entered = True
-            return self
-
-        async def __aexit__(self, *args):
-            events.append(("indigo_exit", self.entered))
+    class FakeIndigoHid(AsyncService):
+        exit_event = "indigo_exit"
 
         if not async_mode:
             async def send_touch(self, x, y):
@@ -2003,16 +2009,8 @@ def install_fake_pmd3(async_mode: bool):
             assert self.entered
             events.append(("hid_button", page, code, state_val))
 
-    class FakeUniversalHid:
-        def __init__(self, rsd):
-            self.entered = False
-
-        async def __aenter__(self):
-            self.entered = True
-            return self
-
-        async def __aexit__(self, *args):
-            events.append(("uhid_exit", self.entered))
+    class FakeUniversalHid(AsyncService):
+        exit_event = "uhid_exit"
 
         async def active_touchscreen_service_id(self):
             assert self.entered
@@ -2041,16 +2039,8 @@ def install_fake_pmd3(async_mode: bool):
             finally:
                 events.append(("touch_session_exit", display_id))
 
-    class FakePasteboard:
-        def __init__(self, rsd):
-            self.entered = False
-
-        async def __aenter__(self):
-            self.entered = True
-            return self
-
-        async def __aexit__(self, *args):
-            events.append(("pb_exit", self.entered))
+    class FakePasteboard(AsyncService):
+        exit_event = "pb_exit"
 
         if async_mode:
             async def set(self, items, pasteboard_name="general"):
@@ -2063,16 +2053,8 @@ def install_fake_pmd3(async_mode: bool):
             async def set_pasteboard(self, content):
                 events.append(("pb_set_pasteboard", content))
 
-    class FakeAppService:
-        def __init__(self, rsd):
-            self.entered = False
-
-        async def __aenter__(self):
-            self.entered = True
-            return self
-
-        async def __aexit__(self, *args):
-            events.append(("app_exit", self.entered))
+    class FakeAppService(AsyncService):
+        exit_event = "app_exit"
 
         if async_mode:
             async def launch_application(self, bundle_id, kill_existing=True):
@@ -2092,16 +2074,8 @@ def install_fake_pmd3(async_mode: bool):
                 assert self.entered
                 events.append(("launch_app", bundle_id))
 
-    class FakeDisplayService:
-        def __init__(self, rsd):
-            self.entered = False
-
-        async def __aenter__(self):
-            self.entered = True
-            return self
-
-        async def __aexit__(self, *args):
-            events.append(("display_exit", self.entered))
+    class FakeDisplayService(AsyncService):
+        exit_event = "display_exit"
 
         async def start_video_stream(self, receiver_ip, receiver_port, sender_ip, ltrp_enabled=False):
             assert self.entered
@@ -2426,19 +2400,7 @@ async def main():
 asyncio.run(main())
 "#;
 
-    let mut cmd = tokio::process::Command::new(python);
-    cmd.args(["-c", harness, script_path.to_str().unwrap()])
-        .stdin(std::process::Stdio::null());
-    let output = goat2_engine_api::spawn_guard::tokio_output(&mut cmd)
-        .await
-        .expect("run python bridge_script async contract test");
-    assert!(
-        output.status.success(),
-        "bridge_script async contract test failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK");
+    run_bridge_harness(python, harness).await;
 }
 
 #[tokio::test]
@@ -2446,9 +2408,6 @@ async fn bridge_script_ax_highlight_bbox_recovery_ax_press_and_optin_sensitive_b
     let Some(python) = find_python310_for_test().await else {
         return;
     };
-    let dir = tempfile::tempdir().unwrap();
-    let script_path = dir.path().join("bridge_script.py");
-    std::fs::write(&script_path, EMBEDDED_BRIDGE_SCRIPT).unwrap();
 
     let harness = r#"
 import asyncio, importlib.util, io, sys, types
@@ -2614,19 +2573,7 @@ asyncio.run(run_async())
 print("OK")
 "#;
 
-    let mut cmd = tokio::process::Command::new(python);
-    cmd.args(["-c", harness, script_path.to_str().unwrap()])
-        .stdin(std::process::Stdio::null());
-    let output = goat2_engine_api::spawn_guard::tokio_output(&mut cmd)
-        .await
-        .expect("run python ax highlight + ax_press + opt-in sensitive blocking test");
-    assert!(
-        output.status.success(),
-        "python test failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK");
+    run_bridge_harness(python, harness).await;
 }
 
 #[tokio::test]
@@ -2888,7 +2835,6 @@ async fn untrusted_device_stream_reports_pairing_and_an_older_ios_is_not_refused
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let script = dir.path().join("bridge_script.py");
     let mut devices = json!(FakeState::default().devices);
     devices[0]["pairingRequired"] = json!(true);
     devices[0]["iosVersion"] = json!("");
@@ -2898,21 +2844,8 @@ async fn untrusted_device_stream_reports_pairing_and_an_older_ios_is_not_refused
         "async def discovery(self):\n    return json.loads(r'{devices}')\nDeviceBridgeManager.list_devices = discovery\n"
     );
     let entry = "if __name__ == '__main__':";
-    std::fs::write(
-        &script,
-        EMBEDDED_BRIDGE_SCRIPT.replace(entry, &(fixture + entry)),
-    )
-    .unwrap();
-    let backend = Arc::new(
-        SidecarBackend::new(SidecarConfig {
-            data_dir: dir.path().to_path_buf(),
-            install_mjpeg_fallback: false,
-            python_override: Some(python.into()),
-            script_override: Some(script),
-            extra_env: vec![],
-        })
-        .unwrap(),
-    );
+    let script = EMBEDDED_BRIDGE_SCRIPT.replace(entry, &(fixture + entry));
+    let backend = Arc::new(python_sidecar(dir.path(), python, &script));
     let service = PhysicalIosService::new(backend.clone());
     let devices = service.list_devices().await.unwrap();
     let untrusted = service.open_stream_viewer(UDID, None).await.err();
@@ -2932,16 +2865,7 @@ async fn sidecar_stream_ws_endpoint_with_format_preserves_default_and_supports_a
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let script = dir.path().join("bridge_script.py");
-    std::fs::write(&script, EMBEDDED_BRIDGE_SCRIPT).unwrap();
-    let backend = SidecarBackend::new(SidecarConfig {
-        data_dir: dir.path().to_path_buf(),
-        install_mjpeg_fallback: false,
-        python_override: Some(python.into()),
-        script_override: Some(script),
-        extra_env: vec![],
-    })
-    .unwrap();
+    let backend = python_sidecar(dir.path(), python, EMBEDDED_BRIDGE_SCRIPT);
 
     let default_ep = backend.stream_ws_endpoint(UDID).await.unwrap();
     assert!(
@@ -3201,30 +3125,14 @@ async fn reclaim_pass_revalidates_keep_awake_for_an_idle_open_viewer() {
 
 #[test]
 fn physical_live_touch_validation_and_edge_button_normalization() {
-    assert_eq!(
-        normalize_hardware_button("app-switcher"),
-        Some("app-switcher")
-    );
-    assert_eq!(
-        normalize_hardware_button("AppSwitcher"),
-        Some("app-switcher")
-    );
-    assert_eq!(
-        normalize_hardware_button("control-center"),
-        Some("control-center")
-    );
-    assert_eq!(
-        normalize_hardware_button("ControlCenter"),
-        Some("control-center")
-    );
-    assert_eq!(
-        normalize_hardware_button("notification-center"),
-        Some("notification-center")
-    );
-    assert_eq!(
-        normalize_hardware_button("NotificationCenter"),
-        Some("notification-center")
-    );
+    for (alias, button) in [
+        ("AppSwitcher", "app-switcher"),
+        ("ControlCenter", "control-center"),
+        ("NotificationCenter", "notification-center"),
+    ] {
+        assert_eq!(normalize_hardware_button(alias), Some(button), "{alias}");
+        assert_eq!(normalize_hardware_button(button), Some(button), "{button}");
+    }
     for bad_xy in [
         (f64::NAN, 0.5),
         (0.5, f64::INFINITY),

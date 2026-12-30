@@ -119,22 +119,8 @@ async fn goat2_own_helper_resolves_without_legacy_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("GOAT 2 (Dev).app");
     let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
-    FakeInstallerOps::write_fake_bundle(
-        &source,
-        &FakeBundleMeta {
-            cdhash: "gen1".into(),
-            team: None,
-            bundle_id: "si.goat.goat2.dev.computer-use".into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
-    );
-    let bundled = HelperApp {
-        app: source.clone(),
-        executable: source.join("Contents/MacOS/GOAT Computer Use"),
-        bundle_id: "si.goat.goat2.dev.computer-use".into(),
-        source: HelperSource::Bundled,
-    };
+    write_bundle(&source, DEV_HELPER, "gen1", None);
+    let bundled = bundled_app(&source, DEV_HELPER);
     let data = dir.path().join("data");
     let resolution = resolve_packaged_helper(
         PackagedHelperInput {
@@ -238,22 +224,8 @@ async fn packaged_host_with_unusable_bundled_helper_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("GOAT 2 (Dev).app");
     let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
-    FakeInstallerOps::write_fake_bundle(
-        &source,
-        &FakeBundleMeta {
-            cdhash: "badteam1".into(),
-            team: Some("EVIL123456".into()),
-            bundle_id: "si.goat.goat2.dev.computer-use".into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
-    );
-    let bundled = HelperApp {
-        app: source.clone(),
-        executable: source.join("Contents/MacOS/GOAT Computer Use"),
-        bundle_id: "si.goat.goat2.dev.computer-use".into(),
-        source: HelperSource::Bundled,
-    };
+    write_bundle(&source, DEV_HELPER, "badteam1", Some("EVIL123456"));
+    let bundled = bundled_app(&source, DEV_HELPER);
     let data = dir.path().join("data");
     let resolution = resolve_packaged_helper(
         PackagedHelperInput {
@@ -271,6 +243,52 @@ async fn packaged_host_with_unusable_bundled_helper_fails_closed() {
         .as_deref()
         .expect("policy failure diagnostic");
     assert!(note.contains("own team"), "{note}");
+}
+
+const DEV_HELPER: &str = "si.goat.goat2.dev.computer-use";
+
+fn bundled_executable(app: PathBuf, executable: PathBuf, bundle_id: &str) -> HelperApp {
+    HelperApp {
+        app,
+        executable,
+        bundle_id: bundle_id.into(),
+        source: HelperSource::Bundled,
+    }
+}
+
+fn bundled_app(app: &Path, bundle_id: &str) -> HelperApp {
+    bundled_executable(
+        app.into(),
+        app.join("Contents/MacOS/GOAT Computer Use"),
+        bundle_id,
+    )
+}
+
+fn write_bundle(path: &Path, bundle_id: &str, cdhash: &str, team: Option<&str>) {
+    FakeInstallerOps::write_fake_bundle(
+        path,
+        &FakeBundleMeta {
+            cdhash: cdhash.into(),
+            team: team.map(str::to_owned),
+            bundle_id: bundle_id.into(),
+            driver: pin::DRIVER_VERSION.into(),
+            valid_seal: true,
+        },
+    );
+}
+
+fn install_input(app: &Path, source: &Path, root: &Path, bundle_id: &str) -> HelperInstallInput {
+    HelperInstallInput {
+        app: app.into(),
+        source: source.into(),
+        bundle_id: bundle_id.into(),
+        root: root.into(),
+        busy: false,
+    }
+}
+
+fn active_hash(path: &Path) -> String {
+    FakeInstallerOps::read_meta(path).unwrap().cdhash
 }
 
 struct FakeBundleMeta {
@@ -489,33 +507,20 @@ async fn floor_refuses_downgrade_with_or_without_active_and_override_preserves_f
     let source = app.join("Contents/Helpers/helper.app");
     let root = dir.path().join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let bundle_id = DEV_HELPER;
     let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
-    let make = |hash: &str| FakeBundleMeta {
-        cdhash: hash.into(),
-        team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-        bundle_id: bundle_id.into(),
-        driver: pin::DRIVER_VERSION.into(),
-        valid_seal: true,
-    };
-    FakeInstallerOps::write_fake_bundle(&source, &make("gen1aaa"));
+    write_bundle(&source, bundle_id, "gen1aaa", Some(GOAT_DEVELOPER_ID_TEAM));
     ops.versions
         .lock()
         .unwrap()
         .insert("gen1aaa".into(), "1.0.0".into());
     write_version_floor(&root, "2.0.0").unwrap();
-    let input = HelperInstallInput {
-        app,
-        source: source.clone(),
-        root: root.clone(),
-        bundle_id: bundle_id.into(),
-        busy: false,
-    };
+    let input = install_input(&app, &source, &root, bundle_id);
     assert!(
         matches!(install_managed_helper(&input, &ops).await, HelperInstallResult::Unusable { message } if message.contains("Refused helper downgrade"))
     );
     let active = root.join(helper_app_dir_name(None, &source, bundle_id));
-    FakeInstallerOps::write_fake_bundle(&active, &make("gen2aaa"));
+    write_bundle(&active, bundle_id, "gen2aaa", Some(GOAT_DEVELOPER_ID_TEAM));
     ops.versions
         .lock()
         .unwrap()
@@ -536,28 +541,10 @@ async fn ad_hoc_host_uses_bundled_helper_in_place() {
     let app = dir.path().join("GOAT 2 (Dev).app");
     let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
     let root = dir.path().join("userdata/computer-use-helper");
-    FakeInstallerOps::write_fake_bundle(
-        &source,
-        &FakeBundleMeta {
-            cdhash: "gen1".into(),
-            team: None,
-            bundle_id: "si.goat.goat2.dev.computer-use".into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
-    );
+    write_bundle(&source, DEV_HELPER, "gen1", None);
     let ops = FakeInstallerOps::new(None);
-    let result = install_managed_helper(
-        &HelperInstallInput {
-            app,
-            source: source.clone(),
-            bundle_id: "si.goat.goat2.dev.computer-use".into(),
-            root: root.clone(),
-            busy: false,
-        },
-        &ops,
-    )
-    .await;
+    let result =
+        install_managed_helper(&install_input(&app, &source, &root, DEV_HELPER), &ops).await;
     assert_eq!(
         result,
         HelperInstallResult::Found {
@@ -580,16 +567,9 @@ async fn an_older_installed_generation_is_never_kept_in_place_of_the_bundled_hel
     let app = dir.path().join("GOAT 2 (Dev).app");
     let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
     let root = dir.path().join("userdata/computer-use-helper");
-    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let bundle_id = DEV_HELPER;
     let app_name = helper_app_dir_name(None, &source, bundle_id);
     let active = root.join(&app_name);
-    let meta = |cdhash: &str| FakeBundleMeta {
-        cdhash: cdhash.into(),
-        team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-        bundle_id: bundle_id.into(),
-        driver: pin::DRIVER_VERSION.into(),
-        valid_seal: true,
-    };
     let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
     for (hash, version) in [("old1aaa", "1.0.0"), ("new2bbb", "2.0.0")] {
         ops.versions
@@ -604,7 +584,7 @@ async fn an_older_installed_generation_is_never_kept_in_place_of_the_bundled_hel
         root: root.clone(),
         busy,
     };
-    FakeInstallerOps::write_fake_bundle(&source, &meta("old1aaa"));
+    write_bundle(&source, bundle_id, "old1aaa", Some(GOAT_DEVELOPER_ID_TEAM));
     assert_eq!(
         install_managed_helper(&input(false), &ops).await,
         HelperInstallResult::Found {
@@ -615,7 +595,7 @@ async fn an_older_installed_generation_is_never_kept_in_place_of_the_bundled_hel
     );
     // The installed generation is now older than GOAT 2 needs; GOAT 2 ships new2bbb.
     *ops.fail_probe_cdhash.lock().unwrap() = Some("old1aaa".into());
-    FakeInstallerOps::write_fake_bundle(&source, &meta("new2bbb"));
+    write_bundle(&source, bundle_id, "new2bbb", Some(GOAT_DEVELOPER_ID_TEAM));
     let bundled = |result: HelperInstallResult| match result {
         HelperInstallResult::Found {
             path,
@@ -628,14 +608,13 @@ async fn an_older_installed_generation_is_never_kept_in_place_of_the_bundled_hel
         other => panic!("expected the bundled helper, got {other:?}"),
     };
     bundled(install_managed_helper(&input(true), &ops).await);
-    assert_eq!(
-        FakeInstallerOps::read_meta(&active).unwrap().cdhash,
-        "old1aaa"
-    );
+    assert_eq!(active_hash(&active), "old1aaa");
     // A grant-loss rollback leaves the rejected build in generations/ and links it.
-    FakeInstallerOps::write_fake_bundle(
+    write_bundle(
         &root.join("generations/new2bbb").join(&app_name),
-        &meta("new2bbb"),
+        bundle_id,
+        "new2bbb",
+        Some(GOAT_DEVELOPER_ID_TEAM),
     );
     write_generation_link(&root, "rejected", Some("new2bbb")).unwrap();
     assert_eq!(
@@ -643,10 +622,7 @@ async fn an_older_installed_generation_is_never_kept_in_place_of_the_bundled_hel
         Some("new2bbb")
     );
     bundled(install_managed_helper(&input(false), &ops).await);
-    assert_eq!(
-        FakeInstallerOps::read_meta(&active).unwrap().cdhash,
-        "old1aaa"
-    );
+    assert_eq!(active_hash(&active), "old1aaa");
 }
 
 // Generation links (`previous` / `rejected`) are symlinks, written only on Unix.
@@ -657,20 +633,11 @@ async fn developer_id_installer_stages_installs_upgrades_and_rolls_back_on_grant
     let app = dir.path().join("GOAT 2 (Dev).app");
     let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
     let root = dir.path().join("userdata/computer-use-helper");
-    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let bundle_id = DEV_HELPER;
     let active = root.join(helper_app_dir_name(None, &source, bundle_id));
 
     // Gen 1: signed by U9ATA49N28, holds both grants.
-    FakeInstallerOps::write_fake_bundle(
-        &source,
-        &FakeBundleMeta {
-            cdhash: "gen1aaa".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: bundle_id.into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
-    );
+    write_bundle(&source, bundle_id, "gen1aaa", Some(GOAT_DEVELOPER_ID_TEAM));
     let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
     for (hash, version) in [
         ("gen1aaa", "1.0.0"),
@@ -691,42 +658,23 @@ async fn developer_id_installer_stages_installs_upgrades_and_rolls_back_on_grant
         },
     );
 
-    let input = HelperInstallInput {
-        app: app.clone(),
-        source: source.clone(),
-        bundle_id: bundle_id.into(),
-        root: root.clone(),
-        busy: false,
+    let input = install_input(&app, &source, &root, bundle_id);
+
+    let installed = HelperInstallResult::Found {
+        path: active.clone(),
+        source: HelperSource::Installed,
+        note: None,
     };
 
     // 1. Fresh install into fixed user-data path.
     let r1 = install_managed_helper(&input, &ops).await;
-    assert_eq!(
-        r1,
-        HelperInstallResult::Found {
-            path: active.clone(),
-            source: HelperSource::Installed,
-            note: None,
-        }
-    );
-    assert_eq!(
-        FakeInstallerOps::read_meta(&active).unwrap().cdhash,
-        "gen1aaa"
-    );
+    assert_eq!(r1, installed);
+    assert_eq!(active_hash(&active), "gen1aaa");
 
     assert_eq!(read_version_floor(&root).as_deref(), Some("1.0.0"));
 
     // 2. Gen 2 arrives while busy -> keeps running gen1 without swapping!
-    FakeInstallerOps::write_fake_bundle(
-        &source,
-        &FakeBundleMeta {
-            cdhash: "gen2bbb".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: bundle_id.into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
-    );
+    write_bundle(&source, bundle_id, "gen2bbb", Some(GOAT_DEVELOPER_ID_TEAM));
     let r_busy = install_managed_helper(
         &HelperInstallInput {
             busy: true,
@@ -735,18 +683,8 @@ async fn developer_id_installer_stages_installs_upgrades_and_rolls_back_on_grant
         &ops,
     )
     .await;
-    assert_eq!(
-        r_busy,
-        HelperInstallResult::Found {
-            path: active.clone(),
-            source: HelperSource::Installed,
-            note: None,
-        }
-    );
-    assert_eq!(
-        FakeInstallerOps::read_meta(&active).unwrap().cdhash,
-        "gen1aaa"
-    );
+    assert_eq!(r_busy, installed);
+    assert_eq!(active_hash(&active), "gen1aaa");
 
     // 3. Gen 2 loses Screen Recording -> automatic rollback to gen1 + marked rejected!
     ops.grants_by_cdhash.lock().unwrap().insert(
@@ -770,10 +708,7 @@ async fn developer_id_installer_stages_installs_upgrades_and_rolls_back_on_grant
         }
         other => panic!("expected rollback install, got {other:?}"),
     }
-    assert_eq!(
-        FakeInstallerOps::read_meta(&active).unwrap().cdhash,
-        "gen1aaa"
-    );
+    assert_eq!(active_hash(&active), "gen1aaa");
     assert_eq!(
         read_generation_link(&root, "rejected").as_deref(),
         Some("gen2bbb")
@@ -783,30 +718,11 @@ async fn developer_id_installer_stages_installs_upgrades_and_rolls_back_on_grant
 
     // 4. Subsequent run sees gen2bbb is rejected -> keeps gen1aaa with no re-copy.
     let r3 = install_managed_helper(&input, &ops).await;
-    assert_eq!(
-        r3,
-        HelperInstallResult::Found {
-            path: active.clone(),
-            source: HelperSource::Installed,
-            note: None,
-        }
-    );
-    assert_eq!(
-        FakeInstallerOps::read_meta(&active).unwrap().cdhash,
-        "gen1aaa"
-    );
+    assert_eq!(r3, installed);
+    assert_eq!(active_hash(&active), "gen1aaa");
 
     // 5. Gen 3 preserves both grants -> upgrades cleanly and clears rejected link!
-    FakeInstallerOps::write_fake_bundle(
-        &source,
-        &FakeBundleMeta {
-            cdhash: "gen3ccc".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: bundle_id.into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
-    );
+    write_bundle(&source, bundle_id, "gen3ccc", Some(GOAT_DEVELOPER_ID_TEAM));
     ops.grants_by_cdhash.lock().unwrap().insert(
         "gen3ccc".into(),
         HelperGrants {
@@ -816,18 +732,8 @@ async fn developer_id_installer_stages_installs_upgrades_and_rolls_back_on_grant
         },
     );
     let r4 = install_managed_helper(&input, &ops).await;
-    assert_eq!(
-        r4,
-        HelperInstallResult::Found {
-            path: active.clone(),
-            source: HelperSource::Installed,
-            note: None,
-        }
-    );
-    assert_eq!(
-        FakeInstallerOps::read_meta(&active).unwrap().cdhash,
-        "gen3ccc"
-    );
+    assert_eq!(r4, installed);
+    assert_eq!(active_hash(&active), "gen3ccc");
     assert_eq!(read_version_floor(&root).as_deref(), Some("3.0.0"));
     assert_eq!(read_generation_link(&root, "rejected"), None);
     assert_eq!(
@@ -842,28 +748,13 @@ async fn installer_cleans_staging_and_falls_back_on_tampered_copy_or_probe_failu
     let app = dir.path().join("GOAT 2 (Dev).app");
     let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
     let root = dir.path().join("userdata/computer-use-helper");
-    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let bundle_id = DEV_HELPER;
 
-    FakeInstallerOps::write_fake_bundle(
-        &source,
-        &FakeBundleMeta {
-            cdhash: "gen1aaa".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: bundle_id.into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
-    );
+    write_bundle(&source, bundle_id, "gen1aaa", Some(GOAT_DEVELOPER_ID_TEAM));
     let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
     *ops.copy_tamper.lock().unwrap() = true;
 
-    let input = HelperInstallInput {
-        app,
-        source: source.clone(),
-        bundle_id: bundle_id.into(),
-        root: root.clone(),
-        busy: false,
-    };
+    let input = install_input(&app, &source, &root, bundle_id);
     let r = install_managed_helper(&input, &ops).await;
     match r {
         HelperInstallResult::Found {
@@ -891,28 +782,13 @@ async fn installer_aborts_swap_if_helper_becomes_busy_during_staging() {
     let app = dir.path().join("GOAT 2 (Dev).app");
     let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
     let root = dir.path().join("userdata/computer-use-helper");
-    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let bundle_id = DEV_HELPER;
     let active = root.join(helper_app_dir_name(None, &source, bundle_id));
 
     // Install gen1 first.
-    FakeInstallerOps::write_fake_bundle(
-        &source,
-        &FakeBundleMeta {
-            cdhash: "gen1aaa".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: bundle_id.into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
-    );
+    write_bundle(&source, bundle_id, "gen1aaa", Some(GOAT_DEVELOPER_ID_TEAM));
     let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
-    let input = HelperInstallInput {
-        app,
-        source: source.clone(),
-        bundle_id: bundle_id.into(),
-        root: root.clone(),
-        busy: false,
-    };
+    let input = install_input(&app, &source, &root, bundle_id);
     assert_eq!(
         install_managed_helper(&input, &ops).await,
         HelperInstallResult::Found {
@@ -923,16 +799,7 @@ async fn installer_aborts_swap_if_helper_becomes_busy_during_staging() {
     );
 
     // Gen2 arrives; helper starts mid-staging (during probe) -> swap must abort cleanly!
-    FakeInstallerOps::write_fake_bundle(
-        &source,
-        &FakeBundleMeta {
-            cdhash: "gen2bbb".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: bundle_id.into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
-    );
+    write_bundle(&source, bundle_id, "gen2bbb", Some(GOAT_DEVELOPER_ID_TEAM));
     ops.become_busy_on_probe.store(true, Ordering::SeqCst);
     let r = install_managed_helper(&input, &ops).await;
     assert_eq!(
@@ -944,10 +811,7 @@ async fn installer_aborts_swap_if_helper_becomes_busy_during_staging() {
         }
     );
     // Active is still gen1aaa and no leftover staging directories remain.
-    assert_eq!(
-        FakeInstallerOps::read_meta(&active).unwrap().cdhash,
-        "gen1aaa"
-    );
+    assert_eq!(active_hash(&active), "gen1aaa");
     let leftover: Vec<_> = std::fs::read_dir(root.join("generations"))
         .unwrap()
         .filter_map(|e| e.ok())
@@ -964,25 +828,10 @@ async fn installer_pins_dev_helpers_to_the_apps_team_and_refuses_ad_hoc_in_stric
     let root = dir.path().join("userdata/computer-use-helper");
 
     // 1. A Dev app signed by another maintainer's team uses a helper signed by that same team.
-    FakeInstallerOps::write_fake_bundle(
-        &source,
-        &FakeBundleMeta {
-            cdhash: "maint1".into(),
-            team: Some("MAINT12345".into()),
-            bundle_id: "si.goat.goat2.dev.computer-use".into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
-    );
+    write_bundle(&source, DEV_HELPER, "maint1", Some("MAINT12345"));
     let maintainer_ops = FakeInstallerOps::new(Some("MAINT12345"));
     let res = install_managed_helper(
-        &HelperInstallInput {
-            app: app.clone(),
-            source: source.clone(),
-            bundle_id: "si.goat.goat2.dev.computer-use".into(),
-            root: root.clone(),
-            busy: false,
-        },
+        &install_input(&app, &source, &root, DEV_HELPER),
         &maintainer_ops,
     )
     .await;
@@ -990,17 +839,8 @@ async fn installer_pins_dev_helpers_to_the_apps_team_and_refuses_ad_hoc_in_stric
 
     // 2. The same helper under a Dev app of a different team is refused: one team per app and helper.
     let other_ops = FakeInstallerOps::new(Some("OTHER67890"));
-    let res = install_managed_helper(
-        &HelperInstallInput {
-            app: app.clone(),
-            source: source.clone(),
-            bundle_id: "si.goat.goat2.dev.computer-use".into(),
-            root: root.clone(),
-            busy: false,
-        },
-        &other_ops,
-    )
-    .await;
+    let res =
+        install_managed_helper(&install_input(&app, &source, &root, DEV_HELPER), &other_ops).await;
     assert!(
         matches!(res, HelperInstallResult::Unusable { ref message } if message.contains("own team")),
         "{res:?}"
@@ -1013,24 +853,9 @@ async fn installer_pins_dev_helpers_to_the_apps_team_and_refuses_ad_hoc_in_stric
         "si.goat.goat2.computer-use",
         "si.goat.goat2.nightly.computer-use",
     ] {
-        FakeInstallerOps::write_fake_bundle(
-            &source,
-            &FakeBundleMeta {
-                cdhash: "adhocrel".into(),
-                team: None,
-                bundle_id: non_dev_helper.into(),
-                driver: pin::DRIVER_VERSION.into(),
-                valid_seal: true,
-            },
-        );
+        write_bundle(&source, non_dev_helper, "adhocrel", None);
         let res = install_managed_helper(
-            &HelperInstallInput {
-                app: app.clone(),
-                source: source.clone(),
-                bundle_id: non_dev_helper.into(),
-                root: root.clone(),
-                busy: false,
-            },
+            &install_input(&app, &source, &root, non_dev_helper),
             &adhoc_ops,
         )
         .await;
@@ -1041,25 +866,10 @@ async fn installer_pins_dev_helpers_to_the_apps_team_and_refuses_ad_hoc_in_stric
     }
 
     // 4. Dev signed mode (host signed with U9ATA49N28) REFUSES an ad-hoc bundled dev helper!
-    FakeInstallerOps::write_fake_bundle(
-        &source,
-        &FakeBundleMeta {
-            cdhash: "adhocdev".into(),
-            team: None,
-            bundle_id: "si.goat.goat2.dev.computer-use".into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
-    );
+    write_bundle(&source, DEV_HELPER, "adhocdev", None);
     let signed_dev_ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
     let res = install_managed_helper(
-        &HelperInstallInput {
-            app: app.clone(),
-            source: source.clone(),
-            bundle_id: "si.goat.goat2.dev.computer-use".into(),
-            root: root.clone(),
-            busy: false,
-        },
+        &install_input(&app, &source, &root, DEV_HELPER),
         &signed_dev_ops,
     )
     .await;
@@ -1070,34 +880,20 @@ async fn installer_pins_dev_helpers_to_the_apps_team_and_refuses_ad_hoc_in_stric
 
     // 5. Release app signed with U9ATA49N28 REFUSES a `.dev` helper even if U9ATA49N28-signed!
     let release_app = dir.path().join("GOAT 2.app");
-    FakeInstallerOps::write_fake_bundle(
+    write_bundle(
         &release_app,
-        &FakeBundleMeta {
-            cdhash: "relapp01".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: "si.goat.goat2".into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
+        "si.goat.goat2",
+        "relapp01",
+        Some(GOAT_DEVELOPER_ID_TEAM),
     );
-    FakeInstallerOps::write_fake_bundle(
+    write_bundle(
         &source,
-        &FakeBundleMeta {
-            cdhash: "signeddev".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: "si.goat.goat2.dev.computer-use".into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
+        DEV_HELPER,
+        "signeddev",
+        Some(GOAT_DEVELOPER_ID_TEAM),
     );
     let res = install_managed_helper(
-        &HelperInstallInput {
-            app: release_app,
-            source: source.clone(),
-            bundle_id: "si.goat.goat2.dev.computer-use".into(),
-            root: root.clone(),
-            busy: false,
-        },
+        &install_input(&release_app, &source, &root, DEV_HELPER),
         &signed_dev_ops,
     )
     .await;
@@ -1108,24 +904,14 @@ async fn installer_pins_dev_helpers_to_the_apps_team_and_refuses_ad_hoc_in_stric
 
     // 6. A helper bundle ID masquerading as the host app is REFUSED.
     let fake_host = dir.path().join("FakeHost.app");
-    FakeInstallerOps::write_fake_bundle(
+    write_bundle(
         &fake_host,
-        &FakeBundleMeta {
-            cdhash: "fakehost01".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: "si.goat.goat2.computer-use".into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
+        "si.goat.goat2.computer-use",
+        "fakehost01",
+        Some(GOAT_DEVELOPER_ID_TEAM),
     );
     let res = install_managed_helper(
-        &HelperInstallInput {
-            app: fake_host,
-            source,
-            bundle_id: "si.goat.goat2.dev.computer-use".into(),
-            root,
-            busy: false,
-        },
+        &install_input(&fake_host, &source, &root, DEV_HELPER),
         &signed_dev_ops,
     )
     .await;
@@ -1140,7 +926,7 @@ async fn installer_pins_dev_helpers_to_the_apps_team_and_refuses_ad_hoc_in_stric
 async fn probe_grants_captures_full_fields_and_bounded_stderr_diagnostics() {
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("fake-grants-helper");
-    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let bundle_id = DEV_HELPER;
     super::super::test_script::write_fake_executable(
         &exe,
         format!(
@@ -1170,12 +956,7 @@ sys.stdout.flush()
             bundle_id = bundle_id,
         ),
     );
-    let app = HelperApp {
-        app: dir.path().join("FakeHelper.app"),
-        executable: exe,
-        bundle_id: bundle_id.to_owned(),
-        source: HelperSource::Bundled,
-    };
+    let app = bundled_executable(dir.path().join("FakeHelper.app"), exe, bundle_id);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let grants = probe_grants(&app, false, deadline)
         .await
@@ -1206,7 +987,7 @@ async fn probe_grants_sends_nothing_to_an_older_helper_generation() {
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("fake-goat1-grants-helper");
     let log = dir.path().join("requests.log");
-    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let bundle_id = DEV_HELPER;
     super::super::test_script::write_fake_executable(
         &exe,
         format!(
@@ -1221,12 +1002,7 @@ for line in sys.stdin:
             log = log.display().to_string(),
         ),
     );
-    let app = HelperApp {
-        app: dir.path().join("FakeHelper.app"),
-        executable: exe,
-        bundle_id: bundle_id.to_owned(),
-        source: HelperSource::Bundled,
-    };
+    let app = bundled_executable(dir.path().join("FakeHelper.app"), exe, bundle_id);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let err = probe_grants(&app, true, deadline)
         .await
@@ -1264,12 +1040,7 @@ async fn probe_hello_and_grants_include_stderr_diagnostics_on_failure() {
         "{err_hello}"
     );
 
-    let app = HelperApp {
-        app: dir.path().join("FakeHelper.app"),
-        executable: exe,
-        bundle_id: "si.goat.goat2.dev.computer-use".to_owned(),
-        source: HelperSource::Bundled,
-    };
+    let app = bundled_executable(dir.path().join("FakeHelper.app"), exe, DEV_HELPER);
     let err_grants = probe_grants(&app, false, deadline)
         .await
         .expect_err("failing helper must error on grants");
@@ -1298,12 +1069,7 @@ fn stat_fingerprint_cache_hits_and_invalidates_on_file_change_policy_or_ttl() {
     std::fs::create_dir_all(host_exe.parent().unwrap()).unwrap();
     std::fs::write(&host_exe, b"host").unwrap();
 
-    let helper_app = HelperApp {
-        app: source.clone(),
-        executable: source.join("Contents/MacOS/GOAT Computer Use"),
-        bundle_id: "si.goat.goat2.dev.computer-use".into(),
-        source: HelperSource::Bundled,
-    };
+    let helper_app = bundled_app(&source, DEV_HELPER);
     std::fs::create_dir_all(helper_app.executable.parent().unwrap()).unwrap();
     std::fs::write(&helper_app.executable, b"helper-v1").unwrap();
 
@@ -1421,17 +1187,8 @@ async fn preverified_signatures_deduplicate_codesign_calls_in_installer() {
     let app = dir.path().join("GOAT 2 (Dev).app");
     let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
     let root = dir.path().join("userdata/computer-use-helper");
-    let bundle_id = "si.goat.goat2.dev.computer-use";
-    FakeInstallerOps::write_fake_bundle(
-        &source,
-        &FakeBundleMeta {
-            cdhash: "gen1aaa".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: bundle_id.into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
-    );
+    let bundle_id = DEV_HELPER;
+    write_bundle(&source, bundle_id, "gen1aaa", Some(GOAT_DEVELOPER_ID_TEAM));
     let ops = CountingOps {
         inner: FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM)),
         sig_calls: AtomicUsize::new(0),
@@ -1442,13 +1199,7 @@ async fn preverified_signatures_deduplicate_codesign_calls_in_installer() {
     let req =
         required_goat_requirement(&source_sig, Some(bundle_id), BundleTrustMode::StrictTeamPin)
             .unwrap();
-    let input = HelperInstallInput {
-        app,
-        source,
-        bundle_id: bundle_id.into(),
-        root,
-        busy: false,
-    };
+    let input = install_input(&app, &source, &root, bundle_id);
 
     // Install once with preverified app_sig, source_sig, and source requirement.
     let res = install_managed_helper_with_preverified(
@@ -1480,7 +1231,7 @@ async fn probe_grants_sends_settle_false_single_pass() {
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("fake-settle-check-helper");
     let captured = dir.path().join("req.json");
-    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let bundle_id = DEV_HELPER;
     super::super::test_script::write_fake_executable(
         &exe,
         format!(
@@ -1508,12 +1259,7 @@ sys.stdout.flush()
             captured = captured.display().to_string(),
         ),
     );
-    let app = HelperApp {
-        app: dir.path().join("FakeHelper.app"),
-        executable: exe,
-        bundle_id: bundle_id.to_owned(),
-        source: HelperSource::Bundled,
-    };
+    let app = bundled_executable(dir.path().join("FakeHelper.app"), exe, bundle_id);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let grants = probe_grants(&app, false, deadline).await.unwrap();
     assert!(grants.complete());
@@ -1529,42 +1275,24 @@ async fn peer_lock_defers_swap_prunes_stale_and_blocks_rollback() {
     let source_v1 = dir.path().join("src-v1/GOAT Computer Use.app");
     let source_v2 = dir.path().join("src-v2/GOAT Computer Use.app");
     let root = dir.path().join("computer-use-helper");
-    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let bundle_id = DEV_HELPER;
 
-    FakeInstallerOps::write_fake_bundle(
+    write_bundle(
         &source_v1,
-        &FakeBundleMeta {
-            cdhash: "aabb01".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: bundle_id.into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
+        bundle_id,
+        "aabb01",
+        Some(GOAT_DEVELOPER_ID_TEAM),
     );
-    FakeInstallerOps::write_fake_bundle(
+    write_bundle(
         &source_v2,
-        &FakeBundleMeta {
-            cdhash: "aabb02".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: bundle_id.into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
+        bundle_id,
+        "aabb02",
+        Some(GOAT_DEVELOPER_ID_TEAM),
     );
 
     let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
     // 1. Seed initial v1 installation.
-    let r1 = install_managed_helper(
-        &HelperInstallInput {
-            app: app.clone(),
-            source: source_v1.clone(),
-            bundle_id: bundle_id.into(),
-            root: root.clone(),
-            busy: false,
-        },
-        &ops,
-    )
-    .await;
+    let r1 = install_managed_helper(&install_input(&app, &source_v1, &root, bundle_id), &ops).await;
     assert!(matches!(
         r1,
         HelperInstallResult::Found {
@@ -1573,26 +1301,14 @@ async fn peer_lock_defers_swap_prunes_stale_and_blocks_rollback() {
         }
     ));
     let active = root.join(helper_app_dir_name(None, &source_v1, bundle_id));
-    assert_eq!(
-        FakeInstallerOps::read_meta(&active).unwrap().cdhash,
-        "aabb01"
-    );
+    assert_eq!(active_hash(&active), "aabb01");
 
     // 2. While a live peer holds a lock in `<root>/locks/`, updating to v2 is deferred and
     //    existing active v1 remains untouched.
     let mut peer_guard = acquire_helper_peer_lock(&root, None, Some("peer-cli")).unwrap();
     assert!(peer_guard.path().is_file());
-    let r_deferred = install_managed_helper(
-        &HelperInstallInput {
-            app: app.clone(),
-            source: source_v2.clone(),
-            bundle_id: bundle_id.into(),
-            root: root.clone(),
-            busy: false,
-        },
-        &ops,
-    )
-    .await;
+    let r_deferred =
+        install_managed_helper(&install_input(&app, &source_v2, &root, bundle_id), &ops).await;
     match r_deferred {
         HelperInstallResult::Found {
             path,
@@ -1605,10 +1321,7 @@ async fn peer_lock_defers_swap_prunes_stale_and_blocks_rollback() {
         }
         other => panic!("expected deferred install with peer note, got {other:?}"),
     }
-    assert_eq!(
-        FakeInstallerOps::read_meta(&active).unwrap().cdhash,
-        "aabb01"
-    );
+    assert_eq!(active_hash(&active), "aabb01");
     peer_guard.release();
     assert!(!peer_guard.path().exists());
 
@@ -1638,17 +1351,7 @@ async fn peer_lock_defers_swap_prunes_stale_and_blocks_rollback() {
     std::fs::remove_file(&malformed_lock).unwrap();
 
     // 4. With stale locks gone, v2 installs cleanly.
-    let r2 = install_managed_helper(
-        &HelperInstallInput {
-            app: app.clone(),
-            source: source_v2.clone(),
-            bundle_id: bundle_id.into(),
-            root: root.clone(),
-            busy: false,
-        },
-        &ops,
-    )
-    .await;
+    let r2 = install_managed_helper(&install_input(&app, &source_v2, &root, bundle_id), &ops).await;
     assert!(matches!(
         r2,
         HelperInstallResult::Found {
@@ -1656,10 +1359,7 @@ async fn peer_lock_defers_swap_prunes_stale_and_blocks_rollback() {
             ..
         }
     ));
-    assert_eq!(
-        FakeInstallerOps::read_meta(&active).unwrap().cdhash,
-        "aabb02"
-    );
+    assert_eq!(active_hash(&active), "aabb02");
 }
 
 #[tokio::test]
@@ -1899,7 +1599,7 @@ async fn shared_helper_service_manager_multiplexes_open_session_and_attaches_soc
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("fake-shared-service");
     let sock_path = dir.path().join("svc.sock");
-    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let bundle_id = DEV_HELPER;
     super::super::test_script::write_fake_executable(
         &exe,
         format!(
@@ -1978,12 +1678,7 @@ srv.close()
         ),
     );
 
-    let app = HelperApp {
-        app: dir.path().join("FakeHelper.app"),
-        executable: exe,
-        bundle_id: bundle_id.to_owned(),
-        source: HelperSource::Bundled,
-    };
+    let app = bundled_executable(dir.path().join("FakeHelper.app"), exe, bundle_id);
     let manager = HelperServiceManager::new();
     let manifest = dir.path().join("manifest.yaml");
     std::fs::write(&manifest, "version: 1\n").unwrap();
@@ -2034,7 +1729,7 @@ srv.close()
 #[tokio::test]
 async fn shared_helper_service_drains_large_stderr_without_deadlock_and_bounds_stdout_line() {
     let dir = tempfile::tempdir().unwrap();
-    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let bundle_id = DEV_HELPER;
     let manifest = dir.path().join("manifest.yaml");
     std::fs::write(&manifest, "version: 1\n").unwrap();
 
@@ -2069,12 +1764,7 @@ for line in sys.stdin:
 "#
         ),
     );
-    let noisy_app = HelperApp {
-        app: dir.path().join("NoisyHelper.app"),
-        executable: noisy_exe,
-        bundle_id: bundle_id.to_owned(),
-        source: HelperSource::Bundled,
-    };
+    let noisy_app = bundled_executable(dir.path().join("NoisyHelper.app"), noisy_exe, bundle_id);
     let manager = HelperServiceManager::new();
     let lease = tokio::time::timeout(
         Duration::from_secs(5),
@@ -2102,12 +1792,7 @@ for line in sys.stdin:
 "#
         ),
     );
-    let giant_app = HelperApp {
-        app: dir.path().join("GiantHelper.app"),
-        executable: giant_exe,
-        bundle_id: bundle_id.to_owned(),
-        source: HelperSource::Bundled,
-    };
+    let giant_app = bundled_executable(dir.path().join("GiantHelper.app"), giant_exe, bundle_id);
     let err = manager
         .open_agent_session(&giant_app, &manifest, &[])
         .await
@@ -2124,7 +1809,7 @@ async fn shared_helper_service_cancellation_releases_claim_and_error_never_kills
     let root = dir.path().join(MANAGED_HELPER_DIR);
     let installed_app_path = root.join("GOAT 2 Computer Use (Dev).app");
     std::fs::create_dir_all(&installed_app_path).unwrap();
-    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let bundle_id = DEV_HELPER;
     let manifest = dir.path().join("manifest.yaml");
     std::fs::write(&manifest, "version: 1\n").unwrap();
 
@@ -2241,12 +1926,8 @@ for line in sys.stdin:
 "#
         ),
     );
-    let sibling_app = HelperApp {
-        app: dir.path().join("SiblingHelper.app"),
-        executable: sibling_exe,
-        bundle_id: bundle_id.to_owned(),
-        source: HelperSource::Bundled,
-    };
+    let sibling_app =
+        bundled_executable(dir.path().join("SiblingHelper.app"), sibling_exe, bundle_id);
     let sib_manager = HelperServiceManager::new();
     let lease_a = sib_manager
         .open_agent_session(&sibling_app, &manifest, &[])
@@ -2277,27 +1958,18 @@ async fn packaged_developer_id_nightly_runs_bundled_in_place_without_creating_ma
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("GOAT 2 (Nightly).app");
     let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Nightly).app");
-    FakeInstallerOps::write_fake_bundle(
+    write_bundle(
         &source,
-        &FakeBundleMeta {
-            cdhash: "nightlygen1".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
+        "si.goat.goat2.nightly.computer-use",
+        "nightlygen1",
+        Some(GOAT_DEVELOPER_ID_TEAM),
     );
     std::fs::write(
         source.join("Contents/Info.plist"),
         r#"<plist><dict><key>CFBundleDisplayName</key><string>GOAT 2 Computer Use (Nightly)</string></dict></plist>"#,
     )
     .unwrap();
-    let bundled = HelperApp {
-        app: source.clone(),
-        executable: source.join("Contents/MacOS/GOAT Computer Use"),
-        bundle_id: "si.goat.goat2.nightly.computer-use".into(),
-        source: HelperSource::Bundled,
-    };
+    let bundled = bundled_app(&source, "si.goat.goat2.nightly.computer-use");
     let data = dir.path().join("data");
     let resolution = resolve_packaged_helper(
         PackagedHelperInput {
@@ -2328,15 +2000,11 @@ async fn managed_copy_fallback_uses_cfbundle_display_name_not_legacy_name() {
     let source = app.join("Contents/Helpers/HelperSource.app");
     let root = dir.path().join("userdata/computer-use-helper");
     let bundle_id = "si.goat.goat2.nightly.computer-use";
-    FakeInstallerOps::write_fake_bundle(
+    write_bundle(
         &source,
-        &FakeBundleMeta {
-            cdhash: "nightlycopy1".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: bundle_id.into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
+        bundle_id,
+        "nightlycopy1",
+        Some(GOAT_DEVELOPER_ID_TEAM),
     );
     std::fs::write(
         source.join("Contents/Info.plist"),
@@ -2344,17 +2012,8 @@ async fn managed_copy_fallback_uses_cfbundle_display_name_not_legacy_name() {
     )
     .unwrap();
     let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
-    let result = install_managed_helper(
-        &HelperInstallInput {
-            app,
-            source,
-            bundle_id: bundle_id.into(),
-            root: root.clone(),
-            busy: false,
-        },
-        &ops,
-    )
-    .await;
+    let result =
+        install_managed_helper(&install_input(&app, &source, &root, bundle_id), &ops).await;
     let expected = root.join("GOAT 2 Computer Use (Nightly).app");
     assert_eq!(
         result,
@@ -2454,32 +2113,19 @@ async fn packaged_developer_id_bundled_fast_path_rejects_invalid_cdhash() {
     let app = dir.path().join("GOAT 2.app");
     let source = app.join("Contents/Helpers/GOAT 2 Computer Use.app");
     let bundle_id = "si.goat.goat2.computer-use";
-    FakeInstallerOps::write_fake_bundle(
+    write_bundle(
         &app,
-        &FakeBundleMeta {
-            cdhash: "deadbeef01".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: "si.goat.goat2".into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
+        "si.goat.goat2",
+        "deadbeef01",
+        Some(GOAT_DEVELOPER_ID_TEAM),
     );
-    FakeInstallerOps::write_fake_bundle(
+    write_bundle(
         &source,
-        &FakeBundleMeta {
-            cdhash: "not-a-valid-hex-cdhash!".into(),
-            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
-            bundle_id: bundle_id.into(),
-            driver: pin::DRIVER_VERSION.into(),
-            valid_seal: true,
-        },
+        bundle_id,
+        "not-a-valid-hex-cdhash!",
+        Some(GOAT_DEVELOPER_ID_TEAM),
     );
-    let bundled = HelperApp {
-        app: source.clone(),
-        executable: source.join("Contents/MacOS/GOAT Computer Use"),
-        bundle_id: bundle_id.into(),
-        source: HelperSource::Bundled,
-    };
+    let bundled = bundled_app(&source, bundle_id);
     let data = dir.path().join("data");
     let resolution = resolve_packaged_helper(
         PackagedHelperInput {
@@ -2592,7 +2238,7 @@ for line in sys.stdin:
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let bundle_id = DEV_HELPER;
     let (exe_a, exe_b) = (dir.path().join("svc-a"), dir.path().join("svc-b"));
     let (child_a, child_b) = (
         dir.path().join("child-a.pid"),
@@ -2663,7 +2309,7 @@ async fn a_checked_request_says_whether_the_helper_can_have_acted() {
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("fake-checked-service");
     let log = dir.path().join("methods.log");
-    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let bundle_id = DEV_HELPER;
     super::super::test_script::write_fake_executable(
         &exe,
         format!(
@@ -2693,12 +2339,7 @@ for line in sys.stdin:
 "#
         ),
     );
-    let app = HelperApp {
-        app: dir.path().join("FakeHelper.app"),
-        executable: exe,
-        bundle_id: bundle_id.to_owned(),
-        source: HelperSource::Bundled,
-    };
+    let app = bundled_executable(dir.path().join("FakeHelper.app"), exe, bundle_id);
     let manager = HelperServiceManager::new();
     let manifest = dir.path().join("manifest.yaml");
     std::fs::write(&manifest, "version: 1\n").unwrap();
