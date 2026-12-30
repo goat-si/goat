@@ -15,6 +15,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.auth.b64UrlEncode
 import si.goat.mobile.FakeNativeClientBridge
 import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.PenPairingDialRequest
@@ -40,7 +41,7 @@ class MachinePinPairingTest {
 
     private val bridge = object : NativeClientBridge by fake {
         override fun pairOpen(dial: PenPairingDialRequest, inviteSecretB64: String) =
-            fake.pairOpen(dial, inviteSecretB64).copy(sasB64 = PairingLinkParser.encodeBase64Url(ByteArray(32) { 9 }))
+            fake.pairOpen(dial, inviteSecretB64).copy(sasB64 = b64UrlEncode(ByteArray(32) { 9 }))
         override fun pairRequest(pairingId: String, method: String, path: String, body: String, timeoutMs: Long): PenPairingHttpResponse {
             bodies += JSONObject(body)
             return PenPairingHttpResponse(200, """{"deviceId":"phone-1","environmentId":"env-studio","label":"Studio"}""")
@@ -65,7 +66,7 @@ class MachinePinPairingTest {
         out.write(0)
         out.write(1)
         out.write(byteArrayOf(4, 100, 64, 1, 22, (47021 ushr 8).toByte(), 47021.toByte()))
-        return "goat2://pair?pen=" + PairingLinkParser.encodeBase64Url(out.toByteArray())
+        return "goat2://pair?pen=" + b64UrlEncode(out.toByteArray())
     }
 
     private suspend fun LiveGoatCoreClientPairing.pair(code: String, source: PairingSource, agrees: Boolean? = null): PenPairingOutcome =

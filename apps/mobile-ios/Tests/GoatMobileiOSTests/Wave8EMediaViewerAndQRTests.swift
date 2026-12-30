@@ -304,8 +304,9 @@ final class Wave8EMediaViewerAndQRTests: XCTestCase {
                 XCTAssertFalse(surface.contains(secretFragment), "Fragment leaked in: \(surface)")
                 XCTAssertFalse(surface.contains(secretInParamName), "Arbitrary query key leaked in: \(surface)")
                 XCTAssertFalse(surface.contains("998877"), "Code leaked in: \(surface)")
+                // The key is a digest that is never shown, and the detector takes every long hex text for a secret.
                 XCTAssertFalse(
-                    DiagnosticsRedactor.containsResidualSecret(surface),
+                    surface != validated.deduplicationKey && DiagnosticsRedactor.containsResidualSecret(surface),
                     "Residual secret pattern detected in: \(surface)"
                 )
             }

@@ -330,8 +330,6 @@ public struct ThreadBoardSnapshot: Sendable, Equatable {
     }
 }
 
-// MARK: - RS-9 Mobile Wire Board Projector (`wire_project_board_read_result_json` / `wire_project_board_update_json`)
-
 /// Real-time update delivered from a host board subscription (`useMobileBoard.ts`).
 public enum ThreadBoardLiveUpdate: Sendable, Equatable {
     case postUpserted(ThreadBoardPost)

@@ -28,10 +28,6 @@ import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.ffi.RustBoardApplyResult
-import si.goat.mobile.core.ffi.RustBoardPatch
-import si.goat.mobile.core.ffi.RustBoardProjectorHandle
-import si.goat.mobile.core.ffi.RustBoardScope
 import si.goat.mobile.core.ffi.RustFleetApplyOutcome
 import si.goat.mobile.core.ffi.RustFleetProjectorHandle
 import si.goat.mobile.core.ffi.RustFleetProjectorStats
@@ -50,14 +46,6 @@ import si.goat.mobile.features.artifacts.createArtifactCache
 import si.goat.mobile.features.inbox.InboxCountKind
 import si.goat.mobile.features.inbox.InboxQueueState
 import si.goat.mobile.features.inbox.InboxViewModel
-import si.goat.mobile.features.threads.board.BoardAuthor
-import si.goat.mobile.features.threads.board.BoardEvent
-import si.goat.mobile.features.threads.board.BoardEventKind
-import si.goat.mobile.features.threads.board.BoardMemberOrigin
-import si.goat.mobile.features.threads.board.BoardMembership
-import si.goat.mobile.features.threads.board.BoardPlanView
-import si.goat.mobile.features.threads.board.BoardReceiptState
-import si.goat.mobile.features.threads.board.MobileWireBoardProjector
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import si.goat.mobile.features.usage.RustUsageQueueEnvelope
 import si.goat.mobile.features.usage.UsageProviderKind
@@ -71,7 +59,7 @@ import si.goat.mobile.navigation.resolveFleetHeaderNeedsYouCount
  *   and Artifacts KV migration off EncryptedSharedPreferences (`SecureSecretStore`) onto Rust
  *   `CacheShellHandle` (`shell-store.sqlite`, 7-day TTL) with clean in-memory fallback.
  * - Wave B3: Zero-reflection dual-mode UniFFI delegation for `FleetProjectorHandle`,
- *   `BoardProjectorHandle`, and `UsageAndQueueOpsHandle` (`usage_project_ledger_json` /
+ *   and `UsageAndQueueOpsHandle` (`usage_project_ledger_json` /
  *   `usage_aggregate_fleet_json`).
  * - Wave B1: Unified RN-parity person-routed Inbox badge count across `workspace.needsYouCount`,
  *   `WorkspaceFleetHeader`, `InboxViewModel`, and `InboxQueueState.count` without multi-host
@@ -392,8 +380,6 @@ class Beta13BaselinesArtifactsRustParityTest {
         assertEquals(beforeStubArtifactTouches, secretStore.totalTouches())
     }
 
-    // ---- Wave B3: FleetProjectorHandle, BoardProjectorHandle, UsageAndQueueOpsHandle ----
-
     @Test
     fun waveB3_fleetFramesDelegateToRustFleetProjectorHandleAndSuppressNoOpDeltas() {
         var resetCount = 0
@@ -482,114 +468,6 @@ class Beta13BaselinesArtifactsRustParityTest {
         assertEquals(1, resetCount)
         fleet.clearEnvironment("hub-1")
         assertEquals(2, resetCount)
-    }
-
-    @Test
-    fun waveB3_boardProjectorDelegatesToRustBoardProjectorHandleAndEnforcesMachineScope() {
-        var resetCalls = 0
-        var applyCalls = 0
-        val sampleEvent = BoardEvent(
-            seq = 7L,
-            eventId = "ev-rust-7",
-            author = BoardAuthor.Member("m-1"),
-            kind = BoardEventKind.PROGRESS,
-            text = "Projected directly in Rust BoardProjectorHandle",
-            urgent = false,
-            rootEventId = "ev-rust-7",
-            replyTo = null,
-            channel = "main",
-            createdAtMs = 1_797_768_000_000L,
-        )
-        val sampleMember = BoardMembership(
-            memberId = "m-1",
-            active = true,
-            threadKey = "thr-1",
-            origin = BoardMemberOrigin.OWNER,
-            alias = "coordinator",
-            hostName = "Mac Studio",
-            channels = listOf("main"),
-            status = null,
-            muted = false,
-            lastReadSeq = 7L,
-        )
-        val fakePatch = RustBoardPatch(
-            boardId = "brd_rust_1",
-            epoch = "ep-1",
-            revision = 3L,
-            highWaterSeq = 7L,
-            activeMemberCount = 1,
-            readOnly = false,
-            tombstoned = false,
-            events = listOf(sampleEvent),
-            receipts = mapOf("ev-rust-7" to BoardReceiptState.RESOLVED),
-            members = listOf(sampleMember),
-            channels = emptyList(),
-            plan = BoardPlanView(),
-        )
-
-        DirectFleetBoardUsageUniFfi.boardProjectorFactoryOverride = {
-            object : RustBoardProjectorHandle {
-                override fun resetSnapshotJson(scope: RustBoardScope, snapshotJson: String): RustBoardPatch {
-                    resetCalls += 1
-                    return fakePatch
-                }
-
-                override fun applyUpdateJson(scope: RustBoardScope, updateJson: String): RustBoardApplyResult {
-                    applyCalls += 1
-                    return RustBoardApplyResult(revision = 4L, applied = true)
-                }
-
-                override fun drainPatch(scope: RustBoardScope, fromRevision: Long): RustBoardPatch = fakePatch
-                override fun markRead(scope: RustBoardScope, seq: Long): Boolean = true
-                override fun removeScope(scope: RustBoardScope): Boolean = true
-                override fun revision(scope: RustBoardScope): Long = 4L
-                override fun scopeCount(): Int = 1
-            }
-        }
-
-        val projected = MobileWireBoardProjector.projectBoardReadResult(
-            """{"boardId":"brd_rust_1","epoch":"ep-1","highWater":7,"events":[]}""",
-        )
-        assertNotNull(projected)
-        assertEquals(1, resetCalls)
-        assertEquals("brd_rust_1", projected!!.boardId)
-        assertEquals(7L, projected.highWater)
-        assertEquals("Projected directly in Rust BoardProjectorHandle", projected.events.single().text)
-        assertEquals(BoardReceiptState.RESOLVED, projected.receipts["ev-rust-7"])
-        assertEquals("coordinator", projected.members.single().alias)
-
-        // Stateful handle + machine.nodeId scoping enforcement
-        val handle = MobileWireBoardProjector.createRustBoardProjector()!!
-        val scope = RustBoardScope(1L, "env-1", "node-A", "brd_rust_1", "ep-1")
-        val wrongMachine = MobileWireBoardProjector.applyRustBoardUpdate(
-            projector = handle,
-            scope = scope,
-            rawFrameJson = """{"machine":{"nodeId":"node-B"},"update":{"type":"summary","boardId":"brd_rust_1"}}""",
-            expectedMachineNodeId = "node-A",
-        )
-        assertNull("Mismatched machine.nodeId must be rejected before Rust applyUpdateJson", wrongMachine)
-        assertEquals(0, applyCalls)
-
-        val matchedMachine = MobileWireBoardProjector.applyRustBoardUpdate(
-            projector = handle,
-            scope = scope,
-            rawFrameJson = """{"machine":{"nodeId":"node-A"},"update":{"type":"summary","boardId":"brd_rust_1"}}""",
-            expectedMachineNodeId = "node-A",
-        )
-        assertNotNull(matchedMachine)
-        assertTrue(matchedMachine!!.applied)
-        assertEquals(1, applyCalls)
-
-        // enforceMachineScope=true with expectedMachineNodeId=null rejects frames tagged with a remote machine.
-        val remoteRejected = MobileWireBoardProjector.applyRustBoardUpdate(
-            projector = handle,
-            scope = scope,
-            rawFrameJson = """{"machine":{"nodeId":"node-A"},"update":{"type":"summary","boardId":"brd_rust_1"}}""",
-            expectedMachineNodeId = null,
-            enforceMachineScope = true,
-        )
-        assertNull("Remote machine frame must be rejected when expecting local (null) machine scope", remoteRejected)
-        assertEquals(1, applyCalls)
     }
 
     @Test

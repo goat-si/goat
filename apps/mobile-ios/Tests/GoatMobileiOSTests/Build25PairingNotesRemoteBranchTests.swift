@@ -147,7 +147,7 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
         for (payload, reason) in cases {
             let link = "goat2://pair?pen=\(payload)"
             do {
-                _ = try LiveGoatCoreClientPairing.parsePairingLink(link)
+                _ = try PairingLinkParser.parse(link)
                 XCTFail("\(reason) is not readable")
             } catch {
                 let service = GoatCorePenPairingService(client: PreviewGoatCoreClient(), live: FailingLive(error))
@@ -155,7 +155,7 @@ final class Build25PairingNotesRemoteBranchTests: XCTestCase {
                 XCTAssertEqual(view, .notPaired(reason: reason.rawValue))
             }
         }
-        XCTAssertNoThrow(try LiveGoatCoreClientPairing.parsePairingLink("goat2://pair?pen=\(Self.penPayload())"))
+        XCTAssertNoThrow(try PairingLinkParser.parse("goat2://pair?pen=\(Self.penPayload())"))
     }
 
     /// An invite opened with the iOS Camera is read before anything dials, on its own path.
