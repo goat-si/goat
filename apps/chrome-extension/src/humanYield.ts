@@ -66,6 +66,8 @@ export const AGENT_INPUT_GRACE_MS = 200;
 /** How long a press that matches exactly what was sent is still taken for the agent's own. */
 export const AGENT_INPUT_ECHO_MS = 1_000;
 const MAX_EXPECTED_ECHOES = 32;
+/** Longest the control bar may take to go before the tab is let go anyway. */
+const OVERLAY_REMOVE_MS = 500;
 
 /** A trusted event the page should see because the agent sent it. */
 export type ExpectedInputEcho =
@@ -394,7 +396,11 @@ export class HumanYieldManager {
     if (!this.callbacks.sendIsolatedEval) {
       return;
     }
-    await this.callbacks.sendIsolatedEval(tabId, buildOverlayRemoveScript(), false).catch(() => {});
+    // A page that stands still never answers, and the bar goes with the page then.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const removed = this.callbacks.sendIsolatedEval(tabId, buildOverlayRemoveScript(), false).catch(() => {});
+    await Promise.race([removed, new Promise<void>((resolve) => { timer = this.clock.setTimeout(resolve, OVERLAY_REMOVE_MS); })]);
+    if (timer !== undefined) this.clock.clearTimeout(timer);
   }
 
   /** Opens the window in which the agent's own input arrives, with the control bar out of a pointer command's way. */

@@ -89,6 +89,8 @@ export interface OrphanCandidate {
 
 export interface PendingDialogMeta {
   readonly dialogSeq: number;
+  /** The frame session that asks, absent for the page itself. */
+  readonly sessionId?: string;
   readonly type: string;
   readonly message: string;
   readonly origin?: string;
@@ -101,7 +103,6 @@ export interface AttachedTabRuntime {
   readonly isolatedWorlds: Map<string, number>;
   readonly pendingDialogs: PendingDialogMeta[];
   idleTimer: ReturnType<typeof setTimeout> | null;
-  pinned: boolean;
   mainFrameId: string | null;
   hostEnabledNetwork: boolean;
   /** When the agent last went through this tab's history (monotonic), so the page it asked for is told from the person's. */
@@ -115,7 +116,6 @@ export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
     isolatedWorlds: new Map(),
     pendingDialogs: [],
     idleTimer: null,
-    pinned: false,
     mainFrameId: null,
     hostEnabledNetwork: false,
     wentThroughHistoryAt: null,

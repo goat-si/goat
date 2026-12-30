@@ -32,12 +32,25 @@ the record of the agent's press, so its own click counted as the person taking o
   counts stay unchanged.
 - Animations in an attached tab are stopped through the Web Animations API. No answer refuses the capture.
 - Keep does not hold the debugger (owner's coordinator, 2026-12-30).
+- An answer to a dialog has its own lane beside the tab's queue and runs nothing in the page. The payment and sign-in rule
+  is checked by the address of the page and of the frame that asks.
+- A host command that waited past its budget, or whose host went away, is never sent. This is checked when its turn comes
+  and again right before it is sent.
+- The end of a turn and the idle timer wait for an open dialog, and not for network recording: the host never sends
+  `Network.disable`, so that wait could last forever.
+- The agent's own tab is unloaded before it is closed, because `chrome.tabs.remove` waits on "leave this page?" with nobody
+  there to answer. A person's tab keeps that question.
+
+## Not changed
+- Reporting an idle detach to the host. With and without the report the results in Chrome 159 were the same: the host arms
+  recording and routes again before each action, the first look finds the frames of other sites, and an element seen
+  before the detach is refused until the agent looks again.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `fix/browser-w1b-mv3-p0-repair` | W1-B | pairing, B-01, B-02, B-03, B-05, B-09, harness on the real broker | see the pull request |
-| `fix/browser-w1b-mv3-queue` | W1-B | B-04, dialogs, close, lifecycle (stacked) | not pushed yet |
+| `fix/browser-w1b-mv3-p0-repair` | W1-B | pairing, B-01, B-02, B-03, B-05, B-09, harness on the real broker | #8006 |
+| `fix/browser-w1b-mv3-queue` | W1-B | B-04, dialogs, close, lifecycle | see the pull request |
 
 ## Verification Proofs
 Recorded with exact commands in each pull request.

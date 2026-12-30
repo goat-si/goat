@@ -33,6 +33,7 @@ export interface TabLifecycleChromeApi {
     props: { readonly active?: boolean },
   ) => Promise<chrome.tabs.Tab | null | undefined>;
   readonly removeTab: (tabId: number) => Promise<void>;
+  readonly discardTab?: (tabId: number) => Promise<chrome.tabs.Tab | undefined>;
   readonly groupTabs: (options: chrome.tabs.GroupOptions) => Promise<number>;
   readonly ungroupTab: (tabId: number) => Promise<void>;
   readonly updateTabGroup: (
@@ -411,8 +412,13 @@ export class TabLifecycleManager {
         this.expectedGroupByTabId.delete(externalTabId);
         await this.api.ungroupTab(externalTabId).catch(() => {});
       }
-      await this.api.removeTab(externalTabId);
     });
+    // A page may ask "leave?" with nobody there to answer. Unloading the agent's own tab first skips that. A person's
+    // tab keeps its question. Neither holds up the group work of other tabs.
+    const unloaded = this.isAgentOwned(externalTabId)
+      ? await this.api.discardTab?.(externalTabId).catch(() => undefined)
+      : undefined;
+    await this.api.removeTab(unloaded?.id ?? externalTabId);
 
     this.cleanupTrackedTab(externalTabId);
   }

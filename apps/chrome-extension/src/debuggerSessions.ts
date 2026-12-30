@@ -504,6 +504,7 @@ export function handleDebuggerEventHelper(
       const location = sanitizeCdpDialogLocation(safeParams["url"]);
       runtime.pendingDialogs.push({
         dialogSeq,
+        ...(source.sessionId !== undefined ? { sessionId: source.sessionId } : {}),
         type: typeof safeParams["type"] === "string" ? safeParams["type"] : "alert",
         message: typeof safeParams["message"] === "string" ? safeParams["message"] : "",
         ...(location.origin !== undefined ? { origin: location.origin } : {}),
@@ -518,6 +519,10 @@ export function handleDebuggerEventHelper(
         params: { ...safeParams, dialogSeq },
       });
       return;
+    } else if (method === "Page.javascriptDialogClosed") {
+      // Only the question this session asked first: the next one may be open already.
+      const closed = runtime.pendingDialogs.findIndex((dialog) => dialog.sessionId === source.sessionId);
+      if (closed !== -1) runtime.pendingDialogs.splice(closed, 1);
     }
   }
 

@@ -63,8 +63,8 @@ pub const CHALLENGE_TTL_MS: u64 = 10_000;
 /// Maximum tolerated client/host clock skew during authentication (30 seconds).
 pub const MAX_CLOCK_SKEW_MS: u64 = 30_000;
 
-/// Heartbeat ping interval (30 seconds).
-pub const HEARTBEAT_INTERVAL_MS: u64 = 30_000;
+/// Heartbeat ping interval (20 seconds). Chrome stops an extension worker after 30 idle seconds.
+pub const HEARTBEAT_INTERVAL_MS: u64 = 20_000;
 
 /// Heartbeat liveness timeout without pong (90 seconds).
 pub const HEARTBEAT_TIMEOUT_MS: u64 = 90_000;

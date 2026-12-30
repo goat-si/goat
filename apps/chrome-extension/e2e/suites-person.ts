@@ -286,12 +286,20 @@ export async function runSuite9Dialogs(harness: ChromeExtensionE2EHarness, fixtu
   assert.equal(await attached(), false);
   assert.equal((await act("observe"))["kind"], "ok", "the tab is taken up again");
 
-  // A tab with an open question closes at once.
+  // Closing waits for no answer: neither to an open question nor to "leave this page?".
+  const closes = async (id: number, why: string) => {
+    const startedAt = performance.now();
+    assertOkValue(await harness.lifecycleReq("close_tab", { externalTabId: id }), `close_tab ${why}`);
+    assert.ok(performance.now() - startedAt < 3_000, `closing ${why} took ${Math.round(performance.now() - startedAt)} ms`);
+  };
   await askLater();
-  const closing = performance.now();
-  assertOkValue(await harness.lifecycleReq("close_tab", { externalTabId: tabId }), "close_tab");
-  assert.ok(performance.now() - closing < 3_000, `closing took ${Math.round(performance.now() - closing)} ms`);
-  return "chained questions answered, no late press, turn end and close with an open question";
+  await closes(tabId, "with an open question");
+  const staying = assertOkValue(await harness.lifecycleReq("open_tab", { threadKey: thread, url: `${fixtures.originA}/dialogs` }), "open_tab") as ExternalTabSummary;
+  await waitForTabReady(harness, staying.externalTabId);
+  assertOkResult(await harness.cdpCall(staying.externalTabId, "Runtime.evaluate", { expression: "addEventListener('beforeunload', (event) => event.preventDefault())" }), "beforeunload");
+  await dispatchMouseClick(harness, staying.externalTabId, x, y);
+  await closes(staying.externalTabId, "a page that asks to stay");
+  return "chained questions answered, no late press, turn end and closing with an open question";
 }
 
 export async function runSuite7PersonInputAndHiddenSecrets(harness: ChromeExtensionE2EHarness, fixtures: FixtureServers): Promise<string> {

@@ -155,8 +155,8 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     const start = 1_000_000;
     const hb = new HeartbeatMonitor(start);
 
-    // Normal 30 s tick stays alive
-    expect(hb.checkLiveness(start + HEARTBEAT_INTERVAL_MS)).toBe(true);
+    // Normal ticks stay alive
+    expect(hb.checkLiveness(start + 2 * HEARTBEAT_INTERVAL_MS)).toBe(true);
     // 89 s without pong stays alive
     expect(hb.checkLiveness(start + HEARTBEAT_TIMEOUT_MS - 1_000)).toBe(true);
     // > 90 s without pong times out

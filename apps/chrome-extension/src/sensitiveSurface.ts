@@ -300,7 +300,7 @@ export async function assertSensitiveSurfaceAllowed(
   }
 }
 
-function sensitiveSurfaceRefusal(
+export function sensitiveSurfaceRefusal(
   kind?: SensitivePageKind | SensitiveTargetKind,
 ): BridgeOperationError {
   const message =

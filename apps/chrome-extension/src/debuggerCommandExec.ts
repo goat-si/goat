@@ -26,6 +26,7 @@ import type { HumanYieldManager } from "./humanYield.ts";
 import { BridgeOperationError, toErrorMessage, type CommandEffect } from "./protocol.ts";
 import { assertSensitiveSurfaceAllowed } from "./sensitiveSurface.ts";
 import type { ClockAdapter } from "./nativePort.ts";
+import type { AssertWanted } from "./tabCommandQueue.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import {
   isCredentialForwardingCdpCommand,
@@ -278,6 +279,7 @@ export async function executeSendCommandLocked(
   sessionId?: string,
   effectiveBudgetMs?: number,
   effect: CommandEffect = "act",
+  assertWanted: AssertWanted = () => {},
 ): Promise<Record<string, unknown>> {
   if (isForbiddenCdpMethod(method, params)) {
     throw new BridgeOperationError({
@@ -502,6 +504,8 @@ export async function executeSendCommandLocked(
       runtime.hostEnabledNetwork = false;
       return {};
     }
+    // Everything above may have waited for the page.
+    assertWanted();
     const result = await ctx.api.sendCommand(target, method, commandParams(params, effect));
     if (method === "Network.enable") {
       runtime.hostEnabledNetwork = true;

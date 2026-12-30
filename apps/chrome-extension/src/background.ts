@@ -217,6 +217,7 @@ export class BridgeController {
           this.updateActionBadge();
         },
         onDisconnected: () => {
+          this.debuggerManager.dropHostCommands();
           this.vaultGate.revokeAll();
           this.downloadGuard.disarmAll();
           void this.tabLifecycle.dissolveEmptyAgentGroups();

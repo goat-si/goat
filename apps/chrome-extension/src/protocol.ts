@@ -14,7 +14,7 @@ export const CHUNK_STREAM_TTL_MS = 30_000;
 export const CHALLENGE_TTL_MS = 10_000;
 export const MAX_CLOCK_SKEW_MS = 30_000;
 
-export const HEARTBEAT_INTERVAL_MS = 30_000;
+export const HEARTBEAT_INTERVAL_MS = 20_000;
 export const HEARTBEAT_TIMEOUT_MS = 90_000;
 export const SLEEP_WAKE_JUMP_THRESHOLD_MS = 60_000;
 export const SLEEP_WAKE_GRACE_MS = 15_000;

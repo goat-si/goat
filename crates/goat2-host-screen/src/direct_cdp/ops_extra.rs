@@ -144,6 +144,18 @@ fn dialog_response_value(
     Some(Value::Object(val))
 }
 
+/// Waits until the tab shows a dialog.
+async fn next_dialog(handle: &TabHandle) {
+    while let Some(changed) = handle.with_tab(|tab| tab.changed.clone()) {
+        let mut notified = std::pin::pin!(changed.notified());
+        notified.as_mut().enable();
+        if handle.with_tab(|tab| tab.dialog.is_some()) != Some(false) {
+            return;
+        }
+        notified.await;
+    }
+}
+
 async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     let Some(accept) = request.get("accept").and_then(Value::as_bool) else {
         return refused("params_not_allowed");
@@ -193,7 +205,11 @@ async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         .flatten();
     let same_origin = pending.origin.is_some() && pending.origin == main_origin;
     let known = if pending.origin.is_some() || pending.url.is_some() {
-        super::ops::known_secrets(handle).await
+        // A page that asks its next question stands still and cannot be read: the location is left out then.
+        tokio::select! {
+            known = super::ops::known_secrets(handle) => known,
+            () = next_dialog(handle) => None,
+        }
     } else {
         None
     };
