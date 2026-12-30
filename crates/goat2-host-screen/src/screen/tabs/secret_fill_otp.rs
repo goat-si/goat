@@ -134,6 +134,7 @@ pub(super) async fn re_resolve_approved_ref_target(
             full_page: Some(true),
             scope: None,
             query: None,
+            compact: None,
         },
         deadline,
         false,

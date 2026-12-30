@@ -5,6 +5,9 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import { ComputerUseRefusalReason } from "./computerUseProtocol.ts";
 
 import { ActionOutcomeSafety } from "./actionOutcomeSafety.ts";
+import { ScreenMethod } from "./screenCodeOps.ts";
+
+export * from "./screenCodeOps.ts";
 
 const id = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(200));
 const text = (max: number) => Schema.String.check(Schema.isMaxLength(max));
@@ -46,71 +49,6 @@ const strict = <S extends Schema.Constraint>(schema: S) =>
       toCodecJson: () => undefined,
     },
   );
-
-export const ScreenMethod = Schema.Literals([
-  "list_apps",
-  "list_windows",
-  "bind_app",
-  "get_window_state",
-  "get_accessibility_tree",
-  "verify_state",
-  "screenshot",
-  "click",
-  "right_click",
-  "hover",
-  "drag",
-  "scroll",
-  "type_text",
-  "press_key",
-  "set_value",
-  "bring_to_front",
-  "launch_app",
-  "end_foreground",
-  "list_tabs",
-  "select_tab",
-  "open_tab",
-  "claim_tab",
-  "claim_external_tab",
-  "keep_tab",
-  "navigate_tab",
-  "reload_tab",
-  "back_tab",
-  "forward_tab",
-  "close_tab",
-  "observe",
-  "tab_status",
-  "read_page",
-  "select",
-  "select_text",
-  "wait_for",
-  "invoke_menu",
-  "select_option",
-  "find_text",
-  "fetch_tab",
-  "tab_logs",
-  "tab_evaluate",
-  "tab_dialog",
-  "tab_upload",
-  "tab_fill_secret",
-  "tab_fill_login",
-  "tab_fill_card",
-  "tab_fill_one_time_code",
-  "read_site_note",
-  "write_site_note",
-  "tab_emulate",
-  "tab_network",
-  "tab_ws_frames",
-  "tab_analyze",
-  "tab_wait_for_function",
-  "tab_pdf",
-  "tab_export_har",
-  "tab_route",
-  "tab_unroute",
-  "tab_clear_storage",
-  "tab_batch",
-  "list_menu_bar_extras",
-]);
-export type ScreenMethod = typeof ScreenMethod.Type;
 
 /** The longest cellWallMs a screen cell may ask for; the default stays 30 s (#6352). */
 export const SCREEN_CELL_WALL_MAX_MS = 120_000;

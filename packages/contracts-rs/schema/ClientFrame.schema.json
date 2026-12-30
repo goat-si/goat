@@ -6832,16 +6832,16 @@
           "description": "Absent means 1."
         },
         "maxBytes": {
-          "description": "Largest JPEG (bytes) per frame.",
+          "description": "Largest image (bytes) per frame.",
           "format": "uint32",
           "maximum": 262144,
           "minimum": 1024,
           "type": "integer"
         },
         "maxFps": {
-          "description": "Most frames per second.",
+          "description": "Most frames per second. A host may send fewer.",
           "format": "uint32",
-          "maximum": 10,
+          "maximum": 60,
           "minimum": 1,
           "type": "integer"
         },

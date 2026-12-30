@@ -90,33 +90,6 @@ fn title_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     })
 }
 
-mod token {
-    use super::*;
-    fn valid(s: &str) -> bool {
-        let Some(body) = s.strip_prefix("scrnv1_") else {
-            return false;
-        };
-        body.len() == 43
-            && body.as_bytes()[..42]
-                .iter()
-                .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
-            && b"AEIMQUYcgkosw048".contains(&body.as_bytes()[42])
-    }
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-        let s = String::deserialize(d)?;
-        if !valid(&s) {
-            return Err(de::Error::custom("invalid invocation token"));
-        }
-        Ok(Some(s))
-    }
-    pub fn serialize<S: Serializer>(s: &Option<String>, ser: S) -> Result<S::Ok, S::Error> {
-        if s.as_deref().is_some_and(|s| !valid(s)) {
-            return Err(ser::Error::custom("invalid invocation token"));
-        }
-        s.serialize(ser)
-    }
-}
-
 mod bounded {
     use super::*;
     pub fn deserialize<'de, D: Deserializer<'de>, const MAX: u32>(
@@ -203,10 +176,17 @@ mod lineage_id {
     }
 }
 
-// The doc line below is listed to every agent (prompt budget); `cellWallMs` alone may rise above
-// its 30 s default, to [`SCREEN_CELL_WALL_MAX_MS`] (#6352).
-/// Lower runtime ceilings (cellWallMs may rise to 120000). Values must be positive and at most the ceiling.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
+// Every agent reads this, so it leaves out the names and ceilings that serde checks in [ScreenRunLimitsInput].
+fn limits_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "description": "Lower runtime ceilings, or cellWallMs up to 120000.",
+        "additionalProperties": {"type": "integer", "minimum": 1}
+    })
+}
+
+/// Lower runtime ceilings. Only cellWallMs may rise above its default, to [SCREEN_CELL_WALL_MAX_MS] (#6352).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScreenRunLimitsInput {
     #[serde(
@@ -215,11 +195,9 @@ pub struct ScreenRunLimitsInput {
         with = "source_bytes"
     )]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 65536))]
     pub source_bytes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "arg_bytes")]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 65536))]
     pub arg_bytes: Option<u32>,
     #[serde(
         default,
@@ -227,7 +205,6 @@ pub struct ScreenRunLimitsInput {
         with = "return_bytes"
     )]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 65536))]
     pub return_bytes: Option<u32>,
     #[serde(
         default,
@@ -235,15 +212,12 @@ pub struct ScreenRunLimitsInput {
         with = "console_bytes"
     )]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 16384))]
     pub console_bytes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "heap_bytes")]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 16777216))]
     pub heap_bytes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "stack_bytes")]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 1048576))]
     pub stack_bytes: Option<u32>,
     #[serde(
         default,
@@ -251,7 +225,6 @@ pub struct ScreenRunLimitsInput {
         with = "screen_cell_wall_ms"
     )]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 120000))]
     pub cell_wall_ms: Option<u32>,
     #[serde(
         default,
@@ -259,7 +232,6 @@ pub struct ScreenRunLimitsInput {
         with = "calls_per_cell"
     )]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 16))]
     pub calls_per_cell: Option<u32>,
     #[serde(
         default,
@@ -267,15 +239,12 @@ pub struct ScreenRunLimitsInput {
         with = "pending_calls"
     )]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 4))]
     pub pending_calls: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "tree_bytes")]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 131072))]
     pub tree_bytes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "image_bytes")]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 2097152))]
     pub image_bytes: Option<u32>,
     #[serde(
         default,
@@ -283,7 +252,6 @@ pub struct ScreenRunLimitsInput {
         with = "journal_entries"
     )]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 64))]
     pub journal_entries: Option<u32>,
     #[serde(
         default,
@@ -291,12 +259,10 @@ pub struct ScreenRunLimitsInput {
         with = "active_children"
     )]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 4))]
     pub active_children: Option<u32>,
 }
 
-// MCP request. The invocation token is deliberately redacted from Debug output. A plain comment so
-// the listed tool schema carries no Rust-only root description.
+// MCP request. A plain comment so the listed tool schema carries no Rust-only root description.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScreenRunRequest {
@@ -328,16 +294,8 @@ pub struct ScreenRunRequest {
         deserialize_with = "non_null"
     )]
     #[ts(optional)]
-    #[schemars(with = "ScreenRunLimitsInput")]
+    #[schemars(schema_with = "limits_schema")]
     pub limits: Option<ScreenRunLimitsInput>,
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "token")]
-    #[ts(as = "Option<String>", optional)]
-    #[schemars(
-        with = "String",
-        length(min = 50, max = 50),
-        regex(pattern = "^scrnv1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$")
-    )]
-    pub invocation_token: Option<String>,
 }
 
 impl std::fmt::Debug for ScreenRunRequest {
@@ -347,10 +305,6 @@ impl std::fmt::Debug for ScreenRunRequest {
             .field("reset", &self.reset)
             .field("title", &self.title.as_ref().map(|_| "[REDACTED]"))
             .field("limits", &self.limits)
-            .field(
-                "invocation_token",
-                &self.invocation_token.as_ref().map(|_| "[REDACTED]"),
-            )
             .finish()
     }
 }

@@ -198,7 +198,7 @@ CRATE_EXTERNAL_INPUTS: dict[str, tuple[str, ...]] = {
         "packages/browser-core/src/page-scripts/",
         "packages/secret-redaction/",
         "apps/desktop/src/preview/sensitiveOriginHosts.ts",
-        "packages/contracts/src/screenCode.ts",
+        "packages/contracts/src/screenCodeOps.ts",
     ),
     "goat2-host-service": (
         "apps/desktop/resources/release-public-key.pem",

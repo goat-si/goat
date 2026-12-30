@@ -97,6 +97,16 @@ fn browser_41_ops_refuse_out_of_bounds_and_unsafe_values() {
         json!({"op":"route","tabRef":tab(),"route":{"pattern":"*","action":{"kind":"abort"},"times":0}}),
         json!({"op":"route","tabRef":tab(),"route":{"pattern":"*","action":{"kind":"redirect"}}}),
         json!({"op":"unroute","tabRef":tab(),"pattern":""}),
+        // Rows and the inbox. An empty id list must not read as "every item".
+        json!({"op":"extract","tabRef":tab(),"items":"li","fields":{}}),
+        json!({"op":"extract","tabRef":tab(),"items":"li","fields":{"":"h2"}}),
+        json!({"op":"extract","tabRef":tab(),"items":"li","fields":{"a":"h2"},"limit":501}),
+        json!({"op":"collect","tabRef":tab(),"items":"li","fields":{"a":"h2"},"limit":2001}),
+        json!({"op":"collect","tabRef":tab(),"items":"li","fields":{"a":"h2"},"scrolls":101}),
+        json!({"op":"read_inbox","limit":51}),
+        json!({"op":"clear_inbox","ids":[]}),
+        json!({"op":"clear_inbox","ids":vec!["i"; 51]}),
+        json!({"op":"human_navigate","tabRef":tab()}),
     ] {
         assert!(!parses(op.clone()), "{op}");
     }

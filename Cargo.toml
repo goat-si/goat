@@ -118,7 +118,7 @@ hmac = "0.12"
 ignore = "0.4"
 # Phone screenshots (goat2-host-screen): decode a PNG and re-encode it as a smaller JPEG when it would
 # not fit the cell's remaining image budget. Pure Rust, MIT OR Apache-2.0; PNG and JPEG codecs only.
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 jiff = "1"
 jsonschema = { version = "0.63", default-features = false }
 libc = "0.2"

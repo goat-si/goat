@@ -92,7 +92,7 @@ pub struct PreviewFrameCap {
     #[ts(optional)]
     #[schemars(with = "PreviewFrameDpr")]
     pub dpr: Option<PreviewFrameDpr>,
-    /// Largest JPEG (bytes) per frame.
+    /// Largest image (bytes) per frame.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -101,14 +101,14 @@ pub struct PreviewFrameCap {
     #[ts(optional)]
     #[schemars(with = "u32", range(min = 1024, max = 262144))]
     pub max_bytes: Option<u32>,
-    /// Most frames per second.
+    /// Most frames per second. A host may send fewer.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     #[ts(optional)]
-    #[schemars(with = "u32", range(min = 1, max = 10))]
+    #[schemars(with = "u32", range(min = 1, max = 60))]
     pub max_fps: Option<u32>,
 }
 
@@ -128,11 +128,31 @@ pub enum PreviewFrameNoPicture {
     CaptureFailed,
 }
 
-/// Wire MIME type for live preview frames (v1 `Schema.Literal("image/jpeg")`).
+/// Wire MIME type for live preview frames. v1 had only JPEG, and hosts still send only that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 pub enum PreviewFrameMime {
     #[serde(rename = "image/jpeg")]
     ImageJpeg,
+    #[serde(rename = "image/webp")]
+    ImageWebp,
+}
+
+/// Whether the viewer can see the picture now. A hidden viewer needs no frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewVisibility {
+    Visible,
+    Hidden,
+}
+
+/// The viewer has drawn frame seq, so the host may send more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreviewFrameAck {
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(max = 9007199254740991u64))]
+    pub seq: u64,
 }
 
 /// Legacy cursor phase paired with a live preview frame (v1 `PreviewSessionLegacyCursor`).
@@ -192,7 +212,7 @@ pub enum PreviewFrameEvent {
         #[schemars(with = "u32", range(min = 1, max = 16384))]
         viewport_height: Option<u32>,
         mime: PreviewFrameMime,
-        /// Base64-encoded JPEG image bytes (decoded <= 256 KiB).
+        /// Base64-encoded image bytes (decoded <= 256 KiB).
         #[schemars(length(min = 1, max = 349528))]
         data: String,
         /// Host wall-clock epoch ms when capture began (before pixels were read).

@@ -518,7 +518,6 @@ async fn screen_direct_and_nested_calls_share_admission_without_a_surface() {
         "reset": true,
         "title": "Inspect the page",
         "limits": {"callsPerCell": 3, "cellWallMs": 1000},
-        "invocationToken": format!("scrnv1_{}", "A".repeat(43)),
     });
     let direct = call(&url, "good", "goat_screen_run", args.clone()).await;
     let nested = invoke(&url, "good", "screen.run", args).await;

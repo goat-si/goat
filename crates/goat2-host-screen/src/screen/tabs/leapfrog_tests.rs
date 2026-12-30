@@ -802,9 +802,9 @@ fn b7_screen_code_contract_declares_every_routed_tab_method() {
             .unwrap()
             .parent()
             .unwrap()
-            .join("packages/contracts/src/screenCode.ts"),
+            .join("packages/contracts/src/screenCodeOps.ts"),
     )
-    .expect("read packages/contracts/src/screenCode.ts");
+    .expect("read packages/contracts/src/screenCodeOps.ts");
 
     // Extract every `"..."` match arm inside `TabMethod::route`.
     let route_start = method_rs
@@ -842,7 +842,7 @@ fn b7_screen_code_contract_declares_every_routed_tab_method() {
         let needle = format!("\"{method}\"");
         assert!(
             screen_method_block.contains(&needle),
-            "packages/contracts/src/screenCode.ts ScreenMethod is missing routed TabMethod {needle}"
+            "packages/contracts/src/screenCodeOps.ts ScreenMethod is missing routed TabMethod {needle}"
         );
     }
 }

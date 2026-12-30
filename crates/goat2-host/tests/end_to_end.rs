@@ -161,8 +161,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
         "name":"goat_screen_run", "arguments":{"code":"return 1+1", "invocationToken":format!("scrnv1_{}", "A".repeat(43))}
     })).await;
     assert_eq!(
-        refused["result"]["structuredContent"]["error"]["reason"],
-        "screen_invocation_token_unvalidated",
+        refused["result"]["structuredContent"]["error"]["reason"], "invalid_params",
         "{refused}"
     );
     let (_, cell) = mcp(

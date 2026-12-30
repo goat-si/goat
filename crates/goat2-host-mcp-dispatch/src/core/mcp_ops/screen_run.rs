@@ -61,15 +61,6 @@ impl McpSurface {
                 "Screen cells are off: the screen-code built-in skill is turned off in Settings. Turn it back on in Settings > Skills.",
             );
         }
-        // Invocation tokens require the separate binding/validation implementation. Never
-        // treat a syntactically valid but unvalidated token as authority for a cell.
-        if args.invocation_token.is_some() {
-            return err(
-                ErrorCode::FailedPrecondition,
-                "screen_invocation_token_unvalidated",
-                "Screen invocation tokens cannot be validated by this host yet.",
-            );
-        }
         let Some(runtime) = self.runtime_of(&caller.thread_id) else {
             return err(
                 ErrorCode::FailedPrecondition,

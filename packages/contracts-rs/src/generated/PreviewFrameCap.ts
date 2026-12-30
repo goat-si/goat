@@ -20,10 +20,10 @@ maxWidth?: number,
  */
 dpr?: PreviewFrameDpr,
 /**
- * Largest JPEG (bytes) per frame.
+ * Largest image (bytes) per frame.
  */
 maxBytes?: number,
 /**
- * Most frames per second.
+ * Most frames per second. A host may send fewer.
  */
 maxFps?: number, };

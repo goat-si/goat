@@ -500,14 +500,7 @@ async fn foreign_and_closed_tabs_are_refused_before_sending() {
     let relay = relay();
     let desktop = FakeDesktop::attach(&relay, |_| Some(ok()));
     let thread = ThreadId::new("t");
-    let observe = |tab_ref| ScreenTabRequest::Observe {
-        tab_ref,
-        limits: None,
-        interactive_only: None,
-        full_page: None,
-        scope: None,
-        query: None,
-    };
+    let observe = |tab_ref| FakeDesktop::on_tab("observe", &tab_ref, json!({}));
     let refused = |send: TabSend| match send {
         TabSend::Answered(ScreenTabOutcome::Refused { reason, .. }) => Some(reason),
         _ => None,
@@ -1106,14 +1099,8 @@ async fn a_replaced_page_makes_older_generations_stale_before_sending() {
         &ScreenTabEventKind::State,
         Some(&ScreenTabReset::GuestReplaced)
     ));
-    let observe = |generation| ScreenTabRequest::Observe {
-        tab_ref: tab("env:t", "a", generation),
-        limits: None,
-        interactive_only: None,
-        full_page: None,
-        scope: None,
-        query: None,
-    };
+    let observe =
+        |generation| FakeDesktop::on_tab("observe", &tab("env:t", "a", generation), json!({}));
     assert!(matches!(
         relay.send(&ThreadId::new("t"), observe(1), soon()).await,
         TabSend::Answered(ScreenTabOutcome::Refused {
@@ -1171,14 +1158,7 @@ async fn a_tab_gone_stale_while_queued_is_refused_before_writing() {
     let waiting = {
         let relay = relay.clone();
         tokio::spawn(async move {
-            let observe = ScreenTabRequest::Observe {
-                tab_ref: tab("env:t", "a", 1),
-                limits: None,
-                interactive_only: None,
-                full_page: None,
-                scope: None,
-                query: None,
-            };
+            let observe = FakeDesktop::on_tab("observe", &tab("env:t", "a", 1), json!({}));
             relay.send(&ThreadId::new("t"), observe, soon()).await
         })
     };
@@ -1380,6 +1360,8 @@ async fn closed_or_stale_tab_is_refused_pre_send_for_click_and_screenshot() {
         region: None,
         format: None,
         quality: None,
+        target: None,
+        restore: None,
     };
     let r1 = relay.send(&ThreadId::new("t"), click, soon()).await;
     assert!(

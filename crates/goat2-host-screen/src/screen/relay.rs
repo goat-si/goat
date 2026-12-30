@@ -646,7 +646,18 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::ClearStorage { tab_ref, .. }
         | ScreenTabRequest::FillSecret { tab_ref, .. }
         | ScreenTabRequest::FillLogin { tab_ref, .. }
-        | ScreenTabRequest::FillCard { tab_ref, .. } => Some(tab_ref),
+        | ScreenTabRequest::FillCard { tab_ref, .. }
+        | ScreenTabRequest::Paste(goat2_contracts::screen_relay::ScreenTabPaste {
+            tab_ref, ..
+        })
+        | ScreenTabRequest::Extract(goat2_contracts::screen_relay::ScreenTabExtract {
+            tab_ref,
+            ..
+        })
+        | ScreenTabRequest::Collect(goat2_contracts::screen_relay::ScreenTabCollect {
+            tab_ref,
+            ..
+        }) => Some(tab_ref),
         ScreenTabRequest::Open { .. }
         | ScreenTabRequest::OpenWithProfile { .. }
         | ScreenTabRequest::OpenInEngine { .. }
@@ -655,6 +666,8 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::ReleaseClaimedTabs { .. }
         | ScreenTabRequest::ClaimExternalTab { .. }
         | ScreenTabRequest::SelectTab { .. }
+        | ScreenTabRequest::ReadInbox(_)
+        | ScreenTabRequest::ClearInbox(_)
         | ScreenTabRequest::Receipt { .. }
         | ScreenTabRequest::Unknown(_) => None,
     }

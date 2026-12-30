@@ -6,4 +6,4 @@ export type ScreenRunRequest = {
  * JavaScript source, at most 65536 UTF-8 bytes. Serde enforces the byte limit; JSON Schema
  * counts Unicode characters and may accept a multibyte source that serde refuses.
  */
-code: string, reset?: boolean, title?: string, limits?: ScreenRunLimitsInput, invocationToken?: string, };
+code: string, reset?: boolean, title?: string, limits?: ScreenRunLimitsInput, };

@@ -164,7 +164,7 @@ export const PreviewSessionFrameEvent = Schema.Union([
     seq: Schema.Int,
     width: Schema.Int,
     height: Schema.Int,
-    mime: Schema.Literal("image/jpeg"),
+    mime: Schema.Literals(["image/jpeg", "image/webp"]),
     /** Base64. */
     data: Schema.String,
     /**

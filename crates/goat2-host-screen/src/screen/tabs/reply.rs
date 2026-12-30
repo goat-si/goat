@@ -355,6 +355,8 @@ async fn handle_observe_reply<'a>(
                 region,
                 format: shot_options.format,
                 quality: shot_options.quality,
+                target: None,
+                restore: None,
             },
             ctx.deadline,
             false,

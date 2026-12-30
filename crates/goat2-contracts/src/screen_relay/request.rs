@@ -82,6 +82,15 @@ pub enum ScreenTabRequest {
         #[ts(optional)]
         #[schemars(with = "ScreenTabObserveQuery")]
         query: Option<ScreenTabObserveQuery>,
+        /// Answer with a shorter form of the page.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        compact: Option<bool>,
     },
     /// Read console and network logs after a sequence number or timestamp (logs).
     Logs {
@@ -177,6 +186,15 @@ pub enum ScreenTabRequest {
         #[ts(optional)]
         #[schemars(with = "ScreenTabTarget")]
         target: Option<ScreenTabTarget>,
+        /// Replace what the field holds.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        replace: Option<bool>,
     },
     /// Press a key with optional modifiers.
     PressKey {
@@ -334,6 +352,24 @@ pub enum ScreenTabRequest {
         #[ts(optional)]
         #[schemars(with = "u8")]
         quality: Option<u8>,
+        /// Capture only this element.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabTarget")]
+        target: Option<ScreenTabTarget>,
+        /// Restore a minimized window for the capture.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        restore: Option<bool>,
     },
     /// List open tabs for this thread.
     ListTabs {},
@@ -496,6 +532,15 @@ pub enum ScreenTabRequest {
         #[ts(optional)]
         #[schemars(with = "Vec<ScreenRelayText>")]
         values: Option<Vec<ScreenRelayText>>,
+        /// The option at this position, from 0.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32")]
+        index: Option<u32>,
     },
     /// Wait for a tab condition to be met.
     WaitFor {
@@ -875,6 +920,16 @@ pub enum ScreenTabRequest {
         #[schemars(with = "ScreenRelayTabId")]
         mention_id: Option<ScreenRelayTabId>,
     },
+    /// Paste text into the page.
+    Paste(ScreenTabPaste),
+    /// Read rows from a list on the page.
+    Extract(ScreenTabExtract),
+    /// Read rows from a list that loads more as it scrolls.
+    Collect(ScreenTabCollect),
+    /// Read the Send to GOAT inbox of the browser profile.
+    ReadInbox(ScreenInboxRead),
+    /// Remove items from the Send to GOAT inbox.
+    ClearInbox(ScreenInboxClear),
     /// Host-only: a run finished. The desktop gives back every tab of the thread it claimed for a request up
     /// to and including `through` (the last one numbered when the run finished), and closes none of them.
     /// Ignored when `through` belongs to another attachment.

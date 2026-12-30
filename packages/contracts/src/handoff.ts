@@ -11,6 +11,12 @@ export const HandoffKind = Schema.Literals([
   "mfa",
 ]);
 export type HandoffKind = typeof HandoffKind.Type;
+/** Why only a person can do the step. Any other text comes from a newer host and must not fail the record. */
+export const HandoffNeed = Schema.Union([
+  Schema.Literals(["captcha", "auth_wall", "oauth", "two_factor", "payment", "custom"]),
+  TrimmedNonEmptyString,
+]);
+export type HandoffNeed = typeof HandoffNeed.Type;
 export const HandoffState = Schema.Literals([
   "pending",
   "opened",
@@ -32,6 +38,7 @@ export type HandoffActor = typeof HandoffActor.Type;
 export const Handoff = Schema.Struct({
   handoffId: TurnItemId,
   kind: HandoffKind,
+  need: Schema.optionalKey(HandoffNeed),
   title: TrimmedNonEmptyString,
   reason: Schema.String,
   requestedBy: Schema.Struct({

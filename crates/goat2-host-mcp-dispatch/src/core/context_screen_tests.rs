@@ -449,7 +449,6 @@ async fn screen_capable_multi_engine_parity() {
                 title: None,
                 reset: None,
                 limits: None,
-                invocation_token: None,
             },
             untrusted_grant.screen_capable,
         )
@@ -498,7 +497,6 @@ async fn screen_capable_multi_engine_parity() {
                 title: None,
                 reset: None,
                 limits: None,
-                invocation_token: None,
             },
             trusted_grant.screen_capable,
         )

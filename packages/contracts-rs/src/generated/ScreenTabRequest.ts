@@ -2,6 +2,8 @@
 import type { BrowserEngine } from "./BrowserEngine.ts";
 import type { LiveViewInputEvent } from "./LiveViewInputEvent.ts";
 import type { PreviewFrameCap } from "./PreviewFrameCap.ts";
+import type { ScreenInboxClear } from "./ScreenInboxClear.ts";
+import type { ScreenInboxRead } from "./ScreenInboxRead.ts";
 import type { ScreenRelayFilePath } from "./ScreenRelayFilePath.ts";
 import type { ScreenRelayKey } from "./ScreenRelayKey.ts";
 import type { ScreenRelayRequestId } from "./ScreenRelayRequestId.ts";
@@ -11,6 +13,7 @@ import type { ScreenRelayShortText } from "./ScreenRelayShortText.ts";
 import type { ScreenRelayTabId } from "./ScreenRelayTabId.ts";
 import type { ScreenRelayText } from "./ScreenRelayText.ts";
 import type { ScreenRelayUrl } from "./ScreenRelayUrl.ts";
+import type { ScreenTabCollect } from "./ScreenTabCollect.ts";
 import type { ScreenTabCondition } from "./ScreenTabCondition.ts";
 import type { ScreenTabDomCeilingMs } from "./ScreenTabDomCeilingMs.ts";
 import type { ScreenTabDomQuietMs } from "./ScreenTabDomQuietMs.ts";
@@ -19,6 +22,7 @@ import type { ScreenTabDownloadWaitMs } from "./ScreenTabDownloadWaitMs.ts";
 import type { ScreenTabDragPath } from "./ScreenTabDragPath.ts";
 import type { ScreenTabDragSteps } from "./ScreenTabDragSteps.ts";
 import type { ScreenTabEmulation } from "./ScreenTabEmulation.ts";
+import type { ScreenTabExtract } from "./ScreenTabExtract.ts";
 import type { ScreenTabFunctionWaitMs } from "./ScreenTabFunctionWaitMs.ts";
 import type { ScreenTabHarQuery } from "./ScreenTabHarQuery.ts";
 import type { ScreenTabHistoryDirection } from "./ScreenTabHistoryDirection.ts";
@@ -28,6 +32,7 @@ import type { ScreenTabMouseButton } from "./ScreenTabMouseButton.ts";
 import type { ScreenTabNetworkQuery } from "./ScreenTabNetworkQuery.ts";
 import type { ScreenTabObserveLimits } from "./ScreenTabObserveLimits.ts";
 import type { ScreenTabObserveQuery } from "./ScreenTabObserveQuery.ts";
+import type { ScreenTabPaste } from "./ScreenTabPaste.ts";
 import type { ScreenTabPdfOptions } from "./ScreenTabPdfOptions.ts";
 import type { ScreenTabPollingMs } from "./ScreenTabPollingMs.ts";
 import type { ScreenTabProfile } from "./ScreenTabProfile.ts";
@@ -50,7 +55,27 @@ export type ScreenTabRequest = { "op": "open", url: ScreenRelayUrl, } | { "op": 
 /**
  * The person closes the tab from a live view. Set by the host only, never from an agent's call.
  */
-byPerson?: boolean, } | { "op": "navigate", tabRef: ScreenTabRef, url: ScreenRelayUrl, } | { "op": "history", tabRef: ScreenTabRef, direction: ScreenTabHistoryDirection, } | { "op": "observe", tabRef: ScreenTabRef, limits?: ScreenTabObserveLimits, interactiveOnly?: boolean, fullPage?: boolean, scope?: ScreenRelaySelector, query?: ScreenTabObserveQuery, } | { "op": "logs", tabRef: ScreenTabRef, since?: number, sinceTimestampMs?: number, } | { "op": "receipt", requestId: ScreenRelayRequestId, } | { "op": "click", tabRef: ScreenTabRef, target: ScreenTabTarget, button?: ScreenTabMouseButton, count?: number, modifiers?: Array<ScreenTabModifier>, checked?: boolean, timeoutMs?: number, } | { "op": "hover", tabRef: ScreenTabRef, target: ScreenTabTarget, timeoutMs?: number, } | { "op": "type_text", tabRef: ScreenTabRef, text: ScreenRelayText, target?: ScreenTabTarget, } | { "op": "press_key", tabRef: ScreenTabRef, key: ScreenRelayKey, modifiers?: Array<ScreenTabModifier>, } | { "op": "scroll", tabRef: ScreenTabRef, target?: ScreenTabTarget, deltaX?: number, deltaY?: number, } | { "op": "set_value", tabRef: ScreenTabRef, target: ScreenTabTarget, text: ScreenRelayText, } | { "op": "drag", tabRef: ScreenTabRef, from: ScreenTabTarget, to: ScreenTabTarget, steps?: ScreenTabDragSteps, path?: ScreenTabDragPath, } | { "op": "select_text", tabRef: ScreenTabRef, target: ScreenTabTarget, text: ScreenRelayText, occurrence?: number, prefix?: ScreenRelayText, suffix?: ScreenRelayText, selection?: ScreenTabTextSelection, } | { "op": "verify_state", tabRef: ScreenTabRef, condition: ScreenTabCondition, } | { "op": "screenshot", tabRef: ScreenTabRef, fullPage?: boolean, nativePixels?: boolean, region?: ScreenTabScreenshotRegion, format?: ScreenTabImageFormat, quality?: number, } | { "op": "list_tabs", } | { "op": "select_tab", tabId?: ScreenRelayTabId, url?: ScreenRelayUrl, mentionId?: ScreenRelayTabId, identity?: ScreenRelayTabId, } | { "op": "claim", tabRef: ScreenTabRef, } | { "op": "keep", tabRef: ScreenTabRef, reason?: ScreenRelayShortText, } | { "op": "reload", tabRef: ScreenTabRef, ignoreCache?: boolean, } | { "op": "status", tabRef: ScreenTabRef, } | { "op": "read_page", tabRef: ScreenTabRef, maxChars?: number, format?: ScreenTabReadFormat, offset?: number, revision?: ScreenRelayShortText, maxBytes?: number, settleMs?: number, timeoutMs?: number, scope?: ScreenRelaySelector, } | { "op": "select", tabRef: ScreenTabRef, target: ScreenTabTarget, value?: ScreenRelayText, label?: ScreenRelayText, values?: Array<ScreenRelayText>, } | { "op": "wait_for", tabRef: ScreenTabRef, condition: ScreenTabCondition, timeoutMs?: number, } | { "op": "evaluate", tabRef: ScreenTabRef, expression: ScreenRelayText, } | { "op": "dialog", tabRef: ScreenTabRef, accept: boolean, promptText?: ScreenRelayText, } | { "op": "upload", tabRef: ScreenTabRef, target: ScreenTabTarget, files: Array<ScreenRelayFilePath>, } | { "op": "fetch", tabRef: ScreenTabRef, url: ScreenRelayUrl, format?: ScreenTabReadFormat, maxChars?: number, } | { "op": "fill_secret", tabRef: ScreenTabRef, target?: ScreenTabTarget, origin: ScreenRelayUrl, kind: ScreenTabSecretFillKind, value: ScreenRelaySecretValue, } | { "op": "fill_login", tabRef: ScreenTabRef, target?: ScreenTabTarget, origin: ScreenRelayUrl, username: ScreenRelaySecretValue, password: ScreenRelaySecretValue, } | { "op": "fill_card", tabRef: ScreenTabRef, target?: ScreenTabTarget, origin: ScreenRelayUrl, number: ScreenRelaySecretValue, expiryMonth: ScreenRelaySecretValue, expiryYear: ScreenRelaySecretValue, cvc: ScreenRelaySecretValue, name: ScreenRelaySecretValue, } | { "op": "live_frame", tabRef: ScreenTabRef, maxWidth?: number, quality?: number,
+byPerson?: boolean, } | { "op": "navigate", tabRef: ScreenTabRef, url: ScreenRelayUrl, } | { "op": "history", tabRef: ScreenTabRef, direction: ScreenTabHistoryDirection, } | { "op": "observe", tabRef: ScreenTabRef, limits?: ScreenTabObserveLimits, interactiveOnly?: boolean, fullPage?: boolean, scope?: ScreenRelaySelector, query?: ScreenTabObserveQuery,
+/**
+ * Answer with a shorter form of the page.
+ */
+compact?: boolean, } | { "op": "logs", tabRef: ScreenTabRef, since?: number, sinceTimestampMs?: number, } | { "op": "receipt", requestId: ScreenRelayRequestId, } | { "op": "click", tabRef: ScreenTabRef, target: ScreenTabTarget, button?: ScreenTabMouseButton, count?: number, modifiers?: Array<ScreenTabModifier>, checked?: boolean, timeoutMs?: number, } | { "op": "hover", tabRef: ScreenTabRef, target: ScreenTabTarget, timeoutMs?: number, } | { "op": "type_text", tabRef: ScreenTabRef, text: ScreenRelayText, target?: ScreenTabTarget,
+/**
+ * Replace what the field holds.
+ */
+replace?: boolean, } | { "op": "press_key", tabRef: ScreenTabRef, key: ScreenRelayKey, modifiers?: Array<ScreenTabModifier>, } | { "op": "scroll", tabRef: ScreenTabRef, target?: ScreenTabTarget, deltaX?: number, deltaY?: number, } | { "op": "set_value", tabRef: ScreenTabRef, target: ScreenTabTarget, text: ScreenRelayText, } | { "op": "drag", tabRef: ScreenTabRef, from: ScreenTabTarget, to: ScreenTabTarget, steps?: ScreenTabDragSteps, path?: ScreenTabDragPath, } | { "op": "select_text", tabRef: ScreenTabRef, target: ScreenTabTarget, text: ScreenRelayText, occurrence?: number, prefix?: ScreenRelayText, suffix?: ScreenRelayText, selection?: ScreenTabTextSelection, } | { "op": "verify_state", tabRef: ScreenTabRef, condition: ScreenTabCondition, } | { "op": "screenshot", tabRef: ScreenTabRef, fullPage?: boolean, nativePixels?: boolean, region?: ScreenTabScreenshotRegion, format?: ScreenTabImageFormat, quality?: number,
+/**
+ * Capture only this element.
+ */
+target?: ScreenTabTarget,
+/**
+ * Restore a minimized window for the capture.
+ */
+restore?: boolean, } | { "op": "list_tabs", } | { "op": "select_tab", tabId?: ScreenRelayTabId, url?: ScreenRelayUrl, mentionId?: ScreenRelayTabId, identity?: ScreenRelayTabId, } | { "op": "claim", tabRef: ScreenTabRef, } | { "op": "keep", tabRef: ScreenTabRef, reason?: ScreenRelayShortText, } | { "op": "reload", tabRef: ScreenTabRef, ignoreCache?: boolean, } | { "op": "status", tabRef: ScreenTabRef, } | { "op": "read_page", tabRef: ScreenTabRef, maxChars?: number, format?: ScreenTabReadFormat, offset?: number, revision?: ScreenRelayShortText, maxBytes?: number, settleMs?: number, timeoutMs?: number, scope?: ScreenRelaySelector, } | { "op": "select", tabRef: ScreenTabRef, target: ScreenTabTarget, value?: ScreenRelayText, label?: ScreenRelayText, values?: Array<ScreenRelayText>,
+/**
+ * The option at this position, from 0.
+ */
+index?: number, } | { "op": "wait_for", tabRef: ScreenTabRef, condition: ScreenTabCondition, timeoutMs?: number, } | { "op": "evaluate", tabRef: ScreenTabRef, expression: ScreenRelayText, } | { "op": "dialog", tabRef: ScreenTabRef, accept: boolean, promptText?: ScreenRelayText, } | { "op": "upload", tabRef: ScreenTabRef, target: ScreenTabTarget, files: Array<ScreenRelayFilePath>, } | { "op": "fetch", tabRef: ScreenTabRef, url: ScreenRelayUrl, format?: ScreenTabReadFormat, maxChars?: number, } | { "op": "fill_secret", tabRef: ScreenTabRef, target?: ScreenTabTarget, origin: ScreenRelayUrl, kind: ScreenTabSecretFillKind, value: ScreenRelaySecretValue, } | { "op": "fill_login", tabRef: ScreenTabRef, target?: ScreenTabTarget, origin: ScreenRelayUrl, username: ScreenRelaySecretValue, password: ScreenRelaySecretValue, } | { "op": "fill_card", tabRef: ScreenTabRef, target?: ScreenTabTarget, origin: ScreenRelayUrl, number: ScreenRelaySecretValue, expiryMonth: ScreenRelaySecretValue, expiryYear: ScreenRelaySecretValue, cvc: ScreenRelaySecretValue, name: ScreenRelaySecretValue, } | { "op": "live_frame", tabRef: ScreenTabRef, maxWidth?: number, quality?: number,
 /**
  * When true, permits capturing a redacted frame while `controller == "human"` because a
  * paired operator holds an active live-view takeover lease on this tab.
@@ -65,4 +90,4 @@ frameCap?: PreviewFrameCap, } | { "op": "human_take_control", tabRef: ScreenTabR
  * The person's @tab mention this claim answers. The host sets it only after it matched the mention
  * to one of the turn's own binding hints; an agent cannot.
  */
-mentionId?: ScreenRelayTabId, } | { "op": "release_claimed_tabs", through: ScreenRelayRequestId, } | ScreenTabRequestUnknown;
+mentionId?: ScreenRelayTabId, } | { "op": "paste" } & ScreenTabPaste | { "op": "extract" } & ScreenTabExtract | { "op": "collect" } & ScreenTabCollect | { "op": "read_inbox" } & ScreenInboxRead | { "op": "clear_inbox" } & ScreenInboxClear | { "op": "release_claimed_tabs", through: ScreenRelayRequestId, } | ScreenTabRequestUnknown;

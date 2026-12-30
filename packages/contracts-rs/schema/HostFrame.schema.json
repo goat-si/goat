@@ -25576,16 +25576,16 @@
           "description": "Absent means 1."
         },
         "maxBytes": {
-          "description": "Largest JPEG (bytes) per frame.",
+          "description": "Largest image (bytes) per frame.",
           "format": "uint32",
           "maximum": 262144,
           "minimum": 1024,
           "type": "integer"
         },
         "maxFps": {
-          "description": "Most frames per second.",
+          "description": "Most frames per second. A host may send fewer.",
           "format": "uint32",
-          "maximum": 10,
+          "maximum": 60,
           "minimum": 1,
           "type": "integer"
         },
@@ -25665,7 +25665,7 @@
               "description": "Optional full agent cursor snapshot paired with this frame at `captured_at`."
             },
             "data": {
-              "description": "Base64-encoded JPEG image bytes (decoded <= 256 KiB).",
+              "description": "Base64-encoded image bytes (decoded <= 256 KiB).",
               "maxLength": 349528,
               "minLength": 1,
               "type": "string"
@@ -25747,9 +25747,10 @@
       ]
     },
     "PreviewFrameMime": {
-      "description": "Wire MIME type for live preview frames (v1 `Schema.Literal(\"image/jpeg\")`).",
+      "description": "Wire MIME type for live preview frames. v1 had only JPEG, and hosts still send only that.",
       "enum": [
-        "image/jpeg"
+        "image/jpeg",
+        "image/webp"
       ],
       "type": "string"
     },
@@ -34845,6 +34846,22 @@
       ],
       "type": "object"
     },
+    "ScreenInboxItemIds": {
+      "description": "The inbox items to remove. An empty list is refused, because leaving the list out removes every item.",
+      "items": {
+        "$ref": "#/$defs/ScreenRelayShortText"
+      },
+      "maxItems": 50,
+      "minItems": 1,
+      "type": "array"
+    },
+    "ScreenInboxLimit": {
+      "description": "Most inbox items one read answers with.",
+      "format": "uint32",
+      "maximum": 50,
+      "minimum": 1,
+      "type": "integer"
+    },
     "ScreenRelayFilePath": {
       "description": "A local file path for tab uploads (1..=4096 chars, no control chars).",
       "maxLength": 4096,
@@ -34977,6 +34994,20 @@
           "type": "string"
         }
       ]
+    },
+    "ScreenTabCollectLimit": {
+      "description": "Most rows collect answers with.",
+      "format": "uint32",
+      "maximum": 2000,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "ScreenTabCollectScrolls": {
+      "description": "Most times collect scrolls for more rows.",
+      "format": "uint32",
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
     },
     "ScreenTabColorScheme": {
       "description": "Emulated prefers-color-scheme.",
@@ -35135,6 +35166,13 @@
         "reset"
       ],
       "type": "object"
+    },
+    "ScreenTabExtractLimit": {
+      "description": "Most rows extract answers with.",
+      "format": "uint32",
+      "maximum": 500,
+      "minimum": 1,
+      "type": "integer"
     },
     "ScreenTabFunctionWaitMs": {
       "description": "waitForFunction timeout in milliseconds (0..=30000).",
@@ -35546,6 +35584,10 @@
           "additionalProperties": false,
           "description": "Read the page (observe).",
           "properties": {
+            "compact": {
+              "description": "Answer with a shorter form of the page.",
+              "type": "boolean"
+            },
             "fullPage": {
               "type": "boolean"
             },
@@ -35704,6 +35746,10 @@
             "op": {
               "const": "type_text",
               "type": "string"
+            },
+            "replace": {
+              "description": "Replace what the field holds.",
+              "type": "boolean"
             },
             "tabRef": {
               "$ref": "#/$defs/ScreenTabRef"
@@ -35926,8 +35972,16 @@
             "region": {
               "$ref": "#/$defs/ScreenTabScreenshotRegion"
             },
+            "restore": {
+              "description": "Restore a minimized window for the capture.",
+              "type": "boolean"
+            },
             "tabRef": {
               "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget",
+              "description": "Capture only this element."
             }
           },
           "required": [
@@ -36115,6 +36169,13 @@
           "additionalProperties": false,
           "description": "Choose an option in a select control.",
           "properties": {
+            "index": {
+              "description": "The option at this position, from 0.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
             "label": {
               "$ref": "#/$defs/ScreenRelayText"
             },
@@ -36888,6 +36949,135 @@
         },
         {
           "additionalProperties": false,
+          "description": "Paste text into the page.",
+          "properties": {
+            "html": {
+              "description": "The text is HTML and is pasted as rich text. Absent means plain text.",
+              "type": "boolean"
+            },
+            "op": {
+              "const": "paste",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "text": {
+              "$ref": "#/$defs/ScreenRelayText"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read rows from a list on the page.",
+          "properties": {
+            "fields": {
+              "$ref": "#/$defs/ScreenTabRowFields"
+            },
+            "items": {
+              "$ref": "#/$defs/ScreenRelaySelector"
+            },
+            "limit": {
+              "$ref": "#/$defs/ScreenTabExtractLimit"
+            },
+            "op": {
+              "const": "extract",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "items",
+            "fields"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read rows from a list that loads more as it scrolls.",
+          "properties": {
+            "fields": {
+              "$ref": "#/$defs/ScreenTabRowFields"
+            },
+            "items": {
+              "$ref": "#/$defs/ScreenRelaySelector"
+            },
+            "limit": {
+              "$ref": "#/$defs/ScreenTabCollectLimit"
+            },
+            "op": {
+              "const": "collect",
+              "type": "string"
+            },
+            "scrolls": {
+              "$ref": "#/$defs/ScreenTabCollectScrolls"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "items",
+            "fields"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read the Send to GOAT inbox of the browser profile.",
+          "properties": {
+            "clear": {
+              "description": "Also remove the items that were read.",
+              "type": "boolean"
+            },
+            "limit": {
+              "$ref": "#/$defs/ScreenInboxLimit"
+            },
+            "op": {
+              "const": "read_inbox",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Remove items from the Send to GOAT inbox.",
+          "properties": {
+            "ids": {
+              "$ref": "#/$defs/ScreenInboxItemIds",
+              "description": "Absent means every item."
+            },
+            "op": {
+              "const": "clear_inbox",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Host-only: a run finished. The desktop gives back every tab of the thread it claimed for a request up\nto and including `through` (the last one numbered when the run finished), and closes none of them.\nIgnored when `through` belongs to another attachment.",
           "properties": {
             "op": {
@@ -36957,11 +37147,14 @@
               "human_take_control",
               "human_release_control",
               "human_input",
+              "human_navigate",
               "emulate",
               "network",
               "ws_frames",
               "analyze",
               "open_with_profile",
+              "open_in_engine",
+              "list_engine_tabs",
               "wait_for_function",
               "wait_for_download",
               "pdf",
@@ -36971,7 +37164,12 @@
               "clear_storage",
               "claim_external_tab",
               "release_claimed_tabs",
-              "dom_settle"
+              "dom_settle",
+              "paste",
+              "extract",
+              "collect",
+              "read_inbox",
+              "clear_inbox"
             ]
           },
           "type": "string"
@@ -37185,6 +37383,15 @@
       "maximum": 1000,
       "minimum": 1,
       "type": "integer"
+    },
+    "ScreenTabRowFields": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ScreenRelaySelector"
+      },
+      "description": "What to read from each row, by the name it gets in the answer. A selector may end in @attribute, as in a@href.",
+      "maxProperties": 32,
+      "minProperties": 1,
+      "type": "object"
     },
     "ScreenTabScaleFactor": {
       "description": "A finite device scale factor in 0.5..=4 (so equality is total).",

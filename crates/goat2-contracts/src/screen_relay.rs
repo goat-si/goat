@@ -284,11 +284,14 @@ relay_text!(
     length(min = 1, max = 4096)
 );
 
+#[macro_use]
 mod leapfrog;
 pub use leapfrog::*;
 mod ergonomics;
 pub use ergonomics::*;
 
+mod rows;
+pub use rows::*;
 mod types;
 pub use types::*;
 mod request;
@@ -332,11 +335,14 @@ const KNOWN_OPS: &[&str] = &[
     "human_take_control",
     "human_release_control",
     "human_input",
+    "human_navigate",
     "emulate",
     "network",
     "ws_frames",
     "analyze",
     "open_with_profile",
+    "open_in_engine",
+    "list_engine_tabs",
     "wait_for_function",
     "wait_for_download",
     "pdf",
@@ -347,6 +353,11 @@ const KNOWN_OPS: &[&str] = &[
     "claim_external_tab",
     "release_claimed_tabs",
     "dom_settle",
+    "paste",
+    "extract",
+    "collect",
+    "read_inbox",
+    "clear_inbox",
 ];
 
 /// An unrecognised op and its uninterpreted fields.

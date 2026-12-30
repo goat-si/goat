@@ -32,6 +32,8 @@ pub(super) fn page_request(
                     shot.format
                 },
                 quality: shot.quality,
+                target: None,
+                restore: None,
             }
         }
         TabMethod::Claim => ScreenTabRequest::Claim {
@@ -342,6 +344,7 @@ pub(super) fn page_request(
                 value,
                 label,
                 values,
+                index: None,
             }
         }
         TabMethod::Emulate => match emulate_request(args, tab_ref) {

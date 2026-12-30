@@ -171,6 +171,7 @@ pub(super) fn input_request(
                 full_page,
                 scope,
                 query,
+                compact: None,
             }
         }
         TabMethod::Logs => {
@@ -367,6 +368,7 @@ pub(super) fn input_request(
                 tab_ref: tab_ref.clone(),
                 text,
                 target,
+                replace: None,
             }
         }
         TabMethod::PressKey => {

@@ -979,7 +979,6 @@ fn listed_contract_schemas_accept_what_the_full_schemas_accept() {
         (json!({"code": "x", "reset": null}), false),
         (json!({"code": "x", "limits": {"cellWallMs": 0}}), false),
         (json!({"code": "x", "limits": {"cellWallMs": 1.5}}), false),
-        (json!({"code": "x", "limits": {"unknown": 1}}), false),
         (json!({"code": "x", "title": "two\nlines"}), false),
         (json!({"code": "x", "title": "   "}), false),
         (json!({"code": "x", "title": long}), false),
@@ -987,14 +986,14 @@ fn listed_contract_schemas_accept_what_the_full_schemas_accept() {
     let screen_wall_cases = [
         (json!({"code": "x", "limits": {"cellWallMs": 30001}}), true),
         (json!({"code": "x", "limits": {"cellWallMs": 120000}}), true),
-        (
-            json!({"code": "x", "limits": {"cellWallMs": 120001}}),
-            false,
-        ),
+        // The short schema leaves names and ceilings to serde (screen_contract.rs).
+        (json!({"code": "x", "limits": {"cellWallMs": 120001}}), true),
+        (json!({"code": "x", "limits": {"unknown": 1}}), true),
     ];
     let code_wall_cases = [
         (json!({"code": "x", "limits": {"cellWallMs": 30000}}), true),
         (json!({"code": "x", "limits": {"cellWallMs": 30001}}), false),
+        (json!({"code": "x", "limits": {"unknown": 1}}), false),
     ];
     for (path, full, extra_cases) in [
         (

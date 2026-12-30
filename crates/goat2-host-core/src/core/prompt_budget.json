@@ -10,11 +10,11 @@
   "tools": {
     "goat_describe": 826,
     "goat_call": 479,
-    "goat_screen_run": 1701,
+    "goat_screen_run": 748,
     "goat_run": 1587
   },
   "listedContractSchemaSha256": {
-    "goat_screen_run": "de27f18a9c8683fdd6583ad26c593e38a144761645f1d0e23488c95f99fb1a7c",
+    "goat_screen_run": "bb36af4f32b84c8eabc06646259b07e2dd7030d4dc84c366e6ba5dbfce4207a3",
     "goat_run": "4c5a93277628722d3bdac7f719d6c2b1e160ac23e01a2a18513b21d2396f7653"
   }
 }

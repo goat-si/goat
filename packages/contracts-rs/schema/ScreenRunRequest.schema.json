@@ -1,91 +1,4 @@
 {
-  "$defs": {
-    "ScreenRunLimitsInput": {
-      "additionalProperties": false,
-      "description": "Lower runtime ceilings (cellWallMs may rise to 120000). Values must be positive and at most the ceiling.",
-      "properties": {
-        "activeChildren": {
-          "format": "uint32",
-          "maximum": 4,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "argBytes": {
-          "format": "uint32",
-          "maximum": 65536,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "callsPerCell": {
-          "format": "uint32",
-          "maximum": 16,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "cellWallMs": {
-          "format": "uint32",
-          "maximum": 120000,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "consoleBytes": {
-          "format": "uint32",
-          "maximum": 16384,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "heapBytes": {
-          "format": "uint32",
-          "maximum": 16777216,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "imageBytes": {
-          "format": "uint32",
-          "maximum": 2097152,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "journalEntries": {
-          "format": "uint32",
-          "maximum": 64,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "pendingCalls": {
-          "format": "uint32",
-          "maximum": 4,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "returnBytes": {
-          "format": "uint32",
-          "maximum": 65536,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "sourceBytes": {
-          "format": "uint32",
-          "maximum": 65536,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "stackBytes": {
-          "format": "uint32",
-          "maximum": 1048576,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "treeBytes": {
-          "format": "uint32",
-          "maximum": 131072,
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    }
-  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -95,14 +8,13 @@
       "minLength": 1,
       "type": "string"
     },
-    "invocationToken": {
-      "maxLength": 50,
-      "minLength": 50,
-      "pattern": "^scrnv1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
-      "type": "string"
-    },
     "limits": {
-      "$ref": "#/$defs/ScreenRunLimitsInput"
+      "additionalProperties": {
+        "minimum": 1,
+        "type": "integer"
+      },
+      "description": "Lower runtime ceilings, or cellWallMs up to 120000.",
+      "type": "object"
     },
     "reset": {
       "type": "boolean"

@@ -64,11 +64,10 @@ fn fixtures_and_closed_fields() {
         json!({"code":""}),
         json!({"code":"x","clientRequestId":"id"}),
         json!({"code":"x","source":"x"}),
-        json!({"code":"x","limits":{"extra":1}}),
         json!({"code":"x","reset":null}),
         json!({"code":"x","title":null}),
         json!({"code":"x","limits":null}),
-        json!({"code":"x","invocationToken":null}),
+        json!({"code":"x","invocationToken":"scrnv1_"}),
     ] {
         parity(value, false);
     }
@@ -140,28 +139,16 @@ fn title_and_token_boundaries_match_schema_and_debug_redacts() {
     ] {
         parity(json!({"code":"x", "title":title}), ok);
     }
-    let token = format!("scrnv1_{}", "A".repeat(43));
-    for (candidate, ok) in [
-        (token.clone(), true),
-        (format!("scrnv1_{}", "A".repeat(42)), false),
-        (format!("scrnv1_{}B", "A".repeat(42)), false),
-        (format!("scrnv2_{}", "A".repeat(43)), false),
-        (format!("scrnv1_{}!", "A".repeat(42)), false),
-    ] {
-        parity(json!({"code":"x", "invocationToken":candidate}), ok);
-    }
-    let request: ScreenRunRequest = serde_json::from_value(
-        json!({"code":"CODE_CANARY", "title":"TITLE_CANARY", "invocationToken":token}),
-    )
-    .unwrap();
+    let request: ScreenRunRequest =
+        serde_json::from_value(json!({"code":"CODE_CANARY", "title":"TITLE_CANARY"})).unwrap();
     let debug = format!("{request:?}");
-    for canary in [token.as_str(), "CODE_CANARY", "TITLE_CANARY"] {
+    for canary in ["CODE_CANARY", "TITLE_CANARY"] {
         assert!(!debug.contains(canary));
     }
 }
 
 #[test]
-fn every_limit_has_matching_positive_lowering_only_bounds() {
+fn serde_checks_every_limit_that_the_short_schema_leaves_out() {
     let fields = [
         ("sourceBytes", 65536),
         ("argBytes", 65536),
@@ -189,9 +176,12 @@ fn every_limit_has_matching_positive_lowering_only_bounds() {
             (Value::Null, false),
         ] {
             let request = json!({"code":"x", "limits":{field:value}});
-            parity(request, ok);
+            let decoded = serde_json::from_value::<ScreenRunRequest>(request.clone());
+            assert_eq!(decoded.is_ok(), ok, "{request}");
         }
     }
+    let unknown = json!({"code":"x", "limits":{"extra":1}});
+    assert!(serde_json::from_value::<ScreenRunRequest>(unknown).is_err());
     let limits = ScreenRunLimitsInput {
         calls_per_cell: Some(17),
         ..ScreenRunLimitsInput::default()

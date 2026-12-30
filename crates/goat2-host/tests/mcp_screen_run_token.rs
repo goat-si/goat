@@ -93,11 +93,7 @@ async fn real_host_unvalidated_token_does_not_record_a_cell_or_key() {
     )
     .await;
     assert_eq!(direct, nested);
-    assert_eq!(direct["error"]["code"], "failed_precondition");
-    assert_eq!(
-        direct["error"]["reason"],
-        "screen_invocation_token_unvalidated"
-    );
+    assert_eq!(direct["error"]["reason"], "invalid_params");
     assert_eq!(direct["error"]["retryable"], false);
     assert!(!direct.to_string().contains("CANARY"));
     assert!(!path.join("threads").join(thread.as_str()).exists());
@@ -140,7 +136,11 @@ async fn real_host_unvalidated_token_does_not_record_a_cell_or_key() {
     assert!(!path.join("threads").join(thread.as_str()).exists());
     host.runtime_update(&thread, |rt| rt.active_run = None);
     let result = surface
-        .screen_run(&caller, serde_json::from_value(args).unwrap(), true)
+        .screen_run(
+            &caller,
+            serde_json::from_value(json!({"code":"x"})).unwrap(),
+            true,
+        )
         .await;
     let value = serde_json::to_value(result).unwrap();
     assert_eq!(value["error"]["reason"], "no_active_run");

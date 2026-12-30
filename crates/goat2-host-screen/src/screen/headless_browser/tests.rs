@@ -58,6 +58,7 @@ async fn observe(port: &FallbackTabPort, tab_ref: ScreenTabRef) -> TabSend {
         query: None,
         tab_ref,
         limits: None,
+        compact: None,
     };
     port.send(&ThreadId::new("t1"), request, soon()).await
 }

@@ -22,7 +22,7 @@ viewportWidth?: number,
  */
 viewportHeight?: number, mime: PreviewFrameMime,
 /**
- * Base64-encoded JPEG image bytes (decoded <= 256 KiB).
+ * Base64-encoded image bytes (decoded <= 256 KiB).
  */
 data: string,
 /**
