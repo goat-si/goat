@@ -67,6 +67,7 @@ import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.detail.*
 import si.goat.mobile.features.threads.newtask.*
+import si.goat.mobile.features.usage.ProviderSlashCommandParser
 import si.goat.mobile.navigation.*
 import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.testsupport.findComposeRoots

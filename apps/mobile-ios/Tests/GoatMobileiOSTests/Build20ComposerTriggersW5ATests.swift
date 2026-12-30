@@ -1,3 +1,6 @@
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 import Foundation
 import SwiftUI
 import XCTest
