@@ -107,9 +107,7 @@ function mountThreadColumn(opts: { storageScope?: string; providerHandoff?: true
   if (!cardsSub) throw new Error("Expected subscribe_cards frame");
   act(() => transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 0 } }));
 
-  const providersSub = transport.sent.find(
-    (f): f is Extract<ClientFrame, { type: "subscribe_providers" }> => f.type === "subscribe_providers",
-  );
+  const providersSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_providers" }> => f.type === "subscribe_providers");
   if (!providersSub) throw new Error("Expected subscribe_providers frame");
 
   const selection = startedCard().engine.modelSelection;
@@ -118,10 +116,7 @@ function mountThreadColumn(opts: { storageScope?: string; providerHandoff?: true
   const catalog = entries.find((entry) => entry.instanceId === selection.instanceId)!.probe.models;
   const models = opts.persistence ? catalog.map((model) => {
     if (model.slug !== selection.model) return model;
-    const optionDescriptors = [
-      ...model.capabilities!.optionDescriptors!,
-      { type: "boolean" as const, id: "persistenceMode", label: "Persistence mode" },
-    ];
+    const optionDescriptors = [...model.capabilities!.optionDescriptors!, { type: "boolean" as const, id: "persistenceMode", label: "Persistence mode" }];
     return { ...model, capabilities: { ...model.capabilities, optionDescriptors } };
   }) : catalog;
   act(() => {
@@ -138,18 +133,12 @@ function mountThreadColumn(opts: { storageScope?: string; providerHandoff?: true
   });
 
   cleanup = () => {
-    act(() => {
-      port.dispose();
-      root.unmount();
-    });
+    act(() => { port.dispose(); root.unmount(); });
     host.remove();
     client.close();
   };
 
-  const changeCommands = () =>
-    transport.sent.filter(
-      (f): f is Extract<ClientFrame, { type: "change_thread" }> => f.type === "change_thread",
-    );
+  const changeCommands = () => transport.sent.filter((f): f is Extract<ClientFrame, { type: "change_thread" }> => f.type === "change_thread");
 
   return { transport, client, renderCard, changeCommands, host };
 }
