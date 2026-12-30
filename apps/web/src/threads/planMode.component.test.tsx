@@ -135,21 +135,9 @@ function handoffEntries(): ServerProviderEntry[] {
     const { message: _drop, ...probeRest } = entry.probe;
     return {
       ...entry,
-      capabilities: {
-        ...entry.capabilities,
-        sessions: {
-          ...entry.capabilities.sessions,
-          supportsProviderSwitchingViaHandoff: true,
-        },
-      },
+      capabilities: { ...entry.capabilities, sessions: { ...entry.capabilities.sessions, supportsProviderSwitchingViaHandoff: true } },
       ...(entry.instanceId === "claudeAgent"
-        ? {
-            probe: {
-              ...probeRest,
-              status: "ready" as const,
-              auth: { status: "authenticated" as const },
-            },
-          }
+        ? { probe: { ...probeRest, status: "ready" as const, auth: { status: "authenticated" as const } } }
         : {}),
     };
   });
@@ -199,14 +187,7 @@ function mountThreadColumn(opts: { storageScope?: string; providerHandoff?: true
     currentCard = nextCard;
     act(() => {
       root.render(
-        <HostProvider
-          value={{
-            client,
-            desktop: false,
-            build: null,
-            now: () => new Date("2026-12-01T00:01:00Z"),
-          }}
-        >
+        <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-01T00:01:00Z") }}>
           <ProvidersProvider port={port}>
             <ThreadColumn key={currentCard?.id ?? "new"} card={currentCard} onStarted={vi.fn()} />
           </ProvidersProvider>
@@ -775,6 +756,23 @@ describe("thread persistence", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps one persistence banner while queued messages come and go (#7974)", async () => {
+    const errors = vi.spyOn(console, "error");
+    const card = persistentCard({ status: "running", activeRunId: "run-q" });
+    const { host, transport } = mountThreadColumn({ card, persistence: true });
+    const sub = catchUp(transport, card);
+    const emit = (seq: number, event: object) => act(() => transport.emit({ type: "thread_event", subId: sub.subId, threadId: card.id, line: { v: 1, seq, at: card.updatedAt, ...event } as never }));
+    const counts = () => ["[data-persistence-status]", "[data-composer-queued-messages]"].map((banner) => host.querySelectorAll(banner).length);
+    for (let i = 0; i < 12; i++) {
+      emit(3 + i * 2, { type: "input.accepted", inputId: `q-${i}`, from: { kind: "user" }, mode: "followup", text: "Next", clientRequestId: `c-${i}` });
+      expect.soft(counts()).toEqual([1, 1]);
+      emit(4 + i * 2, { type: "input.changed", inputId: `q-${i}`, cancelled: true });
+      expect.soft(counts()).toEqual([1, 0]);
+    }
+    expect(errors.mock.calls.filter(([message]) => String(message).includes("same key"))).toEqual([]);
+    errors.mockRestore();
   });
 
   it("binds pause to the live run, blocks reentry and waits for a confirmed pause to resume", async () => {
