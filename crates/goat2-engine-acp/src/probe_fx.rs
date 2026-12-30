@@ -415,54 +415,23 @@ mod tests {
     #[test]
     fn default_model_carries_the_status_alias() {
         let models = fx_models(
-            &[],
+            &[CustomModel::Slug("custom-fx".into())],
             Some("fx-1"),
             &["default".into(), "fx-2".into(), "fx-2".into()],
         );
-        assert_eq!(models.len(), 2);
+        assert_eq!(models.len(), 3);
         assert_eq!(models[0].name, "Default (fx-1)");
         assert_eq!(fx_default_model_id(&models), Some("fx-1"));
         assert_eq!(models[1].slug, "fx-2");
-    }
-
-    #[test]
-    fn effort_descriptor_sets_reasoning_role_and_models_advertise_supports_reasoning() {
-        use goat2_contracts::ProviderOptionRole;
-
-        match fx_effort_option_descriptor() {
-            ProviderOptionDescriptor::Select {
-                id, role, options, ..
-            } => {
-                assert_eq!(id, "effort");
-                assert_eq!(role, Some(ProviderOptionRole::Reasoning));
-                assert!(!options.is_empty());
-            }
-            other => panic!("expected select descriptor, got {other:?}"),
-        }
-
-        let models = fx_models(
-            &[CustomModel::Slug("custom-fx".into())],
-            Some("fx-1"),
-            &["fx-2".into()],
+        let effort = [fx_effort_option_descriptor()];
+        assert!(
+            matches!(&effort[0], ProviderOptionDescriptor::Select { id, role, options, .. }
+            if id == "effort" && *role == Some(ProviderOptionRole::Reasoning) && !options.is_empty())
         );
-        assert_eq!(models.len(), 3);
         for model in &models {
-            let caps = model.capabilities.as_ref().expect("capabilities");
-            assert_eq!(
-                caps.supports_reasoning,
-                Some(true),
-                "expected supports_reasoning on {}",
-                model.slug
-            );
-            let descriptors = caps.option_descriptors.as_ref().expect("descriptors");
-            assert!(descriptors.iter().any(|d| matches!(
-                d,
-                ProviderOptionDescriptor::Select {
-                    id,
-                    role: Some(ProviderOptionRole::Reasoning),
-                    ..
-                } if id == "effort"
-            )));
+            let caps = model.capabilities.as_ref().unwrap();
+            assert_eq!(caps.supports_reasoning, Some(true), "{}", model.slug);
+            assert_eq!(caps.option_descriptors.as_deref(), Some(&effort[..]));
         }
     }
 }

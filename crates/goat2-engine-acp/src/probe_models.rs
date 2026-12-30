@@ -451,8 +451,7 @@ pub fn normalize_models(
     models
 }
 
-/// Per-model capability hints parsed from ACP model `_meta` (`supportsReasoning`,
-/// `supportsReasoningEffort`, `supportsFastMode`).
+/// What a model's `_meta` says about itself: `Some(false)` is an explicit opt-out.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProbeModelCapabilityHints {
     pub supports_reasoning: Option<bool>,
@@ -468,7 +467,6 @@ pub struct LiveConfiguration {
     pub current_model_id: Option<String>,
     pub config_options: Vec<ProviderOptionDescriptor>,
     pub model_option_ids: Vec<String>,
-    /// Per-model explicit capability hints extracted from ACP `_meta`.
     pub model_capability_hints: BTreeMap<String, ProbeModelCapabilityHints>,
     /// The environment of the session that reported it, when a session did.
     pub environment_key: Option<String>,
@@ -892,9 +890,8 @@ pub fn current_model_options(
 }
 
 /// v1 `withAcpRegistryLearnedModelOptions` (learnedModelOptions.ts:225-246): adds learned options
-/// to models that are not the session's own and lack them. Live learned options observed by
-/// selecting a model take precedence over static `_meta` flags and upgrade `supports_reasoning` /
-/// `supports_fast_mode` accordingly.
+/// to models that are not the session's own and lack them. Options observed live win
+/// over a static `_meta` opt-out.
 pub fn with_learned_model_options(
     models: &[ServerProviderModel],
     learned: &BTreeMap<String, Vec<ProviderOptionDescriptor>>,

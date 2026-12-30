@@ -83,10 +83,18 @@ fn reasoning_options_rank_and_default_like_v1() {
     assert!(!is_valid_reasoning_effort_token("-x"));
 }
 
-/// Final review 6 finding D1 (v1 probes Grok through the effect-acp runtime, whose
-/// `makeStrictNdJsonRpcParser` refuses a line past 16 Mi characters, strictParser.ts:18-30): a
-/// newline-free flood during the initialize probe fails at the frame cap, even when a valid
-/// answer follows it.
+/// The error of an initialize probe against a shell script standing in for the agent.
+#[cfg(unix)]
+async fn initialize_error(script: &str) -> String {
+    let env = BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
+    let args = ["-c".to_owned(), script.to_owned()];
+    let params = grok_initialize_params();
+    let result = acp_initialize_only(Path::new("/bin/sh"), &args, &env, None, params).await;
+    result.expect_err("the initialize probe must fail")
+}
+
+/// v1's effect-acp runtime refuses a line past 16 Mi characters (strictParser.ts:18-30): a
+/// newline-free flood fails at the frame cap, even when a valid answer follows it.
 #[cfg(unix)]
 #[tokio::test]
 async fn initialize_probe_refuses_a_frame_past_the_cap() {
@@ -94,16 +102,7 @@ async fn initialize_probe_refuses_a_frame_past_the_cap() {
     let script = format!(
         "read request\nhead -c {flood} /dev/zero | tr '\\0' x\nprintf '\\n%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1}}}}'"
     );
-    let env: BTreeMap<String, String> = [("PATH".to_owned(), "/usr/bin:/bin".to_owned())].into();
-    let result = acp_initialize_only(
-        Path::new("/bin/sh"),
-        &["-c".to_owned(), script],
-        &env,
-        None,
-        grok_initialize_params(),
-    )
-    .await;
-    let error = result.expect_err("a frame past the cap fails the probe");
+    let error = initialize_error(&script).await;
     assert!(error.contains("maximum size"), "{error}");
 }
 
@@ -114,69 +113,29 @@ async fn initialize_probe_refuses_a_frame_past_the_cap() {
 async fn initialize_probe_rejects_protocol_version_above_two() {
     let script = r#"read request
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":3}}'"#;
-    let env: BTreeMap<String, String> = [("PATH".to_owned(), "/usr/bin:/bin".to_owned())].into();
-    let result = acp_initialize_only(
-        Path::new("/bin/sh"),
-        &["-c".to_owned(), script.to_owned()],
-        &env,
-        None,
-        grok_initialize_params(),
-    )
-    .await;
-    let error = result.expect_err("protocol version 3 must be refused");
+    let error = initialize_error(script).await;
     assert!(
         error.contains("unsupported ACP protocol version 3"),
         "{error}"
     );
 }
 
-/// T3Code #48917: an agent process that exits before answering `initialize` surfaces its
-/// exit status instead of a generic EOF.
+/// The exit status is reported when the agent exits before answering, including when its stdin
+/// is already closed and the write hits a broken pipe.
 #[cfg(unix)]
 #[tokio::test]
-async fn initialize_probe_surfaces_pre_init_exit_status() {
-    let env: BTreeMap<String, String> = [("PATH".to_owned(), "/usr/bin:/bin".to_owned())].into();
-    let result = acp_initialize_only(
-        Path::new("/bin/sh"),
-        &["-c".to_owned(), "exit 42".to_owned()],
-        &env,
-        None,
-        grok_initialize_params(),
-    )
-    .await;
-    let error = result.expect_err("exiting child must fail initialize probe");
-    assert!(
-        error.contains("exited before answering initialize") && error.contains("42"),
-        "{error}"
-    );
+async fn initialize_probe_reports_the_exit_status_of_a_child_that_exited() {
+    for hold_write in [false, true] {
+        let probe = initialize_error("exit 42");
+        let error = HOLD_WRITE_UNTIL_EXIT.scope(hold_write, probe).await;
+        assert!(
+            error.contains("exited before answering initialize") && error.contains("42"),
+            "hold_write={hold_write}: {error}"
+        );
+    }
 }
 
-/// A child that is already gone when `initialize` is written (its stdin closed, so the write
-/// hits a broken pipe) is still reported by its exit status, not as a write error.
-#[cfg(unix)]
-#[tokio::test]
-async fn initialize_probe_reports_exit_status_when_child_exited_before_the_write() {
-    let env: BTreeMap<String, String> = [("PATH".to_owned(), "/usr/bin:/bin".to_owned())].into();
-    let result = HOLD_WRITE_UNTIL_EXIT
-        .scope(
-            true,
-            acp_initialize_only(
-                Path::new("/bin/sh"),
-                &["-c".to_owned(), "exit 42".to_owned()],
-                &env,
-                None,
-                grok_initialize_params(),
-            ),
-        )
-        .await;
-    let error = result.expect_err("exited child must fail initialize probe");
-    assert!(
-        error.contains("exited before answering initialize") && error.contains("42"),
-        "{error}"
-    );
-}
-
-/// Wave 10 P2-2: timing out / cancelling `acp_initialize_only` kills grandchildren in the
+/// Timing out / cancelling `acp_initialize_only` kills grandchildren in the
 /// child's process group instead of orphaning them.
 #[cfg(unix)]
 #[tokio::test]
@@ -289,194 +248,71 @@ fn an_xai_signed_in_legacy_slot_is_authenticated_with_its_email() {
 }
 
 #[test]
-fn live_grok_2_0_31_models_parse_context_tokens_and_reasoning_role() {
-    use goat2_contracts::ProviderOptionRole;
-
-    let efforts = json!([
-        {"id": "low", "value": "low", "label": "Low", "default": false},
-        {"id": "high", "value": "high", "label": "High", "default": true}
-    ]);
-    let state = json!({
-        "currentModelId": "grok-4.7",
-        "availableModels": [
-            {
-                "modelId": "gpt-6.2",
-                "name": "GPT-6.2",
-                "_meta": {
-                    "totalContextTokens": 872_000,
-                    "supportsReasoningEffort": true,
-                    "reasoningEffort": "high",
-                    "reasoningEfforts": efforts
-                }
-            },
-            {
-                "modelId": "claude-5.6-opus",
-                "name": "Claude 5.6 Opus",
-                "_meta": {
-                    "totalContextTokens": 1_000_000,
-                    "supportsReasoningEffort": true,
-                    "reasoningEfforts": efforts
-                }
-            },
-            {
-                "modelId": "gemini-4-pro",
-                "name": "Gemini 4 Pro",
-                "_meta": {
-                    "totalContextTokens": 1_048_576,
-                    "supportsReasoningEffort": true,
-                    "reasoningEfforts": efforts
-                }
-            },
-            {
-                "modelId": "grok-4.7",
-                "name": "Grok 4.7",
-                "_meta": {
-                    "totalContextTokens": 500_000,
-                    "supportsReasoningEffort": true,
-                    "reasoningEffort": "high",
-                    "reasoningEfforts": efforts
-                }
-            },
-            {
-                "modelId": "grok-fallback-ctx",
-                "name": "Grok Fallback Ctx",
-                "_meta": {
-                    "contextWindowTokens": 256_000,
-                    "reasoningEfforts": [{"value": "medium", "label": "Medium"}]
-                }
-            },
-            {
-                "modelId": "grok-explicit-flag-only",
-                "name": "Grok Explicit Flag Only",
-                "_meta": {
-                    "totalContextTokens": 0,
-                    "contextWindowTokens": 320_000,
-                    "supportsReasoningEffort": true
-                }
-            },
-            {
-                "modelId": "grok-no-reasoning",
-                "name": "Grok No Reasoning",
-                "_meta": {
-                    "totalContextTokens": 500_000,
-                    "supportsReasoningEffort": false,
-                    "reasoningEfforts": efforts
-                }
+fn live_models_carry_context_window_and_reasoning() {
+    let efforts =
+        json!([{"id": "low", "value": "low"}, {"id": "high", "value": "high", "default": true}]);
+    for (meta, context, reasoning, choices) in [
+        (
+            json!({"totalContextTokens": 1_048_576, "supportsReasoningEffort": true, "reasoningEfforts": efforts}),
+            1_048_576,
+            Some(true),
+            Some(2),
+        ),
+        (
+            json!({"contextWindowTokens": 256_000, "reasoningEfforts": [{"value": "medium"}]}),
+            256_000,
+            Some(true),
+            Some(1),
+        ),
+        (
+            json!({"totalContextTokens": 0, "contextWindowTokens": 320_000, "supportsReasoningEffort": true}),
+            320_000,
+            Some(true),
+            None,
+        ),
+        (
+            json!({"totalContextTokens": 500_000, "supportsReasoningEffort": false, "reasoningEfforts": efforts}),
+            500_000,
+            None,
+            None,
+        ),
+    ] {
+        let state = json!({"currentModelId": "m", "availableModels": [{"modelId": "m", "name": "M", "_meta": meta}]});
+        let models = grok_models_from_model_state(Some(&state));
+        let caps = models[0].capabilities.as_ref().unwrap();
+        assert_eq!(caps.context_window_tokens, Some(context), "{meta}");
+        assert_eq!(caps.supports_reasoning, reasoning, "{meta}");
+        match caps.option_descriptors.as_deref().unwrap() {
+            [] => assert_eq!(choices, None, "{meta}"),
+            [
+                ProviderOptionDescriptor::Select {
+                    id, role, options, ..
+                },
+            ] => {
+                assert_eq!(id, "reasoningEffort");
+                assert_eq!(*role, Some(ProviderOptionRole::Reasoning));
+                assert_eq!(Some(options.len()), choices, "{meta}");
             }
-        ]
-    });
-    let models = grok_models_from_model_state(Some(&state));
-    let by_slug = |slug: &str| {
-        models
-            .iter()
-            .find(|m| m.slug == slug)
-            .unwrap_or_else(|| panic!("missing {slug}"))
-            .capabilities
-            .as_ref()
-            .expect("capabilities")
-    };
-
-    assert_eq!(by_slug("gpt-6.2").context_window_tokens, Some(872_000));
-    assert_eq!(by_slug("gpt-6.2").supports_reasoning, Some(true));
-    assert_eq!(
-        by_slug("claude-5.6-opus").context_window_tokens,
-        Some(1_000_000)
-    );
-    assert_eq!(
-        by_slug("gemini-4-pro").context_window_tokens,
-        Some(1_048_576)
-    );
-    assert_eq!(by_slug("grok-4.7").context_window_tokens, Some(500_000));
-    assert_eq!(by_slug("grok-4.7").supports_reasoning, Some(true));
-    match &by_slug("grok-4.7").option_descriptors.as_ref().unwrap()[0] {
-        ProviderOptionDescriptor::Select { id, role, .. } => {
-            assert_eq!(id, "reasoningEffort");
-            assert_eq!(*role, Some(ProviderOptionRole::Reasoning));
+            other => panic!("{other:?}"),
         }
-        other => panic!("expected select descriptor, got {other:?}"),
     }
-
-    assert_eq!(
-        by_slug("grok-fallback-ctx").context_window_tokens,
-        Some(256_000)
-    );
-    assert_eq!(by_slug("grok-fallback-ctx").supports_reasoning, Some(true));
-    match &by_slug("grok-fallback-ctx")
-        .option_descriptors
-        .as_ref()
-        .unwrap()[0]
-    {
-        ProviderOptionDescriptor::Select { role, .. } => {
-            assert_eq!(*role, Some(ProviderOptionRole::Reasoning));
-        }
-        other => panic!("expected select descriptor, got {other:?}"),
-    }
-
-    assert_eq!(
-        by_slug("grok-explicit-flag-only").context_window_tokens,
-        Some(320_000)
-    );
-    assert_eq!(
-        by_slug("grok-explicit-flag-only").supports_reasoning,
-        Some(true)
-    );
-    assert!(
-        by_slug("grok-explicit-flag-only")
-            .option_descriptors
-            .as_ref()
-            .unwrap()
-            .is_empty()
-    );
-
-    assert_eq!(
-        by_slug("grok-no-reasoning").context_window_tokens,
-        Some(500_000)
-    );
-    assert_eq!(by_slug("grok-no-reasoning").supports_reasoning, None);
-    assert!(
-        by_slug("grok-no-reasoning")
-            .option_descriptors
-            .as_ref()
-            .unwrap()
-            .is_empty()
-    );
 }
 
 #[test]
-fn grok_context_window_tokens_rejects_malformed_and_out_of_bounds_values() {
-    let max_safe = goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER;
-    assert_eq!(
-        grok_model_capabilities(Some(&json!({"totalContextTokens": 1}))).context_window_tokens,
-        Some(1)
-    );
-    assert_eq!(
-        grok_model_capabilities(Some(&json!({"totalContextTokens": max_safe})))
-            .context_window_tokens,
-        Some(max_safe)
-    );
-    for invalid in [
-        json!(0),
-        json!(-1),
-        json!(-500_000),
-        json!(500_000.5),
-        json!(500_000.0),
-        json!(max_safe + 1),
-        json!(u64::MAX),
-        json!("500000"),
-        json!(true),
-        json!(null),
-        json!([]),
-        json!({}),
-    ] {
-        let caps = grok_model_capabilities(Some(&json!({"totalContextTokens": invalid})));
-        assert_eq!(
-            caps.context_window_tokens, None,
-            "expected None for totalContextTokens={invalid}"
-        );
-        let fallback_caps = grok_model_capabilities(Some(&json!({"contextWindowTokens": invalid})));
-        assert_eq!(
-            fallback_caps.context_window_tokens, None,
-            "expected None for contextWindowTokens={invalid}"
-        );
+fn context_window_accepts_only_positive_safe_integers() {
+    let max = goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER;
+    for key in ["totalContextTokens", "contextWindowTokens"] {
+        let context = |tokens: &Value| {
+            grok_model_capabilities(Some(&json!({key: tokens}))).context_window_tokens
+        };
+        for valid in [1, max] {
+            assert_eq!(context(&json!(valid)), Some(valid), "{key}");
+        }
+        let invalid = json!([
+            0, -1, -500_000, 500_000.5, 500_000.0, max + 1, u64::MAX, "500000", true, null, [], {"tokens": 1}
+        ]);
+        for tokens in invalid.as_array().unwrap() {
+            assert_eq!(context(tokens), None, "{key}={tokens}");
+        }
     }
 }

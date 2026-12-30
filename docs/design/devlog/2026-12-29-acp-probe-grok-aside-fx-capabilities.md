@@ -50,6 +50,14 @@ Close the remaining live provider probe metadata drift in `crates/goat2-engine-a
   - Diff lines in `crates/goat2-host-core/src`: **0**.
 - `NOT RUN:` `scripts/disk-preflight.sh` (POSIX/macOS kache check; verified free disk directly on Windows at ~337 GB free, well above the 40 GB floor).
 
+## Base Refresh (2026-12-31)
+- Merged `origin/goat2` at `4ce5e85045a` with forward merge commit `11d1490d2c`. No conflicts, and no file deleted on the base came back.
+- The merge left the branch at +657 test lines and +10 comment lines against the base. The new cases are now tables in the existing `probe_models`, `probe_grok` and `probe_fx` tests, and `probe_aside_tests.rs` shares helpers for its fake bridges. Result: -30 test lines, 0 comment lines, 0 test files.
+- Test names in the proofs above predate this change. The current ones are `aside_and_acp_registry_surface_context_reasoning_and_fast_mode`, `live_models_carry_context_window_and_reasoning`, `context_window_accepts_only_positive_safe_integers` (in both `probe_models` and `probe_grok`) and `default_model_carries_the_status_alias`. The two Grok exit-status tests are now `initialize_probe_reports_the_exit_status_of_a_child_that_exited`.
+- Ten temporary production changes (token bounds, key fallback, opt-outs, reasoning roles, fast tiers, learned-option precedence) each made the matching tests fail.
+- `cargo test --locked -p goat2-engine-acp --no-fail-fast` on macOS: 1,000 library and 398 integration tests passed, 0 failed, 2 ignored. Clippy with `--all-targets -- -D warnings` is clean.
+- `NOT RUN:` Windows and Linux tests on the refreshed head.
+
 ## Open Gaps
 - Stage 1 PR ready for `[GOAT2GOAT]` `ci:train` batch merge (do NOT direct-merge).
 - Optional future cleanup: move `probe_models.rs` `_meta` capability helpers into `probe_models_meta.rs` in a follow-up refactor if `probe_models.rs` grows further.
