@@ -45,6 +45,7 @@ import si.goat.mobile.features.threads.detail.ThreadFeedEndFollow
 import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.features.threads.detail.ThreadOlderHistory
 import si.goat.mobile.features.threads.detail.ThreadOlderHistoryRow
+import si.goat.mobile.features.threads.detail.dismissKeyboardOnTouch
 import si.goat.mobile.features.threads.find.ConversationFindMatch
 
 private const val TRAILING_STEPS_KEY = "goat-bot-steps-trailing"
@@ -301,7 +302,7 @@ internal fun GoatBotTranscript(
             LazyColumn(
             state = listState,
             reverseLayout = true,
-            modifier = Modifier.goatChatColumn().fillMaxHeight().dismissKeyboardOnChatTouch(),
+            modifier = Modifier.goatChatColumn().fillMaxHeight().dismissKeyboardOnTouch().dismissKeyboardOnChatTouch(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         ) {
             if (placement.trailing != null) {
