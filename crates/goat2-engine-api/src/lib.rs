@@ -34,6 +34,7 @@ pub mod owned_groups;
 pub mod owner_acl;
 pub mod path_env;
 pub mod pending_command_registry;
+pub mod pinned_spawn;
 pub mod private_fs;
 pub mod process;
 pub mod retired_switch;

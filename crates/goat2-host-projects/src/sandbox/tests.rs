@@ -1,4 +1,5 @@
 use super::*;
+use goat2_sandbox::NetworkPolicy;
 
 #[test]
 fn execution_mode_parsing_accepts_known_values_and_fails_closed_on_unknown() {
@@ -547,14 +548,17 @@ fn a_workspace_or_program_on_a_share_or_a_git_bash_drive_is_refused() {
 fn a_repository_folder_on_a_share_is_not_looked_up() {
     let dir = tempfile::tempdir().unwrap();
     let local = dir.path().to_str().unwrap();
-    assert!(resolve_existing_canonical_dir(dir.path(), local).is_some());
+    assert!(worktree_git::resolve_existing_canonical_dir(dir.path(), local).is_some());
     // The same folder through this computer's own server, where that is allowed.
     let share = format!(r"\\localhost\{}", local.replacen(':', "$", 1));
     if !Path::new(&share).is_dir() {
         eprintln!("NOT RUN: this user has no administrative share");
         return;
     }
-    assert_eq!(resolve_existing_canonical_dir(dir.path(), &share), None);
+    assert_eq!(
+        worktree_git::resolve_existing_canonical_dir(dir.path(), &share),
+        None
+    );
 }
 
 #[cfg(windows)]
@@ -678,11 +682,11 @@ async fn the_real_launcher_enforces_a_host_list_for_the_host() {
 #[test]
 fn local_ports_limit_the_loopback_and_proxy_modes_only() {
     assert_eq!(
-        super::parse_local_ports(" 3000, 5173 ,").unwrap(),
+        config::parse_local_ports(" 3000, 5173 ,").unwrap(),
         [3000, 5173]
     );
     for bad in ["x", "70000", "-1", "3000;5173"] {
-        assert!(super::parse_local_ports(bad).is_err(), "{bad}");
+        assert!(config::parse_local_ports(bad).is_err(), "{bad}");
     }
     let ports = vec![3000];
     assert_eq!(
