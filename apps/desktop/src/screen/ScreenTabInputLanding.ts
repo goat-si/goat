@@ -11,9 +11,11 @@ type Point = { readonly x: number; readonly y: number };
 export type TargetPoint = Point & { readonly backendNodeId?: number; readonly frameId?: string };
 export type LandingBlock = Awaited<ReturnType<typeof clickTargetBlocked>>;
 
-const EDITORS = ".ProseMirror,.monaco-editor,.cm-editor,.ace_editor,.CodeMirror,[data-lexical-editor],[data-slate-editor],.DraftEditor-root,.ql-editor";
 /** What a point can name for certain. A container around the point says nothing about what the point itself takes. */
 const CONTROL_ROLES: ReadonlySet<string> = new Set(["button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "option", "slider"]);
+
+const FOCUS_READS = 5;
+const FOCUS_READ_MS = 25;
 
 const inFrame = (frameId: string | undefined) => (frameId !== undefined ? { frameId } : {});
 
@@ -65,30 +67,25 @@ export async function resolveFieldNode(port: AutomationPort, tabRef: AgentTabRef
   return "kind" in node ? node : { node };
 }
 
-const kindOf = async (port: AutomationPort, tabRef: AgentTabRef, node?: FieldNode): Promise<string | undefined> => {
-  const answer = await port.classifyEditableInput?.(tabRef, node?.backendNodeId, inFrame(node?.frameId));
-  return answer && (isRefusal(answer) ? answer.reason : answer.kind);
+const activeTakesNoText = async (port: AutomationPort, tabRef: AgentTabRef): Promise<boolean> => {
+  const active = await port.classifyEditableInput?.(tabRef);
+  return active !== undefined && isRefusal(active) && active.reason === "field_mismatch";
 };
-
-/** clickTargetBlocked for the click that focuses a field. The input catcher of a code editor lies under the text the
- * editor draws, so there a click on the editor counts. The focus check after the click tells one editor from another. */
-export async function typingBlocked(port: AutomationPort, lease: CdpLease, tabRef: AgentTabRef, target: ScreenTabTarget, point: TargetPoint, deadline: number, probeOnly: boolean): Promise<LandingBlock> {
-  const blocked = await clickTargetBlocked(port, lease, tabRef, target, point, deadline, probeOnly);
-  if (blocked === null || point.backendNodeId === undefined) return blocked;
-  if ((await kindOf(port, tabRef, { backendNodeId: point.backendNodeId, ...inFrame(point.frameId) })) !== "rich_editor") return blocked;
-  const editor = await port.querySelector(tabRef, EDITORS);
-  const taken = !isRefusal(editor) && editor.backendNodeId !== null && (await lands(port, tabRef, { backendNodeId: editor.backendNodeId }, point));
-  return taken ? null : blocked;
-}
 
 /** Why no key may follow the click, or null. Only a text field is held to its own focus: a canvas or a custom control
  * may keep the focus elsewhere. An open dialog holds the page, and the caller reports it. */
 export async function focusLost(port: AutomationPort, tabRef: AgentTabRef, point: TargetPoint, named: FieldNode | undefined, needsField: boolean): Promise<ScreenTabOutcome | null> {
   const node = point.backendNodeId !== undefined ? { backendNodeId: point.backendNodeId, ...inFrame(point.frameId) } : named;
-  const probed = await port.actionProbe?.(tabRef, { ...node, readDialog: true });
-  if (probed === undefined || isRefusal(probed) || probed.dialogOpen === true) return null;
-  if (!node) return needsField && (await kindOf(port, tabRef)) === "field_mismatch" ? refused("focus_mismatch") : null;
-  const { target } = probed;
-  if (target === undefined || (target.exists && (target.filled === undefined || target.states?.includes("focused")))) return null;
-  return refused("focus_mismatch");
+  // A page may move the focus a moment after the click.
+  for (let left = FOCUS_READS; ; left -= 1) {
+    const probed = await port.actionProbe?.(tabRef, { ...node, readDialog: true });
+    if (probed === undefined || isRefusal(probed) || probed.dialogOpen === true) return null;
+    const { target } = probed;
+    const holds = node
+      ? target !== undefined && target.exists && (target.filled === undefined || target.states?.includes("focused") === true)
+      : !needsField || !(await activeTakesNoText(port, tabRef));
+    if (holds) return null;
+    if (left <= 1) return refused("focus_mismatch");
+    await new Promise((resolve) => setTimeout(resolve, FOCUS_READ_MS));
+  }
 }

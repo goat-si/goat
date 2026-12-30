@@ -7,7 +7,7 @@ import type {
 } from "../preview/automation/AutomationPort.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
 import { clickTargetBlocked, scrollClearOfSticky } from "./ScreenTabClickTarget.ts";
-import { focusLost, readNodeCenter, resolveFieldNode, typingBlocked, type LandingBlock, type TargetPoint } from "./ScreenTabInputLanding.ts";
+import { focusLost, readNodeCenter, resolveFieldNode, type LandingBlock, type TargetPoint } from "./ScreenTabInputLanding.ts";
 import { refuseWhileCovered, resolveObservedElementForChecked, resolveTargetNodeUntil, targetWaitEnd } from "./ScreenTabTargetWait.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
 import { settleCheckedClick } from "./ScreenTabCheckedClick.ts";
@@ -257,7 +257,7 @@ async function landOnTarget(
 
 /** The click that puts the caret into a field before keys go out. Refused when the focus is elsewhere afterwards. */
 async function focusTarget(port: AutomationPort, lease: CdpLease, tabRef: AgentTabRef, target: ScreenTabTarget, id: string, state: StepState, node?: FieldNode, needsField = false): Promise<ScreenTabOutcome> {
-  const pt = await landOnTarget(port, lease, tabRef, target, stepRequestId(id, "c0"), state, node, (at, probeOnly) => typingBlocked(port, lease, tabRef, target, at, state.deadline, probeOnly));
+  const pt = await landOnTarget(port, lease, tabRef, target, stepRequestId(id, "c0"), state, node, (at, probeOnly) => clickTargetBlocked(port, lease, tabRef, target, at, state.deadline, probeOnly));
   if ("kind" in pt) return pt;
   const clicked = await clickAt(lease, pt, { button: "left", count: 1, modifiers: 0, id, stepPrefix: "c" }, state);
   if (clicked.kind !== "ok") return clicked;

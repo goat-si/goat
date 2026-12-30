@@ -782,21 +782,14 @@ async fn a_click_on_a_checkbox_or_radio_under_its_label_toggles_it() {
         <label class="row"><input type="checkbox" id="inside"><span class="art">Inside</span></label>
         <div class="row"><input type="radio" id="beside"><label class="art" for="beside">Beside</label></div>"#,
     ).await;
-    for id in ["inside", "beside"] {
-        let click = json!({"op": "click", "tabRef": tab, "checked": true, "timeoutMs": 2000,
-            "target": {"kind": "selector", "selector": format!("#{id}")}});
-        let clicked = send(&port, click).await;
-        assert!(
-            matches!(clicked, ScreenTabOutcome::Ok { .. }),
-            "{id}: {clicked:?}"
-        );
-        let on = json!({"op": "wait_for", "tabRef": tab, "timeoutMs": 2000,
-            "condition": {"target": {"kind": "selector", "selector": format!("#{id}")}, "checked": true}});
-        assert_eq!(
-            ok_parts(send(&port, on).await).1.unwrap()["met"],
-            true,
-            "{id}"
-        );
+    for id in ["#inside", "#beside"] {
+        let click =
+            json!({"op": "click", "checked": true, "timeoutMs": 2000, "target": selector(id)});
+        ok_parts(run_op(&port, &tab, click).await);
+        let on = json!({"op": "wait_for", "timeoutMs": 2000,
+            "condition": {"target": selector(id), "checked": true}});
+        let (_, value) = ok_parts(run_op(&port, &tab, on).await);
+        assert_eq!(value.unwrap()["met"], true, "{id}");
     }
     port.shutdown().await;
 }
@@ -993,7 +986,9 @@ const FRAME_HOLDER: &str = r#"<!doctype html><body style="margin:0">
 <div id="modal" hidden style="position:absolute;inset:0;background:rgba(0,0,0,.4)"></div></body>"#;
 const FRAME_BUTTON: &str = r#"<!doctype html><body style="margin:0"><button style="position:absolute;left:20px;top:20px;width:160px;height:40px"
  onclick="this.textContent=who+' clicked'"></button>
-<script>var who = location.search.includes('same') ? 'Same' : 'Cross'; document.querySelector('button').textContent = who + ' go';</script></body>"#;
+<div class="ace_editor" style="position:absolute;top:80px;width:200px;height:60px"><textarea id="keys" oninput="document.querySelector('button').textContent=who+' typed'" style="position:absolute;z-index:-1"></textarea>
+<div style="height:60px" onmousedown="event.preventDefault(); keys.focus()">code</div></div>
+<script>var who = location.search.includes('same') ? 'Same' : 'Cross'; document.querySelector('button').textContent = who + ' go'; keys.ariaLabel = who + ' code';</script></body>"#;
 
 /// A dialog of the page around a frame covers what is inside the frame, whichever process the frame runs in.
 #[tokio::test]
@@ -1002,18 +997,27 @@ async fn a_layer_of_the_parent_page_covers_targets_inside_its_frames() {
     for cross_host in [Some("localhost"), None] {
         let (_servers, address) = framed(cross_host, FRAME_HOLDER, FRAME_BUTTON).await;
         let tab = open(&port, &address).await;
-        for (label, after) in [("Same go", "Same clicked"), ("Cross go", "Cross clicked")] {
+        for (label, after) in [
+            ("Same go", "Same clicked"),
+            ("Same code", "Same typed"),
+            ("Cross go", "Cross clicked"),
+            ("Cross code", "Cross typed"),
+        ] {
             let target = ref_to(&port, &tab, label).await;
             let show = |hidden: bool| json!({"op": "evaluate", "expression": format!("document.getElementById('modal').hidden = {hidden}")});
             ok_parts(run_op(&port, &tab, show(false)).await);
-            let click = json!({"op": "click", "target": target});
+            let input = if after.ends_with("typed") {
+                json!({"op": "type_text", "target": target, "text": "X"})
+            } else {
+                json!({"op": "click", "target": target})
+            };
             assert_eq!(
-                refusal(run_op(&port, &tab, click.clone()).await),
+                refusal(run_op(&port, &tab, input.clone()).await),
                 "occluded",
                 "{label} {cross_host:?}"
             );
             ok_parts(run_op(&port, &tab, show(true)).await);
-            ok_parts(run_op(&port, &tab, click).await);
+            ok_parts(run_op(&port, &tab, input).await);
             ref_to(&port, &tab, after).await;
         }
     }
@@ -1104,6 +1108,8 @@ async fn set_value_and_select_text_refuse_what_holds_no_text() {
 const TYPING_PAGE: &str = r#"<!doctype html><body style="margin:0"><input id="covered"><div id="rich" contenteditable>rich</div>
 <div id="modal" style="position:absolute;left:0;top:0;width:100%;height:60px;background:#ccc"></div><input id="other" style="margin-top:80px">
 <input id="robbed" onfocus="other.focus()"><div id="robbedRich" contenteditable onfocus="other.focus()">rich</div>
+<div style="position:relative"><input id="named" style="width:200px"><label for="named" style="position:absolute;left:0;top:0;width:200px;height:20px">Name</label></div>
+<div class="CodeMirror" style="position:relative;height:60px;background:#eee" onmousedown="event.preventDefault(); requestAnimationFrame(() => clipped.focus())"><div style="overflow:hidden;position:relative;width:3px;height:0"><textarea id="clipped" style="position:absolute;width:30px;height:16px"></textarea></div></div>
 <div class="monaco-editor" style="position:relative;height:60px"><textarea id="catcher" style="position:absolute;left:9px;top:9px;z-index:-1"></textarea>
 <div style="height:60px" onmousedown="event.preventDefault(); catcher.focus()">code</div></div><div id="open"></div><div id="shut"></div>
 <p id="out">log:</p><script>
@@ -1126,6 +1132,8 @@ async fn text_goes_only_where_its_click_lands_and_the_focus_stays() {
         ("type_text", selector("#robbed"), Some("focus_mismatch")),
         ("set_value", selector("#robbedRich"), Some("focus_mismatch")),
         ("type_text", selector("#catcher"), None),
+        ("type_text", selector("#clipped"), None),
+        ("type_text", selector("#named"), None),
         ("type_text", selector("#deep"), None),
         ("type_text", shut, None),
     ] {
@@ -1136,7 +1144,7 @@ async fn text_goes_only_where_its_click_lands_and_the_focus_stays() {
             None => drop(ok_parts(outcome)),
         }
     }
-    let typed = "log: catcher=X deep=X shutIn=X";
+    let typed = "log: catcher=X clipped=X named=X deep=X shutIn=X";
     assert!(read_until(&port, &tab, typed).await);
     port.shutdown().await;
 }
@@ -1158,22 +1166,12 @@ async fn closed_shadow_controls_take_select_select_text_and_checked() {
     let pick = ref_to(&port, &tab, "Closed pick").await;
     let boxed = ref_to(&port, &tab, "Closed box").await;
     let words = ref_to(&port, &tab, "Closed words").await;
-    ok_parts(
-        run_op(
-            &port,
-            &tab,
-            json!({"op": "select", "target": pick, "label": "Beta"}),
-        )
-        .await,
-    );
-    ok_parts(
-        run_op(
-            &port,
-            &tab,
-            json!({"op": "select_text", "target": words, "text": "beta"}),
-        )
-        .await,
-    );
+    for op in [
+        json!({"op": "select", "target": pick, "label": "Beta"}),
+        json!({"op": "select_text", "target": words, "text": "beta"}),
+    ] {
+        ok_parts(run_op(&port, &tab, op).await);
+    }
     let check = json!({"op": "click", "target": boxed, "checked": true});
     let (_, value) = ok_parts(run_op(&port, &tab, check.clone()).await);
     let value = value.unwrap();

@@ -16,16 +16,30 @@ const MAX_FRAME_HOPS: usize = 8;
 /// A frame of another process scrolls the page around it a moment after its own scroll was answered.
 const OUTER_SCROLL_SETTLE: Duration = Duration::from_millis(500);
 const OUTER_SCROLL_POLL: Duration = Duration::from_millis(25);
+/// How long a page may take to put the focus into a field that was clicked.
+const FOCUS_SETTLE: Duration = Duration::from_millis(100);
 
-/// Whether the element is the input catcher of a code editor, which lies under the text the editor draws, and the
-/// editor takes a click where the catcher is.
-const EDITOR_TAKES_CLICK_FN: &str = r#"(function(args, node) {
+/// Where a click on a text field that something covers still focuses it, in the viewport of this session: on its own
+/// label, or on the code editor whose input catcher it is. Null anywhere else.
+const FOCUSED_THROUGH_FN: &str = r#"(function(args, node) {
   var ref = node ? null : globalThis.__goat2_isolated_reg__.idToEl.get(args.backendNodeId);
   var el = node || (ref instanceof WeakRef ? ref.deref() : ref);
-  if (!el || el.tagName !== "TEXTAREA" || el.ownerDocument !== document) return false;
-  var editor = el.closest(args.editors), box = el.getBoundingClientRect();
-  var hit = el.getRootNode().elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-  return !!editor && !!hit && editor.contains(hit);
+  if (!el || (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA") || el.disabled) return null;
+  var box = el.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
+  var hit = el.getRootNode().elementFromPoint(x, y);
+  if (!hit) return null;
+  var editor = el.tagName === "TEXTAREA" ? el.closest(args.editors) : null;
+  var taker = hit.closest("label,a[href],button,input,select,textarea,summary,iframe,[tabindex],[contenteditable]");
+  if (!(editor && editor.contains(hit)) && !(taker && taker.tagName === "LABEL" && taker.control === el)) return null;
+  for (var win = el.ownerDocument.defaultView; win && win !== window; win = win.parent) {
+    var frame = win.frameElement;
+    if (!frame) return null;
+    var at = frame.getBoundingClientRect(), look = getComputedStyle(frame);
+    x = at.left + (frame.clientLeft + (parseFloat(look.paddingLeft) || 0) + x) * (at.width / frame.offsetWidth);
+    y = at.top + (frame.clientTop + (parseFloat(look.paddingTop) || 0) + y) * (at.height / frame.offsetHeight);
+    if (frame.getRootNode().elementFromPoint(x, y) !== frame) return null;
+  }
+  return { x: x, y: y };
 })"#;
 
 /// Whether the keyboard goes to a text field or to the editor around it. True for anything else: a canvas or a
@@ -178,16 +192,24 @@ pub(super) struct Landing {
 }
 
 impl Landing {
-    /// Whether the keys typed now reach the element. An answer that does not come counts as no.
+    /// Whether the keys typed now reach the element. A page may move the focus a moment after the click. An answer
+    /// that does not come counts as no.
     pub(super) async fn holds_focus(&self) -> bool {
         let Some(element) = self.element else {
             return true;
         };
-        let args = json!({"editors": RICH_EDITORS});
-        matches!(
-            element.call(&self.on, HOLDS_FOCUS_FN, args).await,
-            Ok(Value::Bool(true))
-        )
+        let until = (Instant::now() + FOCUS_SETTLE).min(self.on.deadline);
+        loop {
+            let args = json!({"editors": RICH_EDITORS});
+            let held = element.call(&self.on, HOLDS_FOCUS_FN, args).await;
+            if matches!(held, Ok(Value::Bool(true))) {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            tokio::time::sleep(OUTER_SCROLL_POLL).await;
+        }
     }
 
     /// Reads the element's point again where it is now, after something else scrolled the page. False when it is
@@ -389,20 +411,23 @@ pub(super) async fn resolve_typed(
         landed => return landed,
     };
     let element = Element::admitted(&on, id)?;
-    let editor_takes_click = async || {
+    let focused_through = async || {
         let args = json!({"editors": RICH_EDITORS});
-        let answer = element.call(&on, EDITOR_TAKES_CLICK_FN, args).await;
-        matches!(answer, Ok(Value::Bool(true)))
+        let at = element.call(&on, FOCUSED_THROUGH_FN, args).await.ok()?;
+        point_of(&at)
     };
-    if !editor_takes_click().await {
+    let Some((x, y)) = focused_through().await else {
+        return Err(refusal);
+    };
+    if matches!(around_frame(&on, x, y).await, Around::Covered { .. }) {
         return Err(refusal);
     }
     let landing = resolve_point(&on, &target, None, effect).await?;
-    if editor_takes_click().await {
-        Ok(landing)
-    } else {
-        Err(refused("scrolled_occluded"))
-    }
+    let Some((x, y)) = focused_through().await else {
+        return Err(refused("scrolled_occluded"));
+    };
+    covered_after_scroll(&on, x, y).await?;
+    Ok(landing)
 }
 
 /// The landing point of a target; scrolling an element into view starts the effect. With hit the target must

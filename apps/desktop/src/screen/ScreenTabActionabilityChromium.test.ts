@@ -40,6 +40,8 @@ const PAGES: Record<string, string> = {
   "/typing": `<!doctype html><body style="margin:0"><input id="covered"><input id="other" style="position:fixed;z-index:1;top:200px">
     <div id="modal" role="dialog" style="position:fixed;inset:0 0 auto;height:60px;background:#ccc"></div>
     <div style="margin-top:80px"><input id="robbed" onfocus="other.focus()"><div id="robbedRich" contenteditable onfocus="other.focus()">rich</div></div>
+    <div style="position:relative"><input id="named" style="width:200px"><label for="named" style="position:absolute;left:0;top:0;width:200px;height:20px">Name</label></div>
+    <div class="CodeMirror" style="position:relative;height:60px;background:#eee" onmousedown="event.preventDefault(); requestAnimationFrame(() => clipped.focus())"><div style="overflow:hidden;position:relative;width:3px;height:0"><textarea id="clipped" style="position:absolute;width:30px;height:16px"></textarea></div></div>
     <div class="monaco-editor" style="position:relative;height:60px"><textarea id="catcher" style="position:absolute;left:9px;top:9px;z-index:-1"></textarea>
       <div style="height:60px" onmousedown="event.preventDefault(); catcher.focus()">code</div></div><div id="host"></div>
     <script>host.attachShadow({ mode: "open" }).innerHTML = "<input id='deep'>"; window.edits = [];
@@ -135,8 +137,8 @@ describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "
       for (const op of ["type_text", "set_value"]) assert.deepEqual(await tab.run(op, { target: css(`#${id}`), text: "X" }), { kind: "refused", reason }, `${op} ${id}`);
     }
     assert.equal(tab.sent.some((each) => /insertText|KeyEvent/.test(each.method)), false);
-    for (const id of ["catcher", "deep"]) assert.equal((await tab.run("type_text", { target: css(`#${id}`), text: "X" })).kind, "ok", id);
-    assert.deepEqual(await tab.evaluate("edits"), ["catcher", "deep"]);
+    for (const id of ["catcher", "clipped", "named", "deep"]) assert.equal((await tab.run("type_text", { target: css(`#${id}`), text: "X" })).kind, "ok", id);
+    assert.deepEqual(await tab.evaluate("edits"), ["catcher", "clipped", "named", "deep"]);
   });
 
   it("does not scroll a page behind a modal, and refuses when no scroll frees the target", async () => {
