@@ -130,6 +130,13 @@ impl ChildProcess {
             }
         }
     }
+    fn reply_to_bind(&mut self, cell_id: &str, reference: &Value) {
+        let bind = self.next_work();
+        self.send(json!({
+            "t": "reply", "cellId": cell_id, "callId": bind["callId"],
+            "result": {"v": {"targetRef": reference}}
+        }));
+    }
     fn cell(&mut self, id: &str, code: &str) {
         self.cell_with_limits(id, code, json!({}));
     }
@@ -163,9 +170,8 @@ fn multistep_inputs_validate_before_the_preliminary_click() {
       }
       return true;
     })()"#);
-    let bind = p.next_work();
     let reference = target_ref("tab", "one");
-    p.send(json!({"t":"reply","cellId":"multi-invalid","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("multi-invalid", &reference);
     let result = p.next_work();
     assert_eq!(result["t"], "result", "unexpected frame: {result}");
     assert_eq!(result["value"], true, "{result}");
@@ -185,9 +191,8 @@ fn implicit_observation_input_options_validate_before_read() {
       }
       return true;
     })()"#);
-    let bind = p.next_work();
     let reference = target_ref("app", "one");
-    p.send(json!({"t":"reply","cellId":"implicit-invalid","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("implicit-invalid", &reference);
     let result = p.next_work();
     assert_eq!(result["t"], "result", "unexpected frame: {result}");
     assert_eq!(result["value"], true, "{result}");
@@ -257,9 +262,8 @@ fn multistep_inputs_report_prior_click_when_final_step_is_refused() {
             if observed { "await tab.observe();" } else { "" }
         );
         p.cell(name, &code);
-        let bind = p.next_work();
         let reference = target_ref("tab", "one");
-        p.send(json!({"t":"reply","cellId":name,"callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        p.reply_to_bind(name, &reference);
         if observed {
             let observe = p.next_work();
             let element = json!({"targetId":"one","observationId":"obs","index":1});
@@ -294,9 +298,8 @@ fn implicit_observation_followed_by_input_failure_preserves_unsent_error_code() 
         "implicit-failure",
         "const app = await screen.app(); try { await app.click('Missing'); return false } catch (e) { return ({code:e.code,nothingSent:e.nothingSent}) }",
     );
-    let bind = p.next_work();
     let reference = target_ref("app", "one");
-    p.send(json!({"t":"reply","cellId":"implicit-failure","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("implicit-failure", &reference);
     let observe = p.next_work();
     assert_eq!(observe["method"], "get_accessibility_tree", "{observe}");
     p.send(json!({"t":"reply","cellId":"implicit-failure","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[]}}}));
@@ -332,9 +335,8 @@ fn uncaught_multistep_error_keeps_possible_effect_and_call_ids() {
         "uncaught-multi",
         "const tab = await screen.tab(); return await tab.press('Enter','button')",
     );
-    let bind = p.next_work();
     let reference = target_ref("tab", "one");
-    p.send(json!({"t":"reply","cellId":"uncaught-multi","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("uncaught-multi", &reference);
     let click = p.next_work();
     p.send(
         json!({"t":"reply","cellId":"uncaught-multi","callId":click["callId"],"result":{"v":{}}}),
@@ -361,9 +363,8 @@ fn uncaught_error_bound_to_an_uninitialized_const_keeps_its_receipt() {
         "uncaught-const",
         "const tab = await screen.tab(); const r = await tab.press('Enter','button'); return r",
     );
-    let bind = p.next_work();
     let reference = target_ref("tab", "one");
-    p.send(json!({"t":"reply","cellId":"uncaught-const","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("uncaught-const", &reference);
     let click = p.next_work();
     p.send(
         json!({"t":"reply","cellId":"uncaught-const","callId":click["callId"],"result":{"v":{}}}),
@@ -385,9 +386,8 @@ fn uncaught_error_bound_to_an_uninitialized_const_keeps_its_receipt() {
 fn screenshot_failure_after_observation_reports_both_calls() {
     let mut p = ChildProcess::new();
     p.cell("shot-fail", "const app = await screen.app(); try { await app.observe({screenshot:true}); return false } catch (e) { return ({code:e.code,nothingSent:e.nothingSent,detail:e.detail}) }");
-    let bind = p.next_work();
     let reference = target_ref("app", "one");
-    p.send(json!({"t":"reply","cellId":"shot-fail","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("shot-fail", &reference);
     let observe = p.next_work();
     p.send(json!({"t":"reply","cellId":"shot-fail","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[]}}}));
     let screenshot = p.next_work();
@@ -473,9 +473,8 @@ fn each_binding_keeps_its_own_host_reference() {
 fn prelude_realm_intrinsics_remain_immutable_when_reached_by_guest() {
     let mut p = ChildProcess::new();
     p.cell("realm", "const tab = await screen.tab(); const g = await screen.tab.constructor('return globalThis')(); for (const f of [() => g.JSON.stringify = () => '[]', () => g.Array.prototype.map = () => [], () => g.Map.prototype.get = () => 1, () => g.Promise.prototype.then = () => 1, () => g.Object.prototype.toJSON = () => ({targetRef:{id:'other'}})]) { try { f() } catch (_) {} } await tab.status(); return 1");
-    let bind = p.next_work();
     let reference = target_ref("tab", "original");
-    p.send(json!({"t":"reply","cellId":"realm","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("realm", &reference);
     let call = p.next_work();
     assert_eq!(call["method"], "tab_status", "{call}");
     assert_eq!(call["targetRef"], reference, "{call}");
@@ -612,9 +611,8 @@ fn valid_observed_targets_dispatch_one_input_each() {
         }})()"#
         );
         p.cell("valid-target", &code);
-        let bind = p.next_work();
         let reference = target_ref(kind, "one");
-        p.send(json!({"t":"reply","cellId":"valid-target","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        p.reply_to_bind("valid-target", &reference);
         let observation = p.next_work();
         let element = json!({"targetId":"one","observationId":"obs","index":1});
         p.send(json!({"t":"reply","cellId":"valid-target","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
@@ -663,9 +661,8 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
         }})()"#
         );
         p.cell("legacy-target", &code);
-        let bind = p.next_work();
         let reference = target_ref(kind, "one");
-        p.send(json!({"t":"reply","cellId":"legacy-target","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        p.reply_to_bind("legacy-target", &reference);
         let observation = p.next_work();
         let element = json!({"targetId":"one","observationId":"obs","index":1});
         p.send(json!({"t":"reply","cellId":"legacy-target","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
@@ -682,9 +679,8 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
 fn low_level_click_requires_an_element() {
     let mut p = ChildProcess::new();
     p.cell("low-input", "const tab = await screen.tab(); try { await screen.click({targetRef: tab.targetRef}); return false } catch (e) { return e.nothingSent === true }");
-    let bind = p.next_work();
     let reference = target_ref("tab", "one");
-    p.send(json!({"t":"reply","cellId":"low-input","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("low-input", &reference);
     let result = p.next_work();
     assert_eq!(result["t"], "result", "unexpected input: {result}");
     assert_eq!(result["value"], true, "{result}");
@@ -697,9 +693,8 @@ fn legacy_targetless_scroll_sends_deltas() {
         "legacy-scroll",
         "const tab = await screen.tab(); await tab.scroll({deltaY:120}); return true",
     );
-    let bind = p.next_work();
     let reference = target_ref("tab", "one");
-    p.send(json!({"t":"reply","cellId":"legacy-scroll","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("legacy-scroll", &reference);
     let input = p.next_work();
     assert_eq!(input["method"], "scroll", "{input}");
     assert_eq!(input["args"], json!([{"targetRef":reference,"deltaY":120}]));
@@ -713,9 +708,8 @@ fn legacy_targetless_scroll_sends_deltas() {
 fn newer_observation_retires_old_handle() {
     let mut p = ChildProcess::new();
     p.cell("retired", "const tab = await screen.tab(); const a = await tab.observe(); const held = a.ref(1); await tab.observe({diff:false}); try { await tab.click(held); return false } catch (e) { return e.code === 'stale_reference' && e.nothingSent === true }");
-    let bind = p.next_work();
     let reference = target_ref("tab", "one");
-    p.send(json!({"t":"reply","cellId":"retired","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("retired", &reference);
     for id in ["old", "new"] {
         let observe = p.next_work();
         assert_eq!(observe["method"], "observe", "{observe}");
@@ -769,9 +763,8 @@ fn low_level_target_inputs_refuse_missing_and_raw_targets() {
 fn pagination_keeps_handles_from_same_observation() {
     let mut p = ChildProcess::new();
     p.cell("page-handle", "const app = await screen.app(); const a = await app.observe(); const held = a.ref(1); await app.observe({after:'next'}); await app.click(held); return true");
-    let bind = p.next_work();
     let reference = target_ref("app", "one");
-    p.send(json!({"t":"reply","cellId":"page-handle","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("page-handle", &reference);
     let element = json!({"targetId":"one","observationId":"same","index":1});
     for index in 0..2 {
         let observe = p.next_work();
@@ -815,9 +808,8 @@ fn observation_on_second_binding_retires_first_binding_handle() {
 fn low_level_selector_and_focused_input_keep_wire_forms() {
     let mut p = ChildProcess::new();
     p.cell("low-valid", "const tab = await screen.tab(); await screen.click({targetRef:tab.targetRef, selector:'button'}); await screen.type_text({targetRef:tab.targetRef, text:'hello'}); await screen.press_key({targetRef:tab.targetRef, key:'Enter'}); await screen.scroll({targetRef:tab.targetRef, deltaY:120}); return true");
-    let bind = p.next_work();
     let reference = target_ref("tab", "one");
-    p.send(json!({"t":"reply","cellId":"low-valid","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("low-valid", &reference);
     for (method, arg) in [
         ("click", json!({"selector":"button"})),
         ("type_text", json!({"text":"hello"})),
@@ -912,9 +904,8 @@ fn exported_low_level_inputs_reject_raw_element_references() {
           return inputs;"#
         );
         p.cell("all-low-inputs-setup", &setup);
-        let bind = p.next_work();
         let reference = target_ref(kind, "one");
-        p.send(json!({"t":"reply","cellId":"all-low-inputs-setup","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        p.reply_to_bind("all-low-inputs-setup", &reference);
         let setup_result = p.next_work();
         assert_eq!(
             setup_result["t"], "result",
@@ -970,9 +961,8 @@ fn declared_target_slots_refuse_bad_targets_without_frames() {
           return Object.keys(slots);"#
         );
         p.cell("all-target-slots-setup", &setup);
-        let bind = p.next_work();
         let reference = target_ref(kind, "one");
-        p.send(json!({"t":"reply","cellId":"all-target-slots-setup","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        p.reply_to_bind("all-target-slots-setup", &reference);
         let observe = p.next_work();
         assert_eq!(
             observe["method"],
@@ -1038,9 +1028,8 @@ fn v1_tab_wait_and_click_calling_forms() {
       }
       return true;
     })()"#);
-    let bind = p.next_work();
     let reference = target_ref("tab", "one");
-    p.send(json!({"t":"reply","cellId":"v1-tab","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("v1-tab", &reference);
     for (method, arg) in [
         (
             "wait_for",
@@ -1080,9 +1069,8 @@ fn v1_app_verify_and_hover_receipt_or_refusal() {
       try { await app.hover({window:[30,40]}, {timeoutMs: 5}); return 'option'; } catch (e) { if (e.code !== 'invalid_argument' || !e.nothingSent) return 'option'; }
       return (await app.verify({role:'AXButton',name:'Apply'})).met;
     })()"#);
-    let bind = p.next_work();
     let reference = target_ref("app", "one");
-    p.send(json!({"t":"reply","cellId":"v1-verify","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("v1-verify", &reference);
     let hover = p.next_work();
     assert_eq!(hover["method"], "hover", "{hover}");
     assert_eq!(
@@ -1122,9 +1110,8 @@ fn v1_app_observed_elements_window_points_and_keyboard() {
       return true;
     })()"#,
     );
-    let bind = p.next_work();
     let reference = target_ref("app", "one");
-    p.send(json!({"t":"reply","cellId":"v1-app","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("v1-app", &reference);
     let observation = p.next_work();
     let element = |index| json!({"targetId":"one","observationId":"obs","index":index});
     let elements = json!([
@@ -1185,9 +1172,8 @@ fn v1_tab_legacy_point_and_screenshot_point_retirement() {
       await tab.navigate('https://example.test/next');
       try { await tab.click([10,10]); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
     })()"#);
-    let bind = p.next_work();
     let reference = target_ref("tab", "one");
-    p.send(json!({"t":"reply","cellId":"v1-points","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("v1-points", &reference);
     let observation = p.next_work();
     assert_eq!(observation["method"], "observe");
     let image =
@@ -1243,9 +1229,8 @@ fn v1_handle_identity_copies_nesting_and_retirement() {
       await app.observe({diff:false});
       try { await app.click(handle); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
     })()"#);
-    let bind = p.next_work();
     let reference = target_ref("app", "one");
-    p.send(json!({"t":"reply","cellId":"v1-handles","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("v1-handles", &reference);
     let element = json!({"targetId":"one","observationId":"old","index":1});
     let observe = p.next_work();
     p.send(json!({"t":"reply","cellId":"v1-handles","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"old","elements":[{"index":1,"name":"Apply","role":"button","ref":element}]}}}));
@@ -1299,9 +1284,8 @@ fn v1_app_implicit_observation_and_screenshot_pixels() {
       await app.scroll([20,16],'up',2);
       return true;
     })()"#);
-    let bind = p.next_work();
     let reference = target_ref("app", "one");
-    p.send(json!({"t":"reply","cellId":"v1-app-pixels","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("v1-app-pixels", &reference);
     let element = json!({"targetId":"one","observationId":"obs","index":1});
     let observe = p.next_work();
     assert_eq!(observe["method"], "get_accessibility_tree", "{observe}");
@@ -1401,9 +1385,8 @@ fn low_level_typing_retires_bound_tab_screenshot_points() {
       await screen.type_text({targetRef:tab.targetRef,text:'hello'});
       try { await tab.click([1,2]); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
     })()"#);
-    let bind = p.next_work();
     let reference = target_ref("tab", "one");
-    p.send(json!({"t":"reply","cellId":"low-retire","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("low-retire", &reference);
     let observation = p.next_work();
     p.send(json!({"t":"reply","cellId":"low-retire","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":{"observationId":"obs","regionId":"region"}}}}));
     let input = p.next_work();
@@ -1422,9 +1405,8 @@ fn low_level_navigation_retires_bound_tab_screenshot_points() {
       await screen.navigate_tab({targetRef:tab.targetRef,url:'https://example.test/next'});
       try { await tab.click([1,2]); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
     })()"#);
-    let bind = p.next_work();
     let reference = target_ref("tab", "one");
-    p.send(json!({"t":"reply","cellId":"low-nav-retire","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind("low-nav-retire", &reference);
     let observation = p.next_work();
     p.send(json!({"t":"reply","cellId":"low-nav-retire","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":{"observationId":"obs","regionId":"region"}}}}));
     let input = p.next_work();
@@ -1461,9 +1443,8 @@ fn empty_element_targets_are_refused_without_observation_or_input() {
         "#
         );
         p.cell("empty-target", &code);
-        let bind = p.next_work();
         let reference = target_ref(kind, "one");
-        p.send(json!({"t":"reply","cellId":"empty-target","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        p.reply_to_bind("empty-target", &reference);
         if observed {
             let call = p.next_work();
             assert_eq!(
@@ -1516,9 +1497,8 @@ fn invalid_target_shapes_never_observe_or_dispatch_input() {
             "#
             );
             p.cell("bad-target", &code);
-            let bind = p.next_work();
             let reference = target_ref(kind, "one");
-            p.send(json!({"t":"reply","cellId":"bad-target","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+            p.reply_to_bind("bad-target", &reference);
             if observed {
                 let call = p.next_work();
                 assert_eq!(
@@ -2933,9 +2913,8 @@ fn app_batch_refuses_bad_steps_before_any_goes_out() {
 fn delta_cell(id: &str, code: &str, replies: Vec<Value>) -> (Value, Vec<Value>) {
     let mut p = ChildProcess::new();
     p.cell(id, &format!("const app = await screen.app(); {code}"));
-    let bind = p.next_work();
     let reference = target_ref("app", "one");
-    p.send(json!({"t":"reply","cellId":id,"callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    p.reply_to_bind(id, &reference);
     let mut replies = replies.into_iter();
     let mut calls = Vec::new();
     loop {
