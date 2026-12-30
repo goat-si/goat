@@ -333,6 +333,7 @@ export async function startFixtureServers(): Promise<FixtureServers> {
 <h1 style="top:0;left:20px">Sign in</h1>
 <input id="email" name="email" style="top:100px;left:20px"><label for="email" style="top:100px;left:20px">Email</label>
 <input id="secret" type="password" aria-label="Password" value="S3cr3tPass!" style="top:160px;left:20px;background:#ff0000;border:0;animation:slide 1s linear infinite alternate">
+<input id="pin" type="password" aria-label="PIN" style="top:460px;left:20px;pointer-events:none"><label id="pin-label" for="pin" style="top:460px;left:20px">PIN</label>
 <input id="code" type="number" aria-label="Security code" value="482913" style="top:220px;left:20px">
 <div id="box" role="textbox" tabindex="0" aria-label="Verification code" style="top:340px;left:20px;background:#fff">730164</div>
 <div id="note" role="textbox" tabindex="0" aria-label="Note" style="top:400px;left:20px;background:#fff">Shared note</div>

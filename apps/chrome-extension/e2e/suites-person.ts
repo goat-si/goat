@@ -174,6 +174,7 @@ export async function runSuite8AttachedTab(harness: ChromeExtensionE2EHarness, f
     await ok("type_text", { target: at("#email"), text: "a@example.com" });
     for (const [op, request] of [
       ["click", { target: at("#secret") }],
+      ["click", { target: at("#pin-label") }],
       ["set_value", { target: at("#secret"), text: "x" }],
       ["type_text", { target: at("#code"), text: "1" }],
       ["evaluate", { expression: "document.querySelector('#secret').value = 'x'" }],

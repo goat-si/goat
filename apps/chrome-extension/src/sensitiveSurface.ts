@@ -123,7 +123,8 @@ export function buildSensitiveSurfaceProbeExpression(
     };
     const deepKind = (el) => {
       for (let cur = el; cur; cur = cur.parentElement || cur.getRootNode().host) {
-        const kind = fieldKind(cur);
+        // A press on a label goes on to the field it names.
+        const kind = fieldKind(cur) || (cur.tagName === "LABEL" ? fieldKind(cur.control) : null);
         if (kind) return kind;
       }
       return null;

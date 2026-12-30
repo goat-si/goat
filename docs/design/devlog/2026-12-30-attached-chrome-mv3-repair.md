@@ -69,3 +69,4 @@ Recorded with exact commands in each pull request.
 7. A dialog the person answers in the few milliseconds before the agent's answer reaches the extension can hand that
    answer to the next dialog. The extension refuses it from there on.
 8. The control bar stays on a page that was let go while it asked something, until the next navigation.
+9. The frame check before unloading an agent's page misses a frame in a shadow root and one the page removed again.
