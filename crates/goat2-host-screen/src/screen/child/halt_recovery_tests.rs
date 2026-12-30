@@ -6,9 +6,7 @@ use super::*;
 
 #[tokio::test]
 async fn only_a_whole_fresh_read_of_the_same_window_lifts_the_cells_halt() {
-    use super::super::app_port::{
-        AppBinding, AppError, AppMethod, AppReply, Effect, fake::FakeApp,
-    };
+    use super::super::app_port::{AppBinding, AppMethod, AppReply, Effect, fake::FakeApp};
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
@@ -87,11 +85,11 @@ async fn only_a_whole_fresh_read_of_the_same_window_lifts_the_cells_halt() {
     let app = Arc::new(FakeApp::new());
     app.push(
         AppMethod::Click,
-        Err(AppError::new(
-            "unknown_outcome",
-            "may have landed",
-            Effect::Unknown,
-        )),
+        Ok(AppReply {
+            value: json!({"category": "refused", "result": null, "refusal": {"recoverable": true, "effectStarted": true}}),
+            effect: Effect::Unknown,
+            image: None,
+        }),
     );
     let observation = |extra: &str| AppReply {
         value: json!({"observationId": "obs", "elements": [], "indexedText": extra}),
@@ -147,10 +145,10 @@ async fn only_a_whole_fresh_read_of_the_same_window_lifts_the_cells_halt() {
         .await
         .expect("cell completes");
     let value = &out.frame["value"];
-    assert_eq!(value[0]["error"]["code"], "unknown_outcome", "{value}");
+    assert_eq!(value[0]["result"]["c"], "refused", "{value}");
     assert_eq!(
         value[1]["error"]["code"], "not_run",
-        "halted after the unknown click"
+        "halted after a refusal that may still land"
     );
     assert!(value[2].get("result").is_some(), "{}", value[2]);
     assert_eq!(

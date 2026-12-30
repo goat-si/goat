@@ -3,80 +3,67 @@
 #[cfg(unix)]
 #[tokio::test]
 async fn silent_ax_value_drop_downgrades_to_not_sent_refusal_while_applied_write_confirms() {
+    // Field 1 is AX and answers "confirmed". Field 2 is in a Windows file dialog, which leaves an
+    // empty value out, and answers with an error that does not say whether it wrote.
     let rig = DriverRig::bound_with(|dir| {
         format!(
             r#"
         state_file = {state_file:?}
+        held = lambda t, d: open(state_file + t).read() if os.path.exists(state_file + t) else d
         if name == "get_window_state":
-            cur = open(state_file).read() if os.path.exists(state_file) else "initial_val"
-            reply_win(req_id, title="Editor", bounds={{"x":0,"y":0,"width":500,"height":400}}, snap="snap-ax",
-                md=f'- [0] AXWindow "Editor"\n  - [1] AXTextField "Title" value="{{cur}}"',
+            name_field = {{"element_index":2,"element_token":"t2","parent_index":0,"role":"Edit","label":"File name:","automation_id":"1148","actions":["set_value"],"frame":{{"x":10,"y":50,"w":200,"h":30}}}}
+            if held("t2", ""): name_field["value"] = held("t2", "")
+            reply_win(req_id, title="Editor", bounds={{"x":0,"y":0,"width":500,"height":400}}, snap="snap-ax", complete=held("asked", "t1") == "t1",
+                md='- [0] AXWindow "Editor"\n  - [1] AXTextField "Title"\n  - [2] Edit "File name:"',
+                extra_sc={{"observation_incomplete_reasons":[{{"kind":"policy_omission","detail":"offscreen"}}]}},
                 elems=[
                     {{"element_index":0,"element_token":"t0","role":"AXWindow","label":"Editor","frame":{{"x":0,"y":0,"w":500,"h":400}}}},
-                    {{"element_index":1,"element_token":"t1","parent_index":0,"role":"AXTextField","label":"Title","identifier":"doc-title","value":cur,"editable":True,"settable":True,"frame":{{"x":10,"y":10,"w":200,"h":30}}}}
+                    {{"element_index":1,"element_token":"t1","parent_index":0,"role":"AXTextField","label":"Title","identifier":"doc-title","value":held("t1", "initial_val"),"editable":True,"settable":True,"frame":{{"x":10,"y":10,"w":200,"h":30}}}},
+                    name_field
                 ]); handled = True
         elif name == "set_value":
-            if args.get("value", "") == "applied_value": open(state_file, "w").write("applied_value")
-            reply_ok(req_id, {{"effect":"confirmed"}}); handled = True
+            open(state_file + "asked", "w").write(args["element_token"])
+            if args["value"] == "applied_value": open(state_file + args["element_token"], "w").write("applied_value")
+            reply_ok(req_id, {{"effect":"confirmed"}}) if args["element_token"] == "t1" else reply_err(req_id, {{}}); handled = True
 "#,
-            state_file = dir.join("field_val.txt").display().to_string(),
+            state_file = dir.join("field_val.").display().to_string(),
         )
     })
     .await;
 
-    let obs = rig
-        .engine
-        .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
-        .await
-        .expect("observe");
-    let el_ref = elem_ref(&obs, 1);
+    for (field, effect) in [(1, Effect::NotSent), (2, Effect::Unknown)] {
+        let obs = rig
+            .engine
+            .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("observe");
+        let set = |value: &str| {
+            let args = json!({"elementRef": elem_ref(&obs, field), "value": value});
+            rig.engine.call(bound_ctx(), AppMethod::SetValue, args)
+        };
+        let dropped = set("silent_drop_secret_value").await.expect("silent drop");
+        let refusal = &dropped.value["refusal"];
+        assert_eq!(
+            (dropped.effect, &refusal["code"], &refusal["nothingSent"]),
+            (
+                effect,
+                &json!("ax_value_not_applied"),
+                &json!(effect == Effect::NotSent)
+            )
+        );
+        let serialized = dropped.value.to_string();
+        assert!(
+            !serialized.contains("silent_drop_secret_value") && !serialized.contains("initial_val")
+        );
 
-    let dropped = rig
-        .engine
-        .call(
-            bound_ctx(),
-            AppMethod::SetValue,
-            json!({"elementRef": el_ref, "value": "silent_drop_secret_value"}),
-        )
-        .await
-        .expect("silent drop");
-    assert_eq!(
-        (
-            dropped.effect,
-            &dropped.value["category"],
-            &dropped.value["refusal"]["code"]
-        ),
-        (
-            Effect::NotSent,
-            &json!("refused"),
-            &json!("ax_value_not_applied")
-        )
-    );
-    let serialized = dropped.value.to_string();
-    assert!(
-        !serialized.contains("silent_drop_secret_value") && !serialized.contains("initial_val")
-    );
-
-    let applied = rig
-        .engine
-        .call(
-            bound_ctx(),
-            AppMethod::SetValue,
-            json!({"elementRef": el_ref, "value": "applied_value"}),
-        )
-        .await
-        .expect("applied");
-    assert_eq!(
-        (applied.effect, &applied.value["category"]),
-        (Effect::Started, &json!("confirmed"))
-    );
-    assert!(
-        applied.value["evidence"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v == "observed:ax_value_verified")
-    );
+        let applied = set("applied_value").await.expect("applied");
+        assert_eq!(
+            (applied.effect, &applied.value["category"]),
+            (Effect::Started, &json!("confirmed"))
+        );
+        let evidence = applied.value["evidence"].as_array().unwrap();
+        assert!(evidence.iter().any(|v| v == "observed:ax_value_verified"));
+    }
 }
 
 #[cfg(unix)]

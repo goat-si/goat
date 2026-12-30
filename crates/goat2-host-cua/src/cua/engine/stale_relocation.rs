@@ -112,6 +112,7 @@ impl FreshTree {
             driver_value(&self.envelope),
         );
         bound.full_rows = self.whole.then(|| self.rows.clone());
+        bound.empty_fields_known = false;
         bound.rows = Some(self.rows);
         bound.rows_carried = false;
         bound.elements_by_token = Some(self.guards);

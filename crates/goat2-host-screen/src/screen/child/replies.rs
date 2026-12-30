@@ -181,13 +181,17 @@ pub(super) fn format_app_reply_response(
                 if !warnings.is_empty() {
                     result.insert("w".into(), Value::Array(warnings));
                 }
+                // An input that may still land needs a fresh read before the next one.
+                let may_land = refusal
+                    .as_ref()
+                    .is_some_and(|r| r["effectStarted"] == Value::Bool(true));
                 if let Some(r) = refusal {
                     result.insert("r".into(), r);
                 }
                 return FormattedAppReply {
                     response: json!({"result": Value::Object(result)}),
                     halts_batch: true,
-                    halts_cell: false,
+                    halts_cell: may_land,
                 };
             }
             return FormattedAppReply {

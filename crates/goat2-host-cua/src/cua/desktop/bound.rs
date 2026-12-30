@@ -50,6 +50,8 @@ pub struct BoundWindow {
     pub pages: Option<DesktopPages>,
     pub rows: Option<Vec<DesktopRow>>,
     pub full_rows: Option<Vec<DesktopRow>>,
+    /// Whether a field without a value in `full_rows` is known to be empty.
+    pub empty_fields_known: bool,
     /// The last whole tree returned to the cell, which a later diff read is compared with.
     pub shown_tree: Option<super::observe::host_diff::ShownTree>,
     pub last_tree: Option<KeptTree>,
@@ -139,6 +141,7 @@ impl BoundWindow {
             pages: None,
             rows: None,
             full_rows: None,
+            empty_fields_known: false,
             shown_tree: None,
             last_tree: None,
             delta_base: None,

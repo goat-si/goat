@@ -382,7 +382,7 @@ impl CuaAppEngine {
         };
         // The value a typed or set-value write sends, kept only to check a tree change against it
         // (confirm_by_tree); it is never logged or put into evidence.
-        let written_value = match tool {
+        let mut written_value = match tool {
             "type_text" | "type_text_chars" => forwarded.get("text"),
             "set_value" => forwarded.get("value"),
             _ => None,
@@ -729,7 +729,9 @@ impl CuaAppEngine {
             }
         }
         if let Some(pre) = pre_write_ax.as_ref()
-            && ambiguous_error.is_none()
+            // A committed edit may have cleared its field.
+            && (ambiguous_error.is_none()
+                || !crate::cua::desktop::expected_change::driver_committed_the_edit(&reply))
             && !hit_close
             && !verify_window_changed
         {
@@ -742,10 +744,21 @@ impl CuaAppEngine {
                     full_rows_baseline.as_ref(),
                     pre,
                     result,
+                    ambiguous_error.is_some(),
                 )
                 .await?
             {
-                reliability::ReadbackCheckOutcome::Continue(updated) => result = updated,
+                reliability::ReadbackCheckOutcome::Continue(updated) => {
+                    if updated.category == DispatchCategory::Confirmed {
+                        ambiguous_error = None;
+                    }
+                    result = updated;
+                }
+                reliability::ReadbackCheckOutcome::Hidden(unproven) => {
+                    result = unproven;
+                    // An empty text is found in no row.
+                    written_value = Some(String::new());
+                }
                 reliability::ReadbackCheckOutcome::SilentDropRefusal(reply) => return Ok(reply),
             }
         }

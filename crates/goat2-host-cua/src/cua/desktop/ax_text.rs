@@ -3,12 +3,13 @@
 //! when complete, non-degraded readback proves both value and tree unchanged. Otherwise an
 //! unverified write remains `Unknown` with possible commit.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::cua::action_outcome::{
     ActionOutcomeInput, EffectKind, OutcomeStatus, classify_action_outcome,
 };
 use crate::cua::desktop::driver_replies::{DispatchCategory, DispatchResult};
+use crate::cua::desktop::observe_read::DesktopRow;
 use crate::cua::refusal_routing::RecoveryAction;
 use crate::screen::app_port::{AppReply, Effect};
 
@@ -91,7 +92,8 @@ pub enum AxValueReadbackVerdict {
     /// Value changed partially/unexpectedly, was reformatted, or another row changed: cannot
     /// claim `NotSent` or `Confirmed`; stays `Unverifiable` (`Effect::Unknown`).
     TransformedOrDiverged,
-    /// Field is secure (`AXSecureTextField` role/subrole): readback is strictly skipped.
+    /// Field is secure (`AXSecureTextField` role/subrole) or the driver masked a part of its text:
+    /// nothing is compared.
     SecureSkipped,
     /// Post-write value could not be read back.
     Unreadable,
@@ -110,11 +112,22 @@ pub fn is_secure_ax_role_or_subrole(role: &str, subrole: Option<&str>) -> bool {
 }
 
 fn normalize_for_role(value: &str, role: &str) -> String {
-    if role.eq_ignore_ascii_case("AXTextArea") || role.eq_ignore_ascii_case("textarea") {
+    let several_lines = ["AXTextArea", "textarea", "Edit", "Document"];
+    if several_lines.iter().any(|r| role.eq_ignore_ascii_case(r)) {
         value.replace("\r\n", "\n").replace('\r', "\n")
     } else {
         value.to_owned()
     }
+}
+
+/// Whether two values are the same text in a field of this role.
+fn same_value(a: &str, b: &str, role: &str) -> bool {
+    normalize_for_role(a, role) == normalize_for_role(b, role)
+}
+
+/// The driver writes this over secrets, also inside a longer text. Its modules differ in case.
+fn is_masked(value: &str) -> bool {
+    value.to_ascii_lowercase().contains("[redacted]")
 }
 
 /// Evaluates whether a `set_value` call actually applied to its target element.
@@ -127,25 +140,22 @@ pub fn evaluate_ax_value_readback(
     subrole: Option<&str>,
     full_window_tree_unchanged: bool,
 ) -> AxValueReadbackVerdict {
-    if is_secure_ax_role_or_subrole(role, subrole) {
+    if is_secure_ax_role_or_subrole(role, subrole) || before.into_iter().chain(after).any(is_masked)
+    {
         return AxValueReadbackVerdict::SecureSkipped;
     }
-    let norm_req = normalize_for_role(requested, role);
-    if let Some(before_val) = before
-        && normalize_for_role(before_val, role) == norm_req
-    {
+    // Exact, so that a text that differs only in line ends is judged by the new read.
+    if before == Some(requested) {
         return AxValueReadbackVerdict::IdempotentAlreadyEqual;
     }
     let Some(after_val) = after else {
         return AxValueReadbackVerdict::Unreadable;
     };
-    let norm_after = normalize_for_role(after_val, role);
-    if norm_after == norm_req {
+    if same_value(after_val, requested, role) {
         return AxValueReadbackVerdict::Matched;
     }
-    if let Some(before_val) = before
-        && normalize_for_role(before_val, role) == norm_after
-        && full_window_tree_unchanged
+    if full_window_tree_unchanged
+        && before.is_some_and(|before| same_value(before, after_val, role))
     {
         return AxValueReadbackVerdict::SilentDropUnchanged;
     }
@@ -240,6 +250,42 @@ pub fn ax_value_not_applied_reply(mut evidence: Vec<String>) -> AppReply {
     }
 }
 
+/// Whether a field without a value is empty in this read. The Windows driver leaves an empty value
+/// out, and names a failed lookup only for the whole read.
+pub fn shows_empty_values(state: &Map<String, Value>) -> bool {
+    let reasons = state.get("observation_incomplete_reasons");
+    match reasons.and_then(Value::as_array) {
+        Some(list) if !list.is_empty() => list.iter().all(|r| r["kind"] != "provider_failure"),
+        _ => state.get("elements_complete") == Some(&Value::Bool(true)),
+    }
+}
+
+/// Whether the row is an empty text field, in a read that shows empty values. Other Windows controls
+/// can take a value they never show, such as a slider.
+pub fn known_empty(row: &DesktopRow, shows_empty: bool) -> bool {
+    shows_empty
+        && matches!(row.role.as_str(), "Edit" | "Document")
+        && row.text.is_none()
+        && row.raw_actions.iter().flatten().any(|a| a == "set_value")
+}
+
+/// The same refusal after an answer that left open whether the driver wrote. The text can still
+/// arrive, so the cell has to read the window again before it sends anything else.
+pub fn unchanged_after_uncertain_write(mut reply: AppReply) -> AppReply {
+    reply.effect = Effect::Unknown;
+    if let Some(refusal) = reply.value["refusal"].as_object_mut() {
+        refusal.remove("playbook");
+        refusal.extend(json!({
+            "effectStarted": true,
+            "nothingSent": false,
+            "reason": "The driver could not say whether it set the value. The field had not changed when it was read again.",
+            "nextStep": "The text can still arrive late, so call observe() and look at the field first. Only if it is still unchanged, enter the text with app.type(text, target), which inserts at the cursor.",
+            "nextCall": "await app.observe()",
+        }).as_object().cloned().unwrap_or_default());
+    }
+    reply
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,31 +347,31 @@ mod tests {
         assert_eq!(downgraded.category, DispatchCategory::Unverifiable);
         assert!(downgraded.safety.possible_commit);
 
-        // CRLF -> LF on AXTextArea matches cleanly.
-        assert_eq!(
-            evaluate_ax_value_readback(
-                Some("old"),
-                "line1\r\nline2",
-                Some("line1\nline2"),
-                "AXTextArea",
-                None,
-                false
-            ),
-            AxValueReadbackVerdict::Matched
-        );
+        // CRLF -> LF matches cleanly, but only in the text read after the write.
+        for role in ["AXTextArea", "Edit", "Document"] {
+            let read = |after| {
+                let before = Some("line1\nline2");
+                evaluate_ax_value_readback(before, "line1\r\nline2", after, role, None, true)
+            };
+            assert_eq!(read(Some("line1\nline2")), AxValueReadbackVerdict::Matched);
+            assert_eq!(
+                read(Some("x")),
+                AxValueReadbackVerdict::TransformedOrDiverged
+            );
+        }
 
-        // Secure subrole skips readback completely.
-        assert_eq!(
-            evaluate_ax_value_readback(
-                Some("old"),
-                "secret123",
-                Some("old"),
-                "AXTextField",
-                Some("AXSecureTextField"),
-                true
-            ),
-            AxValueReadbackVerdict::SecureSkipped
-        );
+        // A secure subrole or text the driver masked proves nothing.
+        for (shown, subrole) in [
+            ("old", Some("AXSecureTextField")),
+            ("[REDACTED]", None),
+            ("card [redacted], Kim", None),
+        ] {
+            let same = Some(shown);
+            assert_eq!(
+                evaluate_ax_value_readback(same, "new", same, "Edit", subrole, true),
+                AxValueReadbackVerdict::SecureSkipped
+            );
+        }
     }
 
     #[test]

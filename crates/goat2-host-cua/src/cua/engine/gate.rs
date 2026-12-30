@@ -822,6 +822,10 @@ impl CuaAppEngine {
             if crate::cua::desktop::expected_change::driver_reported_ambiguous_effect(
                 &envelope, &error,
             ) {
+                if tool == "set_value" {
+                    let said = loggable_error(&envelope, forwarded["value"].as_str());
+                    tracing::debug!(target: "goat2_host::cua::engine", said, "set_value: the driver could not say whether it wrote");
+                }
                 return Ok(InputDispatch::Ambiguous {
                     envelope,
                     error: Box::new(error),
@@ -831,6 +835,14 @@ impl CuaAppEngine {
         }
         Ok(InputDispatch::Envelope(envelope))
     }
+}
+
+/// The driver's error text, unless it quotes something or repeats the value.
+fn loggable_error<'a>(envelope: &'a Value, value: Option<&str>) -> &'a str {
+    let said = envelope["result"]["content"][0]["text"].as_str();
+    said.filter(|said| !said.contains(['"', '`']) && !said.contains(" '"))
+        .filter(|said| value.is_some_and(|value| value.is_empty() || !said.contains(value)))
+        .unwrap_or("withheld")
 }
 
 /// Whether a run_steps answer says outright that no step ran.
