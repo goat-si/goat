@@ -67,6 +67,11 @@ Made by the lane.
   blank on iOS, because the patch had the limit of a visual in a chat. `patch` now takes the surface, and a refused patch shows the notice.
 - Its P2 is fixed too: without the core iOS shows the error at once and does not rebuild the web view three times.
 - Not taken (P3): while a visual streams, a tag inside `<xmp>` shows as `\3C`. The final patch shows it as written.
+- Second round on `de6973f7ae`: the fixes are complete, but NO-GO with a new P1, fixed. Android put an SVG artifact into the interactive
+  shell, where its scripts ran. It did so on the base too. It now loads the SVG document of Rust, whose policy allows no script, and loads it
+  again when the theme changes. An SVG artifact gets the theme and styles any other SVG gets.
+- Left open (P3): on Android a finished visual that ends inside an emoji stays blank, because Rust cannot take half a character. On iOS an error
+  banner can stay when the same artifact page gets a new text that is too large, and closing the banner without the core shows the spinner again.
 
 ## Verification
 The counts of the final commit are in the pull request.
