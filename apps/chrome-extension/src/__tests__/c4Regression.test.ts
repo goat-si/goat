@@ -151,6 +151,15 @@ describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation
     expect(went()).toEqual([]);
     await h.dbg.sendCommand(10, "Page.navigateToHistoryEntry", { entryId: 0 });
     expect(went()).toEqual([0]);
+
+    // The page the agent asked for needs no second look; one that comes back later was the person's doing.
+    const restored = () => h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { type: "BackForwardCacheRestore", frame: { id: "main", url: "https://app.example.com/a" } });
+    restored();
+    expect(h.humanYield.isMustLookAgain(10)).toBe(false);
+    await h.dbg.sendCommand(10, "Page.navigateToHistoryEntry", { entryId: 0 });
+    await h.clock.advanceAsync(6_000);
+    restored();
+    expect(h.humanYield.isMustLookAgain(10)).toBe(true);
   });
 });
 

@@ -412,6 +412,16 @@ export async function handleDebuggerDetachHelper(
   }
 }
 
+/** Longest a page takes to come back after the agent went to it in the history. */
+const HISTORY_RESTORE_MS = 5_000;
+
+/** Whether a page came back from the cache without the agent asking for it. */
+function restoredUnasked(ctx: SessionHelperContext, runtime: AttachedTabRuntime, isRestore: boolean): boolean {
+  const askedAt = runtime.wentThroughHistoryAt;
+  runtime.wentThroughHistoryAt = null;
+  return isRestore && (askedAt === null || ctx.clock.monoNow() - askedAt > HISTORY_RESTORE_MS);
+}
+
 export function handleDebuggerEventHelper(
   ctx: SessionHelperContext,
   source: ChromeDebuggee,
@@ -483,7 +493,7 @@ export function handleDebuggerEventHelper(
         runtime.isolatedWorlds.clear();
         const frameUrl = typeof frame?.["url"] === "string" ? frame["url"] : undefined;
         ctx.revokeVaultForTabExceptUrl?.(tabId, frameUrl);
-        ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: isBfCacheRestore });
+        ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: restoredUnasked(ctx, runtime, isBfCacheRestore) });
         ctx.humanYield.resetOverlayForNavigation(tabId);
         void ctx.humanYield.mountOverlayAndWatch(tabId);
       } else if (isBfCacheRestore) {

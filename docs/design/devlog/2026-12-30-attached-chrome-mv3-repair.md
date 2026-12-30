@@ -44,4 +44,7 @@ Recorded with exact commands in each pull request.
 
 ## Open Gaps
 1. `page_wait.js` and `page_witness.js` keep narrower label patterns than the extension.
-2. observe with a scope filter stays refused on sign-in pages until `FILTER_IDS_IN_SCOPE_FN` (`ops.rs`) can be named.
+2. `redact.rs` has no label for an expiry date (`유효기간`), and the value sweep skips one and two characters, so a
+   two-digit expiry month in a field with only that label can show in a screenshot.
+3. Any `Page.captureScreenshot` ends the wait after a hand-back, also one the host refuses afterwards (as before).
+4. observe with a scope filter stays refused on sign-in pages until `FILTER_IDS_IN_SCOPE_FN` (`ops.rs`) can be named.

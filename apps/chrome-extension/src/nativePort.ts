@@ -229,6 +229,8 @@ export class NativePortManager {
   private handshake: HandshakeState | null = null;
   /** A hello waits for its challenge. The shim replays one it could not deliver, so a second would mix two handshakes. */
   private helloSent = false;
+  /** Runs from the host's running status until it is authenticated: a hello lost with an old host has no other end. */
+  private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   private epoch: string | null = null;
   private profileKey: string | null = null;
   private hostVersion: string | null = null;
@@ -486,15 +488,15 @@ export class NativePortManager {
     if (t === "host_status") {
       if (msg["running"] === false) {
         this.stopHeartbeat();
+        this.clearHandshakeTimer();
         this.authenticated = false;
         if (!this.helloSent) this.handshake = null;
         this.reassembler.clear();
         this.setStatus("connecting");
       } else if (msg["running"] === true && !this.authenticated && this.port !== null) {
         const port = this.port;
-        this.clock.setTimeout(() => {
-          if (this.port === port && !this.authenticated) this.disconnectInternal("handshake_timeout", true);
-        }, CHALLENGE_TTL_MS);
+        this.clearHandshakeTimer();
+        this.handshakeTimer = this.clock.setTimeout(() => this.disconnectInternal("handshake_timeout", true), CHALLENGE_TTL_MS);
         if (!this.helloSent) await this.beginHelloHandshake(port);
       }
       return;
@@ -660,6 +662,7 @@ export class NativePortManager {
       }
 
       this.authenticated = true;
+      this.clearHandshakeTimer();
       this.epoch = okFrame.epoch;
       this.profileKey = okFrame.profileKey;
       this.hostVersion = hs.hostVersion;
@@ -834,6 +837,7 @@ export class NativePortManager {
 
   private disconnectInternal(reason: string, shouldScheduleReconnect: boolean): void {
     this.stopHeartbeat();
+    this.clearHandshakeTimer();
     const port = this.port;
     this.port = null;
     this.authenticated = false;
@@ -868,6 +872,11 @@ export class NativePortManager {
       this.reconnectTimer = null;
       void this.connect();
     }, delay);
+  }
+
+  private clearHandshakeTimer(): void {
+    if (this.handshakeTimer !== null) this.clock.clearTimeout(this.handshakeTimer);
+    this.handshakeTimer = null;
   }
 
   private clearReconnectTimer(): void {

@@ -104,8 +104,8 @@ export interface AttachedTabRuntime {
   pinned: boolean;
   mainFrameId: string | null;
   hostEnabledNetwork: boolean;
-  /** The agent went through this tab's history, so a page back from the cache is the one it asked for. */
-  wentThroughHistory: boolean;
+  /** When the agent last went through this tab's history (monotonic), so the page it asked for is told from the person's. */
+  wentThroughHistoryAt: number | null;
 }
 
 export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
@@ -118,7 +118,7 @@ export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
     pinned: false,
     mainFrameId: null,
     hostEnabledNetwork: false,
-    wentThroughHistory: false,
+    wentThroughHistoryAt: null,
   };
 }
 

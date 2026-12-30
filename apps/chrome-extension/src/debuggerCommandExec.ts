@@ -25,6 +25,7 @@ import { passHitTestThroughOverlay } from "./controlBar.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import { BridgeOperationError, toErrorMessage, type CommandEffect } from "./protocol.ts";
 import { assertSensitiveSurfaceAllowed } from "./sensitiveSurface.ts";
+import type { ClockAdapter } from "./nativePort.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import {
   isCredentialForwardingCdpCommand,
@@ -32,6 +33,7 @@ import {
 } from "./vaultPermissionGate.ts";
 
 export interface CommandExecContext {
+  readonly clock: ClockAdapter;
   readonly api: DebuggerChromeApi;
   readonly urlGuard: UrlGuard;
   readonly humanYield: HumanYieldManager;
@@ -258,7 +260,7 @@ async function assertHistoryEntryAllowed(
       nothingSent: true,
     });
   }
-  runtime.wentThroughHistory = true;
+  runtime.wentThroughHistoryAt = ctx.clock.monoNow();
 }
 
 /** The command as it goes to Chrome: a hit test runs with the control bar out of the way. */

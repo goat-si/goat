@@ -110,7 +110,7 @@
   }
   function visitRoot(root) {
     if (!root) return;
-    var els = root.querySelectorAll ? root.querySelectorAll('input, textarea, [contenteditable]:not([contenteditable="false"])') : [];
+    var els = root.querySelectorAll ? root.querySelectorAll('input, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"]') : [];
     for (var i = 0; i < els.length; i += 1) {
       try {
         var el = els[i];

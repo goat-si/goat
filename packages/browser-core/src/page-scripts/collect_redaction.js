@@ -105,7 +105,7 @@
             } else opaque.push({reason:tag.toLowerCase(), rect:boxes[0]});
           }
           const type = tag === 'INPUT' ? (n.type || 'text').toLowerCase() : (tag === 'TEXTAREA' ? 'textarea' : tag === 'SELECT' ? 'select' : 'contenteditable');
-          const editable = n.isContentEditable && !(n.parentElement && n.parentElement.isContentEditable);
+          const editable = (n.isContentEditable && !(n.parentElement && n.parentElement.isContentEditable)) || (!/^(INPUT|TEXTAREA|SELECT)$/.test(tag) && attr.call(n, 'role') === 'textbox');
           const trackedSensitive = tracker && typeof tracker.isTrackedSensitive === 'function' ? Boolean(tracker.isTrackedSensitive(n)) : false;
           if (boxes.length && (trackedSensitive || tag === 'TEXTAREA' || tag === 'SELECT' || (tag === 'INPUT' && !/^(hidden|button|submit|reset|image|checkbox|radio|range|color|file)$/.test(type)) || editable)) {
             try {

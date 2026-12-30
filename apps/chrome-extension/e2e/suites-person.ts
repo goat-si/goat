@@ -169,7 +169,8 @@ export async function runSuite8AttachedTab(harness: ChromeExtensionE2EHarness, f
 
     // A sign-in page is read without its secrets, and only its ordinary fields can be used.
     const seen = JSON.stringify(await ok("observe"));
-    assert.ok(seen.includes("Continue") && !seen.includes("S3cr3tPass!") && !seen.includes("482913"), "observe shows the page and hides its secrets");
+    for (const shown of ["Continue", "Shared note"]) assert.ok(seen.includes(shown), `observe shows ${shown}`);
+    for (const secret of ["S3cr3tPass!", "482913", "730164"]) assert.ok(!seen.includes(secret), `observe hides ${secret}`);
     await ok("click", { target: at("#email") });
     await ok("type_text", { text: "a@example.com" });
     for (const [op, request] of [

@@ -319,7 +319,8 @@
 
   function fieldInfo(el, style) {
     var tag = el.tagName.toUpperCase();
-    var isEditable = el.isContentEditable === true;
+    var roleField = el.isContentEditable !== true && el.getAttribute("role") === "textbox";
+    var isEditable = el.isContentEditable === true || roleField;
     if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && !isEditable) {
       return null;
     }
@@ -393,6 +394,8 @@
       }
     }
 
+    // Plain text drawn as a field is page text, unless what it is labelled with makes it a secret.
+    if (roleField && !sensitive && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") return null;
     var state = { kind: kind, filled: filled };
     if (el.required === true || el.getAttribute("aria-required") === "true") state.required = true;
     if (checked !== undefined) state.checked = checked;
