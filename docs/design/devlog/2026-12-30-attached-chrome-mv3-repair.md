@@ -39,7 +39,8 @@ the record of the agent's press, so its own click counted as the person taking o
 - The end of a turn and the idle timer wait for an open dialog, and not for network recording: the host never sends
   `Network.disable`, so that wait could last forever.
 - `chrome.tabs.remove` waits on "leave this page?". The agent's own tab is unloaded first, but only when Chrome reports that
-  nobody had used the page when GOAT began to watch it and it has been watched since. Any other page keeps the question,
+  nobody had used the page when GOAT began to watch it, it has been watched since and it has no frames (their input is not
+  seen). Any other page keeps the question,
   because the review found that a person's unsent form would be lost otherwise. The close then ends with a timeout.
 
 ## Not changed
@@ -62,8 +63,8 @@ Recorded with exact commands in each pull request.
    two-digit expiry month in a field with only that label can show in a screenshot.
 3. Any `Page.captureScreenshot` ends the wait after a hand-back, also one the host refuses afterwards (as before).
 4. observe with a scope filter stays refused on sign-in pages until `FILTER_IDS_IN_SCOPE_FN` (`ops.rs`) can be named.
-5. A person's typing inside a frame of another site is not noticed as theirs, so an agent's tab with such a form can still
-   be unloaded while GOAT holds it.
+5. A close that Chrome holds back with "leave this page?" ends in a timeout, and the tab's next command waits until the
+   person answers.
 6. A payment page known only by its headings is not recognised when one of its dialogs is answered. Clicks there are refused.
 7. A dialog the person answers in the few milliseconds before the agent's answer reaches the extension can hand that
    answer to the next dialog. The extension refuses it from there on.

@@ -67,6 +67,29 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
     expect(() => mgr.assertCommandAllowed(10, "Input.dispatchMouseEvent")).not.toThrow();
   });
 
+  it("counts a page as unused only when nobody used it, it has no frames and it has been watched since", async () => {
+    const cases: [boolean, { active?: unknown; frameless?: unknown; restored?: boolean; after?: (mgr: HumanYieldManager) => unknown }][] = [
+      [true, {}],
+      [false, { active: true }],
+      [false, { active: undefined }],
+      [false, { frameless: false }],
+      [false, { frameless: undefined }],
+      [false, { restored: true }],
+      [false, { after: (mgr) => mgr.triggerYield(10, "trusted_click") }],
+      [false, { after: (mgr) => mgr.resetOverlayForNavigation(10) }],
+      [false, { after: (mgr) => mgr.removeOverlay(10) }],
+    ];
+    for (const [unused, page] of cases) {
+      const { active = "active" in page ? undefined : false, frameless = "frameless" in page ? undefined : true, restored, after } = page;
+      const sendIsolatedEval = (_tabId: number, script: string, waits: boolean): Promise<unknown> =>
+        waits ? new Promise(() => {}) : Promise.resolve({ result: { value: script.includes("userActivation") ? active : script.includes("window.length") ? frameless : null } });
+      const mgr = new HumanYieldManager({ emitYield: () => {}, emitResume: () => {}, detachTabOnYield: async () => {}, sendIsolatedEval }, new FakeClock());
+      await mgr.mountOverlayAndWatch(10, restored);
+      await after?.(mgr);
+      expect(await mgr.isUnusedByPerson(10), JSON.stringify(page)).toBe(unused);
+    }
+  });
+
   it("builds CSP & Trusted Types safe <html> Shadow DOM CSSOM + WAAPI overlay scripts with zero innerHTML", () => {
     const installScript = buildOverlayInstallScript(120_000);
     const hideScript = buildOverlayVisibilityScript(true);

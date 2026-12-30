@@ -638,7 +638,7 @@ describe("debugger: error mapping & orphan reconciliation", () => {
       "Page.frameNavigated",
       { frame: { id: "frame-next" } },
     );
-    expect(mountSpy).toHaveBeenCalledWith(10);
+    expect(mountSpy).toHaveBeenCalledWith(10, false);
 
     // P2-5: Non-iframe and chrome-extension:// child targets are detached immediately
     h.sentCommands.length = 0;

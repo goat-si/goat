@@ -495,7 +495,7 @@ export function handleDebuggerEventHelper(
         ctx.revokeVaultForTabExceptUrl?.(tabId, frameUrl);
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: restoredUnasked(ctx, runtime, isBfCacheRestore) });
         ctx.humanYield.resetOverlayForNavigation(tabId);
-        void ctx.humanYield.mountOverlayAndWatch(tabId);
+        void ctx.humanYield.mountOverlayAndWatch(tabId, isBfCacheRestore);
       } else if (isBfCacheRestore) {
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: true });
       }
