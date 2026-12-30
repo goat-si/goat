@@ -8,9 +8,7 @@ import org.junit.Test
 import si.goat.mobile.features.richcontent.genui.GenUiCardSpec
 import si.goat.mobile.features.richcontent.genui.GenUiIntent
 import si.goat.mobile.features.richcontent.genui.GenUiNode
-import si.goat.mobile.features.richcontent.genui.GenUiParseResult
 import si.goat.mobile.features.richcontent.genui.GenUiStateValue
-import si.goat.mobile.features.richcontent.genui.parseGenUiCard
 import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
 import si.goat.mobile.features.richcontent.livehtml.MAX_GENUI_SOURCE_BYTES_PER_MESSAGE
 import si.goat.mobile.features.richcontent.livehtml.splitLiveVisualBlocks
@@ -155,14 +153,6 @@ class GenUiCardLogicAndBudgetTest {
 
     @Test
     fun sliderFractionTapAndStepByNeverProduceNaNOrInfinityOnExtremeAndDegenerateRanges() {
-        // Validator accepts [-1e308, 1e308] and rejects min == max / min > max (GenUiNodeValidator.kt:302-306).
-        val extremeCard = """{"version":1,"cardId":"s1","initialState":{"v":1e308},"root":{"type":"slider","id":"s","label":"Wide","stateKey":"v","min":-1e308,"max":1e308,"step":1}}"""
-        assertTrue(parseGenUiCard(extremeCard) is GenUiParseResult.Ok)
-        val equalCard = """{"version":1,"cardId":"s2","root":{"type":"slider","id":"s","label":"Eq","stateKey":"v","min":5,"max":5}}"""
-        assertTrue(parseGenUiCard(equalCard) is GenUiParseResult.Failure)
-        val invertedCard = """{"version":1,"cardId":"s3","root":{"type":"slider","id":"s","label":"Inv","stateKey":"v","min":10,"max":5}}"""
-        assertTrue(parseGenUiCard(invertedCard) is GenUiParseResult.Failure)
-
         // Extreme range [-1e308, 1e308]: min, mid, max fractions are finite and exact.
         assertEquals(0f, genUiSliderFraction(-1e308, -1e308, 1e308), 0f)
         assertEquals(0.5f, genUiSliderFraction(0.0, -1e308, 1e308), 1e-6f)

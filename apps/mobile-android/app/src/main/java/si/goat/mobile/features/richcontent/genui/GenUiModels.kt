@@ -1,31 +1,13 @@
 package si.goat.mobile.features.richcontent.genui
 
 /**
- * Declarative GenUI Interactive Card Protocol v1 data models and bounds.
- *
- * Pure Kotlin/JVM port of:
- * - Rust: `crates/goat2-contracts/src/genui/mod.rs`
- * - RN/TS: `packages/goat2-client/src/genui/validate.ts` and `packages/contracts-rs/src/generated/GenUi*.ts`
+ * Models of a declarative GenUI card, protocol v1 (`crates/goat2-contracts/src/genui/mod.rs`), and the limits the app applies itself.
  */
 
-const val GENUI_PROTOCOL_VERSION: Int = 1
 const val MAX_CARD_BYTES: Int = 65_536
-const val MAX_NODES: Int = 256
-const val MAX_DEPTH: Int = 8
-const val MAX_BINDINGS: Int = 128
-const val MAX_INTENTS: Int = 64
-const val MAX_STATE_ENTRIES: Int = 128
 const val MAX_STRING_CHARS: Int = 4_096
-const val MAX_COLLECTION_ITEMS: Int = 100
-const val MAX_TABLE_COLUMNS: Int = 12
-const val MAX_TABS: Int = 12
-const val MAX_COMPUTED_SOURCES: Int = 16
 const val MAX_IDENTIFIER_CHARS: Int = 64
 const val MAX_RELATIVE_PATH_BYTES: Int = 512
-const val MAX_RELATIVE_PATH_CHARS: Int = MAX_RELATIVE_PATH_BYTES
-const val MAX_OPEN_FILE_LINE: Int = 1_000_000
-const val MAX_GRID_COLUMNS: Int = 4
-const val MAX_HEADING_LEVEL: Int = 3
 
 /** Maximum JSON container nesting depth enforced by the JSON reader (matches `serde_json`'s recursion limit of 128). */
 const val MAX_JSON_DEPTH: Int = 128
@@ -36,10 +18,6 @@ const val MAX_INTERPOLATED_CHARS: Int = 8_192
  * key grow the value up to 16-fold per binding (128 bindings allowed); Kotlin stops at the state string bound.
  */
 const val MAX_COMPUTED_STRING_CHARS: Int = MAX_STRING_CHARS
-
-const val GENUI_NODE_TYPE_COUNT: Int = 22
-const val GENUI_STATE_BINDING_COUNT: Int = 5
-const val GENUI_INTENT_KIND_COUNT: Int = 8
 
 /** Closed layout spacing token (`crates/goat2-contracts/src/genui/mod.rs:77`). */
 enum class GenUiSpacing(val wireName: String) {
@@ -467,9 +445,8 @@ sealed interface GenUiParseResult {
     ) : GenUiParseResult
 }
 
-/** Typed validation exception thrown by [validateGenUiRelativePath] and internal validator checks. */
+/** Thrown for an unsafe path, unreadable JSON, or a card of an unexpected shape. */
 class GenUiValidationException(
     val code: String,
     override val message: String,
-    internal val syntaxIncompleteEligible: Boolean = false,
 ) : IllegalArgumentException("$code: $message")

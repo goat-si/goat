@@ -493,6 +493,24 @@ fn rich_navigation_decision_and_parse_chart_round_trip() {
     assert_eq!(chart_ok["data"]["repaired"], false);
     assert_eq!(chart_ok["data"]["spec"]["chartType"], "bar");
 
+    let kpi = parse_env(&rich_parse_chart_json(
+        r#"{"kind":"kpi","format":"percent","items":[{"label":"Hits","value":94.5}]}"#.to_owned(),
+        false,
+    ));
+    assert_eq!(kpi["data"]["spec"]["chartType"], "kpi");
+    assert_eq!(
+        kpi["data"]["spec"]["kpiItems"],
+        json!([{"label": "Hits", "value": 94.5, "format": "percent", "trend": "neutral"}])
+    );
+    let table = parse_env(&rich_parse_chart_json(
+        r#"{"kind":"table","columns":["Suite"],"rows":[["Feed"],[true]]}"#.to_owned(),
+        false,
+    ));
+    assert_eq!(
+        table["data"]["spec"]["table"],
+        json!({"columns": ["Suite"], "rows": [["Feed"], [true]]})
+    );
+
     let chart_streaming = parse_env(&rich_parse_chart_json(
         r#"{"type":"line","labels":["Mon","Tue"],"series":[{"name":"QPS","values":[10,20"#
             .to_owned(),

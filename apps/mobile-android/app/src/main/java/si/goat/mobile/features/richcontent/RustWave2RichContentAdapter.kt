@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent
 
+import java.nio.charset.CharacterCodingException
 import si.goat.mobile.core.ffi.Wave2DirectRichAndMediaUniFfi
 import si.goat.mobile.features.richcontent.chart.CHART_COLOR_TOKENS
 import si.goat.mobile.features.richcontent.chart.ChartJsonParseResult
@@ -10,7 +11,8 @@ import si.goat.mobile.features.richcontent.chart.NormalizedChartSeries
 import si.goat.mobile.features.richcontent.chart.NormalizedChartSpec
 import si.goat.mobile.features.richcontent.genui.GenUiJsonValue
 import si.goat.mobile.features.richcontent.genui.GenUiParseResult
-import si.goat.mobile.features.richcontent.genui.parseGenUiCardFromJsonObject
+import si.goat.mobile.features.richcontent.genui.GenUiValidationException
+import si.goat.mobile.features.richcontent.genui.decodeGenUiCard
 import si.goat.mobile.features.richcontent.genui.parseStrictGenUiJson
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualFenceMeta
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualMode
@@ -156,7 +158,7 @@ sealed interface Wave2NavigationDecision {
  * Uses direct compile-time UniFFI bindings (`Wave2DirectRichAndMediaUniFfi.richContentBindings`)
  * with zero reflection. Security boundaries (`validateGenUiCard`, `navigationDecision`,
  * `buildLiveHtmlDocument`, `parseChartJson`) fail closed on Rust rejections or malformed envelopes;
- * only [LinkageError] on JVM hosts without native `.so` returns `null` for Kotlin fallback.
+ * a missing native library and text that is not valid Unicode return `null`.
  */
 object RustWave2RichContentAdapter {
     @Volatile
@@ -173,7 +175,14 @@ object RustWave2RichContentAdapter {
     ): String? {
         val (api, catchLinkage) = activeBindings() ?: return null
         return if (catchLinkage) {
-            try { block(api) } catch (_: LinkageError) { null }
+            try {
+                block(api)
+            } catch (_: LinkageError) {
+                null
+            } catch (_: CharacterCodingException) {
+                // The bindings refuse half a surrogate pair, which text cut inside an emoji ends with.
+                null
+            }
         } else {
             block(api)
         }
@@ -255,7 +264,11 @@ object RustWave2RichContentAdapter {
             is EnvelopeResult.Ok -> {
                 val specObj = envelope.data as? GenUiJsonValue.Obj
                     ?: return GenUiParseResult.Failure("invalid_ffi_envelope", "GenUI envelope data is not an object", false)
-                parseGenUiCardFromJsonObject(specObj, streaming = false)
+                try {
+                    GenUiParseResult.Ok(decodeGenUiCard(specObj))
+                } catch (e: GenUiValidationException) {
+                    GenUiParseResult.Failure(e.code, e.message, false)
+                }
             }
         }
     }

@@ -454,6 +454,116 @@ mod tests {
         );
     }
 
+    /// Cases both apps used to check in their own validators.
+    #[test]
+    fn refuses_the_hostile_cards_the_apps_check() {
+        let code = |card: String| {
+            parse_and_validate_genui_card(&card, false)
+                .err()
+                .map(|failure| failure.code)
+        };
+        let fields = |fields: &str| {
+            code(format!(
+                r#"{{"version":1,"cardId":"c",{fields}"root":{{"type":"divider","id":"d"}}}}"#
+            ))
+        };
+        let root = |root: &str| code(format!(r#"{{"version":1,"cardId":"c","root":{root}}}"#));
+
+        for text in [
+            "http://\u{301}evil",
+            "<script\u{301}>",
+            "data:\u{301}x",
+            "url(\u{301}x)",
+        ] {
+            assert_eq!(
+                fields(&format!(r#""title":"{text}","#)).as_deref(),
+                Some("egress_or_script_blocked"),
+                "{text:?}"
+            );
+        }
+        for bad in [
+            r#""\ud800""#,
+            r#""\udc00""#,
+            "01",
+            "1.",
+            "1e400",
+            "NaN",
+            "\"\u{1}\"",
+        ] {
+            assert_eq!(
+                fields(&format!(r#""extra":{bad},"#)).as_deref(),
+                Some("invalid_json"),
+                "{bad}"
+            );
+        }
+        let nested = |levels: usize| "[".repeat(levels) + &"]".repeat(levels);
+        assert_eq!(fields(&format!(r#""extra":{},"#, nested(126))), None);
+        assert_eq!(
+            fields(&format!(r#""extra":{},"#, nested(128))).as_deref(),
+            Some("invalid_json")
+        );
+
+        for (card, expected) in [
+            (
+                r#"{"type":"grid","id":"g","columns":true,"children":[]}"#,
+                "invalid_schema",
+            ),
+            (
+                r#"{"type":"grid","id":"g","columns":2.0,"children":[]}"#,
+                "invalid_schema",
+            ),
+            (
+                r#"{"type":"stack","id":"s","wrap":1,"children":[]}"#,
+                "invalid_schema",
+            ),
+            (r#"{"type":"video","id":"v"}"#, "invalid_schema"),
+            (
+                "{\"type\":\"toggle\",\"id\":\"t\",\"label\":\"L\",\"state\u{212A}ey\":\"on\"}",
+                "invalid_schema",
+            ),
+            (r#"{"type":"tabs","id":"t","tabs":[]}"#, "invalid_tabs"),
+            (
+                r#"{"type":"table","id":"t","columns":[],"rows":[]}"#,
+                "invalid_table_columns",
+            ),
+            (
+                r#"{"type":"slider","id":"s","label":"L","stateKey":"k","min":5,"max":5}"#,
+                "invalid_slider_range",
+            ),
+            (
+                r#"{"type":"progress","id":"p","value":-1}"#,
+                "invalid_progress",
+            ),
+            (
+                r#"{"type":"select","id":"s","label":"L","stateKey":"k","options":[]}"#,
+                "invalid_options",
+            ),
+        ] {
+            assert_eq!(root(card).as_deref(), Some(expected), "{card}");
+        }
+        let stacks = |depth: usize| {
+            (1..depth).fold(
+                r#"{"type":"divider","id":"d"}"#.to_owned(),
+                |child, level| {
+                    format!(r#"{{"type":"stack","id":"s{level}","children":[{child}]}}"#)
+                },
+            )
+        };
+        assert_eq!(root(&stacks(8)), None);
+        assert_eq!(root(&stacks(9)).as_deref(), Some("max_depth_exceeded"));
+        let wide = |nodes: usize| {
+            let leaves: Vec<_> = (1..nodes)
+                .map(|n| format!(r#"{{"type":"divider","id":"d{n}"}}"#))
+                .collect();
+            format!(
+                r#"{{"type":"stack","id":"r","children":[{}]}}"#,
+                leaves.join(",")
+            )
+        };
+        assert_eq!(root(&wide(256)), None);
+        assert_eq!(root(&wide(257)).as_deref(), Some("max_nodes_exceeded"));
+    }
+
     #[test]
     fn enforces_per_message_genui_card_and_byte_budget() {
         let mut md = String::new();

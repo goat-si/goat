@@ -1039,6 +1039,7 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.features.pairing.FirstConnectionFaceTest",
     "si.goat.mobile.features.richcontent.genui.card.GenUiCardInteractionsRobolectricTest",
     "si.goat.mobile.features.richcontent.genui.card.GenUiCardSurfaceRobolectricTest",
+    "si.goat.mobile.features.richcontent.markdown.RichMarkdownGenUiBudgetRobolectricTest.richFeedFenceRespectsBudgetedGenUiFlag",
     "si.goat.mobile.parity4.Wave11FParity4N5203Test",
     "si.goat.mobile.parity4.Wave11FParity4N5205Test",
     "si.goat.mobile.parity6.Wave11FParity6N7403Test",
@@ -1053,7 +1054,7 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.features.threads.detail.ThreadActivityPillTest",
     "si.goat.mobile.features.threads.detail.ThreadSideChatsScreenTest",
 )
-// Tests that make the Threads list, send composer references, or read a delivery or a silent reply. Those rules are only in Rust, so in a
+// Tests that make the Threads list, send composer references, read a delivery or a silent reply, or parse a GenUI card or a chart. Those rules are only in Rust, so in a
 // build without the library (src/uniffiStub) a reference test skips and the others fail.
 // This is the only place that says which these are: without the library the unit test tasks leave them out, and
 // testPreviewDebugRustListUnitTest runs exactly these with it, so each of them runs in one of the two. A test that needs the list and is
@@ -1121,6 +1122,22 @@ val rustListTestPatterns = listOf(
     "si.goat.mobile.core.transport.MarkAllReadPriorityTest",
     "si.goat.mobile.features.bots.chat.Beta17BotChatCleanViewTest",
     "si.goat.mobile.features.bots.chat.BotCleanChatTest",
+    "si.goat.mobile.features.richcontent.chart.ChartJsonTest",
+    "si.goat.mobile.features.richcontent.chart.NativeChartCardLogicTest.streamingSkeletonHoldsLastValidSpecAndFallsBackOnInvalidFinalJson",
+    "si.goat.mobile.features.richcontent.genui.GenUiBoundsAndEgressTest",
+    "si.goat.mobile.features.richcontent.genui.GenUiConformanceTest.acceptsNullOptionalFieldsMatchingRustSerdeAndJsonSchema",
+    "si.goat.mobile.features.richcontent.genui.GenUiConformanceTest.marksIncompleteStreamingJsonCleanlyWithoutThrowing",
+    "si.goat.mobile.features.richcontent.genui.GenUiConformanceTest.parsesAll22NodeTypes5StateBindingsAnd8TypedIntents",
+    "si.goat.mobile.features.richcontent.genui.GenUiContractRoundtripTest.omitsEmptyCollectionsAndAbsentOptionalFieldsLikeSerdeSkipSerializingIf",
+    "si.goat.mobile.features.richcontent.genui.GenUiContractRoundtripTest.roundtripsAll22Nodes5BindingsAnd8IntentsCard",
+    "si.goat.mobile.features.richcontent.genui.GenUiContractRoundtripTest.roundtripsGoldenGenUiCardSpecFixture",
+    "si.goat.mobile.features.richcontent.genui.GenUiTrustBoundaryTest.enforcesExactUtf8ByteCapAt65536And65537WithMultibyteText",
+    "si.goat.mobile.features.richcontent.genui.GenUiTrustBoundaryTest.enforcesNodeCountAt256AndRejects257",
+    "si.goat.mobile.features.richcontent.genui.GenUiTrustBoundaryTest.enforcesNodeNestingDepthAt8AndRejects9AndJsonReaderDepthAt128AndRejects129",
+    "si.goat.mobile.features.richcontent.genui.GenUiTrustBoundaryTest.rejectsAllForbiddenKeysInIdentifiersAndMapKeysButIgnoresThemInUnknownFields",
+    "si.goat.mobile.features.richcontent.genui.GenUiTrustBoundaryTest.rejectsMalformedJsonTrailingContentNulBytesDuplicateStructFieldsNonFiniteAndLoneSurrogates",
+    "si.goat.mobile.features.richcontent.genui.card.GenUiCardInteractionsRobolectricTest",
+    "si.goat.mobile.features.richcontent.genui.card.GenUiCardSurfaceRobolectricTest",
     "si.goat.mobile.features.threads.launched.JobSheetTest",
     "si.goat.mobile.features.threads.launched.JobThreadsAndPastJobsTest",
     "si.goat.mobile.features.threads.list.SharedProjectSectionsTest",

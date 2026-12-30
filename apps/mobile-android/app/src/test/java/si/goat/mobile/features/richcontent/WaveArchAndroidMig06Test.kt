@@ -121,6 +121,23 @@ class WaveArchAndroidMig06Test {
         val badVer = parseGenUiCard(validCard, streaming = false)
         assertTrue(badVer is GenUiParseResult.Failure)
         assertEquals("invalid_ffi_envelope", (badVer as GenUiParseResult.Failure).code)
+
+        // 4. A card of another shape than the models -> fails closed.
+        for (root in listOf(
+            "null",
+            """{"type":"text","id":"t1"}""",
+            """{"type":"text","id":"t1","text":1}""",
+            """{"type":"hologram","id":"t1"}""",
+            """{"type":"grid","id":"g","columns":2.0,"children":[]}""",
+            """{"type":"stack","id":"s","children":[{"type":"divider"}]}""",
+            """{"type":"badge","id":"b","label":"L","tone":"loud"}""",
+            """{"type":"progress","id":"p","value":1e999}""",
+        )) {
+            RustWave2RichContentAdapter.bind(
+                stubBindings(validateGenui = { _, _ -> """{"schemaVersion":1,"ok":true,"data":{"version":1,"cardId":"c","root":$root}}""" }),
+            )
+            assertEquals(root, "invalid_ffi_envelope", (parseGenUiCard(validCard) as GenUiParseResult.Failure).code)
+        }
     }
 
     @Test
@@ -176,6 +193,16 @@ class WaveArchAndroidMig06Test {
         )
         val negColor = parseChartJson("""{"type":"bar","labels":["A"],"values":[1]}""", streaming = false) as ChartJsonParseResult.Ok
         assertTrue(negColor.spec.series[0].colorIndex >= 0)
+
+        // Rust also reads tables and metrics, which only iOS draws. Here they show their source.
+        RustWave2RichContentAdapter.bind(
+            stubBindings(
+                parseChart = { _, _ ->
+                    """{"schemaVersion":1,"ok":true,"data":{"repaired":false,"spec":{"chartType":"table","orientation":"vertical","showValues":false,"showLegend":false,"labels":[],"series":[],"table":{"columns":["A"],"rows":[[1]]}}}}"""
+                },
+            ),
+        )
+        assertTrue(parseChartJson("""{"kind":"table","rows":[[1]]}""") is ChartJsonParseResult.Error)
 
         // Rust error MUST NOT fall back to Kotlin parser!
         RustWave2RichContentAdapter.bind(

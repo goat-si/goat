@@ -7,11 +7,15 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Port of `packages/shared/src/chartJson.test.ts` verifying parsing, normalization,
- * security bounds, streaming O(n) partial-JSON repair, nice ticks, value formatting,
- * and deterministic layout geometry across all 8 chart types.
- */
+private const val CHART_JSON_MAX_BYTES = 64 * 1024
+private const val MAX_SERIES = 12
+private const val MAX_POINTS = 500
+private const val MAX_TOTAL_PRIMITIVES = 2400
+private const val MAX_PIE_SLICES = 24
+private const val MAX_TITLE_CHARS = 120
+private const val MAX_LABEL_CHARS = 48
+
+/** Charts the Rust library reads, decoded, formatted and laid out by the app. */
 class ChartJsonTest {
     @Test
     fun parsesCanonicalBarDonutHorizontalBarAndScatterCharts() {
@@ -137,7 +141,6 @@ class ChartJsonTest {
     @Test
     fun repairsStreamingPartialJsonAndRejectsWhenNotStreaming() {
         val partial1 = """{"type":"bar","title":"Sales","labels":["Jan","Feb"],"values":[120, 18"""
-        assertNotNull(tryRepairPartialJson(partial1))
         val parsed1 = parseChartJson(partial1, streaming = true)
         assertTrue(parsed1 is ChartJsonParseResult.Ok)
         val ok1 = parsed1 as ChartJsonParseResult.Ok
@@ -227,9 +230,7 @@ class ChartJsonTest {
         val partialPayload = """{"type":"bar","labels":["A","B"],"values":[10,20],"title":"$escapedQuotes"""
         assertTrue(partialPayload.length > 30_000)
 
-        val repaired = tryRepairPartialJson(partialPayload)
         val parsed = parseChartJson(partialPayload, streaming = true)
-        assertTrue(repaired?.endsWith("}") == true)
         assertTrue(parsed.ok)
 
         val partialKeyColon = """{"type":"bar","labels":["A"],"values":[1],"$escapedQuotes":"""
