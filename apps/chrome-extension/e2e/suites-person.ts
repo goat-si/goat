@@ -171,8 +171,7 @@ export async function runSuite8AttachedTab(harness: ChromeExtensionE2EHarness, f
     const seen = JSON.stringify(await ok("observe"));
     for (const shown of ["Continue", "Shared note"]) assert.ok(seen.includes(shown), `observe shows ${shown}`);
     for (const secret of ["S3cr3tPass!", "482913", "730164"]) assert.ok(!seen.includes(secret), `observe hides ${secret}`);
-    await ok("click", { target: at("#email") });
-    await ok("type_text", { text: "a@example.com" });
+    await ok("type_text", { target: at("#email"), text: "a@example.com" });
     for (const [op, request] of [
       ["click", { target: at("#secret") }],
       ["set_value", { target: at("#secret"), text: "x" }],

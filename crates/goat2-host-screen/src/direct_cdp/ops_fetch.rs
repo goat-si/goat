@@ -9,6 +9,7 @@
 
 use super::dynamic_secrets::DynamicSecretRedactor;
 use super::outcome::{fits_value_budget, ok_value, refused};
+use super::scripts::TAB_FETCH_FN;
 use super::tab::{OpError, TabHandle};
 use base64::Engine as _;
 use goat2_host_kit::pdf_text;
@@ -23,7 +24,6 @@ const MAX_FETCH_TIMEOUT_MS: u64 = 15_000;
 const DEFAULT_MAX_CHARS: u64 = 16_384;
 const MAX_FETCH_CHARS: u64 = 131_072;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
-const TAB_FETCH_FN: &str = include_str!("js/tab_fetch.js");
 
 /// Why a fetch that never got a response failed (tabFetch.ts classifyFetchError).
 fn classify(message: &str, cross_origin: bool) -> &'static str {

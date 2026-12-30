@@ -481,7 +481,7 @@ final class Build18SilentWireBugsTests: XCTestCase {
                 case "members":
                     return (true, #"{"boardAction":{"result":{"members":[],"channels":[{"name":"main"}]}}}"#, nil)
                 case "read":
-                    return (true, #"{"boardAction":{"result":{"epoch":"ep-1","highWater":3,"events":[]}}}"#, nil)
+                    return (true, #"{"boardAction":{"result":{"boardId":"brd_remote_42","epoch":"ep-1","highWater":3,"events":[]}}}"#, nil)
                 case "plan_read":
                     return (true, #"{"boardAction":{"result":{}}}"#, nil)
                 case "post":

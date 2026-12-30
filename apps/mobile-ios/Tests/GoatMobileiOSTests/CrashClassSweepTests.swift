@@ -96,12 +96,12 @@ final class CrashClassSweepTests: XCTestCase {
         XCTAssertEqual(updated.posts.last?.authorName, "@new")
     }
 
-    /// A board without an epoch takes the path that does not go through the shared projector.
+    /// The stateful projector refuses these short events and members, so the wire projector reads the board.
     func testABoardThatNamesAMemberTwiceIsFetched() async throws {
         let wire = try await Build22BoardAndTerminalParityTests().makeWire { name, _ in
             let result: String? = switch name {
             case "members": #"{"boardId":"brd_thr-owner","members":\#(Self.twoOfOneMember)}"#
-            case "read": #"{"boardId":"brd_thr-owner","highWater":1,"events":[{"eventId":"ev1","seq":1,"kind":"progress","text":"Hi","author":{"kind":"member","memberId":"m1"}}]}"#
+            case "read": #"{"boardId":"brd_thr-owner","epoch":"e","highWater":1,"events":[{"eventId":"ev1","seq":1,"kind":"progress","text":"Hi","author":{"kind":"member","memberId":"m1"}}]}"#
             default: nil
             }
             return result.map { (true, #"{"boardAction":{"action":"\#(name)","result":\#($0)}}"#, nil, nil) }

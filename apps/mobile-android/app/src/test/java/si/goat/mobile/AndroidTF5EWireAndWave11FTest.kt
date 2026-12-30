@@ -408,7 +408,7 @@ class AndroidTF5EWireAndWave11FTest {
         // Verify board_update Plan and Resync handling.
         binding.onBoardUpdateFrame(
             JSONObject()
-                .put("boardId", "brd_1")
+                .put("type", "board_update").put("boardId", "brd_1")
                 .put("machine", JSONObject().put("nodeId", "node-uuid-2").put("name", "Mac Studio"))
                 .put(
                     "update",
@@ -424,7 +424,7 @@ class AndroidTF5EWireAndWave11FTest {
         val beforeResyncReads = readCount
         binding.onBoardUpdateFrame(
             JSONObject()
-                .put("boardId", "brd_1")
+                .put("type", "board_update").put("boardId", "brd_1")
                 .put("update", JSONObject().put("type", "resync")),
         )
         assertTrue("Resync must trigger fresh board read", readCount > beforeResyncReads)

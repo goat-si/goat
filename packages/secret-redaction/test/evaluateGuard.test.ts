@@ -141,77 +141,11 @@ describe("B3 (BD-216): checkBlockedEvaluateExpression", () => {
   });
 });
 
-// Wave 19: container flow through array methods and iteration, and linear-time analysis of deeply nested
-// delimiters. Mirrors crates/goat2-host-screen/src/screen/tabs/cookie_guard/tests.rs case for case.
-const CONTAINER_FLOW_BLOCKED = [
-  "[document].at(0).cookie",
-  "[document].pop().cookie",
-  "[document].shift().cookie",
-  "[document].slice(0, 1)[0].cookie",
-  "[document].slice(0,1)[0].cookie",
-  "[document].find(Boolean).cookie",
-  "[document].filter(Boolean).at(-1).cookie",
-  "[document].reverse()[0].cookie",
-  "[document].concat([]).pop().cookie",
-  "[document].values().next().value.cookie",
-  "for (const x of [document]) x.cookie",
-  "for (let x of [document]) { x.cookie }",
-  "for (const [x] of [[document]]) x.cookie",
-  "for (const w of [window]) w.localStorage.getItem('t')",
-  "[document].map(x => x.cookie)",
-  "[document].map((x) => x.cookie)",
-  "[document].forEach(function (x) { x.cookie })",
-  "[document].reduce((acc, d) => d.cookie, '')",
-  "[window].map((w) => w.localStorage)",
-  "const arr = [document]; const [x] = arr; x.cookie",
-  "const arr = [document]; arr.slice(0, 1)[0].cookie",
-  "const arr = [document]; for (const x of arr) x.cookie",
-  "const arr = [document]; arr.find(Boolean).cookie",
-  "const arr = [document]; arr.map((d) => d.cookie)",
-  "const a = [window]; const [w] = a; w.localStorage",
-  "[...[document]][0].cookie",
-  "const arr = [...[document]]; arr.pop().cookie",
-  "Array.from([document]).pop().cookie",
-  "Array.of(document).at(0).cookie",
-  "new Set([document]).forEach((d) => d.cookie)",
-  "const { 0: d } = [document]; d.cookie",
-  "[navigator].at(0).credentials.get({ password: true })",
-  "[performance].pop().getEntries()",
-  "[document].map(x=>x)[0].cookie",
-  "[document].flatMap(x=>[x])[0].cookie",
-  "[document].reduce((a,x)=>x).cookie",
-  "[document].reduceRight((a, x) => x, null).cookie",
-  "[window].map((w) => w)[0].localStorage",
-  "const arr = [document]; arr.map((d) => d).pop().cookie",
-];
-
-const CONTAINER_FLOW_ALLOWED = [
-  "[document].map((d) => d.title)",
-  "for (const d of [document]) d.title",
-  "[document].at(0).title",
-  "[1, 2, 3].map((x) => x * 2)",
-  "[document.title].map((t) => t.length)",
-  "for (const el of document.querySelectorAll('li')) el.textContent",
-  "document.querySelectorAll('a').forEach((a) => a.href)",
-  "let nodes = [document]; for (const root of nodes) { root.querySelectorAll('li') } nodes = nodes.filter((el) => el && el.nodeType === 1); const [only] = nodes; only.textContent",
-  "let nodes = [document]; nodes = nodes.slice(i, i + 1); const [only] = nodes; only.querySelectorAll('a').length",
-];
-
 function nested(open: string, inner: string, close: string, depth: number): string {
   return open.repeat(depth) + inner + close.repeat(depth);
 }
 
-describe("Wave 19: evaluate guard container flow and nesting cost", () => {
-  it("blocks container flow through array methods and iteration", () => {
-    const missed = CONTAINER_FLOW_BLOCKED.filter((expr) => !checkBlockedEvaluateExpression(expr).blocked);
-    expect(missed).toEqual([]);
-  });
-
-  it("keeps benign container and iteration use allowed", () => {
-    const refused = CONTAINER_FLOW_ALLOWED.filter((expr) => checkBlockedEvaluateExpression(expr).blocked);
-    expect(refused).toEqual([]);
-  });
-
+describe("evaluate guard: nesting cost and reads the alias analysis cannot see", () => {
   // Before Wave 19 every opener rescanned its whole group (and classification unwrapped every remaining
   // level again), so 8000 nested parentheses took tens of seconds. The bound is far above linear cost.
   // Classifications nested deeper than MAX_HOST_NESTING (arrays in arrays, groups in groups,
@@ -460,57 +394,5 @@ describe("Wave 19: evaluate guard container flow and nesting cost", () => {
       const took = performance.now() - started;
       expect(took, expr.length + " chars took " + Math.round(took) + "ms").toBeLessThan(1000);
     }
-  });
-});
-
-// Wave 3: a worker, a service worker or a peer connection runs or reaches out beyond the guarded page. Mirrors
-// cookie_guard/tests.rs BACKGROUND_CONTEXT_BLOCKED / BACKGROUND_CONTEXT_ALLOWED case for case.
-const BACKGROUND_CONTEXT_BLOCKED = [
-  "new Worker(URL.createObjectURL(new Blob([atob('ZmV0Y2goIi8iKQ==')])))",
-  "new Worker('/w.js')",
-  "window[\"Worker\"]",
-  "new window['Wor' + 'ker']('/w.js')",
-  "new (frame.contentWindow?.Worker)('/w.js')",
-  "const W = Worker; new W('/w.js')",
-  "const { Worker } = window; new Worker('/w.js')",
-  "const { Worker: W } = window; new W('/w.js')",
-  "Reflect.construct(Worker, ['/w.js'])",
-  "Reflect.get(window, 'Worker')",
-  "new SharedWorker('/w.js')",
-  "window['SharedWorker']",
-  "navigator.serviceWorker",
-  "navigator.serviceWorker.register('/sw.js')",
-  "navigator?.serviceWorker?.controller?.postMessage('x')",
-  "navigator['serviceWorker'].ready",
-  "const { serviceWorker: s } = navigator; s.register('/sw.js')",
-  "Object.getOwnPropertyDescriptor(Navigator.prototype, 'serviceWorker').get.call(navigator)",
-  "Navigator.prototype.__lookupGetter__('serviceWorker').call(navigator)",
-  "new RTCPeerConnection()",
-  "new RTCPeerConnection({ iceServers: [{ urls: 'stun:a.example' }] })",
-  "new webkitRTCPeerConnection()",
-  "window['RTCPeerConnection']",
-  "Reflect.get(window, 'RTCPeerConnection')",
-  "new WebTransport('https://a.example')",
-  "self['Web' + 'Transport']",
-  "Reflect.get(window, 'WebTransport')",
-];
-const BACKGROUND_CONTEXT_ALLOWED = [
-  "document.body.innerText.includes('Worker')",
-  "document.querySelector('.service-worker')?.textContent",
-  "['Worker', 'RTCPeerConnection'].length",
-  "'serviceWorker' in navigator",
-  "JSON.stringify({ Worker: 'Jane', WebTransport: false })",
-  "const row = { Worker: 'Jane' }; row.Worker",
-  "/SharedWorker|WebTransport/.test(document.title)",
-  "document.querySelectorAll('[data-worker]').length",
-];
-
-describe("Wave 3: workers, service workers, peer connections and WebTransport", () => {
-  it("refuses every way to name one", () => {
-    expect(BACKGROUND_CONTEXT_BLOCKED.filter((expr) => !checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
-  });
-
-  it("keeps text and plain data that mention one allowed", () => {
-    expect(BACKGROUND_CONTEXT_ALLOWED.filter((expr) => checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
   });
 });

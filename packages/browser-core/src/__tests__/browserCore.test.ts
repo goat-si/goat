@@ -1,7 +1,4 @@
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -12,34 +9,12 @@ import {
   redactAxTreePasswords,
 } from "../index.ts";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const srcRoot = resolve(here, "..");
-const repoRoot = resolve(srcRoot, "../../..");
-const pageScriptsDir = join(srcRoot, "page-scripts");
-const rustJsDir = join(repoRoot, "crates", "goat2-host-screen", "src", "direct_cdp", "js");
-
-function sha256(buf: Buffer): string {
-  return createHash("sha256").update(buf).digest("hex");
-}
-
 describe("@goat2/browser-core", () => {
-  it("keeps 100% SHA-256 byte parity across all direct_cdp/js page scripts", () => {
-    const srcFiles = readdirSync(pageScriptsDir)
-      .filter((f) => f.endsWith(".js"))
-      .sort();
-    const rustFiles = readdirSync(rustJsDir)
-      .filter((f) => f.endsWith(".js"))
-      .sort();
-    expect(srcFiles).toHaveLength(21);
-    expect(srcFiles).toEqual(rustFiles);
-    for (const file of srcFiles) {
-      expect(sha256(readFileSync(join(pageScriptsDir, file)))).toBe(
-        sha256(readFileSync(join(rustJsDir, file))),
-      );
-    }
-  });
-
-  it("settles a hidden page from its quiet time alone, because it draws no frames", async () => {
+  it.each([
+    ["Electron", DOM_SETTLE_FUNCTION],
+    // discipline-allow: test-source-oracle runs the page script itself, which only exists as a file
+    ["direct engine", readFileSync(new URL("../page-scripts/dom_settle.js", import.meta.url), "utf8")],
+  ])("%s settles a hidden page from its quiet time alone, because it draws no frames", async (_engine, script) => {
     let frames = 0;
     let watching = false;
     class Observer {
@@ -49,7 +24,7 @@ describe("@goat2/browser-core", () => {
     }
     const settle = (visibilityState: string) => {
       const page = { readyState: "complete", visibilityState, nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }) };
-      const build = new Function("document", "MutationObserver", "requestAnimationFrame", "cancelAnimationFrame", `return ${DOM_SETTLE_FUNCTION};`);
+      const build = new Function("document", "MutationObserver", "requestAnimationFrame", "cancelAnimationFrame", `return ${script};`);
       return build(page, Observer, () => (frames += 1), () => undefined)({ quietMs: 20, noisyCeilingMs: 600, timeoutMs: 1_500 }) as Promise<unknown>;
     };
     expect(await settle("hidden")).toEqual({ status: "settled", mutations: 0 });

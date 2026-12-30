@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isSensitiveField } from "@goat2/secret-redaction";
+import { isSensitiveField, sensitiveSurfaces } from "@goat2/secret-redaction";
+import cases from "../../../../../packages/secret-redaction/test/sensitiveSurfaceCases.json" with { type: "json" };
 import { isSensitiveSubframeUrl } from "../CaptureRedaction.ts";
-import { SENSITIVE_ORIGIN_HOST_SUFFIXES } from "../sensitiveOriginHosts.ts";
+import { isSensitiveOrigin } from "../sensitiveOriginHosts.ts";
 import { makeSnapshot, type SnapshotNode } from "./testing/autoAttach.test.harness.ts";
 import { DEFAULT_OBSERVATION_LIMITS, finalizeObservation, isSensitiveOopifOrigin, type ObservationDraft } from "./Observation.ts";
 import { buildObservationDraft, SNAPSHOT_STYLES, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
@@ -49,6 +50,8 @@ describe("inline PDF detection", () => {
     assert.equal(viewer(docs, 100, "text/html").contentType, undefined);
   });
   it("finds the viewer's element in a closed shadow root, on a fenced site too, and reads nothing else of it", () => {
+    const signIn = viewer("https://shop.example/login", 9, undefined, { tag: "DIV", parent: 0, id: 3, shadow: "closed" });
+    assert.deepEqual(signIn.elements.filter((el) => el.omitted), [], "a page's own path keeps its closed shadow roots readable");
     for (const [tag, type] of [["EMBED", "application/x-google-chrome-pdf"], ["IFRAME", "application/pdf"]] as const) {
       const embed = { tag, parent: 0, id: 2, attrs: { type }, shadow: "closed" } as const;
       assert.equal(viewer(docs, 100, undefined, embed).contentType, "application/pdf", tag);
@@ -59,11 +62,13 @@ describe("inline PDF detection", () => {
   });
 });
 
-it("observation and screenshots fence the same hosts", () => {
-  for (const host of ["js.stripe.network", "checkout.com", "songbird.cardinalcommerce.com", "pay.google.com", "pay.kakao.com", "www.recaptcha.net", "newassets.hcaptcha.com", "challenges.cloudflare.com", "kginicis.com", "nice.niceid.co.kr", ...SENSITIVE_ORIGIN_HOST_SUFFIXES]) {
-    assert.equal(isSensitiveOopifOrigin(`https://${host}/x`), true, `observation: ${host}`);
-    assert.equal(isSensitiveSubframeUrl(`https://${host}/x`), true, `screenshot: ${host}`);
+// The headless browser runs the same cases (crates/goat2-host-screen/src/direct_cdp/oopif_tests.rs).
+it("pages, child frames and screenshots are fenced from the shared lists", () => {
+  for (const [urls, asPage, asFrame] of [[cases.page, true, true], [cases.frame, false, true], [cases.open, false, false]] as const) {
+    for (const url of urls) assert.deepEqual([url, isSensitiveOrigin(url), isSensitiveOopifOrigin(url)], [url, asPage, asFrame]);
   }
-  assert.equal(isSensitiveSubframeUrl("https://notstripe.com/"), false);
-  assert.equal(isSensitiveOopifOrigin("https://notstripe.com/"), false);
+  for (const host of [...sensitiveSurfaces.hostSuffixes, ...sensitiveSurfaces.blockedHosts, "accounts.example.com"]) {
+    assert.equal(isSensitiveOopifOrigin(`https://sub.${host}./x`) && isSensitiveSubframeUrl(`https://${host}./x`), true, host);
+  }
+  for (const url of [...cases.open, "https://shop.example/checkout", "about:blank"]) assert.equal(isSensitiveSubframeUrl(url), false, url);
 });

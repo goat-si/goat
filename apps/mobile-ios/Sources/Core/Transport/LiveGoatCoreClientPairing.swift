@@ -7,107 +7,13 @@ import UIKit
 #endif
 
 /// Executes Path 1 (Pen QR v1/v2 + pairing link) real-hub pairing handshake over `PenPairingService`
-/// and delegates canonical pairing link parsing (`R-17C` `parse_pairing_link_json`) and relay resolution
-/// (`RS-9` `wire_resolve_pen_relays`) to Rust FFI.
+/// and delegates relay resolution (`RS-9` `wire_resolve_pen_relays`) to Rust FFI.
 enum LiveGoatCoreClientPairing {
     private static let pairPostTimeoutMs: UInt32 = 20_000
     private static let pairResultPollTimeoutMs: UInt32 = 35_000
     private static let pairCancelTimeoutMs: UInt32 = 5_000
     private static let pairResultTotalTimeoutSeconds: TimeInterval = 120
     private static let maxResultPollAttempts = 120
-
-    /// Parses any raw pairing input (Pen QR v1/v2 link, custom-scheme redirect/token URI,
-    /// direct HTTPS/LAN/Tailscale URL, or manual code) via Rust `R-17C` `parse_pairing_link_json`,
-    /// failing closed with opaque constant-text errors that never echo secrets or raw URLs.
-    static func parsePairingLink(
-        _ rawInput: String,
-        compiledRelays: [String] = PairingLinkParser.defaultPenRelays,
-        nowUnixSeconds: Int64? = nil,
-        acceptedSchemes: [String]? = nil,
-        allowRawQrBase64: Bool = false
-    ) throws -> ParsedPairingInput {
-        #if canImport(GoatClientCore)
-        var options: [String: Any] = [
-            "compiledRelays": compiledRelays,
-            "allowRawQrBase64": allowRawQrBase64,
-        ]
-        if let nowUnixSeconds { options["nowUnixSeconds"] = nowUnixSeconds }
-        if let acceptedSchemes { options["acceptedSchemes"] = acceptedSchemes }
-        let rawJSON: String
-        do {
-            rawJSON = try GoatClientCore.parsePairingLinkJson(
-                rawInput: rawInput,
-                optionsJson: LiveGoatCoreClientProjections.encodeJSON(options)
-            )
-        } catch let err as PenServiceError {
-            switch err {
-            case .Failed(_, let detail):
-                throw GoatCoreError.invalidPairingInput(reason: detail)
-            }
-        }
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
-              let kind = root["kind"] as? String else {
-            throw GoatCoreError.invalidPairingInput(reason: "Malformed pairing parser output.")
-        }
-        switch kind {
-        case "pen_qr":
-            guard let qr = root["penQr"] as? [String: Any],
-                  let version = (qr["version"] as? Int) ?? (qr["version"] as? NSNumber)?.intValue,
-                  let nodeID = qr["nodeId"] as? String,
-                  let serverNoisePubB64 = qr["serverNoisePubB64"] as? String,
-                  let secretB64 = qr["secretB64"] as? String,
-                  let expiresAt = LiveGoatCoreClientProjections.uint64Value(qr["expiresAtUnixSeconds"]).flatMap({ UInt32(exactly: $0) }) else {
-                throw GoatCoreError.invalidPairingInput(reason: "Incomplete Pen QR payload from parser.")
-            }
-            return .penQR(ParsedPenQrPayload(
-                version: version, nodeID: nodeID, serverNoisePubB64: serverNoisePubB64,
-                secretB64: secretB64, expiresAtUnixSeconds: expiresAt,
-                relays: (qr["relays"] as? [String]) ?? [], direct: (qr["direct"] as? [String]) ?? []
-            ))
-        case "pen_token_link", "direct_host_url":
-            guard let targetURL = root["targetUrl"] as? String, !targetURL.isEmpty else {
-                throw GoatCoreError.invalidPairingInput(reason: "Pairing URI missing target URL.")
-            }
-            return .pairingURI(targetURL: targetURL, token: root["token"] as? String)
-        case "manual_code":
-            guard let code = root["code"] as? String, !code.isEmpty else {
-                throw GoatCoreError.invalidPairingInput(reason: "Pairing code missing value.")
-            }
-            return .manualCode(code: code)
-        default:
-            throw GoatCoreError.invalidPairingInput(reason: "Unsupported pairing payload kind.")
-        }
-        #else
-        guard rawInput.utf8.count <= 4_096 else {
-            throw GoatCoreError.invalidPairingInput(reason: "Pairing input exceeds maximum allowed length.")
-        }
-        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawInput.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F || $0 == "\\" }) else {
-            throw GoatCoreError.invalidPairingInput(reason: "Pairing input contains disallowed control or escape characters.")
-        }
-        if let acceptedSchemes, let schemeRange = trimmed.range(of: "://") {
-            let scheme = String(trimmed[..<schemeRange.lowerBound]).lowercased()
-            if scheme != "http" && scheme != "https" {
-                let allowed = Set(acceptedSchemes.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
-                guard allowed.contains(scheme) else {
-                    throw GoatCoreError.invalidPairingInput(reason: "Unsupported pairing URL scheme.")
-                }
-            }
-        }
-        if allowRawQrBase64, !trimmed.contains("://"), trimmed.count >= 110,
-           trimmed.utf8.allSatisfy({ ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2D || $0 == 0x5F }) {
-            guard let data = PairingLinkParser.decodeBase64URL(trimmed) else {
-                throw GoatCoreError.invalidPairingInput(reason: "Pairing QR payload is not valid base64url.")
-            }
-            return .penQR(try PairingLinkParser.decodePenQrBytes(
-                data, compiledRelays: compiledRelays, nowUnixSeconds: nowUnixSeconds ?? Int64(Date().timeIntervalSince1970)
-            ))
-        }
-        return try PairingLinkParser.parse(
-            rawInput, compiledRelays: compiledRelays, nowUnixSeconds: nowUnixSeconds ?? Int64(Date().timeIntervalSince1970)
-        )
-        #endif
-    }
 
     static func loadPhoneIdentity(
         for machine: PersistedPairedMachineRecord,
@@ -267,7 +173,7 @@ enum LiveGoatCoreClientPairing {
         var record = PersistedPairedMachineRecord(
             environmentID: envID, nodeID: qr.nodeID, displayName: displayName,
             remoteNoisePubB64: qr.serverNoisePubB64, relays: relays, direct: direct,
-            hostAddress: direct.first ?? relays.first ?? qr.nodeID, routeKindRaw: qr.inferredRouteKind.rawValue
+            hostAddress: direct.first ?? relays.first ?? qr.nodeID, routeKindRaw: qr.routeKind.rawValue
         )
         if let nameFor { record = record.named(nameFor(record)) }
         try onReview?(record)

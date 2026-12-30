@@ -713,8 +713,9 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
         let relay = Array("https://158-180-76-7.sslip.io".utf8), expiry: UInt32 = 1_900_000_000
         var bytes: [UInt8] = [2] + [UInt8](repeating: 0x11, count: 16) + [UInt8](repeating: 0x22, count: 32) + [UInt8](repeating: 0x33, count: 32)
         bytes += [24, 16, 8, 0].map { UInt8((expiry >> $0) & 0xFF) } + [1, UInt8(relay.count)] + relay + [1, 4, 100, 64, 1, 9, 0xB7, 0xAD]
-        let link = "goat2://pair?pen=" + PairingLinkParser.encodeBase64URL(Data(bytes))
-        XCTAssertEqual(try PairingRouteCheck.nodeID(in: link), try PairingLinkParser.decodePenQrBytes(Data(bytes)).nodeID)
+        let link = "goat2://pair?pen=" + QrApprovalCrypto.encodeBase64URL(Data(bytes))
+        guard case .penQR(let invite) = try PairingLinkParser.parse(link) else { return XCTFail("not an invite") }
+        XCTAssertEqual(try PairingRouteCheck.nodeID(in: link), invite.nodeID)
         XCTAssertThrowsError(try PairingRouteCheck.nodeID(in: penLink)) { XCTAssertTrue($0 is PairingFailureReason, "\($0)") }
     }
 

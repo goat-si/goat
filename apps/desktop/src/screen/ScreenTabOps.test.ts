@@ -4,7 +4,7 @@ import { test, type TestContext } from "node:test";
 import { createPreviewManager } from "../preview/Manager.ts";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import { makeTestPort } from "../test-fixtures/previewTestkit.ts";
-import { deadlineClock, type AgentTabRef } from "../preview/automation/AutomationPort.ts";
+import { deadlineClock, refusal, type AgentTabRef } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor, type AutomationTabSource } from "../preview/automation/AutomationPorts.ts";
 import { readyCdpStub, state } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { makeArtifactPort, makeCaptureGuest, makeFakeCdp, pngImage, TOP_FRAME } from "../test-fixtures/captureTestkit.ts";
@@ -102,6 +102,7 @@ test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wai
     if (method === "Page.getFrameTree" && sessionId === undefined) return { frameTree: { frame: { id: "top", url: "https://example.test/search" }, childFrames: [] } };
     if (method === "Network.getCookies") return { cookies: [] };
     if (method === "DOM.getContentQuads") return { quads: [[10, 20, 210, 20, 210, 50, 10, 50]] };
+    if (method === "Runtime.callFunctionOn" && String(params["functionDeclaration"]).includes('states.push("focused")')) return { result: { value: { exists: true, filled: false, states: ["focused"] } } };
     if (method === "Input.dispatchKeyEvent" && params["key"] === "Enter" && params["type"] === "keyDown") observeText = "Results Ready";
     return baseSend(method, params, sessionId);
   }) as typeof cdp.debuggee.sendCommand;
@@ -187,6 +188,23 @@ test("P1-1: multi-step CDP ops and post-dispatch evaluate timeout return unknown
       op,
     );
   }
+});
+
+test("set_value on a button is refused before anything is sent, named by role or by coordinates", async () => {
+  const [bounds, form] = [{ x: 10, y: 10, width: 80, height: 30 }, { x: 0, y: 0, width: 400, height: 400 }];
+  let leases = 0;
+  const port = {
+    observe: async () => ({ elements: [{ frameId: "main", backendNodeId: 5, role: "form", bounds: form }, { frameId: "main", backendNodeId: 7, role: "button", name: "Save", bounds }], frames: [] }),
+    probeClickTarget: async () => ({ state: "visible" }),
+    setSpecializedInputValue: async (_id: string, _ref: AgentTabRef, node: number) => (node === 7 ? refusal("field_mismatch", "no text") : { status: "not_specialized" }),
+    cdp: async () => ((leases += 1), refusal("unavailable", "no lease")),
+  } as unknown as Parameters<typeof serveExtendedTabOp>[0]["port"];
+  const tabRef: AgentTabRef = { threadId: THREAD, tabId: "tab-1", generation: 1 };
+  for (const target of [{ kind: "selector", selector: 'role=button[name="Save"]' }, { kind: "point", point: { x: 20, y: 20 } }]) {
+    const outcome = await serveExtendedTabOp({ port, op: "set_value", id: reqId(400), tabRef, request: { target, text: "x" }, deadline: deadlineClock() + 60_000, now: deadlineClock, maxReplyBytes: 64 });
+    assert.deepEqual(outcome, { kind: "refused", reason: "field_mismatch" }, target.kind);
+  }
+  assert.equal(leases, 0);
 });
 
 test("P1-2 & P1-3: evaluate refreshes fresh secrets on never-observed tab, masks keys without prototype pollution, and fails oversized as unknown", async (t) => {

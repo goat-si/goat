@@ -253,7 +253,7 @@ RLV=""
 RUST_MANIFEST='^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|[^/]+/[^/]+/Cargo\.toml|pnpm-lock\.yaml|pnpm-workspace\.yaml|apps/[^/]+-helper/package\.json|packages/secret-redaction/package\.json)$'
 NODE_MANIFEST='^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|[^/]+/[^/]+/package\.json)$'
 
-# Paths no Rust build or test reads (crates include files from pen/, scripts/, packages/secret-redaction/,
+# Paths no Rust build or test reads (crates include files from pen/, scripts/, packages/{browser-core,secret-redaction}/,
 # apps/server/, run apps/*-helper and embed their own *.md, so none of those are here). A goat2 move inside these
 # keeps a cargo pass valid. From scripts/ only data no crate reads (checked with rg over crates/):
 # the Paper board parts and renderer.
@@ -411,6 +411,7 @@ for c in changed:
     for n, d in pk.items():
         if c == d or c.startswith(d + "/"): hit.add(n); owned = True
     if c.startswith("packages/contracts-rs/") and "goat2-contracts" in pk: hit.add("goat2-contracts")
+    if c.startswith("packages/browser-core/src/page-scripts/") and "goat2-host-screen" in pk: hit.add("goat2-host-screen")
     if c.startswith("crates/goat2-contracts/src/genui/") and "goat2-client-rich" in pk: hit.add("goat2-client-rich")
     if c.startswith("crates/") and not owned: unowned = True
 # PART_HOT split (2026-12-03): the goat2-host-* crates hold code moved out of goat2-host and goat2-host re-exports

@@ -9,6 +9,7 @@ use super::browser::Browser;
 use super::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets, forms};
 use super::network_record::{HttpEntry, PREVIEW_CHARS, Preview, SafeHeaders, WsEntry};
 use super::outcome::{fits_value_budget, ok_value, refused};
+use super::scripts::SITE_PROBE_FN;
 use super::tab::TabHandle;
 use super::transport::CdpTarget;
 use goat2_contracts::screen_relay::{
@@ -30,7 +31,6 @@ const MAX_TITLE_CHARS: usize = 256;
 /// The shortest beginning of a known value that is masked at the end of a cut text.
 const MIN_CUT_CHARS: usize = 4;
 const HAR_REDACTED: &str = "[redacted]";
-const SITE_PROBE_FN: &str = include_str!("js/site_probe.js");
 
 /// How long a read lets an attached Chrome tab take to turn its network events on (a busy page is slow).
 pub(crate) const RECORD_BUDGET: Duration = Duration::from_secs(5);

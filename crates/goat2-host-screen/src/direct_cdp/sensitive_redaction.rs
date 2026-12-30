@@ -10,7 +10,8 @@ pub const SNAPSHOT_REDACTED: &str = "[redacted]";
 
 /// Isolated-world script that weakly tracks `type="password"` and sensitive `autocomplete`
 /// elements per document using native prototype getters and per-element exception isolation.
-pub(crate) const SENSITIVE_TRACKER_SCRIPT: &str = include_str!("js/sensitive_tracker.js");
+pub(crate) const SENSITIVE_TRACKER_SCRIPT: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/sensitive_tracker.js");
 
 fn is_zero_width_or_format(ch: char) -> bool {
     matches!(

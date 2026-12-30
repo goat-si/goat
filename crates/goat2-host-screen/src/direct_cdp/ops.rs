@@ -791,11 +791,6 @@ async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     }
 }
 
-/// Every DOM-wide sensitive value (dynamicSecrets.ts DOM_COLLECT_SENSITIVE_VALUES_SCRIPT): password,
-/// one-time-code and card fields and secret-labelled inputs, wherever they are on the page (offscreen,
-/// hidden by layout, in open shadow roots), so redaction never depends on what is in view.
-const SENSITIVE_VALUES_FN: &str = include_str!("js/sensitive_values.js");
-
 /// Distinct sensitive values remembered per tab.
 const MAX_SEEN_SECRETS: usize = 1024;
 
@@ -861,7 +856,10 @@ pub(crate) async fn field_secrets(handle: &TabHandle) -> Option<(Vec<String>, bo
     if handle.with_tab(|t| t.dialog.is_some()) != Some(false) {
         return None;
     }
-    let swept = handle.call_world(SENSITIVE_VALUES_FN, &[]).await.ok()?;
+    let swept = handle
+        .call_world(scripts::SENSITIVE_VALUES_FN, &[])
+        .await
+        .ok()?;
     let mut values: Vec<String> = swept["values"]
         .as_array()?
         .iter()

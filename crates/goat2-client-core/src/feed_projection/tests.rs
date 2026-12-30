@@ -546,6 +546,7 @@ fn p0_12_board_read_result_and_board_update_decode_principals_receipts_members_p
                 "text": "Need decision",
                 "rootEventId": "ev-1",
                 "hop": 1,
+                "provenance": { "kind": "trusted" },
                 "createdAt": "2026-12-20T11:05:00Z"
             },
             {
@@ -558,6 +559,7 @@ fn p0_12_board_read_result_and_board_update_decode_principals_receipts_members_p
                 "text": "Member left",
                 "rootEventId": "ev-3",
                 "hop": 0,
+                "provenance": { "kind": "untrusted_data", "source": "webhook" },
                 "createdAt": "2026-12-20T11:10:00Z",
                 "system": { "type": "member_left", "memberId": "bmb-worker-1", "membershipGeneration": 1 }
             }
@@ -596,6 +598,12 @@ fn p0_12_board_read_result_and_board_update_decode_principals_receipts_members_p
         res.events[2].system_change_type.as_deref(),
         Some("member_left")
     );
+    let sources: Vec<_> = res
+        .events
+        .iter()
+        .map(|e| e.untrusted_source.as_deref())
+        .collect();
+    assert_eq!(sources, [Some(""), None, Some("webhook")]);
     assert_eq!(res.members.len(), 1);
     assert!(!res.members[0].active);
     assert!(res.members[0].muted);
@@ -669,6 +677,29 @@ fn p0_12_board_read_result_and_board_update_decode_principals_receipts_members_p
             ref current_epoch,
             ..
         } if current_epoch.as_deref() == Some("ep-2")
+    ));
+
+    // A bare update, as the apps wrap one part of a board answer.
+    let summary = json!({ "type": "summary", "summary": {
+        "boardId": "brd_thr_1", "ownerThreadId": "thr_1", "epoch": "ep-1", "highWater": 9,
+        "activeMemberCount": 2, "readOnly": true, "tombstoned": false
+    } });
+    let projected =
+        serde_json::to_value(project_board_update(&summary.to_string()).unwrap()).unwrap();
+    assert_eq!(projected["boardId"], "brd_thr_1");
+    assert_eq!(
+        projected["update"],
+        json!({
+            "updateType": "summary", "board_id": "brd_thr_1", "owner_thread_id": "thr_1", "epoch": "ep-1", "high_water": 9,
+            "active_member_count": 2, "read_only": true, "tombstoned": false
+        })
+    );
+    let unknown_provenance = json!({ "type": "event", "event": {
+        "boardId": "brd_thr_1", "eventId": "ev-9", "provenance": { "kind": "relayed" }
+    } });
+    assert!(matches!(
+        project_board_update(&unknown_provenance.to_string()).unwrap().update,
+        ProjectedBoardUpdateKind::Event { event } if event.untrusted_source.as_deref() == Some("")
     ));
 }
 

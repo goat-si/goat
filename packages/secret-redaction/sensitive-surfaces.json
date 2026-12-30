@@ -1,0 +1,38 @@
+{
+  "$comment": "Pages and frames agents must not read: sign-in, identity, payment, password managers and CAPTCHAs. Desktop reads this file (apps/desktop/src/preview/sensitiveOriginHosts.ts). The headless browser keeps the same lists in Rust, and its tests compare them with this file. hostSuffixes and blockedHosts match a host and its subdomains, hostLabels a whole label, pathParts a path part up to its first dot, queryKeys a query that has every key of one list.",
+  "hostSuffixes": [
+    "accounts.google.com", "login.microsoftonline.com", "login.live.com", "appleid.apple.com",
+    "idmsa.apple.com", "auth0.com", "okta.com", "oktapreview.com", "onelogin.com", "duo.com",
+    "duosecurity.com", "nid.naver.com", "accounts.kakao.com", "kauth.kakao.com", "stripe.com",
+    "stripe.network", "paypal.com", "braintreegateway.com", "adyen.com", "checkout.com", "square.com",
+    "squareup.com", "cardinalcommerce.com", "pay.google.com", "tosspayments.com", "inicis.com",
+    "kginicis.com", "nicepay.co.kr", "kcp.co.kr", "danal.co.kr", "kakaopay.com", "pay.kakao.com",
+    "pay.naver.com", "payco.com", "iamport.kr", "portone.io", "1password.com", "bitwarden.com",
+    "lastpass.com", "dashlane.com", "keepersecurity.com", "nordpass.com", "roboform.com", "enpass.io",
+    "recaptcha.net", "hcaptcha.com", "challenges.cloudflare.com", "arkoselabs.com", "funcaptcha.com",
+    "niceid.co.kr", "kmcert.com", "sci.co.kr", "passauth.co.kr"
+  ],
+  "blockedHosts": [
+    "stripe.com", "paypal.com", "adyen.com", "squareup.com", "braintreegateway.com", "tosspayments.com",
+    "kakaopay.com", "pay.naver.com", "applepay.cdn-apple.com", "pay.google.com", "pay.amazon.com",
+    "checkout.shopify.com", "klarna.com", "affirm.com", "afterpay.com", "worldpay.com", "checkout.com",
+    "razorpay.com", "mollie.com", "paddle.com", "authorize.net", "alipay.com", "pay.weixin.qq.com",
+    "accounts.google.com", "myaccount.google.com", "signin.google.com", "accounts.youtube.com",
+    "appleid.apple.com", "idmsa.apple.com", "account.apple.com", "login.microsoft.com",
+    "login.microsoftonline.com", "login.live.com", "account.live.com", "login.windows.net",
+    "account.microsoft.com", "okta.com", "oktapreview.com", "okta-emea.com", "auth0.com", "onelogin.com",
+    "duosecurity.com", "pingone.com", "pingidentity.com", "signin.aws.amazon.com", "awsapps.com",
+    "id.atlassian.com", "auth.atlassian.com", "login.salesforce.com", "accounts.shopify.com",
+    "login.yahoo.com", "id.twitch.tv", "accounts.firefox.com", "auth.openai.com", "auth.anthropic.com"
+  ],
+  "hostLabels": [
+    "account", "accounts", "auth", "billing", "card", "cert", "checkout", "id", "identity", "idp", "login",
+    "oauth", "passkey", "pay", "payment", "payments", "pg", "signin", "sso", "vault"
+  ],
+  "pathParts": [
+    "3ds", "3dsecure", "authorize", "captcha", "checkout", "consent", "hcaptcha", "log-in", "login", "oauth",
+    "oauth2", "oidc", "pay", "payment", "payments", "recaptcha", "saml", "sign-in", "signin", "sso",
+    "turnstile"
+  ],
+  "queryKeys": [["client_id", "response_type"]]
+}

@@ -401,7 +401,7 @@ impl CdpTransport for RecordingTransport {
                     .load(std::sync::atomic::Ordering::SeqCst);
                 return Ok(json!({ "result": { "type": "number", "value": changes } }));
             }
-            if fn_decl == include_str!("js/sensitive_values.js") {
+            if fn_decl == super::scripts::SENSITIVE_VALUES_FN {
                 return Ok(json!({
                     "result": {
                         "type": "object",

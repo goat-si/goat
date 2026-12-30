@@ -123,10 +123,21 @@ pub(super) fn unwrap_tab_outcome(
             {
                 let body = json!({"error": {
                     "code": blocked,
-                    "message": "The page scrolled toward the target, but the click was not sent: the target is still clipped, outside the viewport or covered.",
+                    "message": "The page scrolled toward the target, but no click or text was sent: the target is still clipped, outside the viewport or covered.",
                     "nextStep": refusal_step(blocked),
                     "effectStarted": true,
                     "detail": {"clickSent": false, "scrolled": true},
+                }});
+                return Err((body, true));
+            }
+            // The click that should focus the target went out before the focus was found elsewhere.
+            if reason == "focus_mismatch" {
+                let body = json!({"error": {
+                    "code": reason,
+                    "message": "The target was clicked, but the keyboard focus is not in it, so no text or key was sent.",
+                    "nextStep": "Observe the tab: something may have taken the focus or replaced the field. Then target the field that takes the text.",
+                    "effectStarted": true,
+                    "detail": {"clickSent": true, "textSent": false},
                 }});
                 return Err((body, true));
             }

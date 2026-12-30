@@ -4,7 +4,8 @@ const CLICK_TARGET_WORLD_NAME = "goat2-click-target-probe";
 
 /**
  * Where a click aimed at an element would land: on it, outside the visible area, or on something covering it. via_label:
- * on the label of the checkbox or radio it aims at, which toggles it on a left click only. occluded_by_sticky: on a fixed
+ * on the label of the field it aims at, or on the code editor whose input catcher it aims at: only a left click passes on
+ * to the target. occluded_by_sticky: on a fixed
  * or sticky bar at an edge of the page or of a scroll container, which scrolling the target away from that edge clears.
  */
 export type ClickTargetState = "visible" | "via_label" | "not_in_viewport" | "occluded" | "occluded_by_sticky" | "unknown";
@@ -22,6 +23,9 @@ const DIALOG_SELECTOR = 'dialog,[role="dialog"],[role="alertdialog"],[aria-modal
 /** A small bar may float this far from the edge it is pinned to. */
 const STICKY_EDGE_GAP_PX = 32;
 
+/** The code editors that draw their text over the textarea that takes their keys. */
+const EDITOR_SELECTOR = ".monaco-editor,.ace_editor,.CodeMirror";
+
 /** What takes a click inside a label for itself, so the label's control does not toggle. */
 const LABEL_INTERACTIVE_SELECTOR =
   "a[href],button,input,select,textarea,summary,iframe,embed,object,img[usemap],audio[controls],video[controls],[tabindex],[contenteditable]:not([contenteditable=false])," +
@@ -32,7 +36,8 @@ const LABEL_INTERACTIVE_SELECTOR =
  * null to use the center of the target's box. The hit test walks into open shadow roots; a hit on the target, inside
  * it, or on an ancestor that no scroll container clips away counts as visible. Otherwise a clipping ancestor or the
  * viewport edge that excludes the point means not_in_viewport, and anything else on top means occluded. A hit on the
- * label of an enabled checkbox or radio is via_label, unless something interactive inside the label takes the click.
+ * label of an enabled field, or on the editor around its input catcher, is via_label, unless something interactive
+ * inside the label takes the click.
  * What covers the target is a sticky bar when it, or what holds it up to the ancestor it shares with the target, is fixed
  * or sticky, is no dialog, and takes less than half of the area at the edge it is pinned to. The answer is then an object
  * with that inset. A target in a frame of the same origin is tested in every document from this one down to its own.
@@ -65,8 +70,10 @@ export const CLICK_TARGET_SCRIPT = `function(px, py) {
       hit = inner;
     }
     if (!hit) return "not_in_viewport";
-    var hitsOwnLabel = function() {
-      if (tag !== "INPUT" || (el.type !== "checkbox" && el.type !== "radio") || el.matches(":disabled")) return false;
+    var passesOn = function() {
+      if ((tag !== "INPUT" && tag !== "TEXTAREA") || el.matches(":disabled")) return false;
+      var editor = tag === "TEXTAREA" ? el.closest(${JSON.stringify(EDITOR_SELECTOR)}) : null;
+      if (editor && editor.contains(hit)) return true;
       for (var n = hit, s = 0; n && s < 512; n = up(n), s++) {
         if (n.nodeType !== 1) continue;
         if (String(n.tagName).toUpperCase() === "LABEL") return n.control === el;
@@ -76,7 +83,7 @@ export const CLICK_TARGET_SCRIPT = `function(px, py) {
     };
     for (var n = hit, s = 0; n && s < 512; n = up(n), s++) if (n === el) return "visible";
     for (var a = up(el), t = 0; a && t < 512; a = up(a), t++) {
-      if (a === hit) return !clippedBetween(el, hit) ? "visible" : hitsOwnLabel() ? "via_label" : "not_in_viewport";
+      if (a === hit) return !clippedBetween(el, hit) ? "visible" : passesOn() ? "via_label" : "not_in_viewport";
     }
     var stickyInset = function() {
       var shared = new Set();
@@ -117,7 +124,7 @@ export const CLICK_TARGET_SCRIPT = `function(px, py) {
       }
       return inset;
     };
-    if (hitsOwnLabel()) return "via_label";
+    if (passesOn()) return "via_label";
     if (clippedBetween(el, null)) return "not_in_viewport";
     var inset = stickyInset();
     return inset ? { state: "occluded_by_sticky", inset: inset } : "occluded";

@@ -15,13 +15,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.auth.b64UrlEncode
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.transport.PairingLinkParser
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPairingHttpResponse
 import si.goat.mobile.features.pairing.pairing.PenPairingOutcome
@@ -560,5 +560,5 @@ internal fun buildPenQrV2Link(
         out.write(directIpv4)
         out.writeShort(directPort)
     }
-    return "$scheme://pair?pen=${PairingLinkParser.encodeBase64Url(bytes.toByteArray())}"
+    return "$scheme://pair?pen=${b64UrlEncode(bytes.toByteArray())}"
 }

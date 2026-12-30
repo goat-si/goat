@@ -110,6 +110,20 @@
       ]
     },
     {
+      "bundles": ["desktop"],
+      "license": "MIT",
+      "name": "Nabitab",
+      "sourceUrl": "https://github.com/teach97/nabitab",
+      "noticeFiles": ["LICENSES/Nabitab-MIT.txt"]
+    },
+    {
+      "bundles": ["desktop"],
+      "license": "MIT",
+      "name": "Ovis",
+      "sourceUrl": "https://github.com/ovis-sh/ovis",
+      "noticeFiles": ["LICENSES/Ovis-MIT.txt"]
+    },
+    {
       "bundles": ["desktop", "web"],
       "license": "OFL-1.1",
       "name": "Pretendard",

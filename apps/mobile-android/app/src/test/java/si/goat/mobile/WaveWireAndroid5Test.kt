@@ -2,13 +2,8 @@ package si.goat.mobile
 
 import si.goat.mobile.features.inbox.InboxQuestionAnswer
 import si.goat.mobile.features.threads.RequestAnswer
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -32,7 +27,6 @@ import si.goat.mobile.core.rpc.FeedReadReceiptRow
 import si.goat.mobile.core.rpc.FeedRowDeliveryState
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.auth.HostConnectionSummary
-import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFrames
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.LiveHostRpcSessionCoordinator
@@ -41,7 +35,6 @@ import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.core.rpc.MobileWireFfi
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.ffi.NativeRpcOutboundFrame
 import si.goat.mobile.core.auth.PairingState
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
@@ -50,12 +43,10 @@ import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.core.rpc.ReplayedHostSubscription
 import si.goat.mobile.core.rpc.RustRpcFfiAdapter
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
-import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.features.threads.board.BoardAuthor
 import si.goat.mobile.features.threads.board.BoardEventKind
-import si.goat.mobile.features.threads.board.BoardPlanInput
 import si.goat.mobile.features.threads.board.BoardPostInput
 import si.goat.mobile.features.threads.board.BoardPostKind
 import si.goat.mobile.features.threads.board.BoardReceiptState
@@ -496,7 +487,7 @@ class WaveWireAndroid5Test {
     // -------------------------------------------------------------------------
 
     @Test
-    fun par04_rs9_boardProjectorHandlesRustSnakeCaseAndRawWireWithMachineScoping() {
+    fun par04_rs9_boardProjectorMapsTheRustProjectionWithMachineScoping() {
         var readProjectorCalled = false
         var updateProjectorCalled = false
         MobileWireFfi.setTestAdapter(
@@ -519,11 +510,10 @@ class WaveWireAndroid5Test {
                                     .put("kind", "ask")
                                     .put("text", "Approve deploy?")
                                     .put("rootEventId", "ev-11")
-                                    .put("isResolved", true)
                                     .put("createdAt", "2026-12-20T12:00:00Z"),
                             ),
                         )
-                        .put("resolvedReceipts", JSONArray())
+                        .put("resolvedReceipts", JSONArray().put(JSONObject().put("eventId", "ev-11").put("state", "resolved")))
                         .put(
                             "members",
                             JSONArray().put(
@@ -548,7 +538,10 @@ class WaveWireAndroid5Test {
                             JSONObject()
                                 .put("updateType", "summary")
                                 .put("board_id", "brd_rust")
-                                .put("high_water", 15L),
+                                .put("high_water", 15L)
+                                .put("active_member_count", 3)
+                                .put("read_only", true)
+                                .put("tombstoned", false),
                         )
                         .toString()
                 }
@@ -567,30 +560,10 @@ class WaveWireAndroid5Test {
         assertEquals(BoardReceiptState.RESOLVED, readProjected.receipts["ev-11"])
         assertEquals(1, readProjected.members.size)
 
-        // Rust summary omits readOnly/tombstoned/activeMemberCount; projector preserves them from raw JSON.
-        val rawSummaryFrame = JSONObject()
-            .put("boardId", "brd_rust")
-            .put("machine", JSONObject().put("nodeId", "peer-uuid-1").put("name", "Mac"))
-            .put(
-                "update",
-                JSONObject()
-                    .put("type", "summary")
-                    .put(
-                        "summary",
-                        JSONObject()
-                            .put("boardId", "brd_rust")
-                            .put("highWater", 15L)
-                            .put("activeMemberCount", 3)
-                            .put("readOnly", true)
-                            .put("tombstoned", false),
-                    ),
-            )
-            .toString()
-
         // Wrong machine nodeId must be ignored.
-        assertNull(MobileWireBoardProjector.projectBoardUpdate(rawSummaryFrame, expectedMachineNodeId = "other-node"))
+        assertNull(MobileWireBoardProjector.projectBoardUpdate("{}", expectedMachineNodeId = "other-node"))
 
-        val update = MobileWireBoardProjector.projectBoardUpdate(rawSummaryFrame, expectedMachineNodeId = "peer-uuid-1")
+        val update = MobileWireBoardProjector.projectBoardUpdate("{}", expectedMachineNodeId = "peer-uuid-1")
         assertTrue(updateProjectorCalled)
         assertTrue(update is ProjectedBoardUpdate.Summary)
         val summary = update as ProjectedBoardUpdate.Summary
@@ -795,6 +768,7 @@ class WaveWireAndroid5Test {
         boardListeners.forEach { listener ->
             listener(
                 JSONObject()
+                    .put("type", "board_update")
                     .put("boardId", "brd_live_1")
                     .put(
                         "update",
@@ -924,8 +898,9 @@ class WaveWireAndroid5Test {
     }
 
     @Test
-    fun cgate_par04_strictMachineScopeEquality_andFlatRustBoardUpdatesAndResyncEpoch() {
+    fun cgate_par04_strictMachineScopeEqualityAndResyncEpoch() {
         val remoteFrame = JSONObject()
+            .put("type", "board_update")
             .put("boardId", "brd_1")
             .put("machine", JSONObject().put("nodeId", "peer-2").put("name", "Linux"))
             .put(
@@ -936,6 +911,7 @@ class WaveWireAndroid5Test {
             )
             .toString()
         val localFrame = JSONObject()
+            .put("type", "board_update")
             .put("boardId", "brd_1")
             .put(
                 "update",
@@ -956,26 +932,6 @@ class WaveWireAndroid5Test {
         assertTrue(localResync is ProjectedBoardUpdate.Resync)
         assertEquals("ep-new-9", (localResync as ProjectedBoardUpdate.Resync).currentEpoch)
 
-        // P1 #5: Flat Rust snake_case receipt update decodes cleanly.
-        MobileWireFfi.setTestAdapter(
-            object : MobileWireFfi.Adapter {
-                override fun projectBoardUpdateJson(rawJson: String): String =
-                    JSONObject()
-                        .put("boardId", "brd_1")
-                        .put(
-                            "update",
-                            JSONObject()
-                                .put("updateType", "receipt")
-                                .put("event_id", "ev-99")
-                                .put("state", "read"),
-                        )
-                        .toString()
-            },
-        )
-        val flatReceipt = MobileWireBoardProjector.projectBoardUpdate("""{"boardId":"brd_1"}""", null, enforceMachineScope = true)
-        assertTrue(flatReceipt is ProjectedBoardUpdate.Receipt)
-        assertEquals("ev-99", (flatReceipt as ProjectedBoardUpdate.Receipt).eventId)
-        assertEquals(BoardReceiptState.READ, flatReceipt.state)
     }
 
     @Test
@@ -1228,6 +1184,7 @@ class WaveWireAndroid5Test {
             boardListeners.forEach { listener ->
                 listener(
                     JSONObject()
+                        .put("type", "board_update")
                         .put("boardId", "brd_ep")
                         .put(
                             "update",

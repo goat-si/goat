@@ -1,0 +1,53 @@
+{
+  "page": [
+    "https://accounts.google.com/o/oauth2",
+    "https://accounts.google.com./signin",
+    "https://accounts.example.com/",
+    "https://accounts.example.co.id/",
+    "https://account.example.com/",
+    "https://id.example.com/",
+    "https://js.klarna.com/web-sdk/v1/klarna.js",
+    "https://js.stripe.com/v3/",
+    "https://js.stripe.network/",
+    "https://pay.amazon.com/",
+    "https://checkout.shopify.com/c/1",
+    "https://login.salesforce.com/",
+    "https://newassets.hcaptcha.com/x",
+    "https://challenges.cloudflare.com/turnstile",
+    "https://PG.example.com/",
+    "https://user:pw@example.com/",
+    "https://a..example.com/",
+    "about:blank",
+    "data:text/html,hi",
+    "file:///etc/passwd",
+    "not a url",
+    ""
+  ],
+  "frame": [
+    "https://shop.example.com/checkout/pay",
+    "https://shop.example.com/Checkout.html?x=1",
+    "https://example.com/oauth/authorize?scope=a",
+    "https://example.com/start?client_id=a&response_type=code",
+    "https://example.com/app/login.php",
+    "https://example.com/a/sign-in",
+    "https://example.com/3ds/step",
+    "https://www.google.com/recaptcha/api2/anchor?k=1",
+    "https://secure.pay.example.com/frame",
+    "https://eu.id.example.com/",
+    "https://toko.example.co.id./embed",
+    "http://localhost:8080/login"
+  ],
+  "open": [
+    "https://widget.example.com/embed",
+    "https://example.com/payload/authors?q=login",
+    "https://example.com/start?client_id=a",
+    "https://example.com/checkouts-guide",
+    "https://notstripe.com/",
+    "https://klarna.com.example.org/",
+    "https://toko.example.co.id/embed",
+    "https://map.naver.com/",
+    "http://localhost:8080/player",
+    "http://127.0.0.1:8080/widget",
+    "http://[::1]:8080/widget"
+  ]
+}
