@@ -46,10 +46,10 @@ pub(crate) async fn looking<F: Future>(operation: F) -> F::Output {
 }
 
 const READS: &[&str] = &[
-    include_str!("../../../../packages/browser-core/src/page-scripts/sensitive_values.js"),
-    include_str!("../../../../packages/browser-core/src/page-scripts/print_text.js"),
-    include_str!("../../../../packages/browser-core/src/page-scripts/site_probe.js"),
-    include_str!("../../../../packages/browser-core/src/page-scripts/file_input_by_id.js"),
+    scripts::SENSITIVE_VALUES_FN,
+    scripts::PRINT_TEXT_FN,
+    scripts::SITE_PROBE_FN,
+    scripts::FILE_INPUT_BY_ID_FN,
     scripts::QUERY_SELECTOR_FN,
     scripts::COLLECT_REDACTION_FN,
     scripts::MATCH_VALUE_BY_ID_FN,
@@ -69,6 +69,7 @@ const READS: &[&str] = &[
     ops_input::ACTIVE_INPUT_KIND_FN,
     ops_input::FRAMES_OF_ELEMENT_FN,
     ops_input::DRAG_SOURCE_FN,
+    ops_input::HOLDS_FOCUS_FN,
 ];
 
 /// The effect of one command. Only a call of a script listed here, unchanged, is anything but an act.
@@ -80,7 +81,8 @@ pub(crate) fn effect_of(method: &str, params: &Value) -> Effect {
                 LOOKING
                     .try_with(|()| Effect::Observe)
                     .unwrap_or(Effect::Read)
-            } else if function == scripts::CENTER_BY_ID_FN {
+            } else if [scripts::CENTER_BY_ID_FN, ops_input::FOCUSED_THROUGH_FN].contains(&function)
+            {
                 Effect::HitTest
             } else if READS.contains(&function) {
                 Effect::Read

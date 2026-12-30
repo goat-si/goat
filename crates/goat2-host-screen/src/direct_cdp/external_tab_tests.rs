@@ -885,6 +885,8 @@ async fn a_script_effect_is_declared_for_the_hosts_own_scripts_only() {
         (scripts::OBSERVE_FN, Effect::Read),
         (scripts::PAGE_WITNESS_FN, Effect::Read),
         (scripts::CENTER_BY_ID_FN, Effect::HitTest),
+        (super::ops_input::FOCUSED_THROUGH_FN, Effect::HitTest),
+        (super::ops_input::HOLDS_FOCUS_FN, Effect::Read),
         (scripts::SET_VALUE_BY_ID_FN, Effect::Act),
         (scripts::SELECT_OPTION_BY_ID_FN, Effect::Act),
         (scripts::SELECT_TEXT_BY_ID_FN, Effect::Act),
