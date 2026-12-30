@@ -247,7 +247,7 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             ));
         }
 
-        let bounds = {
+        let bound = {
             let inner = engine.inner.lock().await;
             inner
                 .bound
@@ -263,27 +263,24 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                         .or_else(|| b.latest_screenshot.as_ref().map(|s| s.basis))
                 })
         };
-        if let Some(rect) = bounds {
-            engine
+        let bounds = {
+            let mut live = engine
                 .live_target_bounds
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert((thread_id.clone(), target.pid, target.window_id), rect);
-        } else if let Some(cached) = engine
-            .live_target_bounds
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&(thread_id.clone(), target.pid, target.window_id))
-            .copied()
-        {
-            return Ok(crate::cua::live_control::AdmittedDesktopTarget {
-                pid: target.pid,
-                window_id: target.window_id,
-                app_key: candidate_key,
-                driver_app_id,
-                window_bounds: Some(cached),
-            });
-        }
+                .unwrap_or_else(|e| e.into_inner());
+            let key = (thread_id.clone(), target.pid, target.window_id);
+            let cached = live.get(&key).copied();
+            // Off macOS each live picture brings the bounds it was taken at, so those come first.
+            let bounds = if cfg!(target_os = "macos") {
+                bound.or(cached)
+            } else {
+                cached.or(bound)
+            };
+            if let Some(rect) = bounds {
+                live.insert(key, rect);
+            }
+            bounds
+        };
 
         Ok(crate::cua::live_control::AdmittedDesktopTarget {
             pid: target.pid,
@@ -514,6 +511,51 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
         {
             bound.frames_outdated = true;
         }
+        let forwarded = with_cursor_session_for(args, &session);
+        // Off macOS the driver places a point in its last screenshot of the window and does not
+        // notice a resize, so take that screenshot now and compare the size. A moved window is fine:
+        // the driver reads its position when it sends the input.
+        let mut unread = None;
+        if let Some(size) = forwarded.get("coordinate_space").filter(|s| s.is_object())
+            && let Some(driver) = inner.driver.as_ref()
+        {
+            let read = json!({
+                "pid": target.pid,
+                "window_id": target.window_id,
+                "include_accessibility_tree": false,
+                "include_screenshot": true,
+            });
+            let read = driver
+                .call_envelope(
+                    "get_window_state",
+                    with_cursor_session_for(read, &session),
+                    deadline,
+                )
+                .await;
+            let same_size = driver_value(&read.envelope)
+                .and_then(|state| state.get("window_bounds"))
+                .and_then(crate::cua::desktop::frames::bounds_of)
+                .is_some_and(|now| json!({"width": now.w, "height": now.h}) == *size);
+            let refused = driver_error(&read.envelope, Some("get_window_state"), None).is_some()
+                || read.envelope.get("result").is_none();
+            if engine.dispatch_embedded_daemon_signals(&inner, &read.envelope) {
+                return Err(LiveViewControlError::new(
+                    "stopped",
+                    "Computer use is stopped.",
+                ));
+            }
+            check_gates(&mut inner)?;
+            if !same_size && !refused {
+                // The viewer keeps counting in the size it got with control, so end the control.
+                // Taking it again hands out the size of the picture shown by then.
+                engine.live_control_state.revoke_thread(thread_id);
+                return Err(LiveViewControlError::new(
+                    "stale_reference",
+                    "The window changed its size. Take control again.",
+                ));
+            }
+            unread = refused.then_some(read);
+        }
         let Some(driver) = inner.driver.as_ref() else {
             drop(span);
             return Err(LiveViewControlError::new(
@@ -521,10 +563,14 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "Computer use driver is unavailable.",
             ));
         };
-        let forwarded = with_cursor_session_for(args, &session);
-        let mut reply = driver
-            .call_envelope(tool, forwarded.clone(), deadline)
-            .await;
+        let mut reply = match unread {
+            Some(refused) => refused,
+            None => {
+                driver
+                    .call_person_input(tool, forwarded.clone(), deadline)
+                    .await
+            }
+        };
         drop(span);
         let mut person_stopped = engine.dispatch_embedded_daemon_signals(&inner, &reply.envelope);
         CuaAppEngine::record_driver_call_outcome_for_tool(&mut inner, Some(tool), &reply.envelope);
@@ -561,7 +607,9 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                     "Computer use driver is unavailable.",
                 ));
             };
-            reply = live_driver.call_envelope(tool, forwarded, deadline).await;
+            reply = live_driver
+                .call_person_input(tool, forwarded, deadline)
+                .await;
             person_stopped = engine.dispatch_embedded_daemon_signals(&inner, &reply.envelope);
             CuaAppEngine::record_driver_call_outcome_for_tool(
                 &mut inner,

@@ -51,6 +51,13 @@ impl CuaDriver {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // The Windows driver takes a person's input, the end of a turn and cursor frames only from
+        // the process named here. Unix drivers find their host among their own ancestors.
+        #[cfg(windows)]
+        command.env(
+            "CUA_DRIVER_EMBEDDED_HOST_PID",
+            std::process::id().to_string(),
+        );
         #[cfg(unix)]
         command.process_group(0);
 

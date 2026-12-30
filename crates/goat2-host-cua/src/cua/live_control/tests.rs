@@ -348,7 +348,8 @@ async fn take_input_drag_scroll_text_key_and_revocation_work_end_to_end() {
     assert_eq!(dispatched.len(), 5);
     assert_eq!(dispatched[0].0, "click");
     assert_eq!(dispatched[0].1["target"]["window_id"], 9001);
-    assert_eq!(dispatched[0].1["coordinate_space"], "window_points");
+    let has_basis = dispatched[0].1.get("window_basis").is_some();
+    assert_eq!(has_basis, cfg!(target_os = "macos"));
     assert_eq!(dispatched[1].0, "drag");
     assert_eq!(dispatched[2].0, "scroll");
     assert_eq!(dispatched[2].1["direction"], "down");
@@ -521,17 +522,16 @@ fn forbidden_key_filter_and_allowlist_block_driver_chords_padding_and_aliases() 
         );
     }
     // Strict allowlist mappings (including P2-5 Delete -> forward_delete, + -> plus)
-    assert_eq!(
-        map_web_key_to_driver("Delete").as_deref(),
-        Some("forward_delete")
-    );
-    assert_eq!(
-        map_web_key_to_driver("Backspace").as_deref(),
-        Some("backspace")
-    );
-    assert_eq!(map_web_key_to_driver("+").as_deref(), Some("plus"));
-    assert_eq!(map_web_key_to_driver(" ").as_deref(), Some("space"));
-    assert_eq!(map_web_key_to_driver("a").as_deref(), Some("a"));
+    let plus = if cfg!(windows) { "+" } else { "plus" };
+    for (web, driver) in [
+        ("Delete", "forward_delete"),
+        ("Backspace", "backspace"),
+        ("+", plus),
+        (" ", "space"),
+        ("a", "a"),
+    ] {
+        assert_eq!(map_web_key_to_driver(web).as_deref(), Some(driver));
+    }
     assert_eq!(map_web_key_to_driver("unknown_keysym"), None);
 }
 

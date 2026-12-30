@@ -591,8 +591,9 @@ impl DesktopLiveControl {
                     "Take control before interacting with this app.",
                 ));
             }
-            lease.target.window_bounds = live_target.window_bounds;
-            plan_desktop_live_input(&live_target, &event, &mut lease.pending_press)?
+            // The viewer counts points in the size it got with control, whatever the window is now.
+            lease.target.window_bounds = lease.target.window_bounds.or(live_target.window_bounds);
+            plan_desktop_live_input(&lease.target, &event, &mut lease.pending_press)?
         };
 
         let Some(call) = planned else {
