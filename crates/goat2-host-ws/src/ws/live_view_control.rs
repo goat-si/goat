@@ -46,6 +46,7 @@ pub(super) enum LiveViewControlOp {
         surface: goat2_contracts::PreviewFrameSurface,
         tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
         event: goat2_contracts::LiveViewInputEvent,
+        arrived: Instant,
     },
 }
 
@@ -111,6 +112,9 @@ impl LiveViewControlQueue {
         let worker_host = host.clone();
         let worker_tx = tx.clone();
         tokio::spawn(async move {
+            // When the last input was done. A wheel turn from before that is not played any more.
+            let mut input_free = Instant::now();
+            let mut held_key = None;
             while let Some(op) = op_rx.recv().await {
                 match op {
                     LiveViewControlOp::Take {
@@ -327,6 +331,7 @@ impl LiveViewControlQueue {
                         surface,
                         tab_id,
                         event,
+                        arrived,
                     } => {
                         if let Some(denied) = super::live_access::ticket_refusal(ticket.as_ref()) {
                             send(
@@ -338,6 +343,31 @@ impl LiveViewControlQueue {
                             );
                             continue;
                         }
+                        // On Windows a wheel turn or a key can take the front for a moment. A turn or a repeat of a
+                        // held key that came while an input was under way is dropped, so none plays after the
+                        // person's hand stopped.
+                        let repeats = match &event {
+                            goat2_contracts::LiveViewInputEvent::Wheel { .. } => true,
+                            goat2_contracts::LiveViewInputEvent::Key { action, key, .. } => {
+                                let down = (*action == goat2_contracts::LiveViewKeyAction::Down)
+                                    .then(|| key.clone());
+                                let repeats = down.is_some() && held_key == down;
+                                held_key = down;
+                                repeats
+                            }
+                            _ => false,
+                        };
+                        if cfg!(windows)
+                            && surface == goat2_contracts::PreviewFrameSurface::Desktop
+                            && repeats
+                            && arrived < input_free
+                        {
+                            let late =
+                                live_view_control_err("overloaded", "Another input was under way.");
+                            send(&worker_tx, HostFrame::command_err(req_id, late));
+                            continue;
+                        }
+                        let mut pause = Duration::ZERO;
                         let reply = match surface {
                             goat2_contracts::PreviewFrameSurface::Browser => {
                                 match worker_host.browser_preview_frames() {
@@ -382,10 +412,16 @@ impl LiveViewControlQueue {
                                                     ..goat2_contracts::CommandValue::default()
                                                 },
                                             ),
-                                            Err(err) => HostFrame::command_err(
-                                                req_id,
-                                                live_view_control_err(err.code, err.message),
-                                            ),
+                                            Err(err) => {
+                                                if err.code == "user_active" {
+                                                    // The driver refuses for a second after a person's input there.
+                                                    pause = Duration::from_secs(1);
+                                                }
+                                                HostFrame::command_err(
+                                                    req_id,
+                                                    live_view_control_err(err.code, err.message),
+                                                )
+                                            }
                                         }
                                     }
                                     None => HostFrame::command_err(
@@ -398,6 +434,7 @@ impl LiveViewControlQueue {
                                 }
                             }
                         };
+                        input_free = Instant::now() + pause;
                         send(&worker_tx, reply);
                     }
                 }
@@ -575,6 +612,12 @@ impl LiveViewControlQueue {
         surface: goat2_contracts::PreviewFrameSurface,
         tab_id: Option<goat2_contracts::screen_relay::ScreenRelayTabId>,
     ) {
+        // The release waits behind the inputs before it, so end what must not wait here.
+        if surface == goat2_contracts::PreviewFrameSurface::Desktop
+            && let Some(hub) = self.host.preview_frames()
+        {
+            hub.end_front(self.conn_id, &thread_id);
+        }
         if let Err(err) = self.op_tx.try_send(LiveViewControlOp::Release {
             req_id,
             thread_id,
@@ -624,6 +667,7 @@ impl LiveViewControlQueue {
             surface,
             tab_id,
             event,
+            arrived: Instant::now(),
         }) {
             let msg = match err {
                 mpsc::error::TrySendError::Full(_) => "Live-view input queue is full; slow down.",

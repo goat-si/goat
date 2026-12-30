@@ -72,8 +72,8 @@ pub fn is_forbidden_desktop_live_key(
     if (meta || ctrl || alt) && is_space {
         return true;
     }
-    // System security / task manager / lock screen (Ctrl+Alt+Delete, Ctrl+Shift+Esc)
-    if (ctrl && alt && is_delete) || (ctrl && shift && is_escape) {
+    // System security / task manager / lock screen (Ctrl+Alt+Delete, Ctrl+Shift+Esc), Start menu (Ctrl+Esc)
+    if (ctrl && alt && is_delete) || (ctrl && is_escape && (shift || cfg!(windows))) {
         return true;
     }
     // macOS Mission Control / Spaces (Ctrl+Arrow*)
@@ -202,6 +202,34 @@ pub(super) fn map_web_key_to_driver(key: &str) -> Option<String> {
         }
     };
     Some(mapped.to_owned())
+}
+
+/// Whether a key event goes out as the character it names. Without a modifier a key works in more
+/// windows, but the Windows driver presses "A" as "a", which Caps Lock can send. With Alt, an ASCII
+/// letter or digit is a shortcut. Any other character comes from Option on a Mac, or with Ctrl from AltGr.
+fn types_character(key: &str, modifiers: u8) -> bool {
+    let mut chars = key.chars();
+    let (Some(ch), None) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    !ch.is_control()
+        && match modifiers {
+            0 => ch.is_ascii_uppercase(),
+            8 => true,
+            1 | 3 | 9 | 11 => !ch.is_ascii_alphanumeric(),
+            _ => false,
+        }
+}
+
+fn type_text(target: Value, text: &str) -> PlannedDesktopCall {
+    let mut args = delivery(None);
+    args.insert("target".into(), target);
+    args.insert("literal".into(), json!(true));
+    args.insert("text".into(), json!(text));
+    PlannedDesktopCall {
+        tool: "type_text",
+        args: Value::Object(args),
+    }
 }
 
 pub(super) fn window_basis_json(bounds: Rect) -> Value {
@@ -384,7 +412,13 @@ pub(super) fn plan_desktop_live_input(
                     delta_x.unsigned_abs(),
                 )
             };
-            let amount = (u64::from(dominant).saturating_add(29) / 30).clamp(1, 20);
+            // The Windows driver turns the wheel one full notch per unit. A browser counts one as 100 px.
+            let units = if cfg!(windows) {
+                (u64::from(dominant) + 50) / 100
+            } else {
+                u64::from(dominant).saturating_add(29) / 30
+            };
+            let amount = units.clamp(1, 20);
             let mut args = delivery(Some(bounds));
             args.insert("target".into(), window_target);
             args.insert("x".into(), json!(cx));
@@ -397,16 +431,7 @@ pub(super) fn plan_desktop_live_input(
                 args: Value::Object(args),
             }))
         }
-        LiveViewInputEvent::Text { text } => {
-            let mut args = delivery(None);
-            args.insert("target".into(), window_target);
-            args.insert("literal".into(), json!(true));
-            args.insert("text".into(), json!(text.as_str()));
-            Ok(Some(PlannedDesktopCall {
-                tool: "type_text",
-                args: Value::Object(args),
-            }))
-        }
+        LiveViewInputEvent::Text { text } => Ok(Some(type_text(window_target, text.as_str()))),
         LiveViewInputEvent::Key {
             action,
             key,
@@ -423,6 +448,10 @@ pub(super) fn plan_desktop_live_input(
             }
             if *action != LiveViewKeyAction::Down {
                 return Ok(None);
+            }
+            // With a modifier held, the layout of the Windows computer would choose the character.
+            if cfg!(windows) && types_character(key, *modifiers) {
+                return Ok(Some(type_text(window_target, key)));
             }
             let Some(driver_key) = map_web_key_to_driver(key) else {
                 return Ok(None);

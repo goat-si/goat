@@ -108,12 +108,11 @@ fn forbidden_desktop_keys_block_app_switchers_launchers_and_devtools() {
         Some(46),
         3
     )); // Ctrl+Alt+Del
-    assert!(is_forbidden_desktop_live_key(
-        "Escape",
-        "Escape",
-        Some(27),
-        10
-    )); // Ctrl+Shift+Esc
+    assert!(is_forbidden_desktop_live_key("Escape", "", None, 10)); // Ctrl+Shift+Esc
+    assert_eq!(
+        is_forbidden_desktop_live_key("Escape", "", None, 2),
+        cfg!(windows)
+    ); // Ctrl+Esc
     assert!(is_forbidden_desktop_live_key("4", "Digit4", Some(52), 12)); // Cmd+Shift+4
     // Inherited browser/host guards (Cmd+Q/W/H/M, Alt+F4, F12)
     assert!(is_forbidden_desktop_live_key("q", "KeyQ", Some(81), 4));

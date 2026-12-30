@@ -43,6 +43,7 @@ pub mod self_ui_lease;
 pub mod status;
 pub mod terminal;
 pub mod uipi;
+mod window_focus;
 pub mod window_liveness;
 pub mod windows_identity;
 

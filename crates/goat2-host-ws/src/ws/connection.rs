@@ -104,6 +104,10 @@ pub(super) async fn connection(
             .is_some()
             .then_some(goat2_contracts::LiveViewRemoteViewer::Phone),
     ));
+    // Every live view input checks this flag right before it goes out.
+    let _control_end = phone
+        .as_ref()
+        .map(|session| AbortOnDrop(session.clear_when_removed(conn_alive.clone())));
     let preview_sub_counts: PreviewSubCounts = Arc::new(std::sync::Mutex::new(HashMap::new()));
     // A paired phone is a remote viewer: this host's remote live access governs its live views
     // (live_access.rs). A lowering clears its control tokens synchronously and drops previews of
@@ -374,6 +378,13 @@ pub(super) async fn connection(
         {
             let state = *rx.borrow_and_update();
             drop_unwatchable_previews(&mut subs, &tx, &state);
+        }
+        // The same for a phone that was removed: nothing more is written to it.
+        if phone
+            .as_ref()
+            .is_some_and(|session| !session.is_still_active())
+        {
+            break;
         }
         tokio::select! {
             _ = locate_tasks.join_next(), if !locate_tasks.is_empty() => {}

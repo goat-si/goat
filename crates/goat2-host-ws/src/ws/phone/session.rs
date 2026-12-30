@@ -2,6 +2,7 @@
 //! temporary-web WebSocket stream.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use goat2_contracts::{ClientFrame, PhoneTrustLevel};
@@ -240,6 +241,18 @@ impl PhoneSession {
         }
         let (trust, _) = self.phones.session_grant(&c.id, &c.noise_pub)?;
         (trust == PhoneTrustLevel::Owner).then(|| self.temp_web.clone())
+    }
+
+    /// Clears "alive" once this phone is removed, also while its connection is busy writing.
+    pub(in crate::ws) fn clear_when_removed(
+        &self,
+        alive: Arc<AtomicBool>,
+    ) -> tokio::task::JoinHandle<()> {
+        let (paired, mut membership) = (self.authority(), self.membership.clone());
+        tokio::spawn(async move {
+            while paired.is_allowed() && membership.changed().await.is_ok() {}
+            alive.store(false, Ordering::SeqCst);
+        })
     }
 
     /// Resolves immediately when the Pen service session ends, this phone/session is revoked,

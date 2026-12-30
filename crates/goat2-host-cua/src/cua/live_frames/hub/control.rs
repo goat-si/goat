@@ -117,6 +117,13 @@ impl LiveFramesHub {
         }
     }
 
+    /// See [crate::cua::live_control::DesktopLiveControlState::end_front].
+    pub fn end_front(&self, conn_id: u64, thread_id: &ThreadId) {
+        if let Some(ctrl) = &self.control {
+            ctrl.state().end_front(conn_id, thread_id);
+        }
+    }
+
     pub fn release_all_for_connection(&self, conn_id: u64) {
         if let Some(ctrl) = &self.control {
             ctrl.release_all_for_connection(conn_id);

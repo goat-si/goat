@@ -66,6 +66,17 @@ impl AdmittedDesktopTarget {
     }
 }
 
+/// What is known about the keyboard focus inside the controlled window.
+#[derive(Clone, Copy, Default)]
+pub(super) struct TypingFocus {
+    /// A control inside it had the focus since the person's last click, or since they took control.
+    pub(super) seen: bool,
+    pub(super) clicked: Option<tokio::time::Instant>,
+    /// When an input of the person last gave the front back, which takes the focus away. A click
+    /// ends it, unless nothing in the window has the focus after it: a toolbar button takes none.
+    pub(super) front_turn: Option<tokio::time::Instant>,
+}
+
 struct DesktopLease {
     conn_id: u64,
     /// Taken by the person at this host (local UI): their own keyboard and mouse never revoke it.
@@ -74,6 +85,9 @@ struct DesktopLease {
     target: AdmittedDesktopTarget,
     on_revoked: ControlRevokedCallback,
     pending_press: Option<PendingMousePress>,
+    /// False once the person let go, while their last inputs may still wait in the queue.
+    may_take_front: bool,
+    typing_focus: TypingFocus,
 }
 
 /// Shared synchronous lease table owned by `CuaAppEngine` and referenced by `DesktopLiveControl`
@@ -82,6 +96,9 @@ pub struct DesktopLiveControlState {
     signal: Arc<LiveStateSignal>,
     generation: AtomicU64,
     leases: Mutex<HashMap<ThreadId, DesktopLease>>,
+    /// The last window whose focus went with a foreground turn. Who takes control of it again types
+    /// into the same window without a focus.
+    front_turn: Mutex<Option<(u64, tokio::time::Instant)>>,
 }
 
 impl DesktopLiveControlState {
@@ -90,6 +107,7 @@ impl DesktopLiveControlState {
             signal,
             generation: AtomicU64::new(1),
             leases: Mutex::new(HashMap::new()),
+            front_turn: Mutex::new(None),
         })
     }
 
@@ -173,6 +191,42 @@ impl DesktopLiveControlState {
                 && lease.alive.is_alive()
                 && lease.target.pid == pid
                 && lease.target.window_id == window_id
+        })
+    }
+
+    /// The person let go: what they typed before still arrives, but nothing takes the front any more.
+    pub fn end_front(&self, conn_id: u64, thread_id: &ThreadId) {
+        let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(lease) = leases.get_mut(thread_id).filter(|l| l.conn_id == conn_id) {
+            lease.may_take_front = false;
+        }
+    }
+
+    pub(super) fn may_take_front(&self, conn_id: u64, thread_id: &ThreadId) -> bool {
+        let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        leases
+            .get(thread_id)
+            .is_some_and(|l| l.conn_id == conn_id && l.may_take_front)
+    }
+
+    /// The state after "change". The default when the person lost control meanwhile.
+    pub(super) fn typing_focus(
+        &self,
+        conn_id: u64,
+        thread_id: &ThreadId,
+        change: impl FnOnce(&mut TypingFocus),
+    ) -> TypingFocus {
+        let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        let lease = leases.get_mut(thread_id).filter(|l| l.conn_id == conn_id);
+        lease.map_or_else(TypingFocus::default, |lease| {
+            change(&mut lease.typing_focus);
+            let window = lease.target.window_id;
+            let mut last = self.front_turn.lock().unwrap_or_else(|e| e.into_inner());
+            match lease.typing_focus.front_turn {
+                Some(at) => *last = Some((window, at)),
+                None => *last = last.filter(|(of, _)| *of != window),
+            }
+            lease.typing_focus
         })
     }
 
@@ -449,6 +503,14 @@ impl DesktopLiveControl {
                 ));
             }
             let generation = self.state.next_generation();
+            let last = *self
+                .state
+                .front_turn
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let front_turn = last
+                .filter(|(of, _)| *of == target.window_id)
+                .map(|(_, at)| at);
             leases.insert(
                 thread_id.clone(),
                 DesktopLease {
@@ -458,6 +520,11 @@ impl DesktopLiveControl {
                     target,
                     on_revoked,
                     pending_press: None,
+                    may_take_front: true,
+                    typing_focus: TypingFocus {
+                        front_turn,
+                        ..TypingFocus::default()
+                    },
                 },
             );
             generation

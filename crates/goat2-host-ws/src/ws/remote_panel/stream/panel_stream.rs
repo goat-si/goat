@@ -636,7 +636,7 @@ pub(super) async fn forward_panel_stream(
                 {
                     // Never queue pictures: the slot keeps the newest event only, and any refusal
                     // from the owner (Paused, Private, Stopped, ...) closes the gate first, so a
-                    // queued or in-flight JPEG from before it is dropped or cancelled here too.
+                    // queued JPEG from before it is dropped here too. One whose write has begun ends first.
                     let Ok(frame) = serde_json::from_value::<HostFrame>(value) else {
                         fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
